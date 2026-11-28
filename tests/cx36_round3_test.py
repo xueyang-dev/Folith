@@ -201,7 +201,7 @@ def test_frozen_asset_with_a_live_credential_is_still_shipped_verbatim(
     snapshot_manifest digests no longer match and the restored frozen delivery
     refuses to export.  Frozen assets therefore bypass both cleanup layers.
     """
-    live_key = "sk-live-credential-value-0123456789"
+    live_key = "relay-live-credential-value-0123456789"
     job = data_root / "job-snap-key"
     job.mkdir()
     manifest = json.dumps({
