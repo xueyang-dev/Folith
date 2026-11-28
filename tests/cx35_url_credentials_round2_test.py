@@ -80,18 +80,6 @@ def test_credential_free_endpoint_is_byte_identical_to_the_old_signature():
             not in core._connection_role_signature("Custom", "m", "HTTPS://Relay.example/v1"))
 
 
-def test_endpoint_identity_hides_credentials_but_stays_comparable():
-    plain = model_roles.endpoint_identity("Custom", "https://vision.example/v1/")
-    assert plain == "Custom|https://vision.example/v1"  # historical shape
-    secret = model_roles.endpoint_identity("Custom", OCR_URL)
-    assert secret.startswith(f"Custom|{OCR_CLEAN}#")
-    assert "okxxx" not in secret and "opass" not in secret
-    # A credential-only edit is still a different identity.
-    other = model_roles.endpoint_identity(
-        "Custom", "https://ouser:opass@vision.example/v1?api_key=DIFFERENT")
-    assert other != secret
-
-
 def test_full_backup_zip_carries_no_url_credential(data_root):
     root, job = data_root
     state = {

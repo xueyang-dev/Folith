@@ -113,28 +113,6 @@ def connection_endpoint_signature(base_url: str) -> Dict[str, str]:
             "base_url_credential_fp": credential_fingerprint(raw)}
 
 
-def url_credential_values(base_url: str) -> tuple:
-    """The credential values a URL carries: userinfo halves and query values."""
-    text = str(base_url or "").strip()
-    if not text:
-        return ()
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return ()
-    values: list = []
-    if parts.netloc and "@" in parts.netloc:
-        userinfo = parts.netloc.rsplit("@", 1)[0]
-        values.extend(part for part in userinfo.split(":", 1) if part)
-    for chunk in (parts.query or "").split("&"):
-        if not chunk:
-            continue
-        key, _, value = chunk.partition("=")
-        if (value and unquote(key).strip().lower() in CREDENTIAL_QUERY_KEYS):
-            values.append(unquote(value))
-    return tuple(values)
-
-
 def scrub_role_copy(role: Any) -> bool:
     """Clean URL credentials from one stored role copy in place; True if changed."""
     if not isinstance(role, dict):
@@ -182,23 +160,6 @@ def has_url_credentials(base_url: str) -> bool:
         if key in CREDENTIAL_QUERY_KEYS:
             return True
     return False
-
-
-def endpoint_identity(provider: str, base_url: str) -> str:
-    """One endpoint's comparable identity, with URL credentials kept out.
-
-    OCR connection pinning records ``provider|base_url`` in task state and the
-    backup ships it; the raw endpoint can carry userinfo or ``?api_key=``.  An
-    endpoint without credentials keeps the historical string byte for byte (no
-    needless restart); one with credentials stores the cleaned URL plus a short
-    fingerprint, so a credential-only edit is still a different connection.
-    """
-    provider = str(provider or "")
-    text = str(base_url or "").strip().rstrip("/")
-    if not has_url_credentials(text):
-        return f"{provider}|{text}"
-    return (f"{provider}|{public_base_url(text)}"
-            f"#{credential_fingerprint(text)}")
 
 
 def scrub_endpoint_identity(value: Any) -> str:
