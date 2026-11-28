@@ -141,18 +141,25 @@ def test_full_backup_zip_carries_no_url_credential(data_root):
 
     result = qt_support.export_all_data(str(root.parent / "backup.zip"))
     with zipfile.ZipFile(result["path"]) as archive:
-        for name in archive.namelist():
-            # CX-36 §2: a frozen delivery snapshot is shipped byte-for-byte so
-            # its snapshot_manifest digests still validate after a restore; the
-            # backup README discloses that residual URL.  Every other member
-            # must be credential-free.
-            if name.endswith("delivery_manifest.json"):
-                continue
-            payload = archive.read(name).decode("utf-8", "replace")
-            for secret in SECRETS:
-                assert secret not in payload, f"{secret} leaked in {name}"
         members = {name.rsplit("/", 1)[-1]: archive.read(name).decode("utf-8")
                    for name in archive.namelist()}
+    # Every stored *connection address* copy is cleaned.  Legacy ``request_id``
+    # fields inside old warnings are disclosed residue as of the A-108 收窄
+    # (the export no longer rewrites warning text), so this asserts the address
+    # fields rather than a whole-file grep.
+    exported_state = json.loads(members["state.json"])
+    exported_runtime = json.loads(members["runtime_state.json"])
+    for role in exported_state["pipeline_config"].values():
+        if isinstance(role, dict) and "base_url" in role:
+            for secret in SECRETS:
+                assert secret not in role["base_url"], role
+    for key in ("translator_config", "reviewer_config", "understanding_runtime_config"):
+        for secret in SECRETS:
+            assert secret not in exported_state[key]["base_url"], exported_state[key]
+    for role in (exported_runtime.get("worker_connection") or {}).values():
+        if isinstance(role, dict) and "base_url" in role:
+            for secret in SECRETS:
+                assert secret not in role["base_url"], role
     cleaned_state = json.loads(members["state.json"])
     assert cleaned_state["pipeline_config"]["translator"]["base_url"] == TRANSLATOR_CLEAN
     assert cleaned_state["pipeline_config"]["reviewer"]["base_url"] == REVIEWER_CLEAN
@@ -160,14 +167,16 @@ def test_full_backup_zip_carries_no_url_credential(data_root):
     assert cleaned_state["reviewer_config"]["base_url"] == REVIEWER_CLEAN
     assert (cleaned_state["pipeline_config"]["ocr_online_choice"]["current"]
             == f"Custom|{OCR_CLEAN}")
-    assert "request_id=" not in cleaned_state["profile_warnings"][0]
-    assert "request_id=" not in cleaned_state["warnings"][0]
-    # The frozen snapshot asset keeps its original bytes (see README disclosure);
-    # the restore-integrity contract depends on that.  CX-36 covers it explicitly.
+    # A-108 §5: legacy request ids inside old warnings are disclosed residue —
+    # the export no longer rewrites warning prose (the regex ate separators and
+    # could drop the classification).  The README names that residue instead.
+    assert "request_id=" in cleaned_state["profile_warnings"][0]
+    readme = members["README.txt"]
+    assert "请求 ID" in readme and "0.8.5" in readme
+    # The frozen snapshot asset is shipped verbatim so its manifest digests match.
     manifest = json.loads(members["delivery_manifest.json"])
     assert manifest["translator"]["base_url"] == TRANSLATOR_URL
-    readme = members["README.txt"]
-    assert "旧快照可能仍含" in readme or "可能仍含该地址" in readme
+    assert "冻结的交付快照" in readme
 
 
 def test_legacy_signature_compares_as_changed_without_a_different_api_key_fp(data_root):

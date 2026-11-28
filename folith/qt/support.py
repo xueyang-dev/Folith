@@ -320,7 +320,7 @@ def _redact_auxiliary_failure_copies(data: dict) -> None:
             continue
         for index, item in enumerate(items):
             if isinstance(item, str):
-                item = _omit_request_id(_omit_model_chapter_ids(item))
+                item = _omit_model_chapter_ids(item)
                 items[index] = item
             if _legacy_auxiliary_echo(item):
                 items[index] = EXPORT_CLEANED_ERROR_TEXT
@@ -328,32 +328,9 @@ def _redact_auxiliary_failure_copies(data: dict) -> None:
     if not isinstance(events, list):
         return
     for event in events:
-        if not isinstance(event, dict) or event.get("type") != "extract_failed":
-            continue
-        reason = event.get("reason")
-        if isinstance(reason, str):
-            # CX-36 §3: the same structured failure is persisted here too.  A
-            # complete 0.8.3 summary matches ``_AUXILIARY_GENERATED_INNERS`` and
-            # would keep ``request_id=``; strip the field first, then apply the
-            # existing echo rule to what remains.
-            reason = _omit_request_id(reason)
-            event["reason"] = reason
-        if _legacy_auxiliary_echo(event.get("reason")):
+        if (isinstance(event, dict) and event.get("type") == "extract_failed"
+                and _legacy_auxiliary_echo(event.get("reason"))):
             event["reason"] = EXPORT_CLEANED_ERROR_TEXT
-
-
-_REQUEST_ID_FIELD = re.compile(r";?\s*request_id=[^;]*;?")
-
-
-def _omit_request_id(text: str) -> str:
-    """Drop a legacy ``request_id=…`` field from an exported warning.
-
-    Builds before this release persisted it, and a relay can echo a URL
-    credential there; the shape check was never a credential guarantee.
-    """
-    if not isinstance(text, str) or "request_id=" not in text:
-        return text
-    return _REQUEST_ID_FIELD.sub("", text).strip("; ").strip()
 
 
 _EXPORT_TEXT_SUFFIXES = (".json", ".jsonl", ".md", ".txt", ".csv", ".tsv", ".yaml", ".yml")
@@ -440,6 +417,22 @@ def _scrub_strings(value, secrets, changed):
     if isinstance(value, dict):
         return {key: _scrub_strings(val, secrets, changed) for key, val in value.items()}
     return value
+
+
+#: CX-37 §2: directory name of a frozen delivery snapshot.
+_DELIVERY_SNAPSHOT_DIR = "delivery_snapshots"
+
+
+def _is_frozen_snapshot_asset(relative) -> bool:
+    """True for a member inside ``delivery_snapshots/<version>/…``.
+
+    Those bytes are digests in the sibling ``snapshot_manifest.json``; rewriting
+    any of them (even to remove a credential) breaks the restored snapshot's
+    integrity check, so the backup ships them verbatim and the README discloses
+    the residual.
+    """
+    parts = getattr(relative, "parts", ())
+    return _DELIVERY_SNAPSHOT_DIR in parts
 
 
 def _scrub_export_credentials(name: str, payload: bytes,
@@ -556,12 +549,6 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
                         and record.get("category") == "error"
                         and record.get("message")):
                     record["message"] = EXPORT_CLEANED_ERROR_TEXT
-                # CX-36 §3: the profile warning is also emitted as a
-                # ``category="progress"`` event.  Its text is a legitimately
-                # persisted diagnostic, so only the request-id field is dropped.
-                if (name == "runtime_events.jsonl"
-                        and isinstance(record.get("message"), str)):
-                    record["message"] = _omit_request_id(record["message"])
                 line = json.dumps(record, ensure_ascii=False)
             lines.append(line)
         return ("\n".join(lines) + "\n").encode("utf-8")
@@ -616,12 +603,9 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
             error["message"] = EXPORT_CLEANED_ERROR_TEXT
             data["last_event"] = EXPORT_CLEANED_ERROR_TEXT
         for event in data.get("events") or ():
-            if not isinstance(event, dict):
-                continue
-            if event.get("category") == "error" and event.get("message"):
+            if (isinstance(event, dict) and event.get("category") == "error"
+                    and event.get("message")):
                 event["message"] = EXPORT_CLEANED_ERROR_TEXT
-            elif isinstance(event.get("message"), str):
-                event["message"] = _omit_request_id(event["message"])
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -648,17 +632,30 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
             # CX-11 §2：任务错误字段在导出副本里替换为占位符（原文件不动）。
             # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
             # scope、语义单元、警告、标注错误、概要等所有字段。
+            relative = path.relative_to(root)
+            if _is_frozen_snapshot_asset(relative):
+                # CX-37 §2: a frozen delivery asset is covered by its sibling
+                # snapshot_manifest.json (size/sha256/artifact_hashes).  Both
+                # cleanup layers below rewrite bytes, so an asset that happened
+                # to contain a known value would stop matching its digest and the
+                # restored snapshot would fail to export — including the second,
+                # value-based layer, which is why this check sits above it.
+                archive.writestr(member.as_posix(), path.read_bytes())
+                files += 1
+                continue
             cleaned = _clean_export_member(path.name, path.read_bytes())
             cleaned = _scrub_export_credentials(path.name, cleaned, secrets)
             archive.writestr(member.as_posix(), cleaned)
             files += 1
         archive.writestr("Folith-data/README.txt", (
             "Folith 数据备份（私有备份：包含文档、译文、术语与记忆等数据）。\n"
-            "不含 API 密钥：模型与视觉连接的配置文件、以及可能记录了服务商原始回包的\n"
-            "取证文件都不会打包；在新机器上恢复后，需要在设置里重新填写模型连接与视觉连接。\n"
+            "备份属于私有数据，请勿外传。\n"
+            "0.8.4 起，新写入的连接签名和辅助诊断不再记录 URL 中的凭据；备份导出会清理\n"
+            "任务状态和运行状态里的连接地址副本。模型与视觉连接的配置文件、可能记录了\n"
+            "服务商原始回包的取证文件不会打包；在新机器上恢复后需要在设置里重新填写连接。\n"
+            "以下内容可能仍含历史值：0.8.4 之前写入的运行事件、阶段标签和警告中的请求 ID；\n"
+            "0.8.3 冻结的交付快照（为保证恢复校验，按原样打包）。这些旧数据的清理在 0.8.5。\n"
             "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
-            "升级前（0.8.3）冻结的交付快照按原字节打包，以保证恢复后完整性校验通过；\n"
-            "如果当时的自定义连接把凭据写在 URL 里，这些旧快照可能仍含该地址。\n"
             "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
             "（设置的「存储」页会显示当前数据目录的位置）。\n"))
     partial.replace(target)

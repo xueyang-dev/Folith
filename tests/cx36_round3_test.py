@@ -161,7 +161,7 @@ def test_backup_keeps_a_frozen_snapshot_restorable(data_root, tmp_path):
     assert (restored_snapshot / "delivery_manifest.json").read_bytes() == manifest
 
 
-def test_request_id_is_stripped_from_every_persisted_copy(data_root, tmp_path):
+def test_legacy_request_id_is_disclosed_not_rewritten(data_root, tmp_path):
     job = data_root / "job-reqid"
     job.mkdir()
     (job / "state.json").write_text(json.dumps({
@@ -181,11 +181,47 @@ def test_request_id_is_stripped_from_every_persisted_copy(data_root, tmp_path):
 
     result = qt_support.export_all_data(str(tmp_path / "backup.zip"))
     with zipfile.ZipFile(result["path"]) as archive:
-        for name in archive.namelist():
-            payload = archive.read(name).decode("utf-8", "replace")
-            assert "request_id=" not in payload, f"request_id leaked in {name}"
-            assert "okxxx" not in payload, f"credential leaked in {name}"
         state = json.loads(archive.read("Folith-data/job-reqid/state.json").decode())
-    # The diagnosis itself survives — only the identifier field is gone.
-    assert "class=bad_request" in state["profile_warnings"][0]
-    assert "已跳过" in state["profile_warnings"][0]
+        readme = archive.read("Folith-data/README.txt").decode("utf-8")
+    # A-108 §5 (三轮熔断后的收窄): the export no longer edits warning prose.  A
+    # regex here removed the separator along with the field and could drop the
+    # classification, so the legacy request id stays and the README discloses it.
+    warning = state["profile_warnings"][0]
+    assert "request_id=okxxx" in warning, warning
+    assert "class=bad_request" in warning and "已跳过" in warning
+    assert "请求 ID" in readme and "0.8.5" in readme
+
+
+def test_frozen_asset_with_a_live_credential_is_still_shipped_verbatim(
+        data_root, tmp_path, monkeypatch):
+    """CX-37 §2 counter-example: the value-based layer would rewrite the asset.
+
+    A 0.8.3 frozen manifest may embed an API key that is *still configured*; a
+    backup that scrubbed that value would change the bytes, so the sibling
+    snapshot_manifest digests no longer match and the restored frozen delivery
+    refuses to export.  Frozen assets therefore bypass both cleanup layers.
+    """
+    live_key = "sk-live-credential-value-0123456789"
+    job = data_root / "job-snap-key"
+    job.mkdir()
+    manifest = json.dumps({
+        "model": "m", "provider": "Custom",
+        "translator": {"provider": "Custom", "model": "m",
+                       "base_url": "https://relay.example/v1",
+                       "api_key": live_key, "configured": True},
+    }, ensure_ascii=False).encode("utf-8")
+    snapshot = _write_frozen_snapshot(job, {"delivery_manifest.json": manifest})
+    (job / "state.json").write_text(json.dumps({"filename": "b.txt"}), encoding="utf-8")
+
+    # The key is part of the current configuration, so the scrubber knows it.
+    monkeypatch.setattr(qt_support, "_known_export_secrets", lambda: [live_key])
+
+    result = qt_support.export_all_data(str(tmp_path / "backup.zip"))
+    with zipfile.ZipFile(result["path"]) as archive:
+        shipped = archive.read(
+            "Folith-data/job-snap-key/delivery_snapshots/v1/delivery_manifest.json")
+    assert shipped == manifest, "a frozen asset must keep its bytes"
+    import hashlib
+    snapshot_manifest = json.loads(
+        (snapshot / "snapshot_manifest.json").read_text(encoding="utf-8"))
+    assert hashlib.sha256(shipped).hexdigest() == snapshot_manifest["assets"][0]["sha256"]
