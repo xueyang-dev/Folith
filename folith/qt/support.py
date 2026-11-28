@@ -171,10 +171,14 @@ EXPORT_CLEANED_ERROR_TEXT = "（升级前记录的错误文本，导出时已脱
 _EXPORT_CLEANED_BASENAMES = frozenset({
     "state.json", "runtime_state.json", "events.jsonl", "runtime_events.jsonl",
     "document_synopsis.json",
-    # CX-35: 0.8.3 froze a delivery manifest whose role copies still held the
-    # raw endpoint; a full backup recurses into those snapshots.
-    "delivery_manifest.json",
 })
+#: CX-36 §2: a frozen delivery manifest is *not* rewritten.  Its bytes are
+#: covered by the sibling ``snapshot_manifest.json`` (``assets[].size`` /
+#: ``sha256`` / ``artifact_hashes``), so rewriting it inside the backup makes
+#: the restored snapshot fail its integrity check and the frozen delivery export
+#: fail with it.  A 0.8.3 snapshot may therefore still carry the endpoint URL
+#: that was current when it was frozen; the backup README says so (#645 收窄为
+#: 「只修新写入路径 + 披露旧数据残留」，旧快照清理进 0.8.5).
 
 
 #: CX-12 §2：旧事件日志是追加式，末行可能写了一半（JSON 不完整）。解析失败
@@ -324,8 +328,17 @@ def _redact_auxiliary_failure_copies(data: dict) -> None:
     if not isinstance(events, list):
         return
     for event in events:
-        if (isinstance(event, dict) and event.get("type") == "extract_failed"
-                and _legacy_auxiliary_echo(event.get("reason"))):
+        if not isinstance(event, dict) or event.get("type") != "extract_failed":
+            continue
+        reason = event.get("reason")
+        if isinstance(reason, str):
+            # CX-36 §3: the same structured failure is persisted here too.  A
+            # complete 0.8.3 summary matches ``_AUXILIARY_GENERATED_INNERS`` and
+            # would keep ``request_id=``; strip the field first, then apply the
+            # existing echo rule to what remains.
+            reason = _omit_request_id(reason)
+            event["reason"] = reason
+        if _legacy_auxiliary_echo(event.get("reason")):
             event["reason"] = EXPORT_CLEANED_ERROR_TEXT
 
 
@@ -543,6 +556,12 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
                         and record.get("category") == "error"
                         and record.get("message")):
                     record["message"] = EXPORT_CLEANED_ERROR_TEXT
+                # CX-36 §3: the profile warning is also emitted as a
+                # ``category="progress"`` event.  Its text is a legitimately
+                # persisted diagnostic, so only the request-id field is dropped.
+                if (name == "runtime_events.jsonl"
+                        and isinstance(record.get("message"), str)):
+                    record["message"] = _omit_request_id(record["message"])
                 line = json.dumps(record, ensure_ascii=False)
             lines.append(line)
         return ("\n".join(lines) + "\n").encode("utf-8")
@@ -585,9 +604,6 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
             # misses the already-rewritten copy and the raw echo survives.
             _redact_diagnostic_fields(data)
             _redact_auxiliary_failure_copies(data)
-    elif name == "delivery_manifest.json" and isinstance(data, dict):
-        # Same rule as the live manifest: no API key and no URL credential.
-        _model_roles.scrub_connection_copies(data)
     elif name == "document_synopsis.json" and isinstance(data, dict):
         if data.get("warning"):
             data["warning"] = EXPORT_CLEANED_ERROR_TEXT
@@ -600,9 +616,12 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
             error["message"] = EXPORT_CLEANED_ERROR_TEXT
             data["last_event"] = EXPORT_CLEANED_ERROR_TEXT
         for event in data.get("events") or ():
-            if (isinstance(event, dict) and event.get("category") == "error"
-                    and event.get("message")):
+            if not isinstance(event, dict):
+                continue
+            if event.get("category") == "error" and event.get("message"):
                 event["message"] = EXPORT_CLEANED_ERROR_TEXT
+            elif isinstance(event.get("message"), str):
+                event["message"] = _omit_request_id(event["message"])
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -638,6 +657,8 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
             "不含 API 密钥：模型与视觉连接的配置文件、以及可能记录了服务商原始回包的\n"
             "取证文件都不会打包；在新机器上恢复后，需要在设置里重新填写模型连接与视觉连接。\n"
             "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
+            "升级前（0.8.3）冻结的交付快照按原字节打包，以保证恢复后完整性校验通过；\n"
+            "如果当时的自定义连接把凭据写在 URL 里，这些旧快照可能仍含该地址。\n"
             "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
             "（设置的「存储」页会显示当前数据目录的位置）。\n"))
     partial.replace(target)

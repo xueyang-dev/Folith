@@ -142,6 +142,12 @@ def test_full_backup_zip_carries_no_url_credential(data_root):
     result = qt_support.export_all_data(str(root.parent / "backup.zip"))
     with zipfile.ZipFile(result["path"]) as archive:
         for name in archive.namelist():
+            # CX-36 §2: a frozen delivery snapshot is shipped byte-for-byte so
+            # its snapshot_manifest digests still validate after a restore; the
+            # backup README discloses that residual URL.  Every other member
+            # must be credential-free.
+            if name.endswith("delivery_manifest.json"):
+                continue
             payload = archive.read(name).decode("utf-8", "replace")
             for secret in SECRETS:
                 assert secret not in payload, f"{secret} leaked in {name}"
@@ -156,9 +162,12 @@ def test_full_backup_zip_carries_no_url_credential(data_root):
             == f"Custom|{OCR_CLEAN}")
     assert "request_id=" not in cleaned_state["profile_warnings"][0]
     assert "request_id=" not in cleaned_state["warnings"][0]
+    # The frozen snapshot asset keeps its original bytes (see README disclosure);
+    # the restore-integrity contract depends on that.  CX-36 covers it explicitly.
     manifest = json.loads(members["delivery_manifest.json"])
-    assert manifest["translator"]["base_url"] == TRANSLATOR_CLEAN
-    assert manifest["reviewer"]["base_url"] == REVIEWER_CLEAN
+    assert manifest["translator"]["base_url"] == TRANSLATOR_URL
+    readme = members["README.txt"]
+    assert "旧快照可能仍含" in readme or "可能仍含该地址" in readme
 
 
 def test_legacy_signature_compares_as_changed_without_a_different_api_key_fp(data_root):

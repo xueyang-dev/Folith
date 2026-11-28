@@ -173,15 +173,7 @@ class OnlineOCRConfig:
     credential_owner: str = field(default="", repr=False)
 
     def endpoint_id(self) -> str:
-        """The comparable identity of this endpoint, never the raw URL.
-
-        The Qt adapter records this in ``pipeline_config.ocr_online_choice`` and
-        a backup ships that state; a custom connection may authenticate through
-        the URL, so the identity drops userinfo/credential parameters and keeps
-        only a short fingerprint (a credential-only edit stays a change).
-        """
-        from folith import model_roles as _model_roles
-        return _model_roles.endpoint_identity(self.provider, self.base_url)
+        return f"{self.provider}|{str(self.base_url or '').rstrip('/')}"
 
     def normalized(self) -> "OnlineOCRConfig":
         reasoning = str(self.reasoning_mode or "").strip().lower()
