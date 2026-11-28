@@ -171,6 +171,9 @@ EXPORT_CLEANED_ERROR_TEXT = "（升级前记录的错误文本，导出时已脱
 _EXPORT_CLEANED_BASENAMES = frozenset({
     "state.json", "runtime_state.json", "events.jsonl", "runtime_events.jsonl",
     "document_synopsis.json",
+    # CX-35: 0.8.3 froze a delivery manifest whose role copies still held the
+    # raw endpoint; a full backup recurses into those snapshots.
+    "delivery_manifest.json",
 })
 
 
@@ -313,7 +316,7 @@ def _redact_auxiliary_failure_copies(data: dict) -> None:
             continue
         for index, item in enumerate(items):
             if isinstance(item, str):
-                item = _omit_model_chapter_ids(item)
+                item = _omit_request_id(_omit_model_chapter_ids(item))
                 items[index] = item
             if _legacy_auxiliary_echo(item):
                 items[index] = EXPORT_CLEANED_ERROR_TEXT
@@ -324,6 +327,20 @@ def _redact_auxiliary_failure_copies(data: dict) -> None:
         if (isinstance(event, dict) and event.get("type") == "extract_failed"
                 and _legacy_auxiliary_echo(event.get("reason"))):
             event["reason"] = EXPORT_CLEANED_ERROR_TEXT
+
+
+_REQUEST_ID_FIELD = re.compile(r";?\s*request_id=[^;]*;?")
+
+
+def _omit_request_id(text: str) -> str:
+    """Drop a legacy ``request_id=…`` field from an exported warning.
+
+    Builds before this release persisted it, and a relay can echo a URL
+    credential there; the shape check was never a credential guarantee.
+    """
+    if not isinstance(text, str) or "request_id=" not in text:
+        return text
+    return _REQUEST_ID_FIELD.sub("", text).strip("; ").strip()
 
 
 _EXPORT_TEXT_SUFFIXES = (".json", ".jsonl", ".md", ".txt", ".csv", ".tsv", ".yaml", ".yml")
@@ -541,7 +558,23 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
             pipeline = data.get("pipeline_config")
             if isinstance(pipeline, dict):
                 _model_roles.scrub_connection_copies(pipeline)
+            # 0.8.3 wrote its role copies at the TOP level as well
+            # (``translator_config`` / ``reviewer_config`` /
+            # ``understanding_runtime_config``); an upgraded task keeps those
+            # bytes, so the export cleans them too.
+            _model_roles.scrub_connection_copies(
+                data, roles=("translator_config", "reviewer_config",
+                             "understanding_runtime_config"))
             _model_roles.scrub_role_copy(data.get("auxiliary_config"))
+            # CX-35: an OCR connection choice records ``provider|base_url`` ids;
+            # 0.8.4 before this fix wrote the raw endpoint there.
+            choice = None
+            if isinstance(pipeline, dict):
+                choice = pipeline.get("ocr_online_choice")
+            if isinstance(choice, dict):
+                for key in ("pinned", "current"):
+                    if isinstance(choice.get(key), str):
+                        choice[key] = _model_roles.scrub_endpoint_identity(choice[key])
         for failure in data.get("translation_failures") or ():
             if isinstance(failure, dict) and failure.get("reason"):
                 failure["reason"] = EXPORT_CLEANED_ERROR_TEXT
@@ -552,6 +585,9 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
             # misses the already-rewritten copy and the raw echo survives.
             _redact_diagnostic_fields(data)
             _redact_auxiliary_failure_copies(data)
+    elif name == "delivery_manifest.json" and isinstance(data, dict):
+        # Same rule as the live manifest: no API key and no URL credential.
+        _model_roles.scrub_connection_copies(data)
     elif name == "document_synopsis.json" and isinstance(data, dict):
         if data.get("warning"):
             data["warning"] = EXPORT_CLEANED_ERROR_TEXT

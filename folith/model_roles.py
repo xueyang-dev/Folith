@@ -105,10 +105,12 @@ def connection_endpoint_signature(base_url: str) -> Dict[str, str]:
     once; that is the intended one-time restart, not a migration.
     """
     raw = str(base_url or "").strip().rstrip("/")
-    cleaned = public_base_url(raw)
-    if cleaned == raw:
-        return {"base_url": cleaned}
-    return {"base_url": cleaned, "base_url_credential_fp": credential_fingerprint(raw)}
+    if not has_url_credentials(raw):
+        # Byte-for-byte the historical value: no urlunsplit normalization, so an
+        # already-recorded signature still compares equal (no needless restart).
+        return {"base_url": raw}
+    return {"base_url": public_base_url(raw),
+            "base_url_credential_fp": credential_fingerprint(raw)}
 
 
 def url_credential_values(base_url: str) -> tuple:
@@ -148,10 +150,67 @@ def scrub_role_copy(role: Any) -> bool:
 
 
 def scrub_connection_copies(container: Any, *, roles: tuple = ("translator", "reviewer")) -> bool:
-    """Clean URL credentials from the named role copies in place; True if changed."""
+    """Clean URL credentials from the named role copies in place; True if changed.
+
+    Every role is visited: ``any()`` would stop at the first cleaned role and
+    leave the reviewer (or any later role) carrying its credential.
+    """
     if not isinstance(container, dict):
         return False
-    return any(scrub_role_copy(container.get(key)) for key in roles)
+    changed = False
+    for key in roles:
+        if scrub_role_copy(container.get(key)):
+            changed = True
+    return changed
+
+
+def has_url_credentials(base_url: str) -> bool:
+    """True when the URL carries userinfo or a known credential query parameter."""
+    text = str(base_url or "").strip()
+    if not text:
+        return False
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return False
+    if parts.netloc and "@" in parts.netloc:
+        return True
+    for chunk in (parts.query or "").split("&"):
+        if not chunk:
+            continue
+        key = unquote(chunk.split("=", 1)[0]).strip().lower()
+        if key in CREDENTIAL_QUERY_KEYS:
+            return True
+    return False
+
+
+def endpoint_identity(provider: str, base_url: str) -> str:
+    """One endpoint's comparable identity, with URL credentials kept out.
+
+    OCR connection pinning records ``provider|base_url`` in task state and the
+    backup ships it; the raw endpoint can carry userinfo or ``?api_key=``.  An
+    endpoint without credentials keeps the historical string byte for byte (no
+    needless restart); one with credentials stores the cleaned URL plus a short
+    fingerprint, so a credential-only edit is still a different connection.
+    """
+    provider = str(provider or "")
+    text = str(base_url or "").strip().rstrip("/")
+    if not has_url_credentials(text):
+        return f"{provider}|{text}"
+    return (f"{provider}|{public_base_url(text)}"
+            f"#{credential_fingerprint(text)}")
+
+
+def scrub_endpoint_identity(value: Any) -> str:
+    """Clean URL credentials out of a stored ``provider|base_url`` identity."""
+    text = str(value or "")
+    provider, separator, url = text.partition("|")
+    if not separator:
+        return text
+    cleaned = public_base_url(url)
+    if cleaned == url:
+        return text
+    return f"{provider}|{cleaned}"
 
 
 def public_role_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:

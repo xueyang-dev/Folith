@@ -489,7 +489,8 @@ def _endpoint_id(provider, base_url):
         resolved = _resolve_online_ocr_base_url(provider, base_url)
     except ValueError:
         return None
-    return f"{provider}|{resolved.rstrip('/')}"
+    from folith import model_roles as _model_roles
+    return _model_roles.endpoint_identity(provider, resolved)
 
 
 def saved_credentials():
