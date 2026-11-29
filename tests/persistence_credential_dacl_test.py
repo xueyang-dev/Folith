@@ -2,10 +2,10 @@
 
 POSIX keeps the P11 0600 creation contract; Windows unit tests run on the
 ``windows-latest`` runner via the persistence risk regression in PR Fast Checks
-and assert the *actual* SDDL, not a mock.  The real-machine cross-account
-check (icacls/Get-Acl under %LOCALAPPDATA% and a custom D:\\ data dir) remains
-a native acceptance item for W -- a CI VM cannot prove sibling-account
-unreadability.  All data here is synthetic.
+and assert the *actual* SDDL (read via PowerShell Get-Acl, no raw ctypes).
+The real-machine cross-account check (icacls/Get-Acl under %LOCALAPPDATA% and
+a custom D:\\ data dir) remains a native acceptance item for W -- a CI VM
+cannot prove sibling-account unreadability.  All data here is synthetic.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import os
 import pathlib
 import re
 import stat
+import subprocess
 
 import pytest
 
@@ -48,57 +49,22 @@ def _ace_sids(sddl: str) -> set[str]:
 
 
 def _windows_sddl(path: pathlib.Path) -> str:
-    """Read the file's DACL as SDDL using Win32 (no pywin32 dependency)."""
-    import ctypes
-    from ctypes import wintypes
+    """Read the file's SDDL through PowerShell's managed Get-Acl.
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi32.GetSecurityInfo.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
-        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(ctypes.c_void_p)]
-    advapi32.GetSecurityInfo.restype = wintypes.DWORD
-    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
-        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
-    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-
-    handle = kernel32.CreateFileW(
-        str(path), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0, None)
-    if handle == wintypes.HANDLE(-1).value:  # INVALID_HANDLE_VALUE
-        raise OSError(ctypes.get_last_error(), f"cannot open {path}")
-    try:
-        descriptor = ctypes.c_void_p()
-        # OWNER | DACL so the SDDL starts with "O:" and shows the full DACL.
-        info = 0x1 | 0x4
-        error = advapi32.GetSecurityInfo(
-            handle, 1, info, None, None, None, None, ctypes.byref(descriptor))
-        if error or not descriptor.value:
-            raise OSError(error or 5, "GetSecurityInfo failed")
-        try:
-            text = ctypes.c_void_p()
-            if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor, 1, info, ctypes.byref(text), None):
-                raise OSError(ctypes.get_last_error(), "SDDL conversion failed")
-            if not text.value:
-                raise OSError("SDDL conversion returned an empty string")
-            sddl = ctypes.wstring_at(text.value)
-            kernel32.LocalFree(text)
-            return sddl
-        finally:
-            kernel32.LocalFree(descriptor)
-    finally:
-        kernel32.CloseHandle(handle)
+    Deliberately no ctypes here: raw Win32 security descriptors are easy to
+    corrupt across 64-bit pointer boundaries (0xC0000409 on some Windows
+    machines).  PowerShell is present on every Windows runner and returns the
+    SDDL string directly, so the test only parses text.
+    """
+    literal = str(path).replace("'", "''")
+    command = f"(Get-Acl -LiteralPath '{literal}').Sddl"
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, check=True, timeout=60)
+    sddl = result.stdout.strip()
+    if not sddl:
+        raise AssertionError(f"empty SDDL for {path}: {result.stderr.strip()}")
+    return sddl
 
 
 @pytest.mark.skipif(os.name != "nt", reason="real Windows DACL assertion")
