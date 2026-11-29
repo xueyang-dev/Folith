@@ -127,6 +127,15 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/shared-qt.yml
 
+  # #651: repeat the crashing shard in isolated processes with faulthandler so
+  # a native failure is attributed to a test and has a Python stack.
+  qt-window-crash-loop:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/qt-window-crash-loop.yml
+    with:
+      rounds: 30
+
   windows-risk:
     name: pytest (Windows, persistence/recovery/concurrency)
     needs: changes
@@ -167,7 +176,7 @@ jobs:
     # never left with a Skipped or Pending required check, and a cancelled or
     # failed job anywhere above turns it red.
     name: PR Fast Checks
-    needs: [changes, docs, linux, shared-qt, windows-risk, package]
+    needs: [changes, docs, linux, qt-window-crash-loop, shared-qt, windows-risk, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

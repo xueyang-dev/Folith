@@ -1,0 +1,67 @@
+name: Qt window crash loop (#651)
+
+# Dedicated single-job loop for the intermittent Linux SIGSEGV in
+# tests/qt_client_window_test.py.  The normal shard runs the file once; that is
+# not enough to characterise a ~15% crash and leaves no Python stack.  This job
+# runs one shard repeatedly in fresh processes with PYTHONFAULTHANDLER=1 and
+# uploads every round's log plus the TSV summary.  It is intentionally a single
+# job (no parallel matrix, no retry) so rounds cannot perturb each other and a
+# crash is never hidden by a rerun.
+on:
+  workflow_call:
+    inputs:
+      rounds:
+        description: Number of isolated pytest rounds
+        type: number
+        default: 30
+    workflow_dispatch:
+      inputs:
+        rounds:
+          description: Number of isolated pytest rounds
+          type: number
+          default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  window-crash-loop:
+    name: Qt window crash loop (Linux, Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONFAULTHANDLER: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-test-env
+        with:
+          python-version: "3.11"
+      - name: Capture shard [1/4] node ids
+        # Match scripts/run_regression.py --split qt_client_window_test.py=4:
+        # collected order, first quarter.  Keeping this in the job (rather than
+        # hardcoding test names) means the loop tracks the real CI shard.
+        run: |
+          python -m pytest tests/qt_client_window_test.py --collect-only -q \
+            -p no:cacheprovider 2>/dev/null | grep '::' > shard-nodes.txt
+          total=$(wc -l < shard-nodes.txt)
+          size=$(( (total + 3) / 4 ))
+          head -n "$size" shard-nodes.txt > shard-1-nodes.txt
+          echo "shard nodes: $size of $total"
+      - name: Run isolated crash loop
+        run: >-
+          python scripts/qt_window_crash_loop.py
+          --rounds ${{ inputs.rounds || 30 }}
+          --nodes-file shard-1-nodes.txt
+      - name: Upload crash-loop evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-window-crash-loop
+          path: |
+            .regression-logs/qt-window-crash-loop-*.log
+            .regression-logs/qt-window-crash-loop.tsv
+            shard-1-nodes.txt
+          include-hidden-files: true
+          if-no-files-found: warn

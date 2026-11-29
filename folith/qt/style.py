@@ -1612,7 +1612,17 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     preference = str(theme or "").strip().lower()
     resolved = theme_module.resolve(theme, system_dark=system_dark)
     t = theme_module.tokens(resolved)
-    app.setStyleSheet(build_qss(resolved))
+    # #651: a redundant stylesheet assignment re-polishes *every* live widget.
+    # On Linux CI the crashing shard died inside exactly this call, on the final
+    # theme round trip where the effective theme (and therefore the QSS) had not
+    # changed.  Re-polishing a widget tree that still holds widgets queued for
+    # deletion walks PySide layout-item wrappers; stale wrappers crash there.
+    # Qt already stores the assigned string, so compare against it and leave the
+    # tree alone when nothing changed.  All other theme work still runs so the
+    # preference and palette stay in sync.
+    qss = build_qss(resolved)
+    if app.styleSheet() != qss:
+        app.setStyleSheet(qss)
     app.setFont(font_for(resolved))
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, qcolor(t["bg-page"]))
