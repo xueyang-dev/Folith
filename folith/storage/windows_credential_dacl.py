@@ -47,6 +47,15 @@ def _win_error(function: str, code: int) -> OSError:
     return error
 
 
+def _kernel32():
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.GetCurrentProcess.argtypes = []
+    library.GetCurrentProcess.restype = wintypes.HANDLE
+    library.CloseHandle.argtypes = [wintypes.HANDLE]
+    library.CloseHandle.restype = wintypes.BOOL
+    return library
+
+
 def _advapi32():
     library = ctypes.WinDLL("advapi32", use_last_error=True)
     library.OpenProcessToken.argtypes = [
@@ -56,8 +65,10 @@ def _advapi32():
         wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
         ctypes.POINTER(wintypes.DWORD)]
     library.GetTokenInformation.restype = wintypes.BOOL
-    library.CloseHandle.argtypes = [wintypes.HANDLE]
-    library.CloseHandle.restype = wintypes.BOOL
+    library.CopySid.argtypes = [wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    library.CopySid.restype = wintypes.BOOL
+    library.GetLengthSid.argtypes = [ctypes.c_void_p]
+    library.GetLengthSid.restype = wintypes.DWORD
     library.CreateWellKnownSid.argtypes = [
         ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
         ctypes.POINTER(wintypes.DWORD)]
@@ -74,33 +85,29 @@ def _advapi32():
     return library
 
 
-def _current_user_sid(library) -> bytes:
+def _current_user_sid(advapi, kernel) -> bytes:
     """Return a copy of the process token user's SID as a byte string."""
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.argtypes = []
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    process = kernel32.GetCurrentProcess()
+    process = kernel.GetCurrentProcess()
     token = wintypes.HANDLE()
-    if not library.OpenProcessToken(process, _TOKEN_QUERY, ctypes.byref(token)):
+    if not advapi.OpenProcessToken(process, _TOKEN_QUERY, ctypes.byref(token)):
         raise _win_error("OpenProcessToken", ctypes.get_last_error())
     try:
         needed = wintypes.DWORD()
-        library.GetTokenInformation(
+        advapi.GetTokenInformation(
             token, _TOKEN_USER, None, 0, ctypes.byref(needed))
         buffer = ctypes.create_string_buffer(needed.value or ctypes.sizeof(_TokenUser))
-        if not library.GetTokenInformation(
+        if not advapi.GetTokenInformation(
                 token, _TOKEN_USER, buffer, len(buffer), ctypes.byref(needed)):
             raise _win_error("GetTokenInformation", ctypes.get_last_error())
         user = ctypes.cast(buffer, ctypes.POINTER(_TokenUser)).contents
         if not user.User.Sid:
             raise OSError("GetTokenInformation returned an empty user SID")
-        size = wintypes.DWORD(_SID_BUFFER_SIZE)
-        sid = ctypes.create_string_buffer(size.value)
-        if not library.CopySid(size, sid, ctypes.c_void_p(user.User.Sid)):
+        sid = ctypes.create_string_buffer(_SID_BUFFER_SIZE)
+        if not advapi.CopySid(_SID_BUFFER_SIZE, sid, ctypes.c_void_p(user.User.Sid)):
             raise _win_error("CopySid", ctypes.get_last_error())
-        return sid.raw[: library.GetLengthSid(sid)]
+        return sid.raw[: advapi.GetLengthSid(sid)]
     finally:
-        library.CloseHandle(token)
+        kernel.CloseHandle(token)
 
 
 def _well_known_sid(library, kind: int) -> bytes:
@@ -119,16 +126,11 @@ def apply_owner_only_dacl(file_descriptor: int) -> None:
     the freshly created temp file before writing any secret material.
     """
     library = _advapi32()
-    library.CopySid.argtypes = [wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
-    library.CopySid.restype = wintypes.BOOL
-    library.GetLengthSid.argtypes = [ctypes.c_void_p]
-    library.GetLengthSid.restype = wintypes.DWORD
-
     acl = ctypes.create_string_buffer(_ACL_BUFFER_SIZE)
     if not library.InitializeAcl(acl, len(acl), _ACL_REVISION):
         raise _win_error("InitializeAcl", ctypes.get_last_error())
     for sid in (
-        _current_user_sid(library),
+        _current_user_sid(library, _kernel32()),
         _well_known_sid(library, _WIN_LOCAL_SYSTEM_SID),
         _well_known_sid(library, _WIN_BUILTIN_ADMINISTRATORS_SID),
     ):
