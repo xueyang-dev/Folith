@@ -8834,7 +8834,7 @@ def _write_terminal_runtime_state(job_id, *, what, **changes):
         return None
 
 
-def _runtime_replace_sharing_violation(exc) -> bool:
+def _runtime_replace_sharing_violation(exc, *, platform_name=None) -> bool:
     """True when a Windows replace failed for a reason that a retry can clear.
 
     ``winerror`` 5 (access denied), 32 (in use by another process) and 33 (lock
@@ -8846,7 +8846,7 @@ def _runtime_replace_sharing_violation(exc) -> bool:
     condition in ``update_runtime_state``, and the state-machine work needs it
     in more places than one.
     """
-    return (os.name == "nt"
+    return ((platform_name or os.name) == "nt"
             and getattr(exc, "winerror", None) in {5, 32, 33})
 
 

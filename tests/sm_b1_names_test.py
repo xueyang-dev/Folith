@@ -51,23 +51,25 @@ class _Sharing(OSError):
 
 
 @pytest.mark.parametrize("winerror", [5, 32, 33])
-def test_retryable_winerrors_are_classified(winerror, monkeypatch):
-    monkeypatch.setattr(core.os, "name", "nt", raising=False)
-    assert core._runtime_replace_sharing_violation(_Sharing(winerror)) is True
+def test_retryable_winerrors_are_classified(winerror):
+    # Pass the platform explicitly: patching the *global* ``os.name`` would make
+    # ``pathlib`` hand out WindowsPath on POSIX and poison the rest of the job.
+    assert core._runtime_replace_sharing_violation(
+        _Sharing(winerror), platform_name="nt") is True
 
 
 @pytest.mark.parametrize("winerror", [2, 3, 87, None])
-def test_other_errors_are_not_retryable(winerror, monkeypatch):
-    monkeypatch.setattr(core.os, "name", "nt", raising=False)
-    assert core._runtime_replace_sharing_violation(_Sharing(winerror)) is False
+def test_other_errors_are_not_retryable(winerror):
+    assert core._runtime_replace_sharing_violation(
+        _Sharing(winerror), platform_name="nt") is False
 
 
 def test_non_windows_is_never_retryable():
     """On POSIX the same errno must raise — a lost write is never "fine" there."""
-    monkeypatch_name = core.os.name
-    assert monkeypatch_name != "nt" or True  # documented only on a POSIX runner
-    if core.os.name != "nt":
-        assert core._runtime_replace_sharing_violation(_Sharing(32)) is False
+    assert core._runtime_replace_sharing_violation(
+        _Sharing(32), platform_name="posix") is False
+    assert core._runtime_replace_sharing_violation(
+        _Sharing(5), platform_name="darwin") is False
 
 
 # --- 3. the receipt type cannot launder a failed write ----------------------
