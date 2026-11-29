@@ -19,6 +19,8 @@ from packaging.version import InvalidVersion, Version
 import zipfile
 from pathlib import Path
 
+from folith import model_roles as _model_roles
+
 from folith.desktop import paths as desktop_paths
 
 from . import adapter, platform_ui
@@ -170,6 +172,13 @@ _EXPORT_CLEANED_BASENAMES = frozenset({
     "state.json", "runtime_state.json", "events.jsonl", "runtime_events.jsonl",
     "document_synopsis.json",
 })
+#: CX-36 §2: a frozen delivery manifest is *not* rewritten.  Its bytes are
+#: covered by the sibling ``snapshot_manifest.json`` (``assets[].size`` /
+#: ``sha256`` / ``artifact_hashes``), so rewriting it inside the backup makes
+#: the restored snapshot fail its integrity check and the frozen delivery export
+#: fail with it.  A 0.8.3 snapshot may therefore still carry the endpoint URL
+#: that was current when it was frozen; the backup README says so (#645 收窄为
+#: 「只修新写入路径 + 披露旧数据残留」，旧快照清理进 0.8.5).
 
 
 #: CX-12 §2：旧事件日志是追加式，末行可能写了一半（JSON 不完整）。解析失败
@@ -410,6 +419,56 @@ def _scrub_strings(value, secrets, changed):
     return value
 
 
+#: CX-37 §2: directory name of a frozen delivery snapshot.
+_DELIVERY_SNAPSHOT_DIR = "delivery_snapshots"
+
+
+def _frozen_version_key(relative) -> tuple:
+    """``(job, version)`` for a member inside ``delivery_snapshots/<version>/``."""
+    parts = getattr(relative, "parts", ())
+    try:
+        index = parts.index(_DELIVERY_SNAPSHOT_DIR)
+    except ValueError:
+        return ()
+    if len(parts) < index + 3:
+        return ()
+    return (parts[:index], parts[index + 1])
+
+
+def _version_carries_a_live_secret(files, secrets) -> bool:
+    """Read-only check: does any file of this frozen version hold a live secret?
+
+    The version is shipped verbatim (its manifest digests cover the bytes), so a
+    value that is *still configured* cannot be scrubbed from it without breaking
+    the restored snapshot.  One hit therefore drops the whole version.
+    """
+    needles = [str(secret) for secret in secrets
+               if len(str(secret)) >= _EXPORT_MIN_SCRUB_LEN]
+    if not needles:
+        return False
+    for path in files:
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            continue
+        for needle in needles:
+            if needle.encode("utf-8") in payload:
+                return True
+    return False
+
+
+def _is_frozen_snapshot_asset(relative) -> bool:
+    """True for a member inside ``delivery_snapshots/<version>/…``.
+
+    Those bytes are digests in the sibling ``snapshot_manifest.json``; rewriting
+    any of them (even to remove a credential) breaks the restored snapshot's
+    integrity check, so the backup ships them verbatim and the README discloses
+    the residual.
+    """
+    parts = getattr(relative, "parts", ())
+    return _DELIVERY_SNAPSHOT_DIR in parts
+
+
 def _scrub_export_credentials(name: str, payload: bytes,
                               secrets: list[str]) -> bytes:
     """CX-21: precise by-value scrubbing of long credentials, structure-preserving.
@@ -532,6 +591,30 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
     except (UnicodeDecodeError, ValueError):
         return payload
     if name == "state.json":
+        # CX-34: 0.8.3 wrote the raw endpoint into the role copies; #637 cleans
+        # new ones, but an upgraded task keeps the old bytes.  Clean them on the
+        # way out so a backup taken after an upgrade is still credential-free.
+        if isinstance(data, dict):
+            pipeline = data.get("pipeline_config")
+            if isinstance(pipeline, dict):
+                _model_roles.scrub_connection_copies(pipeline)
+            # 0.8.3 wrote its role copies at the TOP level as well
+            # (``translator_config`` / ``reviewer_config`` /
+            # ``understanding_runtime_config``); an upgraded task keeps those
+            # bytes, so the export cleans them too.
+            _model_roles.scrub_connection_copies(
+                data, roles=("translator_config", "reviewer_config",
+                             "understanding_runtime_config"))
+            _model_roles.scrub_role_copy(data.get("auxiliary_config"))
+            # CX-35: an OCR connection choice records ``provider|base_url`` ids;
+            # 0.8.4 before this fix wrote the raw endpoint there.
+            choice = None
+            if isinstance(pipeline, dict):
+                choice = pipeline.get("ocr_online_choice")
+            if isinstance(choice, dict):
+                for key in ("pinned", "current"):
+                    if isinstance(choice.get(key), str):
+                        choice[key] = _model_roles.scrub_endpoint_identity(choice[key])
         for failure in data.get("translation_failures") or ():
             if isinstance(failure, dict) and failure.get("reason"):
                 failure["reason"] = EXPORT_CLEANED_ERROR_TEXT
@@ -546,6 +629,9 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
         if data.get("warning"):
             data["warning"] = EXPORT_CLEANED_ERROR_TEXT
     elif name == "runtime_state.json" and isinstance(data, dict):
+        # CX-34: a state file written before this release keeps the raw URL in
+        # ``worker_connection``; the export must not carry those credentials.
+        _model_roles.scrub_connection_copies(data.get("worker_connection"))
         error = data.get("error")
         if isinstance(error, dict) and error.get("message"):
             error["message"] = EXPORT_CLEANED_ERROR_TEXT
@@ -571,28 +657,100 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
         raise adapter.AdapterError("备份包不能放在数据目录里面。")
     files = 0
     secrets = _known_export_secrets()
+    # CX-38 §2: a frozen version is shipped byte-for-byte, so a still-configured
+    # credential inside it cannot be removed without breaking its manifest.  Drop
+    # such a version as a whole and say so, rather than shipping the secret.
+    #
+    # CX-39 §2: the check and the archive share this single enumeration.  The
+    # settings window is modeless and a version is published by renaming a
+    # directory, so a second walk could archive a version that was never
+    # inspected; a version frozen after this scan simply stays out of this backup
+    # (the README says so).
+    candidates: list = []
+    versions: dict = {}
+    for candidate in sorted(root.rglob("*")):
+        if not candidate.is_file():
+            continue
+        relative_candidate = candidate.relative_to(root)
+        if not all(map(_exported, relative_candidate.parts)):
+            continue
+        candidates.append((candidate, relative_candidate))
+        key = _frozen_version_key(relative_candidate)
+        if key:
+            versions.setdefault(key, []).append(candidate)
+    skipped_versions = sorted(
+        {key: paths for key, paths in versions.items()
+         if _version_carries_a_live_secret(paths, secrets)}.items())
+    skipped_labels = [
+        "/".join(key[0][-1:] + key[1:]) for key, _paths in skipped_versions]
+    skipped_keys = {key for key, _paths in skipped_versions}
     partial = target.with_name(target.name + ".partial")
     with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or not all(map(_exported, path.relative_to(root).parts)):
-                continue
-            member = Path("Folith-data") / path.relative_to(root)
+        for path, relative in candidates:
+            member = Path("Folith-data") / relative
             # CX-11 §2：任务错误字段在导出副本里替换为占位符（原文件不动）。
             # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
             # scope、语义单元、警告、标注错误、概要等所有字段。
+            if _frozen_version_key(relative) in skipped_keys:
+                continue
+            if _is_frozen_snapshot_asset(relative):
+                # CX-37 §2: a frozen delivery asset is covered by its sibling
+                # snapshot_manifest.json (size/sha256/artifact_hashes).  Both
+                # cleanup layers below rewrite bytes, so an asset that happened
+                # to contain a known value would stop matching its digest and the
+                # restored snapshot would fail to export — including the second,
+                # value-based layer, which is why this check sits above it.
+                archive.writestr(member.as_posix(), path.read_bytes())
+                files += 1
+                continue
             cleaned = _clean_export_member(path.name, path.read_bytes())
             cleaned = _scrub_export_credentials(path.name, cleaned, secrets)
             archive.writestr(member.as_posix(), cleaned)
             files += 1
+        skipped_text = ("、".join(skipped_labels) if skipped_labels else "无")
         archive.writestr("Folith-data/README.txt", (
             "Folith 数据备份（私有备份：包含文档、译文、术语与记忆等数据）。\n"
-            "不含 API 密钥：模型与视觉连接的配置文件、以及可能记录了服务商原始回包的\n"
-            "取证文件都不会打包；在新机器上恢复后，需要在设置里重新填写模型连接与视觉连接。\n"
+            "备份属于私有数据，请勿外传。\n"
+            "\n"
+            "【Folith data backup — private, do not share】\n"
+            "0.8.4 起新写入的连接签名与辅助诊断不再记录 URL 中的凭据；导出会清理任务\n"
+            "状态和运行状态里的连接地址副本。连接配置文件与原始取证文件不打包，恢复后\n"
+            "需在设置里重新填写连接。\n"
+            "Since 0.8.4, newly written connection signatures and auxiliary diagnostics no\n"
+            "longer record credentials embedded in a URL, and the export cleans the address\n"
+            "copies in task/runtime state. Connection config files and raw provider replies\n"
+            "are not packed; re-enter connections after restoring.\n"
+            "\n"
+            "以下内容可能仍含历史值 / Still may contain historical values:\n"
+            "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。纳入本包的\n"
+            "  冻结版本按原样打包（含 0.8.4 新冻结的），其中的正文与证据原样保留。\n"
+            "  0.8.3 frozen delivery snapshots may contain the full connection URL and its\n"
+            "  credentials; a frozen version included here is packed verbatim (0.8.4 ones\n"
+            "  included), keeping its body and evidence as they are.\n"
+            "· 打包前会对每个冻结版本做一次检测：以原文字面出现的较长已知密钥命中时，\n"
+            "  该版本整版不打进本包。检测是尽力而为——短密钥、经 JSON 转义或压缩的内容\n"
+            "  可能检测不到。Before packing, each frozen version is checked for a longer\n"
+            "  known secret appearing literally; a hit drops that version from this backup.\n"
+            "  The check is best-effort: short secrets, JSON-escaped or compressed content\n"
+            "  may go undetected.\n"
+            "· 备份开始后新冻结的版本不在本包内。A version frozen after this backup\n"
+            "  started is not included.\n"
+            "· 0.8.4 之前写入的运行事件、事件标识、阶段标签、画像警告和知识反馈失败记录\n"
+            "  可能仍含请求 ID；新的画像和知识反馈失败不再记录请求 ID。Pre-0.8.4 runtime\n"
+            "  events, event keys, phase labels, profile warnings and knowledge-feedback\n"
+            "  failures may still carry a request id; new profile and knowledge-feedback\n"
+            "  failures no longer record one.\n"
+            "这些旧数据的清理在 0.8.5。That cleanup is scheduled for 0.8.5.\n"
+            "\n"
+            f"未打包 / Not packed: 含当前使用中密钥的冻结交付快照版本 / frozen delivery\n"
+            f"snapshot versions holding a live credential — {skipped_text}\n"
+            "\n"
             "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
             "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
             "（设置的「存储」页会显示当前数据目录的位置）。\n"))
     partial.replace(target)
-    return {"path": str(target), "files": files, "bytes": target.stat().st_size}
+    return {"path": str(target), "files": files, "bytes": target.stat().st_size,
+            "skipped_snapshot_versions": skipped_labels}
 
 
 # ----- 关于 ---------------------------------------------------------------------
