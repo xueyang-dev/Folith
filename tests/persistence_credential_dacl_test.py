@@ -42,9 +42,6 @@ def _windows_sddl(path: pathlib.Path) -> str:
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
         ctypes.POINTER(ctypes.c_wchar_p), ctypes.POINTER(wintypes.DWORD)]
     advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
-    advapi32.LocalFree.argtypes = [ctypes.c_void_p]
-    advapi32.LocalFree.restype = ctypes.c_void_p
-
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -52,6 +49,8 @@ def _windows_sddl(path: pathlib.Path) -> str:
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
 
     handle = kernel32.CreateFileW(
         str(path), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0, None)
@@ -70,9 +69,11 @@ def _windows_sddl(path: pathlib.Path) -> str:
             if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     descriptor, 1, info, ctypes.byref(text), None):
                 raise OSError(ctypes.get_last_error(), "SDDL conversion failed")
-            return text.value or ""
+            sddl = text.value or ""
+            kernel32.LocalFree(text)
+            return sddl
         finally:
-            advapi32.LocalFree(descriptor)
+            kernel32.LocalFree(descriptor)
     finally:
         kernel32.CloseHandle(handle)
 
