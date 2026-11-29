@@ -6,15 +6,16 @@ Behaviour is unchanged: these are the same methods, on a mixin base of
 from __future__ import annotations
 
 import time
+
+
+def _window_module():
+    from . import window
+    return window
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog
 
-from . import adapter, i18n, import_wizard
-from .bootstrap import automation as _automation
+from . import i18n
 
-HOME_REFRESH_SECONDS = 5
-DELTA_PROJECTION_SECONDS = 5.0
 
 
 class _WorkbenchPollMixin:
@@ -26,14 +27,14 @@ class _WorkbenchPollMixin:
             self._poll_workbench()
         else:
             self._home_counter += 1
-            if self._home_counter >= HOME_REFRESH_SECONDS:
+            if self._home_counter >= _window_module().HOME_REFRESH_SECONDS:
                 self._home_counter = 0
                 self._refresh_home_async()
                 self.refresh_pending_badge()
 
     @staticmethod
     def _state_started(state: dict) -> bool:
-        """任务是否已经开始——与 ``adapter.task_started`` 同一条规则。
+        """任务是否已经开始——与 ``_window_module().adapter.task_started`` 同一条规则。
 
         这里用**已经读到内存的 state** 判断，避免为每次后台轮询多读一次磁盘。
         """
@@ -71,7 +72,7 @@ class _WorkbenchPollMixin:
                 return
             self._failure(i18n.tr('智能画像未完成'), message, detail, job_id=job_id)
 
-        self.runner.submit(adapter.quick_style_profile, job_id, self.config,
+        self.runner.submit(_window_module().adapter.quick_style_profile, job_id, self.config,
                            on_done=done, on_error=failed, label="style-profile")
 
     def open_import_wizard(self) -> None:
@@ -91,12 +92,12 @@ class _WorkbenchPollMixin:
           里记一笔，用户会以为关闭就是取消。提示走任务库状态行 + 现有通知，
           不新造界面。
         """
-        if import_wizard.imports_in_progress():
+        if _window_module().import_wizard.imports_in_progress():
             self._notice(
                 i18n.tr('上一次导入仍在后台进行，请等它完成后再打开导入向导。'),
                 task=False)
             return
-        dialog = import_wizard.ImportWizardDialog(self)
+        dialog = _window_module().import_wizard.ImportWizardDialog(self)
         try:
             dialog.exec()
         finally:
@@ -115,17 +116,17 @@ class _WorkbenchPollMixin:
         if not job_id:
             return
         if not path:
-            if _automation():
+            if _window_module()._automation():
                 self._notice(i18n.tr('添加术语库：自动化运行不打开系统面板，请直接提供文件路径。'))
                 return
-            path, _ = QFileDialog.getOpenFileName(
+            path, _ = _window_module().QFileDialog.getOpenFileName(
                 self, i18n.tr('选择术语库文件'), str(Path.home()),
                 i18n.tr('术语库与翻译记忆 (*.xlsx *.csv *.tbx *.tmx)'))
             if not path:
                 return
         try:
-            result = adapter.attach_termbase(job_id, path)
-        except adapter.AdapterError as exc:
+            result = _window_module().adapter.attach_termbase(job_id, path)
+        except _window_module().adapter.AdapterError as exc:
             self._failure(i18n.tr('无法添加术语库'), str(exc))
             return
         if result["kind"] == "tm":
@@ -142,17 +143,17 @@ class _WorkbenchPollMixin:
         if not job_id:
             return
         if not paths:
-            if _automation():
+            if _window_module()._automation():
                 self._notice(i18n.tr('添加参考资料：自动化运行不打开系统面板，请直接提供文件路径。'))
                 return
-            paths, _ = QFileDialog.getOpenFileNames(
+            paths, _ = _window_module().QFileDialog.getOpenFileNames(
                 self, i18n.tr('选择参考资料'), str(Path.home()),
                 i18n.tr('参考资料 (*.pdf *.docx *.md *.markdown *.txt *.bib *.ris *.json)'))
             if not paths:
                 return
         try:
-            result = adapter.attach_literature(job_id, list(paths))
-        except adapter.AdapterError as exc:
+            result = _window_module().adapter.attach_literature(job_id, list(paths))
+        except _window_module().adapter.AdapterError as exc:
             self._failure(i18n.tr('无法添加参考资料'), str(exc))
             return
         message = i18n.tr('已添加 {v0} 条参考资料来源。', v0=result["count"])
@@ -166,8 +167,8 @@ class _WorkbenchPollMixin:
         if not job_id:
             return
         try:
-            adapter.remove_literature(job_id)
-        except adapter.AdapterError as exc:
+            _window_module().adapter.remove_literature(job_id)
+        except _window_module().adapter.AdapterError as exc:
             self._failure(i18n.tr('无法移除参考资料'), str(exc))
             return
         self._notice(i18n.tr('已移除参考资料。'))
@@ -178,8 +179,8 @@ class _WorkbenchPollMixin:
         if not job_id:
             return
         try:
-            adapter.remove_termbase(job_id)
-        except adapter.AdapterError as exc:
+            _window_module().adapter.remove_termbase(job_id)
+        except _window_module().adapter.AdapterError as exc:
             self._failure(i18n.tr('无法移除术语库'), str(exc))
             return
         self._notice(i18n.tr('已移除术语库。'))
@@ -198,9 +199,9 @@ class _WorkbenchPollMixin:
             self.workbench.set_setup(None)
             return
         if not self._setup_choices_loaded:
-            self.workbench.set_setup_choices(adapter.setup_choices())
+            self.workbench.set_setup_choices(_window_module().adapter.setup_choices())
             self._setup_choices_loaded = True
-        self.workbench.set_setup(adapter.task_setup_view(self.config, job_id, state))
+        self.workbench.set_setup(_window_module().adapter.task_setup_view(self.config, job_id, state))
         self.workbench.setup_panel.set_connection_problem(self.config.connection_problem())
         self._auto_style_profile(job_id)
 
@@ -210,7 +211,7 @@ class _WorkbenchPollMixin:
         只在模型连接可用时做、每个任务在本次运行里只做一次（抽样最多识别前 3 页，
         费用有上限）；脚本化运行不自动调用模型。结果由用户在「准备」页确认或修改。
         """
-        if job_id in self._auto_profiled or _automation():
+        if job_id in self._auto_profiled or _window_module()._automation():
             return
         if self.config.connection_problem():
             return
@@ -220,12 +221,12 @@ class _WorkbenchPollMixin:
     def _workbench_models_key(self, job_id: str, signature: str) -> tuple:
         """Inputs that can change independently of the translation snapshot."""
         try:
-            stat = adapter.core.runtime_state_path(job_id).stat()
+            stat = _window_module().adapter.core.runtime_state_path(job_id).stat()
             runtime_signature = (stat.st_mtime_ns, stat.st_size)
         except OSError:
             runtime_signature = None
-        return (job_id, signature, runtime_signature, adapter.drafts_signature(job_id),
-                adapter.activity_signature(job_id), self.workbench.terms_open())
+        return (job_id, signature, runtime_signature, _window_module().adapter.drafts_signature(job_id),
+                _window_module().adapter.activity_signature(job_id), self.workbench.terms_open())
 
     # ================= workbench polling: incremental vs whole-state =================
     def _poll_workbench(self) -> None:
@@ -265,7 +266,7 @@ class _WorkbenchPollMixin:
     # -- incremental path -------------------------------------------------
     def _delta_ready(self, job_id: str) -> bool:
         """Whether this job can be polled incrementally right now."""
-        if not adapter.delta_enabled():
+        if not _window_module().adapter.delta_enabled():
             return False
         if self._delta_legacy_job == job_id:
             return False
@@ -279,10 +280,10 @@ class _WorkbenchPollMixin:
         if not state:
             return False
         try:
-            feed = adapter.new_delta_feed(job_id)
-            model = adapter.new_workbench_model()
-            drafts = adapter.load_drafts(job_id)
-            adapter.reset_workbench_model(model, state, drafts)
+            feed = _window_module().adapter.new_delta_feed(job_id)
+            model = _window_module().adapter.new_workbench_model()
+            drafts = _window_module().adapter.load_drafts(job_id)
+            _window_module().adapter.reset_workbench_model(model, state, drafts)
             cursor = int(state.get("journal_cursor") or 0)
             feed.start(cursor_seq=cursor)
         except Exception as exc:  # noqa: BLE001 - the legacy path must keep working
@@ -322,10 +323,10 @@ class _WorkbenchPollMixin:
             cached_state = self._cached_state
             try:
                 result = feed.poll(previous_pair=model.previous_pair,
-                                   worker_active=adapter.job_is_alive(job_id))
-                runtime = adapter.runtime_view(job_id, cached_state)
-                drafts = (adapter.load_drafts(job_id)
-                          if isinstance(result, adapter.DeltaBatch) else None)
+                                   worker_active=_window_module().adapter.job_is_alive(job_id))
+                runtime = _window_module().adapter.runtime_view(job_id, cached_state)
+                drafts = (_window_module().adapter.load_drafts(job_id)
+                          if isinstance(result, _window_module().adapter.DeltaBatch) else None)
             except Exception as exc:  # noqa: BLE001 - fall back, never break the UI
                 self._log(f"workbench delta first poll failed: {type(exc).__name__}: {exc}")
                 self._resync_from_full(job_id)
@@ -333,15 +334,15 @@ class _WorkbenchPollMixin:
             self._apply_feed_result(job_id, result, runtime, drafts)
             return
         self._state_load_in_flight = True
-        worker_active = adapter.job_is_alive(job_id)
+        worker_active = _window_module().adapter.job_is_alive(job_id)
         cached_state = self._cached_state
 
         def read():
             result = feed.poll(previous_pair=model.previous_pair,
                                worker_active=worker_active)
-            runtime = adapter.runtime_view(job_id, cached_state)
-            drafts = (adapter.load_drafts(job_id)
-                      if isinstance(result, adapter.DeltaBatch) else None)
+            runtime = _window_module().adapter.runtime_view(job_id, cached_state)
+            drafts = (_window_module().adapter.load_drafts(job_id)
+                      if isinstance(result, _window_module().adapter.DeltaBatch) else None)
             return result, runtime, drafts
 
         def done(payload) -> None:
@@ -363,17 +364,17 @@ class _WorkbenchPollMixin:
     def _apply_feed_result(self, job_id: str, result, runtime: dict,
                            drafts: dict | None) -> None:
         """React to one fed result: delta, idle tick, or whole-state fallback."""
-        if isinstance(result, adapter.DeltaIdle):
+        if isinstance(result, _window_module().adapter.DeltaIdle):
             self.workbench.apply_runtime(runtime)
             self._sync_menu_state()
             self._maybe_slow_projection(job_id, ())
             return
-        if isinstance(result, adapter.DeltaBatch):
+        if isinstance(result, _window_module().adapter.DeltaBatch):
             if int(result.seq) <= self._delta_applied_seq:
                 return                      # stale read: never go backwards
             try:
-                applied = adapter.apply_workbench_delta(self._delta_model, result, drafts)
-            except adapter.WorkbenchNeedResync as exc:
+                applied = _window_module().adapter.apply_workbench_delta(self._delta_model, result, drafts)
+            except _window_module().adapter.WorkbenchNeedResync as exc:
                 self._log(f"workbench delta resync ({exc.reason})")
                 self._resync_from_full(job_id)
                 return
@@ -385,7 +386,7 @@ class _WorkbenchPollMixin:
                 self._resync_from_full(job_id)
                 return
             self._delta_applied_seq = int(result.seq)
-            counts = adapter.document_counts(self._delta_model)
+            counts = _window_module().adapter.document_counts(self._delta_model)
             changed = self.workbench.apply_delta(
                 job_id, applied.rows, list(applied.positions), counts=counts,
                 runtime=runtime, domains=applied.domains or result.domains,
@@ -399,7 +400,7 @@ class _WorkbenchPollMixin:
                 job_id, applied.domains or result.domains,
                 runtime=runtime, force_terminal=True)
             return
-        if isinstance(result, adapter.DeltaSnapshotChanged):
+        if isinstance(result, _window_module().adapter.DeltaSnapshotChanged):
             if result.worker_active:
                 # The pipeline still owns the task: its snapshot is its own
                 # compaction of records we have already applied (an external
@@ -411,12 +412,12 @@ class _WorkbenchPollMixin:
                 # A write that never reaches the journal (stage switch, glossary
                 # freeze) is not lost by returning: the slow projection reloads
                 # the authoritative state on its own cadence, so it lands within
-                # DELTA_PROJECTION_SECONDS.  See _maybe_slow_projection().
+                # _window_module().DELTA_PROJECTION_SECONDS.  See _maybe_slow_projection().
                 return
             self._log("workbench snapshot resync (no live worker)")
             self._resync_from_full(job_id)
             return
-        if isinstance(result, adapter.DeltaResyncRequired):
+        if isinstance(result, _window_module().adapter.DeltaResyncRequired):
             if result.permanent:
                 self._delta_legacy_job = job_id
                 self._log(f"workbench delta permanently disabled: {result.reason}")
@@ -424,7 +425,7 @@ class _WorkbenchPollMixin:
                 self._log(f"workbench delta resync: {result.reason}")
             self._resync_from_full(job_id)
             return
-        if isinstance(result, adapter.DeltaLegacyMode):
+        if isinstance(result, _window_module().adapter.DeltaLegacyMode):
             self._delta_legacy_job = job_id
             self._resync_from_full(job_id)
             return
@@ -448,7 +449,7 @@ class _WorkbenchPollMixin:
         if self._repoll_pending:
             return
         try:
-            current = adapter.state_signature(job_id)
+            current = _window_module().adapter.state_signature(job_id)
         except Exception:  # noqa: BLE001 - a failed stat must not break the UI
             return
         if current == signature:
@@ -484,7 +485,7 @@ class _WorkbenchPollMixin:
                 "details", "activity"}
         due = (bool(slow & set(domains or ())) or terminal_change
                or self._delivery_cache.due(job_id)
-               or time.monotonic() - self._delta_projection_at >= DELTA_PROJECTION_SECONDS)
+               or time.monotonic() - self._delta_projection_at >= _window_module().DELTA_PROJECTION_SECONDS)
         if not due:
             return
         self._delta_projection_in_flight = True
@@ -496,16 +497,16 @@ class _WorkbenchPollMixin:
         refresh_delivery = terminal_change
 
         def read():
-            state = adapter.load_state(job_id)
+            state = _window_module().adapter.load_state(job_id)
             if not state:
                 return None
-            models = adapter.workbench_models(
+            models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
             models["delivery"] = self._delivery_cache.refresh(
                 job_id, self.config, state)
             # Signature observed *with* the state, so a write that lands while
             # the projection is being prepared is detected on `done`.
-            return state, models, adapter.state_signature(job_id)
+            return state, models, _window_module().adapter.state_signature(job_id)
 
         def done(payload) -> None:
             self._delta_projection_in_flight = False
@@ -519,14 +520,14 @@ class _WorkbenchPollMixin:
             self._cached_models = (state, models)
             self._cached_models_key = self._workbench_models_key(
                 job_id, self._cached_signature)
-            runtime_view = models.get("runtime") or adapter.runtime_view(job_id, state)
+            runtime_view = models.get("runtime") or _window_module().adapter.runtime_view(job_id, state)
             snapshots = models.get("snapshots") or []
             self._last_runtime_status = str(runtime_view.get("status") or "")
             # A start that only exists in state.json (``p1_done``,
             # ``source_paras``: neither reaches the journal) lands here and
             # nowhere else, and ``_task_started()`` reads the setup view.  Only a
             # real transition pays for this: the slow cadence must not rebuild
-            # the prepare sheet every DELTA_PROJECTION_SECONDS.
+            # the prepare sheet every _window_module().DELTA_PROJECTION_SECONDS.
             if self._state_started(state) != self.workbench.task_started():
                 self._load_setup(job_id, state)
             self.workbench.apply_projection(
@@ -563,7 +564,7 @@ class _WorkbenchPollMixin:
         job_id = self._current_job_id
         if not job_id or self._state_load_in_flight:
             return
-        signature = adapter.state_signature(job_id)
+        signature = _window_module().adapter.state_signature(job_id)
         models_key = self._workbench_models_key(job_id, signature)
         cached_state = self._cached_state
         if (signature == self._cached_signature
@@ -582,10 +583,10 @@ class _WorkbenchPollMixin:
 
         def read():
             state = (cached_state if signature == cached_at_start
-                     else adapter.load_state(job_id))
+                     else _window_module().adapter.load_state(job_id))
             if not state:
                 return state, None
-            models = adapter.workbench_models(
+            models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
             # The delivery preview walks the whole document, the most expensive
             # projection: it refreshes on its own cadence and the other polls
