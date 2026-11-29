@@ -60,7 +60,7 @@ def _windows_sddl(path: pathlib.Path) -> str:
     advapi32.GetSecurityInfo.restype = wintypes.DWORD
     advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-        ctypes.POINTER(ctypes.c_wchar_p), ctypes.POINTER(wintypes.DWORD)]
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
     advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.argtypes = [
@@ -82,14 +82,16 @@ def _windows_sddl(path: pathlib.Path) -> str:
         info = 0x1 | 0x4
         error = advapi32.GetSecurityInfo(
             handle, 1, info, None, None, None, ctypes.byref(descriptor))
-        if error:
-            raise OSError(error, "GetSecurityInfo failed")
+        if error or not descriptor.value:
+            raise OSError(error or 5, "GetSecurityInfo failed")
         try:
-            text = ctypes.c_wchar_p()
+            text = ctypes.c_void_p()
             if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     descriptor, 1, info, ctypes.byref(text), None):
                 raise OSError(ctypes.get_last_error(), "SDDL conversion failed")
-            sddl = text.value or ""
+            if not text.value:
+                raise OSError("SDDL conversion returned an empty string")
+            sddl = ctypes.wstring_at(text.value)
             kernel32.LocalFree(text)
             return sddl
         finally:
