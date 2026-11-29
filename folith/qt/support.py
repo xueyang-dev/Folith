@@ -423,6 +423,40 @@ def _scrub_strings(value, secrets, changed):
 _DELIVERY_SNAPSHOT_DIR = "delivery_snapshots"
 
 
+def _frozen_version_key(relative) -> tuple:
+    """``(job, version)`` for a member inside ``delivery_snapshots/<version>/``."""
+    parts = getattr(relative, "parts", ())
+    try:
+        index = parts.index(_DELIVERY_SNAPSHOT_DIR)
+    except ValueError:
+        return ()
+    if len(parts) < index + 3:
+        return ()
+    return (parts[:index], parts[index + 1])
+
+
+def _version_carries_a_live_secret(files, secrets) -> bool:
+    """Read-only check: does any file of this frozen version hold a live secret?
+
+    The version is shipped verbatim (its manifest digests cover the bytes), so a
+    value that is *still configured* cannot be scrubbed from it without breaking
+    the restored snapshot.  One hit therefore drops the whole version.
+    """
+    needles = [str(secret) for secret in secrets
+               if len(str(secret)) >= _EXPORT_MIN_SCRUB_LEN]
+    if not needles:
+        return False
+    for path in files:
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            continue
+        for needle in needles:
+            if needle.encode("utf-8") in payload:
+                return True
+    return False
+
+
 def _is_frozen_snapshot_asset(relative) -> bool:
     """True for a member inside ``delivery_snapshots/<version>/…``.
 
@@ -623,6 +657,25 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
         raise adapter.AdapterError("备份包不能放在数据目录里面。")
     files = 0
     secrets = _known_export_secrets()
+    # CX-38 §2: a frozen version is shipped byte-for-byte, so a still-configured
+    # credential inside it cannot be removed without breaking its manifest.  Drop
+    # such a version as a whole and say so, rather than shipping the secret.
+    versions: dict = {}
+    for candidate in sorted(root.rglob("*")):
+        if not candidate.is_file():
+            continue
+        relative_candidate = candidate.relative_to(root)
+        if not all(map(_exported, relative_candidate.parts)):
+            continue
+        key = _frozen_version_key(relative_candidate)
+        if key:
+            versions.setdefault(key, []).append(candidate)
+    skipped_versions = sorted(
+        {key: paths for key, paths in versions.items()
+         if _version_carries_a_live_secret(paths, secrets)}.items())
+    skipped_labels = [
+        "/".join(key[0][-1:] + key[1:]) for key, _paths in skipped_versions]
+    skipped_keys = {key for key, _paths in skipped_versions}
     partial = target.with_name(target.name + ".partial")
     with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(root.rglob("*")):
@@ -633,6 +686,8 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
             # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
             # scope、语义单元、警告、标注错误、概要等所有字段。
             relative = path.relative_to(root)
+            if _frozen_version_key(relative) in skipped_keys:
+                continue
             if _is_frozen_snapshot_asset(relative):
                 # CX-37 §2: a frozen delivery asset is covered by its sibling
                 # snapshot_manifest.json (size/sha256/artifact_hashes).  Both
@@ -647,19 +702,41 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
             cleaned = _scrub_export_credentials(path.name, cleaned, secrets)
             archive.writestr(member.as_posix(), cleaned)
             files += 1
+        skipped_text = ("、".join(skipped_labels) if skipped_labels else "无")
         archive.writestr("Folith-data/README.txt", (
             "Folith 数据备份（私有备份：包含文档、译文、术语与记忆等数据）。\n"
             "备份属于私有数据，请勿外传。\n"
-            "0.8.4 起，新写入的连接签名和辅助诊断不再记录 URL 中的凭据；备份导出会清理\n"
-            "任务状态和运行状态里的连接地址副本。模型与视觉连接的配置文件、可能记录了\n"
-            "服务商原始回包的取证文件不会打包；在新机器上恢复后需要在设置里重新填写连接。\n"
-            "以下内容可能仍含历史值：0.8.4 之前写入的运行事件、阶段标签和警告中的请求 ID；\n"
-            "0.8.3 冻结的交付快照（为保证恢复校验，按原样打包）。这些旧数据的清理在 0.8.5。\n"
+            "\n"
+            "【Folith data backup — private, do not share】\n"
+            "0.8.4 起新写入的连接签名与辅助诊断不再记录 URL 中的凭据；导出会清理任务\n"
+            "状态和运行状态里的连接地址副本。连接配置文件与原始取证文件不打包，恢复后\n"
+            "需在设置里重新填写连接。\n"
+            "Since 0.8.4, newly written connection signatures and auxiliary diagnostics no\n"
+            "longer record credentials embedded in a URL, and the export cleans the address\n"
+            "copies in task/runtime state. Connection config files and raw provider replies\n"
+            "are not packed; re-enter connections after restoring.\n"
+            "\n"
+            "以下内容可能仍含历史值 / Still may contain historical values:\n"
+            "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。冻结交付资产\n"
+            "  （含 0.8.4 新冻结的）按原样保留其中的正文与证据；若含当前使用中的密钥，\n"
+            "  该版本整版不打包。0.8.3 frozen delivery snapshots may contain the full\n"
+            "  connection URL and its credentials; frozen assets (0.8.4 ones included) keep\n"
+            "  their body and evidence verbatim, and a version holding a live credential is\n"
+            "  dropped as a whole.\n"
+            "· 0.8.4 之前写入的运行事件、事件标识、阶段标签、画像警告和知识反馈失败记录\n"
+            "  可能仍含请求 ID。Pre-0.8.4 runtime events, event keys, phase labels, profile\n"
+            "  warnings and knowledge-feedback failures may still carry a request id.\n"
+            "这些旧数据的清理在 0.8.5。That cleanup is scheduled for 0.8.5.\n"
+            "\n"
+            f"未打包 / Not packed: 含当前使用中密钥的冻结交付快照版本 / frozen delivery\n"
+            f"snapshot versions holding a live credential — {skipped_text}\n"
+            "\n"
             "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
             "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
             "（设置的「存储」页会显示当前数据目录的位置）。\n"))
     partial.replace(target)
-    return {"path": str(target), "files": files, "bytes": target.stat().st_size}
+    return {"path": str(target), "files": files, "bytes": target.stat().st_size,
+            "skipped_snapshot_versions": skipped_labels}
 
 
 # ----- 关于 ---------------------------------------------------------------------

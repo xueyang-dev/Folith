@@ -163,15 +163,19 @@ def has_url_credentials(base_url: str) -> bool:
 
 
 def scrub_endpoint_identity(value: Any) -> str:
-    """Clean URL credentials out of a stored ``provider|base_url`` identity."""
+    """Clean URL credentials out of a stored ``provider|base_url`` identity.
+
+    Only an identity that actually carries a credential is rebuilt.  Running
+    ``public_base_url`` over an ordinary address would normalize an upper-case
+    scheme or drop a trailing empty ``?`` — and a resumed task compares the two
+    recorded ids byte for byte, so an untouched address must come back exactly
+    as it was or the backup would silently break its own recorded choice.
+    """
     text = str(value or "")
     provider, separator, url = text.partition("|")
-    if not separator:
+    if not separator or not has_url_credentials(url):
         return text
-    cleaned = public_base_url(url)
-    if cleaned == url:
-        return text
-    return f"{provider}|{cleaned}"
+    return f"{provider}|{public_base_url(url)}"
 
 
 def public_role_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:

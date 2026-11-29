@@ -24,6 +24,7 @@ import zipfile
 import pytest
 
 import core
+from folith import model_roles
 from folith.engine import ocr_config as ocr_engine
 from folith.qt import support as qt_support
 
@@ -192,36 +193,53 @@ def test_legacy_request_id_is_disclosed_not_rewritten(data_root, tmp_path):
     assert "请求 ID" in readme and "0.8.5" in readme
 
 
-def test_frozen_asset_with_a_live_credential_is_still_shipped_verbatim(
-        data_root, tmp_path, monkeypatch):
-    """CX-37 §2 counter-example: the value-based layer would rewrite the asset.
+def test_credential_free_endpoint_identity_is_not_rewritten(data_root):
+    """CX-38 §1: an address without credentials must survive the export verbatim.
 
-    A 0.8.3 frozen manifest may embed an API key that is *still configured*; a
-    backup that scrubbed that value would change the bytes, so the sibling
-    snapshot_manifest digests no longer match and the restored frozen delivery
-    refuses to export.  Frozen assets therefore bypass both cleanup layers.
+    ``public_base_url`` normalizes an upper-case scheme and drops a trailing
+    empty ``?``; doing that to an ordinary identity would break the recorded OCR
+    choice it is compared against after a restore.
     """
-    live_key = "relay-live-credential-value-0123456789"
-    job = data_root / "job-snap-key"
-    job.mkdir()
-    manifest = json.dumps({
-        "model": "m", "provider": "Custom",
-        "translator": {"provider": "Custom", "model": "m",
-                       "base_url": "https://relay.example/v1",
-                       "api_key": live_key, "configured": True},
-    }, ensure_ascii=False).encode("utf-8")
-    snapshot = _write_frozen_snapshot(job, {"delivery_manifest.json": manifest})
-    (job / "state.json").write_text(json.dumps({"filename": "b.txt"}), encoding="utf-8")
+    assert (model_roles.scrub_endpoint_identity("Custom|HTTPS://vision.example/v1")
+            == "Custom|HTTPS://vision.example/v1")
+    assert (model_roles.scrub_endpoint_identity("Custom|https://vision.example/v1?")
+            == "Custom|https://vision.example/v1?")
+    # A credential-carrying identity is still cleaned.
+    assert (model_roles.scrub_endpoint_identity(f"Custom|{CREDENTIAL_OCR_URL}")
+            == f"Custom|{CREDENTIAL_OCR_CLEAN}")
 
-    # The key is part of the current configuration, so the scrubber knows it.
+
+def test_frozen_version_with_a_live_secret_is_dropped_whole(data_root, tmp_path,
+                                                            monkeypatch):
+    """CX-38 §2: one hit drops the whole version; a clean version still ships."""
+    live_key = "relay-live-credential-value-0123456789"
+    dirty_job = data_root / "job-dirty"
+    clean_job = data_root / "job-clean"
+    for job in (dirty_job, clean_job):
+        job.mkdir()
+        (job / "state.json").write_text(json.dumps({"filename": "b.txt"}),
+                                       encoding="utf-8")
+    # A frozen asset whose body happens to contain the currently configured key.
+    _write_frozen_snapshot(dirty_job, {
+        "bilingual.jsonl": ('{"src":"a","tgt":"b","note":"%s"}\n' % live_key).encode(),
+    })
+    clean_asset = b'{"src":"a","tgt":"b"}\n'
+    _write_frozen_snapshot(clean_job, {"bilingual.jsonl": clean_asset})
     monkeypatch.setattr(qt_support, "_known_export_secrets", lambda: [live_key])
 
     result = qt_support.export_all_data(str(tmp_path / "backup.zip"))
+    assert result["skipped_snapshot_versions"], result
     with zipfile.ZipFile(result["path"]) as archive:
+        names = archive.namelist()
+        readme = archive.read("Folith-data/README.txt").decode("utf-8")
+        # The dirty version is absent, as a whole.
+        assert not any("job-dirty/delivery_snapshots" in name for name in names), names
+        # The clean version is present, byte-identical, digests intact.
         shipped = archive.read(
-            "Folith-data/job-snap-key/delivery_snapshots/v1/delivery_manifest.json")
-    assert shipped == manifest, "a frozen asset must keep its bytes"
+            "Folith-data/job-clean/delivery_snapshots/v1/bilingual.jsonl")
+        assert shipped == clean_asset
     import hashlib
-    snapshot_manifest = json.loads(
-        (snapshot / "snapshot_manifest.json").read_text(encoding="utf-8"))
-    assert hashlib.sha256(shipped).hexdigest() == snapshot_manifest["assets"][0]["sha256"]
+    manifest = json.loads((clean_job / "delivery_snapshots" / "v1" /
+                           "snapshot_manifest.json").read_text(encoding="utf-8"))
+    assert hashlib.sha256(shipped).hexdigest() == manifest["assets"][0]["sha256"]
+    assert "未打包" in readme and "job-dirty" in readme
