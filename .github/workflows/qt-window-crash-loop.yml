@@ -12,14 +12,14 @@ on:
     inputs:
       rounds:
         description: Number of isolated pytest rounds
-        type: number
-        default: 30
+        type: string
+        default: "30"
     workflow_dispatch:
       inputs:
         rounds:
           description: Number of isolated pytest rounds
-          type: number
-          default: 30
+          type: string
+          default: "30"
 
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
       - name: Run isolated crash loop
         run: >-
           python scripts/qt_window_crash_loop.py
-          --rounds ${{ inputs.rounds || 30 }}
+          --rounds ${{ inputs.rounds }}
           --nodes-file shard-1-nodes.txt
       - name: Upload crash-loop evidence
         if: always()

@@ -134,7 +134,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/qt-window-crash-loop.yml
     with:
-      rounds: 30
+      rounds: "30"
 
   windows-risk:
     name: pytest (Windows, persistence/recovery/concurrency)
