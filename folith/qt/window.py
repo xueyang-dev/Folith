@@ -40,6 +40,7 @@ from folith.desktop import single_instance
 from . import i18n, platform_ui, preferences
 from . import xliff_io, reveal_path
 from . import adapter
+from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap
 from . import dialogs
