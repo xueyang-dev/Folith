@@ -8834,7 +8834,6 @@ def _write_terminal_runtime_state(job_id, *, what, **changes):
         return None
 
 
-@_runtime_write_timeout_policy
 def _runtime_replace_sharing_violation(exc) -> bool:
     """True when a Windows replace failed for a reason that a retry can clear.
 
@@ -8851,6 +8850,7 @@ def _runtime_replace_sharing_violation(exc) -> bool:
             and getattr(exc, "winerror", None) in {5, 32, 33})
 
 
+@_runtime_write_timeout_policy
 def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                          event_name=None, event_metadata=None,
                          event_visibility=None, event_category=None,
