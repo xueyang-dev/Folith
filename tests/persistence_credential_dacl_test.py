@@ -122,7 +122,7 @@ def test_dacl_failure_fails_closed_and_cleans_temp(tmp_path, monkeypatch):
     path = tmp_path / "provider_config.json"
     path.write_text('{"api_key": "original"}', encoding="utf-8")
 
-    def broken_dacl(_fd):
+    def broken_dacl(_path):
         raise OSError("simulated DACL failure")
 
     import sys

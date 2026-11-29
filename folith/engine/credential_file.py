@@ -30,7 +30,7 @@ def write_credential_json(path: pathlib.Path, payload: dict) -> None:
         if _WINDOWS:
             # Thin platform boundary; fail closed if the DACL cannot be set.
             from folith.storage.windows_credential_dacl import apply_owner_only_dacl
-            apply_owner_only_dacl(fd)
+            apply_owner_only_dacl(temp)
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             handed_off = True
             handle.write(data)

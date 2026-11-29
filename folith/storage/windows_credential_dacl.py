@@ -78,10 +78,10 @@ def _advapi32():
     library.AddAccessAllowedAce.argtypes = [
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
     library.AddAccessAllowedAce.restype = wintypes.BOOL
-    library.SetSecurityInfo.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+    library.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-    library.SetSecurityInfo.restype = wintypes.DWORD
+    library.SetNamedSecurityInfoW.restype = wintypes.DWORD
     return library
 
 
@@ -118,12 +118,15 @@ def _well_known_sid(library, kind: int) -> bytes:
     return sid.raw[: library.GetLengthSid(sid)]
 
 
-def apply_owner_only_dacl(file_descriptor: int) -> None:
+def apply_owner_only_dacl(path) -> None:
     """Grant full control to this user, SYSTEM and Administrators only.
 
     Inheritance is disabled (SE_DACL_PROTECTED), so a permissive parent such as
     ``Authenticated Users:(M)`` cannot leak into the credential file.  Call on
-    the freshly created temp file before writing any secret material.
+    the freshly created temp file before writing any secret material.  The
+    path-based API is deliberate: the mkstemp descriptor only carries
+    GENERIC_READ|GENERIC_WRITE, while SetSecurityInfo requires WRITE_DAC on the
+    handle; SetNamedSecurityInfoW opens the object with the rights it needs.
     """
     library = _advapi32()
     acl = ctypes.create_string_buffer(_ACL_BUFFER_SIZE)
@@ -137,12 +140,9 @@ def apply_owner_only_dacl(file_descriptor: int) -> None:
         if not library.AddAccessAllowedAce(acl, _ACL_REVISION, _GENERIC_ALL, sid):
             raise _win_error("AddAccessAllowedAce", ctypes.get_last_error())
 
-    import msvcrt
-
-    handle = msvcrt.get_osfhandle(file_descriptor)
-    status = library.SetSecurityInfo(
-        handle, _SE_FILE_OBJECT,
+    status = library.SetNamedSecurityInfoW(
+        str(path), _SE_FILE_OBJECT,
         _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
         None, None, acl, None)
     if status:  # DWORD error code, not a BOOL.
-        raise _win_error("SetSecurityInfo", status)
+        raise _win_error("SetNamedSecurityInfoW", status)
