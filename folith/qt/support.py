@@ -660,6 +660,13 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
     # CX-38 §2: a frozen version is shipped byte-for-byte, so a still-configured
     # credential inside it cannot be removed without breaking its manifest.  Drop
     # such a version as a whole and say so, rather than shipping the secret.
+    #
+    # CX-39 §2: the check and the archive share this single enumeration.  The
+    # settings window is modeless and a version is published by renaming a
+    # directory, so a second walk could archive a version that was never
+    # inspected; a version frozen after this scan simply stays out of this backup
+    # (the README says so).
+    candidates: list = []
     versions: dict = {}
     for candidate in sorted(root.rglob("*")):
         if not candidate.is_file():
@@ -667,6 +674,7 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
         relative_candidate = candidate.relative_to(root)
         if not all(map(_exported, relative_candidate.parts)):
             continue
+        candidates.append((candidate, relative_candidate))
         key = _frozen_version_key(relative_candidate)
         if key:
             versions.setdefault(key, []).append(candidate)
@@ -678,14 +686,11 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
     skipped_keys = {key for key, _paths in skipped_versions}
     partial = target.with_name(target.name + ".partial")
     with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or not all(map(_exported, path.relative_to(root).parts)):
-                continue
-            member = Path("Folith-data") / path.relative_to(root)
+        for path, relative in candidates:
+            member = Path("Folith-data") / relative
             # CX-11 §2：任务错误字段在导出副本里替换为占位符（原文件不动）。
             # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
             # scope、语义单元、警告、标注错误、概要等所有字段。
-            relative = path.relative_to(root)
             if _frozen_version_key(relative) in skipped_keys:
                 continue
             if _is_frozen_snapshot_asset(relative):
@@ -717,15 +722,24 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
             "are not packed; re-enter connections after restoring.\n"
             "\n"
             "以下内容可能仍含历史值 / Still may contain historical values:\n"
-            "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。冻结交付资产\n"
-            "  （含 0.8.4 新冻结的）按原样保留其中的正文与证据；若含当前使用中的密钥，\n"
-            "  该版本整版不打包。0.8.3 frozen delivery snapshots may contain the full\n"
-            "  connection URL and its credentials; frozen assets (0.8.4 ones included) keep\n"
-            "  their body and evidence verbatim, and a version holding a live credential is\n"
-            "  dropped as a whole.\n"
+            "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。纳入本包的\n"
+            "  冻结版本按原样打包（含 0.8.4 新冻结的），其中的正文与证据原样保留。\n"
+            "  0.8.3 frozen delivery snapshots may contain the full connection URL and its\n"
+            "  credentials; a frozen version included here is packed verbatim (0.8.4 ones\n"
+            "  included), keeping its body and evidence as they are.\n"
+            "· 打包前会对每个冻结版本做一次检测：以原文字面出现的较长已知密钥命中时，\n"
+            "  该版本整版不打进本包。检测是尽力而为——短密钥、经 JSON 转义或压缩的内容\n"
+            "  可能检测不到。Before packing, each frozen version is checked for a longer\n"
+            "  known secret appearing literally; a hit drops that version from this backup.\n"
+            "  The check is best-effort: short secrets, JSON-escaped or compressed content\n"
+            "  may go undetected.\n"
+            "· 备份开始后新冻结的版本不在本包内。A version frozen after this backup\n"
+            "  started is not included.\n"
             "· 0.8.4 之前写入的运行事件、事件标识、阶段标签、画像警告和知识反馈失败记录\n"
-            "  可能仍含请求 ID。Pre-0.8.4 runtime events, event keys, phase labels, profile\n"
-            "  warnings and knowledge-feedback failures may still carry a request id.\n"
+            "  可能仍含请求 ID；新的画像和知识反馈失败不再记录请求 ID。Pre-0.8.4 runtime\n"
+            "  events, event keys, phase labels, profile warnings and knowledge-feedback\n"
+            "  failures may still carry a request id; new profile and knowledge-feedback\n"
+            "  failures no longer record one.\n"
             "这些旧数据的清理在 0.8.5。That cleanup is scheduled for 0.8.5.\n"
             "\n"
             f"未打包 / Not packed: 含当前使用中密钥的冻结交付快照版本 / frozen delivery\n"

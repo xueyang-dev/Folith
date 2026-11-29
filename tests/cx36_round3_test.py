@@ -243,3 +243,38 @@ def test_frozen_version_with_a_live_secret_is_dropped_whole(data_root, tmp_path,
                            "snapshot_manifest.json").read_text(encoding="utf-8"))
     assert hashlib.sha256(shipped).hexdigest() == manifest["assets"][0]["sha256"]
     assert "未打包" in readme and "job-dirty" in readme
+
+
+def test_a_version_frozen_after_the_scan_stays_out(data_root, tmp_path, monkeypatch):
+    """CX-39 §2: the archive reuses the scan's member list, not a fresh walk.
+
+    The settings window is modeless, so a version can be published (directory
+    rename) between the check and the archive; archiving it unchecked would ship
+    uninspected bytes.
+    """
+    job = data_root / "job-race"
+    job.mkdir()
+    (job / "state.json").write_text(json.dumps({"filename": "b.txt"}), encoding="utf-8")
+    _write_frozen_snapshot(job, {"bilingual.jsonl": b'{"src":"a"}\n'})
+
+    real_check = qt_support._version_carries_a_live_secret
+    created = {"done": False}
+
+    def check_then_publish(paths, secrets):
+        result = real_check(paths, secrets)
+        if not created["done"]:
+            created["done"] = True
+            # Published by a directory rename while the backup is still running.
+            _write_frozen_snapshot(job / "late", {"bilingual.jsonl": b'{"src":"late"}\n'})
+            import shutil as _shutil
+            _shutil.move(str(job / "late" / "delivery_snapshots" / "v1"),
+                         str(job / "delivery_snapshots" / "v9"))
+        return result
+    monkeypatch.setattr(qt_support, "_version_carries_a_live_secret", check_then_publish)
+
+    result = qt_support.export_all_data(str(tmp_path / "backup.zip"))
+    with zipfile.ZipFile(result["path"]) as archive:
+        names = archive.namelist()
+    assert created["done"] is True
+    assert not any("delivery_snapshots/v9" in name for name in names), names
+    assert any("delivery_snapshots/v1" in name for name in names), names
