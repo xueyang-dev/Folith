@@ -1009,13 +1009,27 @@ def _cjk_side(char: str) -> bool:
     return bool(char) and bool(_CJK_SIDE_RE.match(char))
 
 
+#: Closing punctuation never takes a blank in front of it, in either width.
+#: A hard-wrapped source can end a paragraph with an orphan ``"."`` fragment,
+#: and joining it as ``" ."`` is a visible export defect (#630).
+_CLOSING_PUNCT = ".,;:!?…。，、；：！？）〕］｝〉》」』】”’»"
+#: A fragment made only of closing punctuation.
+_ORPHAN_PUNCT_RE = re.compile(r"^[" + re.escape(_CLOSING_PUNCT) + r"]+$")
+#: Marks that already end a sentence: a lone "." after one of these is noise.
+_SENTENCE_END = "。．.!?！？…"
+
+
 def _joins_without_space(left: str, right: str) -> bool:
     """Whether two adjacent segments of one paragraph meet without a blank.
 
     Chinese/Japanese segments are concatenated directly; a sentence boundary
     such as ``发颤。`` + ``“我太害怕了。”`` must not gain a half-width space.
-    English segments (``scared.”`` + ``“Hi``) keep the space.
+    English segments (``scared.”`` + ``“Hi``) keep the space.  Closing
+    punctuation on the right never takes a blank: ``（完）`` + ``.`` is
+    ``（完）.``, not ``（完） .`` (#630).
     """
+    if right[0] in _CLOSING_PUNCT:
+        return True
     edge_left, edge_right = left[-1], right[0]
     if not (_cjk_side(edge_left) or edge_left in _SHARED_QUOTES):
         return False
@@ -1031,6 +1045,17 @@ def _join_targets(values: list[str]) -> str:
     for value in values:
         value = _text(value).strip()
         if not value:
+            continue
+        if _ORPHAN_PUNCT_RE.match(value):
+            # A lone ".", "……" or "。" fragment: attach it without a blank, and
+            # do not duplicate what the previous segment already ends with (a
+            # doubled ". ." is as wrong as " .").  A "." after a sentence-final
+            # mark is that duplicate; after "）" or "」" it is the sentence's own
+            # period and stays.  #630
+            if result and (result[-1] in value
+                           or (value == "." and result[-1] in _SENTENCE_END)):
+                continue
+            result += value
             continue
         if result and not _joins_without_space(result, value):
             result += " "
