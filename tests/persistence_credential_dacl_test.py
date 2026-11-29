@@ -56,7 +56,8 @@ def _windows_sddl(path: pathlib.Path) -> str:
     advapi32.GetSecurityInfo.argtypes = [
         wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p)]
     advapi32.GetSecurityInfo.restype = wintypes.DWORD
     advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
@@ -81,7 +82,7 @@ def _windows_sddl(path: pathlib.Path) -> str:
         # OWNER | DACL so the SDDL starts with "O:" and shows the full DACL.
         info = 0x1 | 0x4
         error = advapi32.GetSecurityInfo(
-            handle, 1, info, None, None, None, ctypes.byref(descriptor))
+            handle, 1, info, None, None, None, None, ctypes.byref(descriptor))
         if error or not descriptor.value:
             raise OSError(error or 5, "GetSecurityInfo failed")
         try:
