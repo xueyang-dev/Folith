@@ -1,7 +1,7 @@
 """Windows-only thin boundary: explicit owner-only DACL for credential files.
 
 Kept out of the shared writer so POSIX and Qt code never import Win32 types.
-The helper is called with the *already open* temp-file descriptor, before any
+The helper is called with the freshly created temp-file path, before any
 secret is written, so there is no inherited-ACL window even under a permissive
 parent directory (e.g. ``D:\\`` with ``Authenticated Users:(M)``).
 

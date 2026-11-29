@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import stat
 
 import pytest
@@ -25,6 +26,25 @@ FORBIDDEN_SIDS = (
     "S-1-5-11",  # Authenticated Users
     "S-1-5-32-545",  # BUILTIN\\Users
 )
+# SDDL renders well-known SIDs as short aliases; normalise before asserting.
+_SDDL_ALIASES = {
+    "SY": "S-1-5-18",
+    "BA": "S-1-5-32-544",
+    "WD": "S-1-1-0",
+    "AU": "S-1-5-11",
+    "BU": "S-1-5-32-545",
+}
+
+
+def _ace_sids(sddl: str) -> set[str]:
+    """Return the effective SIDs of every ACE (alias or full SID form)."""
+    result = set()
+    for ace in re.findall(r"\(([^)]*)\)", sddl):
+        fields = ace.split(";")
+        if len(fields) >= 6 and re.fullmatch(r"A[D]?", fields[0]):
+            sid = fields[-1]
+            result.add(_SDDL_ALIASES.get(sid, sid))
+    return result
 
 
 def _windows_sddl(path: pathlib.Path) -> str:
@@ -86,10 +106,10 @@ def test_windows_dacl_owner_only_and_preserved(tmp_path):
     first = _windows_sddl(path)
     assert first.startswith("O:"), first
     assert "D:P" in first, first  # protected: inheritance disabled
-    assert SYSTEM_SID in first and ADMINS_SID in first, first
-    assert "(F)" in first, first
-    for sid in FORBIDDEN_SIDS:
-        assert sid not in first, first
+    effective = _ace_sids(first)
+    assert SYSTEM_SID in effective and ADMINS_SID in effective, (first, effective)
+    assert not (effective & set(FORBIDDEN_SIDS)), (first, effective)
+    assert "FA" in first or "(F)" in first, first  # GENERIC_ALL
 
     credential_file.write_credential_json(path, {"api_key": "second-synthetic-key"})
     second = _windows_sddl(path)
