@@ -1,7 +1,18 @@
 """Translator/reviewer role configuration and provider capability helpers."""
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Callable, Dict, Optional
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+#: Query parameters that carry a credential rather than routing information.
+#: A relay that authenticates through the URL puts the secret here (``?key=``,
+#: ``?api_key=``), so the auditable copy of the URL must drop these entries.
+CREDENTIAL_QUERY_KEYS = frozenset({
+    "key", "api_key", "api-key", "apikey", "x-api-key",
+    "access_key", "access_token", "token", "auth", "authorization",
+    "password", "secret", "client_secret", "sig", "signature",
+})
 
 
 def normalize_role_config(
@@ -34,13 +45,146 @@ def resolve_review_runtime(
     return normalize_role_config(config)
 
 
+def public_base_url(base_url: str) -> str:
+    """The auditable copy of a base URL: no userinfo, no credential parameters.
+
+    A custom connection may authenticate through the URL — ``user:pass@host`` or
+    ``?key=`` / ``?api_key=`` — and the connection form accepts it, because the
+    same URL is what the request needs.  The task state keeps a copy of that URL
+    for exports and diagnostics, which outlive the process and are read by people
+    the secret is not for, so this copy drops the two credential carriers.
+
+    Everything else is preserved byte for byte: a relay can put routing data in
+    the path or in a non-credential query parameter, and rewriting those would
+    change what the state says the connection was.
+    """
+    text = str(base_url or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    if not parts.scheme or not parts.netloc:
+        return text
+    # Everything before the last "@" is userinfo; a password may contain "@".
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    if parts.query:
+        kept = [chunk for chunk in parts.query.split("&")
+                if chunk and unquote(chunk.split("=", 1)[0]).strip().lower()
+                not in CREDENTIAL_QUERY_KEYS]
+        query = "&".join(kept)
+    else:
+        query = ""
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def credential_fingerprint(value: str) -> str:
+    """A short, non-reversible marker for a value that must never be stored."""
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    except Exception:  # noqa: BLE001 - a hashing failure must not block a run
+        return "present"
+
+
+def connection_endpoint_signature(base_url: str) -> Dict[str, str]:
+    """The stored identity of one endpoint: no URL credentials, still comparable.
+
+    ``public_base_url`` drops userinfo and credential query parameters, so the
+    copy that lands in ``runtime_state.json`` (and therefore in an exported
+    backup) is auditable.  Two endpoints that differ *only* in those credentials
+    must still compare as different — a credential change is a connection
+    change — so the dropped part contributes a short fingerprint.
+
+    An endpoint without credentials yields exactly ``{"base_url": ...}``, the
+    historical shape, so an existing signature still compares equal.  A stored
+    signature that predates this function keeps the raw URL and compares unequal
+    once; that is the intended one-time restart, not a migration.
+    """
+    raw = str(base_url or "").strip().rstrip("/")
+    if not has_url_credentials(raw):
+        # Byte-for-byte the historical value: no urlunsplit normalization, so an
+        # already-recorded signature still compares equal (no needless restart).
+        return {"base_url": raw}
+    return {"base_url": public_base_url(raw),
+            "base_url_credential_fp": credential_fingerprint(raw)}
+
+
+def scrub_role_copy(role: Any) -> bool:
+    """Clean URL credentials from one stored role copy in place; True if changed."""
+    if not isinstance(role, dict):
+        return False
+    base_url = role.get("base_url")
+    if not isinstance(base_url, str):
+        return False
+    cleaned = public_base_url(base_url)
+    if cleaned == base_url:
+        return False
+    role["base_url"] = cleaned
+    return True
+
+
+def scrub_connection_copies(container: Any, *, roles: tuple = ("translator", "reviewer")) -> bool:
+    """Clean URL credentials from the named role copies in place; True if changed.
+
+    Every role is visited: ``any()`` would stop at the first cleaned role and
+    leave the reviewer (or any later role) carrying its credential.
+    """
+    if not isinstance(container, dict):
+        return False
+    changed = False
+    for key in roles:
+        if scrub_role_copy(container.get(key)):
+            changed = True
+    return changed
+
+
+def has_url_credentials(base_url: str) -> bool:
+    """True when the URL carries userinfo or a known credential query parameter."""
+    text = str(base_url or "").strip()
+    if not text:
+        return False
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return False
+    if parts.netloc and "@" in parts.netloc:
+        return True
+    for chunk in (parts.query or "").split("&"):
+        if not chunk:
+            continue
+        key = unquote(chunk.split("=", 1)[0]).strip().lower()
+        if key in CREDENTIAL_QUERY_KEYS:
+            return True
+    return False
+
+
+def scrub_endpoint_identity(value: Any) -> str:
+    """Clean URL credentials out of a stored ``provider|base_url`` identity.
+
+    Only an identity that actually carries a credential is rebuilt.  Running
+    ``public_base_url`` over an ordinary address would normalize an upper-case
+    scheme or drop a trailing empty ``?`` — and a resumed task compares the two
+    recorded ids byte for byte, so an untouched address must come back exactly
+    as it was or the backup would silently break its own recorded choice.
+    """
+    text = str(value or "")
+    provider, separator, url = text.partition("|")
+    if not separator or not has_url_credentials(url):
+        return text
+    return f"{provider}|{public_base_url(url)}"
+
+
 def public_role_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Return an auditable role config with no API key."""
+    """Return an auditable role config with no API key and no URL credential."""
     config = normalize_role_config(config)
     return {
         "provider": config["provider"],
         "model": config["model"],
-        "base_url": config["base_url"],
+        "base_url": public_base_url(config["base_url"]),
         "configured": bool(config["provider"] and config["model"]),
     }
 
