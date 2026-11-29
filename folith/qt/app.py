@@ -70,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--selftest-source", action="append", default=[],
                         help="用指定的真实文件跑自检（可重复；用于扫描件 OCR 验收）")
     parser.add_argument("--selftest-screenshot", default=None)
+    parser.add_argument(
+        "--selftest-rounds", type=int, default=0, metavar="N",
+        help="重复跑 N 轮真实自检（每轮独立进程、独立报告，最后写一份汇总）；"
+             "供冻结包长跑与 nightly 压测使用")
+    parser.add_argument("--selftest-round", type=int, default=0,
+                        help=argparse.SUPPRESS)  # set by the rounds driver
     parser.add_argument("--ocr-report", action="store_true",
                         help="打印随包 OCR 引擎与语言包状态后退出（不启动窗口）")
     parser.add_argument("--diagnostics-report", action="store_true",
@@ -239,6 +245,41 @@ def _main(argv: list[str] | None = None) -> int:
         from folith.desktop.ui_watchdog import run
         pid, directory, data_dir, timeout = args.ui_watchdog
         return run(int(pid), Path(directory), Path(data_dir), float(timeout))
+    if args.selftest_rounds:
+        # The long-run driver is deliberately ahead of environment setup: the
+        # parent process opens no window and owns no instance lock, so every
+        # round starts from the same conditions.  Pass only the flags a child
+        # selftest needs; --result names the *aggregate* report here, while the
+        # driver gives each child its own per-round report path.
+        if args.selftest:
+            print("--selftest-rounds and --selftest are mutually exclusive",
+                  file=sys.stderr)
+            return 2
+        from . import selftest_rounds
+
+        child_argv: list[str] = ["--selftest"]
+        if args.data_dir:
+            child_argv += ["--data-dir", args.data_dir]
+        if args.log_dir:
+            child_argv += ["--log-dir", args.log_dir]
+        child_argv += ["--selftest-fixture", args.selftest_fixture]
+        for source in args.selftest_source:
+            child_argv += ["--selftest-source", source]
+        if args.selftest_screenshot:
+            child_argv += ["--selftest-screenshot", args.selftest_screenshot]
+        if args.allow_second_instance:
+            child_argv += ["--allow-second-instance"]
+        child_argv += args.files
+        result = Path(args.result) if args.result else None
+        out_dir = result.parent if result else Path.cwd() / "selftest-rounds"
+        try:
+            summary = selftest_rounds.run_rounds(
+                rounds=args.selftest_rounds, out_dir=out_dir,
+                argv=child_argv, report_path=result)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0 if summary["ok"] else 1
     # The translation worker runs in-process and does CPU-bound work (JSON,
     # python-docx, hashing).  With the default 5 ms GIL switch interval a large
     # job can starve the GUI thread for up to a second, which the Beta
@@ -438,6 +479,8 @@ def _main(argv: list[str] | None = None) -> int:
         report = flow.run(adapter, adapter.core, fixtures)
         report["identity"] = adapter.app_identity()
         report["engine"] = {"provider": config.provider, "model": config.model}
+        if args.selftest_round:
+            report["round"] = args.selftest_round
         # The flow's own run record carries the measured window; this copy makes
         # the selftest report say "measured / not measured" in one glance.
         sampler = monitor.jank
