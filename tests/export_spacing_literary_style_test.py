@@ -26,9 +26,22 @@ from folith.epub import _join_targets
     (["She was scared.", "“I am.”"], "She was scared. “I am.”"),
     (["“Hi.”", "“Hello.”"], "“Hi.” “Hello.”"),
     (["Alpha.", "Beta."], "Alpha. Beta."),
+    # 韩语用空格分词：重新导出不能把两段粘成一个词（CX-44）。
+    (["이것은", "책입니다."], "이것은 책입니다."),
+    (["그는 문을 열었다.", "“안녕.”"], "그는 문을 열었다. “안녕.”"),
+    (["한국어", "문장입니다", "다음 문장."], "한국어 문장입니다 다음 문장."),
+    # 韩语只在标点边界上贴合：句末标点后面接引号不加空格。
+    (["“안녕.”", "라고"], "“안녕.” 라고"),
 ])
 def test_join_targets_spacing(parts, joined):
     assert _join_targets(parts) == joined
+
+
+def test_a_korean_task_re_export_keeps_word_spaces():
+    """旧书金样回放：一支 0.8.4 之前的韩语任务重新导出，词间空格仍在。"""
+    segments = ["그는", "천천히", "문을", "열었다.", "그리고", "밖으로", "나갔다."]
+    assert _join_targets(segments) == "그는 천천히 문을 열었다. 그리고 밖으로 나갔다."
+    assert "열었다.그리고" not in _join_targets(segments)
 
 
 @pytest.mark.parametrize("profile, fiction", [

@@ -995,10 +995,13 @@ def _toc_links(paragraphs: list[str], nodes: list[dict]) -> dict[int, int]:
     return links
 
 
-#: Han, kana, Hangul and full-width punctuation: text that is written without
-#: spaces between words or sentences.
+#: Han, kana and full-width punctuation: text that is written without spaces
+#: between words.  **Hangul is deliberately absent**: Korean separates words
+#: with spaces, so a re-exported Korean task must keep them ("이것은" +
+#: "책입니다." stays two words, not "이것은책입니다.").  Korean only joins
+#: through the punctuation rule below (#629 / CX-44).
 _CJK_SIDE_RE = re.compile(
-    r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff"
+    r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
     r"\u3000-\u303f\uff01-\uff60\u2014\u2026]")
 #: Curly quotes are shared by Chinese and English typography, so they decide
 #: nothing on their own: the character inside them does.
