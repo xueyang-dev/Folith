@@ -4583,7 +4583,8 @@ def _record_translation_prompt_cost(state, records):
 
 def repair_batch(sources, targets, findings, glossary_text, style_rules, target_lang,
                  provider, api_key, model, call_llm_fn=None, *,
-                 context_packet=None, ctx_prev=None, ctx_next=None):
+                 context_packet=None, ctx_prev=None, ctx_next=None,
+                 legacy_policy=False):
     """根据确定性检查发现的问题自动修复一批译文；返回与 sources 等长的译文列表。"""
     from folith.engine import quality_tuning as _qt
     numbered = "\n".join(
@@ -4592,7 +4593,8 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
                        for f in findings)
     sys_prompt = _translator_system(
         glossary_text, style_rules, target_lang,
-        source_text="\n".join(str(s or "") for s in sources))
+        source_text="\n".join(str(s or "") for s in sources),
+        legacy=legacy_policy)
     repair_ctx = _qt.format_repair_context(
         context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next)
     user_prompt = (f"{repair_ctx}以下译文未通过检查，请仅修正有问题的段落，其余段落保持原样，"
@@ -6567,8 +6569,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 direction="next", blocked=blocked_source_indexes)
             with commit_lock:
                 pairs_to_query = pairs if effective_pairs is None else effective_pairs
+                recent_targets = (2 if legacy_policy
+                                  else _qt.RECENT_TARGET_CONTEXT_COUNT)
                 previous_target = _context.recent_target_context(
-                    pairs_to_query, offset, _qt.RECENT_TARGET_CONTEXT_COUNT,
+                    pairs_to_query, offset, recent_targets,
                     exclude_indexes=blocked_source_indexes)
             section_digest = _context.digest_for_segment(section_digests, offset)
 
@@ -6866,7 +6870,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                             translator_config["model"],
                                             call_llm_fn=translator_call,
                                             context_packet=context_packet,
-                                            ctx_prev=ctx_prev, ctx_next=ctx_next)
+                                            ctx_prev=ctx_prev, ctx_next=ctx_next,
+                                            legacy_policy=legacy_policy)
                     if repaired and len(repaired) == len(repair_local_indexes):
                         formal_targets = list(batch_targets)
                         shadow_targets = list(formal_targets)
