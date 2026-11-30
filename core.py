@@ -3644,16 +3644,24 @@ def _resolve_entry_batch_strategy(saved_strategy=None, explicit_strategy=None,
                                   has_pairs=False, has_batch_args=False):
     """任务开跑时组批方式的显式裁决（Phase 3 合同化）。
 
-    优先级固定为：任务已保存的策略 > 入口显式给的策略 > 兼容推断 > 核心新任务
-    默认。兼容推断保留旧行为——已经开译（``has_pairs``）或调用方给了批次大小
-    （``has_batch_args``，桌面合同总会给）的老任务/直接调用沿用每批 4 句。非法
-    的**已保存**值按未提供处理而不是落到新任务默认：一个配置损坏的既有任务不
-    能因此被静默切换到按段组批；显式传入的非法值仍由 :class:`JobConfig` 合同
-    层拒绝。
+    优先级固定为：任务已保存的策略 > 已经开译的任务的推断 > 入口显式给的策略 >
+    兼容推断 > 核心新任务默认。兼容推断保留旧行为——已经开译（``has_pairs``）或
+    调用方给了批次大小（``has_batch_args``，桌面合同总会给）的老任务/直接调用
+    沿用每批 4 句。非法**已保存**值按未提供处理而不是落到新任务默认：一个配置
+    损坏的既有任务不能因此被静默切换到按段组批；显式传入的非法值仍由
+    :class:`JobConfig` 合同层拒绝。
+
+    **已开译、却没有记录过组批方式的任务（0.8.3 / 早期 0.8.4）必须在入口默认
+    之前定为 ``sentence``**：它的批次划分就是按句做的，而桌面入口现在会补一个
+    默认 ``paragraph`` 当显式策略传进来（#647）。让入口默认压过 ``has_pairs``
+    会改写批次边界，``translate_stage`` 对齐断点时就会截断并重译已有译文
+    （CX-57）。这里和「已保存策略」同级，不允许被入口默认覆盖。
     """
     saved = str(saved_strategy or "").strip().lower()
     if saved not in BATCH_STRATEGIES:
         saved = None
+    if saved is None and has_pairs:
+        return "sentence"
     return _batch_strategy(
         None,
         saved or explicit_strategy
@@ -5876,9 +5884,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     legacy_policy = _translation_policy(state) == "0.8.4"
     if not legacy_policy and not str(state.get("translation_policy") or ""):
         state["translation_policy"] = "0.8.5"
-    # 上一轮实际用的调度方式（由本阶段的 batch_plan 记录）。续跑时据此决定
-    # 要不要换调度：见下面的分节调度分支。
-    previous_scheduling = dict((state.get("batch_plan") or {}).get("scheduling") or {})
+    # 上一轮的批次计划（含调度方式）。续跑时据此保持批次划分与调度：
+    # 已开译的任务换上限会合并批次、对齐断点时截断既有译文（CX-57 场景 2）；
+    # 换调度会让它的请求与上一轮不同（见下面的分节调度分支）。
+    previous_batch_plan = dict(state.get("batch_plan") or {})
+    previous_scheduling = dict(previous_batch_plan.get("scheduling") or {})
     state["translation_core_review_required"] = bool(enable_review)
     # ---- context selector resolution (production default: fixed) -------------
     # Resolved once per stage.  This is the ONLY place the mode is decided, so
@@ -6294,18 +6304,31 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     batch_strategy = _batch_strategy(state)
     paragraph_ranges = (state.get("segmentation") or {}).get("paragraph_ranges") or []
     if batch_strategy == "paragraph":
-        # 段落批的规模仍然跟着任务带来的批次参数走（桌面预设 保守 4/2400、
-        # 均衡 6/4800、快速 8/6400）：一次请求的字符上限照用调用方给的值，
-        # 条数上限按 5 倍放大、下限 20 段——整段不拆，同时「快速」的批次
-        # 仍然明显大于「标准」（更少调用），预设的档位差在按段组批下不失效。
-        # 没有显式批次参数（直接调用）时保持模块常量，与 490 段对照实验一致。
+        # 段落批的规模：新任务跟着任务带来的批次参数走（桌面预设 保守 4/2400、
+        # 均衡 6/4800、快速 8/6400）——一次请求的字符上限照用调用方给的值，
+        # 条数上限按 5 倍放大、下限 20 段，整段不拆，同时「快速」的批次仍然
+        # 明显大于「标准」（更少调用）；没有显式批次参数（直接调用）时保持
+        # 模块常量，与 490 段对照实验一致。
+        #
+        # 已经开译、且上一轮就是段落批的任务（升级前开的 20/2000 段落任务）
+        # 必须沿用上一轮记录的批次计划：上限一变，批次边界就跟着变，断点对齐
+        # 会截断已提交的译文并整段重译（CX-57 场景 2）。新上限只给新任务。
         paragraph_items = PARAGRAPH_BATCH_MAX_ITEMS
         paragraph_chars = PARAGRAPH_BATCH_MAX_CHARS
-        if batch_size:
-            paragraph_items = max(paragraph_items,
-                                  int(batch_size) * PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
-        if max_batch_chars:
-            paragraph_chars = int(max_batch_chars)
+        resumed_paragraph_plan = previous_batch_plan if (
+            pairs and str(previous_batch_plan.get("strategy") or "") == "paragraph"
+        ) else None
+        if resumed_paragraph_plan is not None:
+            paragraph_items = int(resumed_paragraph_plan.get("batch_size")
+                                  or paragraph_items)
+            paragraph_chars = int(resumed_paragraph_plan.get("max_batch_chars")
+                                  or paragraph_chars)
+        else:
+            if batch_size:
+                paragraph_items = max(paragraph_items,
+                                      int(batch_size) * PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
+            if max_batch_chars:
+                paragraph_chars = int(max_batch_chars)
         batches = make_paragraph_batches(
             paras, paragraph_ranges,
             max_chars=paragraph_chars, max_items=paragraph_items,
@@ -7871,6 +7894,28 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     )
     state["batch_plan"]["review_overlap_enabled"] = bool(overlap_active)
 
+    # #647 分节调度：并行单位换成章节，章节之间并行、章节内批次顺序执行。
+    # 已开译、且上一次运行不是分节调度的任务继续走历史窗口预提交——它之前发出
+    # 的请求是按窗口组装的，续跑时不该换（#644/CX-49 的「旧任务请求不变」同样
+    # 适用于调度）；分节任务自己续跑则继续分节（请求与一次跑完逐条相同）。
+    # 还没开译的任务没有「原来的请求」，直接用它。
+    #
+    # 规划与 ``batch_plan.scheduling`` 标记必须在 ``journal_baseline`` 快照之前
+    # 落盘：硬崩溃发生在第一个 cadence 快照之前时，日志回放只恢复到最后一次
+    # 快照里有的字段，晚写的标记会丢，续跑就会静默退回旧调度。
+    section_groups = _section_scheduler.plan_section_groups(
+        batches, section_units, start_batch=start_batch)
+    use_section_pipeline = (
+        effective_concurrency > 1
+        and (len(batches) - start_batch) > 1
+        and len(section_groups) > 1
+        and (start_batch == 0
+             or previous_scheduling.get("mode") == "section_pipeline")
+    )
+    if use_section_pipeline:
+        state["batch_plan"]["scheduling"] = {
+            "mode": "section_pipeline", "sections": len(section_groups)}
+
     # The journal describes each batch against the state as it is *now*, but
     # replay applies it to the last snapshot on disk.  Everything this function
     # changed before the first batch (source-quality findings, the quality gate,
@@ -8083,20 +8128,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 bundle = _prepare_batch(bi)
                 _commit_batch_with_timing(bundle)
         else:
-            # #647：有多个章节/语义单元时，并行单位从「批次」换成「章节」——
-            # 章节之间并行、同一章节内批次顺序执行，下一批能看到本章节刚产出的
-            # 译文；提交与 journal 仍由消费者按全局批次序完成。只有一个分组
-            # （无章节信息、整篇一个单元或只有一批）时没有可并行的单位，沿用
-            # 原有的窗口预提交，避免单章节文档被硬拆而变慢。
-            section_groups = _section_scheduler.plan_section_groups(
-                batches, section_units, start_batch=start_batch)
-            # 已开译、且上一次运行不是分节调度的任务继续走历史窗口预提交：它
-            # 之前发出的请求是按窗口调度组装的，续跑时不该换（#644/CX-49 的
-            # 「旧任务请求不变」同样适用于调度）。分节任务自己续跑则继续分节
-            # 调度——请求与一次跑完逐条相同，由 sectioned_translation_pipeline_test
-            # 逐条守住。还没开译的任务没有「原来的请求」，直接用它。
-            sectioned_before = previous_scheduling.get("mode") == "section_pipeline"
-            if len(section_groups) > 1 and (start_batch == 0 or sectioned_before):
+            # #647：分节调度（判定与 plan 上面已经算好，登记也已在
+            # journal_baseline 之前落盘，崩溃回放才能接着用分节调度）。
+            if use_section_pipeline:
                 pipeline = _section_scheduler.SectionBatchPipeline(
                     section_groups,
                     prepare=lambda bi, previous: _prepare_batch(
@@ -8107,8 +8141,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     pause_check=lambda: _runtime_pause_checkpoint(job_id),
                     cancel_check=lambda: _runtime_cancel_requested(job_id),
                 )
-                state["batch_plan"]["scheduling"] = {
-                    "mode": "section_pipeline", "sections": len(section_groups)}
                 state["batch_plan"]["scheduling"].update(pipeline.run())
             else:
                 window = min(len(batches) - start_batch, effective_concurrency * 2)

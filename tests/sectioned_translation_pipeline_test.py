@@ -278,3 +278,36 @@ def test_resume_keeps_the_same_requests_for_the_untranslated_sections(
     # must produce exactly the same context for batches 3-5 as the clean run.
     for first_index in (6, 8, 10):
         assert resumed_requests[first_index] == clean_requests[first_index]
+
+
+def test_the_scheduling_marker_is_persisted_before_the_first_batch(tmp_path, monkeypatch):
+    """A hard crash before the first cadence snapshot must still resume sectioned.
+
+    ``translate_stage`` takes one ``journal_baseline`` snapshot before the first
+    batch; journal replay restores only what that snapshot held.  The scheduling
+    marker therefore has to be written *before* it, otherwise a killed worker
+    resumes into the windowed prefetch and quietly changes the requests (CX-57
+    observation).
+    """
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    paragraphs = _paragraphs()
+    provider = _RecordingProvider(paragraphs)
+    monkeypatch.setattr(core, "call_llm", provider)
+    job_id = "sectioned-marker"
+    state = _new_state(job_id)
+
+    scheduling_at_save = []
+    original_save = core.save_job_state
+
+    def capture_save(target_job_id, job_state, *args, **kwargs):
+        if target_job_id == job_id:
+            scheduling_at_save.append(
+                dict(((job_state or {}).get("batch_plan") or {}).get("scheduling") or {}))
+        return original_save(target_job_id, job_state, *args, **kwargs)
+
+    monkeypatch.setattr(core, "save_job_state", capture_save)
+    _run(job_id, state, provider, concurrency=3)
+
+    assert scheduling_at_save, "the stage never persisted its state"
+    assert scheduling_at_save[0].get("mode") == "section_pipeline", scheduling_at_save[0]
+    assert all(item.get("mode") == "section_pipeline" for item in scheduling_at_save)

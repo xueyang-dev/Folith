@@ -372,3 +372,106 @@ def test_diagnostics_report_configured_and_effective():
         "configured": "sentence", "effective": "paragraph"}
     assert core.batch_strategy_diagnostics(None) == {
         "configured": None, "effective": None}
+
+
+# ---------------------------------------------------------------------------
+# CX-57: a desktop resume must never re-cut the batches of a started task
+# ---------------------------------------------------------------------------
+
+def _desktop_kwargs(state):
+    """The exact kwargs the desktop entry sends (adapter → JobConfig contract)."""
+    from folith.qt import adapter
+
+    config = adapter.EngineConfig(provider="DeepSeek", model="m", api_key="k",
+                                  target_lang="简体中文")
+    return adapter.pipeline_kwargs(config, state)
+
+
+def _resume_through_desktop(tmp_path, monkeypatch, job_id, *, paragraphs,
+                            targets, pipeline_config, batch_plan=None):
+    """Save a started task, resume it through ``adapter.pipeline_kwargs``."""
+    from tests.offline_provider import OfflineProvider
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", OfflineProvider())
+    state = core.new_job_state(f"{job_id}.txt")
+    state.update({
+        "paras": list(paragraphs),
+        "pairs": [{"source": paragraphs[index], "target": target}
+                  for index, target in enumerate(targets)],
+        "p1_done": True,
+        "p2_done": False,
+        "target_lang": "简体中文",
+        "enable_review": False,
+        "enable_annotate": False,
+        "use_tm": False,
+        "enable_understanding": False,
+        "pipeline_config": dict(pipeline_config),
+    })
+    if batch_plan is not None:
+        state["batch_plan"] = dict(batch_plan)
+    core.save_job_state(job_id, state)
+
+    kwargs = _desktop_kwargs(state)
+    core.run_job_pipeline(job_id, f"{job_id}.txt", None, **kwargs)
+    return kwargs, core.load_job_state(job_id)
+
+
+def test_desktop_resume_of_a_started_sentence_task_keeps_every_target(
+        tmp_path, monkeypatch):
+    """CX-57 场景 1: 0.8.3/早期 0.8.4 任务（有译文、没有 batch_strategy 字段）。
+
+    The desktop now sends a default ``paragraph`` as the explicit strategy; it
+    must not flip an already-started sentence task: re-cutting the batches would
+    truncate the committed translations at the checkpoint alignment.
+    """
+    paragraphs = [f"Sentence number {index} of the synthetic book."
+                  for index in range(18)]
+    targets = [f"已有译文-{index}" for index in range(6)]
+
+    kwargs, final = _resume_through_desktop(
+        tmp_path, monkeypatch, "cx57-legacy-sentence",
+        paragraphs=paragraphs, targets=targets,
+        pipeline_config={"batch_size": 6, "max_batch_chars": 4800})
+
+    # The desktop entry really sends ``paragraph`` for a new task …
+    assert kwargs["batch_strategy"] == "paragraph"
+    # … but the started task keeps the sentence plan it was cut with.
+    assert final["pipeline_config"]["batch_strategy"] == "sentence"
+    assert "strategy" not in final["batch_plan"]
+    assert final["batch_plan"]["batch_size"] == 6
+    assert final["batch_plan"]["max_batch_chars"] == 4800
+    assert [pair["target"] for pair in final["pairs"][:6]] == targets
+
+
+def test_desktop_resume_of_a_started_paragraph_task_keeps_its_batch_caps(
+        tmp_path, monkeypatch):
+    """CX-57 场景 2: 升级前开的段落任务（batch_plan 记录 20 段 / 2000 字符）。
+
+    The profile-derived caps (#647) must only apply to new tasks: widening them
+    merges batches, and the checkpoint alignment then drops translations that
+    were already committed.
+    """
+    paragraphs = ["Sentence " + "word " * 22 + f"number {index}."
+                  for index in range(40)]
+    # 20 / 2000 cuts this document into 15 + 15 + 10 segments; the task stopped
+    # after the first batch.  The new-task caps (30 / 4800) would merge the first
+    # two batches and reinterpret the 15 committed pairs as a partial batch.
+    targets = [f"旧段落译文-{index}" for index in range(15)]
+    previous_plan = {"strategy": "paragraph", "batch_size": 20,
+                     "max_batch_chars": 2000, "batch_count": 3}
+
+    kwargs, final = _resume_through_desktop(
+        tmp_path, monkeypatch, "cx57-legacy-paragraph",
+        paragraphs=paragraphs, targets=targets,
+        pipeline_config={"batch_strategy": "paragraph", "batch_size": 6,
+                         "max_batch_chars": 4800},
+        batch_plan=previous_plan)
+
+    assert kwargs["batch_strategy"] == "paragraph"
+    assert final["pipeline_config"]["batch_strategy"] == "paragraph"
+    # The recorded plan wins over the desktop's profile caps.
+    assert final["batch_plan"]["batch_size"] == 20
+    assert final["batch_plan"]["max_batch_chars"] == 2000
+    assert final["batch_plan"]["batch_count"] == 3
+    assert [pair["target"] for pair in final["pairs"][:15]] == targets
