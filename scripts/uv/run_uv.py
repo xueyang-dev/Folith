@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Draft probe (F-3): one-line comment only, to exercise macOS Shared Qt. Do not merge.
 """Unified entry point for the 0.8.5 user-visible (UV) measurements.
 
     venv/bin/python scripts/uv/run_uv.py --uv 1 --base v0.8.4 --head origin/main
