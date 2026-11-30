@@ -1012,9 +1012,14 @@ def _cjk_side(char: str) -> bool:
     return bool(char) and bool(_CJK_SIDE_RE.match(char))
 
 
-#: Leading punctuation that attaches directly to the preceding segment without
-#: inserting a half-width space (#630: ``（被扔鸡蛋不算吗？）`` + ``.``).
-_ATTACH_TO_LEFT_PUNCT = frozenset(".,;:!?。！？；：，、）”」】》’)]}")
+#: Closing punctuation never takes a blank in front of it, in either width.
+#: A hard-wrapped source can end a paragraph with an orphan ``"."`` fragment,
+#: and joining it as ``" ."`` is a visible export defect (#630).
+_CLOSING_PUNCT = ".,;:!?…。，、；：！？）〕］｝〉》」』】”’»)]}"
+#: A fragment made only of closing punctuation.
+_ORPHAN_PUNCT_RE = re.compile(r"^[" + re.escape(_CLOSING_PUNCT) + r"]+$")
+#: Marks that already end a sentence: a lone "." after one of these is noise.
+_SENTENCE_END = "。．.!?！？…"
 
 
 def _joins_without_space(left: str, right: str) -> bool:
@@ -1022,14 +1027,14 @@ def _joins_without_space(left: str, right: str) -> bool:
 
     Chinese/Japanese segments are concatenated directly; a sentence boundary
     such as ``发颤。`` + ``“我太害怕了。”`` must not gain a half-width space.
-    Leading punctuation (``.,;:!?`` / closing brackets) also attaches directly
-    without inserting a stray space (#630).  English word/sentence boundaries
-    (``scared.”`` + ``“Hi``) keep the space.
+    English segments (``scared.”`` + ``“Hi``) keep the space.  Closing
+    punctuation on the right never takes a blank: ``（完）`` + ``.`` is
+    ``（完）.``, not ``（完） .`` (#630).
     """
-    edge_left, edge_right = left[-1], right[0]
-    # A dot that opens a token (``.NET``, ``.env``) is not trailing punctuation.
-    if edge_right in _ATTACH_TO_LEFT_PUNCT and not re.match(r"\.[A-Za-z0-9]", right):
+    # A dot that opens a token (``.NET``, ``.env``) is not closing punctuation.
+    if right[0] in _CLOSING_PUNCT and not re.match(r"\.[A-Za-z0-9]", right):
         return True
+    edge_left, edge_right = left[-1], right[0]
     if not (_cjk_side(edge_left) or edge_left in _SHARED_QUOTES):
         return False
     if not (_cjk_side(edge_right) or edge_right in _SHARED_QUOTES):
@@ -1044,6 +1049,17 @@ def _join_targets(values: list[str]) -> str:
     for value in values:
         value = _text(value).strip()
         if not value:
+            continue
+        if _ORPHAN_PUNCT_RE.match(value):
+            # A lone ".", "……" or "。" fragment: attach it without a blank so it
+            # never becomes " .".  Only the one case the report proved is a
+            # duplicate is dropped: a lone ASCII "." after a sentence-final mark.
+            # Everything else stays — "……" and "。" are content of their own, and
+            # "等等…" + "…" must become "等等……", not lose an ellipsis; a closing
+            # quote in '……”' must not vanish either (#630 / CX-44).
+            if result and value == "." and result[-1] in _SENTENCE_END:
+                continue
+            result += value
             continue
         if result and not _joins_without_space(result, value):
             result += " "
