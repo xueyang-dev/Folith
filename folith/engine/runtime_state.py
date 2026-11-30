@@ -465,10 +465,16 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
             return {"launch": {"token": incoming_token}}
         if transition == "adopt":
             bound = str((current.get("worker") or {}).get("worker_id") or "")
-            if bound and bound != str(worker_id or ""):
-                # Another executor already owns this generation: refuse, zero
+            recorded = ""
+            if isinstance(current, dict):
+                recorded = str((current.get("launch") or {}).get("token") or "")
+            same_generation = bool(incoming_token) and recorded == str(incoming_token)
+            if bound and bound != str(worker_id or "") and same_generation:
+                # Another executor already owns *this* generation: refuse, zero
                 # writes.  (CX-43: "same token" alone must not let a different
-                # worker in as a first takeover.)
+                # worker in as a first takeover.)  A worker id left behind by an
+                # *older* generation — the in-process restart case, which has no
+                # token — is residue and the new worker takes over.
                 declined["verdict"] = TransitionResult(
                     TransitionResult.SUPERSEDED, reason="foreign_worker")
                 return core._RUNTIME_SKIP
