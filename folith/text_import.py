@@ -81,7 +81,8 @@ def _object_records(element) -> list[dict]:
 def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      anchors: dict | None = None,
                      images: list | None = None,
-                     decorations=None, *, text_owners: list[set] | None = None):
+                     decorations=None, *, text_owners: list[set] | None = None,
+                     hidden=None, hidden_anchors: set | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -181,6 +182,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             node_id = node.get("id") or node.get("name")
             if node_id and str(node_id) not in anchors:
                 anchors[str(node_id)] = len(paragraphs)
+                # An id on a hidden element itself stays where it is; an id on a
+                # visible container whose first paragraph is hidden must move to
+                # the first visible paragraph inside it (#627 / CX-44).
+                if hidden is not None and hidden_anchors is not None and hidden(node):
+                    hidden_anchors.add(str(node_id))
         add_text(node.text, node)
         for child in node:
             if isinstance(child.tag, str):

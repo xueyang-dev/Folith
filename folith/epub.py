@@ -810,11 +810,13 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             # Always resolve inline ``style`` declarations too; linked rules may
             # be absent while one element carries its own background.
             decorations = _background_resolver(rules, path)
+            hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
+            hidden_anchor_names: set[str] = set()
             chapter, _omitted = _html_paragraphs(
                 content, headings=headings, anchors=anchors, images=images,
-                decorations=decorations, text_owners=text_owners)
+                decorations=decorations, text_owners=text_owners,
+                hidden=hidden, hidden_anchors=hidden_anchor_names)
             offset = len(paragraphs)
-            hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
             first_visible = None
             for ref, owners in enumerate(text_owners, offset):
                 if owners and all(hidden(element) for element in owners):
@@ -825,10 +827,20 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 href = _paragraph_href(owners)
                 if href and href.strip():
                     paragraph_links[ref] = (path, href.strip())
-            documents.setdefault(path, (first_visible, {
-                anchor: offset + index for anchor, index in anchors.items()
-                if index < len(chapter)
-            }))
+            # An anchor on a visible container must land on the first visible
+            # paragraph at or after it; when that paragraph is hidden only
+            # because the anchor sits on a hidden element itself, the anchor
+            # keeps pointing there and the link is refused as before.
+            anchor_refs = {}
+            for anchor, index in anchors.items():
+                if index >= len(chapter):
+                    continue
+                ref = offset + index
+                if anchor not in hidden_anchor_names:
+                    ref = next((candidate for candidate in range(ref, offset + len(chapter))
+                                if candidate not in hidden_paragraphs), ref)
+                anchor_refs[anchor] = ref
+            documents.setdefault(path, (first_visible, anchor_refs))
             if first_visible is not None:
                 document_starts.add(first_visible)
             paragraphs.extend(chapter)
@@ -1131,6 +1143,34 @@ def _join_targets(values: list[str]) -> str:
     return result
 
 
+def _visible_group_target(group: dict, hidden_refs: set) -> tuple[str, bool]:
+    """The part of a merged group's translation that belongs to visible refs.
+
+    A merge joins the merged items' translations with a newline and keeps every
+    source ref, so the visible part can be recovered when the line count matches
+    the ref count.  When it does not, the caller must not guess: it emits an
+    export note instead of re-showing hidden text or silently dropping the
+    visible translation (#627 / CX-44).
+    """
+    refs = list(group["refs"])
+    if not any(ref in hidden_refs for ref in refs):
+        return _join_targets(group["targets"]), True
+    visible = [index for index, ref in enumerate(refs) if ref not in hidden_refs]
+    pieces: list[str] = []
+    for target in group["targets"]:
+        lines = _text(target).split("\n")
+        if len(lines) != len(refs):
+            return "", False
+        pieces.append(lines)
+    picked = []
+    for index in visible:
+        for parts in pieces:
+            piece = parts[index].strip()
+            if piece:
+                picked.append(piece)
+    return _join_targets(picked), True
+
+
 def _markup(value: Any) -> str:
     return escape(_text(value)).replace("\n", "<br/>")
 
@@ -1232,6 +1272,7 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         if destinations and _join_targets(groups[destinations[0]]["targets"]):
             group_links[index] = destinations[0]
     unit_locations = {}
+    mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
     chapters = []
     current_title, current_parts, current_size = "正文", [], 0
@@ -1244,9 +1285,19 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                 if index in emitted:
                     continue
                 emitted.add(index)
-                target = _join_targets(groups[index]["targets"])
+                target, faithful = _visible_group_target(groups[index], hidden_refs)
+                if not faithful:
+                    mixed_unsplittable += 1
                 if not target:
-                    current_parts.append('<p class="missing" aria-label="尚无译文"></p>')
+                    if not faithful:
+                        # Visible text was merged with a hidden item and the
+                        # lines do not map back onto the refs: say so instead of
+                        # showing hidden content or dropping the paragraph.
+                        mixed_note = "该段与目录中的隐藏项合并过，无法保真拆分，已省略（未重新显示隐藏内容）"
+                        current_parts.append(
+                            f'<p class="export-note">{_markup(mixed_note)}</p>')
+                    else:
+                        current_parts.append('<p class="missing" aria-label="尚无译文"></p>')
                     continue
                 heading = node["role"] == "heading"
                 level = int(node.get("level") or 1)
@@ -1300,6 +1351,7 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                                         for key, value in (stats.get("skipped_reasons") or {}).items()},
               "has_cover": bool(cover), "original_caption_count": caption_count,
               "chapter_count": len(chapters), "linked_toc_count": len(group_links), "missing_translation_count": missing,
+              "mixed_hidden_group_count": mixed_unsplittable,
               "source_document_count": int(stats.get("document_count") or 0),
               "source_heading_count": int(
                   stats.get("heading_count") or heading_node_count),
