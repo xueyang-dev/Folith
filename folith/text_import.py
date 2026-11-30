@@ -82,7 +82,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      anchors: dict | None = None,
                      images: list | None = None,
                      decorations=None, *, text_owners: list[set] | None = None,
-                     hidden=None, hidden_anchors: set | None = None):
+                     hidden=None, hidden_anchors: set | None = None,
+                     anchor_spans: dict | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -178,6 +179,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             if decoration:
                 add_image({"tag": "css-background", "href": str(decoration),
                            "at": None})
+        span_anchor = None
         if anchors is not None:
             node_id = node.get("id") or node.get("name")
             if node_id and str(node_id) not in anchors:
@@ -187,6 +189,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 # the first visible paragraph inside it (#627 / CX-44).
                 if hidden is not None and hidden_anchors is not None and hidden(node):
                     hidden_anchors.add(str(node_id))
+                # Remember the element's own paragraph range: a container's
+                # anchor must not jump past its closing tag into the next
+                # section when everything inside is hidden (CX-47).
+                if anchor_spans is not None:
+                    span_anchor = (str(node_id), len(paragraphs))
         add_text(node.text, node)
         for child in node:
             if isinstance(child.tag, str):
@@ -211,6 +218,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 if child_tag in {"td", "th"}:
                     pending.append(" | ")
             add_text(child.tail, node)
+        if span_anchor is not None and anchor_spans is not None:
+            anchor_spans[span_anchor[0]] = (span_anchor[1], len(paragraphs))
         if block:
             before = len(paragraphs)
             flush()

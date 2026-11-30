@@ -142,3 +142,88 @@ def test_a_container_anchor_lands_on_the_first_visible_paragraph():
         with ZipFile(io.BytesIO(data)) as archive:
             destination = ET.fromstring(archive.read("EPUB/" + path))
         assert any(node.get("id") == target for node in destination.iter()), href
+
+
+def _toc_section_epub():
+    """目录页 + 一个带隐藏首段的章节；目录条目链接到章节锚点。"""
+    toc = ('<ul><li><a href="c1.xhtml#ch1">Visible chapter heading</a></li>'
+           '<li><a href="c1.xhtml#inside">Inside container</a></li></ul>')
+    chapter = """<h2 id="ch1">Visible chapter heading</h2>
+<div id="inside"><p class="gone">SECRET HIDDEN PARAGRAPH</p></div>
+<p>Visible paragraph.</p>"""
+    return _epub([
+        {"href": "toc.xhtml", "body": toc},
+        {"href": "c1.xhtml", "body": chapter, "stylesheet": "book.css"},
+    ], stylesheets={"book.css": HIDDEN_CSS})
+
+
+def test_a_multi_ref_mixed_group_keeps_its_directory_link():
+    """目录条目指向的章节段落与隐藏段合并过，链接仍要指到实际输出的单元。"""
+    source = _toc_section_epub()
+    # 段落顺序：两个目录条目 0、1，章节标题 2，隐藏段 3，可见正文 4。
+    # 标题单独成组（链接目的地），隐藏段与可见正文合并成一个多 ref 组。
+    merged = {"source": "SECRET HIDDEN PARAGRAPH\nVisible paragraph.",
+              "target": "隐藏的译文\n可见正文", SOURCE_REFS: (3, 4)}
+    pairs = [
+        {"source": "Visible chapter heading", "target": "目录条目", SOURCE_REFS: (0,)},
+        {"source": "Visible chapter heading", "target": "第一章标题", SOURCE_REFS: (2,)},
+        merged,
+    ]
+    data, report = build_translation_epub(_state(pairs), source)
+    assert report["linked_toc_count"] >= 1, report
+    with ZipFile(io.BytesIO(data)) as archive:
+        page = ET.fromstring(archive.read("EPUB/chapter-0001.xhtml"))
+        links = page.findall(".//h:a", XHTML)
+        assert links
+        for link in links:
+            path, target = link.get("href").split("#", 1)
+            destination = ET.fromstring(archive.read("EPUB/" + path))
+            assert any(node.get("id") == target for node in destination.iter()), link.get("href")
+
+
+def test_a_two_line_hidden_item_never_shows_its_second_line():
+    """隐藏段本身两行、相邻可见段未翻译：不能把隐藏的第二行当可见译文显示。"""
+    source = _epub([{"href": "c1.xhtml", "body": HIDDEN_BODY, "stylesheet": "book.css"}],
+                   stylesheets={"book.css": HIDDEN_CSS})
+    merged = {"source": "SECRET HIDDEN PARAGRAPH\nstill hidden\nVisible paragraph after the hidden one.",
+              "target": "隐藏第一行\n隐藏第二行", SOURCE_REFS: (1, 2)}
+    data, report = build_translation_epub(_state([merged]), source)
+    text = _xhtml_texts(data)
+    assert "隐藏第一行" not in text and "隐藏第二行" not in text
+    assert "无法保真拆分" in text
+    assert report["mixed_hidden_group_count"] == 1
+
+
+def test_a_directory_link_into_an_unsplittable_group_does_not_crash():
+    source = _toc_section_epub()
+    merged = {"source": "SECRET HIDDEN PARAGRAPH\nVisible paragraph.",
+              "target": "拆不开的一整段", SOURCE_REFS: (3, 4)}
+    pairs = [
+        {"source": "Visible chapter heading", "target": "目录条目", SOURCE_REFS: (0,)},
+        {"source": "Visible chapter heading", "target": "第一章标题", SOURCE_REFS: (2,)},
+        merged,
+    ]
+    data, report = build_translation_epub(_state(pairs), source)
+    assert report["mixed_hidden_group_count"] == 1
+    assert "拆不开的一整段" not in _xhtml_texts(data)
+    assert "无法保真拆分" in _xhtml_texts(data)
+
+
+def test_a_container_with_only_hidden_paragraphs_does_not_jump_outside():
+    """容器内只有隐藏段：链接不能落到容器外的下一节。"""
+    toc = '<ul><li><a href="c1.xhtml#inside">Inside container</a></li></ul>'
+    chapter = """<div id="inside"><p class="gone">SECRET HIDDEN PARAGRAPH</p></div>
+<h2>Unrelated next section</h2><p>Other text.</p>"""
+    source = _epub([
+        {"href": "toc.xhtml", "body": toc},
+        {"href": "c1.xhtml", "body": chapter, "stylesheet": "book.css"},
+    ], stylesheets={"book.css": HIDDEN_CSS})
+    # 段落顺序：目录条目 0，隐藏段 1，无关章节标题 2，其他正文 3。
+    pairs = [
+        {"source": "Inside container", "target": "目录条目", SOURCE_REFS: (0,)},
+        {"source": "Unrelated next section", "target": "无关章节", SOURCE_REFS: (2,)},
+        {"source": "Other text.", "target": "其他正文", SOURCE_REFS: (3,)},
+    ]
+    data, report = build_translation_epub(_state(pairs), source)
+    assert report["linked_toc_count"] == 0, report
+    assert "无关章节" in _xhtml_texts(data)

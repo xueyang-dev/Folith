@@ -812,10 +812,12 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             decorations = _background_resolver(rules, path)
             hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
             hidden_anchor_names: set[str] = set()
+            anchor_spans: dict[str, tuple[int, int]] = {}
             chapter, _omitted = _html_paragraphs(
                 content, headings=headings, anchors=anchors, images=images,
                 decorations=decorations, text_owners=text_owners,
-                hidden=hidden, hidden_anchors=hidden_anchor_names)
+                hidden=hidden, hidden_anchors=hidden_anchor_names,
+                anchor_spans=anchor_spans)
             offset = len(paragraphs)
             first_visible = None
             for ref, owners in enumerate(text_owners, offset):
@@ -837,7 +839,13 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                     continue
                 ref = offset + index
                 if anchor not in hidden_anchor_names:
-                    ref = next((candidate for candidate in range(ref, offset + len(chapter))
+                    # Stay inside the element that carries the id: a container
+                    # whose every paragraph is hidden has no visible target, and
+                    # the link must be refused instead of jumping to the next
+                    # section (CX-47).
+                    span = anchor_spans.get(anchor, (index, len(chapter)))
+                    limit = offset + min(span[1], len(chapter))
+                    ref = next((candidate for candidate in range(ref, limit)
                                 if candidate not in hidden_paragraphs), ref)
                 anchor_refs[anchor] = ref
             documents.setdefault(path, (first_visible, anchor_refs))
@@ -1180,17 +1188,28 @@ def _join_targets(values: list[str]) -> str:
 def _visible_group_target(group: dict, hidden_refs: set) -> tuple[str, bool]:
     """The part of a merged group's translation that belongs to visible refs.
 
-    A merge joins the merged items' translations with a newline and keeps every
-    source ref, so the visible part can be recovered when the line count matches
-    the ref count.  When it does not, the caller must not guess: it emits an
-    export note instead of re-showing hidden text or silently dropping the
-    visible translation (#627 / CX-44).
+    A merge joins the merged items with a newline and keeps every source ref, so
+    the visible part can be recovered only when the merge is *demonstrably*
+    one-line-per-ref.  The basis is the pair itself: the merged **source** must
+    split into the same number of lines as the refs, and every target in the group
+    must split into that same number.  A hidden item that spans two source lines
+    next to an untranslated visible neighbour therefore fails the check instead of
+    having its second line shown as the neighbour's text (CX-47).
+
+    When the correspondence does not hold, the caller does not guess: it emits an
+    export note, so hidden text is never re-shown and the visible translation is
+    never silently dropped (#627 / CX-44 / CX-47).
     """
     refs = list(group["refs"])
     if not any(ref in hidden_refs for ref in refs):
         return _join_targets(group["targets"]), True
+    if len(refs) < 2 or not group["targets"]:
+        return "", False
+    source_lines = _text(str(group.get("source") or "")).split("\n")
+    if len(source_lines) != len(refs):
+        return "", False
     visible = [index for index, ref in enumerate(refs) if ref not in hidden_refs]
-    pieces: list[str] = []
+    pieces: list[list[str]] = []
     for target in group["targets"]:
         lines = _text(target).split("\n")
         if len(lines) != len(refs):
@@ -1242,7 +1261,8 @@ def _translation_groups(state: dict, paragraphs: list[str]):
         if groups and groups[-1]["refs"] == refs:
             groups[-1]["targets"].append(pair.get("target") or "")
         else:
-            groups.append({"refs": refs, "targets": [pair.get("target") or ""]})
+            groups.append({"refs": refs, "targets": [pair.get("target") or ""],
+                           "source": pair.get("source") or ""})
     groups_by_ref = {}
     for index, group in enumerate(groups):
         for ref in group["refs"]:
@@ -1294,16 +1314,30 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
     source_links = _toc_links(paragraphs, nodes)
     source_links.update((node["ref"], node["href_ref"]) for node in nodes if "href_ref" in node)
     hidden_refs = {node["ref"] for node in nodes if node.get("hidden")}
+    # Which groups will actually emit a unit: everything except all-hidden
+    # groups and mixed groups whose translation cannot be attributed per ref.
+    # Links are only ever pointed at one of these, so a link target always has a
+    # real element to land on (no KeyError, no jump to a paragraph that was
+    # dropped) — CX-47.
+    emitting = {}
+    for index, group in enumerate(groups):
+        if hidden_refs.issuperset(group["refs"]):
+            continue
+        target, faithful = _visible_group_target(group, hidden_refs)
+        if faithful and target:
+            emitting[index] = True
     group_links = {}
     for index, group in enumerate(groups):
-        if len(group["refs"]) != 1:
+        visible = [ref for ref in group["refs"] if ref not in hidden_refs]
+        if len(visible) != 1 or index not in emitting:
             continue
-        ref = group["refs"][0]
+        ref = visible[0]
         destination_ref = source_links.get(ref)
-        if ref in hidden_refs or destination_ref in hidden_refs:
+        if destination_ref is None or destination_ref in hidden_refs:
             continue
-        destinations = groups_by_ref.get(destination_ref, [])
-        if destinations and _join_targets(groups[destinations[0]]["targets"]):
+        destinations = [candidate for candidate in groups_by_ref.get(destination_ref, [])
+                        if candidate in emitting]
+        if destinations:
             group_links[index] = destinations[0]
     unit_locations = {}
     mixed_unsplittable = 0
