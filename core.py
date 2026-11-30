@@ -4223,8 +4223,32 @@ def job_is_active(job_id, state=None):
 
 
 # ================= 翻译 / 修复 / 审校（对齐 localize-anything 的三通道）=================
-def _translator_system(glossary_text, style_rules, target_lang, *, source_text=""):
+def _translation_policy(state):
+    """Which translator request policy this task uses.
+
+    ``"0.8.4"`` for a task that was already translating when the adaptive prompt
+    and sampling landed: its next batch keeps the old prompt, temperature and
+    window so a resume does not change behaviour behind the user's back (CX-49).
+    New tasks, and tasks that had not started, use ``"0.8.5"`` and record it, so a
+    later resume of that task stays on the policy it started with.
+    """
+    state = state if isinstance(state, dict) else {}
+    recorded = str(state.get("translation_policy") or "")
+    if recorded in {"0.8.4", "0.8.5"}:
+        return recorded
+    started = bool(state.get("p1_done")) or any(
+        str(pair.get("target") or "").strip() for pair in (state.get("pairs") or [])
+        if isinstance(pair, dict))
+    return "0.8.4" if started else "0.8.5"
+
+
+def _translator_system(glossary_text, style_rules, target_lang, *, source_text="",
+                       legacy=False):
     from folith.engine import quality_tuning as _qt
+    if legacy:
+        # A task that was already translating keeps the 0.8.4 prompt: its next
+        # batch must not change wording conventions under the user (CX-49).
+        return _qt.legacy_translator_system(glossary_text, style_rules, target_lang)
     return _qt.build_translator_system(
         glossary_text, style_rules, target_lang, source_text=source_text)
 
@@ -4255,7 +4279,7 @@ def _native_translation_response_format(provider, model, expected):
 
 def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
                     provider, api_key, model, context_packet=None, call_llm_fn=None,
-                    prompt_stats=None, result_cache=None):
+                    prompt_stats=None, result_cache=None, legacy_policy=False):
     """翻译一个语义批次，返回与 segments 等长的译文列表；失败抛出 RuntimeError。
 
     ``prompt_stats`` (optional list) collects one compact cost record per real
@@ -4276,12 +4300,14 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
     if context_packet is not None:
         # Keep the system prefix invariant across batches.  Glossary/style are
         # carried once in the ordered context packet below.
-        sys_prompt = _translator_system("", "", target_lang, source_text=source_sample)
+        sys_prompt = _translator_system("", "", target_lang,
+                                         source_text=source_sample, legacy=legacy_policy)
         user_prompt, render_stats = _context.render_context_packet_with_stats(
             context_packet)
     else:
         sys_prompt = _translator_system(
-            glossary_text, style_rules, target_lang, source_text=source_sample)
+            glossary_text, style_rules, target_lang, source_text=source_sample,
+            legacy=legacy_policy)
         context = ""
         if ctx_prev:
             context += "【前文上下文】：\n" + "\n".join(f"- {s}" for s in ctx_prev) + "\n\n"
@@ -4296,10 +4322,13 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             },
             "source_chars": len(numbered),
         }
-    temp = _qt.translation_temperature(
-        style_rules or ((context_packet or {}).get("style_rules") if isinstance(context_packet, dict) else ""),
-        (context_packet or {}).get("document_profile") if isinstance(context_packet, dict) else None,
-    )
+    if legacy_policy:
+        temp = _qt.LEGACY_TRANSLATION_TEMPERATURE
+    else:
+        temp = _qt.translation_temperature(
+            style_rules or ((context_packet or {}).get("style_rules") if isinstance(context_packet, dict) else ""),
+            (context_packet or {}).get("document_profile") if isinstance(context_packet, dict) else None,
+        )
     call_fn = call_llm_fn or call_llm
     request_target = getattr(call_fn, "request_target", {})
     response_format = _native_translation_response_format(
@@ -5829,7 +5858,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
     缺失、未知或非法取值一律回落到 ``"fixed"``——实验路径只能由显式的
     ``"dynamic_v2"`` 进入，不可能因为配置漂移而变成隐式路径。
+
+    ``translation_policy`` 固定本任务的请求策略：0.8.4 已在译的任务续跑沿用原提示、
+    温度与窗口（CX-49）；新任务记录 0.8.5，之后续跑沿用它。
     """
+    legacy_policy = _translation_policy(state) == "0.8.4"
+    if not legacy_policy and not str(state.get("translation_policy") or ""):
+        state["translation_policy"] = "0.8.5"
     state["translation_core_review_required"] = bool(enable_review)
     # ---- context selector resolution (production default: fixed) -------------
     # Resolved once per stage.  This is the ONLY place the mode is decided, so
@@ -6713,6 +6748,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   context_packet=context_packet,
                                                   call_llm_fn=translator_call,
                                                   prompt_stats=batch_prompt_cost,
+                                                  legacy_policy=legacy_policy,
                                                   result_cache=_result_cache)
                 except RuntimeError as batch_error:
                     _workflow_errors.raise_if_fatal(batch_error, job_id)
@@ -6747,7 +6783,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 translator_config["model"], context_packet=single_packet,
                                 call_llm_fn=translator_call,
                                 prompt_stats=batch_prompt_cost,
-                                result_cache=_result_cache)[0])
+                                result_cache=_result_cache,
+                                legacy_policy=legacy_policy)[0])
                     except Exception as single_error:
                         failure["reason"] = str(single_error)[:500]
                         with commit_lock:

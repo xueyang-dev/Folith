@@ -63,9 +63,10 @@ def test_only_the_untouched_default_is_replaced():
     literary = style_profile.profile_to_rules({"selected": "literary"})
     assert style_profile.literary_rules_replacing_default(
         DEFAULT_STYLE_RULES, DEFAULT_STYLE_RULES, novel) == literary
+    # 旧默认 + 用户自己的一条规则 = 自定义：原样保留，不再被改写（CX-49）。
     project = "人名按项目表；" + DEFAULT_STYLE_RULES
     assert style_profile.literary_rules_replacing_default(
-        project, DEFAULT_STYLE_RULES, novel) == "人名按项目表；" + literary
+        project, DEFAULT_STYLE_RULES, novel) is None
     assert style_profile.literary_rules_replacing_default(
         "保持学术书面语。", DEFAULT_STYLE_RULES, novel) is None
 

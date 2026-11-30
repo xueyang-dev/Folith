@@ -99,16 +99,18 @@ def test_translation_temperature_adapts_to_genre():
         "", {"domain": "历史学", "genre": "学术专著"}) == 0.3
 
 
-def test_select_neighbor_source_context_expands_for_short_dialogue():
+def test_select_neighbor_source_context_is_two_each_side():
+    """#649 本轮范围：窗口固定 ±2，短句也不再向外扩。"""
     paras = ["No.", "Wait.", "Who?", "She ran.", "He stayed.", "Target.", "End.", "Bye."]
     prev_ctx = qt.select_neighbor_source_context(paras, 5, 6, direction="prev")
-    assert prev_ctx == paras[:5]  # short lines expand beyond 2 up to max 6
+    assert prev_ctx == ["She ran.", "He stayed."]
+    assert len(prev_ctx) == 2
     next_ctx = qt.select_neighbor_source_context(paras, 5, 6, direction="next")
     assert next_ctx == ["End.", "Bye."]
 
     long_paras = ["A" * 500, "B" * 500, "C" * 500, "Target"]
     prev_long = qt.select_neighbor_source_context(long_paras, 3, 4, direction="prev")
-    assert len(prev_long) == 2  # long paragraphs stop at min_items=2 once >= 700 chars
+    assert len(prev_long) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -191,3 +193,56 @@ def test_partial_copy_through_qa_flags_verbatim_english_clause():
         "简体中文", 0,
     )
     assert proper_name == []
+
+
+# ---------------------------------------------------------------------------
+# CX-49: a resumed legacy task keeps its original request policy
+# ---------------------------------------------------------------------------
+
+def _capture_request(**kwargs):
+    seen = {}
+
+    def fake(provider, api_key, model, system_prompt, user_prompt, **options):
+        seen["system"] = system_prompt
+        seen["temperature"] = options.get("temperature")
+        return json.dumps(["译文"])
+
+    core.translate_batch(["Hello."], [], [], "", "", "简体中文", "p", "k", "m",
+                         call_llm_fn=fake, **kwargs)
+    return seen
+
+
+def test_a_resumed_legacy_task_keeps_the_0_8_4_prompt_and_temperature():
+    seen = _capture_request(legacy_policy=True)
+    assert "学术翻译专家" in seen["system"], "旧任务续跑必须沿用 0.8.4 的提示"
+    assert seen["temperature"] == pytest.approx(0.3)
+
+
+def test_a_new_task_uses_the_adaptive_policy():
+    seen = _capture_request(legacy_policy=False)
+    assert "学术翻译专家" not in seen["system"]
+    assert "专业翻译人员" in seen["system"]
+    # 温度走自适应策略（这里没有风格/画像，取值由该策略给出，而不是写死 0.3）。
+    assert seen["temperature"] == pytest.approx(qt.translation_temperature("", None))
+
+
+@pytest.mark.parametrize("state,expected", [
+    ({"pairs": [{"target": "已有译文"}]}, "0.8.4"),
+    ({"pairs": [{"target": ""}]}, "0.8.5"),
+    ({"p1_done": True, "pairs": []}, "0.8.4"),
+    ({"translation_policy": "0.8.4", "pairs": [{"target": ""}]}, "0.8.4"),
+    ({"translation_policy": "0.8.5", "pairs": [{"target": "已有"}]}, "0.8.5"),
+])
+def test_translation_policy_resolution(state, expected):
+    assert core._translation_policy(state) == expected
+
+
+def test_legacy_default_with_a_custom_rule_is_left_alone():
+    """旧默认 + 用户自己的一条规则 = 自定义：不能换成新模板。"""
+    custom = "人名按项目表；" + LEGACY_ACADEMIC_STYLE_RULES
+    profile = {"domain": "文学", "genre": "长篇小说"}
+    assert style_profile.genre_rules_replacing_default(
+        custom, DEFAULT_STYLE_RULES, profile,
+        legacy_defaults=(LEGACY_ACADEMIC_STYLE_RULES,)) is None
+    assert style_profile.literary_rules_replacing_default(
+        custom, LEGACY_ACADEMIC_STYLE_RULES, profile) is None

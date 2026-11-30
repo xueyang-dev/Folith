@@ -32,14 +32,22 @@ _TITLE_MINOR_WORDS = frozenset(
     "a an and as at but by for from in into nor of on or over the to via vs with "
     "de del der des die du et la le les van von".split())
 
-#: Character budgets for local neighbor context around a translation batch.
+#: Neighbour window around a translation batch: exactly two source segments on
+#: each side (#649 scope).  Character budgets only bound how much of those two is
+#: kept when they are very long.
 PREV_CONTEXT_MIN_ITEMS = 2
-PREV_CONTEXT_MAX_ITEMS = 6
+PREV_CONTEXT_MAX_ITEMS = 2
 PREV_CONTEXT_TARGET_CHARS = 700
 NEXT_CONTEXT_MIN_ITEMS = 2
-NEXT_CONTEXT_MAX_ITEMS = 4
+NEXT_CONTEXT_MAX_ITEMS = 2
 NEXT_CONTEXT_TARGET_CHARS = 350
 RECENT_TARGET_CONTEXT_COUNT = 3
+
+#: The 0.8.4 translator request policy, kept for tasks that were already
+#: translating when the new prompt landed: their next batch must not change prompt
+#: or sampling temperature behind the user's back (CX-49).  New tasks and tasks
+#: that had not started use the adaptive policy below.
+LEGACY_TRANSLATION_TEMPERATURE = 0.3
 
 
 def _needs_arabic_digit_rule(source_text: str, target_lang: str) -> bool:
@@ -324,3 +332,36 @@ def check_partial_copy_through(
             detected_text=snippet[:120],
         )]
     return []
+
+
+#: The 0.8.4 system prompt, verbatim, for a resumed legacy task.
+_LEGACY_TRANSLATOR_SYSTEM = (
+    "你是一位专业翻译人员，请将用户提供的段落翻译成{target_lang}。\n"
+    "先识别原文体裁并沿用其语气；执行学术翻译专家常见工作时，也不得把小说、"
+    "回忆录、对话或商业文本改写成论文语体。只翻译可翻译的正文，译文须与原文"
+    "一一对应并保持顺序。\n"
+    "人名、地名、机构名、品牌名和作品名不应一律保留源语：遵循已提供的术语表、"
+    "实体提示和全书既定译法；没有既定译法时，选择目标语言中自然、连贯的表达，"
+    "并在后文保持一致。只有明确标为“保留原文”的词条才按其规则原样保留。URL、"
+    "邮箱、DOI 和其他机器标识符逐字符保持不变（其中的数字也不改写）；引用标注"
+    "（如 [12]）保留括号、格式和位置，标号数值不变。\n"
+    "数字、电话号码、日期和脚注/引用标号的数值保持不变，但改用目标语言通行的"
+    "数字写法：原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中写作 123、45，"
+    "脚注标号 (١) 写作 (1)、引用标注 [٣] 写作 [3]，括号与位置不变；"
+    "目标语言本身使用这种数字时保持原样。\n"
+    "{glossary}\n{style}\n"
+    "翻译前请在内部检查：指代与照应关系、术语和专名、理论/非字面用法、"
+    "临时造词、长句逻辑关系与修辞功能；优先复用已提供的术语、实体和连续性选择，"
+    "人工锁定实体/术语优先于审校、TM 和生成式建议；生成式实体提示不得覆盖锁定术语。"
+    "避免明显的逐词直译和词典首义机械替换。\n"
+    "输入段落前的序号仅用于对齐，不属于原文，不要把这些序号加进译文；"
+    "原文本身的编号和数字须保留。\n"
+    "不要输出分析过程，只输出最终译文。\n"
+    "请严格输出合法的 JSON 字符串数组，不要包含任何解释文字。")
+
+
+def legacy_translator_system(glossary_text: str, style_rules: str,
+                             target_lang: str) -> str:
+    """The 0.8.4 system prompt: what an in-flight legacy task keeps receiving."""
+    return _LEGACY_TRANSLATOR_SYSTEM.format(
+        target_lang=target_lang, glossary=glossary_text or "", style=style_rules or "")

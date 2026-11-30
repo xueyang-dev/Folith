@@ -254,15 +254,17 @@ def genre_rules_replacing_default(
     Returns ``(profile_id, new_rules)`` when switched, or ``None`` if the user
     supplied custom rules or no concrete genre matched.
     """
-    rules = str(style_rules or "")
-    candidates = [str(d) for d in (default_rules, *legacy_defaults) if str(d or "")]
-    matched_default = next((d for d in candidates if d in rules), None)
-    if matched_default is None:
+    # Only a field that is *exactly* an untouched default may be adapted: a stored
+    # value that merely contains the default plus the user's own rule is custom
+    # and stays verbatim (CX-49).
+    rules = str(style_rules or "").strip()
+    candidates = [str(d).strip() for d in (default_rules, *legacy_defaults) if str(d or "")]
+    if rules not in candidates:
         return None
     profile_id = infer_style_profile_id(document_profile)
     if not profile_id or profile_id not in STYLE_PROFILES:
         return None
-    return profile_id, rules.replace(matched_default, profile_to_rules({"selected": profile_id}))
+    return profile_id, profile_to_rules({"selected": profile_id})
 
 
 def literary_rules_replacing_default(style_rules: str, default_rules: str,
@@ -272,13 +274,15 @@ def literary_rules_replacing_default(style_rules: str, default_rules: str,
     只有规则里仍含完整的默认文本时才替换；用户或项目写过的规则原样保留。
     返回 ``None`` 表示不切换。
     """
-    rules = str(style_rules or "")
-    default_rules = str(default_rules or "")
-    if not default_rules or default_rules not in rules:
+    rules = str(style_rules or "").strip()
+    default_rules = str(default_rules or "").strip()
+    # Exact match only: a stored value that contains the default plus the user's
+    # own rules is custom and must not be rewritten (CX-49).
+    if not default_rules or rules != default_rules:
         return None
     if not is_fiction_profile(document_profile):
         return None
-    return rules.replace(default_rules, profile_to_rules({"selected": "literary"}))
+    return profile_to_rules({"selected": "literary"})
 
 
 # ---------------- 结构化推荐 ----------------
