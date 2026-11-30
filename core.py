@@ -5876,6 +5876,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     legacy_policy = _translation_policy(state) == "0.8.4"
     if not legacy_policy and not str(state.get("translation_policy") or ""):
         state["translation_policy"] = "0.8.5"
+    # 上一轮实际用的调度方式（由本阶段的 batch_plan 记录）。续跑时据此决定
+    # 要不要换调度：见下面的分节调度分支。
+    previous_scheduling = dict((state.get("batch_plan") or {}).get("scheduling") or {})
     state["translation_core_review_required"] = bool(enable_review)
     # ---- context selector resolution (production default: fixed) -------------
     # Resolved once per stage.  This is the ONLY place the mode is decided, so
@@ -8087,7 +8090,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             # 原有的窗口预提交，避免单章节文档被硬拆而变慢。
             section_groups = _section_scheduler.plan_section_groups(
                 batches, section_units, start_batch=start_batch)
-            if len(section_groups) > 1:
+            # 已开译、且上一次运行不是分节调度的任务继续走历史窗口预提交：它
+            # 之前发出的请求是按窗口调度组装的，续跑时不该换（#644/CX-49 的
+            # 「旧任务请求不变」同样适用于调度）。分节任务自己续跑则继续分节
+            # 调度——请求与一次跑完逐条相同，由 sectioned_translation_pipeline_test
+            # 逐条守住。还没开译的任务没有「原来的请求」，直接用它。
+            sectioned_before = previous_scheduling.get("mode") == "section_pipeline"
+            if len(section_groups) > 1 and (start_batch == 0 or sectioned_before):
                 pipeline = _section_scheduler.SectionBatchPipeline(
                     section_groups,
                     prepare=lambda bi, previous: _prepare_batch(
@@ -8098,7 +8107,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     pause_check=lambda: _runtime_pause_checkpoint(job_id),
                     cancel_check=lambda: _runtime_cancel_requested(job_id),
                 )
-                state["batch_plan"]["scheduling"] = pipeline.run()
+                state["batch_plan"]["scheduling"] = {
+                    "mode": "section_pipeline", "sections": len(section_groups)}
+                state["batch_plan"]["scheduling"].update(pipeline.run())
             else:
                 window = min(len(batches) - start_batch, effective_concurrency * 2)
                 futures = {}

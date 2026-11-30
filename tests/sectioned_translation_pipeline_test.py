@@ -185,6 +185,32 @@ def test_a_single_section_keeps_the_windowed_batch_prefetch(tmp_path, monkeypatc
     assert [event["batch"] for event in _commit_events(job_id)] == list(range(6))
 
 
+def test_legacy_policy_tasks_keep_the_historic_window_prefetch(tmp_path, monkeypatch):
+    """An already-started 0.8.4 task keeps its old requests (#644 / CX-49).
+
+    Its prompt, temperature and context window are pinned by ``legacy_policy``;
+    swapping the scheduler under a resumed task would change which translations
+    the next batch sees.  It therefore stays on the windowed prefetch even when
+    the document has several sections.
+    """
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    paragraphs = _paragraphs()
+    provider = _RecordingProvider(paragraphs)
+    monkeypatch.setattr(core, "call_llm", provider)
+    job_id = "sectioned-legacy"
+    # Half-translated task without a recorded policy: the 0.8.4 branch.
+    state = _new_state(job_id, pairs=[{"source": paragraph, "target": "旧译文"}
+                                      for paragraph in paragraphs[:5]])
+    result = _run(job_id, state, provider, concurrency=3)
+
+    assert "scheduling" not in result["batch_plan"]
+    assert core._translation_policy(result) == "0.8.4"
+    assert [pair["source"] for pair in result["pairs"]] == paragraphs
+    events = [event["batch"] for event in _commit_events(job_id)]
+    assert events == sorted(events) and events, events
+    assert events[-1] == 5, events
+
+
 # ---------------------------------------------------------------------------
 # resume after a crash in the middle of a section
 # ---------------------------------------------------------------------------
