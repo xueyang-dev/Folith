@@ -38,7 +38,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 - 界面文案用 `i18n.tr(...)`，并同步 `folith/resources/locales/` 里的目录。
 - GUI 线程的热路径函数用名字标记（`paintEvent`/`_poll*`/`_paint*`/`apply_delta` 等），里面不许做文件、JSON、状态读取或子进程调用；约定与检查见 [GUI 热路径约定](docs/gui-hot-paths.md)。
 - 用户的本地改动不要覆盖；只提交你自己改的文件。
-- 四个巨型模块（`core.py`、`folith/qt/views.py`、`folith/qt/adapter.py`、`folith/qt/window.py`）有行数上限，`tests/line_budget_test.py` 会在 PR 里检查：**新逻辑放新模块**，确实无法拆分时才在同一个 PR 里抬上限并写明理由。
+- 四个巨型模块（`core.py`、`folith/qt/views.py`、`folith/qt/adapter.py`、`folith/qt/window.py`）有行数上限。`tests/line_budget_test.py` 在 CI 里超预算会打一条 `::warning::`（本地 pytest 是一条 warning），**从 0.8.5 起不再阻断合入**（0.8.5 提速的「精简方案」第 6 条）：复核 diff 时人工看有没有把新逻辑塞进这四个文件。**新逻辑仍放新模块**，确实无法拆分时才在同一个 PR 里抬上限并写明理由。
 
 ## 文档
 
@@ -48,7 +48,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 ## 提交与 PR
 
 - 一个 PR 做一件事，说明改了什么、怎么验证的、没验证什么。
-- 品牌名统一用 Folith · 译页；旧名称只允许出现在兼容用途的位置，由 `tests/brand_regression_test.py` 检查。
+- 品牌名统一用 Folith · 译页；旧名称只允许出现在兼容用途的位置，由 `tests/brand_regression_test.py` 检查。该测试只扫**用户可见文件**（`folith/` 源码与翻译目录、`core.py`/`qt_client.py`、`README*`、发布说明、打包元数据），证据文档与审查报告不扫。
 
 ### 1.0 之前不自动合并
 
@@ -61,6 +61,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 
 具体口径：
 
+- **CI 分层**：PR 上只跑**与改动相关的测试**（`scripts/ci_changes.py` 按引用关系挑，另加冒烟与不变式）以及共享 Qt 检查、打包冒烟；**全量回归在合入 main 之后与每晚**（Main Full Regression）。所以「PR 绿」不等于「全量绿」：main 一红当天修复或回滚。
 - **产品代码 PR**：由开 PR 的人（人或自动化）写好改动说明与证据，CI 全绿后**交给评审者核对 diff 与证据并决定是否合并**；写 PR 的一侧不自己合。
 - **纯文档、纯测试、纯工作流的 PR**：CI 全绿后可以自己合并，但要在 PR 里记录合并提交，便于回溯。
 - **合并由人（或明确受托的评审者）执行**：脚本、CI 和 agent 都不能把「CI 绿了」当成「可以合了」。

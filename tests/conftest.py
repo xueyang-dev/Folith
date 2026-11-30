@@ -250,6 +250,28 @@ def pytest_runtest_call(item):
     return result
 
 
+#: GitHub Actions 注解（``::warning::``）由测试通过 warning 携带，在这里补印。
+#:
+#: 为什么不在测试里直接 print：pytest 会吞掉通过用例的标准输出，而
+#: `scripts/run_regression.py` 又只在失败时展开单个文件的输出——注解会看不见。
+#: 收尾时的 terminal summary 不走捕获，和 warnings summary 在同一段日志里。
+#: 目前唯一的使用者是 `tests/line_budget_test.py`（#458：超预算只警告）。
+_ANNOTATIONS: list[str] = []
+
+
+def pytest_warning_recorded(warning_message, when, nodeid, location):
+    annotation = getattr(warning_message.message, "github_annotation", None)
+    if annotation and annotation not in _ANNOTATIONS:
+        _ANNOTATIONS.append(annotation)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for annotation in _ANNOTATIONS:
+        terminalreporter.write_line(annotation)
+
+
 def pytest_sessionfinish(session, exitstatus):
     leaked = {
         directory: sorted(_entries(directory) - before)

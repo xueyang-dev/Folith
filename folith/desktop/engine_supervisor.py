@@ -109,6 +109,7 @@ import datetime
 import os
 import subprocess
 import sys
+import uuid
 import threading
 import time
 from dataclasses import dataclass
@@ -409,10 +410,16 @@ class EngineSupervisor:
 
     def __init__(self, job_id: str, proc: "subprocess.Popen", *, token: str,
                  command: List[str], data_dir: Path, log_dir: Path,
-                 secrets: Tuple[str, ...] = ()) -> None:
+                 secrets: Tuple[str, ...] = (),
+                 launch_token: str = "") -> None:
         self.job_id = job_id
         self.proc = proc
         self.token = token
+        #: 0.8.5 (B2): the launch generation this monitor speaks for.  Its terminal
+        #: write is guarded by it, so a monitor that outlived its generation cannot
+        #: overwrite a newer launch's terminal (CX-26's rule, applied to the
+        #: monitor instead of only to the abort tail).
+        self._end_launch_token = launch_token
         self.command = list(command)
         self.data_dir = Path(data_dir)
         self.log_dir = Path(log_dir)
@@ -923,6 +930,7 @@ class EngineSupervisor:
             # ``cancelling``).  With it the write raises instead, and ``_watch``
             # retries within TERMINAL_EVIDENCE_BUDGET_SECONDS and records the loss.
             require_replace=True,
+            expect_launch_token=self._end_launch_token or None,
             status="interrupted", phase="interrupted",
             phase_label=message, cancel_requested=cancel_requested,
             exit_requested=exit_requested,
@@ -950,13 +958,14 @@ class EngineSupervisor:
                 or worker.get("lease_expires_at")):
             return
         try:
-            # Progress/cleanup write (E-6u): a contended lock drops this
-            # attempt only.  The owner block is a convenience for the delete
-            # guards; status and error are authoritative and already written.
-            _core().update_runtime_state(
-                self.job_id, on_timeout="skip",
-                worker={"owner_pid": None, "worker_id": None,
-                        "lease_expires_at": None})
+            # 0.8.5 state machine (B2): the cleanup is a real transition, and its
+            # receipt says whether it wrote (dirty block) or was already clean.
+            # `on_timeout="skip"`: a contended lock drops this attempt only — the
+            # block is a convenience for the delete guards, status and error are
+            # authoritative and already written.
+            _core().apply_runtime_transition(
+                "owner_clear", job_id=self.job_id, actor="monitor",
+                incoming_token=self._end_launch_token)
         except Exception:  # noqa: BLE001 - cleanup must never break the monitor
             pass
 
@@ -1109,7 +1118,7 @@ def _preflight(job_id: str) -> str:
     return ""
 
 
-def publish_starting_status(job_id: str) -> bool:
+def publish_starting_status(job_id: str, *, launch_token: str = "") -> bool:
     """Say "starting" from *this* process, before the child can say anything.
 
     The child cannot write a status until it has imported `core` (~0.65-1.0 s,
@@ -1124,7 +1133,20 @@ def publish_starting_status(job_id: str) -> bool:
     is invisible.
     """
     try:
-        _core().update_runtime_state(
+        core = _core()
+        if launch_token:
+            # 0.8.5 (B2): the launch generation is written in the same locked
+            # transition that publishes `queued`.  It must be strict: the token is
+            # what lets the child adopt *this* run instead of a stale one, and
+            # what stops an older launch from overwriting it afterwards.
+            result = core.apply_runtime_transition(
+                "launch", job_id=job_id, actor="supervisor",
+                incoming_token=launch_token,
+                status="queued", phase="starting", phase_label="准备中",
+                event="正在启动后台引擎进程", event_name="engine_starting",
+                event_visibility="technical", event_category="orchestration")
+            return result.ok
+        core.update_runtime_state(
             job_id, on_timeout="skip", status="queued", phase="starting",
             phase_label="准备中",
             event="正在启动后台引擎进程", event_name="engine_starting",
@@ -1177,17 +1199,31 @@ def start_engine(job_id: str, *, mode: str, connection: ConnectionSpec,
         token = core.register_engine_owner(job_id, pid=proc.pid)
     except Exception:  # noqa: BLE001 - liveness falls back to the lease on disk
         token = ""
+    # 0.8.5 (B2): one token per launch.  It reaches the child on the start line so
+    # the child can adopt *its own* generation and refuse a stale one, and it
+    # guards this monitor's own terminal write.
+    launch_token = f"launch-{job_id}-{uuid.uuid4().hex}"
+    # Publish first: a supervisor starts its `_watch` thread in __init__, and a
+    # monitor whose launch was never recorded must not exist (CX-53 §4).
+    if not publish_starting_status(job_id, launch_token=launch_token):
+        proc.kill()
+        try:
+            core.release_engine_owner(job_id, token)
+        except Exception:  # noqa: BLE001
+            pass
+        return EngineOutcome(False, "未能登记本次启动，请重试。")
     sup = EngineSupervisor(
         job_id, proc, token=token, command=command, data_dir=data_dir,
-        log_dir=log_dir, secrets=_secrets_in(connection))
+        log_dir=log_dir, secrets=_secrets_in(connection),
+        launch_token=launch_token)
     line = engine_protocol.encode_start_request(
-        job_id, connection, mode=mode, filename=filename)
+        job_id, connection, mode=mode, filename=filename,
+        launch_token=launch_token)
     # The child owns every later status; this one is Ours so Start has feedback
     # within a second instead of after the child's cold start (G-E item 4).  It
     # must land *before* the start line: a child that fails instantly publishes
     # its own terminal state, and writing "starting" afterwards would overwrite
     # the truth with a status that never happened.
-    publish_starting_status(job_id)
     if not sup.send_line(line):
         sup.abandon()
         try:
