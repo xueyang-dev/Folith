@@ -19,11 +19,169 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 RoundRunner = Callable[[int, Path, list[str], dict[str, str]], tuple[int, dict | None, str]]
+
+
+#: Every path a scripted run must own.  ``--selftest-rounds`` sets these before
+#: any child starts (and before ``core`` is imported in the in-process mode), so
+#: the saved QSettings location, the provider config with its API keys, logs and
+#: the single-instance record all live under the run's own output directory.
+ISOLATION_ENVS = {
+    "data": "FOLITH_DESKTOP_DATA_DIR",
+    "logs": "FOLITH_DESKTOP_LOG_DIR",
+    "output": "FOLITH_OUTPUT_DIR",
+    "settings": "FOLITH_QT_SETTINGS_DIR",
+}
+
+
+def isolated_directories(out_dir: Path) -> dict[str, Path]:
+    """Absolute, per-run directories.  Never derived from the user profile."""
+    base = Path(out_dir).expanduser().resolve()
+    dirs = {
+        "out": base,
+        "data": base / "data",
+        "logs": base / "logs",
+        "settings": base / "settings",
+    }
+    for directory in dirs.values():
+        directory.mkdir(parents=True, exist_ok=True)
+    return dirs
+
+
+def isolation_env(dirs: dict[str, Path]) -> dict[str, str]:
+    return {
+        ISOLATION_ENVS["data"]: str(dirs["data"]),
+        ISOLATION_ENVS["logs"]: str(dirs["logs"]),
+        ISOLATION_ENVS["output"]: str(dirs["data"]),
+        ISOLATION_ENVS["settings"]: str(dirs["settings"]),
+        "FOLITH_QT_NONINTERACTIVE": "1",
+        "FOLITH_EXIT_FORCE_PROMPT": "0",
+    }
+
+
+def force_isolation(target: dict[str, str], dirs: dict[str, Path]) -> None:
+    """Pin every config-bearing environment variable to the run's own dirs."""
+    target.update(isolation_env(dirs))
+
+
+def current_rss_mb() -> float | None:
+    """RSS of this process in MB, or None where the platform refuses the read.
+
+    Mirrors ``scripts/runtime_baseline_runner.current_rss_mb`` but stays inside
+    the shipped package so a frozen build can sample itself without the source
+    tree.  A missing sample is reported as null; it is never replaced by a
+    guessed zero.  On a platform where the current-RSS query is refused, the
+    peak RSS from ``getrusage`` is used and labelled as a peak by the sampler.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            pages = int(Path("/proc/self/statm").read_text(encoding="utf-8").split()[1])
+            return pages * (os.sysconf("SC_PAGE_SIZE") / (1024.0 * 1024.0))
+        except (OSError, ValueError, IndexError):
+            pass
+    elif sys.platform == "darwin":
+        try:
+            from .. import subprocess_bounds
+
+            out = subprocess_bounds.run_bounded(
+                ["ps", "-o", "rss=", "-p", str(os.getpid())],
+                capture_output=True, text=True, timeout=5)
+            return int(out.stdout.strip()) / 1024.0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    elif sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD),
+                            ("PageFaultCount", wintypes.DWORD),
+                            ("PeakWorkingSetSize", ctypes.c_size_t),
+                            ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t)]
+            counters = Counters()
+            counters.cb = ctypes.sizeof(Counters)
+            ok = ctypes.windll.kernel32.GetProcessMemoryInfo(
+                ctypes.windll.kernel32.GetCurrentProcess(),
+                ctypes.byref(counters), counters.cb)
+            if ok:
+                return round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
+        except Exception:  # noqa: BLE001 - an unsupported platform reports null
+            pass
+    try:
+        import resource
+
+        peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform in ("darwin", "win32"):
+            return peak / (1024.0 * 1024.0)
+        return peak / 1024.0
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+class RssSampler:
+    """Sample this process's RSS while the same GUI runs several rounds."""
+
+    def __init__(self, interval_s: float = 5.0) -> None:
+        self.interval_s = interval_s
+        self.samples: list[dict[str, float]] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> "RssSampler":
+        self.sample("start")
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self.sample("tick")
+
+    def sample(self, label: str) -> None:
+        value = current_rss_mb()
+        if value is not None:
+            self.samples.append({"at": round(time.time(), 3),
+                                 "label": label, "rss_mb": round(value, 2)})
+
+    def __exit__(self, *exc_info) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self.sample("end")
+
+    def payload(self) -> dict[str, Any]:
+        values = [item["rss_mb"] for item in self.samples]
+        return {
+            "measured": bool(values),
+            "interval_s": self.interval_s,
+            "samples": self.samples,
+            "first_mb": values[0] if values else None,
+            "last_mb": values[-1] if values else None,
+            "growth_mb": round(values[-1] - values[0], 2) if len(values) > 1 else None,
+            "note": ("same GUI process across all rounds; on platforms where "
+                     "current RSS is refused, samples are peak RSS via getrusage"),
+        }
+
+
+def write_summary(summary: dict[str, Any], report_path: Path | None) -> None:
+    """Persist one aggregate report and print an ASCII console copy."""
+    text = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
+    if report_path is not None:
+        report_path = Path(report_path).expanduser().resolve()
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(text + "\n", encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=True, default=str), flush=True)
 
 
 def round_command(base_argv: list[str]) -> list[str]:
@@ -91,13 +249,16 @@ def run_rounds(*, rounds: int, out_dir: Path, argv: list[str],
     """
     if rounds < 1:
         raise ValueError("--selftest-rounds 至少是 1")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    dirs = isolated_directories(out_dir)
+    out_dir = dirs["out"]
     child_env = dict(os.environ if env is None else env)
-    # The rounds are scripted: no modal dialog, no second-instance prompt.
-    child_env["FOLITH_QT_NONINTERACTIVE"] = "1"
-    child_env["FOLITH_EXIT_FORCE_PROMPT"] = "0"
+    # The rounds own their data/log/settings paths: nothing may read the saved
+    # data-dir preference or the real provider_config.json (with its keys).
+    force_isolation(child_env, dirs)
     # A driver that was itself launched as a round must not recurse.
     child_env.pop("FOLITH_QT_SELFTEST_ROUND", None)
+    if report_path is not None:
+        report_path = Path(report_path).expanduser().resolve()
 
     started = time.time()
     records: list[dict[str, Any]] = []
@@ -129,6 +290,8 @@ def run_rounds(*, rounds: int, out_dir: Path, argv: list[str],
     summary: dict[str, Any] = {
         "ok": not failed,
         "mode": "selftest-rounds",
+        "rounds_mode": "spawn",
+        "isolation": {key: str(value) for key, value in dirs.items()},
         "rounds": rounds,
         "passed": rounds - len(failed),
         "failed": len(failed),
@@ -138,10 +301,89 @@ def run_rounds(*, rounds: int, out_dir: Path, argv: list[str],
         "finished_at": finished,
         "duration_s": round(finished - started, 3),
     }
-    text = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
-    if report_path is not None:
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(text + "\n", encoding="utf-8")
-    # Console copy is diagnostic only; the report file keeps Unicode.
-    print(json.dumps(summary, ensure_ascii=True, default=str), flush=True)
+    write_summary(summary, report_path)
     return summary
+
+
+def run_rounds_in_process(*, rounds: int, out_dir: Path, report_path: Path,
+                          factory, fixtures, adapter, timeout: float,
+                          rss_interval_s: float = 5.0,
+                          screenshot: str | None = None) -> dict[str, Any]:
+    """Run N flows in ONE GUI process and sample that process's RSS.
+
+    ``factory(round_number)`` returns a fresh ``MainWindow`` for a round.  The
+    application object is created once by the caller; the round reports and the
+    aggregate stay on disk even when a round fails.  This is the #653
+    same-process counterpart of :func:`run_rounds`: the process (and its
+    QApplication) is identical across rounds, so a leak that only appears after
+    a previous round's window closed is visible in the RSS samples.
+    """
+    if rounds < 1:
+        raise ValueError("--selftest-rounds 至少是 1")
+    dirs = isolated_directories(out_dir)
+    report_path = Path(report_path).expanduser().resolve()
+    started = time.time()
+    records: list[dict[str, Any]] = []
+    with RssSampler(interval_s=rss_interval_s) as sampler:
+        for number in range(1, rounds + 1):
+            round_dir = dirs["out"] / f"round-{number:02d}"
+            round_dir.mkdir(parents=True, exist_ok=True)
+            round_started = time.monotonic()
+            window = None
+            try:
+                window = factory(number)
+                window.show()
+                from . import selftest
+
+                flow = selftest.Flow(window, _app(), out_dir=round_dir,
+                                     timeout=timeout, screenshot=screenshot)
+                payload = flow.run(adapter, adapter.core, list(fixtures))
+                payload["round"] = number
+                selftest.write_report(payload, str(round_dir / "report.json"))
+                ok = bool(payload.get("ok"))
+                error = payload.get("error")
+            except Exception as exc:  # noqa: BLE001 - the report is the evidence
+                ok, error = False, f"{type(exc).__name__}: {exc}"
+            finally:
+                sampler.sample(f"round-{number:02d}-end")
+                if window is not None:
+                    try:
+                        window.deleteLater()
+                    except Exception:  # noqa: BLE001
+                        pass
+            row: dict[str, Any] = {
+                "round": number,
+                "exit_code": 0 if ok else 1,
+                "duration_s": round(time.monotonic() - round_started, 3),
+                "report": str(round_dir / "report.json"),
+                "ok": ok,
+            }
+            if not ok:
+                row["error"] = error or "round failed"
+            records.append(row)
+    finished = time.time()
+    failed = [row["round"] for row in records if not row["ok"]]
+    summary: dict[str, Any] = {
+        "ok": not failed,
+        "mode": "selftest-rounds",
+        "rounds_mode": "in-process",
+        "same_gui_process": True,
+        "rss": sampler.payload(),
+        "isolation": {key: str(value) for key, value in dirs.items()},
+        "rounds": rounds,
+        "passed": rounds - len(failed),
+        "failed": len(failed),
+        "failed_rounds": failed,
+        "rounds_detail": records,
+        "started_at": started,
+        "finished_at": finished,
+        "duration_s": round(finished - started, 3),
+    }
+    write_summary(summary, report_path)
+    return summary
+
+
+def _app():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance()

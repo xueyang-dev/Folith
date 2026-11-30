@@ -12,6 +12,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import i18n
 from . import bootstrap
@@ -72,8 +73,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--selftest-screenshot", default=None)
     parser.add_argument(
         "--selftest-rounds", type=int, default=0, metavar="N",
-        help="重复跑 N 轮真实自检（每轮独立进程、独立报告，最后写一份汇总）；"
-             "供冻结包长跑与 nightly 压测使用")
+        help="重复跑 N 轮真实自检：默认同一 GUI 进程 + RSS 采样；"
+             "--rounds-mode spawn 则每轮独立进程。供冻结包长跑与 nightly 压测使用")
+    parser.add_argument(
+        "--rounds-mode", choices=("in-process", "spawn"), default="in-process",
+        help="--selftest-rounds 的执行方式（默认 in-process）")
     parser.add_argument("--selftest-round", type=int, default=0,
                         help=argparse.SUPPRESS)  # set by the rounds driver
     parser.add_argument("--ocr-report", action="store_true",
@@ -245,41 +249,52 @@ def _main(argv: list[str] | None = None) -> int:
         from folith.desktop.ui_watchdog import run
         pid, directory, data_dir, timeout = args.ui_watchdog
         return run(int(pid), Path(directory), Path(data_dir), float(timeout))
+    # #653: a repeated run must never read the user's saved data-dir setting
+    # or provider_config.json (which holds real API keys).  Pin every
+    # config-bearing path to a fresh absolute directory BEFORE the core import
+    # below, whether the rounds run in this process or in child processes.
+    rounds_state: dict[str, Any] | None = None
     if args.selftest_rounds:
-        # The long-run driver is deliberately ahead of environment setup: the
-        # parent process opens no window and owns no instance lock, so every
-        # round starts from the same conditions.  Pass only the flags a child
-        # selftest needs; --result names the *aggregate* report here, while the
-        # driver gives each child its own per-round report path.
         if args.selftest:
             print("--selftest-rounds and --selftest are mutually exclusive",
                   file=sys.stderr)
             return 2
+        # Only synthetic fixtures: a filename on the command line could point
+        # at a real user document and would be opened by every round.
+        if args.files or args.selftest_source:
+            print("--selftest-rounds accepts synthetic fixtures only "
+                  "(--selftest-fixture); no files or --selftest-source",
+                  file=sys.stderr)
+            return 2
         from . import selftest_rounds
 
-        child_argv: list[str] = ["--selftest"]
-        if args.data_dir:
-            child_argv += ["--data-dir", args.data_dir]
-        if args.log_dir:
-            child_argv += ["--log-dir", args.log_dir]
-        child_argv += ["--selftest-fixture", args.selftest_fixture]
-        for source in args.selftest_source:
-            child_argv += ["--selftest-source", source]
-        if args.selftest_screenshot:
-            child_argv += ["--selftest-screenshot", args.selftest_screenshot]
-        if args.allow_second_instance:
-            child_argv += ["--allow-second-instance"]
-        child_argv += args.files
-        result = Path(args.result) if args.result else None
-        out_dir = result.parent if result else Path.cwd() / "selftest-rounds"
-        try:
-            summary = selftest_rounds.run_rounds(
-                rounds=args.selftest_rounds, out_dir=out_dir,
-                argv=child_argv, report_path=result)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        return 0 if summary["ok"] else 1
+        result = (Path(args.result).expanduser().resolve()
+                  if args.result else None)
+        out_dir = result.parent if result else (Path.cwd() / "selftest-rounds").resolve()
+        dirs = selftest_rounds.isolated_directories(out_dir)
+        selftest_rounds.force_isolation(os.environ, dirs)
+        args.data_dir = str(dirs["data"])
+        args.log_dir = str(dirs["logs"])
+        args.allow_second_instance = True
+        if args.rounds_mode == "spawn":
+            child_argv = ["--selftest", "--data-dir", str(dirs["data"]),
+                          "--log-dir", str(dirs["logs"]),
+                          "--selftest-fixture", args.selftest_fixture]
+            if args.selftest_screenshot:
+                child_argv += ["--selftest-screenshot", args.selftest_screenshot]
+            try:
+                summary = selftest_rounds.run_rounds(
+                    rounds=args.selftest_rounds, out_dir=out_dir,
+                    argv=child_argv, report_path=result)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            return 0 if summary["ok"] else 1
+        rounds_state = {
+            "dirs": dirs, "result": result,
+            "fixture": args.selftest_fixture,
+            "screenshot": args.selftest_screenshot,
+        }
     # The translation worker runs in-process and does CPU-bound work (JSON,
     # python-docx, hashing).  With the default 5 ms GIL switch interval a large
     # job can starve the GUI thread for up to a second, which the Beta
@@ -407,6 +422,36 @@ def _main(argv: list[str] | None = None) -> int:
     window_module.install_quit_filter(app, main_window)
     # 窗口就绪：把启动期间排队的文档一次性交进去。
     external_files.attach(main_window)
+
+    if rounds_state is not None:
+        # Same GUI process for every round: one QApplication, one isolated data
+        # root, a fresh MainWindow per round.  The bootstrap window created by
+        # the normal startup path is discarded before any work is submitted.
+        from . import selftest, selftest_rounds
+
+        round_config = selftest.engine_from_env(adapter, config)
+        fixtures = selftest.build_fixtures(
+            rounds_state["dirs"]["out"], rounds_state["fixture"])
+        main_window.timer.stop()
+        main_window.deleteLater()
+
+        def round_window(number, _config=round_config, _paths=paths):
+            # No instance lock: every round is an isolated window in *this*
+            # process, never a second process competing for the user's lock.
+            return window_module.MainWindow(_config, _paths, None)
+
+        try:
+            timeout = float(os.environ.get("FOLITH_QT_SELFTEST_TIMEOUT") or 1800.0)
+        except ValueError:
+            timeout = 1800.0
+        interval = float(os.environ.get("FOLITH_QT_SELFTEST_RSS_INTERVAL") or 5.0)
+        summary = selftest_rounds.run_rounds_in_process(
+            rounds=args.selftest_rounds, out_dir=rounds_state["dirs"]["out"],
+            report_path=rounds_state["result"], factory=round_window,
+            fixtures=fixtures, adapter=adapter, timeout=timeout,
+            rss_interval_s=interval,
+            screenshot=rounds_state["screenshot"])
+        return 0 if summary["ok"] else 1
 
     if args.smoke:
         summary = {
