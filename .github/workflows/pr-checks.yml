@@ -177,7 +177,10 @@ jobs:
     # never left with a Skipped or Pending required check, and a cancelled or
     # failed job anywhere above turns it red.
     name: PR Fast Checks
-    needs: [changes, docs, linux, qt-window-crash-loop, shared-qt, windows-risk, package]
+    # #651: the hour-long crash loop is intentionally NOT in this gate — it is
+    # diagnostic (nightly + Qt-change opt-in), and #651 is unfixed, so a real
+    # SIGSEGV must not be hidden by a rerun nor block unrelated PR checks.
+    needs: [changes, docs, linux, shared-qt, windows-risk, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

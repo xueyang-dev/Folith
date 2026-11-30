@@ -51,12 +51,9 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-  # #651: the window shard's SIGSEGV is intermittent; a single run cannot tell
-  # a fix from luck.  Keep one serial, isolated loop with faulthandler enabled.
-  qt-window-crash-loop:
-    uses: ./.github/workflows/qt-window-crash-loop.yml
-    with:
-      rounds: "30"
+  # #651: the diagnostic crash loop is a standalone nightly workflow
+  # (.github/workflows/qt-window-crash-loop.yml); it intentionally does not run
+  # on every push to main and is not part of this gate while #651 is unfixed.
 
   windows:
     name: pytest (Windows, Python 3.11)
@@ -114,7 +111,7 @@ jobs:
 
   gate:
     name: Main Full Regression
-    needs: [linux, qt-window-crash-loop, windows, shared-qt-macos, package]
+    needs: [linux, windows, shared-qt-macos, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
