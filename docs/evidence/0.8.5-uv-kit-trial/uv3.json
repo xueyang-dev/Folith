@@ -1,0 +1,133 @@
+{
+  "uv": 3,
+  "ok": true,
+  "strategy": "default",
+  "review": false,
+  "knowledge": false,
+  "verdict": "differs",
+  "generated_at": "2026-11-30T20:08:29+0300",
+  "base": {
+    "revision": {
+      "label": "base",
+      "rev": "v0.8.4",
+      "sha": "0057e36dc0979d044519db65c0bb6c2d96fadacc"
+    },
+    "chapter_paragraphs": 23,
+    "batches": 6,
+    "requests": 12,
+    "requests_by_role": {
+      "translator": 12
+    },
+    "pairs": 23,
+    "empty_targets": 0,
+    "request_digest": "f9f060022b6755ceb270479a289c8eb30907008ff743647e0de18dccf9218621"
+  },
+  "head": {
+    "revision": {
+      "label": "head",
+      "rev": "origin/main",
+      "sha": "7669b1c80aca17477055ffbe542964b13bd4607e"
+    },
+    "chapter_paragraphs": 23,
+    "batches": 6,
+    "requests": 12,
+    "requests_by_role": {
+      "translator": 12
+    },
+    "pairs": 23,
+    "empty_targets": 0,
+    "request_digest": "4b87ae67d5acffa6f432f089d8593762e9065d98899efeb41cc0497884e94823"
+  },
+  "comparison": {
+    "base_requests": 12,
+    "head_requests": 12,
+    "identical": 0,
+    "changed": 12,
+    "changed_details": [
+      {
+        "index": 0,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": false
+      },
+      {
+        "index": 1,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 2,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 3,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 4,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 5,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 6,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 7,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 8,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 9,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 10,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      },
+      {
+        "index": 11,
+        "kind": "changed",
+        "role": "translator",
+        "system_changed": true,
+        "user_changed": true
+      }
+    ]
+  }
+}

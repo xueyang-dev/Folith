@@ -12,6 +12,7 @@ from folith import ocr_backends as _ocr_backends
 from folith import ocr_language as _ocr_language
 from folith import ocr_models as _ocr_models
 from folith import ocr_online as _ocr_online
+from folith.credential_files import OCR_ONLINE_CONFIG_FILE
 from folith.ocr_online import default_vision_effort, default_vision_reasoning
 from folith.textual import has_textual_content
 from pathlib import Path
@@ -410,8 +411,8 @@ _OCR_BACKEND_VERSION_CACHE = {}
 # The online OCR connection is deliberately separate from the translation model
 # configuration: switching the translator must never change which service reads
 # the page images.  A task may *reference* the saved translation credentials, but
-# the OCR profile has its own file and its own model.
-OCR_ONLINE_CONFIG_FILE = "ocr_online_config.json"
+# the OCR profile has its own file and its own model.  The name is shared with
+# the importer/backup exclusion lists via folith.credential_files.
 
 
 OCR_ONLINE_CREDENTIAL_SOURCES = ("ocr_profile", "translation_profile")
