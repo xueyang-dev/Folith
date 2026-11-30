@@ -295,7 +295,7 @@ class GenerationProbe:
             return packet
 
         def runtime_spy(state, offset, batch_len, glossary_text, style_rules,
-                        target_lang):
+                        target_lang, **kwargs):
             pairs = state.get("pairs") or []
             probe.state_views[int(offset)] = {
                 "knowledge_candidates": copy.deepcopy(
@@ -309,7 +309,7 @@ class GenerationProbe:
                 "glossary_frozen": copy.deepcopy(state.get("glossary_frozen") or {}),
             }
             return probe._orig_runtime(state, offset, batch_len, glossary_text,
-                                       style_rules, target_lang)
+                                       style_rules, target_lang, **kwargs)
 
         _context.compile_context_packet = compile_spy
         core._runtime_review_context = runtime_spy

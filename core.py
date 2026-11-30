@@ -3837,6 +3837,7 @@ def _review_finding_record(finding, review_event_id):
 
 def _runtime_review_context(
     state, offset, batch_len, glossary_text, style_rules, target_lang,
+    provenance=None,
 ):
     # Phase 7 (§5) verified this call site rather than rewrote it.  It must keep
     # ``select_target_context``: ``limit=2`` really does truncate here, so the
@@ -3846,18 +3847,30 @@ def _runtime_review_context(
     # context: ``state["pairs"]`` filtered by the caller below to
     # ``human_accepted | reviewed | tm_approved`` -- never provisional output.
     #
-    # Phase 5 already removed the prefix materialisation from the helper
-    # (``list(pairs)[:offset]`` plus a dict per historical segment); what
-    # remains is an O(offset) *dereference* walk that cannot early-exit, because
-    # only the top provenance slot is allowed to stop the scan.  That is a
-    # semantic property, not slack: see docs/translation-review-context-scaling.md.
+    # Phase 5 removed the prefix materialisation from the helper and #656
+    # removed the remaining O(offset) walk: ``provenance`` is a
+    # ``context.ProvenanceLedger`` bound to ``state["pairs"]`` that classifies
+    # each committed pair once, in order, and answers the same question in
+    # constant time.  It declines (returns ``None``) when it cannot promise
+    # identity, and the reference implementation takes over -- see
+    # docs/evidence/0.8.5-656-commit-path.md.
     with _critical_path.phase("review_input_previous_context") as _ctx_sink:
-        _ctx_sink.traversed(max(0, int(offset or 0)))
         paras = state.get("paras") or []
         pairs = state.get("pairs") or []
         profile = state.get("document_profile") or {}
         digests = state.get("section_digests") or []
-        previous_target = _context.select_target_context(pairs, offset, limit=2)
+        previous_target = None
+        # Items this phase actually dereferenced.  With the ledger that is the
+        # amortised per-batch increment; without it, the historical O(offset)
+        # walk is still what happens and still what gets reported.
+        _traversed = max(0, int(offset or 0))
+        if provenance is not None:
+            previous_target = provenance.select(offset, 2)
+            if previous_target is not None:
+                _traversed = provenance.last_scanned
+        _ctx_sink.traversed(_traversed)
+        if previous_target is None:
+            previous_target = _context.select_target_context(pairs, offset, limit=2)
         dependency_ids = _runtime_review_dependency_ids(
             state, offset, batch_len, previous_target)
         target_dependency_ids = set(range(
@@ -6920,18 +6933,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 f["severity"] in ("blocking", "actionable")
                                 for f in shadow_findings):
                             with _critical_path.phase("repair_shadow_state_copy") as _copy_sink:
-                                with commit_lock:
-                                    current_pairs = list(pairs)
-                                    current_findings_all = list(findings_all)
-                                _copy_sink.traversed(
-                                    len(current_pairs) + len(current_findings_all))
+                                # #656: bind the live lists; the evidence index
+                                # views them read-only and freezes its own length,
+                                # so no copy (and no lock) is needed.
+                                current_pairs = pairs
+                                current_findings_all = findings_all
+                                _copy_sink.traversed(2)
                             shadow_index = _translation_evidence_index(
                                 paras, current_pairs, batch_pairs, glossary, document_profile,
                                 document_synopsis, section_digests, current_findings_all,
                                 blind=True,
                                 candidate_targets={offset + j: shadow_targets[j]
                                                    for j in reviewable_local_indexes},
-                                blocked_source_indexes=blocked_source_indexes)
+                                blocked_source_indexes=blocked_source_indexes,
+                                findings_index=_evidence_findings_index)
                             reviewable_pairs = [batch_pairs[j]
                                                 for j in reviewable_local_indexes]
                             reviewable_targets = [shadow_targets[j]

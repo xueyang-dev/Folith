@@ -921,6 +921,162 @@ def select_target_context(
     } for index, level in picked]
 
 
+class ProvenanceLedger:
+    """Incremental form of :func:`select_target_context` for the commit path.
+
+    ``select_target_context`` walks *backwards* from ``before_index`` and keeps
+    the newest ``limit`` segments per provenance level.  Across a document that
+    is ``Theta(offset)`` per batch, ``Theta(n^2)`` overall -- and it cannot
+    early-exit, because only the top level may stop the walk.
+
+    This class performs the *same* rule in the forward direction: every pair the
+    backward walk would have visited is classified exactly once, in increasing
+    index order, and each level keeps its newest ``limit`` entries.  Selecting
+    then costs the same constant work the backward walk did on the first
+    ``limit * len(TARGET_CONTEXT_LEVELS)`` hits.  The output is byte-identical
+    to ``select_target_context`` -- ``tests/provenance_ledger_equivalence_test.py``
+    pins that with a randomised differential test, including the level-priority
+    truncation the caller's filtered view depends on.
+
+    Contract (this is what makes the shortcut sound):
+
+    * pairs are only ever **appended** to the list the ledger is bound to, and a
+      pair's provenance is final by the time it is appended.  ``translate_stage``
+      satisfies both: ``pairs.extend(batch_pairs)`` happens after every review /
+      repair / TM decision that rewrites those dicts.
+    * a caller that does mutate an already-scanned pair (a human edit while the
+      run is live) must call :meth:`note_mutation`.  Tracked entries are
+      re-verified on every select as a second line of defence, and a rebuild
+      costs one ``O(offset)`` pass -- never a wrong answer.
+    """
+
+    __slots__ = ("_pairs", "_capacity", "_buckets", "_frontier", "_stale",
+                 "last_scanned")
+
+    def __init__(self, pairs: Sequence[Dict[str, Any]], *, capacity: int = 8):
+        self._pairs = pairs
+        self._capacity = max(1, int(capacity))
+        self._buckets: List[List[Tuple[int, str]]] = [
+            [] for _ in TARGET_CONTEXT_LEVELS]
+        self._frontier = 0
+        self._stale = False
+        #: Items visited by the most recent :meth:`select` (its own work).
+        self.last_scanned = 0
+
+    # -- maintenance -----------------------------------------------------
+    @property
+    def frontier(self) -> int:
+        return self._frontier
+
+    def note_mutation(self, index: Optional[int] = None) -> None:
+        """Declare that already-scanned provenance may have changed."""
+        if index is None:
+            self._stale = True
+            return
+        if isinstance(index, bool) or not isinstance(index, int):
+            self._stale = True
+            return
+        if index < self._frontier:
+            self._stale = True
+
+    def _rebuild(self) -> None:
+        self._buckets = [[] for _ in TARGET_CONTEXT_LEVELS]
+        self._frontier = 0
+        self._stale = False
+
+    def _extend(self, upto: int) -> int:
+        scanned = 0
+        try:
+            for index in range(self._frontier, upto):
+                pair = self._pairs[index]
+                scanned += 1
+                target = pair.get("accepted_target") or pair.get("target")
+                if not target:
+                    continue
+                level = target_context_level(pair)
+                slot = _LEVEL_INDEX.get(level)
+                if slot is None:
+                    continue
+                bucket = self._buckets[slot]
+                bucket.append((index, level))
+                if len(bucket) > self._capacity:
+                    del bucket[0]
+        except BaseException:
+            # Never leave the ledger claiming more frontier than it verified.
+            self._rebuild()
+            raise
+        self._frontier = upto
+        return scanned
+
+    def _tracked_entries_are_current(self) -> bool:
+        """Cheap re-verification of what the next answer will be built from.
+
+        A pair only ever enters a bucket when it is scanned, and pairs are only
+        appended, so a bucket can go stale in exactly two ways: a tracked pair's
+        provenance changes, or its target is emptied.  Both are checked here in
+        ``O(capacity * levels)``.
+        """
+        for bucket in self._buckets:
+            for index, level in bucket:
+                if index >= self._frontier:
+                    return False
+                pair = self._pairs[index]
+                if target_context_level(pair) != level:
+                    return False
+                if not (pair.get("accepted_target") or pair.get("target")):
+                    return False
+        return True
+
+    # -- selection -------------------------------------------------------
+    def select(self, before_index: int, limit: int = 2) -> Optional[List[Dict[str, Any]]]:
+        """``select_target_context(pairs, before_index, limit)``, incrementally.
+
+        Returns ``None`` when this ledger cannot answer for the requested shape
+        (``limit`` above its tracked capacity, or a non-indexable pair list); the
+        caller then falls back to the reference implementation.
+        """
+        limit = max(0, int(limit or 0))
+        if limit == 0:
+            self.last_scanned = 0
+            return []
+        if limit > self._capacity:
+            self.last_scanned = 0
+            return None
+        try:
+            available = len(self._pairs)
+        except TypeError:
+            self.last_scanned = 0
+            return None
+        before = max(0, min(int(before_index or 0), available))
+        scanned = 0
+        if self._stale or before < self._frontier:
+            self._rebuild()
+        if before > self._frontier:
+            scanned += self._extend(before)
+        elif not self._tracked_entries_are_current():
+            self._rebuild()
+            scanned += self._extend(before)
+        self.last_scanned = scanned
+        picked: List[Tuple[int, str]] = []
+        remaining = limit
+        for bucket in self._buckets:
+            if remaining <= 0:
+                break
+            # Buckets are ascending by index; the backward walk's were
+            # descending, and *which* items are taken depends on that.
+            take = list(reversed(bucket))[:remaining]
+            remaining -= len(take)
+            picked.extend(take)
+        picked.sort(key=lambda item: item[0])
+        return [{
+            "segment_index": index,
+            "source": _clean(self._pairs[index].get("source"), 800),
+            "target": _clean(self._pairs[index].get("accepted_target")
+                             or self._pairs[index].get("target"), 1200),
+            "level": level,
+        } for index, level in picked]
+
+
 def recent_target_context(
     pairs: Sequence[Dict[str, Any]],
     before_index: int,
@@ -1280,9 +1436,20 @@ def render_context_packet_with_stats(
     return _render_context_packet(packet)
 
 
-def context_metadata(packet: Dict[str, Any]) -> Dict[str, Any]:
-    """Small audit record; do not persist full prompt text in job state."""
-    rendered, render_stats = _render_context_packet(packet)
+def context_metadata(packet: Dict[str, Any], *,
+                     rendered_len: Optional[int] = None,
+                     render_stats: Optional[Dict[str, Any]] = None,
+                     ) -> Dict[str, Any]:
+    """Small audit record; do not persist full prompt text in job state.
+
+    ``rendered_len``/``render_stats`` let a caller that already rendered this
+    exact packet (the translation path renders it once to build the prompt) skip
+    the second render the commit path used to repeat (#656).  The record is
+    byte-identical either way: the values come from the same pure renderer.
+    """
+    if rendered_len is None or render_stats is None:
+        rendered, render_stats = _render_context_packet(packet)
+        rendered_len = len(rendered)
     metadata = {
         "section_id": (packet.get("section_digest") or {}).get("unit_id"),
         "previous_source_count": len(packet.get("previous_source_context") or []),
@@ -1294,7 +1461,7 @@ def context_metadata(packet: Dict[str, Any]) -> Dict[str, Any]:
         ],
         "next_source_count": len(packet.get("next_source_context") or []),
         "current_batch_count": len(packet.get("current_batch") or []),
-        "prompt_chars": len(rendered),
+        "prompt_chars": int(rendered_len),
         "context_prefix_chars": render_stats["context_prefix_chars"],
         "context_budget_chars": render_stats["context_budget_chars"],
         "context_truncated": render_stats["context_truncated"],
