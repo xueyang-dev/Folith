@@ -116,8 +116,16 @@ def test_transitions_outside_this_boundary_still_raise():
             core.apply_runtime_transition(transition, job_id="any")
 
 
-def test_no_production_module_calls_the_new_entry_point():
-    """grep-level guard: the skeleton stays dark until B2 deliberately wires it."""
+#: Call sites that are deliberately migrated to the single entry point.  Wiring
+#: a new one is a decision, not an accident: update this set in the same commit
+#: so the boundary being crossed is visible in review.
+WIRED_CALL_SITES = {
+    "folith/desktop/engine_supervisor.py",   # B2: monitor owner cleanup
+}
+
+
+def test_only_the_declared_call_sites_use_the_entry_point():
+    """Every production caller of `apply_runtime_transition` must be declared."""
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     offenders = []
@@ -126,5 +134,7 @@ def test_no_production_module_calls_the_new_entry_point():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if "apply_runtime_transition(" in text:
-            offenders.append(path.relative_to(root).as_posix())
-    assert offenders == [], f"B1 skeleton is already wired in: {offenders}"
+            name = path.relative_to(root).as_posix()
+            if name not in WIRED_CALL_SITES:
+                offenders.append(name)
+    assert offenders == [], f"undeclared call site(s): {offenders}"
