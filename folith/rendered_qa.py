@@ -7,7 +7,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Mapping
 
-import fitz
+from folith.lazy_imports import LazyModule
+
+# #659: PyMuPDF is only needed when rendered-PDF QA actually runs.
+fitz = LazyModule("fitz")
 
 
 VERSION = "rendered-qa-v1"

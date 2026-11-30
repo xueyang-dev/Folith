@@ -13,7 +13,10 @@ import statistics
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-import fitz
+from folith.lazy_imports import LazyModule
+
+# #659: PyMuPDF is only needed when a PDF is actually parsed.
+fitz = LazyModule("fitz")
 
 
 SENTENCE_TERMINAL = set('.!?"”’…:;؟۔)')

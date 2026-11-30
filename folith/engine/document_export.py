@@ -5,14 +5,18 @@ name defined here.  Anything still owned by ``core`` is read late-bound through
 ``_c`` so that tests (and callers) that patch ``core.X`` keep working.
 """
 
-import fitz
 import io
-import pandas as pd
 import re
-from docx import Document
+from folith.lazy_imports import LazyAttribute, LazyModule
 from folith.textual import text_direction
 from html import escape as html_escape
 from folith.engine._link import core as _c
+
+
+# #659: PDF/Excel/DOCX libraries load only when an export actually runs.
+fitz = LazyModule("fitz")
+pd = LazyModule("pandas")
+Document = LazyAttribute("docx", "Document")
 
 
 def _docx_part_texts(document, needle):

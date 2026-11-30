@@ -5,15 +5,43 @@ name defined here.  Anything still owned by ``core`` is read late-bound through
 ``_c`` so that tests (and callers) that patch ``core.X`` keep working.
 """
 
+import importlib
 import io
 import os
-import pandas as pd
 import re
 from defusedxml import ElementTree as ET
 from pathlib import Path
 from folith import models as _models
 from folith.engine import migration_report
 from folith.engine._link import core as _c
+
+
+# #659: pandas is only needed when an Excel termbase is actually imported.
+# The module-level ``pd`` name stays available through ``__getattr__`` (and is
+# cached on first read) so external patching keeps working; internal callers
+# use ``_pd()`` so a patched ``glossary_checks.pd`` is honoured too.
+_LAZY_IMPORTS = {"pd": ("pandas", None)}
+
+
+def __getattr__(name):
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr = spec
+    module = importlib.import_module(module_name)
+    value = module if attr is None else getattr(module, attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_IMPORTS))
+
+
+def _pd():
+    """Resolve pandas on first real termbase import (patchable via ``pd``)."""
+    value = globals().get("pd")
+    return value if value is not None else globals()["__getattr__"]("pd")
 
 
 #: 术语库表头里被真正读取的列；其余列在导入时丢弃（计入元数据丢失）。
@@ -106,7 +134,7 @@ def parse_termbase(file_stream, *, target_lang=None, source_lang=None,
     requested = bool(report) or report_dir is not None
     base, payload = _begin_report("xlsx", file_stream)
     try:
-        df = pd.read_excel(io.BytesIO(payload))
+        df = _pd().read_excel(io.BytesIO(payload))
     except Exception as e:
         error = f"无法读取 Excel 文件：{e}"
         if requested:
@@ -140,9 +168,9 @@ def _termbase_df_to_entries(df):
         for col, key in (("Behavior", "behavior"), ("Status", "status"),
                          ("Preferred", "preferred"), ("Scope", "scope"),
                          ("Note", "note")):
-            if col in df.columns and pd.notna(row[col]):
+            if col in df.columns and _pd().notna(row[col]):
                 entry[key] = str(row[col]).strip()
-        if "Forbidden" in df.columns and pd.notna(row["Forbidden"]):
+        if "Forbidden" in df.columns and _pd().notna(row["Forbidden"]):
             entry["forbidden"] = [x.strip() for x in
                                   re.split(r"[;；,，]", str(row["Forbidden"])) if x.strip()]
         entries.append(entry)
@@ -158,7 +186,7 @@ def parse_termbase_csv(file_stream, *, target_lang=None, source_lang=None,
     requested = bool(report) or report_dir is not None
     base, payload = _begin_report("csv", file_stream)
     try:
-        df = pd.read_csv(io.BytesIO(payload))
+        df = _pd().read_csv(io.BytesIO(payload))
     except Exception as e:
         error = f"无法读取 CSV 文件：{e}"
         if requested:

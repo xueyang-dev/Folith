@@ -36,13 +36,47 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
-import fitz  # PyMuPDF
+import importlib
 import httpx
-import pandas as pd
 from defusedxml import ElementTree as ET
-from docx import Document
-from google import genai
-from openai import OpenAI, DefaultHttpxClient
+
+# #659: heavy SDKs/parsers load on first real use, not at import time.
+# ``__getattr__`` caches each resolved value into ``globals()`` on first read,
+# so legacy monkeypatch seams (``core.OpenAI = Fake``,
+# ``monkeypatch.setattr(core.genai, 'Client', ...)``, ``core.fitz.open``)
+# keep working exactly as before: once a name is read, it is a real module
+# attribute that tests can replace/assign.  ``__dir__`` keeps the names
+# visible before first use so ``dir(core)`` never loses a public name.
+_LAZY_IMPORTS = {
+    "fitz": ("fitz", None),             # PyMuPDF; PDF parsing/export
+    "pd": ("pandas", None),             # termbase Excel import
+    "Document": ("docx", "Document"),   # DOCX import/export
+    "genai": ("google.genai", None),    # Gemini SDK
+    "OpenAI": ("openai", "OpenAI"),     # OpenAI-compatible SDK
+    "DefaultHttpxClient": ("openai", "DefaultHttpxClient"),
+}
+
+
+def __getattr__(name):
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr = spec
+    module = importlib.import_module(module_name)
+    value = module if attr is None else getattr(module, attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_IMPORTS))
+
+
+def _lazy(name):
+    """Resolve a lazy name, honouring monkeypatch assignments on ``core``."""
+    value = globals().get(name)
+    return value if value is not None else globals()["__getattr__"](name)
+
 
 from folith import models as _models
 from folith import state_migration as _state_migration
@@ -1527,7 +1561,7 @@ def _ocr_pdf_text_with_warnings(
         return records
 
     try:
-        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+        with _lazy("fitz").open(stream=file_bytes, filetype="pdf") as doc:
             count = doc.page_count
             if count == 0:
                 result = ("", ["PDF 不包含任何页面，无法执行 OCR。"], {})
@@ -1925,7 +1959,7 @@ def _pdf_extraction_facts(file_bytes):
     """Page/image facts for the import report (never raises)."""
     facts = {"pages": None, "images": 0, "text_pages": 0, "empty_pages": 0}
     try:
-        with fitz.open(stream=file_bytes, filetype="pdf") as document:
+        with _lazy("fitz").open(stream=file_bytes, filetype="pdf") as document:
             facts["pages"] = document.page_count
             for page in document:
                 if str(page.get_text() or "").strip():
@@ -2077,7 +2111,7 @@ def _pdf_scan_page_indices(file_bytes, *, include_ocr_overlay=True,
             ):
                 result.append(i)
         return len(_page_dict_cache), result
-    with fitz.open(stream=file_bytes, filetype="pdf") as pdf:
+    with _lazy("fitz").open(stream=file_bytes, filetype="pdf") as pdf:
         return len(pdf), [
             i for i, p in enumerate(pdf)
             if p.get_images() and (
@@ -2329,7 +2363,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                 inspect_docx_package(file_bytes)
             except TrackChangesPendingError as exc:
                 raise ValueError(str(exc)) from exc
-            doc_word = Document(io.BytesIO(file_bytes))
+            doc_word = _lazy("Document")(io.BytesIO(file_bytes))
             for p in doc_word.paragraphs:
                 for sub_p in re.split(r"\n+", clean_xml_chars(p.text)):
                     t = sub_p.strip()
@@ -2743,7 +2777,7 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         build_kwargs = dict(kwargs)
         # Keep SDK defaults on the ordinary route and the existing bypass
         # transport on the proxy-free route; hooks never inspect bodies/headers.
-        client_type = httpx.Client if proxy_bypass else DefaultHttpxClient
+        client_type = httpx.Client if proxy_bypass else _lazy("DefaultHttpxClient")
         client_kwargs = {"timeout": _llm_transport.OPENAI_TIMEOUT,
                          "event_hooks": {"request": [_trace_http_request],
                                          "response": [_trace_http_response]}}
@@ -2752,7 +2786,7 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         bypass_client = client_type(**client_kwargs)
         build_kwargs["http_client"] = bypass_client
         try:
-            return OpenAI(**build_kwargs)
+            return _lazy("OpenAI")(**build_kwargs)
         except BaseException:
             if bypass_client is not None:
                 bypass_client.close()
@@ -2779,20 +2813,20 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
     if cfg["kind"] == "gemini":
         def _build_gemini_client():
             try:
-                return genai.Client(
+                return _lazy("genai").Client(
                     api_key=api_key,
-                    http_options=genai.types.HttpOptions(
+                    http_options=_lazy("genai").types.HttpOptions(
                         timeout=_llm_transport.GEMINI_TIMEOUT_MS))
             except (AttributeError, TypeError):
-                return genai.Client(api_key=api_key)
+                return _lazy("genai").Client(api_key=api_key)
 
         client = _llm_transport.get_registry().acquire(
             _llm_transport.build_gemini_identity(provider=provider, api_key=api_key),
             _build_gemini_client)
         config_kwargs = {"temperature": temperature, "system_instruction": system_prompt}
         if max_attempts is not None:
-            config_kwargs["http_options"] = genai.types.HttpOptions(
-                retry_options=genai.types.HttpRetryOptions(attempts=max_attempts))
+            config_kwargs["http_options"] = _lazy("genai").types.HttpOptions(
+                retry_options=_lazy("genai").types.HttpRetryOptions(attempts=max_attempts))
         if response_format and cfg.get("capabilities", {}).get("supports_response_format"):
             config_kwargs["response_mime_type"] = "application/json"
         try:
@@ -2800,7 +2834,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                 lambda: client.models.generate_content(
                     model=model,
                     contents=user_prompt,
-                    config=genai.types.GenerateContentConfig(**config_kwargs),
+                    config=_lazy("genai").types.GenerateContentConfig(**config_kwargs),
                 ), _request_cancel_check(runtime_job_id))
             out_text = (res.text or "").strip()
             usage = getattr(res, "usage_metadata", None)
@@ -11750,7 +11784,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
         state["source_quality_gate"] = _audit_source_quality_for_state(state)
         cleanup_meta["segment_count"] = len(state.get("paras") or [])
         try:
-            with fitz.open(stream=source, filetype="pdf") as source_pdf:
+            with _lazy("fitz").open(stream=source, filetype="pdf") as source_pdf:
                 state["source_page_count"] = source_pdf.page_count
         except Exception as exc:  # noqa: BLE001 - extraction already succeeded
             _append_runtime_technical_log(job_id, f"source page count: {exc}")
@@ -14088,7 +14122,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         if filename.lower().endswith(".pdf"):
             if file_bytes is not None:
                 try:
-                    with fitz.open(stream=file_bytes, filetype="pdf") as source_pdf:
+                    with _lazy("fitz").open(stream=file_bytes, filetype="pdf") as source_pdf:
                         state["source_page_count"] = source_pdf.page_count
                 except Exception:
                     pass
