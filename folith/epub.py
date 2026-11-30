@@ -1050,13 +1050,13 @@ def _join_targets(values: list[str]) -> str:
         if not value:
             continue
         if _ORPHAN_PUNCT_RE.match(value):
-            # A lone ".", "……" or "。" fragment: attach it without a blank, and
-            # do not duplicate what the previous segment already ends with (a
-            # doubled ". ." is as wrong as " .").  A "." after a sentence-final
-            # mark is that duplicate; after "）" or "」" it is the sentence's own
-            # period and stays.  #630
-            if result and (result[-1] in value
-                           or (value == "." and result[-1] in _SENTENCE_END)):
+            # A lone ".", "……" or "。" fragment: attach it without a blank so it
+            # never becomes " .".  Only the one case the report proved is a
+            # duplicate is dropped: a lone ASCII "." after a sentence-final mark.
+            # Everything else stays — "……" and "。" are content of their own, and
+            # "等等…" + "…" must become "等等……", not lose an ellipsis; a closing
+            # quote in '……”' must not vanish either (#630 / CX-44).
+            if result and value == "." and result[-1] in _SENTENCE_END:
                 continue
             result += value
             continue

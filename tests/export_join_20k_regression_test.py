@@ -50,6 +50,16 @@ def test_an_orphan_fragment_is_attached_and_never_duplicated():
     assert _join_targets(["（完）", "."]) == "（完）."
 
 
+def test_shared_but_not_duplicated_punctuation_survives():
+    """相邻片段共享标点、但并不重复时，不能整段丢掉（CX-44）。"""
+    assert _join_targets(["等等…", "…"]) == "等等……"
+    assert _join_targets(["他说……", "……”"]) == "他说…………”"
+    assert _join_targets(["【注】", "】"]) == "【注】】"
+    # 只有「句末标点后面又跟一个孤立 ASCII 句号」才按重复丢弃。
+    assert _join_targets(["他说。", "."]) == "他说。"
+    assert _join_targets(["甲。", "。"]) == "甲。。"
+
+
 def test_english_segments_still_keep_their_space():
     # 回归面：英文段落之间的空格不能因为这条规则被吃掉。
     assert _join_targets(["scared.”", "“Hi"]) == "scared.” “Hi"
