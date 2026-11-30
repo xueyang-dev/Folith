@@ -3490,10 +3490,17 @@ _JOURNAL_SET_KEYS = (
     "review_stats", "entity_registry", "knowledge_feedback_policy",
     "knowledge_feedback_failures", "has_blocking",
     "terminology_variant_decisions", "concept_decisions",
+    # #656: the retrospective counters now travel with the batch that produced
+    # them instead of forcing a full snapshot.
+    "retrospective_stats",
 )
 _JOURNAL_EXTEND_KEYS = (
     "findings", "review_evidence", "repair_overlays", "human_actions",
     "knowledge_events", "context_packet_log", "glossary_injection_log",
+    # #656: retrospective evidence/suggestions are append-only between prunes,
+    # so the batch delta describes them exactly like the other accumulators.
+    # Pruning (bounded caps) falls back to an immediate snapshot for that batch.
+    "retrospective_evidence", "retrospective_suggestions",
 )
 
 
@@ -3552,9 +3559,13 @@ def build_batch_journal_record(state, baseline, patches, *, batch, offset,
     extend_values = {}
     for key in _JOURNAL_EXTEND_KEYS:
         items = state.get(key)
+        start = baseline["len"][key]
+        if items is None and start == 0:
+            # Absent and empty are the same accumulator (old tasks predate a
+            # key); there is nothing to describe.
+            continue
         if not isinstance(items, list):
             return None
-        start = baseline["len"][key]
         if len(items) < start:
             return None
         if len(items) > start:
@@ -6181,7 +6192,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         })
 
     def _commit_translation_batch(batch_pairs, offset, bi, baseline, patches,
-                                  segment_ids):
+                                  segment_ids, after_pairs_commit=None):
         nonlocal truncated_indexes, _pending_snapshot_batches, _cadence
         nonlocal _journal_seq, _journal_bytes_written, _journal_enabled
         nonlocal _journal_retire_pending
@@ -6201,6 +6212,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     actor="pipeline", action="translation_batch",
                     stale_translation_reviews=False, patches=patches)
         truncated_indexes = []
+        # #99 / #656: retrospective terminology evidence is produced here, after
+        # the batch's pairs are committed (it needs the committed targets) and
+        # *before* the journal record is built, so its delta is described by the
+        # same record as the rest of the batch instead of forcing an
+        # out-of-cadence full ``state.json`` rewrite on every hit.
+        _retro_wants_snapshot = False
+        if after_pairs_commit is not None:
+            _retro_wants_snapshot = bool(after_pairs_commit())
         # The record is built here, after every state mutation for this batch and
         # before the cadence decision, so it describes the committed batch
         # exactly and is on disk before the window that may swallow it.
@@ -6250,6 +6269,12 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             due = True
         elif _journal_budget_bytes \
                 and _journal_bytes_written >= _journal_budget_bytes:
+            due = True
+        if _retro_wants_snapshot:
+            # The retrospective accumulators were pruned rather than appended
+            # to; their delta cannot be described as an append, so this batch
+            # takes the authoritative snapshot now (exactly what every
+            # retrospective hit used to do).
             due = True
         if fallback:
             # Preserve the old durable journal until the complete replacement
@@ -7818,7 +7843,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         _commit_translation_batch(
             batch_pairs, offset, bi, _journal_before, _journal_patches,
             [_finalization.segment_id(job_id, offset + index, pair)
-             for index, pair in enumerate(batch_pairs)])
+             for index, pair in enumerate(batch_pairs)],
+            after_pairs_commit=_observe_retrospective)
         _state_commit_finished = time.perf_counter()
         _translation_runtime("state_commit_done", f"已保存第 {bi + 1} 批译文", saved=True)
         _critical_path.profiler().record(
@@ -7833,18 +7859,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             "batch": bi, "offset": offset, "phase": "state_commit_done",
             "pairs_count": len(pairs),
         })
-        # #99: accumulate the terminology evidence this batch already produced
-        # and prepare suggestions for earlier segments.  Pure local work, no
-        # model call; it never writes pairs, review state or findings.
-        with _critical_path.phase("commit_retrospective_suggestions") as _retro_sink:
-            _retro_counts = _retrospective.observe_batch(
-                state, findings=_batch_conflict_findings,
-                pairs=state.get("pairs") or [], glossary=glossary, batch=bi,
-                sections=sections)
-            _retro_sink.traversed(len(_batch_conflict_findings))
-            state["retrospective_stats"] = _retro_counts
-            if _retro_counts.get("evidence_added") or _retro_counts.get("suggestions_added"):
-                _flush_state_snapshot("retrospective_evidence")
         tm_entries = _checkpoint.batch_entries([
             pair for pair in batch_pairs
             if not pair.get("from_tm")
