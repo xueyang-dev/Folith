@@ -97,15 +97,19 @@ def test_adopt_of_another_generations_token_writes_nothing(isolated):
     assert _state(job) == before
 
 
-def test_replay_of_an_already_bound_worker_does_not_bind_twice(isolated):
+def test_replay_of_an_already_bound_worker_still_advances(isolated):
+    """Bound to *me*: a replay may still move `starting` -> `running`.
+
+    Refusing here would leave the child's own `queued` uncommitted (CX-42).
+    """
     job = "b2-adopt-replay"
-    _seed(job, status="running", launch={"token": "A"},
+    _seed(job, status="starting", launch={"token": "A"},
           worker={"owner_pid": 7, "worker_id": "wa"})
-    before = _state(job)
     result = core.apply_runtime_transition(
         "adopt", job_id=job, incoming_token="A", worker_id="wa", status="running")
-    assert result.outcome == rs.TransitionResult.SUPERSEDED
-    assert _state(job) == before
+    assert result.outcome == rs.TransitionResult.COMMITTED
+    assert _state(job)["status"] == "running"
+    assert _state(job)["worker"]["worker_id"] == "wa"
 
 
 def test_adopt_cannot_steal_another_bound_worker(isolated):

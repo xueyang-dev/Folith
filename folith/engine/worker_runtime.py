@@ -59,8 +59,15 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                       else "document_pipeline"),
             restart_requested=False,
             worker_connection=core._connection_signature_from_kwargs(kwargs))
-        core.update_runtime_state(
-            job_id, on_timeout="skip", status="running", phase="running",
+        # 0.8.5 state machine (B2): the takeover is a real transition.  It binds
+        # this worker to the generation and carries over any pausing/cancelling
+        # the user wrote while the worker was starting — the child is the only one
+        # left to honour them, so it must not clear them.
+        core.apply_runtime_transition(
+            "adopt", job_id=job_id, actor="worker",
+            incoming_token=(queued.get("launch") or {}).get("token"),
+            worker_id=getattr(threading.current_thread(), "worker_id", None),
+            status="running", phase="running",
             phase_label="已恢复 · 正在执行" if queued.get("resume_request_id")
             else "正在执行", heartbeat=True)
         while True:

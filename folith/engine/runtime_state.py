@@ -398,11 +398,19 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
                 return core._RUNTIME_SKIP
             return {"launch": {"token": incoming_token}}
         if transition == "adopt":
-            if not takeover_is_first_binding(current, incoming_token=incoming_token,
-                                             worker_id=worker_id):
-                return core._RUNTIME_SKIP      # replay, or a foreign binding
+            bound = str((current.get("worker") or {}).get("worker_id") or "")
+            if bound and bound != str(worker_id or ""):
+                # Another executor already owns this generation: refuse, zero
+                # writes.  (CX-43: "same token" alone must not let a different
+                # worker in as a first takeover.)
+                return core._RUNTIME_SKIP
             kept = preserve_cold_start_stops(current, incoming_token=incoming_token)
-            return {"worker": {"worker_id": worker_id}, **kept}
+            # Unbound -> first binding.  Already bound to *me* -> a replay that
+            # still advances a not-yet-`running` status; writing it again is
+            # idempotent, and refusing would leave the child's own `queued`
+            # uncommitted (the exact CX-42 failure).
+            return {"worker": {**(current.get("worker") or {}),
+                               "worker_id": worker_id}, **kept}
         # owner_clear: only an already-clean block is a no-op
         if owner_clear_receipt(current).outcome == TransitionResult.SATISFIED:
             return core._RUNTIME_SKIP
@@ -477,7 +485,10 @@ def preserve_cold_start_stops(current, *, incoming_token):
     if not isinstance(current, dict):
         return {}
     recorded = (current.get("launch") or {}).get("token") or ""
-    if not recorded or str(recorded) != str(incoming_token or ""):
+    # No record at all (an in-process run, or a file written before tokens
+    # existed) means "this generation" — the caller holding the execution lock is
+    # the one taking over.  Only a *different* recorded token is another run.
+    if recorded and str(recorded) != str(incoming_token or ""):
         return {}
     kept = {}
     for bit in ("pause_requested", "cancel_requested", "exit_requested"):

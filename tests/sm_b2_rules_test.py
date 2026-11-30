@@ -153,3 +153,9 @@ def test_every_queueable_state_is_one_resume_actions_allows():
     for status in rs.QUEUEABLE_FROM:
         actions = core.RUNTIME_ACTIONS.get(status, ())
         assert ("resume" in actions) or status == "idle", (status, actions)
+
+def test_no_token_record_is_treated_as_this_generation():
+    """An in-process run has no launch token; its stop bits still belong to it."""
+    current = _state(status="cancelling", cancel_requested=True)
+    assert rs.preserve_cold_start_stops(current, incoming_token=None) == {
+        "cancel_requested": True}
