@@ -20,6 +20,11 @@ import zipfile
 from pathlib import Path
 
 from folith import model_roles as _model_roles
+from folith.credential_files import (
+    CREDENTIAL_COPY_PATTERNS,
+    CREDENTIAL_FILE_NAMES,
+    is_credential_name,
+)
 
 from folith.desktop import paths as desktop_paths
 
@@ -43,18 +48,16 @@ CACHE_ENTRIES = ("ocr_profile_cache", "translation_cache.json", "knowledge_cache
 #:   采样目录（summary.json 实测回显过密钥）。
 #: 锁文件与写到一半的临时文件照旧排除。
 EXPORT_EXCLUDED_NAMES = frozenset({
-    "provider_config.json",
-    "ocr_online_config.json",
+    *CREDENTIAL_FILE_NAMES,
     "failures.jsonl",
     "runtime_technical.log",
 })
 EXPORT_EXCLUDED_PARTS = frozenset({".performance"})
 EXPORT_EXCLUDED_PATTERNS = ("*-failure.json",)
-#: CX-11 §3：操作者常把凭据文件留成 ``.bak``/``.old`` 等副本。匹配锚定在两个
-#: 正式凭据文件名上（不匹配其它文件的任何副本后缀）。
-EXPORT_EXCLUDED_CREDENTIAL_PATTERNS = (
-    "provider_config.json.*", "ocr_online_config.json.*",
-)
+#: CX-11 §3：操作者常把凭据文件留成 ``.bak``/``.old`` 等副本。规则与旧目录
+#: 接入共用 :func:`folith.credential_files.is_credential_name`，不在备份侧
+#: 另写一份；前缀锚定在正式凭据文件名上，不匹配其它文件的副本后缀。
+EXPORT_EXCLUDED_CREDENTIAL_PATTERNS = CREDENTIAL_COPY_PATTERNS
 EXPORT_EXCLUDED_SUFFIXES = (".lock", ".tmp")
 _JOB_DIR = re.compile(r"^[0-9a-f]{16}$")
 
@@ -155,12 +158,14 @@ def clear_caches() -> int:
 
 def _exported(name: str) -> bool:
     """One path component's verdict: credentials and raw forensics stay out."""
+    if is_credential_name(name):
+        return False
     if name in EXPORT_EXCLUDED_NAMES or name in EXPORT_EXCLUDED_PARTS:
         return False
     if name.endswith(EXPORT_EXCLUDED_SUFFIXES):
         return False
-    patterns = EXPORT_EXCLUDED_PATTERNS + EXPORT_EXCLUDED_CREDENTIAL_PATTERNS
-    return not any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+    return not any(fnmatch.fnmatch(name, pattern)
+                   for pattern in EXPORT_EXCLUDED_PATTERNS)
 
 
 #: CX-11 §2：升级前的构建把提供商原始异常（可能回显密钥、正文和路径）写进了
