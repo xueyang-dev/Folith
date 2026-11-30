@@ -848,6 +848,14 @@ class EngineSupervisor:
             return live
         worker_id = str((runtime.get("worker") or {}).get("worker_id") or "")
         if worker_id and worker_id != self._end_worker_id:
+            if not self._end_worker_id:
+                # We never captured an owner for the dying handle (fast
+                # handoff/startup can close the pipe before the first poll).
+                # A worker id appearing now belongs to that same run, not to
+                # a replacement: adopt it.  Live ownership (lock/pid) was
+                # checked above, so a still-running executor still wins.
+                self._end_worker_id = worker_id
+                return ""
             return "worker_id_replaced"
         return ""
 
