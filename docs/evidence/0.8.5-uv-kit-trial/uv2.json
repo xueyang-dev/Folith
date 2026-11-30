@@ -1,0 +1,159 @@
+{
+  "uv": 2,
+  "ok": true,
+  "segments": 10000,
+  "terms": 2000,
+  "batch_size": 4,
+  "verdict": "flat",
+  "generated_at": "2026-11-30T20:07:20+0300",
+  "base": {
+    "ok": true,
+    "uv": 2,
+    "segments": 10000,
+    "terms": 2000,
+    "batch_size": 4,
+    "batches": 2500,
+    "pairs": 10000,
+    "wall_s": 766.336,
+    "cpu_s": 757.8031,
+    "cpu_rusage_s": 757.8031,
+    "process_maxrss_mb": 601.36,
+    "commit": {
+      "count": 2500,
+      "batch_10_ms": 87.076,
+      "target_batch": 2400,
+      "target_batch_ms": 96.294,
+      "last_batch_ms": 88.107,
+      "early_median_ms": 87.441,
+      "late_median_ms": 93.127,
+      "slope_ms_per_batch": 1.3e-05,
+      "p50_ms": 88.076,
+      "p95_ms": 134.497,
+      "max_ms": 619.22
+    },
+    "prepare": {
+      "count": 2500,
+      "batch_10_ms": 220.624,
+      "target_batch": 2400,
+      "target_batch_ms": 203.715,
+      "last_batch_ms": 270.849,
+      "early_median_ms": 179.542,
+      "late_median_ms": 193.819,
+      "slope_ms_per_batch": 0.001909,
+      "p50_ms": 181.272,
+      "p95_ms": 249.268,
+      "max_ms": 649.457
+    },
+    "translation_failures": 0,
+    "empty_targets": 0,
+    "revision": {
+      "label": "base",
+      "rev": "v0.8.4",
+      "sha": "0057e36dc0979d044519db65c0bb6c2d96fadacc"
+    }
+  },
+  "head": {
+    "ok": true,
+    "uv": 2,
+    "segments": 10000,
+    "terms": 2000,
+    "batch_size": 4,
+    "batches": 2500,
+    "pairs": 10000,
+    "wall_s": 755.0344,
+    "cpu_s": 741.443,
+    "cpu_rusage_s": 741.443,
+    "process_maxrss_mb": 598.92,
+    "commit": {
+      "count": 2500,
+      "batch_10_ms": 102.562,
+      "target_batch": 2400,
+      "target_batch_ms": 90.305,
+      "last_batch_ms": 93.121,
+      "early_median_ms": 99.576,
+      "late_median_ms": 78.036,
+      "slope_ms_per_batch": -0.000856,
+      "p50_ms": 92.47,
+      "p95_ms": 140.769,
+      "max_ms": 720.716
+    },
+    "prepare": {
+      "count": 2500,
+      "batch_10_ms": 170.255,
+      "target_batch": 2400,
+      "target_batch_ms": 163.886,
+      "last_batch_ms": 173.805,
+      "early_median_ms": 179.097,
+      "late_median_ms": 158.804,
+      "slope_ms_per_batch": 0.004392,
+      "p50_ms": 163.55,
+      "p95_ms": 235.727,
+      "max_ms": 752.956
+    },
+    "translation_failures": 0,
+    "empty_targets": 0,
+    "revision": {
+      "label": "head",
+      "rev": "origin/main",
+      "sha": "7669b1c80aca17477055ffbe542964b13bd4607e"
+    }
+  },
+  "summary": {
+    "cpu_s": {
+      "base": 757.8031,
+      "head": 741.443,
+      "change": {
+        "delta": -16.36,
+        "pct": 2.16,
+        "better": true
+      },
+      "mann_whitney": {
+        "u": 0.0,
+        "z": -1.0,
+        "p": 0.3173,
+        "n1": 1,
+        "n2": 1
+      },
+      "verdict": "flat",
+      "label": "本地流水线 CPU 总时长",
+      "unit": "s"
+    },
+    "wall_s": {
+      "base": 766.336,
+      "head": 755.0344,
+      "change": {
+        "delta": -11.302,
+        "pct": 1.47,
+        "better": true
+      },
+      "mann_whitney": {
+        "u": 0.0,
+        "z": -1.0,
+        "p": 0.3173,
+        "n1": 1,
+        "n2": 1
+      },
+      "verdict": "flat",
+      "label": "墙钟总时长",
+      "unit": "s"
+    },
+    "commit_batch_10": {
+      "label": "第 10 批提交耗时",
+      "unit": "ms",
+      "base": 87.076,
+      "head": 102.562
+    },
+    "commit_target_batch": {
+      "label": "第 2400 批提交耗时",
+      "unit": "ms",
+      "base": 96.294,
+      "head": 90.305
+    },
+    "commit_late_vs_early": {
+      "label": "后段/前段提交耗时比",
+      "base": 1.065,
+      "head": 0.784
+    },
+    "verdict": "flat"
+  }
+}
