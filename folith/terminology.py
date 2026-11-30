@@ -599,6 +599,197 @@ def extract_auto_terms_v2(
     return entries, warnings
 
 
+# ---------------- 整段多模式匹配器（相关术语选择热路径）----------------
+#
+# `select_glossary_for_segments` 的旧形状是 G×S 次 `entry_matches()`：每条术语对每个
+# 段落各编译/查找一次模式。这里改成**按术语表 revision 缓存的前缀树匹配器**：
+# 一次扫描一个段落，同时找出该段出现的所有术语；编译成本按 revision 摊薄。
+#
+# 等价性由构造保证，而不是靠近似：
+# - CJK / 字面词（含 CJK 字符的术语）：前缀树逐字符精确走，`re.IGNORECASE` 不参与，
+#   与 `term_matches` 的「子串即命中」完全一致；
+# - ASCII / 混合词：前缀树节点按 term 字符存储，文本字符到 term 字符的跳转表由
+#   `re.compile(re.escape(term_char), re.IGNORECASE).fullmatch(text_char)` 逐字符判定，
+#   因此 IGNORECASE 的 Unicode 特例（İ/ı、ſ、µ、K…）也逐一复现；
+#   命中后再按 `[A-Za-z0-9_]` 做词边界校验，与 `_term_pattern` 的 lookaround 相同。
+
+
+def _is_word_char(ch: str) -> bool:
+    """与 `_term_pattern` 的 `[A-Za-z0-9_]` 完全一致（ASCII-only）。"""
+    return bool(ch) and ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+class _SegmentMatcher:
+    """一张术语表的多模式前缀树：每个段落扫一遍即可得到全部命中 entry。"""
+
+    __slots__ = ("revision", "_word_root", "_plain_root",
+                 "_word_chars", "_aliases", "_transitions")
+
+    def __init__(self, revision: str, entries: Sequence[Mapping[str, Any]]):
+        self.revision = revision
+        self._word_root: Dict[str, Any] = {}
+        self._plain_root: Dict[str, Any] = {}
+        word_chars: set = set()
+        for index, entry in enumerate(entries):
+            if entry.get("status") == "rejected":
+                continue  # rejected 永不注入，不进匹配器
+            for term in source_forms(entry):
+                root = self._plain_root if _CJK_RE.search(term) else self._word_root
+                node = root
+                for ch in term:
+                    if root is self._word_root:
+                        word_chars.add(ch)
+                    node = node.setdefault(ch, {})
+                node.setdefault("#", set()).add(index)
+        self._word_chars = tuple(word_chars)
+        self._aliases: Dict[str, Tuple[str, ...]] = {}
+        # (id(node), text_char) -> 下一步的活跃节点及其终结命中；把别名展开结果
+        # 记忆化后，第二次及以后扫描每个字符只做一次 dict 查找。
+        self._transitions: Dict[Tuple[int, str], Tuple[List[Dict[str, Any]], set]] = {}
+
+    def _step(self, node: Dict[str, Any], ch: str, *, word: bool):
+        key = (id(node), ch)
+        cached = self._transitions.get(key)
+        if cached is not None:
+            return cached
+        children: List[Dict[str, Any]] = []
+        ends: set = set()
+        if word:
+            for term_ch in self._alias_chars(ch):
+                child = node.get(term_ch)
+                if child is not None:
+                    children.append(child)
+                    found = child.get("#")
+                    if found:
+                        ends.update(found)
+        else:
+            child = node.get(ch)
+            if child is not None:
+                children.append(child)
+                found = child.get("#")
+                if found:
+                    ends.update(found)
+        result = (children, ends)
+        self._transitions[key] = result
+        return result
+
+    def _alias_chars(self, ch: str) -> Tuple[str, ...]:
+        """此文本字符在 IGNORECASE 下可对应哪些 term 字符（逐字符精确判定）。"""
+        cached = self._aliases.get(ch)
+        if cached is None:
+            cached = tuple(
+                term_ch for term_ch in self._word_chars
+                if term_ch == ch or
+                re.compile(re.escape(term_ch), re.IGNORECASE).fullmatch(ch)
+            )
+            self._aliases[ch] = cached
+        return cached
+
+    def matching_entry_indexes(self, text: str) -> set:
+        """返回该段命中的 entry 下标集合（同一 entry 多别名只记一次）。"""
+        hits: set = set()
+        if not text:
+            return hits
+        n = len(text)
+        plain_root = self._plain_root
+        word_root = self._word_root
+        for i in range(n):
+            # CJK / 字面词：精确字符逐字走，无边界、无大小写折叠。
+            active = [plain_root]
+            for j in range(i, n):
+                next_active = []
+                for node in active:
+                    children, ends = self._step(node, text[j], word=False)
+                    if ends:
+                        hits.update(ends)
+                    next_active.extend(children)
+                if not next_active:
+                    break
+                active = next_active
+            # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界。
+            # 一个文本字符可能同时对应多个 term 字符（如 ſ/s/S），并行维护
+            # 当前活跃节点集合，不能只取第一个命中的分支。
+            active = [word_root]
+            left_ok = i == 0 or not _is_word_char(text[i - 1])
+            for j in range(i, n):
+                next_active = []
+                for node in active:
+                    children, ends = self._step(node, text[j], word=True)
+                    if ends and left_ok and (j + 1 >= n or not _is_word_char(text[j + 1])):
+                        hits.update(ends)
+                    next_active.extend(children)
+                if not next_active:
+                    break
+                active = next_active
+        return hits
+
+
+#: 与 `compiled_glossary` 一样按内容修订号键控；只缓存派生结构，不缓存条目。
+_MATCHER_CACHE: "OrderedDict[str, _SegmentMatcher]" = OrderedDict()
+_MATCHER_CACHE_MAX_REVISIONS = 8
+_MATCHER_CACHE_LOCK = threading.Lock()
+_MATCHER_STATS: Dict[str, int] = {"builds": 0, "hits": 0, "evictions": 0}
+
+
+def _matcher_revision(entries: Sequence[Mapping[str, Any]]) -> str:
+    """匹配内容修订号：只哈希真正进入前缀树的字符串（非 rejected 的 source_forms）。
+
+    `compiled_glossary` 的键包含 preferred/target、却不包含 status/aliases，
+    不能直接拿来做本匹配器的键：status=rejected 的条目不进树，aliases 会进树。
+    """
+    digest = hashlib.sha1()
+    for entry in entries:
+        if entry.get("status") == "rejected":
+            continue
+        for term in source_forms(entry):
+            digest.update(term.encode("utf-8"))
+            digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def segment_matcher(entries: Sequence[Mapping[str, Any]],
+                    revision: Optional[str] = None) -> _SegmentMatcher:
+    """取（必要时构造）整段匹配器；键为术语表匹配内容修订号。"""
+    if revision is None:
+        revision = _matcher_revision(entries)
+    with _MATCHER_CACHE_LOCK:
+        cached = _MATCHER_CACHE.get(revision)
+        if cached is not None:
+            _MATCHER_CACHE.move_to_end(revision)
+            _MATCHER_STATS["hits"] += 1
+            return cached
+    built = _SegmentMatcher(revision, entries)
+    with _MATCHER_CACHE_LOCK:
+        cached = _MATCHER_CACHE.get(revision)
+        if cached is not None:
+            _MATCHER_CACHE.move_to_end(revision)
+            _MATCHER_STATS["hits"] += 1
+            return cached
+        _MATCHER_CACHE[revision] = built
+        _MATCHER_STATS["builds"] += 1
+        while len(_MATCHER_CACHE) > _MATCHER_CACHE_MAX_REVISIONS:
+            _MATCHER_CACHE.popitem(last=False)
+            _MATCHER_STATS["evictions"] += 1
+    return built
+
+
+def segment_matcher_cache_info() -> Dict[str, int]:
+    """匹配器缓存规模（测试与审计用；不参与匹配逻辑）。"""
+    with _MATCHER_CACHE_LOCK:
+        return {
+            "revisions": len(_MATCHER_CACHE),
+            "max_revisions": _MATCHER_CACHE_MAX_REVISIONS,
+            **{f"stat_{k}": v for k, v in _MATCHER_STATS.items()},
+        }
+
+
+def reset_segment_matcher_cache() -> None:
+    """清空匹配器缓存（测试用；匹配结果与缓存无关）。"""
+    with _MATCHER_CACHE_LOCK:
+        _MATCHER_CACHE.clear()
+        _MATCHER_STATS.update(builds=0, hits=0, evictions=0)
+
+
 # ---------------- 相关术语选择 ----------------
 
 def select_glossary_for_segments(
@@ -623,19 +814,17 @@ def select_glossary_for_segments(
     """
     if not segments or not glossary:
         return [], []
-    joined = "\n".join(segments)
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
     provisional_count = 0
 
     normalized = models.normalize_glossary(glossary)
-    # Phase 8：整表扫描走 revision 键控的已编译视图，而不是 4096 容量的 term 级 LRU。
-    # 结果与 `term_matches` 逐例等价（见 tests/terminology_compiled_glossary_test.py）。
-    matcher = compiled_glossary(normalized)
-    for e in normalized:
-        if e["status"] == "rejected":
-            continue
-        if not any(entry_matches(e, s, matcher) for s in segments):
+    # 一张术语表 -> 一份多模式匹配器（键为内容修订号），逐段单遍扫描得到命中集合；
+    # 不再对 entries × segments 逐条调用 entry_matches。
+    matcher = segment_matcher(normalized)
+    hits = [matcher.matching_entry_indexes(s) for s in segments]
+    for index, e in enumerate(normalized):
+        if e["status"] == "rejected" or not any(index in h for h in hits):
             continue
         # scope 过滤
         scope = (e.get("scope") or "").strip()
