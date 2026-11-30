@@ -121,6 +121,7 @@ def test_transitions_outside_this_boundary_still_raise():
 #: so the boundary being crossed is visible in review.
 WIRED_CALL_SITES = {
     "folith/desktop/engine_supervisor.py",   # B2: monitor owner cleanup
+    "folith/engine/worker_runtime.py",       # B2: worker takeover (adopt)
 }
 
 
