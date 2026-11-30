@@ -15,6 +15,10 @@ on:
   # 只能靠推这个分支来触发。除本分支以外不挂任何 push / PR，不影响别的作业。
   push:
     branches: [ci/0.8.5-xdist-trial]
+    # 只改证据文档不该再跑一趟 1.5 小时的试跑。
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
 
 permissions:
   contents: read
@@ -55,10 +59,17 @@ jobs:
             echo "run ${run}: exit=${code} ${seconds}s"
             grep -E '^(FAILED|ERROR) ' ".xdist-trial/run-${run}.log" \
               | sort > ".xdist-trial/failures-${run}.txt" || true
-            # 把每次的最后 30 行写进 job summary：job 被取消时 artifact 拿不到，
-            # 但 summary 已经发出去了。
+            # 现场把结果打到 job 日志：artifact 可能因为 job 被取消而拿不到，
+            # summary 也可能没人看，日志才是最稳的那份。
+            echo "==== run ${run}: exit=${code} ${seconds}s ===="
+            grep -E '^(FAILED|ERROR) ' ".xdist-trial/run-${run}.log" | head -40 || true
+            echo "---- run ${run} 尾部 40 行 ----"
+            tail -40 ".xdist-trial/run-${run}.log"
+            echo "---- run ${run} 结束 ----"
+            kind="尾部"
+            [ "${code}" = "124" ] && kind="超时（撞 45 分钟墙钟上限，未跑完）"
             {
-              echo "#### run ${run}（exit=${code}, ${seconds}s）尾部"
+              echo "#### run ${run}（exit=${code}, ${seconds}s，${kind}）"
               echo '```'
               tail -30 ".xdist-trial/run-${run}.log"
               echo '```'
@@ -80,6 +91,9 @@ jobs:
         with:
           name: xdist-trial
           path: .xdist-trial/
+          # `.xdist-trial/` 是隐藏目录：upload-artifact v4 默认**跳过隐藏文件**，
+          # 上一次就是这样报 "No files were found" 把日志弄丢的。
+          include-hidden-files: true
           if-no-files-found: ignore
 
   baseline:
