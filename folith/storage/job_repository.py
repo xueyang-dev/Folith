@@ -31,7 +31,14 @@ from folith.storage.atomic_file import read_shared_text, replace_file, stat_shar
 # load replays it: without it, a journal append between two snapshots would be
 # invisible to every reader until the next snapshot.
 _STATE_CACHE: collections.OrderedDict[Tuple[str, int, int, int, int], Dict[str, Any]] = collections.OrderedDict()
+#: Hard cap on cached snapshots.  A 200-paragraph book is ~2 MB on disk and
+#: several times that once parsed, so an entry-count-only bound still let the
+#: #654 endurance run hold >1 GB: it kept 256 parsed states.  Entries are also
+#: weighted by the snapshot's on-disk size and evicted against a byte budget.
 _STATE_CACHE_MAX_ENTRIES = 64
+_STATE_CACHE_MAX_BYTES = 48 * 1024 * 1024
+#: Weight (source ``state.json`` bytes) of each cached snapshot.
+_STATE_CACHE_SIZES: Dict[Tuple[str, int, int, int, int], int] = {}
 # The normalized state and its replay position have the same lifetime. A file
 # identity change or a new snapshot requires a cold load, never a suffix read.
 _STATE_REPLAY = {}
@@ -77,6 +84,29 @@ def reset_cache_stats() -> None:
     _STATS["disk_reads"] = 0
 
 
+def _state_cache_weight(signature) -> int:
+    """Bytes of the snapshot file this entry was parsed from."""
+    try:
+        return max(0, int(signature[2] or 0))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def _evict_state_cache() -> None:
+    """Drop least-recently-used snapshots until both cache bounds hold.
+
+    Never evicts the entry just inserted: even a single snapshot larger than the
+    budget stays cached (it will be served immediately and dropped next time).
+    """
+    total = sum(_STATE_CACHE_SIZES.values())
+    while len(_STATE_CACHE) > 1 and (
+            len(_STATE_CACHE) > _STATE_CACHE_MAX_ENTRIES
+            or total > _STATE_CACHE_MAX_BYTES):
+        evicted, _ = _STATE_CACHE.popitem(last=False)
+        total -= _STATE_CACHE_SIZES.pop(evicted, 0)
+        _STATE_REPLAY.pop(evicted, None)
+
+
 def invalidate_cache(job_id: Optional[str] = None) -> None:
     """Clear cached state snapshots for a specific job or all jobs."""
     with _STATE_CACHE_LOCK:
@@ -86,6 +116,7 @@ def invalidate_cache(job_id: Optional[str] = None) -> None:
 def _invalidate_cache(job_id: Optional[str] = None) -> None:
     if job_id is None:
         _STATE_CACHE.clear()
+        _STATE_CACHE_SIZES.clear()
         _STATE_REPLAY.clear()
         _SNAPSHOT_REVISIONS.clear()
         with _DIR_READY_LOCK:
@@ -98,6 +129,7 @@ def _invalidate_cache(job_id: Optional[str] = None) -> None:
     keys_to_remove = [k for k in _STATE_CACHE if k[0] == job_str]
     for k in keys_to_remove:
         _STATE_CACHE.pop(k, None)
+        _STATE_CACHE_SIZES.pop(k, None)
         _STATE_REPLAY.pop(k, None)
 
 
@@ -395,11 +427,11 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
         # and each holds a full copy of the state.
         for stale in [k for k in _STATE_CACHE if k[0] == signature[0]]:
             del _STATE_CACHE[stale]
+            _STATE_CACHE_SIZES.pop(stale, None)
             _STATE_REPLAY.pop(stale, None)
-        if len(_STATE_CACHE) >= _STATE_CACHE_MAX_ENTRIES:
-            evicted, _ = _STATE_CACHE.popitem(last=False)
-            _STATE_REPLAY.pop(evicted, None)
         _STATE_CACHE[signature] = state
+        _STATE_CACHE_SIZES[signature] = _state_cache_weight(signature)
+        _evict_state_cache()
         if not report["gap"]:
             _STATE_REPLAY[signature] = (path, identity, report["byte_offset"])
 

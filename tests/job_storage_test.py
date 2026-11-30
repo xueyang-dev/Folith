@@ -272,3 +272,32 @@ def test_state_cache_keeps_one_entry_per_job(temp_job_env: Path):
     assert len(keys) == 1
     assert keys[0][2] == path.stat().st_size
     assert [k for k in repo._STATE_CACHE if k[0] == other]
+
+
+def test_state_cache_is_bounded_by_snapshot_bytes(temp_job_env: Path, monkeypatch):
+    """#654: a parsed snapshot is several times its file, so bound the cache bytes.
+
+    The endurance run kept 256 parsed states (~1 GB) because only the entry
+    count was bounded.  The byte budget must evict the oldest snapshots and keep
+    the size map in sync with the cache.
+    """
+    monkeypatch.setattr(repo, "_STATE_CACHE_MAX_BYTES", 1)
+    for index in range(5):
+        job_id = f"test-job-budget-{index}"
+        core.save_job_state(job_id, core.new_job_state(f"doc{index}.docx"))
+        assert core.load_job_state(job_id) is not None
+
+    assert len(repo._STATE_CACHE) == 1, "a 1-byte budget keeps only the newest snapshot"
+    assert set(repo._STATE_CACHE_SIZES) == set(repo._STATE_CACHE)
+    assert all(size > 0 for size in repo._STATE_CACHE_SIZES.values())
+
+
+def test_state_cache_weight_tracks_the_snapshot_file(temp_job_env: Path):
+    """The weight is the on-disk size recorded in the cache signature."""
+    job_id = "test-job-weight"
+    core.save_job_state(job_id, core.new_job_state("weight.docx"))
+    core.load_job_state(job_id)
+    path = repo.get_job_state_path(job_id)
+    keys = [k for k in repo._STATE_CACHE if k[0] == job_id]
+    assert len(keys) == 1
+    assert repo._STATE_CACHE_SIZES[keys[0]] == path.stat().st_size
