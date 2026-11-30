@@ -284,14 +284,15 @@ class JobConfig:
     batch_size: int = DEFAULT_BATCH_SIZE
     max_batch_chars: int = DEFAULT_MAX_BATCH_CHARS
     #: Explicit batching strategy (Phase 3 contract).  The desktop entry always
-    #: resolves this to a concrete value — ``sentence`` matches the historic
-    #: behavior where ``batch_size``/``max_batch_chars`` were always supplied.
-    #: This is deliberately different from ``core.DEFAULT_BATCH_STRATEGY``
-    #: (``paragraph``), which stays the core-level default for new tasks that
-    #: do not come through the desktop contract.  A task's own saved strategy
-    #: wins at the runtime; this field never flips an already-started job's
-    #: batch plan.
-    batch_strategy: str = "sentence"
+    #: resolves this to a concrete value.  New desktop tasks default to
+    #: ``paragraph`` (#647) — the same default ``core.DEFAULT_BATCH_STRATEGY``
+    #: uses, because multi-sentence paragraphs split across batches were the
+    #: main source of quote errors and unstable proper nouns.  ``batch_size`` /
+    #: ``max_batch_chars`` still travel with the task (the paragraph planner
+    #: has its own 20-item / 2000-char cap) so a resume keeps the same split.
+    #: A task's own saved strategy wins at the runtime; this field never flips
+    #: an already-started job's batch plan.
+    batch_strategy: str = "paragraph"
     #: per-batch knowledge feedback (name continuity, term candidates); 快速 is off
     knowledge_feedback: bool = True
 
@@ -675,17 +676,19 @@ def _normalize_batch_strategy(value: Any) -> str:
     """Resolve the batching strategy explicitly (Phase 3 contract).
 
     Absent/empty means "not configured" and falls back to the documented
-    desktop entry default (``sentence``, matching the behavior before the
-    strategy became an explicit field).  A *non-empty* unknown value is a
-    configuration error and is rejected, not silently reinterpreted.
+    desktop entry default (``paragraph`` since #647; already-started legacy
+    tasks keep their persisted ``sentence`` strategy, which the core's entry
+    rule resolves from the saved task, not from this default).  A *non-empty*
+    unknown value is a configuration error and is rejected, not silently
+    reinterpreted.
     """
     import core  # local import: keeps this module import-order independent
 
     if value is _MISSING or value is None:
-        return "sentence"
+        return "paragraph"
     text = _as_text(value).strip().lower()
     if not text:
-        return "sentence"
+        return "paragraph"
     if text in core.BATCH_STRATEGIES:
         return text
     raise JobConfigError(

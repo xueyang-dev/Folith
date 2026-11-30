@@ -929,8 +929,10 @@ def test_batch_plan_is_configurable_and_recorded(tmp_path):
             enable_understanding=False, delivery_config={"deliver_report": False})
         default_plan = core.load_job_state("plan")["batch_plan"]
         assert default_plan["strategy"] == "paragraph"
+        # 段落批的条数上限取按段组批的常量；字符上限跟随任务带来的批次参数
+        # （这里就是核心默认 4/2400），一次请求不会比按句批更大。
         assert default_plan["batch_size"] == core.PARAGRAPH_BATCH_MAX_ITEMS
-        assert default_plan["max_batch_chars"] == core.PARAGRAPH_BATCH_MAX_CHARS
+        assert default_plan["max_batch_chars"] == core.TRANSLATION_MAX_BATCH_CHARS
         assert default_plan["batch_count"] > 0
 
         # 显式配置 → 生效并记录

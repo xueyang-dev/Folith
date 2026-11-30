@@ -1008,6 +1008,7 @@ from folith.engine.document_export import (  # noqa: F401  (re-export: core keep
     translations_to_word,
 )
 from folith.engine import reasoning_catalog as _reasoning_catalog  # noqa: F401  (#540: dispatch + unified level field)
+from folith.engine import section_scheduler as _section_scheduler  # #647: 章节并行 / 节内顺序
 from folith.engine.redaction import redact_error_text  # CX-06 §3: model errors are redacted before they persist
 from folith.engine.llm_provider import (  # noqa: F401  (re-export: core keeps its public surface)
     _fetch_gemini_models,
@@ -3612,6 +3613,10 @@ def make_batches(paragraphs, batch_size=BATCH_SIZE, max_chars=MAX_BATCH_CHARS,
 #: 这个上限，每个原文字符分摊的开销越低；条数上限限制一次错位/重试的代价。
 PARAGRAPH_BATCH_MAX_CHARS = 2000
 PARAGRAPH_BATCH_MAX_ITEMS = 20
+#: 按段组批时，一次请求能装下的句数是按句批配置的这么多倍（下限见上）。
+#: 一次请求的字符上限不变，变的只是「整段不拆」——所以档位越大批次越大这条
+#: 在按段组批下依然成立。
+PARAGRAPH_ITEMS_PER_SENTENCE_BATCH = 5
 BATCH_STRATEGIES = ("sentence", "paragraph")
 
 
@@ -6286,13 +6291,26 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     batch_strategy = _batch_strategy(state)
     paragraph_ranges = (state.get("segmentation") or {}).get("paragraph_ranges") or []
     if batch_strategy == "paragraph":
+        # 段落批的规模仍然跟着任务带来的批次参数走（桌面预设 保守 4/2400、
+        # 均衡 6/4800、快速 8/6400）：一次请求的字符上限照用调用方给的值，
+        # 条数上限按 5 倍放大、下限 20 段——整段不拆，同时「快速」的批次
+        # 仍然明显大于「标准」（更少调用），预设的档位差在按段组批下不失效。
+        # 没有显式批次参数（直接调用）时保持模块常量，与 490 段对照实验一致。
+        paragraph_items = PARAGRAPH_BATCH_MAX_ITEMS
+        paragraph_chars = PARAGRAPH_BATCH_MAX_CHARS
+        if batch_size:
+            paragraph_items = max(paragraph_items,
+                                  int(batch_size) * PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
+        if max_batch_chars:
+            paragraph_chars = int(max_batch_chars)
         batches = make_paragraph_batches(
             paras, paragraph_ranges,
+            max_chars=paragraph_chars, max_items=paragraph_items,
             semantic_units=state.get("semantic_units")
             or state.get("section_digests") or None)
         state["batch_plan"].update(
-            strategy="paragraph", max_batch_chars=PARAGRAPH_BATCH_MAX_CHARS,
-            batch_size=PARAGRAPH_BATCH_MAX_ITEMS)
+            strategy="paragraph", max_batch_chars=paragraph_chars,
+            batch_size=paragraph_items)
         segment_paragraph = _paragraph_labels(len(paras), paragraph_ranges)
     else:
         batches = make_batches(
@@ -6396,6 +6414,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     )
     frozen_hash = (state.get("glossary_frozen") or {}).get("glossary_hash")
     sections = (document_profile or {}).get("sections") or []
+    # #647 分节调度的章节来源：语义单元是最完整的分区（覆盖全部段落、首尾相接），
+    # 其次是画像阶段的 section 摘要，最后才是画像的 sections。没有它们时整篇算
+    # 一个分组，调度器会回退到原有的批次窗口。
+    section_units = (state.get("semantic_units") or state.get("section_digests")
+                     or sections)
     section_digests = state.get("section_digests") or []
     document_synopsis = state.get("document_synopsis") or {}
 
@@ -7856,6 +7879,29 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
     _translated_pair_count = sum(bool(str(pair.get("target") or "").strip())
                                  for pair in pairs)
+    # #647 分节调度的上下文基线：阶段开始时已提交的译文冻结在这里（恢复点），
+    # 之后只追加本章节刚产出的批次。一个批次的提示词因此只取决于它自己的章节
+    # 和恢复点，与其它章节「此刻提交到哪」无关——并行的章节不会让同一份输入
+    # 生成不同的请求。
+    _stage_base_pairs = list(pairs)
+
+    def _section_pair_context(bi, staged, group):
+        staged_by_index = {}
+        for prev_bi, prev_pairs in staged:
+            prev_offset = offsets[prev_bi]
+            for position, pair in enumerate(prev_pairs):
+                staged_by_index[prev_offset + position] = pair
+        # 只把本章节的段落当作「前文」：并行章节之间没有先后关系，跨章节的
+        # 已提交译文若混进来，同一份输入的请求就会随线程时序变化。章节区间取
+        # 完整的段范围（不是本组批次覆盖的部分），断点续跑时才能看到本节已提交
+        # 的前几批。
+        last_bi = group.batch_indexes[-1]
+        start = (group.start_segment if group.start_segment is not None
+                 else offsets[group.batch_indexes[0]])
+        end = (group.end_segment if group.end_segment is not None
+               else offsets[last_bi] + len(batches[last_bi]) - 1)
+        return _section_scheduler.BatchPairContext(
+            _stage_base_pairs, staged_by_index, offsets[bi], start=start, end=end)
 
     try:
         _resume_knowledge_pending()
@@ -8034,25 +8080,45 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 bundle = _prepare_batch(bi)
                 _commit_batch_with_timing(bundle)
         else:
-            window = min(len(batches) - start_batch, effective_concurrency * 2)
-            futures = {}
-            with ThreadPoolExecutor(max_workers=effective_concurrency, thread_name_prefix="ft-trans") as executor:
-                for bi in range(start_batch, start_batch + window):
-                    futures[bi] = _submit_batch(executor, bi)
+            # #647：有多个章节/语义单元时，并行单位从「批次」换成「章节」——
+            # 章节之间并行、同一章节内批次顺序执行，下一批能看到本章节刚产出的
+            # 译文；提交与 journal 仍由消费者按全局批次序完成。只有一个分组
+            # （无章节信息、整篇一个单元或只有一批）时没有可并行的单位，沿用
+            # 原有的窗口预提交，避免单章节文档被硬拆而变慢。
+            section_groups = _section_scheduler.plan_section_groups(
+                batches, section_units, start_batch=start_batch)
+            if len(section_groups) > 1:
+                pipeline = _section_scheduler.SectionBatchPipeline(
+                    section_groups,
+                    prepare=lambda bi, previous: _prepare_batch(
+                        bi, effective_pairs=previous),
+                    commit=_commit_batch_with_timing,
+                    concurrency=effective_concurrency,
+                    pair_context=_section_pair_context,
+                    pause_check=lambda: _runtime_pause_checkpoint(job_id),
+                    cancel_check=lambda: _runtime_cancel_requested(job_id),
+                )
+                state["batch_plan"]["scheduling"] = pipeline.run()
+            else:
+                window = min(len(batches) - start_batch, effective_concurrency * 2)
+                futures = {}
+                with ThreadPoolExecutor(max_workers=effective_concurrency, thread_name_prefix="ft-trans") as executor:
+                    for bi in range(start_batch, start_batch + window):
+                        futures[bi] = _submit_batch(executor, bi)
 
-                for bi in range(start_batch, len(batches)):
-                    _runtime_pause_checkpoint(job_id)
-                    if _runtime_cancel_requested(job_id):
-                        for f in futures.values():
-                            f.cancel()
-                        raise RuntimeError("任务已请求取消")
-                    next_bi = bi + window
-                    if next_bi < len(batches):
-                        futures[next_bi] = _submit_batch(executor, next_bi)
+                    for bi in range(start_batch, len(batches)):
+                        _runtime_pause_checkpoint(job_id)
+                        if _runtime_cancel_requested(job_id):
+                            for f in futures.values():
+                                f.cancel()
+                            raise RuntimeError("任务已请求取消")
+                        next_bi = bi + window
+                        if next_bi < len(batches):
+                            futures[next_bi] = _submit_batch(executor, next_bi)
 
-                    bundle = futures[bi].result()
-                    _commit_batch_with_timing(bundle)
-                    del futures[bi]
+                        bundle = futures[bi].result()
+                        _commit_batch_with_timing(bundle)
+                        del futures[bi]
         # Every submitted extraction is merged before the stage ends, so the
         # final batch is observed and nothing is left pending.
         if _knowledge_pending:

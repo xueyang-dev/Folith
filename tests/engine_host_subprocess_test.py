@@ -394,14 +394,20 @@ def test_restart_line_applies_a_new_connection(tmp_path, monkeypatch):
     job_id = "e2restartjob0000001"
     # Enough batches that the restart line has several later batch boundaries
     # to be consumed at; a single boundary would make the test race the worker.
+    # The desktop default is paragraph batching (#647, ≤2000 chars per batch),
+    # and the prefetch window is 8 batches, so the document must span well over
+    # one window: 400 short sentences ≈ 12 paragraph batches leaves the second
+    # half for the new connection.
     paragraphs = "\n".join(
         f"Sentence {index} about the engine host restart boundary."
-        for index in range(16))
+        for index in range(400))
     _create_job(job_id, text=paragraphs)
 
     first_log = tmp_path / "gateway-first.jsonl"
     second_log = tmp_path / "gateway-second.jsonl"
-    first_url, first_server, first_thread = _start_gateway(first_log, 1.0)
+    # A slow first gateway keeps batches in flight long enough for the restart
+    # line to be consumed at a boundary instead of after the last commit.
+    first_url, first_server, first_thread = _start_gateway(first_log, 3.0)
     second_url, second_server, second_thread = _start_gateway(second_log, 0.0)
     secret_first = "sk-e2-first-" + uuid.uuid4().hex
     secret_second = "sk-e2-second-" + uuid.uuid4().hex

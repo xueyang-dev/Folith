@@ -5,9 +5,10 @@ Under test:
 * the desktop entry (Settings → JobConfig → ``to_pipeline_kwargs``) now carries
   an explicit, typed batching strategy instead of letting the core infer one
   from the presence of batch arguments;
-* the resolution is behavior-preserving: every preset, every new desktop job and
-  every legacy task resolves to exactly the strategy the old inference produced
-  (``sentence``), and a task's saved strategy always wins over an entry default;
+* new desktop tasks (every preset, every fresh job) resolve to ``paragraph``
+  (#647) while every already-started legacy task keeps the ``sentence`` plan the
+  old inference produced, and a task's saved strategy always wins over an entry
+  default;
 * the core's entry rule keeps its documented compatibility order (saved >
   explicit > legacy inference > core default) and records the configured
   strategy in the task's persisted ``pipeline_config``;
@@ -47,10 +48,12 @@ from folith.application.task_setup import (  # noqa: E402
     "saved,explicit,has_pairs,has_batch_args,expected",
     [
         # New desktop job: batch args present (the contract always sends them)
-        # and no saved strategy — historic inference said sentence, the explicit
-        # contract must say the same.
+        # and no explicit strategy — the compatibility inference still says
+        # sentence for a caller that does not pass the explicit field.
         (None, "sentence", False, True, "sentence"),
         (None, None, False, True, "sentence"),
+        # The desktop contract itself now sends ``paragraph`` for a new task.
+        (None, "paragraph", False, True, "paragraph"),
         # Legacy tasks that started before the field existed: already-started
         # states and direct translate_stage calls keep per-sentence batches.
         (None, None, True, False, "sentence"),
@@ -88,40 +91,41 @@ def _job_config_from_state(state):
 
 
 @pytest.mark.parametrize("preset", list(STRATEGY_PRESETS))
-def test_strategy_presets_resolve_to_explicit_sentence(preset):
-    """快速 / 标准 / 学术增强 must keep the historic effective strategy."""
+def test_strategy_presets_resolve_to_paragraph(preset):
+    """快速 / 标准 / 学术增强 are new tasks: they default to paragraph (#647)."""
     state = dict(STRATEGY_PRESETS[preset])
     config = _job_config_from_state(state)
-    assert config.batch_strategy == "sentence"
+    assert config.batch_strategy == "paragraph"
     kwargs = config.to_pipeline_kwargs()
-    assert kwargs["batch_strategy"] == "sentence"
+    assert kwargs["batch_strategy"] == "paragraph"
     profile = BATCH_PROFILES[state["batch_profile"]]
     assert kwargs["batch_size"] == profile["batch_size"]
     assert kwargs["max_batch_chars"] == profile["max_batch_chars"]
 
 
-def test_batch_profiles_alone_still_resolve_to_sentence():
+def test_batch_profiles_alone_resolve_to_paragraph():
+    """The batch profile sizes a sentence plan; it never picks the strategy."""
     for profile, values in BATCH_PROFILES.items():
         config = _job_config_from_state({"batch_profile": profile})
-        assert config.batch_strategy == "sentence"
+        assert config.batch_strategy == "paragraph"
         assert config.batch_size == values["batch_size"]
         assert config.max_batch_chars == values["max_batch_chars"]
 
 
-def test_new_desktop_job_contract_is_explicit_sentence():
+def test_new_desktop_job_contract_is_explicit_paragraph():
     config = JobConfig.from_frontend({"batch_size": 6, "max_batch_chars": 4800})
-    assert config.batch_strategy == "sentence"
-    assert config.to_pipeline_kwargs()["batch_strategy"] == "sentence"
+    assert config.batch_strategy == "paragraph"
+    assert config.to_pipeline_kwargs()["batch_strategy"] == "paragraph"
 
 
 def test_absent_field_falls_back_to_documented_default():
     config = JobConfig.from_frontend({})
-    assert config.batch_strategy == "sentence"
+    assert config.batch_strategy == "paragraph"
     # An explicitly empty value is "not configured", not an error.
     assert JobConfig.from_frontend({"batch_strategy": ""}).batch_strategy \
-        == "sentence"
+        == "paragraph"
     assert JobConfig.from_frontend({"batch_strategy": None}).batch_strategy \
-        == "sentence"
+        == "paragraph"
 
 
 def test_invalid_strategy_is_rejected_at_contract_layer():
@@ -161,7 +165,7 @@ def test_settings_provenance_records_saved_strategy():
     # No saved decision: the layer stays empty; the contract default applies.
     fresh = resolve_effective_settings(SettingsSources(explicit={}, job_state={}))
     assert fresh.get("batch_strategy") is None
-    assert fresh.to_job_config().batch_strategy == "sentence"
+    assert fresh.to_job_config().batch_strategy == "paragraph"
 
 
 def test_qt_settings_sources_flow_keeps_explicit_contract():
@@ -173,7 +177,7 @@ def test_qt_settings_sources_flow_keeps_explicit_contract():
     kwargs = adapter.pipeline_kwargs(config, state)
     assert kwargs["batch_strategy"] == "paragraph"
     fresh = adapter.pipeline_kwargs(config, {})
-    assert fresh["batch_strategy"] == "sentence"
+    assert fresh["batch_strategy"] == "paragraph"
 
 
 # ---------------------------------------------------------------------------
@@ -201,19 +205,45 @@ def test_run_records_configured_strategy_for_new_desktop_job(tmp_path, monkeypat
                   "p2_done": False, "target_lang": "简体中文"})
     core.save_job_state("strategy", state)
 
+    # The desktop contract always sends the resolved strategy explicitly; for a
+    # new task that is now ``paragraph`` (#647).
     core.run_job_pipeline("strategy", "strategy.docx", None,
                           batch_size=6, max_batch_chars=4800,
+                          batch_strategy="paragraph",
                           **_pipeline_kwargs_base())
     final = core.load_job_state("strategy")
-    # The desktop contract (batch args + explicit strategy) records sentence —
-    # exactly what the pre-Phase-3 inference selected.
-    assert final["pipeline_config"]["batch_strategy"] == "sentence"
+    assert final["pipeline_config"]["batch_strategy"] == "paragraph"
     assert core.batch_strategy_diagnostics(final) == {
-        "configured": "sentence", "effective": "sentence"}
-    # Batch boundaries are the historic sentence plan.
+        "configured": "paragraph", "effective": "paragraph"}
+    # The paragraph planner runs with bounded caps: whole paragraphs are never
+    # split, and the task's per-request character budget still applies (6 / 4800
+    # here), so the profile ladder keeps working under paragraph batching.
+    assert final["batch_plan"]["strategy"] == "paragraph"
+    assert final["batch_plan"]["batch_size"] == 6 * core.PARAGRAPH_ITEMS_PER_SENTENCE_BATCH
+    assert final["batch_plan"]["max_batch_chars"] == 4800
+
+
+def test_run_keeps_legacy_sentence_plan_for_a_new_job_that_only_sends_batch_args(
+        tmp_path, monkeypatch):
+    """A caller that predates the explicit field keeps the inferred sentence plan."""
+    from tests.offline_provider import OfflineProvider
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", OfflineProvider())
+    paragraphs = [f"第{i}句 " + "词" * 30 for i in range(12)]
+    state = core.new_job_state("strategy-legacy.docx")
+    state.update({"paras": paragraphs, "pairs": [], "p1_done": True,
+                  "p2_done": False, "target_lang": "简体中文"})
+    core.save_job_state("strategy-legacy", state)
+
+    core.run_job_pipeline("strategy-legacy", "strategy-legacy.docx", None,
+                          batch_size=6, max_batch_chars=4800,
+                          **_pipeline_kwargs_base())
+    final = core.load_job_state("strategy-legacy")
+    assert final["pipeline_config"]["batch_strategy"] == "sentence"
+    assert "strategy" not in final["batch_plan"]
     assert final["batch_plan"]["batch_size"] == 6
     assert final["batch_plan"]["max_batch_chars"] == 4800
-    assert "strategy" not in final["batch_plan"]
 
 
 def test_run_records_core_default_for_direct_call(tmp_path, monkeypatch):
@@ -234,6 +264,42 @@ def test_run_records_core_default_for_direct_call(tmp_path, monkeypatch):
     assert final["batch_plan"]["strategy"] == "paragraph"
     assert core.batch_strategy_diagnostics(final) == {
         "configured": "paragraph", "effective": "paragraph"}
+
+
+def test_resume_of_started_sentence_job_keeps_its_plan_and_strategy(tmp_path, monkeypatch):
+    """A legacy sentence task keeps its persisted plan when the desktop resumes it.
+
+    The desktop now sends ``paragraph`` for new tasks; the saved strategy must
+    still win, and the batch boundaries must stay the sentence plan the task
+    started with.
+    """
+    from tests.offline_provider import OfflineProvider
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", OfflineProvider())
+    paragraphs = [f"第{i}句 " + "词" * 30 for i in range(12)]
+    state = core.new_job_state("strategy-legacy-resume.docx")
+    state.update({"paras": paragraphs, "pairs": [], "p1_done": True,
+                  "p2_done": False, "target_lang": "简体中文",
+                  "pipeline_config": {"batch_strategy": "sentence"}})
+    core.save_job_state("strategy-legacy-resume", state)
+
+    first = core.run_job_pipeline(
+        "strategy-legacy-resume", "strategy-legacy-resume.docx", None,
+        batch_size=6, max_batch_chars=4800, batch_strategy="paragraph",
+        **_pipeline_kwargs_base())
+    assert first["pipeline_config"]["batch_strategy"] == "sentence"
+    assert "strategy" not in first["batch_plan"]
+    first_sources = [pair["source"] for pair in first["pairs"]]
+
+    # Resume the finished task: the plan must not be recomputed as paragraphs.
+    second = core.run_job_pipeline(
+        "strategy-legacy-resume", "strategy-legacy-resume.docx", None,
+        batch_size=6, max_batch_chars=4800, batch_strategy="paragraph",
+        **_pipeline_kwargs_base())
+    assert second["pipeline_config"]["batch_strategy"] == "sentence"
+    assert "strategy" not in second["batch_plan"]
+    assert [pair["source"] for pair in second["pairs"]] == first_sources
 
 
 def test_resume_of_started_paragraph_job_is_not_flipped(tmp_path, monkeypatch):
