@@ -139,6 +139,7 @@ AREA_TESTS = (
      ("ci_changes", "run_regression", "line_budget", "agents_rules")),
     (re.compile(r"^scripts/(ci_changes|run_regression)\.py$"),
      ("ci_changes", "run_regression", "line_budget", "agents_rules")),
+    (re.compile(r"^scripts/pre_pr_check\.py$"), ("pre_pr_check",)),
     (re.compile(r"^(pyproject\.toml|requirements[^/]*\.txt)$"),
      ("optional_deps", "d0_stub_import", "release_blockers")),
     (re.compile(r"^packaging/"),
