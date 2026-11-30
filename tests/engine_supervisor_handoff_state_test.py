@@ -852,3 +852,38 @@ def test_shutdown_does_not_wait_for_a_failing_terminal_retry(
         f"{len(attempts)} terminal write attempts after the shutdown asked "
         f"the monitor to go: {attempts}")
     assert report["waited"] < supervisor_module.EXIT_STOP_BUDGET, report
+
+
+# --- A-121: a late worker id is a handover, not a takeover ----------------
+#
+# With #679's fast cold start the shim can exit before the executor registers,
+# so `_end_worker_id` is empty when a worker id appears.  That must not read as
+# "somebody replaced the run" — but CX-12 still has to hold for a different
+# generation.  These two cases pin both halves without starting a process.
+
+def _supervisor_shim(job_id: str, launch_token: str):
+    sup = object.__new__(supervisor_module.EngineSupervisor)
+    sup.job_id = job_id
+    sup._end_worker_id = ""          # we never saw the id
+    sup._end_launch_token = launch_token
+    sup._end_evidence = ""
+    return sup
+
+
+def test_a_late_worker_id_of_the_same_generation_is_not_takeover(tmp_path,
+                                                                monkeypatch):
+    sup = _supervisor_shim("a121-same", "launch-mine")
+    monkeypatch.setattr(sup, "_live_ownership_evidence", lambda runtime: "")
+    runtime = {"status": "running", "launch": {"token": "launch-mine"},
+               "worker": {"owner_pid": 0, "worker_id": "w-late"}}
+    assert sup._takeover_evidence(runtime) == ""
+
+
+def test_a_foreign_worker_id_is_still_takeover_without_an_end_worker_id(
+        tmp_path, monkeypatch):
+    """CX-12: a different generation's worker id is takeover evidence, always."""
+    sup = _supervisor_shim("a121-foreign", "launch-mine")
+    monkeypatch.setattr(sup, "_live_ownership_evidence", lambda runtime: "")
+    runtime = {"status": "running", "launch": {"token": "launch-theirs"},
+               "worker": {"owner_pid": 0, "worker_id": "w-foreign"}}
+    assert sup._takeover_evidence(runtime) == "worker_id_replaced"
