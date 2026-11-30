@@ -368,16 +368,58 @@ TRANSITIONS = {
 }
 
 
-def apply_runtime_transition(transition, *, job_id, actor=None, **changes):
+#: Transitions whose decision this boundary implements.  Everything else still
+#: raises, so a caller cannot depend on semantics that are not settled yet.
+WIRED_TRANSITIONS = frozenset({"launch", "adopt", "owner_clear"})
+
+
+def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
+                             incoming_token=None, worker_id=None, **changes):
     """The single locked entry point for runtime-state writes (design §4).
 
-    **B1 skeleton: not wired.**  Later boundaries (B2–B4) move each writer here;
-    until then this raises so nothing can silently depend on an unimplemented
-    transition.  The table above and :class:`TransitionResult` are stable.
+    The decision runs **inside** ``update_runtime_state``'s write lock via its
+    ``decide`` callback, so the token compare, the owner evidence and the result
+    all come from one read — the whole point of the exercise.
+
+    Only :data:`WIRED_TRANSITIONS` are implemented in this boundary; B3 wires the
+    terminal transitions.  Anything else raises rather than guessing.
     """
-    raise NotImplementedError(
-        "apply_runtime_transition: B1 installs the skeleton only; transitions "
-        "are wired in B2-B4 (see docs/design/0.8.5-runtime-state-machine.md)")
+    core = _core()
+    if transition not in WIRED_TRANSITIONS:
+        raise NotImplementedError(
+            f"apply_runtime_transition({transition!r}): wired in a later "
+            "boundary (see docs/design/0.8.5-runtime-state-machine.md)")
+
+    def decide(current):
+        if transition == "launch":
+            verdict = qualify_generation(current, incoming_token=incoming_token,
+                                         evidence=evidence)
+            if verdict != TransitionResult.COMMITTED:
+                return core._RUNTIME_SKIP
+            return {"launch": {"token": incoming_token}}
+        if transition == "adopt":
+            if not takeover_is_first_binding(current, incoming_token=incoming_token,
+                                             worker_id=worker_id):
+                return core._RUNTIME_SKIP      # replay, or a foreign binding
+            kept = preserve_cold_start_stops(current, incoming_token=incoming_token)
+            return {"worker": {"worker_id": worker_id}, **kept}
+        # owner_clear: only an already-clean block is a no-op
+        if owner_clear_receipt(current).outcome == TransitionResult.SATISFIED:
+            return core._RUNTIME_SKIP
+        return {"worker": {"owner_pid": None, "worker_id": None,
+                           "lease_expires_at": None}}
+
+    written = core.update_runtime_state(
+        job_id, on_timeout="retry", require_replace=True,
+        expect_launch_token=incoming_token if transition != "owner_clear" else None,
+        decide=decide, **changes)
+    if written is None:
+        return TransitionResult(
+            TransitionResult.SATISFIED if transition == "owner_clear"
+            else TransitionResult.SUPERSEDED,
+            reason="no_write")
+    return TransitionResult(TransitionResult.COMMITTED,
+                            status=(written or {}).get("status", ""))
 
 
 # --- B2: the three rules CX-43 required before wiring ------------------------

@@ -105,11 +105,15 @@ def test_the_code_that_needs_a_receipt_is_marked_strict():
     assert "heartbeat" not in strict and "progress" not in strict
 
 
-def test_the_entry_point_is_not_wired_yet():
-    """B1 must not let any production path depend on an unimplemented transition."""
-    with pytest.raises(NotImplementedError) as excinfo:
-        core.apply_runtime_transition("worker_end", job_id="any")
-    assert "B2-B4" in str(excinfo.value)
+def test_transitions_outside_this_boundary_still_raise():
+    """B1 installed the skeleton; B2 wired launch/adopt/owner_clear only.
+
+    Everything else must keep raising so no caller depends on semantics that
+    have not been settled (the terminal transitions land in B3).
+    """
+    for transition in ("worker_end", "monitor_end", "stop_cancel", "retry"):
+        with pytest.raises(NotImplementedError):
+            core.apply_runtime_transition(transition, job_id="any")
 
 
 def test_no_production_module_calls_the_new_entry_point():

@@ -8834,6 +8834,10 @@ def _write_terminal_runtime_state(job_id, *, what, **changes):
         return None
 
 
+#: Returned by an ``update_runtime_state(decide=...)`` callback to write nothing.
+_RUNTIME_SKIP = object()
+
+
 def _runtime_replace_sharing_violation(exc, *, platform_name=None) -> bool:
     """True when a Windows replace failed for a reason that a retry can clear.
 
@@ -8854,7 +8858,8 @@ def _runtime_replace_sharing_violation(exc, *, platform_name=None) -> bool:
 def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                          event_name=None, event_metadata=None,
                          event_visibility=None, event_category=None,
-                         event_logged=False, require_replace=False, **changes):
+                         event_logged=False, require_replace=False,
+                         expect_launch_token=None, decide=None, **changes):
     """Atomically merge a worker status update into runtime_state.json.
 
     ``event_logged=True`` says the event has already been appended to
@@ -8870,6 +8875,20 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
     number of attempts and then raises, recording the loss first — the terminal
     states.  Every call site states its intent explicitly; see
     ``RUNTIME_WRITE_TIMEOUT_POLICIES``.
+
+    ``expect_launch_token`` (0.8.5 state machine, B2) is a cross-launch guard:
+    after the in-lock read, if the state records a *different* non-empty launch
+    token, this write is superseded and returns ``None`` without touching a
+    byte.  A record with no token (an older file) is allowed through **once** —
+    the caller that consumes it is the one holding the execution lock; the
+    record then carries the new token.
+
+    ``decide`` (0.8.5 state machine, B2) is an optional callable invoked **inside
+    the write lock** with the freshly read state.  It returns a dict of extra
+    changes, or :data:`_RUNTIME_SKIP` to write nothing (the caller then gets
+    ``None``).  It exists so one entry point can make the whole decision — token
+    guard, owner evidence, terminal kind — from a single read; callers must not
+    read the state themselves and pass the answer in.
     """
     if not job_id:
         return _runtime_defaults()
@@ -8886,6 +8905,18 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
             job_dir(job_id) / ".runtime-write.lock",
             timeout=_job_lock.DEFAULT_TIMEOUT_SECONDS):
         current = load_runtime_state(job_id)
+        if expect_launch_token is not None:
+            recorded = ((current.get("launch") or {}).get("token") or "")
+            if recorded and str(recorded) != str(expect_launch_token):
+                # A newer launch owns this run: write nothing, not even the
+                # worker block (CX-26).
+                return None
+        if decide is not None:
+            verdict = decide(current)
+            if verdict is _RUNTIME_SKIP:
+                return None
+            if verdict:
+                changes = {**changes, **verdict}
         # ``None`` is normally omitted so optional status fields do not erase
         # an existing value accidentally.  ``error`` is different: callers
         # pass ``error=None`` when a retry or a successful checkpoint clears a
