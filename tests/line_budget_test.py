@@ -31,7 +31,7 @@ LINE_BUDGETS = {
     "core.py": 15_702,
     "folith/qt/views.py": 7_587,
     "folith/qt/adapter.py": 6_705,
-    "folith/qt/window.py": 5_224,
+    "folith/qt/window.py": 4_850,
 }
 
 #: 提示里统一指向的落点，避免每个 PR 各写一套说法。

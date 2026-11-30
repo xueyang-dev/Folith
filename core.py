@@ -514,8 +514,17 @@ def _conn_base(value):
 
 
 def _connection_role_signature(provider, model, base_url):
-    return {"provider": _conn_text(provider), "model": _conn_text(model),
-            "base_url": _conn_base(base_url)}
+    """The comparable identity of one role, with URL credentials kept out of it.
+
+    ``runtime_state.json`` records this signature and the backup export ships
+    that file, so the raw URL must not be here (#637 cleans the *public* role
+    copies; this one is a different path).  ``connection_endpoint_signature``
+    drops userinfo/credential query parameters and contributes only a short
+    fingerprint for them, so a credential-only edit still reads as a change.
+    """
+    signature = {"provider": _conn_text(provider), "model": _conn_text(model)}
+    signature.update(_model_roles.connection_endpoint_signature(base_url))
+    return signature
 
 
 def _api_key_fingerprint(value):
@@ -8319,6 +8328,15 @@ from folith.engine.runtime_state import (  # noqa: E402 - late by design
     read_runtime_events as read_runtime_events,
     _runtime_status_writer as _runtime_status_writer,
     flush_runtime_status as flush_runtime_status,
+    # 0.8.5 state machine (B1): shared names + receipt type + skeleton.  No
+    # production caller switches to ``apply_runtime_transition`` until B2.
+    STATE_ACTIVE as STATE_ACTIVE,
+    STATE_REQUEST_ONLY as STATE_REQUEST_ONLY,
+    STATE_TERMINAL as STATE_TERMINAL,
+    STATE_IDLE as STATE_IDLE,
+    TransitionResult as TransitionResult,
+    TRANSITIONS as TRANSITIONS,
+    apply_runtime_transition as apply_runtime_transition,
     reset_runtime_status as reset_runtime_status,
     runtime_status_stats as runtime_status_stats,
     _submit_runtime_status as _submit_runtime_status,
@@ -8806,6 +8824,22 @@ def _write_terminal_runtime_state(job_id, *, what, **changes):
         return None
 
 
+def _runtime_replace_sharing_violation(exc, *, platform_name=None) -> bool:
+    """True when a Windows replace failed for a reason that a retry can clear.
+
+    ``winerror`` 5 (access denied), 32 (in use by another process) and 33 (lock
+    violation) are the transient sharing conflicts ``atomic_file.replace_file``
+    already retried internally; anything else — and every non-Windows platform —
+    must raise so the caller never mistakes a lost write for a published one.
+
+    This is the single source of the classification: 0.8.4 inlined the same
+    condition in ``update_runtime_state``, and the state-machine work needs it
+    in more places than one.
+    """
+    return ((platform_name or os.name) == "nt"
+            and getattr(exc, "winerror", None) in {5, 32, 33})
+
+
 @_runtime_write_timeout_policy
 def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                          event_name=None, event_metadata=None,
@@ -8916,8 +8950,7 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
             _atomic_file.replace_file(tmp, runtime_state_path(job_id))
         except OSError as exc:
             _workflow_errors.raise_if_fatal(exc, job_id)
-            if (require_replace or os.name != "nt"
-                    or getattr(exc, "winerror", None) not in {5, 32, 33}):
+            if require_replace or not _runtime_replace_sharing_violation(exc):
                 raise
             # A status checkpoint must not abort an already-paid translation.
             # The event stream is appended separately, and the next heartbeat

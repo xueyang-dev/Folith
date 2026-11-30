@@ -142,8 +142,9 @@ class StoragePage(QWidget):
         self.clear_button.clicked.connect(self._clear)
         self.export_button = QPushButton(i18n.tr('导出全部数据…'))
         self.export_button.setToolTip(i18n.tr(
-            '打成一个 zip 备份包；不含 API 密钥与连接配置，也不含可能记录了'
-            '服务商原始回包的取证文件；在新机器上恢复后需重新填写密钥。'))
+            '打成一个 zip 备份包；不含模型与视觉连接的配置文件，也不含可能记录了'
+            '服务商原始回包的取证文件；备份属于私有数据，边界详见包内 README；'
+            '在新机器上恢复后需重新填写连接。'))
         self.export_button.clicked.connect(self._export)
         actions = QHBoxLayout()
         actions.addWidget(self.clear_button)
@@ -295,9 +296,12 @@ class StoragePage(QWidget):
 
         def done(result: dict) -> None:
             self.export_button.setEnabled(True)
-            self._show(i18n.tr('已导出 {v0} 个文件（{v1}），不含 API 密钥：{v2}',
+            skipped = len(result.get("skipped_snapshot_versions") or ())
+            note = (i18n.tr('；已跳过 {v0} 个含当前密钥的交付快照版本', v0=skipped)
+                    if skipped else '')
+            self._show(i18n.tr('已导出 {v0} 个文件（{v1}）：{v2}{v3}',
                                v0=result["files"], v1=support.human_size(result["bytes"]),
-                               v2=result["path"]), "ok")
+                               v2=result["path"], v3=note), "ok")
 
         def failed(message: str, _detail: str) -> None:
             self.export_button.setEnabled(True)
