@@ -343,7 +343,10 @@ jobs:
       - name: Build the Windows x64 candidate
         if: runner.os == 'Windows'
         shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -Clean
+        # Nightly stress needs the frozen executable, not an installer: the
+        # portable one-folder build avoids the NSIS/makensis dependency and
+        # produces dist/qt-windows/Folith/Folith.exe for the rounds entry.
+        run: powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -PortableOnly -Clean
       - name: Run repeated frozen selftest rounds
         shell: bash
         env:

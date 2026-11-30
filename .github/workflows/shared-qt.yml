@@ -80,6 +80,7 @@ jobs:
           tests/desktop_updates_test.py tests/qt_updater_test.py
           tests/windows_update_helper_test.py tests/macos_updater_packaging_test.py
           tests/qt_platform_motion_test.py
+          tests/qt_selftest_rounds_test.py
       - name: Run animations with reduce-motion off
         # Separate from the list above. That list stays on the job's offscreen
         # platform, which forces reduced motion. This group is the only place
