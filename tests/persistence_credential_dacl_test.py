@@ -2,7 +2,7 @@
 
 POSIX keeps the P11 0600 creation contract; Windows unit tests run on the
 ``windows-latest`` runner via the persistence risk regression in PR Fast Checks
-and assert the *actual* SDDL (read via PowerShell Get-Acl, no raw ctypes).
+and assert the *actual* SDDL (read via PowerShell's .NET API, no raw ctypes).
 The real-machine cross-account check (icacls/Get-Acl under %LOCALAPPDATA% and
 a custom D:\\ data dir) remains a native acceptance item for W -- a CI VM
 cannot prove sibling-account unreadability.  All data here is synthetic.
@@ -49,21 +49,27 @@ def _ace_sids(sddl: str) -> set[str]:
 
 
 def _windows_sddl(path: pathlib.Path) -> str:
-    """Read the file's SDDL through PowerShell's managed Get-Acl.
+    """Read the file's SDDL via Windows PowerShell's .NET Framework API.
 
     Deliberately no ctypes here: raw Win32 security descriptors are easy to
     corrupt across 64-bit pointer boundaries (0xC0000409 on some Windows
-    machines).  PowerShell is present on every Windows runner and returns the
-    SDDL string directly, so the test only parses text.
+    machines).  Using ``[System.IO.File]::GetAccessControl`` also avoids the
+    ``Get-Acl`` cmdlet's module-autoload dependency.  The test only parses the
+    returned SDDL text.
     """
     literal = str(path).replace("'", "''")
-    command = f"(Get-Acl -LiteralPath '{literal}').Sddl"
+    command = (
+        "[System.IO.File]::GetAccessControl('" + literal + "')"
+        ".GetSecurityDescriptorSddlForm("
+        "[System.Security.AccessControl.AccessControlSections]::All)")
     result = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True, text=True, check=True, timeout=60)
+        capture_output=True, text=True, check=False, timeout=60)
     sddl = result.stdout.strip()
-    if not sddl:
-        raise AssertionError(f"empty SDDL for {path}: {result.stderr.strip()}")
+    if result.returncode or not sddl:
+        raise AssertionError(
+            f"cannot read SDDL for {path}: rc={result.returncode} "
+            f"stdout={sddl!r} stderr={result.stderr.strip()!r}")
     return sddl
 
 
