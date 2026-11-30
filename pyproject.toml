@@ -21,7 +21,7 @@ Repository = "https://github.com/xueyang-dev/Folith"
 Issues = "https://github.com/xueyang-dev/Folith/issues"
 
 [project.optional-dependencies]
-test = ["pytest>=8,<9", "pikepdf>=10", "ruff==0.17.5"]
+test = ["pytest>=8,<9", "pytest-xdist>=3.6,<4", "pikepdf>=10", "ruff==0.17.5"]
 
 [project.scripts]
 folith = "folith.qt.app:main"

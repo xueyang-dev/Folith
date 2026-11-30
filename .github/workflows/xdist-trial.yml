@@ -1,0 +1,110 @@
+name: xdist trial (manual, 0.8.5)
+
+# 手动试跑单，不参与 PR / main 门禁（0.8.5 提速「精简方案」第 8 条的第一步）。
+#
+# 只回答一个问题：把全量回归从 `scripts/run_regression.py -j 4`（一个文件一个
+# 独立进程）换成 `pytest -n auto`（同进程内多 worker 共享内存里的模块状态），
+# 会不会因为大量测试改 `core` 的全局状态而**新增失败**。
+#
+# 跑法：本分支上 3 次 `pytest -n auto tests` + 同一 runner 类型的 `-j 4` 基线，
+# 结果写进 `docs/evidence/0.8.5-ci-xdist-trial.md`（耗时、失败清单、是否建议切换）。
+# 结论只有「3 次都没有新增失败」才允许第 2 步用 xdist；否则继续 `run_regression.py`。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xdist-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  xdist:
+    name: pytest -n auto ×3
+    runs-on: ubuntu-latest
+    # 3 次全量：每次按现有 -j 4 的 ~39 分钟估，留足余量，别因为超时白跑。
+    timeout-minutes: 240
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-test-env
+      - name: Show the pinned xdist version
+        run: python -m pip show pytest-xdist | sed -n '1,3p'
+      - name: Run the full suite three times under xdist
+        # 失败不中断：每次都要留下日志和退出码，否则这一轮白跑。
+        run: |
+          mkdir -p .xdist-trial
+          for run in 1 2 3; do
+            start=$(date +%s)
+            set +e
+            python -m pytest -n auto -q tests > ".xdist-trial/run-${run}.log" 2>&1
+            code=$?
+            set -e
+            end=$(date +%s)
+            seconds=$((end - start))
+            echo -e "${run}\t${code}\t${seconds}" >> .xdist-trial/timings.tsv
+            echo "run ${run}: exit=${code} ${seconds}s"
+            grep -E '^(FAILED|ERROR) ' ".xdist-trial/run-${run}.log" \
+              | sort > ".xdist-trial/failures-${run}.txt" || true
+          done
+          {
+            echo "### xdist 试跑（pytest -n auto，3 次）"
+            echo
+            echo "| 轮次 | 退出码 | 秒 | 失败/错误行数 |"
+            echo "|---:|---:|---:|---:|"
+            while IFS=$'\t' read -r run code seconds; do
+              lines=$(wc -l < ".xdist-trial/failures-${run}.txt" | tr -d ' ')
+              echo "| ${run} | ${code} | ${seconds} | ${lines} |"
+            done < .xdist-trial/timings.tsv
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload xdist trial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdist-trial
+          path: .xdist-trial/
+          if-no-files-found: ignore
+
+  baseline:
+    name: run_regression.py -j 4 (baseline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-test-env
+      - name: Run the same regression the PR job runs today
+        run: |
+          mkdir -p .xdist-trial
+          start=$(date +%s)
+          set +e
+          python scripts/run_regression.py -j 4 \
+            --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 \
+            --tsv .xdist-trial/baseline.tsv
+          code=$?
+          set -e
+          end=$(date +%s)
+          seconds=$((end - start))
+          echo -e "baseline\t${code}\t${seconds}" > .xdist-trial/baseline-timings.tsv
+          echo "baseline: exit=${code} ${seconds}s"
+          {
+            echo
+            echo "### 基线（run_regression.py -j 4，一文件一进程）"
+            echo
+            echo "| 退出码 | 秒 |"
+            echo "|---:|---:|"
+            echo "| ${code} | ${seconds} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload baseline logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdist-baseline
+          path: |
+            .xdist-trial/
+            .regression-logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
