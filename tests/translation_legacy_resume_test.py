@@ -18,8 +18,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -41,7 +39,8 @@ def _run_stage(tmp_path, job_id: str, *, state_overrides=None):
             return "[]"
         count = max(1, sum(1 for line in user.splitlines()
                            if line.strip()[:1].isdigit() and ". " in line))
-        requests.append({"system": system, "user": user, "temperature": temperature})
+        requests.append({"system": system, "user": user, "temperature": temperature,
+                         "repair": "以下译文未通过检查" in user})
         return json.dumps(["流水线译文。"] * count, ensure_ascii=False)
 
     core.call_llm = llm
@@ -65,20 +64,28 @@ def _legacy_state():
 
 
 def test_a_resumed_legacy_task_sends_the_main_request(tmp_path):
+    """4 次请求（2 次翻译 + 2 次修复）逐项等于 main 发出的请求。"""
     _state, requests = _run_stage(tmp_path, "legacy-resume", state_overrides=_legacy_state())
-    assert requests, "stage 没有发出请求"
+    assert len(requests) == 4, [item["repair"] for item in requests]
+    # main 的实测序列：翻译 0.3 / 修复 0.2 / 翻译 0.3 / 修复 0.2。
+    assert [item["repair"] for item in requests] == [False, True, False, True]
+    assert [round(item["temperature"], 3) for item in requests] == [0.3, 0.2, 0.3, 0.2]
+    for item in requests:
+        # 0.8.4 原文里的「学术翻译专家」「回忆录」都只在旧提示里出现。
+        assert "学术翻译专家" in item["system"]
+        assert "回忆录" in item["system"]
     first = requests[0]
-    # 0.8.4 的提示原文与温度：与 main 上发出的请求一致。
-    # 0.8.4 原文里的「学术翻译专家」「回忆录」都是旧提示独有的措辞。
-    assert "学术翻译专家" in first["system"]
-    assert "回忆录" in first["system"]
-    assert first["temperature"] == pytest.approx(0.3)
     # 最近已接受译文 2 段（本支曾按 3 段组装）。
     assert first["user"].count("[generated]") == 2, first["user"]
     # 后文原文上下文 2 段（本支曾取 4 段）。
-    tail = first["user"].split("【后文原文上下文】", 1)[-1]
-    tail = tail.split("【待翻译段落", 1)[0]
+    tail = first["user"].split("【后文原文上下文】", 1)[-1].split("【待翻译段落", 1)[0]
     assert tail.count("Sentence number") == 2, tail
+    # 修复请求不前置任何上下文（main 没有这一步），user prompt 以检查说明开头。
+    for index in (1, 3):
+        repair = requests[index]["user"]
+        assert "【前文译文参考】" not in repair
+        assert "【后文原文】" not in repair
+        assert repair.startswith("以下译文未通过检查"), repair[:40]
 
 
 def test_a_new_task_uses_the_new_policy_and_records_it(tmp_path):
@@ -100,7 +107,12 @@ def _capture_repair(legacy: bool):
         ["He said, “No.”"], ["他说，没有。"],
         [{"segment_index": 0, "severity": "actionable", "reason": "引号缺失"}],
         "", "", LANG, "DeepSeek", "key", "model",
-        call_llm_fn=fake, legacy_policy=legacy)
+        call_llm_fn=fake,
+        context_packet={"current_batch": ["He said, “No.”"],
+                        "previous_source_context": ["Previous source line."],
+                        "next_source_context": ["Next source line."]},
+        ctx_prev=["Previous source line."], ctx_next=["Next source line."],
+        legacy_policy=legacy)
     return seen
 
 
@@ -109,3 +121,8 @@ def test_the_repair_batch_follows_the_task_policy():
     modern = _capture_repair(False)
     assert "回忆录" in legacy["system"]
     assert "回忆录" not in modern["system"]
+    # 旧任务：与 main 相同，不前置上下文；新任务：带上邻句上下文。
+    assert "【前文译文参考】" not in legacy["user"]
+    assert "【后文原文】" not in legacy["user"]
+    assert "Previous source line." not in legacy["user"]
+    assert "Next source line." in modern["user"]

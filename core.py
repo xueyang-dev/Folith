@@ -4595,7 +4595,10 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
         glossary_text, style_rules, target_lang,
         source_text="\n".join(str(s or "") for s in sources),
         legacy=legacy_policy)
-    repair_ctx = _qt.format_repair_context(
+    # A legacy task keeps main's repair request: main never prefixed one with the
+    # neighbour context, and adding it changed the bytes of the same task's
+    # repair call (CX-54).
+    repair_ctx = "" if legacy_policy else _qt.format_repair_context(
         context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next)
     user_prompt = (f"{repair_ctx}以下译文未通过检查，请仅修正有问题的段落，其余段落保持原样，"
                    f"返回与段落数相同的 JSON 字符串数组：\n\n{numbered}\n\n问题清单：\n{issues}")
