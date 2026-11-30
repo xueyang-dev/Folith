@@ -765,14 +765,9 @@ class EngineSupervisor:
                     # once the run has had the window to publish its own
                     # traces — a dropped pipe alone is not a death
                     # certificate for a run that never said anything.
-                    # A clean exit (0) with no owner and no status is the handoff
-                    # shape: the wrapper is gone but the executor it spawned has
-                    # not registered yet.  Wait for that trace; a crashed child
-                    # (nonzero exit) keeps the immediate path.
                     if (self._end_evidence == "engine_stdio_open"
-                            or (not worker_id and self._exit_code == 0)
-                            ) and time.monotonic() - stdio_alive_at \
-                            < COLD_START_GRACE_SECONDS:
+                            and time.monotonic() - stdio_alive_at
+                            < COLD_START_GRACE_SECONDS):
                         time.sleep(POLL_SECONDS)
                         continue
                     # CX-07 §1: keep what the dying run looked like, so the
@@ -860,14 +855,6 @@ class EngineSupervisor:
             return live
         worker_id = str((runtime.get("worker") or {}).get("worker_id") or "")
         if worker_id and worker_id != self._end_worker_id:
-            if not self._end_worker_id:
-                # We never captured an owner for the dying handle (fast
-                # handoff/startup can close the pipe before the first poll).
-                # A worker id appearing now belongs to that same run, not to
-                # a replacement: adopt it.  Live ownership (lock/pid) was
-                # checked above, so a still-running executor still wins.
-                self._end_worker_id = worker_id
-                return ""
             return "worker_id_replaced"
         return ""
 
