@@ -176,3 +176,55 @@ def test_a_stale_launch_is_refused_without_touching_the_state(tmp_path,
     after = core.load_runtime_state(job)
     assert after.get("status") == before.get("status")
     assert (after.get("worker") or {}) == (before.get("worker") or {})
+
+
+# --- CX-56 G2/G3: the two writes after the read must not land blind --------
+
+def test_g2_a_queued_write_after_the_parent_replaced_the_generation_stops(
+        tmp_path, monkeypatch):
+    """G2: L1 read while it was current; the parent replaced it with L2 before
+    L1 wrote `queued`.  That write carries the worker block, so landing it would
+    point the newer run at L1's worker id."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    job = "cx56-g2"
+    core.save_job_state(job, core.new_job_state("x.txt"))
+    token = "launch-L1"
+    core.update_runtime_state(job, on_timeout="raise", require_replace=True,
+                              status="idle", launch={"token": token})
+
+    real_update = core.update_runtime_state
+
+    def racing_update(job_id, **kwargs):
+        # The parent replaces the generation *during* this call's window.
+        if kwargs.get("status") == "queued":
+            real_update(job_id, on_timeout="raise", require_replace=True,
+                        launch={"token": "launch-L2"}, status="queued")
+        return real_update(job_id, **kwargs)
+
+    monkeypatch.setattr(core, "update_runtime_state", racing_update)
+    from folith.engine import worker_runtime as wr
+    started = wr.start_job_worker(job, "x.txt", None, {}, launch_prepared=True,
+                                  launch_token=token)
+    assert started is False
+    state = core.load_runtime_state(job)
+    assert state["launch"]["token"] == "launch-L2", "the newer generation was overwritten"
+    assert (state.get("worker") or {}).get("worker_id") in (None, ""), \
+        "a superseded start published a worker id"
+
+
+def test_g3_a_superseded_resume_write_returns_instead_of_raising(
+        tmp_path, monkeypatch):
+    """G3: the resume write can be superseded; the code below it reads `runtime`."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    job = "cx56-g3"
+    core.save_job_state(job, core.new_job_state("x.txt"))
+    core.update_runtime_state(job, on_timeout="raise", require_replace=True,
+                              status="interrupted", launch={"token": "launch-L2"})
+
+    from folith.engine import worker_runtime as wr
+    # A child launched for L1 finds L2 on disk: refused before the resume write.
+    started = wr.start_job_worker(job, "x.txt", None, {},
+                                  resume_request_id="r1", launch_prepared=True,
+                                  launch_token="launch-L1")
+    assert started is False
+    assert core.load_runtime_state(job)["status"] == "interrupted"

@@ -424,6 +424,12 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                     event="已从断点恢复任务", event_name="resume_requested",
                     event_visibility="user", event_category="lifecycle",
                     event_metadata={"resume_request_id": resume_request_id}, **context)
+                if runtime is None:
+                    # Superseded while we were writing (CX-56 G3): `runtime` is
+                    # read just below, so stop here instead of raising.
+                    core._append_runtime_technical_log(
+                        job_id, "start retired: resume write superseded")
+                    return False
             if not launch_prepared:
                 # One run starts here, so the requests of the previous run do
                 # not carry over.  This is the *only* clear on the in-process
@@ -434,8 +440,9 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                     exit_requested=False, restart_requested=False,
                     event="已启动新的运行", event_name="run_started",
                     event_visibility="technical", event_category="lifecycle")
-            core.update_runtime_state(
-                job_id, on_timeout="raise", status="queued", phase="starting", phase_label="准备中",
+            queued_write = core.update_runtime_state(
+                job_id, on_timeout="raise", expect_launch_token=launch_token or None,
+                status="queued", phase="starting", phase_label="准备中",
                 **context, started_at=runtime.get("started_at") if matching_resume
                 else started_at,
                 operation_started_at=started_at, last_progress_at=started_at,
@@ -448,6 +455,13 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                         "lease_expires_at": lease_expires_at},
                 event="已排入后台 worker", event_name="job_queued",
                 event_visibility="technical", event_category="orchestration")
+            if launch_token and queued_write is None:
+                # CX-56 G2: the parent replaced the generation after our read.
+                # This write carries the worker block, so letting it land would
+                # point a newer run at *this* worker id.
+                core._append_runtime_technical_log(
+                    job_id, "start retired: queued write superseded")
+                return False
             worker = threading.Thread(
                 target=core._run_job_worker,
                 args=(job_id, filename, file_bytes, dict(pipeline_kwargs or {}), base_url,
