@@ -146,9 +146,13 @@ def test_its_own_queued_generation_does_not_publish_lost(tmp_path, monkeypatch):
     assert state["status"] in {"queued", "starting", "running"}, state
 
 
-def test_a_different_generations_queued_is_still_reported_lost(tmp_path,
-                                                               monkeypatch):
-    """The guard must not disable the real lost detection."""
+def test_a_stale_launch_is_refused_without_touching_the_state(tmp_path,
+                                                              monkeypatch):
+    """CX-55 §2: a child launched for a replaced generation is refused outright.
+
+    It publishes no loss and writes nothing — reporting the newer generation as
+    "lost" would be just as wrong as overwriting it.
+    """
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
     job = "job-foreign-queued"
     core.save_job_state(job, core.new_job_state("x.txt"))
@@ -163,7 +167,12 @@ def test_a_different_generations_queued_is_still_reported_lost(tmp_path,
         return real_lost(*args, **kwargs)
 
     monkeypatch.setattr(core, "publish_lost_runtime_state", counting_lost)
+    before = core.load_runtime_state(job)
     from folith.engine import worker_runtime as wr
-    wr.start_job_worker(job, "x.txt", None, {}, launch_prepared=True,
-                        launch_token="L-new")
-    assert lost_calls["n"] >= 1, "a leftover generation must still be reported"
+    started = wr.start_job_worker(job, "x.txt", None, {}, launch_prepared=True,
+                                  launch_token="L-new")
+    assert started is False
+    assert lost_calls["n"] == 0, "a superseded launch must not declare a loss"
+    after = core.load_runtime_state(job)
+    assert after.get("status") == before.get("status")
+    assert (after.get("worker") or {}) == (before.get("worker") or {})

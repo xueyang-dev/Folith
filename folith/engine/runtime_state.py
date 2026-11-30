@@ -485,6 +485,17 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
             # uncommitted (the exact CX-42 failure).
             return {"worker": {**(current.get("worker") or {}),
                                "worker_id": worker_id}, **kept}
+        # owner_clear: an old generation must not clear a newer block, and that
+        # refusal is SUPERSEDED — not SATISFIED (CX-55 §3).  The check lives here,
+        # in the lock, so the receipt is the decision's own.
+        if transition == "owner_clear" and incoming_token:
+            recorded_launch = ""
+            if isinstance(current, dict):
+                recorded_launch = str((current.get("launch") or {}).get("token") or "")
+            if recorded_launch and recorded_launch != str(incoming_token):
+                declined["verdict"] = TransitionResult(
+                    TransitionResult.SUPERSEDED, reason="stale_generation")
+                return core._RUNTIME_SKIP
         # owner_clear: only an already-clean block is a no-op
         receipt = owner_clear_receipt(current)
         if receipt.outcome == TransitionResult.SATISFIED:
@@ -501,7 +512,11 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
     # that replacement is legal.  Every write made *by* a generation — the
     # takeover and the monitor's cleanup — is guarded (CX-53 §1: an old token
     # must not clear a newer generation's worker block).
-    guard = incoming_token if transition in ("adopt", "owner_clear") else None
+    # `owner_clear` does its generation check inside `decide` (CX-55 §3): the
+    # cheaper `expect_launch_token` guard answers None before the callback runs,
+    # which would report a refusal as "nothing to do" (SATISFIED) instead of
+    # SUPERSEDED.
+    guard = incoming_token if transition == "adopt" else None
     written = core.update_runtime_state(
         job_id, on_timeout="skip" if best_effort else "retry",
         require_replace=not best_effort,

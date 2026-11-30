@@ -357,6 +357,15 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
             # monitor see a terminal before the run began, which is the real
             # cause of the Windows handoff red (it used to be read as flaky).
             recorded_launch = str((runtime.get("launch") or {}).get("token") or "")
+            if launch_token and recorded_launch and recorded_launch != str(launch_token):
+                # CX-55 §2: this child was launched for a generation that has since
+                # been replaced.  Refuse outright — publish no loss, write nothing,
+                # and do not start — or a stale child overwrites the newer worker
+                # id (the reproduced script G).
+                core._append_runtime_technical_log(
+                    job_id, f"launch superseded: record={recorded_launch} "
+                            f"mine={launch_token}")
+                return False
             own_generation = bool(launch_token) and recorded_launch == str(launch_token)
             if (status in core.RUNTIME_ACTIVE_STATUSES and not matching_resume
                     and not own_generation):
@@ -404,7 +413,8 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                 completed_units, total_units = 0, len(segment_operation["indexes"])
             if matching_resume and status != "resume_requested":
                 runtime = core.update_runtime_state(
-                    job_id, on_timeout="raise", status="resume_requested", phase="resume_requested",
+                    job_id, on_timeout="raise", expect_launch_token=launch_token or None,
+                    status="resume_requested", phase="resume_requested",
                     phase_label="正在恢复任务", resume_request_id=resume_request_id,
                     started_at=started_at, operation_started_at=started_at,
                     last_progress_at=started_at, completed_units=completed_units,

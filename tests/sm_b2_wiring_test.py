@@ -179,3 +179,35 @@ def test_unwired_transitions_still_raise(isolated, transition):
     core.save_job_state(job, core.new_job_state("x.txt"))
     with pytest.raises(NotImplementedError):
         core.apply_runtime_transition(transition, job_id=job)
+
+
+# --- CX-53/55 reproduction scripts D and E, as regression cases ------------
+
+def test_owner_clear_with_an_old_token_is_superseded(isolated):
+    """Script D: an old generation's cleanup must not clear a newer block."""
+    job = "cx55-owner-clear-stale"
+    _seed(job, status="completed", launch={"token": "L2"},
+          worker={"owner_pid": 9, "worker_id": "w2",
+                  "lease_expires_at": "2026-01-01T00:00:00Z"})
+    result = core.apply_runtime_transition(
+        "owner_clear", job_id=job, incoming_token="L1")
+    assert result.outcome == rs.TransitionResult.SUPERSEDED
+    state = _state(job)
+    assert state["worker"]["worker_id"] == "w2", "a stale cleanup cleared the block"
+
+
+def test_a_live_owner_blocks_a_launch_even_without_a_passed_evidence(isolated):
+    """Script E: the in-lock evidence check must be what decides.
+
+    The previous cut pinned `evidence=OWNER_RELEASED` at the call site, which made
+    the in-lock probe dead code and let a launch overwrite a running task.
+    """
+    import os
+    job = "cx55-live-owner"
+    _seed(job, status="running", launch={"token": "L1"},
+          worker={"owner_pid": os.getpid(), "worker_id": "w1"})
+    before = _state(job)
+    result = core.apply_runtime_transition(
+        "launch", job_id=job, incoming_token="L2", status="queued")
+    assert result.outcome == rs.TransitionResult.SUPERSEDED
+    assert _state(job) == before, "a live owner's state was overwritten"

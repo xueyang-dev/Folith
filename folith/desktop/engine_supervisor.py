@@ -1141,7 +1141,7 @@ def publish_starting_status(job_id: str, *, launch_token: str = "") -> bool:
             # what stops an older launch from overwriting it afterwards.
             result = core.apply_runtime_transition(
                 "launch", job_id=job_id, actor="supervisor",
-                incoming_token=launch_token, evidence=core.OWNER_RELEASED,
+                incoming_token=launch_token,
                 status="queued", phase="starting", phase_label="准备中",
                 event="正在启动后台引擎进程", event_name="engine_starting",
                 event_visibility="technical", event_category="orchestration")
