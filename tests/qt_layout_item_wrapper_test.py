@@ -158,45 +158,13 @@ def test_delivery_workspace_builds_and_rebuilds_without_item_wrappers(app):
     workspace.deleteLater()
 
 
-def test_unchanged_theme_does_not_repolish_the_whole_widget_tree(app, monkeypatch):
-    """#651: a no-op theme change must not reassign the application stylesheet.
-
-    Both recorded Linux CI SIGSEGVs died inside ``app.setStyleSheet`` on the last
-    step of ``test_window_theme_preference_round_trips``: the effective theme had
-    not changed, yet Qt re-polished every live widget and dereferenced stale
-    PySide layout-item wrappers.  Reapplying an identical stylesheet has no
-    visual effect; the wrapper walk it triggers does.
-    """
-    from folith.qt import style
-
-    app.setStyleSheet("")
-    calls = []
-    real = app.setStyleSheet
-
-    def count(qss):
-        calls.append(qss)
-        return real(qss)
-
-    monkeypatch.setattr(app, "setStyleSheet", count)
-    try:
-        style.apply_theme(app, "light")
-        assert len(calls) == 1
-        # Same effective theme: no second assignment, no full re-polish.
-        style.apply_theme(app, "light")
-        assert len(calls) == 1
-        # A real change still applies.
-        style.apply_theme(app, "dark")
-        assert len(calls) == 2
-    finally:
-        style.apply_theme(app, "light")
-
-
 def test_real_theme_switches_repolish_safely(app):
-    """#651: a real theme change must still re-polish and stay alive.
+    """#651: record that repeated real theme changes still re-polish.
 
-    The mitigation above only avoids a *redundant* stylesheet assignment; a
-    real light/dark change must still reach Qt.  Drive that path repeatedly so
-    a teardown/layout regression cannot hide behind the unchanged-QSS guard.
+    The Linux SIGSEGV reproduced at `app.setStyleSheet` on a real theme change;
+    an earlier "skip unchanged QSS" mitigation was disproved and removed.  This
+    test keeps the underlying path exercised (nine full re-polishes) so a future
+    product-side lifetime fix has a regression guard, without claiming a fix.
     """
     from folith.qt import style
 
