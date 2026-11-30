@@ -61,6 +61,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 
 具体口径：
 
+- **CI 分层**：PR 上只跑**与改动相关的测试**（`scripts/ci_changes.py` 按引用关系挑，另加冒烟与不变式）以及共享 Qt 检查、打包冒烟；**全量回归在合入 main 之后与每晚**（Main Full Regression）。所以「PR 绿」不等于「全量绿」：main 一红当天修复或回滚。
 - **产品代码 PR**：由开 PR 的人（人或自动化）写好改动说明与证据，CI 全绿后**交给评审者核对 diff 与证据并决定是否合并**；写 PR 的一侧不自己合。
 - **纯文档、纯测试、纯工作流的 PR**：CI 全绿后可以自己合并，但要在 PR 里记录合并提交，便于回溯。
 - **合并由人（或明确受托的评审者）执行**：脚本、CI 和 agent 都不能把「CI 绿了」当成「可以合了」。

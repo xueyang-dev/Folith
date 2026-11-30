@@ -15,6 +15,11 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
                that reads ``docs/`` or a README, because several tests check
                evidence logs, acceptance documents and the README against code.
+    tests      the ``run_regression.py -k`` needles for a code PR: the tests that
+               actually reference the changed modules, plus the always-on smoke
+               and invariant tests. A hub module (``core.py`` is imported by 300+
+               tests) falls back to its area set instead of the full suite — the
+               complete regression lives on main and in the nightly run.
 
 The classifier only ever widens what runs: an unknown path counts as code, and a
 change to the CI itself (workflows, this script, the regression runner) counts as
@@ -91,6 +96,130 @@ RISK_TESTS = (
 
 DOC_TEST_MARKERS = re.compile(r'"docs"|docs/|README|release-notes')
 
+#: 每个 PR 都跑：整个应用的冒烟 + 三条不变式，合计不到 10 秒。
+SMOKE_TESTS = ("smoke", "agents_rules", "brand_regression", "line_budget", "ci_changes")
+
+#: 一个模块被这么多测试直接引用时，它就是「中心模块」：``core.py`` 被 320 个测试
+#: import、``folith/__init__.py`` 424 个，按引用集选出来几乎等于全量。这种改动改跑
+#: 它的区域集（``qt/__init__.py`` 194 个也被归到这一类：区域集更窄且有代表性）。
+HUB_REFERENCE_LIMIT = 150
+
+#: ``core.py`` 这类中心模块的区域集：状态机、运行态、任务生命周期、引擎、
+#: 导入导出与交付。
+CORE_AREA = ("state_", "runtime_", "task_", "engine_", "import_", "export_",
+             "pipeline", "translation", "quality_", "delivery_")
+
+#: 兜底：既没有区域规则、也没有任何测试引用它的文件（新脚本、新 module）。
+DEFAULT_AREA = ("import_", "application_", "runtime_", "state_")
+
+#: 改动路径 → 该区域在 PR 上要跑的测试文件名片段（交给 ``run_regression.py -k``）。
+#: 顺序即优先级：第一个命中的就是该文件的区域。命中不到任何一条的源文件用
+#: ``CORE_AREA`` 兜底，**任何情况下都不退回全量**。
+AREA_TESTS = (
+    (re.compile(r"^\.github/"),
+     ("ci_changes", "run_regression", "line_budget", "agents_rules")),
+    (re.compile(r"^scripts/(ci_changes|run_regression)\.py$"),
+     ("ci_changes", "run_regression", "line_budget", "agents_rules")),
+    (re.compile(r"^(pyproject\.toml|requirements[^/]*\.txt)$"),
+     ("optional_deps", "d0_stub_import", "release_blockers")),
+    (re.compile(r"^packaging/"),
+     ("brand_assets", "desktop_app_identity", "desktop_release_plumbing",
+      "qt_release_plumbing", "release_")),
+    (re.compile(r"^core\.py$"), CORE_AREA),
+    (re.compile(r"^qt_client\.py$"), ("qt_", "app_")),
+    (re.compile(r"^folith/qt/"), ("qt_",)),
+    (re.compile(r"^folith/engine/"),
+     ("engine_", "ocr_", "pdf_", "typst_", "segmentation", "source_quality")),
+    (re.compile(r"^folith/application/"), ("application_", "settings", "commands")),
+    (re.compile(r"^folith/desktop/"), ("desktop_", "d0_", "d1_", "paths")),
+    # 包内其它模块（含以后新增的）统一按 core 区域兜底；逐模块引用集优先。
+    (re.compile(r"^folith/"), CORE_AREA),
+)
+
+
+def _area_tests(path: str) -> tuple[str, ...]:
+    for pattern, needles in AREA_TESTS:
+        if pattern.search(path):
+            return needles
+    return ()
+
+
+def _test_sources() -> dict[str, str]:
+    """测试文件名 → 源码；一次读入，用来做「谁引用了这个模块」的反查。"""
+    return {path.name: path.read_text(encoding="utf-8", errors="replace")
+            for path in sorted((ROOT / "tests").glob("*_test.py"))}
+
+
+def _reference_patterns(path: str) -> list[re.Pattern[str]]:
+    """一个源文件的模块路径在测试里可能的写法。"""
+    module = Path(path)
+    if module.suffix != ".py":
+        return []
+    parts = list(module.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    if not parts:
+        return []
+    patterns = [re.escape(".".join(parts))]
+    name = parts[-1]
+    if len(parts) == 1:
+        patterns += [rf"^\s*import\s+{re.escape(name)}\b",
+                     rf"^\s*from\s+{re.escape(name)}\b"]
+    else:
+        parent = ".".join(parts[:-1])
+        patterns.append(rf"from\s+{re.escape(parent)}\s+import\s+[^\n]*\b{re.escape(name)}\b")
+    return [re.compile(pattern, re.M) for pattern in patterns]
+
+
+def _tests_referencing(path: str, sources: dict[str, str]) -> list[str]:
+    patterns = _reference_patterns(path)
+    if not patterns:
+        return []
+    return [name for name, text in sources.items()
+            if any(pattern.search(text) for pattern in patterns)]
+
+
+def _test_names() -> list[str]:
+    return sorted(path.name for path in (ROOT / "tests").glob("*_test.py"))
+
+
+def matched_tests(needles: list[str], names: list[str] | None = None) -> list[str]:
+    """``-k`` 片段实际会选中哪些测试文件（``run_regression.py`` 按文件名片段匹配）。"""
+    names = names if names is not None else _test_names()
+    return [name for name in names if any(needle in name for needle in needles)]
+
+
+def tests_for(files: list[str]) -> list[str]:
+    """PR 上该跑的测试（``run_regression.py -k`` 的 needles）。
+
+    规则（详见 AREA_TESTS / SMOKE_TESTS）：
+
+    - 冒烟与不变式永远跑；
+    - 改了某个测试文件 → 跑它自己；
+    - 改了源文件 → 跑引用它的测试；引用它的超过 ``HUB_REFERENCE_LIMIT`` 个
+      （中心模块）或一个都没有时，跑该区域的测试集；
+    - 不认识的路径按 ``DEFAULT_AREA`` 兜底。不会退回全量：全量在 main 与每晚。
+    """
+    selected: set[str] = set(SMOKE_TESTS)
+    sources: dict[str, str] = {}
+    for path in files:
+        if path.startswith("tests/") and path.endswith("_test.py"):
+            selected.add(Path(path).name)
+            continue
+        area = _area_tests(path)
+        if not path.endswith(".py"):
+            # 打包/CI/依赖这类非 Python 输入只有区域规则（引用反查对它们没意义）。
+            selected |= set(area)
+            continue
+        if not sources:
+            sources = _test_sources()
+        references = _tests_referencing(path, sources)
+        if len(references) >= HUB_REFERENCE_LIMIT or not references:
+            selected |= set(area or DEFAULT_AREA)
+        else:
+            selected |= set(references)
+    return sorted(selected)
+
 
 def _is_doc(path: str) -> bool:
     return any(p.search(path) for p in DOC_PATTERNS)
@@ -113,12 +242,15 @@ def classify(files: list[str]) -> dict[str, str]:
         f.startswith("tests/") and any(n in Path(f).name for n in RISK_TESTS)
         for f in files
     )
+    selected = tests_for(files)
     return {
         "code": str(code).lower(),
         "risk": str(risk).lower(),
         "packaging": str(any(PACKAGING_PATH.search(f) for f in files)).lower(),
         "risk_tests": ",".join(RISK_TESTS),
         "docs_tests": ",".join(_docs_tests()),
+        "tests": ",".join(selected),
+        "selected_tests": str(len(matched_tests(selected)) if code else 0),
         "ci": str(ci).lower(),
     }
 
@@ -151,6 +283,10 @@ def main(argv: list[str]) -> int:
             fh.write(f"### Change classification: {mode}\n\n"
                      f"risk regression: **{result['risk']}**, CI changed: "
                      f"**{result['ci']}**, {len(files)} file(s)\n\n{shown}{more}\n")
+            if result["code"] == "true":
+                fh.write(f"\nPR tier: **{result['selected_tests']}** test file(s) "
+                         f"selected by `scripts/ci_changes.py` "
+                         f"(the complete regression runs on main and nightly).\n")
     return 0
 
 
