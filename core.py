@@ -4298,7 +4298,8 @@ def _native_translation_response_format(provider, model, expected):
 
 def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
                     provider, api_key, model, context_packet=None, call_llm_fn=None,
-                    prompt_stats=None, result_cache=None, legacy_policy=False):
+                    prompt_stats=None, result_cache=None, legacy_policy=False,
+                    rendered_prompt=None):
     """翻译一个语义批次，返回与 segments 等长的译文列表；失败抛出 RuntimeError。
 
     ``prompt_stats`` (optional list) collects one compact cost record per real
@@ -4321,8 +4322,13 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
         # carried once in the ordered context packet below.
         sys_prompt = _translator_system("", "", target_lang,
                                          source_text=source_sample, legacy=legacy_policy)
-        user_prompt, render_stats = _context.render_context_packet_with_stats(
-            context_packet)
+        if rendered_prompt is not None:
+            # #656: the caller already rendered this exact packet; rendering is
+            # pure, so reusing it produces the same prompt and the same stats.
+            user_prompt, render_stats = rendered_prompt
+        else:
+            user_prompt, render_stats = _context.render_context_packet_with_stats(
+                context_packet)
     else:
         sys_prompt = _translator_system(
             glossary_text, style_rules, target_lang, source_text=source_sample,
@@ -6785,8 +6791,22 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         # 按自然段组批：告诉模型哪些句子同属一段（渲染时分段显示）。
                         context_packet["current_paragraphs"] = [
                             segment_paragraph[offset + i] for i, _ in to_translate]
+            # #656: render this packet exactly once.  The prompt is built here and
+            # both the provider request and the commit-path audit record consume
+            # this result, instead of the commit path re-rendering the same
+            # packet.  Rendering is a pure function of the packet.
+            _rendered_prompt = None
+            try:
+                _rendered_text, _rendered_stats = \
+                    _context.render_context_packet_with_stats(context_packet)
+                _rendered_prompt = (_rendered_text, _rendered_stats)
+            except Exception:
+                # A packet the renderer rejects must fail the same way it did
+                # before: inside translate_batch, not here.  Defer it.
+                _rendered_prompt = None
             review_context = _runtime_review_context(
-                state, offset, len(batch), glossary_text, style_rules, target_lang)
+                state, offset, len(batch), glossary_text, style_rules, target_lang,
+                provenance=_provenance_ledger)
 
             # 2) 未命中段落批次翻译
             _mark("_setup")
@@ -6808,7 +6828,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   call_llm_fn=translator_call,
                                                   prompt_stats=batch_prompt_cost,
                                                   legacy_policy=legacy_policy,
-                                                  result_cache=_result_cache)
+                                                  result_cache=_result_cache,
+                                                  rendered_prompt=_rendered_prompt)
                 except RuntimeError as batch_error:
                     _workflow_errors.raise_if_fatal(batch_error, job_id)
                     if "任务已请求取消" in str(batch_error):
@@ -7527,10 +7548,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         )
 
         with _critical_path.phase("commit_log_append") as _log_sink:
+            # #656: the batch already rendered this packet to build the prompt;
+            # reuse it instead of rendering the whole prompt a second time.
+            _context_render = bundle.get("context_render") or (None, None)
+            if _context_render[0] is None or _context_render[1] is None:
+                _context_metadata = _context.context_metadata(context_packet)
+            else:
+                _context_metadata = _context.context_metadata(
+                    context_packet,
+                    rendered_len=len(_context_render[0]),
+                    render_stats=_context_render[1])
             state.setdefault("context_packet_log", []).append({
                 "batch": bi,
                 "offset": offset,
-                **_context.context_metadata(context_packet),
+                **_context_metadata,
             })
             state.setdefault("glossary_injection_log", []).append({
                 "batch": bi,
@@ -7653,31 +7684,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 accepted_for_knowledge.append(j)
         # Everything the project already knows about a name-like form: the
         # frozen glossary, the entity registry (including aliases) and the
-        # provisional candidate queue.  Recomputed per batch because the queue
-        # grows; the sets are small and the check is a casefolded membership
-        # test, so this never reaches the provider.
-        _knowledge_known_forms = {
-            str(entry.get("source") or "").casefold()
-            for entry in glossary if isinstance(entry, dict)
-        }
-        _knowledge_known_forms.update(
-            str(item.get("source") or item.get("source_expression") or "").casefold()
-            for item in (state.get("knowledge_candidates") or [])
-            if isinstance(item, dict))
-        for _record in registry.records:
-            _knowledge_known_forms.add(
-                str(_record.get("source_form") or "").casefold())
-            _knowledge_known_forms.update(
-                str(alias or "").casefold()
-                for alias in _record.get("aliases") or [])
+        # provisional candidate queue.  #656: maintained incrementally -- the
+        # glossary is fixed for the stage and both collections only grow, so
+        # only the in-flight extraction set is re-derived per batch.
+        _knowledge_known_forms.refresh_candidates(
+            state.get("knowledge_candidates") or [])
+        _knowledge_known_forms.refresh_records(registry.records)
         # A name queued in a still-unmerged extraction is already being
         # observed; do not pay for it again while that call is in flight.
-        for _pending in _knowledge_pending:
-            for _source in _pending["sources"]:
-                _knowledge_known_forms.update(
-                    form.casefold()
-                    for form in _knowledge.named_source_forms(_source))
-        _knowledge_known_forms.discard("")
+        _knowledge_known_forms.set_pending([
+            form.casefold()
+            for _pending in _knowledge_pending
+            for _source in _pending["sources"]
+            for form in _knowledge.named_source_forms(_source)
+        ])
         if knowledge_feedback_off:
             knowledge_due, knowledge_reason = False, "disabled_by_strategy"
         else:
@@ -7743,7 +7763,12 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         # 6) 审校通过的段落 -> 翻译记忆
         if enable_review:
             with _critical_path.phase("commit_tm_eligibility") as _tm_sink:
-                _tm_sink.traversed(len(batch_pairs) * max(1, len(findings_all)))
+                # #656: "which findings touch this segment" is now an O(1) index
+                # lookup (``commit_index.FindingsBySegment``) instead of a scan
+                # of every accumulated finding for every pair in the batch.  The
+                # index's own cost is only the findings appended since the last
+                # batch, counted here so this phase's items stay honest.
+                _tm_sink.traversed(len(batch_pairs) + _findings_index.sync())
                 for j, p in enumerate(batch_pairs):
                     if j in blocked_local_indexes:
                         continue

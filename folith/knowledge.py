@@ -652,8 +652,15 @@ def batch_knowledge_signals(
     question: does this batch contain a name-like form the project does not
     already know?
     """
-    known = {str(item or "").casefold() for item in (known_forms or ())}
-    known.discard("")
+    # ``known_forms`` may be a container that already holds casefolded,
+    # non-empty members (``engine.commit_index.KnownFormsIndex``), which lets the
+    # commit path keep it incrementally instead of re-copying it every batch
+    # (#656).  A plain iterable keeps the historical normalisation.
+    if getattr(known_forms, "normalized", False):
+        known = known_forms
+    else:
+        known = {str(item or "").casefold() for item in (known_forms or ())}
+        known.discard("")
     fresh: List[str] = []
     for text in sources or ():
         for form in named_source_forms(text):
