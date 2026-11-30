@@ -1,0 +1,103 @@
+{
+  "uv": 5,
+  "ok": true,
+  "chapters": 20,
+  "per_chapter": 1000,
+  "verdict": "improved",
+  "generated_at": "2026-11-30T18:58:37+0300",
+  "base": {
+    "ok": true,
+    "uv": 5,
+    "chapters": 20,
+    "per_chapter": 1000,
+    "source_paragraphs": 21021,
+    "target_pairs": 30241,
+    "export_s": 0.7016,
+    "epub_bytes": 134306,
+    "warnings": [
+      "EPUB 译文按阅读顺序重建，不保留源书排版；目录按源书 spine 与标题重建。"
+    ],
+    "report": {
+      "chapter_count": 21,
+      "linked_toc_count": 20,
+      "missing_translation_count": 0
+    },
+    "extra_space_before_punctuation": 7910,
+    "extra_space_examples": [
+      "“我们该走了。”第 5 段正文发颤（完） .第 6 段：“河水",
+      "“我们该走了。”他说：“第 7 段走吧。 ”第 8 段：“河水",
+      "我们该走了。”第 10 段正文发颤（完） .第一句。 「第二句",
+      "段正文发颤（完） .第一句。 「第二句」 .第 12 段：“河",
+      "我们该走了。”他说：“第 14 段走吧。 ”第 15 段正文发"
+    ],
+    "expected_quotes": 59780,
+    "exported_quotes": 59780,
+    "dropped_quotes": 0,
+    "broken_links": 0,
+    "broken_link_examples": [],
+    "links_checked": 41,
+    "nav_entries": 21,
+    "text_length": 491145,
+    "revision": {
+      "label": "base",
+      "rev": "v0.8.4",
+      "sha": "0057e36dc0979d044519db65c0bb6c2d96fadacc"
+    }
+  },
+  "head": {
+    "ok": true,
+    "uv": 5,
+    "chapters": 20,
+    "per_chapter": 1000,
+    "source_paragraphs": 21021,
+    "target_pairs": 30241,
+    "export_s": 1.0085,
+    "epub_bytes": 133973,
+    "warnings": [
+      "EPUB 译文按阅读顺序重建，不保留源书排版；目录按源书 spine 与标题重建。"
+    ],
+    "report": {
+      "chapter_count": 21,
+      "linked_toc_count": 20,
+      "missing_translation_count": 0
+    },
+    "extra_space_before_punctuation": 0,
+    "extra_space_examples": [],
+    "expected_quotes": 59780,
+    "exported_quotes": 59780,
+    "dropped_quotes": 0,
+    "broken_links": 0,
+    "broken_link_examples": [],
+    "links_checked": 41,
+    "nav_entries": 21,
+    "text_length": 481925,
+    "revision": {
+      "label": "head",
+      "rev": "origin/main",
+      "sha": "2629c3e1be4c3e891649ea1e600253135f877aed"
+    }
+  },
+  "summary": {
+    "extra_space_before_punctuation": {
+      "label": "标点前多余空格",
+      "base": 7910,
+      "head": 0,
+      "delta": -7910,
+      "verdict": "improved"
+    },
+    "dropped_quotes": {
+      "label": "丢引号",
+      "base": 0,
+      "head": 0,
+      "delta": 0,
+      "verdict": "flat"
+    },
+    "broken_links": {
+      "label": "目录链接失效",
+      "base": 0,
+      "head": 0,
+      "delta": 0,
+      "verdict": "flat"
+    }
+  }
+}
