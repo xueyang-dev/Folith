@@ -624,56 +624,62 @@ def _is_word_char(ch: str) -> bool:
     return bool(ch) and _WORD_BOUNDARY_CHAR.fullmatch(ch) is not None
 
 
+#: 前缀树节点：字符边与终止词形分开存，术语里的字面 `#`（如 C#）不会与终止标记冲突。
+class _TrieNode:
+    __slots__ = ("children", "ends")
+
+    def __init__(self) -> None:
+        self.children: Dict[str, "_TrieNode"] = {}
+        self.ends: set = set()
+
+
 class _SegmentMatcher:
-    """一张术语表的多模式前缀树：每个段落扫一遍即可得到全部命中 entry。"""
+    """一张术语表的多模式前缀树：每个段落扫一遍即可得到全部命中的词形。
+
+    只缓存**词形**到节点的映射，不缓存 entry 下标：调用方用自己的当前条目把
+    命中的词形解释成 entry，因此下标/行位置/条目结构变化都不会串用结果。
+    """
 
     __slots__ = ("revision", "_word_root", "_plain_root",
                  "_word_chars", "_aliases", "_transitions")
 
-    def __init__(self, revision: str, entries: Sequence[Mapping[str, Any]]):
+    def __init__(self, revision: str, terms: Iterable[str]):
         self.revision = revision
-        self._word_root: Dict[str, Any] = {}
-        self._plain_root: Dict[str, Any] = {}
+        self._word_root = _TrieNode()
+        self._plain_root = _TrieNode()
         word_chars: set = set()
-        for index, entry in enumerate(entries):
-            if entry.get("status") == "rejected":
-                continue  # rejected 永不注入，不进匹配器
-            for term in source_forms(entry):
-                root = self._plain_root if _CJK_RE.search(term) else self._word_root
-                node = root
-                for ch in term:
-                    if root is self._word_root:
-                        word_chars.add(ch)
-                    node = node.setdefault(ch, {})
-                node.setdefault("#", set()).add(index)
+        for term in terms:
+            root = self._plain_root if _CJK_RE.search(term) else self._word_root
+            node = root
+            for ch in term:
+                if root is self._word_root:
+                    word_chars.add(ch)
+                node = node.children.setdefault(ch, _TrieNode())
+            node.ends.add(term)
         self._word_chars = tuple(word_chars)
         self._aliases: Dict[str, Tuple[str, ...]] = {}
-        # (id(node), text_char) -> 下一步的活跃节点及其终结命中；把别名展开结果
+        # (id(node), text_char) -> 下一步的活跃节点及其终结词形；把别名展开结果
         # 记忆化后，第二次及以后扫描每个字符只做一次 dict 查找。
-        self._transitions: Dict[Tuple[int, str], Tuple[List[Dict[str, Any]], set]] = {}
+        self._transitions: Dict[Tuple[int, str], Tuple[List[_TrieNode], set]] = {}
 
-    def _step(self, node: Dict[str, Any], ch: str, *, word: bool):
+    def _step(self, node: _TrieNode, ch: str, *, word: bool):
         key = (id(node), ch)
         cached = self._transitions.get(key)
         if cached is not None:
             return cached
-        children: List[Dict[str, Any]] = []
+        children: List[_TrieNode] = []
         ends: set = set()
         if word:
             for term_ch in self._alias_chars(ch):
-                child = node.get(term_ch)
+                child = node.children.get(term_ch)
                 if child is not None:
                     children.append(child)
-                    found = child.get("#")
-                    if found:
-                        ends.update(found)
+                    ends.update(child.ends)
         else:
-            child = node.get(ch)
+            child = node.children.get(ch)
             if child is not None:
                 children.append(child)
-                found = child.get("#")
-                if found:
-                    ends.update(found)
+                ends.update(child.ends)
         result = (children, ends)
         self._transitions[key] = result
         return result
@@ -690,8 +696,8 @@ class _SegmentMatcher:
             self._aliases[ch] = cached
         return cached
 
-    def matching_entry_indexes(self, text: str) -> set:
-        """返回该段命中的 entry 下标集合（同一 entry 多别名只记一次）。"""
+    def matching_terms(self, text: str) -> set:
+        """返回该段命中的**词形**集合（与 entry 下标/条目结构无关）。"""
         hits: set = set()
         if not text:
             return hits
@@ -736,34 +742,43 @@ _MATCHER_CACHE_LOCK = threading.Lock()
 _MATCHER_STATS: Dict[str, int] = {"builds": 0, "hits": 0, "evictions": 0}
 
 
-def _matcher_revision(entries: Sequence[Mapping[str, Any]]) -> str:
-    """匹配内容修订号：只哈希真正进入前缀树的字符串（非 rejected 的 source_forms）。
+def _matcher_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
+    """进树的词形集合：所有条目的 source_forms，按内容排序去重。
 
-    `compiled_glossary` 的键包含 preferred/target、却不包含 status/aliases，
-    不能直接拿来做本匹配器的键：status=rejected 的条目不进树，aliases 会进树。
+    status/行位置/条目归属不进词形集合——调用方自己按当前条目解释命中词形，
+    所以 rejected 条目只影响调用方的筛选，不会让匹配器缓存串用。
     """
-    digest = hashlib.sha1()
+    terms: set = set()
     for entry in entries:
-        if entry.get("status") == "rejected":
-            continue
-        for term in source_forms(entry):
-            digest.update(term.encode("utf-8"))
-            digest.update(b"\x00")
+        terms.update(source_forms(entry))
+    return tuple(sorted(terms))
+
+
+def _matcher_revision(terms: Iterable[str]) -> str:
+    """词形集合修订号：带长度前缀与排序，避免 "A"+"BC" 与 "AB"+"C" 撞键。"""
+    digest = hashlib.sha1()
+    for term in terms:
+        payload = term.encode("utf-8")
+        digest.update(str(len(payload)).encode("ascii"))
+        digest.update(b":")
+        digest.update(payload)
+        digest.update(b"\x00")
     return digest.hexdigest()
 
 
 def segment_matcher(entries: Sequence[Mapping[str, Any]],
                     revision: Optional[str] = None) -> _SegmentMatcher:
-    """取（必要时构造）整段匹配器；键为术语表匹配内容修订号。"""
+    """取（必要时构造）整段匹配器；键为词形集合的内容修订号。"""
+    terms = _matcher_terms(entries)
     if revision is None:
-        revision = _matcher_revision(entries)
+        revision = _matcher_revision(terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:
             _MATCHER_CACHE.move_to_end(revision)
             _MATCHER_STATS["hits"] += 1
             return cached
-    built = _SegmentMatcher(revision, entries)
+    built = _SegmentMatcher(revision, terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:
@@ -824,12 +839,23 @@ def select_glossary_for_segments(
     provisional_count = 0
 
     normalized = models.normalize_glossary(glossary)
-    # 一张术语表 -> 一份多模式匹配器（键为内容修订号），逐段单遍扫描得到命中集合；
-    # 不再对 entries × segments 逐条调用 entry_matches。
+    # 一张术语表 -> 一份多模式匹配器（键为词形集合的内容修订号），逐段单遍扫描
+    # 得到命中的**词形**；再由当前条目把词形解释成 entry。匹配器不存下标，
+    # 因此删行、同词形不同结构、并发交替两张表都不会串用旧结果。
     matcher = segment_matcher(normalized)
-    hits = [matcher.matching_entry_indexes(s) for s in segments]
+    matched_terms = [matcher.matching_terms(s) for s in segments]
+    term_owners: Dict[str, List[int]] = {}
     for index, e in enumerate(normalized):
-        if e["status"] == "rejected" or not any(index in h for h in hits):
+        if e["status"] == "rejected":
+            continue
+        for term in source_forms(e):
+            term_owners.setdefault(term, []).append(index)
+    hit_indexes: set = set()
+    for hits in matched_terms:
+        for term in hits:
+            hit_indexes.update(term_owners.get(term, ()))
+    for index, e in enumerate(normalized):
+        if e["status"] == "rejected" or index not in hit_indexes:
             continue
         # scope 过滤
         scope = (e.get("scope") or "").strip()

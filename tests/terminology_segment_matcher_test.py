@@ -122,10 +122,11 @@ def test_empty_inputs_and_scopes_unchanged():
 # ---------------- 2. 随机差分 ----------------
 
 def test_randomized_differential_equivalence():
+    """缓存不清空：跨 40 轮复用同一进程，验证不同术语表不串用 matcher。"""
     rng = random.Random(656)
-    ascii_atoms = ["AI", "MT", "alpha", "C++", "term_2", "a-b", "Foo", "x.y",
-                   "NASA", "v1.2", "İstanbul", "ſ", "µ", "K", "Straße", "café",
-                   "ＡＩ", "ＧＰＴ", "Ｒ", " Medical "]
+    ascii_atoms = ["AI", "MT", "alpha", "C++", "C", "C#", "term_2", "a-b",
+                   "Foo", "x.y", "NASA", "v1.2", "İstanbul", "ſ", "µ", "K",
+                   "Straße", "café", "ＡＩ", "ＧＰＴ", "Ｒ", " Medical "]
     cjk_atoms = ["术语", "术语A", "翻译", "目的论", "草之墓標", "ＡＩ模型", "中文/English"]
     fillers = ["MAIN", "MTI", "alphabet", "C+++", "term_20", "a--b", "FooBar",
                "İ", "ı", "s", "S", "Μ", "µ", "K", "K", "Ａ", "ＡＩ", "ГПТ",
@@ -133,7 +134,6 @@ def test_randomized_differential_equivalence():
     statuses = ["locked", "provisional", "rejected", "candidate"]
     scopes = ["", "global", "document", "section:s9", "segment:3", "unknown"]
     for trial in range(40):
-        _reset()
         entries = []
         for i in range(rng.randint(1, 18)):
             src = rng.choice(ascii_atoms + cjk_atoms)
@@ -157,7 +157,7 @@ def test_randomized_differential_equivalence():
 
 # ---------------- 3. 缓存按术语表版本隔离 ----------------
 
-def test_matcher_cache_keyed_by_glossary_revision():
+def test_matcher_terms_are_structure_independent():
     _reset()
     a = [{"id": "a", "source": "Alpha", "target": "T", "status": "locked",
           "behavior": "translate"}]
@@ -166,17 +166,86 @@ def test_matcher_cache_keyed_by_glossary_revision():
     ma, mb = terminology.segment_matcher(models.normalize_glossary(a)), \
              terminology.segment_matcher(models.normalize_glossary(b))
     assert ma.revision != mb.revision
-    assert 0 in ma.matching_entry_indexes("Alpha here")
-    assert 0 not in mb.matching_entry_indexes("Alpha here")
-    # 修订号只包含真正进树的字符串：改 target 不影响，改 status/aliases 会换 revision
-    c = [dict(a[0], target="另一个译名", status="locked")]
+    assert "Alpha" in ma.matching_terms("Alpha here")
+    assert "Alpha" not in mb.matching_terms("Alpha here")
+    # 修订号只看词形集合：改 target / status / 条目顺序都不换 revision
+    c = [dict(a[0], target="另一个译名", status="rejected")]
     assert terminology.segment_matcher(models.normalize_glossary(c)).revision == ma.revision
-    d = [dict(a[0], status="rejected")]
-    assert terminology.segment_matcher(models.normalize_glossary(d)).revision != ma.revision
     assert terminology.segment_matcher_cache_info()["stat_hits"] >= 1
-    _check(d, ["Alpha here"])
-    e = [dict(a[0], source_aliases=["AlphaAlias"])]
-    assert terminology.segment_matcher(models.normalize_glossary(e)).revision != ma.revision
+    _check(c, ["Alpha here"])
+    # 同词形流但条目结构不同：一个 alias 条目 vs 两个独立条目 -> 同一 matcher，
+    # 但调用方按当前条目解释命中，因此两套结果都正确。
+    alias_one = [{"id": "x", "source": "Alpha", "source_aliases": ["Beta"],
+                  "target": "T", "status": "locked", "behavior": "translate"}]
+    two_rows = [
+        {"id": "x", "source": "Alpha", "target": "T", "status": "locked",
+         "behavior": "translate"},
+        {"id": "y", "source": "Beta", "target": "T", "status": "locked",
+         "behavior": "translate"},
+    ]
+    mx = terminology.segment_matcher(models.normalize_glossary(alias_one))
+    my = terminology.segment_matcher(models.normalize_glossary(two_rows))
+    assert mx is my
+    _check(alias_one, ["Alpha and Beta"])
+    _check(two_rows, ["Alpha and Beta"])
+    # 字面 '#' 作为术语字符不得与终止节点冲突
+    hash_entries = [
+        {"id": "c", "source": "C", "target": "T", "status": "locked",
+         "behavior": "translate"},
+        {"id": "csharp", "source": "C#", "target": "T", "status": "locked",
+         "behavior": "translate"},
+    ]
+    _check(hash_entries, ["Use C and C# here", "plain C", "C only"])
+    assert "C#" in terminology.segment_matcher(
+        models.normalize_glossary(hash_entries)).matching_terms("C# code")
+
+
+def test_delete_first_row_and_alternating_tables():
+    """就地删行 / 四线程交替两张表：结果必须由当前条目决定。"""
+    import threading
+    _reset()
+    table_a = [
+        {"id": "a0", "source": "Alpha", "target": "T", "status": "locked",
+         "behavior": "translate"},
+        {"id": "a1", "source": "Beta", "target": "T", "status": "locked",
+         "behavior": "translate"},
+    ]
+    _check(table_a, ["Alpha and Beta"])
+    survivors = table_a[1:]                 # 就地删首行，Beta 的下标从 1 变 0
+    _check(survivors, ["Alpha and Beta"])
+    assert [e["id"] for e in terminology.select_glossary_for_segments(
+        ["Beta here"], survivors)[0]] == ["a1"]
+
+    table_b = [
+        {"id": "b0", "source": "Gamma", "target": "T", "status": "locked",
+         "behavior": "translate"},
+        {"id": "b1", "source": "Delta", "target": "T", "status": "locked",
+         "behavior": "translate"},
+    ]
+    errors = []
+    barrier = threading.Barrier(4)
+
+    def worker(index):
+        try:
+            barrier.wait()
+            for _ in range(40):
+                table, segment, want = (
+                    (table_a, "Alpha and Beta", ["a0", "a1"]) if index % 2 == 0
+                    else (table_b, "Gamma and Delta", ["b0", "b1"]))
+                got = [e["id"] for e in
+                       terminology.select_glossary_for_segments([segment], table)[0]]
+                if got != want:
+                    errors.append((index, got, want))
+                    return
+        except Exception as exc:            # pragma: no cover - 失败时输出
+            errors.append((index, repr(exc)))
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert not errors, errors
 
 
 # ---------------- 4. 前后耗时（合成数据）----------------
