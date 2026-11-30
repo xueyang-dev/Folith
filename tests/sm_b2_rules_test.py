@@ -138,3 +138,18 @@ def test_the_rules_are_not_wired_into_production_yet():
 def test_the_entry_point_still_refuses_unwired_transitions():
     with pytest.raises(NotImplementedError):
         core.apply_runtime_transition("worker_end", job_id="any")
+
+# --- design §5.2-A: the queueing whitelist (CX-43 conflict 7) ---------------
+
+def test_queueing_whitelist_excludes_completed_and_waiting_manual():
+    assert rs.QUEUEABLE_FROM == frozenset(
+        {"idle", "failed", "cancelled", "interrupted", "idle_incomplete"})
+    assert "completed" not in rs.QUEUEABLE_FROM
+    assert "waiting_manual" not in rs.QUEUEABLE_FROM
+
+
+def test_every_queueable_state_is_one_resume_actions_allows():
+    """`QUEUEABLE_FROM` must not contain a status the product cannot re-run."""
+    for status in rs.QUEUEABLE_FROM:
+        actions = core.RUNTIME_ACTIONS.get(status, ())
+        assert ("resume" in actions) or status == "idle", (status, actions)

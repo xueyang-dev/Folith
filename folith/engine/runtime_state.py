@@ -387,6 +387,15 @@ def apply_runtime_transition(transition, *, job_id, actor=None, **changes):
 # They are pure decisions here — no I/O, no locking — so they can be tested
 # exhaustively before any production caller is switched over.
 
+#: The only states a launch may queue from (design §5.2-A).  ``completed`` and
+#: ``waiting_manual`` are deliberately absent: ``RUNTIME_ACTIONS`` gives them
+#: only "view", so re-running them needs the explicit resume path first.
+#: The "no state file yet" case is represented by ``None``, not by a member.
+QUEUEABLE_FROM = frozenset({
+    "idle", "failed", "cancelled", "interrupted", "idle_incomplete",
+})
+
+
 def qualify_generation(current, *, incoming_token, evidence):
     """May a launch with ``incoming_token`` replace the recorded generation?
 
