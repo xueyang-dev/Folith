@@ -71,6 +71,10 @@ LEGACY_LINE_ALLOWLIST = {
     "folith/engine/source_quality.py": ("FOLIOTHREAD_",),
     "folith/document_understanding.py": ("FOLIOTHREAD_",),
     "folith/store_lock.py": ("FOLIOTHREAD_STATE_LOCK_TIMEOUT",),
+    # #656 measurement script: the snapshot-cadence environment variable is a
+    # technical compatibility name (same knob the pipeline itself reads), not
+    # brand prose.
+    "scripts/translation_commit_path_bench.py": ("FOLIOTHREAD_STATE_SNAPSHOT_INTERVAL_S",),
     "folith/qt/dialogs.py": ("~/Dev/FolioThread/",),
     "docs/platform-migration-readiness-audit.md": ("foliothread-project-v1",),
     "docs/qt-spike/evidence-log.md": ("~/Dev/FolioThread/",),
