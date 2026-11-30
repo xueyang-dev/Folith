@@ -49,7 +49,15 @@ def test_a_start_line_with_an_unknown_field_is_rejected():
 
 def test_a_failed_start_publish_does_not_send_the_line(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    # CX-53 §4: bind the counter to the real method, or the assertion is vacuous.
     sent = {"n": 0}
+    real_send = supervisor_module.EngineSupervisor.send_line
+
+    def counting_send(self, line):
+        sent["n"] += 1
+        return real_send(self, line)
+
+    monkeypatch.setattr(supervisor_module.EngineSupervisor, "send_line", counting_send)
 
     def never_published(job_id, *, launch_token=""):
         return False
@@ -101,3 +109,61 @@ def test_a_cancel_written_during_the_cold_start_reaches_the_child(tmp_path):
     assert state["cancel_requested"] is True, "the cold-start cancel was dropped"
     assert state["worker"]["worker_id"] == "w1"
     monkeypatch.undo()
+
+
+# --- #633 on the production path: its own `queued` is not "lost" -----------
+
+def test_its_own_queued_generation_does_not_publish_lost(tmp_path, monkeypatch):
+    """CX-53 §3: the child used to call publish_lost_runtime_state on its own
+    `queued`, which made the monitor see a terminal before the run began — the
+    real cause of the Windows handoff red (previously read as flaky)."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    job = "job-own-queued"
+    core.save_job_state(job, core.new_job_state("x.txt"))
+    token = "launch-L1"
+    core.update_runtime_state(job, on_timeout="raise", require_replace=True,
+                              status="queued", phase="starting",
+                              launch={"token": token, "pid": 0},
+                              event="engine_starting")
+    lost_calls = {"n": 0}
+    real_lost = core.publish_lost_runtime_state
+
+    def counting_lost(*args, **kwargs):
+        lost_calls["n"] += 1
+        return real_lost(*args, **kwargs)
+
+    monkeypatch.setattr(core, "publish_lost_runtime_state", counting_lost)
+    # Do not start a real thread: the guard is what we are asserting.
+    monkeypatch.setattr(core, "_RUNTIME_WORKERS", {})
+
+    from folith.engine import worker_runtime as wr
+    started = wr.start_job_worker(job, "x.txt", None, {}, launch_prepared=True,
+                                  launch_token=token)
+    assert started is True
+    assert lost_calls["n"] == 0, "the child mistook its own queued for a dead run"
+    # It really is the child's own generation, and nothing marked it lost.
+    state = core.load_runtime_state(job)
+    assert state["status"] in {"queued", "starting", "running"}, state
+
+
+def test_a_different_generations_queued_is_still_reported_lost(tmp_path,
+                                                               monkeypatch):
+    """The guard must not disable the real lost detection."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    job = "job-foreign-queued"
+    core.save_job_state(job, core.new_job_state("x.txt"))
+    core.update_runtime_state(job, on_timeout="raise", require_replace=True,
+                              status="queued", phase="starting",
+                              launch={"token": "L-old", "pid": 0})
+    lost_calls = {"n": 0}
+    real_lost = core.publish_lost_runtime_state
+
+    def counting_lost(*args, **kwargs):
+        lost_calls["n"] += 1
+        return real_lost(*args, **kwargs)
+
+    monkeypatch.setattr(core, "publish_lost_runtime_state", counting_lost)
+    from folith.engine import worker_runtime as wr
+    wr.start_job_worker(job, "x.txt", None, {}, launch_prepared=True,
+                        launch_token="L-new")
+    assert lost_calls["n"] >= 1, "a leftover generation must still be reported"

@@ -49,7 +49,8 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         state = core.load_job_state(job_id) or core.new_job_state(filename)
         queued = core.load_runtime_state(job_id)
         core._take_pending_restart(job_id)  # a new worker never inherits an old request
-        core.update_runtime_state(
+        own_token = getattr(threading.current_thread(), "launch_token", None)
+        started_write = core.update_runtime_state(
             job_id, on_timeout="skip", status="starting", phase="starting",
             phase_label="正在读取最近检查点", heartbeat=True, progress=True,
             event="后台 worker 已接管任务", event_name="worker_started",
@@ -58,12 +59,20 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
                       "academic_writing" if kwargs.get("enable_report")
                       else "document_pipeline"),
             restart_requested=False,
+            # CX-53 §3: a stale child must not advertise itself over a newer
+            # generation.  The guard is this worker's own token.
+            expect_launch_token=own_token,
             worker_connection=core._connection_signature_from_kwargs(kwargs))
+        if own_token and started_write is None:
+            # A newer launch owns the run; this child has nothing to execute.
+            core._append_runtime_technical_log(
+                job_id, "worker retired: a newer launch owns this task")
+            return None
         # 0.8.5 state machine (B2): the takeover is a real transition.  It binds
         # this worker to the generation and carries over any pausing/cancelling
         # the user wrote while the worker was starting — the child is the only one
         # left to honour them, so it must not clear them.
-        core.apply_runtime_transition(
+        adopted = core.apply_runtime_transition(
             "adopt", job_id=job_id, actor="worker",
             incoming_token=(getattr(threading.current_thread(), "launch_token", None)
                             or (queued.get("launch") or {}).get("token")),
@@ -71,6 +80,13 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
             status="running", phase="running",
             phase_label="已恢复 · 正在执行" if queued.get("resume_request_id")
             else "正在执行", heartbeat=True)
+        if not adopted.ok:
+            # CX-53 §3: a refused takeover must not reach the pipeline loop, or a
+            # superseded child keeps producing output for a run it does not own.
+            core._append_runtime_technical_log(
+                job_id, f"worker retired: takeover {adopted.outcome} "
+                        f"({adopted.reason})")
+            return None
         while True:
             if segment_operation:
                 kind = segment_operation["kind"]
@@ -335,7 +351,15 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
             matching_resume = bool(resume_request_id) and (
                 status not in core.RUNTIME_ACTIVE_STATUSES or (
                     status == "resume_requested" and runtime.get("resume_request_id") == resume_request_id))
-            if status in core.RUNTIME_ACTIVE_STATUSES and not matching_resume:
+            # #633 / CX-53: an active status that carries *our own* launch token
+            # is this child's own `queued`/`starting`, not a dead predecessor's
+            # residue.  Publishing "the previous run exited" here made the
+            # monitor see a terminal before the run began, which is the real
+            # cause of the Windows handoff red (it used to be read as flaky).
+            recorded_launch = str((runtime.get("launch") or {}).get("token") or "")
+            own_generation = bool(launch_token) and recorded_launch == str(launch_token)
+            if (status in core.RUNTIME_ACTIVE_STATUSES and not matching_resume
+                    and not own_generation):
                 # We hold ``.worker.lock``, so no other execution can exist and
                 # this active status is a leftover from a run that ended without
                 # publishing (the app was closed, a child was killed).  Publish
@@ -348,7 +372,7 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                     status = str(runtime.get("status") or "interrupted")
                 if status in core.RUNTIME_ACTIVE_STATUSES:
                     return False
-            if not matching_resume and not request_pending:
+            if not matching_resume and not request_pending and not own_generation:
                 runtime = core.get_job_runtime_status(job_id)
                 if runtime.get("status") in core.RUNTIME_ACTIVE_STATUSES:
                     return False

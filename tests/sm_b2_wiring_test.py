@@ -53,12 +53,15 @@ def test_launch_is_superseded_by_a_live_owner(isolated):
 
 def test_launch_with_unknown_evidence_writes_nothing(isolated):
     job = "b2-launch-unknown"
-    _seed(job, status="running", launch={"token": "A"})
+    # A legal `from` state, so the only thing that can decline is the evidence.
+    _seed(job, status="interrupted", launch={"token": "A"})
     before = _state(job)
     result = core.apply_runtime_transition(
         "launch", job_id=job, incoming_token="B",
         evidence=rs.OWNER_UNKNOWN, status="queued")
-    assert result.outcome == rs.TransitionResult.SUPERSEDED
+    # CX-53 §2: "cannot tell" is its own answer, not "superseded" — the caller
+    # may retry instead of giving up.
+    assert result.outcome == rs.TransitionResult.INDETERMINATE
     assert _state(job) == before
 
 
@@ -68,7 +71,9 @@ def test_same_token_launch_is_a_replay(isolated):
     result = core.apply_runtime_transition(
         "launch", job_id=job, incoming_token="A",
         evidence=rs.OWNER_RELEASED, status="queued")
-    assert result.outcome == rs.TransitionResult.SUPERSEDED   # no second write
+    # CX-53 §2: a same-token replay is SATISFIED (the generation is already
+    # there), not SUPERSEDED, and it still writes nothing.
+    assert result.outcome == rs.TransitionResult.SATISFIED
     assert _state(job)["launch"]["token"] == "A"
 
 

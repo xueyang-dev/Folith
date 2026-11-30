@@ -368,6 +368,39 @@ TRANSITIONS = {
 }
 
 
+def _inlock_owner_evidence(current):
+    """Owner evidence derived from the locked read alone (no other locks).
+
+    A live pid in the worker block means somebody is executing; an active status
+    without one is indistinguishable from a crash left-over, which the takeover
+    path already handles — so it is reported as released rather than blocking a
+    legitimate recovery.
+    """
+    if not isinstance(current, dict):
+        return OWNER_RELEASED
+    worker = current.get("worker") or {}
+    pid = worker.get("owner_pid")
+    if pid:
+        try:
+            if _core()._runtime_pid_alive(pid):
+                return OWNER_ALIVE
+        except Exception:  # noqa: BLE001 - a failed probe is not "released"
+            return OWNER_UNKNOWN
+    return OWNER_RELEASED
+
+
+def _write_reached_disk(job_id, written) -> bool:
+    """True when the state on disk already shows what `written` claims."""
+    try:
+        on_disk = _core().load_runtime_state(job_id) or {}
+    except Exception:  # noqa: BLE001 - a failed check must not claim success
+        return False
+    for key in ("status", "worker"):
+        if key in written and on_disk.get(key) != written.get(key):
+            return False
+    return True
+
+
 #: Transitions whose decision this boundary implements.  Everything else still
 #: raises, so a caller cannot depend on semantics that are not settled yet.
 WIRED_TRANSITIONS = frozenset({"launch", "adopt", "owner_clear"})
@@ -390,11 +423,44 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
             f"apply_runtime_transition({transition!r}): wired in a later "
             "boundary (see docs/design/0.8.5-runtime-state-machine.md)")
 
+    # `update_runtime_state` answers "nothing written" with None, which would
+    # flatten SATISFIED / SUPERSEDED / INDETERMINATE into one result (CX-53 §2).
+    # The callback records the precise answer instead.
+    declined = {"verdict": None}
+
     def decide(current):
         if transition == "launch":
+            # CX-53 §2: legality and the owner evidence are decided **in the lock**,
+            # from this read.  A caller-supplied `OWNER_RELEASED` used to let a new
+            # launch overwrite a running task.
+            recorded_token = ""
+            if isinstance(current, dict):
+                recorded_token = str((current.get("launch") or {}).get("token") or "")
+            if recorded_token and incoming_token and recorded_token == str(incoming_token):
+                # Same generation: a replay is satisfied by definition, whatever
+                # state that generation has already reached.
+                declined["verdict"] = TransitionResult(
+                    TransitionResult.SATISFIED, reason="same_generation")
+                return core._RUNTIME_SKIP
+            status = str((current or {}).get("status") or "")
+            inlock = _inlock_owner_evidence(current) if evidence is None else evidence
+            if status in STATE_ACTIVE and status != "resume_requested" \
+                    and inlock == OWNER_ALIVE:
+                # A live executor owns this run: never replace it, whatever the
+                # caller believes (CX-53 §2's reproduced overwrite).
+                declined["verdict"] = TransitionResult(
+                    TransitionResult.SUPERSEDED, reason="owner_alive")
+                return core._RUNTIME_SKIP
+            if status and status not in QUEUEABLE_FROM and status not in STATE_ACTIVE:
+                # `completed`/`waiting_manual`: re-running needs the explicit
+                # resume path, not a bare launch.
+                declined["verdict"] = TransitionResult(
+                    TransitionResult.SUPERSEDED, reason="state_not_queueable")
+                return core._RUNTIME_SKIP
             verdict = qualify_generation(current, incoming_token=incoming_token,
-                                         evidence=evidence)
+                                         evidence=inlock)
             if verdict != TransitionResult.COMMITTED:
+                declined["verdict"] = TransitionResult(verdict, reason="launch_declined")
                 return core._RUNTIME_SKIP
             return {"launch": {"token": incoming_token}}
         if transition == "adopt":
@@ -403,6 +469,8 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
                 # Another executor already owns this generation: refuse, zero
                 # writes.  (CX-43: "same token" alone must not let a different
                 # worker in as a first takeover.)
+                declined["verdict"] = TransitionResult(
+                    TransitionResult.SUPERSEDED, reason="foreign_worker")
                 return core._RUNTIME_SKIP
             kept = preserve_cold_start_stops(current, incoming_token=incoming_token)
             # Unbound -> first binding.  Already bound to *me* -> a replay that
@@ -412,7 +480,9 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
             return {"worker": {**(current.get("worker") or {}),
                                "worker_id": worker_id}, **kept}
         # owner_clear: only an already-clean block is a no-op
-        if owner_clear_receipt(current).outcome == TransitionResult.SATISFIED:
+        receipt = owner_clear_receipt(current)
+        if receipt.outcome == TransitionResult.SATISFIED:
+            declined["verdict"] = receipt
             return core._RUNTIME_SKIP
         return {"worker": {"owner_pid": None, "worker_id": None,
                            "lease_expires_at": None}}
@@ -422,19 +492,35 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
     best_effort = transition == "owner_clear"
     # `launch` must NOT guard on the recorded token: replacing the previous
     # generation is its whole purpose, and `qualify_generation` already decided
-    # that replacement is legal.  The token guard belongs to writes made *by* a
-    # generation (the takeover, and everything after it).
-    guard = incoming_token if transition == "adopt" else None
+    # that replacement is legal.  Every write made *by* a generation — the
+    # takeover and the monitor's cleanup — is guarded (CX-53 §1: an old token
+    # must not clear a newer generation's worker block).
+    guard = incoming_token if transition in ("adopt", "owner_clear") else None
     written = core.update_runtime_state(
         job_id, on_timeout="skip" if best_effort else "retry",
         require_replace=not best_effort,
         expect_launch_token=guard,
         decide=decide, **changes)
+    # Three non-success outcomes must stay distinguishable (CX-53 §1):
+    #   * the lock was contended and this best-effort tick was dropped;
+    #   * a Windows sharing violation returned the in-memory state (nothing
+    #     landed on disk);
+    #   * the decision itself declined to write.
+    if written is core.RUNTIME_WRITE_SKIPPED:
+        return TransitionResult(TransitionResult.WRITE_FAILED,
+                                reason="lock_contended")
     if written is None:
+        if declined["verdict"] is not None:
+            return declined["verdict"]
         return TransitionResult(
             TransitionResult.SATISFIED if transition == "owner_clear"
             else TransitionResult.SUPERSEDED,
             reason="no_write")
+    if (best_effort and isinstance(written, dict)
+            and not _write_reached_disk(job_id, written)):
+        # The in-memory dict a sharing violation hands back is not a write.
+        return TransitionResult(TransitionResult.WRITE_FAILED,
+                                in_memory_only=True, reason="replace_degraded")
     return TransitionResult(TransitionResult.COMMITTED,
                             status=(written or {}).get("status", ""))
 

@@ -964,7 +964,8 @@ class EngineSupervisor:
             # block is a convenience for the delete guards, status and error are
             # authoritative and already written.
             _core().apply_runtime_transition(
-                "owner_clear", job_id=self.job_id, actor="monitor")
+                "owner_clear", job_id=self.job_id, actor="monitor",
+                incoming_token=self._end_launch_token)
         except Exception:  # noqa: BLE001 - cleanup must never break the monitor
             pass
 
@@ -1202,6 +1203,15 @@ def start_engine(job_id: str, *, mode: str, connection: ConnectionSpec,
     # the child can adopt *its own* generation and refuse a stale one, and it
     # guards this monitor's own terminal write.
     launch_token = f"launch-{job_id}-{uuid.uuid4().hex}"
+    # Publish first: a supervisor starts its `_watch` thread in __init__, and a
+    # monitor whose launch was never recorded must not exist (CX-53 §4).
+    if not publish_starting_status(job_id, launch_token=launch_token):
+        proc.kill()
+        try:
+            core.release_engine_owner(job_id, token)
+        except Exception:  # noqa: BLE001
+            pass
+        return EngineOutcome(False, "未能登记本次启动，请重试。")
     sup = EngineSupervisor(
         job_id, proc, token=token, command=command, data_dir=data_dir,
         log_dir=log_dir, secrets=_secrets_in(connection),
@@ -1214,16 +1224,6 @@ def start_engine(job_id: str, *, mode: str, connection: ConnectionSpec,
     # must land *before* the start line: a child that fails instantly publishes
     # its own terminal state, and writing "starting" afterwards would overwrite
     # the truth with a status that never happened.
-    published = publish_starting_status(job_id, launch_token=launch_token)
-    if not published:
-        # A-114: registration that did not land must not send the start line; the
-        # caller retries instead of running a child nobody recorded.
-        sup.abandon()
-        try:
-            core.release_engine_owner(job_id, token)
-        except Exception:  # noqa: BLE001
-            pass
-        return EngineOutcome(False, "未能登记本次启动，请重试。")
     if not sup.send_line(line):
         sup.abandon()
         try:
