@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from folith import job_lock
-from folith.credential_files import CREDENTIAL_FILE_NAMES
+from folith.credential_files import CREDENTIAL_FILE_NAMES, is_credential_name
 
 WORKER_LOCK = ".worker.lock"
 # Keep the legacy importer on the same credential-name list as the owner-only
@@ -148,7 +148,7 @@ def plan_import(source: str | Path, destination: str | Path) -> ImportPlan:
 
     plan = ImportPlan(source=source, destination=destination)
     for name in sorted(entry.name for entry in source.iterdir() if entry.is_file()):
-        if name in CREDENTIAL_FILES:
+        if is_credential_name(name):
             plan.excluded.append(name)
         elif name in APP_STATE_FILES:
             plan.excluded.append(name)
