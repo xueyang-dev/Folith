@@ -30,6 +30,8 @@ Usage: ``python scripts/ci_changes.py <base-sha> <head-sha>``
 """
 from __future__ import annotations
 
+import ast
+import functools
 import os
 import re
 import subprocess
@@ -109,6 +111,23 @@ HUB_REFERENCE_LIMIT = 150
 CORE_AREA = ("state_", "runtime_", "task_", "engine_", "import_", "export_",
              "pipeline", "translation", "quality_", "delivery_")
 
+#: ``folith/engine/`` 的区域集。这些模块大多只经 ``core`` 一层被间接调用（测试
+#: 只 ``import core``），光靠模块路径反查会漏掉一大片；区域集覆盖这些测试家族。
+#: 前六条是原有条目，其余是 #G-4 用数据补的（``delivery_``/``glossary_``/``tm_``/
+#: ``triage_``/``candidate``/``runtime_state``/``sm_b``/``worker_``/
+#: ``translation_quality`` 等，每个家族实测 ≤ 11 个文件）。
+ENGINE_AREA = (
+    "engine_", "ocr_", "pdf_", "typst_", "segmentation", "source_quality",
+    "delivery_", "glossary_", "tm_", "triage_", "candidate", "runtime_state",
+    "sm_b", "worker_", "translation_quality", "quality_", "document_",
+    "project_", "lock", "owner", "llm_", "redact", "migration_", "reasoning_",
+    "concept_", "effort_", "credential",
+)
+
+#: 一个公开函数/类名在这么多测试文件里都出现时，它太通用了（``preview``、
+#: ``observe``、``main``），不能当作「这个模块被哪些测试测」的证据。
+GENERIC_NAME_LIMIT = 150
+
 #: 兜底：既没有区域规则、也没有任何测试引用它的文件（新脚本、新 module）。
 DEFAULT_AREA = ("import_", "application_", "runtime_", "state_")
 
@@ -128,8 +147,7 @@ AREA_TESTS = (
     (re.compile(r"^core\.py$"), CORE_AREA),
     (re.compile(r"^qt_client\.py$"), ("qt_", "app_")),
     (re.compile(r"^folith/qt/"), ("qt_",)),
-    (re.compile(r"^folith/engine/"),
-     ("engine_", "ocr_", "pdf_", "typst_", "segmentation", "source_quality")),
+    (re.compile(r"^folith/engine/"), ENGINE_AREA),
     (re.compile(r"^folith/application/"), ("application_", "settings", "commands")),
     (re.compile(r"^folith/desktop/"), ("desktop_", "d0_", "d1_", "paths")),
     # 包内其它模块（含以后新增的）统一按 core 区域兜底；逐模块引用集优先。
@@ -144,8 +162,9 @@ def _area_tests(path: str) -> tuple[str, ...]:
     return ()
 
 
+@functools.lru_cache(maxsize=1)
 def _test_sources() -> dict[str, str]:
-    """测试文件名 → 源码；一次读入，用来做「谁引用了这个模块」的反查。"""
+    """测试文件名 → 源码；读一次就复用（一次 classify 里会被反查上百次）。"""
     return {path.name: path.read_text(encoding="utf-8", errors="replace")
             for path in sorted((ROOT / "tests").glob("*_test.py"))}
 
@@ -177,6 +196,51 @@ def _tests_referencing(path: str, sources: dict[str, str]) -> list[str]:
         return []
     return [name for name, text in sources.items()
             if any(pattern.search(text) for pattern in patterns)]
+
+
+def _module_public_names(path: Path) -> list[str]:
+    """模块顶层的公开函数/类名（去掉私有的、太短的）。
+
+    这些名字是测试断言里真实出现的东西（``tm_path``、``runtime_state_path``、
+    ``parse_termbase``…），用来补「只 import core、不 import 具体模块」的漏网。
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return []
+    names: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if node.name.startswith("_") or len(node.name) < 6:
+            continue
+        names.append(node.name)
+    return names
+
+
+def _engine_tests(path: str, sources: dict[str, str]) -> list[str]:
+    """``folith/engine/`` 模块的测试：import 反查 + 公开名反查 + 模块名前缀。
+
+    例：改 ``folith/engine/tm_store.py``，测试大多不 import 它，但会断言
+    ``tm_path()`` / ``tm_normalize()`` 或落在 ``tm_*_test.py`` 里——三条路并集，
+    一条都没命中才退回 ``ENGINE_AREA``。这比「整片 engine 区域」窄，比只有 import
+    反查全（G-4）。
+    """
+    selected = set(_tests_referencing(path, sources))
+    for name in _module_public_names(ROOT / path):
+        # 先做子串预筛：478 个测试文件 × 每个模块十来个名字，直接跑正则太慢。
+        hits = {test for test, text in sources.items()
+                if name in text and re.search(rf"\b{re.escape(name)}\b", text)}
+        if len(hits) > GENERIC_NAME_LIMIT:
+            continue
+        selected |= hits
+    token = Path(path).stem.split("_")[0]
+    if len(token) >= 2:
+        selected |= {test for test in sources if f"{token}_" in test}
+    if not selected:
+        # 还是空的：交给区域集（作为片段，让 -k 一次覆盖整个家族）。
+        return list(ENGINE_AREA)
+    return sorted(selected)
 
 
 def _test_names() -> list[str]:
@@ -213,6 +277,10 @@ def tests_for(files: list[str]) -> list[str]:
             continue
         if not sources:
             sources = _test_sources()
+        if path.startswith("folith/engine/"):
+            # 引擎模块经 core 间接被调，单靠 import 反查会漏（G-4）。
+            selected |= set(_engine_tests(path, sources))
+            continue
         references = _tests_referencing(path, sources)
         if len(references) >= HUB_REFERENCE_LIMIT or not references:
             selected |= set(area or DEFAULT_AREA)
