@@ -948,10 +948,21 @@ class ProvenanceLedger:
       run is live) must call :meth:`note_mutation`.  Tracked entries are
       re-verified on every select as a second line of defence, and a rebuild
       costs one ``O(offset)`` pass -- never a wrong answer.
+
+    **Threading.**  ``translate_stage`` creates one ledger per stage and the
+    review payload -- which calls :meth:`select` -- runs in a
+    ``ThreadPoolExecutor`` worker, so every method that touches ``_buckets`` or
+    ``_frontier`` takes ``self._lock``.  Without it two workers extending to
+    different offsets interleave ``_extend`` (one rebuilds while the other
+    appends) and a batch can be handed a previous-target window from a
+    different place in the document -- CX-57 measured a 1,500-segment lag and
+    out-of-range/duplicate segment ids on ``translation_concurrency=4``.
+    ``select`` is serialised end to end, so the returned window and the buckets
+    it came from cannot be split by another thread.
     """
 
     __slots__ = ("_pairs", "_capacity", "_buckets", "_frontier", "_stale",
-                 "last_scanned")
+                 "last_scanned", "_lock")
 
     def __init__(self, pairs: Sequence[Dict[str, Any]], *, capacity: int = 8):
         self._pairs = pairs
@@ -960,8 +971,11 @@ class ProvenanceLedger:
             [] for _ in TARGET_CONTEXT_LEVELS]
         self._frontier = 0
         self._stale = False
-        #: Items visited by the most recent :meth:`select` (its own work).
+        #: Items visited by the most recent :meth:`select` on this ledger.
+        #: Read only for a profiling counter; under concurrency it is the most
+        #: recent call from *any* worker, not necessarily this one's.
         self.last_scanned = 0
+        self._lock = threading.Lock()
 
     # -- maintenance -----------------------------------------------------
     @property
@@ -970,14 +984,15 @@ class ProvenanceLedger:
 
     def note_mutation(self, index: Optional[int] = None) -> None:
         """Declare that already-scanned provenance may have changed."""
-        if index is None:
-            self._stale = True
-            return
-        if isinstance(index, bool) or not isinstance(index, int):
-            self._stale = True
-            return
-        if index < self._frontier:
-            self._stale = True
+        with self._lock:
+            if index is None:
+                self._stale = True
+                return
+            if isinstance(index, bool) or not isinstance(index, int):
+                self._stale = True
+                return
+            if index < self._frontier:
+                self._stale = True
 
     def _rebuild(self) -> None:
         self._buckets = [[] for _ in TARGET_CONTEXT_LEVELS]
@@ -1034,7 +1049,16 @@ class ProvenanceLedger:
         Returns ``None`` when this ledger cannot answer for the requested shape
         (``limit`` above its tracked capacity, or a non-indexable pair list); the
         caller then falls back to the reference implementation.
+
+        Serialised with ``self._lock``: the buckets, the frontier, the
+        re-verification and the rendered window are one atomic step, so a worker
+        can never read a half-extended state.
         """
+        with self._lock:
+            return self._select_locked(before_index, limit)
+
+    def _select_locked(self, before_index: int,
+                       limit: int) -> Optional[List[Dict[str, Any]]]:
         limit = max(0, int(limit or 0))
         if limit == 0:
             self.last_scanned = 0

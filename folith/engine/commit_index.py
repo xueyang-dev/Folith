@@ -178,18 +178,26 @@ class FindingsBySegment:
         """Findings for ``segment_id``, in list order.
 
         ``upto`` bounds the answer to the first ``upto`` entries.
+
+        The index sync *and* the read happen under ``self._lock`` (#656 /
+        CX-57): the commit thread appends while review workers read, and a
+        lookup that ran outside the lock could see ``_index``/``_alt``
+        half-updated relative to ``_indexed``.
         """
-        self.sync()
-        findings = self._findings
-        positions = self._positions(segment_id)
-        if positions is None:
-            # A selector no index can hold (unhashable): answer by equality.
-            matcher = _matches_any if self._mode == KEY_MODE_ANY else _matches_first
-            positions = [position for position in range(self._indexed)
-                         if matcher(findings[position], segment_id)]
-        if upto is not None:
-            positions = [position for position in positions if position < upto]
-        return [findings[position] for position in positions]
+        with self._lock:
+            self._sync_locked()
+            findings = self._findings
+            positions = self._positions(segment_id)
+            if positions is None:
+                # A selector no index can hold (unhashable): answer by equality.
+                matcher = (_matches_any if self._mode == KEY_MODE_ANY
+                           else _matches_first)
+                positions = [position for position in range(self._indexed)
+                             if matcher(findings[position], segment_id)]
+            if upto is not None:
+                positions = [position for position in positions
+                             if position < upto]
+            return [findings[position] for position in positions]
 
     def _positions(self, segment_id: Any) -> Optional[List[int]]:
         if self._other:
