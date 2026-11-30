@@ -56,9 +56,14 @@ python3 scripts/review_defect_recall.py --label defect-live --repeat 3 \
 | Selective review, deterministic gate only (available, **not** default) | −100% | −100% | **would miss every serious finding** in the live corpus |
 | Selective review for already-reviewed TM content (safe subset) | −100% on TM batches | −100% on TM batches | none by construction |
 
-The production default stays `review_mode = always`. The gate ships as an
-opt-in policy with explicit provenance, because the false-negative evidence
-below does not support making it the default.
+The production default is `review_mode = risk_selective` (changed in #6711e722):
+the deterministic checks run on every batch, and the independent semantic
+reviewer only sees the batches those checks flag. Full review is still available
+per task with `review_mode = "always"` (API argument, or
+`state["pipeline_config"]["review_mode"]`), and the gate keeps explicit
+provenance either way. The false-negative evidence below is why the risk-routed
+mode is described to users as "flagged batches", never as "every segment"
+(#650).
 
 ---
 
@@ -224,8 +229,10 @@ Consequently, in `risk_selective` mode:
 * on the defect corpus it would skip **every batch carrying a review-only
   defect**: all 12 of them are invisible to the deterministic layer.
 
-**This is why `risk_selective` is not the production default.** The safe
-subset of the gate — skipping batches whose segments all came from
+**This is the measured cost of `risk_selective` as the production default**
+(the default changed in #6711e722 anyway): the gate is blind to review-only
+defects, so a task that needs them caught has to run `review_mode = "always"`.
+The safe subset of the gate — skipping batches whose segments all came from
 already-reviewed translation memory — is retained, because that content was
 independently reviewed when it was promoted.
 
@@ -268,8 +275,10 @@ otherwise skip
 ```
 
 Resolved from `review_mode` (API argument → `state["pipeline_config"]` →
-`state["review_mode"]`), defaulting to `always`; an unrecognised value falls back
-to `always` so configuration can never silently weaken review.
+`state["review_mode"]`), defaulting to `risk_selective`; an unrecognised value
+falls back to the default. The Thorough (学术增强 / 精细) preset resolves to the
+default, so its card copy says "batches the checks flag", not "every segment"
+(#650).
 
 | Policy | Review rate | Requests | Review input tokens | Serious findings missed |
 |---|---|---|---|---|
