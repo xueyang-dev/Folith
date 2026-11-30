@@ -108,6 +108,12 @@ def main(argv: list[str] | None = None) -> int:
                                       timeout=args.timeout)
                 code = proc.returncode
                 output = (proc.stdout or "") + (proc.stderr or "")
+                if args.native and code == 0 and (
+                        "received signal SIGSEGV" in output
+                        or "Fatal Python error: Segmentation fault" in output):
+                    # gdb -batch returns 0 even when the inferior segfaults;
+                    # the native log is the source of truth in native mode.
+                    code = -11
             except subprocess.TimeoutExpired as exc:
                 code = 124
                 def text(value) -> str:
