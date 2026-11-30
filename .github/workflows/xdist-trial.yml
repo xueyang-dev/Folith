@@ -11,6 +11,10 @@ name: xdist trial (manual, 0.8.5)
 # 结论只有「3 次都没有新增失败」才允许第 2 步用 xdist；否则继续 `run_regression.py`。
 on:
   workflow_dispatch:
+  # 引导用：GitHub 只允许手动派发**默认分支上存在**的 workflow，所以第一次跑
+  # 只能靠推这个分支来触发。除本分支以外不挂任何 push / PR，不影响别的作业。
+  push:
+    branches: [ci/0.8.5-xdist-trial]
 
 permissions:
   contents: read
