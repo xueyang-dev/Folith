@@ -2,12 +2,16 @@ name: PR Fast Checks
 
 # Tier 1. Every pull request gets one always-reported status, "PR Fast Checks",
 # which is the check to require in the main ruleset. Documentation-only PRs run
-# the tests that read docs/ and READMEs; code PRs run the complete Linux
-# regression (parallel, one isolated process per file), the shared Qt checks on
-# Windows and macOS, and the package smoke; persistence / recovery / migration /
-# locking / concurrency changes add the Windows risk regression. The full Python
-# matrix, the Windows full regression and the release builds run in Main Full
-# Regression and Release Validation.
+# the tests that read docs/ and READMEs; code PRs run **only the tests that touch
+# the changed code** (`scripts/ci_changes.py` selects them: the tests that import
+# the changed modules plus the always-on smoke and invariant tests), the shared Qt
+# checks on Windows and macOS, and the package smoke; persistence / recovery /
+# migration / locking / concurrency changes add the Windows risk regression.
+#
+# The complete regression does **not** run on pull requests any more: it lives in
+# Main Full Regression (every push to main, plus the nightly schedule, plus
+# Release Validation). A red main is fixed or reverted the same day — that is the
+# trade for a PR signal in minutes instead of ~39.
 on:
   pull_request:
 
@@ -30,6 +34,7 @@ jobs:
       risk: ${{ steps.classify.outputs.risk }}
       risk_tests: ${{ steps.classify.outputs.risk_tests }}
       docs_tests: ${{ steps.classify.outputs.docs_tests }}
+      tests: ${{ steps.classify.outputs.tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,14 +94,14 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    name: pytest (Linux, Python 3.11, full)
+    name: pytest (Linux, Python 3.11, PR tier)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # The full regression now takes ~39 min on this runner (5806 cases). At 40
-    # the job was being cancelled mid-run, so a green/red signal was impossible:
-    # a cancelled job is indistinguishable from a failing one in the gate.
-    timeout-minutes: 90
+    # The PR tier is the selected slice (a hub module such as core.py selects ~100
+    # of the 478 test files); the complete regression is ~39 min and now runs only
+    # on main and nightly. 60 leaves room for the slowest legitimate slice.
+    timeout-minutes: 60
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -109,13 +114,27 @@ jobs:
           python -c "import folith.academic_writer, folith.compliance, folith.thesis_constraints"
       - name: Check complete UI catalogs
         run: python scripts/check_ui_locales.py
-      - name: Run the complete regression
-        run: python scripts/run_regression.py -j 4 --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 --tsv pr-regression.tsv
+      - name: Run the tests this change touches (PR tier)
+        # -k is a list of file-name needles from scripts/ci_changes.py: the tests
+        # that import the changed modules, or the changed module's area when it is
+        # a hub (core.py) or nothing references it. Isolation is unchanged: one
+        # process per file, four at a time.
+        run: |
+          # 空 -k 会让 run_regression.py 跑全量，所以要显式兜底到冒烟集。
+          NEEDLES="${{ needs.changes.outputs.tests }}"
+          if [ -z "$NEEDLES" ]; then
+            NEEDLES="smoke,agents_rules,brand_regression,line_budget,ci_changes"
+          fi
+          echo "PR tier: $NEEDLES"
+          python scripts/run_regression.py -j 4 \
+            -k "$NEEDLES" \
+            --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 \
+            --tsv pr-regression.tsv
       - name: Upload regression diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: regression-linux
+          name: regression-linux-pr-tier
           path: |
             .regression-logs/
             pr-regression.tsv

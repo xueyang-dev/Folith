@@ -1,14 +1,23 @@
 name: Main Full Regression
 
-# Tier 2. Everything a merge to main must keep green, on every push to main and
-# as part of Release Validation (workflow_call): the complete regression on
-# Python 3.10/3.11/3.12 (Linux, parallel with per-file process isolation), the
-# complete Windows regression (serial: Windows QSettings live in the registry and
-# cannot be isolated per process), the shared Qt checks on macOS and the package
-# smoke. Nothing here is cancelled by a newer push.
+# Tier 2. Everything a merge to main must keep green, on every push to main, on
+# the nightly schedule and as part of Release Validation (workflow_call): the
+# complete regression on Python 3.10/3.11/3.12 (Linux, parallel with per-file
+# process isolation), the complete Windows regression (serial: Windows QSettings
+# live in the registry and cannot be isolated per process), the shared Qt checks
+# on macOS and the package smoke. Nothing here is cancelled by a newer push.
+#
+# Pull requests only run the slice that touches the changed code (PR Fast Checks,
+# tier 1). This workflow is the safety net for that trade: **a red run here is
+# fixed or reverted the same day** — it is the only place the whole suite runs
+# before a release.
 on:
   push:
     branches: [main]
+  schedule:
+    # Nightly, 03:10 UTC: one full Linux run even when main sat still, so a
+    # flake or an environment drift is seen before it blocks a release.
+    - cron: "10 3 * * *"
   workflow_dispatch:
   workflow_call:
 
