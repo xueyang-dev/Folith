@@ -20,6 +20,7 @@ import zipfile
 from pathlib import Path
 
 from folith import model_roles as _model_roles
+from folith.credential_files import CREDENTIAL_FILE_NAMES
 
 from folith.desktop import paths as desktop_paths
 
@@ -43,18 +44,17 @@ CACHE_ENTRIES = ("ocr_profile_cache", "translation_cache.json", "knowledge_cache
 #:   采样目录（summary.json 实测回显过密钥）。
 #: 锁文件与写到一半的临时文件照旧排除。
 EXPORT_EXCLUDED_NAMES = frozenset({
-    "provider_config.json",
-    "ocr_online_config.json",
+    *CREDENTIAL_FILE_NAMES,
     "failures.jsonl",
     "runtime_technical.log",
 })
 EXPORT_EXCLUDED_PARTS = frozenset({".performance"})
 EXPORT_EXCLUDED_PATTERNS = ("*-failure.json",)
-#: CX-11 §3：操作者常把凭据文件留成 ``.bak``/``.old`` 等副本。匹配锚定在两个
-#: 正式凭据文件名上（不匹配其它文件的任何副本后缀）。
-EXPORT_EXCLUDED_CREDENTIAL_PATTERNS = (
-    "provider_config.json.*", "ocr_online_config.json.*",
-)
+#: CX-11 §3：操作者常把凭据文件留成 ``.bak``/``.old`` 等副本。匹配锚定在
+#: :data:`folith.credential_files.CREDENTIAL_FILE_NAMES` 的正式文件名上
+#: （不匹配其它文件的任何副本后缀）。
+EXPORT_EXCLUDED_CREDENTIAL_PATTERNS = tuple(
+    f"{name}.*" for name in CREDENTIAL_FILE_NAMES)
 EXPORT_EXCLUDED_SUFFIXES = (".lock", ".tmp")
 _JOB_DIR = re.compile(r"^[0-9a-f]{16}$")
 
