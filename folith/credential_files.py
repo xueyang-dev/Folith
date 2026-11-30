@@ -8,6 +8,7 @@ Adding another credential file means adding it here once.
 """
 from __future__ import annotations
 
+import os
 from fnmatch import fnmatchcase
 
 PROVIDER_CONFIG_FILE = "provider_config.json"
@@ -29,5 +30,9 @@ def is_credential_name(name: str) -> bool:
     ``shutil.copy2`` never carries a Windows DACL, so an imported copy would
     inherit whatever ACL its new parent grants.
     """
-    return (name in CREDENTIAL_FILE_NAMES
-            or any(fnmatchcase(name, pattern) for pattern in CREDENTIAL_COPY_PATTERNS))
+    # Windows filesystems are case-insensitive: keep the old backup-side
+    # fnmatch.fnmatch behaviour there, without changing POSIX semantics.
+    probe = name.lower() if os.name == "nt" else name
+    return (probe in CREDENTIAL_FILE_NAMES
+            or any(fnmatchcase(probe, pattern)
+                   for pattern in CREDENTIAL_COPY_PATTERNS))
