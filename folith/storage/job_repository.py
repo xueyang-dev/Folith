@@ -31,7 +31,7 @@ from folith.storage.atomic_file import read_shared_text, replace_file, stat_shar
 # load replays it: without it, a journal append between two snapshots would be
 # invisible to every reader until the next snapshot.
 _STATE_CACHE: collections.OrderedDict[Tuple[str, int, int, int, int], Dict[str, Any]] = collections.OrderedDict()
-_STATE_CACHE_MAX_ENTRIES = 256
+_STATE_CACHE_MAX_ENTRIES = 64
 # The normalized state and its replay position have the same lifetime. A file
 # identity change or a new snapshot requires a cold load, never a suffix read.
 _STATE_REPLAY = {}
