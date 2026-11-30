@@ -109,6 +109,7 @@ import datetime
 import os
 import subprocess
 import sys
+import uuid
 import threading
 import time
 from dataclasses import dataclass
@@ -1109,7 +1110,7 @@ def _preflight(job_id: str) -> str:
     return ""
 
 
-def publish_starting_status(job_id: str) -> bool:
+def publish_starting_status(job_id: str, *, launch_token: str = "") -> bool:
     """Say "starting" from *this* process, before the child can say anything.
 
     The child cannot write a status until it has imported `core` (~0.65-1.0 s,
@@ -1124,7 +1125,20 @@ def publish_starting_status(job_id: str) -> bool:
     is invisible.
     """
     try:
-        _core().update_runtime_state(
+        core = _core()
+        if launch_token:
+            # 0.8.5 (B2): the launch generation is written in the same locked
+            # transition that publishes `queued`.  It must be strict: the token is
+            # what lets the child adopt *this* run instead of a stale one, and
+            # what stops an older launch from overwriting it afterwards.
+            result = core.apply_runtime_transition(
+                "launch", job_id=job_id, actor="supervisor",
+                incoming_token=launch_token, evidence=core.OWNER_RELEASED,
+                status="queued", phase="starting", phase_label="准备中",
+                event="正在启动后台引擎进程", event_name="engine_starting",
+                event_visibility="technical", event_category="orchestration")
+            return result.ok
+        core.update_runtime_state(
             job_id, on_timeout="skip", status="queued", phase="starting",
             phase_label="准备中",
             event="正在启动后台引擎进程", event_name="engine_starting",
@@ -1180,14 +1194,27 @@ def start_engine(job_id: str, *, mode: str, connection: ConnectionSpec,
     sup = EngineSupervisor(
         job_id, proc, token=token, command=command, data_dir=data_dir,
         log_dir=log_dir, secrets=_secrets_in(connection))
+    # 0.8.5 (B2): one token per launch.  It reaches the child on the start line so
+    # the child can adopt *its own* generation and refuse a stale one.
+    launch_token = f"launch-{job_id}-{uuid.uuid4().hex}"
     line = engine_protocol.encode_start_request(
-        job_id, connection, mode=mode, filename=filename)
+        job_id, connection, mode=mode, filename=filename,
+        launch_token=launch_token)
     # The child owns every later status; this one is Ours so Start has feedback
     # within a second instead of after the child's cold start (G-E item 4).  It
     # must land *before* the start line: a child that fails instantly publishes
     # its own terminal state, and writing "starting" afterwards would overwrite
     # the truth with a status that never happened.
-    publish_starting_status(job_id)
+    published = publish_starting_status(job_id, launch_token=launch_token)
+    if not published:
+        # A-114: registration that did not land must not send the start line; the
+        # caller retries instead of running a child nobody recorded.
+        sup.abandon()
+        try:
+            core.release_engine_owner(job_id, token)
+        except Exception:  # noqa: BLE001
+            pass
+        return EngineOutcome(False, "未能登记本次启动，请重试。")
     if not sup.send_line(line):
         sup.abandon()
         try:

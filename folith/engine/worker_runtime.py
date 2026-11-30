@@ -65,7 +65,8 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         # left to honour them, so it must not clear them.
         core.apply_runtime_transition(
             "adopt", job_id=job_id, actor="worker",
-            incoming_token=(queued.get("launch") or {}).get("token"),
+            incoming_token=(getattr(threading.current_thread(), "launch_token", None)
+                            or (queued.get("launch") or {}).get("token")),
             worker_id=getattr(threading.current_thread(), "worker_id", None),
             status="running", phase="running",
             phase_label="已恢复 · 正在执行" if queued.get("resume_request_id")
@@ -299,7 +300,7 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
 
 def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None,
                      resume_request_id=None, *, segment_operation=None,
-                     launch_prepared=False):
+                     launch_prepared=False, launch_token=""):
     """Start one resumable pipeline worker; repeated UI reruns are idempotent.
 
     ``launch_prepared`` is set only by the engine child
@@ -419,6 +420,10 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                       segment_operation),
                 name=f"folith-{job_id}", daemon=True)
             worker.worker_id = worker_id
+            # 0.8.5 (B2): the generation this child was launched for.  The worker
+            # adopts *this* token, so a start line that raced a newer launch
+            # cannot take over the newer one.
+            worker.launch_token = launch_token or None
             worker.execution_lock = execution_lock
             core._RUNTIME_WORKERS[job_id] = worker
             worker.start()
@@ -449,7 +454,8 @@ def start_segment_worker(job_id, kind, indexes, *, base_url=None, **kwargs):
 
 
 def resume_job(job_id, filename, pipeline_kwargs, base_url=None,
-               resume_request_id=None, *, launch_prepared=False):
+               resume_request_id=None, *, launch_prepared=False,
+               launch_token=""):
     """Idempotently request resume and publish the transition before worker start.
 
     ``launch_prepared`` has the same meaning as in :func:`start_job_worker`: an
@@ -486,7 +492,8 @@ def resume_job(job_id, filename, pipeline_kwargs, base_url=None,
             pipeline_kwargs["enable_report"] = True
         return core.start_job_worker(
             job_id, filename, None, pipeline_kwargs, base_url=base_url,
-            resume_request_id=request_id, launch_prepared=launch_prepared)
+            resume_request_id=request_id, launch_prepared=launch_prepared,
+            launch_token=launch_token)
 
 
 def is_job_worker_alive(job_id):
