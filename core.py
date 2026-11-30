@@ -1007,6 +1007,7 @@ from folith.engine.document_export import (  # noqa: F401  (re-export: core keep
     translations_to_pdf,
     translations_to_word,
 )
+from folith.engine import commit_index as _commit_index  # #656: incremental commit-path indexes
 from folith.engine import reasoning_catalog as _reasoning_catalog  # noqa: F401  (#540: dispatch + unified level field)
 from folith.engine.redaction import redact_error_text  # CX-06 §3: model errors are redacted before they persist
 from folith.engine.llm_provider import (  # noqa: F401  (re-export: core keeps its public surface)
@@ -6399,6 +6400,25 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     section_digests = state.get("section_digests") or []
     document_synopsis = state.get("document_synopsis") or {}
 
+    # #656: the commit path and the review-input builder used to re-derive the
+    # same whole-document facts per batch.  Both indices are created here, after
+    # the resume truncation above, and are bound to the lists that live for the
+    # rest of the stage:
+    #   * ``_findings_index`` answers "findings for this segment" in O(1) instead
+    #     of scanning every accumulated finding for every pair in the batch;
+    #   * ``_provenance_ledger`` classifies each committed pair once instead of
+    #     re-walking the whole prefix per batch.
+    # See docs/evidence/0.8.5-656-commit-path.md.
+    _findings_index = _commit_index.FindingsBySegment(findings_all)
+    # The evidence surface asks "either field names this segment", which is not
+    # the commit path's question, so it gets its own incremental index rather
+    # than a per-call rebuild.
+    _evidence_findings_index = _commit_index.FindingsBySegment(
+        findings_all, mode=_commit_index.KEY_MODE_ANY)
+    _provenance_ledger = _context.ProvenanceLedger(pairs)
+    # Casefolded "forms the project already knows" for the knowledge trigger.
+    _knowledge_known_forms = _commit_index.KnownFormsIndex(glossary)
+
     offsets = []
     _cur_offset = 0
     for b in batches:
@@ -7694,10 +7714,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 if segment_id > 0 else None)
                     next_src = (paras[segment_id + 1].replace('\n', ' ')
                                 if segment_id + 1 < len(paras) else None)
-                    seg_findings = [
-                        f for f in findings_all
-                        if f.get("segment_id", f.get("segment_index")) == segment_id
-                    ]
+                    seg_findings = _findings_index.by_segment(segment_id)
                     if not p.get("from_tm"):
                         if review_skipped:
                             # Not independently reviewed: explicit, and never
@@ -7746,6 +7763,40 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 if _norm and _norm not in tm_norm_index:
                                     tm_norm_index[_norm] = _key
                         stats["reviewed_segments"] += 1
+
+        # #99: accumulate the terminology evidence this batch already produced
+        # and prepare suggestions for earlier segments.  Pure local work, no
+        # model call; it never writes pairs, review state or findings.  #656 runs
+        # it inside the state commit, after the pairs land and before the journal
+        # record is built, so the evidence travels with the batch delta instead
+        # of forcing a full snapshot.
+        def _observe_retrospective():
+            with _critical_path.phase("commit_retrospective_suggestions") as _retro_sink:
+                _evidence_key = _retrospective.EVIDENCE_KEY
+                _suggestions_key = _retrospective.SUGGESTIONS_KEY
+                _before_evidence = len(state.get(_evidence_key) or [])
+                _before_suggestions = len(state.get(_suggestions_key) or [])
+                _retro_counts = _retrospective.observe_batch(
+                    state, findings=_batch_conflict_findings,
+                    pairs=state.get("pairs") or [], glossary=glossary, batch=bi,
+                    sections=sections)
+                _retro_sink.traversed(len(_batch_conflict_findings))
+                state["retrospective_stats"] = _retro_counts
+                _after_evidence = len(state.get(_evidence_key) or [])
+                _after_suggestions = len(state.get(_suggestions_key) or [])
+                _pure_append = (
+                    _after_evidence - _before_evidence
+                    == _retro_counts.get("evidence_added")
+                    and _after_suggestions - _before_suggestions
+                    == _retro_counts.get("suggestions_added"))
+                if _pure_append:
+                    return False
+                # Bounded-cap pruning rewrote the list; describe nothing and let
+                # the commit take an authoritative snapshot for this batch.
+                if _journal_before is not None:
+                    _journal_before["len"][_evidence_key] = _after_evidence
+                    _journal_before["len"][_suggestions_key] = _after_suggestions
+                return True
 
         _translation_runtime("state_commit", f"正在写入第 {bi + 1} 批译文")
         _snapshot_taken_before = _snapshot_stats["taken"]
