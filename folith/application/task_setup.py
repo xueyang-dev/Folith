@@ -99,6 +99,10 @@ STRATEGY_PRESET_LABELS: Dict[str, str] = {
 #: * 快速     — no document profile, no term extraction, no review;
 #: * 标准     — document profile + term extraction, still no review pass;
 #: * 学术增强 — adds the review pass and locks the confirmed terminology.
+#:   The pass is **risk-routed** (:data:`review_gate.REVIEW_MODE_RISK_SELECTIVE`
+#:   is the runtime default): the deterministic checks run on every batch and the
+#:   independent semantic reviewer only sees the batches they flag.  The summary
+#:   must say that, not "every segment is reviewed" (#650).
 #:
 #: The Streamlit wizard renders its own, longer card copy
 #: (``app.py:_preset_card_html``, with expectation / workflow / trade-off
@@ -106,7 +110,7 @@ STRATEGY_PRESET_LABELS: Dict[str, str] = {
 STRATEGY_PRESET_SUMMARIES: Dict[str, str] = {
     "快速": "只翻译，适合先看个大概或内部阅读",
     "标准": "加文档画像与术语识别，适合正式翻译",
-    "学术增强": "每一段再由模型独立审校，并锁定已确认术语",
+    "学术增强": "规则检查后，被判为有风险的批次再由模型独立审校，并锁定已确认术语",
 }
 
 #: Batch strategy: a bigger batch means fewer calls (faster) but a higher risk
