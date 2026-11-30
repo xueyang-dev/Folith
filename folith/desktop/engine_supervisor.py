@@ -410,10 +410,16 @@ class EngineSupervisor:
 
     def __init__(self, job_id: str, proc: "subprocess.Popen", *, token: str,
                  command: List[str], data_dir: Path, log_dir: Path,
-                 secrets: Tuple[str, ...] = ()) -> None:
+                 secrets: Tuple[str, ...] = (),
+                 launch_token: str = "") -> None:
         self.job_id = job_id
         self.proc = proc
         self.token = token
+        #: 0.8.5 (B2): the launch generation this monitor speaks for.  Its terminal
+        #: write is guarded by it, so a monitor that outlived its generation cannot
+        #: overwrite a newer launch's terminal (CX-26's rule, applied to the
+        #: monitor instead of only to the abort tail).
+        self._end_launch_token = launch_token
         self.command = list(command)
         self.data_dir = Path(data_dir)
         self.log_dir = Path(log_dir)
@@ -924,6 +930,7 @@ class EngineSupervisor:
             # ``cancelling``).  With it the write raises instead, and ``_watch``
             # retries within TERMINAL_EVIDENCE_BUDGET_SECONDS and records the loss.
             require_replace=True,
+            expect_launch_token=self._end_launch_token or None,
             status="interrupted", phase="interrupted",
             phase_label=message, cancel_requested=cancel_requested,
             exit_requested=exit_requested,
@@ -1191,12 +1198,14 @@ def start_engine(job_id: str, *, mode: str, connection: ConnectionSpec,
         token = core.register_engine_owner(job_id, pid=proc.pid)
     except Exception:  # noqa: BLE001 - liveness falls back to the lease on disk
         token = ""
+    # 0.8.5 (B2): one token per launch.  It reaches the child on the start line so
+    # the child can adopt *its own* generation and refuse a stale one, and it
+    # guards this monitor's own terminal write.
+    launch_token = f"launch-{job_id}-{uuid.uuid4().hex}"
     sup = EngineSupervisor(
         job_id, proc, token=token, command=command, data_dir=data_dir,
-        log_dir=log_dir, secrets=_secrets_in(connection))
-    # 0.8.5 (B2): one token per launch.  It reaches the child on the start line so
-    # the child can adopt *its own* generation and refuse a stale one.
-    launch_token = f"launch-{job_id}-{uuid.uuid4().hex}"
+        log_dir=log_dir, secrets=_secrets_in(connection),
+        launch_token=launch_token)
     line = engine_protocol.encode_start_request(
         job_id, connection, mode=mode, filename=filename,
         launch_token=launch_token)
