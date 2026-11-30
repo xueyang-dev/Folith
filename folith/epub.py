@@ -1211,42 +1211,26 @@ def _join_targets(values: list[str]) -> str:
 
 
 def _visible_group_target(group: dict, hidden_refs: set) -> tuple[str, bool]:
-    """The part of a merged group's translation that belongs to visible refs.
+    """The translation of a group that has visible source refs, or a refusal.
 
-    A merge joins the merged items with a newline and keeps every source ref, so
-    the visible part can be recovered only when the merge is *demonstrably*
-    one-line-per-ref.  The basis is the pair itself: the merged **source** must
-    split into the same number of lines as the refs, and every target in the group
-    must split into that same number.  A hidden item that spans two source lines
-    next to an untranslated visible neighbour therefore fails the check instead of
-    having its second line shown as the neighbour's text (CX-47).
+    A merge can join a hidden directory item and its visible neighbour into one
+    pair, with both refs and one translation.  There is no reliable way to tell
+    which part of that translation belongs to which ref: line counts agree by
+    coincidence in both directions (a two-line hidden item next to an untranslated
+    neighbour looked identical to a one-line-per-ref merge, CX-47/CX-48).  So this
+    no longer splits anything.  A group that mixes hidden and visible refs gives
+    back ``("", False)``; the caller emits an export note, counts it, and never
+    links to it.  Hidden text is therefore never re-shown, and a visible
+    translation that cannot be attributed is reported rather than silently
+    dropped or guessed at.
 
-    When the correspondence does not hold, the caller does not guess: it emits an
-    export note, so hidden text is never re-shown and the visible translation is
-    never silently dropped (#627 / CX-44 / CX-47).
+    Per-ref recovery is deferred until the merge records attribution itself (see
+    the PR description); all-visible groups render exactly as before.
     """
     refs = list(group["refs"])
-    if not any(ref in hidden_refs for ref in refs):
-        return _join_targets(group["targets"]), True
-    if len(refs) < 2 or not group["targets"]:
+    if any(ref in hidden_refs for ref in refs):
         return "", False
-    source_lines = _text(str(group.get("source") or "")).split("\n")
-    if len(source_lines) != len(refs):
-        return "", False
-    visible = [index for index, ref in enumerate(refs) if ref not in hidden_refs]
-    pieces: list[list[str]] = []
-    for target in group["targets"]:
-        lines = _text(target).split("\n")
-        if len(lines) != len(refs):
-            return "", False
-        pieces.append(lines)
-    picked = []
-    for index in visible:
-        for parts in pieces:
-            piece = parts[index].strip()
-            if piece:
-                picked.append(piece)
-    return _join_targets(picked), True
+    return _join_targets(group["targets"]), True
 
 
 def _markup(value: Any) -> str:

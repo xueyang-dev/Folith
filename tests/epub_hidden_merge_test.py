@@ -87,17 +87,32 @@ HIDDEN_BODY = """<h1 id="ch1">Chapter One</h1>
 HIDDEN_CSS = ".gone { display: none; }"
 
 
-def test_a_mixed_hidden_group_shows_only_the_visible_translation():
+def test_a_mixed_hidden_group_is_not_output_at_all():
+    """混合组的译文不再按行数猜归属：整组不输出，只给提示并计数。"""
     source = _epub([{"href": "c1.xhtml", "body": HIDDEN_BODY, "stylesheet": "book.css"}],
                    stylesheets={"book.css": HIDDEN_CSS})
-    # 合并操作：一个 pair，refs = [隐藏段, 可见段]，译文用换行拼接。
     merged = {"source": "SECRET HIDDEN PARAGRAPH\nVisible paragraph after the hidden one.",
               "target": "隐藏的译文\n可见的译文", SOURCE_REFS: (1, 2)}
     data, report = build_translation_epub(_state([merged]), source)
     text = _xhtml_texts(data)
-    assert "可见的译文" in text
-    assert "隐藏的译文" not in text, "隐藏目录项的译文不能重新显示出来"
-    assert report["mixed_hidden_group_count"] == 0
+    assert "隐藏的译文" not in text, "隐藏目录项的译文不能显示"
+    assert "可见的译文" not in text, "无法可信归属时不猜，整组不输出"
+    assert "无法保真拆分" in text
+    assert report["mixed_hidden_group_count"] == 1
+
+
+def test_a_one_line_hidden_source_with_two_line_target_never_leaks_line_two():
+    """CX-48 反例：隐藏段原文一行、译文两行，相邻可见段译文为空——不能露出第二行。"""
+    source = _epub([{"href": "c1.xhtml", "body": HIDDEN_BODY, "stylesheet": "book.css"}],
+                   stylesheets={"book.css": HIDDEN_CSS})
+    merged = {"source": "SECRET HIDDEN PARAGRAPH\nVisible paragraph after the hidden one.",
+              "target": "隐藏第一行\n隐藏第二行", SOURCE_REFS: (1, 2)}
+    data, report = build_translation_epub(_state([merged]), source)
+    text = _xhtml_texts(data)
+    assert "隐藏第一行" not in text
+    assert "隐藏第二行" not in text, "隐藏段的第二行不能当成可见段的译文"
+    assert "无法保真拆分" in text
+    assert report["mixed_hidden_group_count"] == 1
 
 
 def test_an_unsplittable_mixed_group_says_so_instead_of_showing_hidden_text():
@@ -227,3 +242,31 @@ def test_a_container_with_only_hidden_paragraphs_does_not_jump_outside():
     data, report = build_translation_epub(_state(pairs), source)
     assert report["linked_toc_count"] == 0, report
     assert "无关章节" in _xhtml_texts(data)
+
+
+def test_a_directory_entry_that_points_into_a_mixed_group_is_not_linked():
+    """多 ref 目录条目真正指向混合组：不生成链接，但给出提示并计数。"""
+    # 目录条目用显式 href 指向章节里带 id 的可见段（混合组的第二行），
+    # 这样链接目的地就是那个不会输出译文的组。
+    toc = '<ul><li><a href="c1.xhtml#p4">Visible paragraph.</a></li></ul>'
+    chapter = ("""<h2 id="ch1">Visible chapter heading</h2>
+<p class="gone">SECRET HIDDEN PARAGRAPH</p>
+<p id="p4">Visible paragraph.</p>""")
+    source = _epub([
+        {"href": "toc.xhtml", "body": toc},
+        {"href": "c1.xhtml", "body": chapter, "stylesheet": "book.css"},
+    ], stylesheets={"book.css": HIDDEN_CSS})
+    # 段落顺序：目录条目 0，章节标题 1，隐藏段 2，可见正文 3。
+    merged = {"source": "SECRET HIDDEN PARAGRAPH\nVisible paragraph.",
+              "target": "隐藏的译文\n可见正文", SOURCE_REFS: (2, 3)}
+    pairs = [
+        {"source": "Visible paragraph.", "target": "目录条目", SOURCE_REFS: (0,)},
+        {"source": "Visible chapter heading", "target": "第一章标题", SOURCE_REFS: (1,)},
+        merged,
+    ]
+    data, report = build_translation_epub(_state(pairs), source)
+    assert report["mixed_hidden_group_count"] == 1
+    assert report["linked_toc_count"] == 0, "不输出译文的组不能成为链接目标"
+    text = _xhtml_texts(data)
+    assert "隐藏的译文" not in text
+    assert "无法保真拆分" in text
