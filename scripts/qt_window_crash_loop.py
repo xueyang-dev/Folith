@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
                              "to the round log (needs gdb on the runner)")
     parser.add_argument("--log-prefix", default="qt-window-crash-loop",
                         help="basename for per-round logs and the TSV summary")
+    parser.add_argument("--lifetime", action="store_true",
+                        help="enable the object-lifetime pytest plugin (Qt messages, "
+                             "wrapper validity, stale candidates)")
     args = parser.parse_args(argv)
 
     nodes: list[str] = []
@@ -79,8 +82,14 @@ def main(argv: list[str] | None = None) -> int:
                 XDG_DATA_HOME=str(home / ".local/share"),
                 XDG_CACHE_HOME=str(home / ".cache"),
             )
+            if args.lifetime:
+                env["PYTHONPATH"] = os.pathsep.join(
+                    [str(ROOT / "scripts"), env.get("PYTHONPATH", "")])
+                env["FOLITH_LIFETIME_OUT"] = str(
+                    LOGS / f"{args.log_prefix}-lifetime-round-{round_no:03d}.jsonl")
             command = [sys.executable, "-X", "faulthandler", "-m", "pytest",
                        *targets, "-q", "--no-header", "-p", "no:cacheprovider",
+                       *(["-p", "qt_object_lifetime_probe"] if args.lifetime else []),
                        "--basetemp", str(base / "pytest-base")]
             if args.native:
                 # gdb prints Python's faulthandler output too (it is written to

@@ -70,11 +70,12 @@ jobs:
           ROUNDS: ${{ inputs.rounds || '30' }}
           NATIVE_ARGS: ${{ inputs.native == '1' && '--native' || '' }}
           LOG_PREFIX: ${{ inputs.native == '1' && 'qt-window-native-loop' || 'qt-window-crash-loop' }}
+          LIFETIME_ARGS: ${{ inputs.native == '1' && '--lifetime' || '' }}
         run: >-
           python scripts/qt_window_crash_loop.py
           --rounds "$ROUNDS"
           --nodes-file shard-1-nodes.txt
-          --log-prefix "$LOG_PREFIX" $NATIVE_ARGS
+          --log-prefix "$LOG_PREFIX" $NATIVE_ARGS $LIFETIME_ARGS
       - name: Upload crash-loop evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,6 +88,8 @@ jobs:
             .regression-logs/qt-window-native-loop.tsv
             .regression-logs/qt-object-lifetime.jsonl
             .regression-logs/qt-object-lifetime.native.txt
+            .regression-logs/*lifetime-round-*.jsonl
+            .regression-logs/*lifetime-round-*.native.txt
             shard-1-nodes.txt
           include-hidden-files: true
           if-no-files-found: warn
