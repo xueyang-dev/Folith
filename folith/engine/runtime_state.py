@@ -378,3 +378,92 @@ def apply_runtime_transition(transition, *, job_id, actor=None, **changes):
     raise NotImplementedError(
         "apply_runtime_transition: B1 installs the skeleton only; transitions "
         "are wired in B2-B4 (see docs/design/0.8.5-runtime-state-machine.md)")
+
+
+# --- B2: the three rules CX-43 required before wiring ------------------------
+#
+# CX-43 blocked B2 until three start/stop rules were "defined for real":
+# generation qualification, cold-start stop bits, and the owner-cleanup receipt.
+# They are pure decisions here — no I/O, no locking — so they can be tested
+# exhaustively before any production caller is switched over.
+
+def qualify_generation(current, *, incoming_token, evidence):
+    """May a launch with ``incoming_token`` replace the recorded generation?
+
+    ``evidence`` is what the caller can prove right now: one of
+    :data:`OWNER_ALIVE`, :data:`OWNER_RELEASED`, :data:`OWNER_UNKNOWN`.
+    A user's request (resume/retry) is **not** evidence that the old executor is
+    gone: the persisted terminal can be written before the execution lock is
+    released (CX-43 §2 rule 1).
+    """
+    if not isinstance(current, dict):
+        return TransitionResult.COMMITTED  # nothing to replace
+    recorded = (current.get("launch") or {}).get("token") or ""
+    if recorded and str(recorded) == str(incoming_token or ""):
+        # The same generation: a replay, not a replacement.
+        return TransitionResult.SATISFIED
+    if recorded and evidence == OWNER_ALIVE:
+        # Somebody is still executing this run; a fresh token would orphan it.
+        return TransitionResult.SUPERSEDED
+    if evidence == OWNER_UNKNOWN:
+        # Cannot prove the old executor is gone: retry later, never guess.
+        return TransitionResult.INDETERMINATE
+    return TransitionResult.COMMITTED  # no record, or provably released
+
+
+def preserve_cold_start_stops(current, *, incoming_token):
+    """The stop bits a same-generation takeover must carry over (CX-43 §2 rule 2).
+
+    Between the parent's liveness check and the child's takeover the user can
+    write ``pausing``/``cancelling`` for this very generation.  The child must
+    keep those requests (it is the only one left to honour them) instead of
+    clearing them together with the previous run's leftovers.
+    """
+    if not isinstance(current, dict):
+        return {}
+    recorded = (current.get("launch") or {}).get("token") or ""
+    if not recorded or str(recorded) != str(incoming_token or ""):
+        return {}
+    kept = {}
+    for bit in ("pause_requested", "cancel_requested", "exit_requested"):
+        if current.get(bit):
+            kept[bit] = True
+    return kept
+
+
+def takeover_is_first_binding(current, *, incoming_token, worker_id):
+    """True for a first takeover, False for a same-generation replay.
+
+    CX-43 §2 rule 2: "same token" alone must not be treated as a replay — that
+    leaves the child's own ``queued`` uncommitted.  Only a *different* bound
+    worker may not sneak in as either a replay or a first takeover.
+    """
+    if not isinstance(current, dict):
+        return True
+    bound = str((current.get("worker") or {}).get("worker_id") or "")
+    # Only an *unbound* generation can be bound for the first time.  A worker id
+    # already recorded — mine (a replay) or another's (a foreign generation) —
+    # is not a first binding either way.
+    return not bound
+
+
+def owner_clear_receipt(current):
+    """Whether clearing the owner block is a real write or already satisfied.
+
+    CX-43 §2 rule 3: when the block still carries a pid/id/lease, cleaning it is
+    a genuine write and must be committed or reported failed — only an already
+    clean block is ``SATISFIED``.
+    """
+    if not isinstance(current, dict):
+        return TransitionResult(TransitionResult.COMMITTED, reason="no_state")
+    worker = current.get("worker") or {}
+    dirty = bool(worker.get("owner_pid") or worker.get("worker_id")
+                 or worker.get("lease_expires_at"))
+    outcome = (TransitionResult.COMMITTED if dirty else TransitionResult.SATISFIED)
+    return TransitionResult(outcome, reason="owner_block_dirty" if dirty else "owner_block_clean")
+
+
+#: Evidence strengths for :func:`qualify_generation`.
+OWNER_ALIVE = "alive"        # a thread/child/pid proves someone is executing
+OWNER_RELEASED = "released"  # the generation is provably finished
+OWNER_UNKNOWN = "unknown"    # the probe failed; "unknown" is NOT "released"
