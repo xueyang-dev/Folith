@@ -599,6 +599,217 @@ def extract_auto_terms_v2(
     return entries, warnings
 
 
+# ---------------- 整段多模式匹配器（相关术语选择热路径）----------------
+#
+# `select_glossary_for_segments` 的旧形状是 G×S 次 `entry_matches()`：每条术语对每个
+# 段落各编译/查找一次模式。这里改成**按术语表 revision 缓存的前缀树匹配器**：
+# 一次扫描一个段落，同时找出该段出现的所有术语；编译成本按 revision 摊薄。
+#
+# 等价性由构造保证，而不是靠近似：
+# - CJK / 字面词（含 CJK 字符的术语）：前缀树逐字符精确走，`re.IGNORECASE` 不参与，
+#   与 `term_matches` 的「子串即命中」完全一致；
+# - ASCII / 混合词：前缀树节点按 term 字符存储，文本字符到 term 字符的跳转表由
+#   `re.compile(re.escape(term_char), re.IGNORECASE).fullmatch(text_char)` 逐字符判定，
+#   因此 IGNORECASE 的 Unicode 特例（İ/ı、ſ、µ、K…）也逐一复现；
+#   命中后再按 `[A-Za-z0-9_]` 做词边界校验，与 `_term_pattern` 的 lookaround 相同。
+
+
+# IGNORECASE 下 `[A-Za-z0-9_]` 还会匹配 İ/ı/ſ/K 等 Unicode 特例，直接用
+# re.fullmatch 判定才能与 `_term_pattern` 的 lookaround 逐字符一致。
+_WORD_BOUNDARY_CHAR = re.compile(r"[A-Za-z0-9_]", re.IGNORECASE)
+
+
+def _is_word_char(ch: str) -> bool:
+    """与 `_term_pattern` 的 `[A-Za-z0-9_]`（IGNORECASE）完全一致。"""
+    return bool(ch) and _WORD_BOUNDARY_CHAR.fullmatch(ch) is not None
+
+
+#: 前缀树节点：字符边与终止词形分开存，术语里的字面 `#`（如 C#）不会与终止标记冲突。
+class _TrieNode:
+    __slots__ = ("children", "ends")
+
+    def __init__(self) -> None:
+        self.children: Dict[str, "_TrieNode"] = {}
+        self.ends: set = set()
+
+
+class _SegmentMatcher:
+    """一张术语表的多模式前缀树：每个段落扫一遍即可得到全部命中的词形。
+
+    只缓存**词形**到节点的映射，不缓存 entry 下标：调用方用自己的当前条目把
+    命中的词形解释成 entry，因此下标/行位置/条目结构变化都不会串用结果。
+    """
+
+    __slots__ = ("revision", "_word_root", "_plain_root",
+                 "_word_chars", "_aliases", "_transitions")
+
+    def __init__(self, revision: str, terms: Iterable[str]):
+        self.revision = revision
+        self._word_root = _TrieNode()
+        self._plain_root = _TrieNode()
+        word_chars: set = set()
+        for term in terms:
+            root = self._plain_root if _CJK_RE.search(term) else self._word_root
+            node = root
+            for ch in term:
+                if root is self._word_root:
+                    word_chars.add(ch)
+                node = node.children.setdefault(ch, _TrieNode())
+            node.ends.add(term)
+        self._word_chars = tuple(word_chars)
+        self._aliases: Dict[str, Tuple[str, ...]] = {}
+        # (id(node), text_char) -> 下一步的活跃节点及其终结词形；把别名展开结果
+        # 记忆化后，第二次及以后扫描每个字符只做一次 dict 查找。
+        self._transitions: Dict[Tuple[int, str], Tuple[List[_TrieNode], set]] = {}
+
+    def _step(self, node: _TrieNode, ch: str, *, word: bool):
+        key = (id(node), ch)
+        cached = self._transitions.get(key)
+        if cached is not None:
+            return cached
+        children: List[_TrieNode] = []
+        ends: set = set()
+        if word:
+            for term_ch in self._alias_chars(ch):
+                child = node.children.get(term_ch)
+                if child is not None:
+                    children.append(child)
+                    ends.update(child.ends)
+        else:
+            child = node.children.get(ch)
+            if child is not None:
+                children.append(child)
+                ends.update(child.ends)
+        result = (children, ends)
+        self._transitions[key] = result
+        return result
+
+    def _alias_chars(self, ch: str) -> Tuple[str, ...]:
+        """此文本字符在 IGNORECASE 下可对应哪些 term 字符（逐字符精确判定）。"""
+        cached = self._aliases.get(ch)
+        if cached is None:
+            cached = tuple(
+                term_ch for term_ch in self._word_chars
+                if term_ch == ch or
+                re.compile(re.escape(term_ch), re.IGNORECASE).fullmatch(ch)
+            )
+            self._aliases[ch] = cached
+        return cached
+
+    def matching_terms(self, text: str) -> set:
+        """返回该段命中的**词形**集合（与 entry 下标/条目结构无关）。"""
+        hits: set = set()
+        if not text:
+            return hits
+        n = len(text)
+        plain_root = self._plain_root
+        word_root = self._word_root
+        for i in range(n):
+            # CJK / 字面词：精确字符逐字走，无边界、无大小写折叠。
+            active = [plain_root]
+            for j in range(i, n):
+                next_active = []
+                for node in active:
+                    children, ends = self._step(node, text[j], word=False)
+                    if ends:
+                        hits.update(ends)
+                    next_active.extend(children)
+                if not next_active:
+                    break
+                active = next_active
+            # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界。
+            # 一个文本字符可能同时对应多个 term 字符（如 ſ/s/S），并行维护
+            # 当前活跃节点集合，不能只取第一个命中的分支。
+            active = [word_root]
+            left_ok = i == 0 or not _is_word_char(text[i - 1])
+            for j in range(i, n):
+                next_active = []
+                for node in active:
+                    children, ends = self._step(node, text[j], word=True)
+                    if ends and left_ok and (j + 1 >= n or not _is_word_char(text[j + 1])):
+                        hits.update(ends)
+                    next_active.extend(children)
+                if not next_active:
+                    break
+                active = next_active
+        return hits
+
+
+#: 与 `compiled_glossary` 一样按内容修订号键控；只缓存派生结构，不缓存条目。
+_MATCHER_CACHE: "OrderedDict[str, _SegmentMatcher]" = OrderedDict()
+_MATCHER_CACHE_MAX_REVISIONS = 8
+_MATCHER_CACHE_LOCK = threading.Lock()
+_MATCHER_STATS: Dict[str, int] = {"builds": 0, "hits": 0, "evictions": 0}
+
+
+def _matcher_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
+    """进树的词形集合：所有条目的 source_forms，按内容排序去重。
+
+    status/行位置/条目归属不进词形集合——调用方自己按当前条目解释命中词形，
+    所以 rejected 条目只影响调用方的筛选，不会让匹配器缓存串用。
+    """
+    terms: set = set()
+    for entry in entries:
+        terms.update(source_forms(entry))
+    return tuple(sorted(terms))
+
+
+def _matcher_revision(terms: Iterable[str]) -> str:
+    """词形集合修订号：带长度前缀与排序，避免 "A"+"BC" 与 "AB"+"C" 撞键。"""
+    digest = hashlib.sha1()
+    for term in terms:
+        payload = term.encode("utf-8")
+        digest.update(str(len(payload)).encode("ascii"))
+        digest.update(b":")
+        digest.update(payload)
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def segment_matcher(entries: Sequence[Mapping[str, Any]],
+                    revision: Optional[str] = None) -> _SegmentMatcher:
+    """取（必要时构造）整段匹配器；键为词形集合的内容修订号。"""
+    terms = _matcher_terms(entries)
+    if revision is None:
+        revision = _matcher_revision(terms)
+    with _MATCHER_CACHE_LOCK:
+        cached = _MATCHER_CACHE.get(revision)
+        if cached is not None:
+            _MATCHER_CACHE.move_to_end(revision)
+            _MATCHER_STATS["hits"] += 1
+            return cached
+    built = _SegmentMatcher(revision, terms)
+    with _MATCHER_CACHE_LOCK:
+        cached = _MATCHER_CACHE.get(revision)
+        if cached is not None:
+            _MATCHER_CACHE.move_to_end(revision)
+            _MATCHER_STATS["hits"] += 1
+            return cached
+        _MATCHER_CACHE[revision] = built
+        _MATCHER_STATS["builds"] += 1
+        while len(_MATCHER_CACHE) > _MATCHER_CACHE_MAX_REVISIONS:
+            _MATCHER_CACHE.popitem(last=False)
+            _MATCHER_STATS["evictions"] += 1
+    return built
+
+
+def segment_matcher_cache_info() -> Dict[str, int]:
+    """匹配器缓存规模（测试与审计用；不参与匹配逻辑）。"""
+    with _MATCHER_CACHE_LOCK:
+        return {
+            "revisions": len(_MATCHER_CACHE),
+            "max_revisions": _MATCHER_CACHE_MAX_REVISIONS,
+            **{f"stat_{k}": v for k, v in _MATCHER_STATS.items()},
+        }
+
+
+def reset_segment_matcher_cache() -> None:
+    """清空匹配器缓存（测试用；匹配结果与缓存无关）。"""
+    with _MATCHER_CACHE_LOCK:
+        _MATCHER_CACHE.clear()
+        _MATCHER_STATS.update(builds=0, hits=0, evictions=0)
+
+
 # ---------------- 相关术语选择 ----------------
 
 def select_glossary_for_segments(
@@ -623,19 +834,28 @@ def select_glossary_for_segments(
     """
     if not segments or not glossary:
         return [], []
-    joined = "\n".join(segments)
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
     provisional_count = 0
 
     normalized = models.normalize_glossary(glossary)
-    # Phase 8：整表扫描走 revision 键控的已编译视图，而不是 4096 容量的 term 级 LRU。
-    # 结果与 `term_matches` 逐例等价（见 tests/terminology_compiled_glossary_test.py）。
-    matcher = compiled_glossary(normalized)
-    for e in normalized:
+    # 一张术语表 -> 一份多模式匹配器（键为词形集合的内容修订号），逐段单遍扫描
+    # 得到命中的**词形**；再由当前条目把词形解释成 entry。匹配器不存下标，
+    # 因此删行、同词形不同结构、并发交替两张表都不会串用旧结果。
+    matcher = segment_matcher(normalized)
+    matched_terms = [matcher.matching_terms(s) for s in segments]
+    term_owners: Dict[str, List[int]] = {}
+    for index, e in enumerate(normalized):
         if e["status"] == "rejected":
             continue
-        if not any(entry_matches(e, s, matcher) for s in segments):
+        for term in source_forms(e):
+            term_owners.setdefault(term, []).append(index)
+    hit_indexes: set = set()
+    for hits in matched_terms:
+        for term in hits:
+            hit_indexes.update(term_owners.get(term, ()))
+    for index, e in enumerate(normalized):
+        if e["status"] == "rejected" or index not in hit_indexes:
             continue
         # scope 过滤
         scope = (e.get("scope") or "").strip()

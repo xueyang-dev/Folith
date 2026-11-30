@@ -1,0 +1,166 @@
+"""#652: Windows credential files carry an explicit owner-only DACL.
+
+POSIX keeps the P11 0600 creation contract; Windows unit tests run on the
+``windows-latest`` runner via the persistence risk regression in PR Fast Checks
+and assert the *actual* SDDL (read via PowerShell's .NET API, no raw ctypes).
+The real-machine cross-account check (icacls/Get-Acl under %LOCALAPPDATA% and
+a custom D:\\ data dir) remains a native acceptance item for W -- a CI VM
+cannot prove sibling-account unreadability.  All data here is synthetic.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+import stat
+import subprocess
+
+import pytest
+
+from folith.engine import credential_file
+
+NEW_VALUE = "new-synthetic-key"
+SYSTEM_SID = "S-1-5-18"
+ADMINS_SID = "S-1-5-32-544"
+FORBIDDEN_SIDS = (
+    "S-1-1-0",  # Everyone
+    "S-1-5-11",  # Authenticated Users
+    "S-1-5-32-545",  # BUILTIN\\Users
+)
+# SDDL renders well-known SIDs as short aliases; normalise before asserting.
+_SDDL_ALIASES = {
+    "SY": "S-1-5-18",
+    "BA": "S-1-5-32-544",
+    "WD": "S-1-1-0",
+    "AU": "S-1-5-11",
+    "BU": "S-1-5-32-545",
+}
+
+
+def _ace_sids(sddl: str) -> set[str]:
+    """Return the effective SIDs of every ACE (alias or full SID form)."""
+    result = set()
+    for ace in re.findall(r"\(([^)]*)\)", sddl):
+        fields = ace.split(";")
+        if len(fields) >= 6 and re.fullmatch(r"A[D]?", fields[0]):
+            sid = fields[-1]
+            result.add(_SDDL_ALIASES.get(sid, sid))
+    return result
+
+
+def _windows_sddl(path: pathlib.Path) -> str:
+    """Read the file's SDDL via Windows PowerShell's .NET Framework API.
+
+    Deliberately no ctypes here: raw Win32 security descriptors are easy to
+    corrupt across 64-bit pointer boundaries (0xC0000409 on some Windows
+    machines).  Using ``[System.IO.File]::GetAccessControl`` also avoids the
+    ``Get-Acl`` cmdlet's module-autoload dependency.  The test only parses the
+    returned SDDL text.
+    """
+    literal = str(path).replace("'", "''")
+    command = (
+        "[System.IO.File]::GetAccessControl('" + literal + "')"
+        ".GetSecurityDescriptorSddlForm("
+        "[System.Security.AccessControl.AccessControlSections]::All)")
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, check=False, timeout=60)
+    sddl = result.stdout.strip()
+    if result.returncode or not sddl:
+        raise AssertionError(
+            f"cannot read SDDL for {path}: rc={result.returncode} "
+            f"stdout={sddl!r} stderr={result.stderr.strip()!r}")
+    return sddl
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows DACL assertion")
+def test_windows_dacl_owner_only_and_preserved(tmp_path):
+    """Fresh and replaced credential files have no inherited/foreign ACEs."""
+    path = tmp_path / "provider_config.json"
+    credential_file.write_credential_json(path, {"api_key": NEW_VALUE})
+    first = _windows_sddl(path)
+    assert first.startswith("O:"), first
+    assert "D:P" in first, first  # protected: inheritance disabled
+    effective = _ace_sids(first)
+    assert SYSTEM_SID in effective and ADMINS_SID in effective, (first, effective)
+    assert not (effective & set(FORBIDDEN_SIDS)), (first, effective)
+    assert "FA" in first or "(F)" in first, first  # GENERIC_ALL
+
+    credential_file.write_credential_json(path, {"api_key": "second-synthetic-key"})
+    second = _windows_sddl(path)
+    assert second == first, (first, second)
+    assert "second-synthetic-key" in path.read_text(encoding="utf-8")
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_posix_mode_unchanged(tmp_path):
+    """POSIX keeps 0600 creation and never imports the Windows boundary."""
+    if os.name != "posix":
+        pytest.skip("POSIX mode assertion")
+    path = tmp_path / "ocr_online_config.json"
+    credential_file.write_credential_json(path, {"api_key": NEW_VALUE})
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert NEW_VALUE in path.read_text(encoding="utf-8")
+
+
+def test_stale_loose_tmp_never_receives_new_value(tmp_path):
+    path = tmp_path / "provider_config.json"
+    stale = pathlib.Path(str(path) + ".tmp")
+    stale.write_text("old", encoding="utf-8")
+    stale.chmod(0o644)
+    credential_file.write_credential_json(path, {"api_key": NEW_VALUE})
+    assert NEW_VALUE in path.read_text(encoding="utf-8")
+    assert stale.read_text(encoding="utf-8") == "old"
+
+
+def test_dacl_failure_fails_closed_and_cleans_temp(tmp_path, monkeypatch):
+    """A DACL error must abort the write, keep the old file and leave no tmp."""
+    path = tmp_path / "provider_config.json"
+    path.write_text('{"api_key": "original"}', encoding="utf-8")
+
+    def broken_dacl(_path):
+        raise OSError("simulated DACL failure")
+
+    import sys
+    import types
+
+    module = types.ModuleType("folith.storage.windows_credential_dacl")
+    module.apply_owner_only_dacl = broken_dacl
+    monkeypatch.setitem(sys.modules,
+                        "folith.storage.windows_credential_dacl", module)
+    monkeypatch.setattr(credential_file, "_WINDOWS", True)
+    with pytest.raises(OSError, match="simulated DACL failure"):
+        credential_file.write_credential_json(path, {"api_key": NEW_VALUE})
+    assert path.read_text(encoding="utf-8") == '{"api_key": "original"}'
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_replace_failure_keeps_original_and_cleans_new_temp(tmp_path, monkeypatch):
+    path = tmp_path / "provider_config.json"
+    path.write_text('{"api_key": "original"}', encoding="utf-8")
+    real_replace = pathlib.Path.replace
+
+    def failing_replace(self, target):
+        if self.name != path.name and str(self).endswith(".tmp"):
+            raise OSError("simulated replace failure")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", failing_replace)
+    with pytest.raises(OSError, match="simulated"):
+        credential_file.write_credential_json(path, {"api_key": NEW_VALUE})
+    assert path.read_text(encoding="utf-8") == '{"api_key": "original"}'
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_both_save_entries_use_the_helper(monkeypatch):
+    import core
+    from folith.engine import ocr_config
+
+    called = []
+    monkeypatch.setattr(credential_file, "write_credential_json",
+                        lambda p, payload: called.append(p.name))
+    monkeypatch.setattr(core, "load_provider_config", lambda: {})
+    monkeypatch.setattr(core, "_ensure_output_dir", lambda: None)
+    core.save_provider_config("p", "m", "k")
+    ocr_config.save_ocr_online_config(provider="p", model="m", api_key="k")
+    assert called == ["provider_config.json", "ocr_online_config.json"]

@@ -45,6 +45,7 @@ from google import genai
 from openai import OpenAI, DefaultHttpxClient
 
 from folith import models as _models
+from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
 from folith import context as _context
 from folith import knowledge as _knowledge
@@ -8204,7 +8205,7 @@ def mark_onboarded():
 
 
 def provider_config_path():
-    return OUTPUT_DIR / "provider_config.json"
+    return OUTPUT_DIR / PROVIDER_CONFIG_FILE
 
 
 def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
