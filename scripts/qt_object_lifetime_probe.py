@@ -139,8 +139,7 @@ def pytest_configure(config) -> None:
     _native_path = _log_path.with_suffix(".native.txt")
     from PySide6.QtCore import qInstallMessageHandler
 
-    _handle = qInstallMessageHandler
-    qInstallMessageHandler(_qt_message_handler)
+    _handle = qInstallMessageHandler(_qt_message_handler)
     try:
         _native_handle = _native_path.open("w")
         faulthandler.register(signal.SIGSEGV, file=_native_handle,

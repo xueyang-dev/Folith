@@ -15,8 +15,8 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
                that reads ``docs/`` or a README, because several tests check
                evidence logs, acceptance documents and the README against code.
-    qt_ui      true when Qt style/layout/window code or a Qt test changed; gates
-               the hour-long #651 crash-loop job instead of every code PR.
+    qt_ui      true when Qt UI code, a PySide6-importing test, or CI changed;
+               gates the hour-long #651 crash-loop job instead of every code PR.
 
 The classifier only ever widens what runs: an unknown path counts as code, and a
 change to the CI itself (workflows, this script, the regression runner) counts as
@@ -50,14 +50,35 @@ CI_PATTERNS = (
 )
 
 # #651: the 30-round Qt window crash loop takes about an hour.  It must not sit
-# in every code PR's Fast Checks gate; only run it when Qt style/layout/window
-# code (or its tests) changed.  CI changes count too, so a workflow edit always
-# exercises the branch once.
+# in every code PR's Fast Checks gate; run it when any Qt UI code or a Qt test
+# changed.  Detection is content-based for tests (a test that imports PySide6
+# is a Qt test regardless of its filename), so new test files are covered
+# without maintaining a name list.  CI changes count too, so a workflow edit
+# always exercises the branch once.
 QT_UI_PATH = re.compile(
-    r"^(folith/qt/(style|theme|flow_layout|window|views|components|pdf_panel|"
-    r"delivery_panel|review_panel|terms_panel|setup_panel|projects_view|"
-    r"segment_editor|segment_assist)\.py|tests/qt_)"
+    r"^(folith/qt/|qt_client\.py$|scripts/(qt_window_crash_loop|"
+    r"qt_object_lifetime_probe)\.py$)"
 )
+
+
+def _is_qt_test(path: str) -> bool:
+    """A test that drives the Qt UI opts in, regardless of its filename.
+
+    Direct ``PySide6`` imports are the common case; a few Qt tests start a
+    subprocess that runs a Qt measurement script and only mention Qt classes
+    (e.g. ``QApplication``) in their source, so those markers count too.
+    """
+    if not path.startswith("tests/") or not path.endswith("_test.py"):
+        return False
+    target = ROOT / path
+    try:
+        source = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return path.startswith("tests/qt_")  # path not checked out: name fallback
+    return bool(re.search(
+        r"^\s*(from|import)\s+(PySide6|folith\.qt)\b"
+        r"|\b(?:PySide6|QApplication|QStackedWidget|QWidget|QLayout)\b",
+        source, re.M))
 
 PACKAGING_PATH = re.compile(
     r"^(packaging/|requirements[^/]*\.txt$|pyproject\.toml$|folith/resources/brand/|"
@@ -132,7 +153,8 @@ def classify(files: list[str]) -> dict[str, str]:
         "risk_tests": ",".join(RISK_TESTS),
         "docs_tests": ",".join(_docs_tests()),
         "ci": str(ci).lower(),
-        "qt_ui": str(ci or any(QT_UI_PATH.search(f) for f in files)).lower(),
+        "qt_ui": str(ci or any(QT_UI_PATH.search(f) or _is_qt_test(f)
+                               for f in files)).lower(),
     }
 
 

@@ -39,6 +39,23 @@ def test_packaging_inputs_request_release_validation():
         assert ci_changes.classify([path])["packaging"] == "true", path
 
 
+def test_qt_crash_loop_is_scoped_to_qt_code_and_tests():
+    # Every Qt UI source file and the diagnostic scripts opt in.
+    for path in ("folith/qt/window.py", "folith/qt/flow_layout.py",
+                 "folith/qt/new_panel.py", "qt_client.py",
+                 "scripts/qt_window_crash_loop.py",
+                 "scripts/qt_object_lifetime_probe.py",
+                 "tests/qt_client_window_test.py",
+                 "tests/terms_panel_theme_test.py",
+                 "tests/ui_overhaul_widths_test.py"):
+        assert ci_changes.classify([path])["qt_ui"] == "true", path
+    # Non-Qt code paths stay out of the hour-long job.
+    for path in ("core.py", "folith/engine/glossary_checks.py",
+                 "folith/epub.py", "folith/storage/jobs.py",
+                 "tests/state_journal_test.py"):
+        assert ci_changes.classify([path])["qt_ui"] == "false", path
+
+
 def test_async_knowledge_commits_are_checked_on_windows():
     filename = "knowledge_async_commit_test.py"
     result = ci_changes.classify([f"tests/{filename}"])
