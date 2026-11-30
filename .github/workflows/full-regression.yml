@@ -5,10 +5,14 @@ name: Main Full Regression
 # Python 3.10/3.11/3.12 (Linux, parallel with per-file process isolation), the
 # complete Windows regression (serial: Windows QSettings live in the registry and
 # cannot be isolated per process), the shared Qt checks on macOS and the package
-# smoke. Nothing here is cancelled by a newer push.
+# smoke. Nothing here is cancelled by a newer push. A daily schedule keeps the
+# full gate green even on days without a push to main; it runs at 03:41 UTC,
+# after Release Validation's 02:17 nightly candidate.
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "41 3 * * *"
   workflow_dispatch:
   workflow_call:
 

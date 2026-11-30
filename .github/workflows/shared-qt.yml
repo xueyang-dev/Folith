@@ -3,6 +3,8 @@ name: Shared Qt platform checks
 # Reusable: the shared views and the platform boundary on real Windows and macOS
 # runners. Called by PR Fast Checks (both systems) and Main Full Regression
 # (macOS only: the Windows full regression already runs these files).
+# Also discovers and smoke-tests the repeatable --selftest-rounds entry (#653)
+# on both runner images, so a stale bundle or a missing flag fails the PR.
 on:
   workflow_call:
     inputs:
@@ -78,6 +80,7 @@ jobs:
           tests/desktop_updates_test.py tests/qt_updater_test.py
           tests/windows_update_helper_test.py tests/macos_updater_packaging_test.py
           tests/qt_platform_motion_test.py
+          tests/qt_selftest_rounds_test.py
       - name: Run animations with reduce-motion off
         # Separate from the list above. That list stays on the job's offscreen
         # platform, which forces reduced motion. This group is the only place
@@ -103,6 +106,23 @@ jobs:
           path: shared-qt-report.xml
           if-no-files-found: ignore
 
+      # #653: discover the repeatable frozen selftest entry on every platform.
+      # The script finds a packaged candidate in this checkout if one exists and
+      # otherwise uses the source entry; one round is enough to catch a missing
+      # flag or a broken driver.  The nightly release job runs the multi-round
+      # stress on the actual frozen artifact.
+      - name: Discover and smoke the repeatable selftest entry
+        run: >-
+          python scripts/qt_selftest_rounds_ci.py --rounds 1
+          --out ${{ runner.temp }}/selftest-rounds
+      - name: Upload selftest round diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-rounds-${{ matrix.os }}
+          path: ${{ runner.temp }}/selftest-rounds
+          include-hidden-files: true
+          if-no-files-found: ignore
       - name: Native Windows pretranslation scope workflow
         if: runner.os == 'Windows'
         env:
