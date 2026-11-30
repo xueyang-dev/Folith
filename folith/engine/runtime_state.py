@@ -279,3 +279,102 @@ def _runtime_telemetry_request_finished(job_id, *, purpose=None, operation_id=No
     if coalescer is not None:
         coalescer.request_finished(purpose=purpose, operation_id=operation_id,
                                    reasoning_level=reasoning_level)
+
+
+# --- 0.8.5 runtime state machine: shared names and the B1 skeleton -----------
+#
+# B1 of `docs/design/0.8.5-runtime-state-machine.md`.  This section only adds
+# shared names, the receipt type and the semantic table; **no production caller
+# is switched over yet** (B2–B4 do that).  The existing ``core`` sets and every
+# current call site keep their exact members and receipts, so behaviour is
+# unchanged — that is B1's whole acceptance criterion.
+
+#: Statuses that mean "a run is expected to be alive".
+#: Same eight members as ``core.RUNTIME_ACTIVE_STATUSES``; ``idle`` is NOT here
+#: (``resume_job`` refuses a task whose status is in that set, so adding it would
+#: change resume legality).
+STATE_ACTIVE = frozenset({
+    "resume_requested", "queued", "starting", "running",
+    "waiting_external", "cancelling", "pausing", "paused",
+})
+
+#: Active statuses that only record a user's request, written while an engine
+#: child is still cold-starting (mirrors ``core.REQUEST_ONLY_STATUSES``).
+STATE_REQUEST_ONLY = frozenset({"pausing", "cancelling"})
+
+#: Statuses a run cannot come back from without an explicit transition.
+STATE_TERMINAL = frozenset({
+    "completed", "failed", "cancelled", "interrupted", "idle_incomplete",
+})
+
+#: Persisted idle: neither active nor terminal.
+STATE_IDLE = frozenset({"idle"})
+
+
+class TransitionResult:
+    """The receipt of one attempted state transition (design §4.1).
+
+    ``WRITE_FAILED`` is deliberately distinct from ``SATISFIED``: a write that
+    never reached disk must never be reported as success (CX-42 §3).
+    """
+
+    COMMITTED = "committed"          # this call wrote the new state
+    SATISFIED = "satisfied"          # in-lock proof the generation already got there
+    SUPERSEDED = "superseded"        # a newer generation owns the run; zero writes
+    INDETERMINATE = "indeterminate"  # evidence/read unavailable; retryable, not success
+    WRITE_FAILED = "write_failed"    # the replace did not land; retryable
+
+    __slots__ = ("outcome", "status", "reason", "in_memory_only")
+
+    def __init__(self, outcome, *, status="", reason="", in_memory_only=False):
+        self.outcome = outcome
+        self.status = status
+        self.reason = reason
+        self.in_memory_only = in_memory_only
+
+    @property
+    def ok(self):
+        """True only for a state that actually reached disk (or was proven there)."""
+        return self.outcome in (self.COMMITTED, self.SATISFIED)
+
+    def __repr__(self):  # pragma: no cover - diagnostics
+        return (f"TransitionResult({self.outcome!r}, status={self.status!r}, "
+                f"reason={self.reason!r}, in_memory_only={self.in_memory_only!r})")
+
+
+#: Intent -> (allowed `from` states, whether the write must land, result kind).
+#: The table is data so later boundaries can consume it without re-deriving the
+#: rules; B1 wires none of it into production.
+TRANSITIONS = {
+    "launch": (STATE_IDLE | STATE_TERMINAL | frozenset(), True, "queued"),
+    "resume": (STATE_TERMINAL | STATE_IDLE, True, "resume_requested"),
+    "adopt": (frozenset({"launch_prepared", "queued", "starting"}), True, "running"),
+    "retry": (frozenset({"failed", "cancelled", "interrupted"}), True, "idle_incomplete"),
+    "rescan_start": (frozenset({"idle_incomplete", "failed", "idle"}), True, "running"),
+    "rescan_end": (frozenset({"running"}), True, None),
+    "pause": (frozenset({"running", "waiting_external"}), True, "pausing"),
+    "pause_reached": (frozenset({"pausing"}), True, "paused"),
+    "continue": (frozenset({"paused"}), True, "running"),
+    "stop_cancel": (STATE_ACTIVE, True, "cancelling"),
+    "stop_exit": (STATE_ACTIVE, True, "cancelling"),
+    "abort_launch": (frozenset({"queued", "starting"}), True, None),
+    "worker_end": (STATE_ACTIVE, True, None),
+    "worker_failed": (STATE_ACTIVE, True, "failed"),
+    "monitor_end": (STATE_ACTIVE, True, None),
+    "lost": (STATE_ACTIVE, True, "interrupted"),
+    "owner_clear": (STATE_TERMINAL, False, None),
+    "heartbeat": (STATE_ACTIVE, False, None),
+    "progress": (STATE_ACTIVE, False, None),
+}
+
+
+def apply_runtime_transition(transition, *, job_id, actor=None, **changes):
+    """The single locked entry point for runtime-state writes (design §4).
+
+    **B1 skeleton: not wired.**  Later boundaries (B2–B4) move each writer here;
+    until then this raises so nothing can silently depend on an unimplemented
+    transition.  The table above and :class:`TransitionResult` are stable.
+    """
+    raise NotImplementedError(
+        "apply_runtime_transition: B1 installs the skeleton only; transitions "
+        "are wired in B2-B4 (see docs/design/0.8.5-runtime-state-machine.md)")
