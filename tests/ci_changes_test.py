@@ -168,3 +168,48 @@ def test_every_engine_module_selects_tests_and_never_the_whole_suite():
         needless = ci_changes.tests_for([f"folith/engine/{name}"])
         selected = len(ci_changes.matched_tests(needless))
         assert 0 < selected < total * 0.5, (name, selected, total)
+
+
+def test_windows_risk_runs_only_the_risk_tests_that_touch_the_change():
+    """17 分钟的全风险集只在 main 的 Windows 全量里；PR 上取交集。"""
+    result = ci_changes.classify(["folith/store_lock.py"])
+    needles = result["risk_tests"].split(",")
+    assert needles == ["state_mutation_lock_test.py"]
+    assert len(needles) < len(ci_changes.RISK_TESTS)
+
+
+def test_an_unmapped_risk_change_runs_the_fixed_small_smoke_set():
+    result = ci_changes.classify(["folith/zz_new_lock_module.py"])
+    assert result["risk"] == "true"
+    assert set(result["risk_tests"].split(",")) == set(ci_changes.RISK_SMOKE_TESTS)
+
+
+def test_the_risk_selection_is_a_subset_of_the_risk_universe():
+    universe = set(ci_changes.matched_tests(list(ci_changes.RISK_TESTS)))
+    for path in ("folith/store_lock.py", "core.py", "tests/state_journal_test.py",
+                 "folith/engine/runtime_state.py"):
+        chosen = set(ci_changes.classify([path])["risk_tests"].split(","))
+        assert chosen <= universe, (path, sorted(chosen - universe)[:3])
+
+
+def test_qt_ui_is_only_true_when_the_qt_interface_can_change():
+    for path, expected in (
+            ("folith/qt/views.py", "true"),
+            ("qt_client.py", "true"),
+            ("packaging/folith-windows.nsi", "true"),
+            ("folith/resources/locales/en.json", "true"),
+            ("tests/qt_window_migration_test.py", "true"),
+            ("pyproject.toml", "true"),
+            ("tests/conftest.py", "true"),
+            (".github/workflows/pr-checks.yml", "true"),
+            ("folith/engine/runtime_state.py", "false"),
+            ("core.py", "false"),
+            ("docs/guide.md", "false")):
+        assert ci_changes.classify([path])["qt_ui"] == expected, path
+
+
+def test_shared_qt_jobs_are_gated_by_the_qt_ui_output():
+    """工作流必须真的接上 qt_ui，否则上面那项只是算着好看。"""
+    workflow = (REPO / ".github" / "workflows" / "pr-checks.yml").read_text(encoding="utf-8")
+    assert "needs.changes.outputs.qt_ui == 'true'" in workflow
+    assert "qt_ui: ${{ steps.classify.outputs.qt_ui }}" in workflow
