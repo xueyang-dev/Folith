@@ -409,8 +409,12 @@ def apply_runtime_transition(transition, *, job_id, actor=None, evidence=None,
         return {"worker": {"owner_pid": None, "worker_id": None,
                            "lease_expires_at": None}}
 
+    # Receipt class per design §7: owner cleanup is best-effort (a contended lock
+    # drops this attempt, like the code it replaces); launch/adopt must land.
+    best_effort = transition == "owner_clear"
     written = core.update_runtime_state(
-        job_id, on_timeout="retry", require_replace=True,
+        job_id, on_timeout="skip" if best_effort else "retry",
+        require_replace=not best_effort,
         expect_launch_token=incoming_token if transition != "owner_clear" else None,
         decide=decide, **changes)
     if written is None:

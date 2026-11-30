@@ -950,13 +950,13 @@ class EngineSupervisor:
                 or worker.get("lease_expires_at")):
             return
         try:
-            # Progress/cleanup write (E-6u): a contended lock drops this
-            # attempt only.  The owner block is a convenience for the delete
-            # guards; status and error are authoritative and already written.
-            _core().update_runtime_state(
-                self.job_id, on_timeout="skip",
-                worker={"owner_pid": None, "worker_id": None,
-                        "lease_expires_at": None})
+            # 0.8.5 state machine (B2): the cleanup is a real transition, and its
+            # receipt says whether it wrote (dirty block) or was already clean.
+            # `on_timeout="skip"`: a contended lock drops this attempt only — the
+            # block is a convenience for the delete guards, status and error are
+            # authoritative and already written.
+            _core().apply_runtime_transition(
+                "owner_clear", job_id=self.job_id, actor="monitor")
         except Exception:  # noqa: BLE001 - cleanup must never break the monitor
             pass
 
