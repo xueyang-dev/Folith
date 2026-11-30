@@ -614,9 +614,14 @@ def extract_auto_terms_v2(
 #   命中后再按 `[A-Za-z0-9_]` 做词边界校验，与 `_term_pattern` 的 lookaround 相同。
 
 
+# IGNORECASE 下 `[A-Za-z0-9_]` 还会匹配 İ/ı/ſ/K 等 Unicode 特例，直接用
+# re.fullmatch 判定才能与 `_term_pattern` 的 lookaround 逐字符一致。
+_WORD_BOUNDARY_CHAR = re.compile(r"[A-Za-z0-9_]", re.IGNORECASE)
+
+
 def _is_word_char(ch: str) -> bool:
-    """与 `_term_pattern` 的 `[A-Za-z0-9_]` 完全一致（ASCII-only）。"""
-    return bool(ch) and ch.isascii() and (ch.isalnum() or ch == "_")
+    """与 `_term_pattern` 的 `[A-Za-z0-9_]`（IGNORECASE）完全一致。"""
+    return bool(ch) and _WORD_BOUNDARY_CHAR.fullmatch(ch) is not None
 
 
 class _SegmentMatcher:

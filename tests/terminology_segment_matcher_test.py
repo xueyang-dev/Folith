@@ -94,6 +94,18 @@ def test_matcher_curated_edge_cases():
            section_profile={"section_id": "s9"}, segment_ids=[3, 7])
 
 
+def test_ignorecase_word_boundary_extras():
+    """`[A-Za-z0-9_]` 在 IGNORECASE 下还匹配 İ/ı/ſ/K；必须与原实现一致。"""
+    _reset()
+    for term, text in [
+        ("a", "_ıa"), ("B", "ſBA1"), ("1", "ı1"), ("AI", "İAI"),
+        ("term", "ſterm"), ("a", "aK"), ("1", "1ſ"), ("AI", "AIı"),
+    ]:
+        entries = [{"id": "edge", "source": term, "target": "T",
+                    "status": "locked", "behavior": "translate"}]
+        _check(entries, [text])
+
+
 def test_empty_inputs_and_scopes_unchanged():
     _reset()
     entries = [{"id": "a", "source": "AI", "target": "T", "status": "locked",
