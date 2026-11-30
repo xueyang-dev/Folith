@@ -48,6 +48,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 ## 提交与 PR
 
 - 一个 PR 做一件事，说明改了什么、怎么验证的、没验证什么。
+- 交单前跑 `python scripts/pre_pr_check.py`（写集清单 + ruff 冻结基线 + 本单相关测试 + 新增行里的本机绝对路径，约 1 分钟）；四项都 PASS 再开 PR，失败时它会指出文件与那一行。
 - 品牌名统一用 Folith · 译页；旧名称只允许出现在兼容用途的位置，由 `tests/brand_regression_test.py` 检查。该测试只扫**用户可见文件**（`folith/` 源码与翻译目录、`core.py`/`qt_client.py`、`README*`、发布说明、打包元数据），证据文档与审查报告不扫。
 
 ### 1.0 之前不自动合并
