@@ -108,7 +108,9 @@ def _crash_run(job_id: str) -> None:
     core.save_job_state = exploding_save
     core.call_llm = _fake_llm
     try:
-        with pytest.raises(Exception):
+        # The simulated crash is an OSError raised by the snapshot writer; the
+        # workflow may re-raise it directly or wrap it in a RuntimeError.
+        with pytest.raises((OSError, RuntimeError)):
             core.translate_stage(
                 state, job_id, glossary=_glossary(), provider="DeepSeek",
                 api_key="k", model="m", target_lang=TARGET_LANG, style_rules="",
