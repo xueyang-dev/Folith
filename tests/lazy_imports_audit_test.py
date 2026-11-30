@@ -53,6 +53,22 @@ def test_lazy_names_are_readable_and_patchable(tmp_path):
     assert "seams" in result.stdout
 
 
+def test_explicit_none_patch_is_not_overwritten_by_lazy_loader(tmp_path):
+    """A deliberate ``= None`` stub must survive; only *absence* means load."""
+    script = (
+        "import sys; sys.path.insert(0, %r); import core; "
+        "from folith.engine import glossary_checks as gc; "
+        "core.OpenAI = None; gc.pd = None; "
+        "assert core._lazy('OpenAI') is None; "
+        "assert gc._pd() is None; "
+        "assert 'openai' not in sys.modules and 'pandas' not in sys.modules; "
+        "print('none-seams')" % str(ROOT)
+    )
+    result = _isolated(script, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "none-seams" in result.stdout
+
+
 def test_eager_heavy_imports_absent_from_source():
     """Guard the three startup-critical modules against re-introduced imports."""
     for relative in ("core.py", "folith/engine/glossary_checks.py",

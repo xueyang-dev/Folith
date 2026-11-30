@@ -57,6 +57,9 @@ _LAZY_IMPORTS = {
 }
 
 
+_UNLOADED = object()
+
+
 def __getattr__(name):
     spec = _LAZY_IMPORTS.get(name)
     if spec is None:
@@ -74,8 +77,8 @@ def __dir__():
 
 def _lazy(name):
     """Resolve a lazy name, honouring monkeypatch assignments on ``core``."""
-    value = globals().get(name)
-    return value if value is not None else globals()["__getattr__"](name)
+    value = globals().get(name, _UNLOADED)
+    return value if value is not _UNLOADED else globals()["__getattr__"](name)
 
 
 from folith import models as _models

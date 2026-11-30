@@ -21,6 +21,7 @@ from folith.engine._link import core as _c
 # cached on first read) so external patching keeps working; internal callers
 # use ``_pd()`` so a patched ``glossary_checks.pd`` is honoured too.
 _LAZY_IMPORTS = {"pd": ("pandas", None)}
+_UNLOADED = object()
 
 
 def __getattr__(name):
@@ -40,8 +41,8 @@ def __dir__():
 
 def _pd():
     """Resolve pandas on first real termbase import (patchable via ``pd``)."""
-    value = globals().get("pd")
-    return value if value is not None else globals()["__getattr__"]("pd")
+    value = globals().get("pd", _UNLOADED)
+    return value if value is not _UNLOADED else globals()["__getattr__"]("pd")
 
 
 #: 术语库表头里被真正读取的列；其余列在导入时丢弃（计入元数据丢失）。

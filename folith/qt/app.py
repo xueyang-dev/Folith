@@ -74,6 +74,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="打印随包 OCR 引擎与语言包状态后退出（不启动窗口）")
     parser.add_argument("--diagnostics-report", action="store_true",
                         help="打印诊断信息（版本/构建/运行时/位置/schema/工具）后退出")
+    parser.add_argument("--selfcheck-lazy-imports", action="store_true",
+                        help="校验冷启动不加载重型库、且冻结包内首次真实调用能加载它们（不建窗口）")
     parser.add_argument("--result", default=None, help="把摘要 JSON 写到这个路径")
     parser.add_argument("--ui-watchdog", nargs=4, help=argparse.SUPPRESS)
     parser.add_argument("--engine-host", action="store_true",
@@ -164,8 +166,58 @@ def main(argv: list[str] | None = None) -> int:
         detach_background_work_on_exit(exit_code)
 
 
+def _selfcheck_lazy_imports(result_path: str | None) -> int:
+    """#659: audit the cold import, then exercise every lazy library in frozen.
+
+    Everything here is synthetic: no user data, no network, no Qt window.
+    """
+    import sys
+
+    import core  # the module under test; must stay light at import time
+
+    targets = ("pandas", "google.genai", "openai", "fitz", "numpy", "docx")
+    eager = [name for name in targets if name in sys.modules]
+    loaded = {}
+    failures = []
+    try:
+        import numpy as np
+        loaded["numpy"] = str(np.array([1, 2]).sum())
+
+        from folith.engine import glossary_checks as gc
+        loaded["pandas"] = str(gc._pd().DataFrame({"a": [1]}).sum()["a"])
+
+        with core.fitz.open() as pdf:
+            pdf.new_page().insert_text((72, 72), "synthetic")
+            loaded["fitz"] = str(pdf.page_count)
+
+        word = core.Document()
+        word.add_paragraph("synthetic")
+        loaded["docx"] = str(len(word.paragraphs))
+
+        loaded["openai"] = core.OpenAI.__name__
+        loaded["google.genai"] = core.genai.Client.__name__
+    except Exception as exc:  # noqa: BLE001 - selfcheck must report, not crash silently
+        failures.append(f"{type(exc).__name__}: {exc}")
+    after = {name: name in sys.modules for name in targets}
+    report = {
+        "ok": not eager and not failures and all(after.values()),
+        "mode": "selfcheck-lazy-imports",
+        "eager_at_import": eager,
+        "loaded_on_first_use": loaded,
+        "in_sys_modules_after": after,
+        "failures": failures,
+    }
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    if result_path:
+        Path(result_path).write_text(text + "\n", encoding="utf-8")
+    print(text, flush=True)
+    return 0 if report["ok"] else 1
+
+
 def _main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.selfcheck_lazy_imports:
+        return _selfcheck_lazy_imports(args.result)
     if args.engine_host:
         # Re-executed with --engine-host: this process is the pipeline engine,
         # not a GUI.  The branch must stay ahead of Qt, the single-instance
