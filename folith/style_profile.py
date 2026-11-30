@@ -206,6 +206,67 @@ def is_fiction_profile(document_profile: Any) -> bool:
     return domain in {"文学", "literature", "fiction"}
 
 
+_TECHNICAL_GENRE_MARKERS = (
+    "技术", "手册", "文档", "指南", "教程", "规范", "api", "白皮书",
+    "technical", "manual", "documentation", "guide", "specification", "tutorial",
+)
+_LEGAL_GENRE_MARKERS = (
+    "法律", "合同", "协议", "条例", "法规", "判例", "诉讼",
+    "legal", "contract", "agreement", "statute", "regulation", "law",
+)
+_PUBLICITY_GENRE_MARKERS = (
+    "宣传", "营销", "广告", "推广", "公关", "新闻稿", "品牌故事",
+    "marketing", "publicity", "advertising", "promotional", "press release",
+)
+
+
+def infer_style_profile_id(document_profile: Any) -> Optional[str]:
+    """Map a document profile to a predefined STYLE_PROFILES id, or None."""
+    if not isinstance(document_profile, dict):
+        return None
+    if is_fiction_profile(document_profile):
+        return "literary"
+    genre = str(document_profile.get("genre") or "").strip().casefold()
+    domain = str(document_profile.get("domain") or "").strip().casefold()
+    combined = f"{genre} {domain}".strip()
+    if not combined:
+        return None
+    if any(m in combined for m in _LEGAL_GENRE_MARKERS):
+        return "legal"
+    if any(m in genre for m in _NONFICTION_GENRE_MARKERS):
+        return "academic"
+    if any(m in combined for m in _TECHNICAL_GENRE_MARKERS):
+        return "technical"
+    if any(m in combined for m in _PUBLICITY_GENRE_MARKERS):
+        return "publicity"
+    return None
+
+
+def genre_rules_replacing_default(
+    style_rules: str,
+    default_rules: str,
+    document_profile: Any,
+    *,
+    legacy_defaults: tuple[str, ...] = (),
+) -> Optional[Tuple[str, str]]:
+    """Replace an untouched product default with the detected genre's style rules.
+
+    Returns ``(profile_id, new_rules)`` when switched, or ``None`` if the user
+    supplied custom rules or no concrete genre matched.
+    """
+    # Only a field that is *exactly* an untouched default may be adapted: a stored
+    # value that merely contains the default plus the user's own rule is custom
+    # and stays verbatim (CX-49).
+    rules = str(style_rules or "").strip()
+    candidates = [str(d).strip() for d in (default_rules, *legacy_defaults) if str(d or "")]
+    if rules not in candidates:
+        return None
+    profile_id = infer_style_profile_id(document_profile)
+    if not profile_id or profile_id not in STYLE_PROFILES:
+        return None
+    return profile_id, profile_to_rules({"selected": profile_id})
+
+
 def literary_rules_replacing_default(style_rules: str, default_rules: str,
                                      document_profile: Any) -> Optional[str]:
     """把未经修改的产品默认风格（学术书面语、专名保留原文）换成文学风格。
@@ -213,13 +274,15 @@ def literary_rules_replacing_default(style_rules: str, default_rules: str,
     只有规则里仍含完整的默认文本时才替换；用户或项目写过的规则原样保留。
     返回 ``None`` 表示不切换。
     """
-    rules = str(style_rules or "")
-    default_rules = str(default_rules or "")
-    if not default_rules or default_rules not in rules:
+    rules = str(style_rules or "").strip()
+    default_rules = str(default_rules or "").strip()
+    # Exact match only: a stored value that contains the default plus the user's
+    # own rules is custom and must not be rewritten (CX-49).
+    if not default_rules or rules != default_rules:
         return None
     if not is_fiction_profile(document_profile):
         return None
-    return rules.replace(default_rules, profile_to_rules({"selected": "literary"}))
+    return profile_to_rules({"selected": "literary"})
 
 
 # ---------------- 结构化推荐 ----------------

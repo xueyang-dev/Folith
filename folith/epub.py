@@ -1159,7 +1159,7 @@ def _cjk_side(char: str) -> bool:
 #: Closing punctuation never takes a blank in front of it, in either width.
 #: A hard-wrapped source can end a paragraph with an orphan ``"."`` fragment,
 #: and joining it as ``" ."`` is a visible export defect (#630).
-_CLOSING_PUNCT = ".,;:!?…。，、；：！？）〕］｝〉》」』】”’»"
+_CLOSING_PUNCT = ".,;:!?…。，、；：！？）〕］｝〉》」』】”’»)]}"
 #: A fragment made only of closing punctuation.
 _ORPHAN_PUNCT_RE = re.compile(r"^[" + re.escape(_CLOSING_PUNCT) + r"]+$")
 #: Marks that already end a sentence: a lone "." after one of these is noise.
@@ -1175,7 +1175,8 @@ def _joins_without_space(left: str, right: str) -> bool:
     punctuation on the right never takes a blank: ``（完）`` + ``.`` is
     ``（完）.``, not ``（完） .`` (#630).
     """
-    if right[0] in _CLOSING_PUNCT:
+    # A dot that opens a token (``.NET``, ``.env``) is not closing punctuation.
+    if right[0] in _CLOSING_PUNCT and not re.match(r"\.[A-Za-z0-9]", right):
         return True
     edge_left, edge_right = left[-1], right[0]
     if not (_cjk_side(edge_left) or edge_left in _SHARED_QUOTES):
