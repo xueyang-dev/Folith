@@ -36,12 +36,12 @@ def test_frozen_round_command_is_the_binary_itself(monkeypatch):
 
 def test_isolation_env_pins_every_config_path(tmp_path):
     dirs = selftest_rounds.isolated_directories(tmp_path / "run")
-    env: dict[str, str] = {"HOME": "/home/real-user"}
+    env: dict[str, str] = {"HOME": "<real-home>"}
     selftest_rounds.force_isolation(env, dirs)
     for name, directory in (("data", dirs["data"]), ("logs", dirs["logs"]),
                             ("output", dirs["data"]), ("settings", dirs["settings"])):
         assert env[selftest_rounds.ISOLATION_ENVS[name]] == str(directory)
-    assert "/home/real-user" not in env["FOLITH_DESKTOP_DATA_DIR"]
+    assert "<real-home>" not in env["FOLITH_DESKTOP_DATA_DIR"]
     assert all(Path(env[name]).is_dir() for name in selftest_rounds.ISOLATION_ENVS.values())
 
 
@@ -70,7 +70,7 @@ def test_run_rounds_keeps_going_after_a_failed_round(tmp_path):
     assert summary["rounds_detail"][1]["error"] == "人工修改未提交"
     assert [env["FOLITH_QT_SELFTEST_ROUND"] for _, env in seen] == ["1", "2", "3"]
     assert all(env["FOLITH_QT_NONINTERACTIVE"] == "1" for _, env in seen)
-    assert summary["isolation"]["data"].endswith("out/data")
+    assert Path(summary["isolation"]["data"]) == Path(summary["isolation"]["out"]) / "data"
     assert json.loads(result_path.read_text(encoding="utf-8"))["failed_rounds"] == [2]
 
 

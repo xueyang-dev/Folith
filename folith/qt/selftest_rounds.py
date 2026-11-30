@@ -109,11 +109,16 @@ def current_rss_mb() -> float | None:
                             ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
                             ("PagefileUsage", ctypes.c_size_t),
                             ("PeakPagefileUsage", ctypes.c_size_t)]
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetProcessMemoryInfo.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(Counters), wintypes.DWORD]
+            kernel32.GetProcessMemoryInfo.restype = wintypes.BOOL
             counters = Counters()
             counters.cb = ctypes.sizeof(Counters)
-            ok = ctypes.windll.kernel32.GetProcessMemoryInfo(
-                ctypes.windll.kernel32.GetCurrentProcess(),
-                ctypes.byref(counters), counters.cb)
+            ok = kernel32.GetProcessMemoryInfo(
+                kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
             if ok:
                 return round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
         except Exception:  # noqa: BLE001 - an unsupported platform reports null
