@@ -3781,40 +3781,33 @@ def make_paragraph_batches(segments, paragraph_ranges, *,
 def _translation_evidence_index(
     paras, pairs, batch_pairs, glossary, document_profile,
     document_synopsis, section_digests, findings_all, blind=False,
-    candidate_targets=None, blocked_source_indexes=None,
+    candidate_targets=None, blocked_source_indexes=None, findings_index=None,
 ):
-    # The index copies every committed pair (`list(pairs)`) plus the whole
-    # glossary and findings list, so its cost is a function of document length,
-    # not batch length.  Recording items-scanned is what makes that visible.
+    # #656: this used to materialise `list(pairs) + list(batch_pairs)`, a full
+    # masked copy of the paragraphs and a filtered copy of the findings -- on
+    # every formal review, repair shadow review and blind validation -- and
+    # ``TranslationEvidenceIndex.__init__`` then copied all three again.  The
+    # cost was a function of document length, not batch length.
+    #
+    # It is now a read-only view: lengths are frozen here, elements are read
+    # lazily, and ``blocked_source_indexes`` masking happens in ``__getitem__``.
+    # The reviewer therefore sees the byte-identical sequence it saw before, and
+    # the phase costs O(1).  Index re-use is safe because the findings index
+    # freezes its own visible count.
     with _critical_path.phase("review_input_evidence_index") as _index_sink:
-        _index_sink.traversed(
-            len(pairs) + len(batch_pairs) + len(glossary) + len(findings_all))
         blocked = {int(index) for index in (blocked_source_indexes or set())
                    if isinstance(index, int) and not isinstance(index, bool)}
-        safe_paras = ["" if index in blocked else source
-                      for index, source in enumerate(paras or [])]
-        safe_pairs = []
-        for index, pair in enumerate(list(pairs or []) + list(batch_pairs or [])):
-            if index not in blocked or not isinstance(pair, dict):
-                safe_pairs.append(pair)
-                continue
-            safe_pair = dict(pair)
-            for key in ("source", "target", "initial_target", "accepted_target",
-                        "suggested_target"):
-                safe_pair[key] = ""
-            safe_pairs.append(safe_pair)
-        safe_findings = [
-            finding for finding in findings_all or []
-            if not (isinstance(finding, dict)
-                    and finding.get("type") == "source_quality_gate"
-                    and isinstance(finding.get("segment_index"), int)
-                    and not isinstance(finding.get("segment_index"), bool)
-                    and finding.get("segment_index") in blocked)
-        ]
+        # Four view objects, nothing proportional to the document.
+        _index_sink.traversed(4)
+        _index_sink.materialized(4)
+        paras_view = _commit_index.ParagraphsView(paras, blocked)
+        pairs_view = _commit_index.PairsView(pairs, batch_pairs, blocked)
+        findings_view = _commit_index.FindingsView(
+            findings_all, blocked, index=findings_index)
         return _translation_evidence.TranslationEvidenceIndex(
-            safe_paras, safe_pairs, glossary, document_profile,
-            document_synopsis, section_digests, safe_findings,
-            blind=blind, candidate_targets=candidate_targets)
+            paras_view, pairs_view, glossary, document_profile,
+            document_synopsis, section_digests, findings_view,
+            blind=blind, candidate_targets=candidate_targets, owned=True)
 
 
 def _review_finding_record(finding, review_event_id):
@@ -7036,15 +7029,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 _translation_runtime("translation_review", f"正在审校第 {bi + 1} 批译文")
                 if formal_segment_ids:
                     with _critical_path.phase("review_input_state_copy") as _copy_sink:
-                        with commit_lock:
-                            current_pairs = list(pairs)
-                            current_findings_all = list(findings_all)
-                        _copy_sink.traversed(len(current_pairs) + len(current_findings_all))
+                        # #656: no prefix copy; see _translation_evidence_index.
+                        current_pairs = pairs
+                        current_findings_all = findings_all
+                        _copy_sink.traversed(2)
                     _critical_path.count("reviewer_calls_formal")
                     evidence_index = _translation_evidence_index(
                         paras, current_pairs, batch_pairs, glossary, document_profile,
                         document_synopsis, section_digests, current_findings_all,
-                        blocked_source_indexes=blocked_source_indexes)
+                        blocked_source_indexes=blocked_source_indexes,
+                        findings_index=_evidence_findings_index)
                     reviewable_pairs = [batch_pairs[index]
                                         for index in reviewable_local_indexes]
                     reviewable_sources = [batch_sources[index]
@@ -7114,15 +7108,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     if not any(f["severity"] in ("blocking", "actionable")
                                                for f in recheck):
                                         with _critical_path.phase("review_input_state_copy") as _copy_sink:
-                                            with commit_lock:
-                                                cur_pairs = list(pairs)
-                                                cur_f_all = list(findings_all)
-                                            _copy_sink.traversed(len(cur_pairs) + len(cur_f_all))
+                                            # #656: no prefix copy.
+                                            cur_pairs = pairs
+                                            cur_f_all = findings_all
+                                            _copy_sink.traversed(2)
                                         blind_index = _translation_evidence_index(
                                             paras, cur_pairs, batch_pairs, glossary, document_profile,
                                             document_synopsis, section_digests, cur_f_all,
                                             blind=True, candidate_targets={segment_id: suggested},
-                                            blocked_source_indexes=blocked_source_indexes)
+                                            blocked_source_indexes=blocked_source_indexes,
+                                            findings_index=_evidence_findings_index)
                                         suggested_packet = \
                                             _translation_evidence.build_runtime_review_packet(
                                                 state, [batch_pairs[idx]], [segment_id], glossary,
@@ -7205,13 +7200,15 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 }
                 _mark("translation_semantic_review_skipped")
             elif not run_review and enable_review and formal_segment_ids and not review_skipped:
-                with commit_lock:
-                    current_pairs = list(pairs) if effective_pairs is None else list(effective_pairs)
-                    current_findings_all = list(findings_all)
+                # #656: no prefix copy.  ``effective_pairs`` is an explicit
+                # override from the caller and is used as-is.
+                current_pairs = pairs if effective_pairs is None else effective_pairs
+                current_findings_all = findings_all
                 evidence_index = _translation_evidence_index(
                     paras, current_pairs, batch_pairs, glossary, document_profile,
                     document_synopsis, section_digests, current_findings_all,
-                    blocked_source_indexes=blocked_source_indexes)
+                    blocked_source_indexes=blocked_source_indexes,
+                    findings_index=_evidence_findings_index)
                 reviewable_pairs = [batch_pairs[index]
                                     for index in reviewable_local_indexes]
                 formal_packet = _translation_evidence.build_runtime_review_packet(
@@ -7231,6 +7228,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "injected_ids": injected_ids,
                 "entity_hints": entity_hints,
                 "context_packet": context_packet,
+                "context_render": _rendered_prompt,
                 "section_digest": section_digest,
                 "section_profile": section_profile,
                 "blocked_local_indexes": blocked_local_indexes,

@@ -843,6 +843,25 @@ def _bound_evidence(result: Any) -> Any:
     }
 
 
+def _owned_sequence(value: Optional[Sequence[Any]], owned: bool) -> Sequence[Any]:
+    """Keep a caller-owned sequence as-is, otherwise take the defensive copy.
+
+    ``owned`` is the #656 fast path: the commit path hands over read-only views
+    whose content is already frozen, and copying them would rebuild exactly the
+    document-sized lists the change exists to remove.
+    """
+    if owned and isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return value
+    return list(value or ())
+
+
+def _owned_findings(value: Optional[Sequence[Any]], owned: bool) -> Sequence[Any]:
+    if owned and hasattr(value, "for_segment"):
+        # The read-only view answers per-segment lookups from its own index.
+        return value
+    return list(value or ())
+
+
 class TranslationEvidenceIndex:
     """Read-only, bounded evidence surface for a translation reviewer."""
 
@@ -863,19 +882,46 @@ class TranslationEvidenceIndex:
         findings: Optional[Sequence[Dict[str, Any]]] = None,
         blind: bool = False,
         candidate_targets: Optional[Dict[int, str]] = None,
+        owned: bool = False,
     ) -> None:
-        self.paragraphs = list(paragraphs or [])
-        self.pairs = list(pairs or [])
-        self.glossary = list(glossary or [])
+        # ``owned=True`` means the caller hands over sequences it will not mutate
+        # or expose to anyone else for this object's lifetime, so the defensive
+        # ``list(...)`` copies are skipped (#656).  The commit path passes
+        # read-only views whose ``len()`` is already frozen and whose elements
+        # are the same dicts a shallow list copy would have shared, so the
+        # observable content is unchanged.  Every other caller keeps the copy.
+        self.owned = bool(owned)
+        self.paragraphs = _owned_sequence(paragraphs, self.owned)
+        self.pairs = _owned_sequence(pairs, self.owned)
+        self.glossary = _owned_sequence(glossary, self.owned)
         self.document_profile = document_profile or {}
         self.document_synopsis = document_synopsis or {}
-        self.section_digests = list(section_digests or [])
-        self.findings = list(findings or [])
+        self.section_digests = _owned_sequence(section_digests, self.owned)
+        self.findings = _owned_findings(findings, self.owned)
         self.blind = bool(blind)
         self.candidate_targets = {
             int(key): str(value or "")
             for key, value in (candidate_targets or {}).items()
         }
+        # #656: ``get_term`` used to scan the whole glossary for every call.
+        # Two first-match positions (by id, by casefolded source) reproduce the
+        # linear scan's answer -- it returns the first entry in list order that
+        # matches *either* selector.
+        self._term_by_id: Dict[Any, int] = {}
+        self._term_by_source: Dict[str, int] = {}
+        for position, entry in enumerate(self.glossary):
+            if not isinstance(entry, dict):
+                continue
+            entry_id = entry.get("id")
+            try:
+                hash(entry_id)
+            except TypeError:
+                entry_id = None
+            if entry_id is not None and entry_id not in self._term_by_id:
+                self._term_by_id[entry_id] = position
+            source_key = str(entry.get("source") or "").casefold()
+            if source_key and source_key not in self._term_by_source:
+                self._term_by_source[source_key] = position
         self.requests: List[Dict[str, Any]] = []
 
     def get_segment(self, segment_id: int) -> Dict[str, Any]:
@@ -938,12 +984,24 @@ class TranslationEvidenceIndex:
 
     def get_term(self, term_id: Optional[str] = None,
                  source: Optional[str] = None) -> Dict[str, Any]:
-        for entry in self.glossary:
-            if term_id and entry.get("id") == term_id:
-                return dict(entry)
-            if source and str(entry.get("source") or "").casefold() == str(source).casefold():
-                return dict(entry)
-        return {}
+        # First matching entry in glossary order, where an entry matches if its
+        # id equals ``term_id`` or its casefolded source equals ``source`` --
+        # the same rule the linear scan implemented, answered from the index.
+        positions = []
+        if term_id:
+            try:
+                position = self._term_by_id.get(term_id)
+            except TypeError:  # unhashable selector: no index entry can match
+                position = None
+            if position is not None:
+                positions.append(position)
+        if source:
+            position = self._term_by_source.get(str(source).casefold())
+            if position is not None:
+                positions.append(position)
+        if not positions:
+            return {}
+        return dict(self.glossary[min(positions)])
 
     def get_document_profile(self) -> Dict[str, Any]:
         return dict(self.document_profile)
@@ -988,6 +1046,11 @@ class TranslationEvidenceIndex:
             index = int(segment_id)
         except (TypeError, ValueError):
             return []
+        by_segment = getattr(self.findings, "for_segment", None)
+        if by_segment is not None:
+            # #656: the commit path's read-only findings view answers this from
+            # its per-segment index instead of scanning every finding.
+            return [dict(item) for item in by_segment(index)]
         return [dict(item) for item in self.findings
                 if item.get("segment_index") == index or item.get("segment_id") == index]
 
