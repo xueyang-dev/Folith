@@ -8,18 +8,31 @@ name: Qt window crash loop (#651)
 # job (no parallel matrix, no retry) so rounds cannot perturb each other and a
 # crash is never hidden by a rerun.
 on:
+  # Nightly coverage of main: the loop takes about an hour, so it must not be
+  # a dependency of every code PR.  PRs that touch Qt style/layout code opt in
+  # through pr-checks.yml's qt_ui classifier.
+  schedule:
+    - cron: "17 3 * * *"
   workflow_call:
     inputs:
       rounds:
         description: Number of isolated pytest rounds
         type: string
         default: "30"
+      native:
+        description: Run each round under gdb with a native backtrace on crash
+        type: string
+        default: "0"
   workflow_dispatch:
     inputs:
       rounds:
         description: Number of isolated pytest rounds
         type: string
         default: "30"
+      native:
+        description: Run each round under gdb with a native backtrace on crash
+        type: string
+        default: "0"
 permissions:
   contents: read
 
@@ -37,6 +50,10 @@ jobs:
       - uses: ./.github/actions/linux-test-env
         with:
           python-version: "3.11"
+      - name: Install native backtrace tools
+        # gdb gives the C++ frame that faulthandler cannot show.  Only used when
+        # the run is dispatched with native=1; harmless otherwise.
+        run: sudo apt-get install --yes gdb
       - name: Capture shard [1/4] node ids
         # Match scripts/run_regression.py --split qt_client_window_test.py=4:
         # collected order, first quarter.  Keeping this in the job (rather than
@@ -49,10 +66,15 @@ jobs:
           head -n "$size" shard-nodes.txt > shard-1-nodes.txt
           echo "shard nodes: $size of $total"
       - name: Run isolated crash loop
+        env:
+          ROUNDS: ${{ inputs.rounds || '30' }}
+          NATIVE_ARGS: ${{ inputs.native == '1' && '--native' || '' }}
+          LOG_PREFIX: ${{ inputs.native == '1' && 'qt-window-native-loop' || 'qt-window-crash-loop' }}
         run: >-
           python scripts/qt_window_crash_loop.py
-          --rounds ${{ inputs.rounds }}
+          --rounds "$ROUNDS"
           --nodes-file shard-1-nodes.txt
+          --log-prefix "$LOG_PREFIX" $NATIVE_ARGS
       - name: Upload crash-loop evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -61,6 +83,10 @@ jobs:
           path: |
             .regression-logs/qt-window-crash-loop-*.log
             .regression-logs/qt-window-crash-loop.tsv
+            .regression-logs/qt-window-native-loop-*.log
+            .regression-logs/qt-window-native-loop.tsv
+            .regression-logs/qt-object-lifetime.jsonl
+            .regression-logs/qt-object-lifetime.native.txt
             shard-1-nodes.txt
           include-hidden-files: true
           if-no-files-found: warn

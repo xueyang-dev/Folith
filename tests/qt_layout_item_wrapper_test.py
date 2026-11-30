@@ -191,6 +191,29 @@ def test_unchanged_theme_does_not_repolish_the_whole_widget_tree(app, monkeypatc
         style.apply_theme(app, "light")
 
 
+def test_real_theme_switches_repolish_safely(app):
+    """#651: a real theme change must still re-polish and stay alive.
+
+    The mitigation above only avoids a *redundant* stylesheet assignment; a
+    real light/dark change must still reach Qt.  Drive that path repeatedly so
+    a teardown/layout regression cannot hide behind the unchanged-QSS guard.
+    """
+    from folith.qt import style
+
+    seen = []
+    for _ in range(3):
+        for name in ("light", "dark", "light"):
+            style.apply_theme(app, name)
+            app.processEvents()
+            seen.append(app.styleSheet())
+    # Real changes happened (both palettes were installed), and the process
+    # survived all nine full re-polishes.
+    assert any("themeCard" in qss for qss in seen)
+    assert len({qss for qss in seen}) >= 2
+    assert style.current_theme() == "light"
+    style.apply_theme(app, "light")
+
+
 def test_pdf_panel_builds_and_rewraps_without_item_wrappers(app):
     """原页面板：构造时先挂后填，折行搬工具按钮时也不制造/连累包装器。
 

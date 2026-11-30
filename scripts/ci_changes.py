@@ -15,6 +15,8 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
                that reads ``docs/`` or a README, because several tests check
                evidence logs, acceptance documents and the README against code.
+    qt_ui      true when Qt style/layout/window code or a Qt test changed; gates
+               the hour-long #651 crash-loop job instead of every code PR.
 
 The classifier only ever widens what runs: an unknown path counts as code, and a
 change to the CI itself (workflows, this script, the regression runner) counts as
@@ -45,6 +47,16 @@ CI_PATTERNS = (
     re.compile(r"^\.github/"),
     re.compile(r"^scripts/run_regression\.py$"),
     re.compile(r"^scripts/ci_changes\.py$"),
+)
+
+# #651: the 30-round Qt window crash loop takes about an hour.  It must not sit
+# in every code PR's Fast Checks gate; only run it when Qt style/layout/window
+# code (or its tests) changed.  CI changes count too, so a workflow edit always
+# exercises the branch once.
+QT_UI_PATH = re.compile(
+    r"^(folith/qt/(style|theme|flow_layout|window|views|components|pdf_panel|"
+    r"delivery_panel|review_panel|terms_panel|setup_panel|projects_view|"
+    r"segment_editor|segment_assist)\.py|tests/qt_)"
 )
 
 PACKAGING_PATH = re.compile(
@@ -120,6 +132,7 @@ def classify(files: list[str]) -> dict[str, str]:
         "risk_tests": ",".join(RISK_TESTS),
         "docs_tests": ",".join(_docs_tests()),
         "ci": str(ci).lower(),
+        "qt_ui": str(ci or any(QT_UI_PATH.search(f) for f in files)).lower(),
     }
 
 

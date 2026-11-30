@@ -30,6 +30,7 @@ jobs:
       risk: ${{ steps.classify.outputs.risk }}
       risk_tests: ${{ steps.classify.outputs.risk_tests }}
       docs_tests: ${{ steps.classify.outputs.docs_tests }}
+      qt_ui: ${{ steps.classify.outputs.qt_ui }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,11 +128,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/shared-qt.yml
 
-  # #651: repeat the crashing shard in isolated processes with faulthandler so
-  # a native failure is attributed to a test and has a Python stack.
+  # #651: one hour of isolated rounds; only for Qt style/layout/window changes.
+  # Nightly coverage of main is provided by qt-window-crash-loop.yml's schedule.
   qt-window-crash-loop:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.qt_ui == 'true'
     uses: ./.github/workflows/qt-window-crash-loop.yml
     with:
       rounds: "30"

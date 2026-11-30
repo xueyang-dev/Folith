@@ -40,6 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=600,
                         help="per-round wall clock limit in seconds")
     parser.add_argument("--stop-on-crash", action="store_true", default=True)
+    parser.add_argument("--native", action="store_true",
+                        help="run each round under gdb and append a native backtrace "
+                             "to the round log (needs gdb on the runner)")
+    parser.add_argument("--log-prefix", default="qt-window-crash-loop",
+                        help="basename for per-round logs and the TSV summary")
     args = parser.parse_args(argv)
 
     nodes: list[str] = []
@@ -51,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
 
     scratch = Path(tempfile.mkdtemp(prefix="folio-crash-loop-")).resolve()
     LOGS.mkdir(parents=True, exist_ok=True)
-    summary = LOGS / "qt-window-crash-loop.tsv"
+    summary = LOGS / f"{args.log_prefix}.tsv"
     lines = ["round\texit\tseconds\tnodes"]
     crashes: list[int] = []
     started = time.time()
@@ -77,6 +82,16 @@ def main(argv: list[str] | None = None) -> int:
             command = [sys.executable, "-X", "faulthandler", "-m", "pytest",
                        *targets, "-q", "--no-header", "-p", "no:cacheprovider",
                        "--basetemp", str(base / "pytest-base")]
+            if args.native:
+                # gdb prints Python's faulthandler output too (it is written to
+                # the same stderr) but adds the C++ frames that identify the
+                # Qt object whose virtual method was entered on a dead item.
+                command = ["gdb", "-q", "-batch",
+                           "-ex", "set pagination off",
+                           "-ex", "set confirm off",
+                           "-ex", "run",
+                           "-ex", "thread apply all bt 40",
+                           "--args", *command]
             begin = time.time()
             try:
                 proc = subprocess.run(command, cwd=ROOT, env=env,
@@ -93,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
                 output = text(exc.stdout) + text(exc.stderr) + "\nTIMEOUT\n"
             elapsed = int(time.time() - begin)
             lines.append(f"{round_no}\t{code}\t{elapsed}\t{len(targets)}")
-            (LOGS / f"qt-window-crash-loop-round-{round_no:03d}.log").write_text(
+            (LOGS / f"{args.log_prefix}-round-{round_no:03d}.log").write_text(
                 output, encoding="utf-8")
             print(f"round={round_no} exit={code} {elapsed}s "
                   f"({len(targets)} nodes)", flush=True)
