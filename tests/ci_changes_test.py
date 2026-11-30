@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
+
 _SPEC = importlib.util.spec_from_file_location(
     "ci_changes", Path(__file__).resolve().parent.parent / "scripts" / "ci_changes.py")
 ci_changes = importlib.util.module_from_spec(_SPEC)
@@ -128,3 +130,41 @@ def test_the_selected_needles_all_match_at_least_one_test_file():
         needles = _needles(path)
         unmatched = [n for n in needles if not ci_changes.matched_tests([n])]
         assert not unmatched, (path, unmatched)
+
+
+def test_an_engine_module_runs_the_tests_that_use_its_public_names():
+    """`tm_store` 大多经 `core` 间接被调：只按 import 反查会漏掉 `tm_*`（G-4）。"""
+    needless = _needles("folith/engine/tm_store.py")
+    assert "tm_fuzzy_matching_test.py" in needless
+    assert "tm_context_scope_test.py" in needless
+    assert 0 < int(ci_changes.classify(["folith/engine/tm_store.py"])["selected_tests"]) < 100
+
+
+def test_engine_runtime_state_selects_the_runtime_tests():
+    needless = _needles("folith/engine/runtime_state.py")
+    assert "runtime_state_test.py" in needless
+    assert any(n.startswith("runtime_") for n in needless)
+
+
+def test_engine_glossary_checks_selects_the_glossary_tests():
+    needless = _needles("folith/engine/glossary_checks.py")
+    assert "glossary_tm_preservation_test.py" in needless
+
+
+def test_a_private_engine_helper_falls_back_to_the_engine_area():
+    """没有公开名（`_link.py` 这种）时退回 engine 区域集，而不是什么都不跑。"""
+    needless = _needles("folith/engine/_link.py")
+    for expected in ("delivery_", "glossary_", "tm_", "runtime_state", "worker_"):
+        assert expected in needless, expected
+
+
+def test_every_engine_module_selects_tests_and_never_the_whole_suite():
+    """新增 engine 模块不能悄悄变成「PR 上什么都不跑」，也不能变成全量。"""
+    total = len(ci_changes._test_names())
+    modules = sorted(path.name for path in (REPO / "folith" / "engine").glob("*.py")
+                     if path.name != "__init__.py")
+    assert len(modules) >= 20
+    for name in modules:
+        needless = ci_changes.tests_for([f"folith/engine/{name}"])
+        selected = len(ci_changes.matched_tests(needless))
+        assert 0 < selected < total * 0.5, (name, selected, total)
