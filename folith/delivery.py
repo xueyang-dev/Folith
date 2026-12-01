@@ -613,11 +613,71 @@ def _retranslation_request(state: Dict[str, Any], index: int,
     }
 
 
+def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any],
+                                  glossary: List[Dict[str, Any]], style_rules: str,
+                                  instruction: str, registry: Any
+                                  ) -> Tuple[Any, str, Dict[str, Any]]:
+    """Compile the scoped context page for one retranslated segment (#672).
+
+    Retranslation used to call the model with ``context_packet=None``: no
+    document profile, no synopsis, no section digest, no previous accepted
+    translation, no entity/temporary hints -- and the *whole* glossary regardless
+    of ``section:`` / ``segment:`` scope.  The candidate was therefore produced
+    with strictly less information than the same segment got during the batch
+    run, and a scoped term from another section could leak into it.
+
+    Returns ``(section_profile, scoped_glossary_text, packet)``.  The packet is
+    also what carries the user's instruction, so the instruction reaches the
+    model and the request fingerprint together.
+    """
+    import core
+    from .terminology import glossary_block, select_glossary_for_segments
+
+    index = int(request["segment_index"])
+    source = str(request.get("source") or "")
+    document_profile = state.get("document_profile") or {}
+    section_digests = state.get("section_digests") or []
+    section_profile = core._batch_section_profile(document_profile, index, 1)
+    provisional = core._knowledge.provisional_hints(
+        state.get("knowledge_candidates") or [],
+        authoritative_entries=glossary, sources=[source])
+    entity_hints = registry.hints_for(
+        [source], glossary_entries=glossary, limit=12)
+    selected, _injected_ids = select_glossary_for_segments(
+        [source], glossary + provisional, document_profile, section_profile,
+        segment_ids=[index])
+    scoped_glossary_text = glossary_block(selected)
+    previous_target = core._context.recent_target_context(
+        state.get("pairs") or [], index, 2)
+    packet = core._context.compile_context_packet(
+        document_profile=document_profile,
+        document_synopsis=state.get("document_synopsis") or {},
+        section_digest=core._context.digest_for_segment(section_digests, index),
+        glossary_text=scoped_glossary_text,
+        previous_source=request.get("context_prev") or [],
+        previous_target=previous_target,
+        next_source=request.get("context_next") or [],
+        current_batch=[source],
+        style_rules=style_rules,
+        entity_hints=entity_hints,
+        instruction=instruction,
+    )
+    return section_profile, scoped_glossary_text, packet
+
+
 def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: str,
                              model: str, target_lang: str, glossary_text: str,
                              style_rules: str, glossary: List[Dict[str, Any]],
-                             section_profile: Any) -> Dict[str, Any]:
+                             section_profile: Any,
+                             context_packet: Optional[Dict[str, Any]] = None
+                             ) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
+
+    ``context_packet`` is the compiled page of context for this one segment
+    (document profile/synopsis, section digest, neighbour source and accepted
+    targets, entity hints, scope-filtered glossary, user instruction).  Without
+    it the model only saw two neighbour sentences and the whole glossary
+    (CX-58 / #672).
 
     Nothing here touches the task state.  The completeness checks and the single
     repair round still run -- on the *candidate*, so the preview can say "this
@@ -628,7 +688,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     source = request["source"]
     target = core.translate_batch(
         [source], request["context_prev"], request["context_next"], glossary_text,
-        style_rules, target_lang, provider, api_key, model)[0]
+        style_rules, target_lang, provider, api_key, model,
+        context_packet=context_packet)[0]
     target = core.clean_xml_chars(target).replace("\n", " ")
     findings = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile)
@@ -714,7 +775,8 @@ def retranslate_segments(
 
     glossary = core.normalize_glossary(
         glossary if glossary is not None else state.get("glossary") or [])
-    glossary_text = core.glossary_block(glossary)
+    registry = core._entity_registry.EntityRegistry(state.get("entity_registry") or [])
+    requested_instruction = str(instruction or "").strip()
     requests = [_retranslation_request(state, index, target_lang) for index in indexes]
 
     drafts: List[Dict[str, Any]] = []
@@ -723,11 +785,14 @@ def retranslate_segments(
     for request in requests:
         index = request["segment_index"]
         try:
-            section_profile = core._batch_section_profile(
-                state.get("document_profile"), index, 1)
+            section_profile, scoped_glossary_text, context_packet = \
+                _retranslation_context_packet(
+                    state, request, glossary, style_rules, requested_instruction,
+                    registry)
             result = _generate_candidate_text(
-                request, provider, api_key, model, target_lang, glossary_text,
-                style_rules, glossary, section_profile)
+                request, provider, api_key, model, target_lang,
+                scoped_glossary_text, style_rules, glossary, section_profile,
+                context_packet=context_packet)
             if not str(result["candidate_target"] or "").strip():
                 raise ValueError("模型没有返回译文")
             drafts.append({
