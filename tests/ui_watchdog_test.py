@@ -1,6 +1,7 @@
 """The gate must outlive a held GIL and must not call sleep a UI failure."""
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -121,7 +122,15 @@ def finish():
                 assert report["native_sample_returncode"] == 0, report
                 assert (monitor.directory / "native-sample.txt").stat().st_size > 0
             stacks = (monitor.directory / "python-stacks.log").read_text()
-            assert "block_with_gil" in stacks, stacks
+            if sys.platform != "win32":
+                assert "block_with_gil" in stacks, stacks
+            # #104: on Windows the process keeps its own dump thread.  A stall
+            # that never releases the GIL yields no snapshot; one that releases
+            # it lets the already-waiting dump thread take a single snapshot.
+            # Assert the shape (0 or 1 snapshot), not emptiness: the moment the
+            # GIL is released is timing-dependent, and sleeping on it is a bet.
+            else:
+                assert stacks.count("Current thread") <= 1, stacks
         assert len(ticks) > 5, ticks
         monitor.stop()
         assert monitor.process is None
@@ -190,3 +199,63 @@ print("entrypoint gate passed")
                             capture_output=True, text=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "entrypoint gate passed" in result.stdout
+
+
+def test_dump_thread_writes_one_snapshot_per_silent_window(tmp_path):
+    """#104: stacks are dumped by our own thread, only after a real silence."""
+    pytest.importorskip("PySide6")
+    import threading
+    import time
+
+    from folith.qt.ui_health import UiHealthMonitor
+
+    monitor = object.__new__(UiHealthMonitor)
+    monitor.timeout = 0.2
+    monitor._stack_lock = threading.Lock()
+    monitor._last_pulse_at = time.monotonic()
+    stacks_path = tmp_path / "python-stacks.log"
+    monitor._stacks = stacks_path.open("ab")
+    calls = []
+
+    def fake_dump(*, file, all_threads):  # noqa: ANN001 - test double
+        calls.append(all_threads)
+        file.write(b"Thread 0x1 (main):\n  blocked_work()\n")
+        file.flush()
+
+    original = faulthandler.dump_traceback
+    faulthandler.dump_traceback = fake_dump
+    try:
+        now = time.monotonic()
+        assert monitor._dump_once_if_stalled(now) is False, "a fresh pulse is healthy"
+        stalled_at = monitor._last_pulse_at + 1.0
+        assert monitor._dump_once_if_stalled(stalled_at) is True
+        assert monitor._dump_once_if_stalled(stalled_at + 0.01) is False, \
+            "one snapshot per silent window"
+        monitor.pulse_at = None  # noqa: F841 - keeps the fake monitor honest
+        monitor._last_pulse_at = time.monotonic()
+        assert monitor._dump_once_if_stalled(time.monotonic() + 1.0) is True, \
+            "a new silence produces a new snapshot"
+    finally:
+        faulthandler.dump_traceback = original
+        monitor._stacks.close()
+        monitor._stacks = None
+    assert calls == [True, True]
+    assert "blocked_work" in stacks_path.read_text()
+
+
+def test_windows_health_gate_does_not_use_the_native_dump_timer():
+    """#104: the timer whose first fire crashed Windows must stay unused."""
+    import ast
+    import inspect
+
+    from folith.qt import ui_health
+
+    tree = ast.parse(inspect.getsource(ui_health))
+    native_timer_calls = [
+        node.attr for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in {"dump_traceback_later", "cancel_dump_traceback_later"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "faulthandler"
+    ]
+    assert not native_timer_calls, native_timer_calls
