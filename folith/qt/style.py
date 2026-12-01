@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
@@ -79,7 +81,7 @@ def _night_surface_rules(t: dict) -> str:
 /* ================= 夜间：去盒子（只换材质，不动结构） ================= */
 /* 表格 / 列表 / 树：不再是"页面里的一张深蓝色卡片"，而是页面本身 +
    表头的一条底线。行背景透明，选区由 accent 低透明度渍表达。 */
-QTableWidget, QListWidget, QTreeWidget {{
+QTableWidget, QListWidget, QTreeWidget, QTableView#segmentGrid {{
     background: transparent;
     border: none;
     border-radius: 0;
@@ -98,17 +100,17 @@ QPushButton:hover {{ background: {t['bg-surface-raised']}; }}
    还抢眼。这里只留 ``selection-background-color`` 那一层：token 是多少就渲染多少
    （``#2e3546``）。自绘的委托不调 ``super().paint()``、自己铺一次，本来就只有一层，
    实测不受这条影响。 */
-QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
+QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selected, QTableView#segmentGrid::item:selected {{
     background: transparent;
 }}
-QTableWidget, QListWidget, QTreeWidget {{
+QTableWidget, QListWidget, QTreeWidget, QTableView#segmentGrid {{
     selection-background-color: {t['bg-selected']};
 }}
 /* 悬停：``::item:hover`` 是**格**级选择器 —— 实测鼠标停在"状态"列上时，只有那一格
    铺了底色，整行其余部分是空的，看起来像一格误亮。macOS 列表的悬停是**行**级的，
    所以夜间交给 :class:`RowDelegate` 自己按行铺（它知道当前悬停的是哪一行），
    这里把格级的那层关掉，避免同一格叠两层。 */
-QTableWidget::item:hover, QListWidget::item:hover, QTreeWidget::item:hover {{
+QTableWidget::item:hover, QListWidget::item:hover, QTreeWidget::item:hover, QTableView#segmentGrid::item:hover {{
     background: transparent;
 }}
 """
@@ -404,7 +406,7 @@ QFrame#gridCard {{
     background: transparent; border: none;
 }}
 /* 卡片上的表格：表格与表头都透明，只留表头下的一条发丝线（面由卡片给）。 */
-QFrame#gridCard QTableWidget {{ background: transparent; border: none; border-radius: 0; }}
+QFrame#gridCard QTableWidget, QFrame#gridCard QTableView#segmentGrid {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#gridCard QHeaderView::section {{ background: transparent; }}
 /* 卡片内的分区（事实列表、编辑器外壳） */
 QFrame#sunken, QWidget#sunken {{
@@ -777,7 +779,7 @@ QPlainTextEdit#inlineSource {{
    ``theme.reading_font_stack``）——西文、中文、阿拉伯文都要有字可用。
    行距不在这里：Qt 的 QSS 没有 line-height，块级行距由
    :func:`reading_line_height` / :func:`set_reading_line_height` 交给绘制方。 */
-QTableWidget#segmentGrid, QPlainTextEdit#inlineSource, QPlainTextEdit#targetEdit {{
+QTableView#segmentGrid, QPlainTextEdit#inlineSource, QPlainTextEdit#targetEdit {{
     font-size: {f['reading']}px;{reading_family}
 }}
 QPlainTextEdit#inlineSource:focus {{ border: none; }}
@@ -1156,7 +1158,7 @@ QGroupBox {{
 QGroupBox::title {{ subcontrol-origin: margin; left: {sp['sm']}px; padding: 0 {sp['xs']}px; color: {t['text-secondary']}; }}
 
 /* ================= 列表 / 表格 ================= */
-QListWidget, QTableWidget, QTreeWidget {{
+QListWidget, QTableWidget, QTreeWidget, QTableView#segmentGrid {{
     background: {t['bg-surface']};
     border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;
@@ -1165,13 +1167,13 @@ QListWidget, QTableWidget, QTreeWidget {{
     alternate-background-color: {t['bg-surface-subtle']};
 }}
 QListWidget::item {{ padding: {sp['xs']}px {sp['sm']}px; border-radius: {r['sm']}px; }}
-QListWidget::item:hover, QTableWidget::item:hover {{ background: {t['bg-hover']}; }}
-QListWidget::item:selected, QTableWidget::item:selected {{
+QListWidget::item:hover, QTableWidget::item:hover, QTableView#segmentGrid::item:hover {{ background: {t['bg-hover']}; }}
+QListWidget::item:selected, QTableWidget::item:selected, QTableView#segmentGrid::item:selected {{
     background: {t['bg-selected']};
     color: {t['text-primary']};
 }}
-QTableWidget::item {{ padding: {sp['sm']}px {sp['sm']}px; border: none; }}
-QTableWidget {{ selection-background-color: {t['bg-selected']}; }}
+QTableWidget::item, QTableView#segmentGrid::item {{ padding: {sp['sm']}px {sp['sm']}px; border: none; }}
+QTableWidget, QTableView#segmentGrid {{ selection-background-color: {t['bg-selected']}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
     background: {t['bg-surface-subtle']};
@@ -1340,8 +1342,8 @@ QFrame#sectionHeader {{
 }}
 QFrame#sectionCard QWidget#pageCanvas {{ background: transparent; }}
 QFrame#plainSection, QFrame#plainSection QFrame#sectionHeader {{ background: transparent; border: none; }}
-QFrame#plainSection QTableWidget {{ background: {t['bg-surface']}; border: none; border-radius: {r['md']}px; }}
-QFrame#sectionCard QTableWidget {{
+QFrame#plainSection QTableWidget, QFrame#plainSection QTableView#segmentGrid {{ background: {t['bg-surface']}; border: none; border-radius: {r['md']}px; }}
+QFrame#sectionCard QTableWidget, QFrame#sectionCard QTableView#segmentGrid {{
     border: none; border-radius: 0; background: transparent;
 }}
 
@@ -2849,6 +2851,8 @@ class RowDelegate(QStyledItemDelegate):
         #: 阅读行距（F6）：按 ``reading_line_height`` 排单元格文字。默认关闭——
         #: 只有段落网格需要"书"的排版，其余表格（任务库、术语、交付清单）保持原样。
         self.reading_text = bool(reading_text)
+        self._reading_layouts: OrderedDict = OrderedDict()
+        self._reading_layout_theme = None
         #: 最近一次绘制用的排版与文字区：术语高亮（term_highlight.text_rects）拿它取位置，
         #: 保证荧光笔和字是同一份 layout，不再另建一份去估。
         self.painted_layout = None
@@ -2866,8 +2870,13 @@ class RowDelegate(QStyledItemDelegate):
         """开/关阅读行距排版（F6）。开之前请确认行高测量也按同一口径
         （:func:`reading_text_height`），否则多出来的行会被裁掉。"""
         self.reading_text = bool(enabled)
+        self.clear_reading_layouts()
         if self._view is not None:
             self._view.viewport().update()
+
+    def clear_reading_layouts(self) -> None:
+        self._reading_layouts.clear()
+        self.painted_layout = None
 
     def _remember_hover_row(self, index) -> None:
         self._set_hover_row(index.row())
@@ -2914,8 +2923,23 @@ class RowDelegate(QStyledItemDelegate):
         super().paint(painter, background, self._empty_index())
 
         text_rect = item_text_rect(styled, styled.widget)
-        layout = reading_layout(text, styled.font, text_rect.width(),
-                                reading_line_height(text), styled.direction)
+        appearance = (current_theme(), theme_module.accent())
+        if self._reading_layout_theme != appearance:
+            self.clear_reading_layouts()
+            self._reading_layout_theme = appearance
+        width = text_rect.width()
+        ratio = reading_line_height(text)
+        device = painter.device()
+        key = (text, styled.font.key(), width, ratio, styled.direction,
+               device.logicalDpiX(), device.logicalDpiY())
+        layout = self._reading_layouts.get(key)
+        if layout is None:
+            layout = reading_layout(text, styled.font, width, ratio, styled.direction)
+            self._reading_layouts[key] = layout
+            if len(self._reading_layouts) > 256:
+                self._reading_layouts.popitem(last=False)
+        else:
+            self._reading_layouts.move_to_end(key)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setPen(styled.palette.color(

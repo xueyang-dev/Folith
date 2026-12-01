@@ -1,0 +1,142 @@
+"""The shared, on-demand model behind the Workbench's bilingual table."""
+from __future__ import annotations
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QBrush
+
+from folith.workbench_rows import WorkbenchRow
+
+from . import i18n, style, theme
+
+_Role = Qt.ItemDataRole
+_CELL_ROLES = frozenset((_Role.DisplayRole, _Role.ForegroundRole, _Role.ToolTipRole,
+                         _Role.AccessibleTextRole, _Role.AccessibleDescriptionRole,
+                         _Role.UserRole, _Role.UserRole + 1))
+
+
+class SegmentTableModel(QAbstractTableModel):
+    def __init__(self, headers: tuple[str, ...], parent=None) -> None:
+        super().__init__(parent)
+        self._headers = headers
+        self._job_id = ""
+        self._rows: list[WorkbenchRow] = []
+        self._notes: dict = {}
+        self._pending_saved: dict = {}
+        self._update_palette()
+
+    def _update_palette(self) -> None:
+        colors = theme.tokens(style.current_theme())
+        self._brush = {key: QBrush(style.qcolor(colors[key])) for key in (
+            "text-muted", "text-secondary", "text-primary", "accent", "success", "warning")}
+        self._untranslated = i18n.tr("（未翻译）")
+
+    def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self._headers)
+
+    def headerData(self, section, orientation, role=_Role.DisplayRole):  # noqa: N802
+        if (orientation == Qt.Orientation.Horizontal and role == _Role.DisplayRole
+                and 0 <= section < len(self._headers)):
+            return i18n.tr(self._headers[section])
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role=_Role.DisplayRole):
+        if role not in _CELL_ROLES:
+            return None
+        position, column = index.row(), index.column()
+        if not 0 <= position < len(self._rows) or not 0 <= column < len(self._headers):
+            return None
+        row = self._rows[position]
+        if role == _Role.UserRole:
+            return row.index
+        if role == _Role.UserRole + 1:
+            return row.segment_uid
+        if role in (_Role.ToolTipRole, _Role.AccessibleDescriptionRole):
+            return i18n.tr_dynamic(row.status) if column == 0 else None
+        if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
+            if column == 0:
+                marker = ("⚠" if row.stale_draft else "●") if row.has_draft else (
+                    "✓ " if row.human_edited and row.index not in self._pending_saved else "")
+                note = "✎" if row.segment_uid in self._notes else ""
+                return f"{marker}{row.index + 1}{note}"
+            if column == 1:
+                return row.source or ""
+            target = (row.draft_text if row.has_draft else row.target) or ""
+            return target if target.strip() else self._untranslated
+        if role == _Role.ForegroundRole:
+            if column == 0:
+                key = "text-secondary"
+                if not row.excluded:
+                    if row.human_edited:
+                        key = "accent"
+                    elif row.reviewed:
+                        key = "success"
+                    elif row.has_draft:
+                        key = "warning"
+                return self._brush[key]
+            if column == 2:
+                target = (row.draft_text if row.has_draft else row.target) or ""
+                key = ("text-muted" if not target.strip() else
+                       "text-secondary" if row.has_draft else "text-primary")
+                return self._brush[key]
+        return None
+
+    def replace_rows(self, job_id: str, rows: list[WorkbenchRow],
+                     notes: dict, pending_saved: dict) -> tuple[bool, list[int]]:
+        """Report a reset and the data changes in the surviving rows."""
+        previous = self._rows
+        same_prefix = (job_id == self._job_id and len(previous) <= len(rows)
+                       and all(old.segment_uid == new.segment_uid
+                               for old, new in zip(previous, rows)))
+        note_changes = self._notes.keys() ^ notes.keys()
+        self._job_id = job_id
+        self._notes = notes
+        self._pending_saved = pending_saved
+        if not same_prefix:
+            self.beginResetModel()
+            self._rows = list(rows)
+            self.endResetModel()
+            return True, []
+        changed = [i for i, (old, new) in enumerate(zip(previous, rows))
+                   if old != new or new.segment_uid in note_changes]
+        if len(previous) < len(rows):
+            self.beginInsertRows(QModelIndex(), len(previous), len(rows) - 1)
+            self._rows = list(rows)
+            self.endInsertRows()
+        else:
+            self._rows = list(rows)
+        self.notify_rows(changed)
+        return False, changed
+
+    def update_rows(self, rows: list[WorkbenchRow], positions: list[int]) -> None:
+        for position in positions:
+            self._rows[position] = rows[position]
+        self.notify_rows(positions)
+
+    def notify_rows(self, positions: list[int]) -> None:
+        # A batch may consist of distant edits. Emit each contiguous range
+        # once, so a gap does not invalidate thousands of unaffected cells.
+        if not positions:
+            return
+        ordered = sorted(set(positions))
+        if len(ordered) > 64:
+            self._notify_range(ordered[0], ordered[-1])
+            return
+        first = last = ordered[0]
+        for position in ordered[1:]:
+            if position != last + 1:
+                self._notify_range(first, last)
+                first = position
+            last = position
+        self._notify_range(first, last)
+
+    def _notify_range(self, first: int, last: int) -> None:
+        self.dataChanged.emit(self.index(first, 0), self.index(last, len(self._headers) - 1))
+
+    def refresh_appearance(self) -> None:
+        self._update_palette()
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self._headers) - 1)
+        if self._rows:
+            self._notify_range(0, len(self._rows) - 1)

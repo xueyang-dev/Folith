@@ -100,7 +100,7 @@ def test_the_only_editor_sits_in_the_selected_row_of_the_grid(bench):
     assert cell.contains(editor.geometry().center())
     assert view.target_edit.toPlainText() == "译文1"
     # 展开行显示整段原文（不省略）并加高；其他行保持一行。
-    assert view.segment_list.item(1, 1).text().endswith("middle of the grid.")
+    assert view.segment_row_text(1, 1).endswith("middle of the grid.")
     assert view.segment_list.rowHeight(1) > view.segment_list.rowHeight(0)
     # 右侧没有原文 / 译文编辑框：一个内容只能有一个可写位置（批注框写的是批注，不是译文）。
     panel_editors = [widget for widget in view.inspector_scroll.findChildren(QPlainTextEdit)
@@ -116,7 +116,7 @@ def test_editor_follows_the_selection_and_collapses_the_previous_row(bench):
     view.select_segment(2)
     _pump(app)
     assert view.segment_list.rowHeight(1) < tall
-    assert view.segment_list.item(1, 1).text() != ""
+    assert view.segment_row_text(1, 1) != ""
     cell = view.segment_list.visualRect(view.segment_list.model().index(2, 2))
     assert cell.contains(view.inline_editor.geometry().center())
     assert view.target_edit.toPlainText() == "译文2"
@@ -134,7 +134,7 @@ def test_rows_are_as_tall_as_their_longer_side_and_never_truncated(bench):
     short, long_ = table.rowHeight(0), table.rowHeight(1)
     assert short >= segment_editor.ROW_HEIGHT
     assert long_ > short, "the wrapped source must make its row taller"
-    assert table.item(1, 1).text() == view._rows[1].source  # full text, no preview
+    assert view.segment_row_text(1, 1) == view._rows[1].source  # full text, no preview
     view.resize(2400, 800)
     _pump(app, 0.4)
     assert table.rowHeight(1) < long_, "a wider column needs fewer lines"
@@ -167,7 +167,7 @@ def test_translation_arriving_in_the_open_row_shows_up_without_reselecting(bench
     assert view.target_edit.toPlainText() == "后台刚译好的一句"
     # The cell under the overlay must agree: otherwise the grid flashes the old
     # text as soon as the overlay moves to another row.
-    assert view.segment_list.item(0, 2).text() == "后台刚译好的一句"
+    assert view.segment_row_text(0, 2) == "后台刚译好的一句"
 
 
 def test_translation_arriving_does_not_overwrite_uncommitted_typing(bench):
@@ -366,23 +366,25 @@ def test_word_count_bar_and_dialog(bench):
     assert dialog.selection_label is not None
 
 
-def test_appending_segments_reuses_existing_table_items(bench):
+def test_appending_segments_preserves_existing_model_indexes(bench):
     view, app = bench
     import dataclasses
 
-    existing = view.segment_list.item(0, 1)
+    from PySide6.QtCore import QPersistentModelIndex
+
+    existing = QPersistentModelIndex(view.segment_list.model().index(0, 1))
     rows = list(view._all_rows)
     rows.append(dataclasses.replace(rows[-1], index=len(rows), segment_uid="s-extra",
                                     source="Appended sentence.", target="追加译文"))
     view._state.setdefault("pairs", []).append(
         {"source": "Appended sentence.", "target": "追加译文", "segment_uid": "s-extra"})
-    view._all_rows = rows
+    view._reset_all_rows(rows)
     view._render_segments()
     app.processEvents()
-    assert view.segment_list.rowCount() == 4
-    assert view.segment_list.item(0, 1) is existing
-    assert view.segment_list.item(3, 1).text() == "Appended sentence."
-    assert view.segment_list.item(3, 2).text() == "追加译文"
+    assert view.segment_list.model().rowCount() == 4
+    assert existing.isValid() and existing.data() == "First sentence of the book."
+    assert view.segment_row_text(3, 1) == "Appended sentence."
+    assert view.segment_row_text(3, 2) == "追加译文"
 
 
 def test_changed_prefix_rebuilds_rows_instead_of_reusing_stale_cells(bench):
@@ -396,51 +398,33 @@ def test_changed_prefix_rebuilds_rows_instead_of_reusing_stale_cells(bench):
                                     source="Appended sentence.", target="追加译文"))
     view._state.setdefault("pairs", []).append(
         {"source": "Appended sentence.", "target": "追加译文", "segment_uid": "s-extra"})
-    view._all_rows = rows
+    view._reset_all_rows(rows)
     view._render_segments()
     app.processEvents()
-    assert view.segment_list.rowCount() == 4
-    assert view.segment_list.item(0, 1).text() == "Changed source."
-    assert view.segment_list.item(0, 2).text() == "Changed target"
+    assert view.segment_list.model().rowCount() == 4
+    assert view.segment_row_text(0, 1) == "Changed source."
+    assert view.segment_row_text(0, 2) == "Changed target"
 
 
-def test_rebuilding_the_grid_does_not_notify_the_view_once_per_cell(bench):
-    """Opening a big task used to paint every cell with the model's signals live:
-    tens of thousands of ``dataChanged`` notifications, each handled by the view
-    and the accessibility cache (a 27 GB footprint on a ~5.8k-segment task). The
-    model must stay quiet for the batch and the view told once afterwards."""
+def test_replacing_a_large_grid_publishes_rows_without_cell_notifications(bench, monkeypatch):
+    import dataclasses
+
     view, app = bench
     model = view.segment_list.model()
-    changes = []
+    changes, resets = [], []
     model.dataChanged.connect(lambda *_: changes.append(1))
+    model.modelReset.connect(lambda: resets.append(1))
     base = view._visible_rows()
-    view._rows = []
-    view._visible_rows = lambda: base * 84          # 252 rows: full synchronous rebuild
+    rows = [dataclasses.replace(base[i % len(base)], index=i, segment_uid=f"new-{i}")
+            for i in range(1200)]
+    view._reset_all_rows(rows)
+    monkeypatch.setattr(view, "_visible_rows", lambda: rows)
     view._render_segments()
     app.processEvents()
-    assert view.segment_list.rowCount() == len(base) * 84
-    assert len(changes) < 50, f"{len(changes)} dataChanged notifications for one rebuild"
-    assert view.segment_list.item(5, 2).text()      # and the cells really are painted
-
-
-def test_chunked_rebuild_does_not_notify_the_view_once_per_cell(bench):
-    """The large-task path paints off-screen rows in 4 ms slices with the model
-    kept quiet; only the visible batch tells the view, once for its range."""
-    view, app = bench
-    model = view.segment_list.model()
-    changes = []
-    model.dataChanged.connect(lambda *_: changes.append(1))
-    base = view._visible_rows()
-    total = len(base) * 400                          # 1,200 rows: forces the chunked path
-    view._rows = []
-    view._visible_rows = lambda: base * 400
-    view._render_segments()
-    _pump(app, 1.0)
-    assert view.segment_list.rowCount() == total
-    assert view.segment_list.item(total - 1, 2).text()   # every row was painted
-    assert 0 < len(changes) < 10, (
-        f"{len(changes)} dataChanged notifications for {total} rows and "
-        f"{total * 3} cells: still notifying per cell")
+    assert model.rowCount() == 1200
+    assert view.segment_row_text(1199, 2) == rows[1199].target
+    assert len(resets) == 1
+    assert changes == []
 
 
 # ---- 撤销：键盘输入走 Qt 原生栈；整段程序化替换（AX/辅助功能）走本地快照 ----------
@@ -554,3 +538,15 @@ def test_selection_uses_indexes_and_only_dispatches_once(bench, monkeypatch):
     assert seen == [1, 2, 1]
     assert view.current_index() == 1
     assert view.target_edit.toPlainText() == "译文1"
+
+
+
+def test_virtual_grid_exposes_table_and_cell_text_to_qt_accessibility(bench):
+    from PySide6.QtGui import QAccessible
+
+    view, _ = bench
+    accessible = QAccessible.queryAccessibleInterface(view.segment_list)
+    assert accessible.role() == QAccessible.Role.Table
+    names = {accessible.child(i).text(QAccessible.Text.Name)
+             for i in range(accessible.childCount())}
+    assert {"Third one.", "译文2"} <= names

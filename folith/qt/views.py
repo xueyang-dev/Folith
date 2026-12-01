@@ -14,14 +14,12 @@ Design rules that come from the Beta acceptance list:
 from __future__ import annotations
 
 import dataclasses
-import os
-import sys
 import time
-from collections import defaultdict
-from contextlib import contextmanager
+from bisect import bisect_left
+from collections import OrderedDict, defaultdict
 
-from PySide6.QtCore import (QEvent, QItemSelectionModel, QMargins, QPoint, QRect, QRectF,
-                            QSignalBlocker, QSize, QTimer, Qt, Signal)
+from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins, QPoint,
+                            QRect, QRectF, QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
@@ -29,7 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -60,6 +58,7 @@ from . import style as style_module
 from . import theme as theme_module
 from . import segment_assist
 from . import segment_editor
+from .segment_table import SegmentTableModel
 from .style import Card, Chip
 
 DRAFT_AUTOSAVE_MS = 1500
@@ -143,19 +142,6 @@ def _tone_color(tokens: dict, tone: str) -> str:
 #: 界面标签 -> 核心 `translation_visible_indexes` 认识的取值。
 #: 界面写 "待审校"，核心只认 "待审"；传错标签不会报错，只是**静默不过滤**。
 STATUS_FILTER_VALUES = {"全部": "全部", "待审校": "待审", "已审校": "已审校"}
-
-
-def _segment_tone(row) -> str:
-    """段落状态 -> 语义色调。"""
-    if getattr(row, "excluded", False):
-        return "muted"
-    if getattr(row, "human_edited", False):
-        return "info"
-    if getattr(row, "reviewed", False):
-        return "ok"
-    if getattr(row, "has_draft", False):
-        return "warn"
-    return "muted"
 
 
 #: 状态措辞的唯一出口（2026-11-04 审校 F4）。两张表和判定都搬到了
@@ -2497,10 +2483,7 @@ class WorkbenchView(QWidget):
         #: Submitted edits whose background save has not landed yet (index → text).
         self._pending_saved: dict[int, str] = {}
         self._rows: list[adapter.SegmentRow] = []
-        # 每个网格位置上一次画出去的行数据 + 画它时的（主题, 语言）。后台每秒刷新时
-        # 绝大多数行没有变化：只重画变了的行，否则 4800 段的任务每秒要白画 5 万次。
-        self._painted: dict[int, adapter.SegmentRow] = {}
-        self._painted_look: tuple = ()
+        self._syncing_segment_selection = False
         self._projections_loading = False
         self._pending_projection_page = ""
         self._restore_outline_on_load = False
@@ -2845,10 +2828,10 @@ class WorkbenchView(QWidget):
         self.toolbar_bar.setContentsMargins(0, 0, 0, 0)
         self.toolbar_bar.setLayout(toolbar)
 
-        self.segment_list = QTableWidget(0, len(self.COLUMNS), self)
+        self.segment_list = QTableView(self)
         self.segment_list.setObjectName("segmentGrid")
-        self.segment_list.setHorizontalHeaderLabels(
-            [i18n.tr(column) for column in self.COLUMNS])
+        self._segment_model = SegmentTableModel(self.COLUMNS, self.segment_list)
+        self.segment_list.setModel(self._segment_model)
         self.segment_list.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
         self.segment_list.setSelectionMode(
@@ -2874,35 +2857,21 @@ class WorkbenchView(QWidget):
         # 译文就地编辑：唯一的编辑框浮在表格上，跟着当前行走（见 segment_editor）。
         self.inline_editor = segment_editor.InlineSegmentEditor(self.segment_list)
         self._active_position = -1
-        segment_editor.install_repositioning(self.segment_list, self._place_inline_editor)
-        self.segment_list.itemSelectionChanged.connect(self._selection_changed)
-        self.segment_list.currentCellChanged.connect(
-            lambda row, _col, previous, _prev_col:
-                self._row_selected(row) if row != previous else None)
-        # 同一行再点一次：Qt 不为重复的同一格发 currentCellChanged（见
-        # _load_selected_row 的"同一段"分支），于是"再点一下原页跟着回去"完全没有反应
-        # （#83 里"再点同一段也不动"）。cellClicked 每次都会发，补这一条即可。
-        self.segment_list.cellClicked.connect(
-            lambda row, _column: self._row_reclicked(row))
-        self._height_cache: dict = {}
+        segment_editor.install_repositioning(self.segment_list, self._on_grid_geometry)
+        selection = self.segment_list.selectionModel()
+        selection.selectionChanged.connect(self._selection_changed)
+        selection.currentRowChanged.connect(self._segment_current_changed)
+        # A repeated click must still locate the current segment in the source.
+        self.segment_list.clicked.connect(lambda index: self._row_reclicked(index.row()))
+        self._height_cache: OrderedDict = OrderedDict()
+        self._measured_rows: set[int] = set()
+        self._height_font = ""
         self._heights_pending: list[int] = []
-        # Row-height passes pin one row (row, viewport y, scroll value) for the
-        # whole pass -- the visible active row, else the first visible row --
-        # so the correction is absolute instead of a per-batch relative delta
-        # that can drift, and it can never be skipped for lack of an anchor.
-        self._height_anchor_row: int | None = None
-        self._height_anchor_y = 0
-        self._height_anchor_scroll = 0
+        self._applying_heights = False
         self._height_timer = QTimer(self)
+        self._height_timer.setSingleShot(True)
         self._height_timer.setInterval(0)
         self._height_timer.timeout.connect(self._apply_row_height_chunk)
-        self._paint_timer = QTimer(self)
-        self._paint_timer.setInterval(1)
-        self._paint_timer.timeout.connect(self._paint_segment_chunk)
-        self._paint_pending = iter(())
-        self._repainted: list[int] = []
-        self._paint_schedules_heights = True
-        self.segment_list.verticalScrollBar().valueChanged.connect(self._paint_visible_segments)
         self._height_resize = QTimer(self)
         self._height_resize.setSingleShot(True)
         self._height_resize.setInterval(120)
@@ -4044,11 +4013,11 @@ class WorkbenchView(QWidget):
         # the committed batch; painting then addressed cells that did not exist
         # (P1-5e).  Returning False is the documented contract, and the caller
         # reloads the authoritative state, so the batch is not dropped.
-        if self.segment_list.rowCount() != len(self._rows):
+        if self._segment_model.rowCount() != len(self._rows):
             return False
         if positions and not self._apply_row_delta(rows, positions):
             return False
-        if self.segment_list.rowCount() != len(self._rows):
+        if self._segment_model.rowCount() != len(self._rows):
             # The delta appended rows: growing the grid is a whole render, not a
             # paint.  Same fallback, same reason.
             return False
@@ -4063,7 +4032,8 @@ class WorkbenchView(QWidget):
                 # only happens while the user has a filter enabled.
                 self._render_segments()
             else:
-                self._queue_segment_paint(positions=positions)
+                self._segment_model.update_rows(self._rows, positions)
+                self._schedule_row_heights(positions=positions)
                 self._sync_drafts_banner()
                 self._sync_word_count(counts)
                 changed = set(positions)
@@ -4562,6 +4532,10 @@ class WorkbenchView(QWidget):
         bar.setVisible(False)
         self.term_focus_bar = bar
         self.term_markers = term_highlight.ScrollMarkers(self.segment_list.verticalScrollBar())
+        self._term_marker_refresh = QTimer(self)
+        self._term_marker_refresh.setSingleShot(True)
+        self._term_marker_refresh.setInterval(80)
+        self._term_marker_refresh.timeout.connect(self._update_term_markers)
         self.inline_editor.source_view.viewport().setMouseTracking(True)
         self.inline_editor.source_view.viewport().installEventFilter(self)
         self.inline_editor.source_view.installEventFilter(self)
@@ -4635,7 +4609,8 @@ class WorkbenchView(QWidget):
             return
         n = len(found)
         current = self._active_position
-        where = (found.positions.index(current) + 1) if current in found.positions else 0
+        index = bisect_left(found.positions, current)
+        where = index + 1 if index < n and found.positions[index] == current else 0
         parts = [f"{found.focus.source} → {found.focus.target}"]
         parts.append(i18n.tr('第 {v0} / {v1} 处', v0=where, v1=n) if where
                      else i18n.tr('共 {v0} 处', v0=n))
@@ -4667,9 +4642,9 @@ class WorkbenchView(QWidget):
 
     def _keep_active_row_visible(self) -> None:
         position = self._active_position
-        if 0 <= position < self.segment_list.rowCount():
-            self.segment_list.scrollToItem(self.segment_list.item(position, 0),
-                                           QAbstractItemView.ScrollHint.EnsureVisible)
+        if 0 <= position < self._segment_model.rowCount():
+            self.segment_list.scrollTo(self._segment_model.index(position, 0),
+                                       QAbstractItemView.ScrollHint.EnsureVisible)
             self._place_inline_editor()
 
     def clear_term_focus(self) -> None:
@@ -5863,204 +5838,49 @@ class WorkbenchView(QWidget):
         self.no_segments_state.set_text(title, hint)
 
     def _render_segments(self) -> None:
-        """按可见集合更新网格；重建时按稳定段身份恢复选中，不触碰编辑器。"""
-        previous_rows = self._rows
+        """Publish row identities and restore the editor by stable segment UID."""
         self._rows = self._visible_rows()
         self._pos_by_index = {row.index: pos for pos, row in enumerate(self._rows)}
         self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
         self._sync_segment_placeholder()
-        old_count = self.segment_list.rowCount()
-        new_count = len(self._rows)
-        # Rows only appended at the end (a translation run committing a batch):
-        # the existing cells stay, so the grid is not rebuilt and re-selected.
-        append_only = (0 < old_count < new_count
-                       and len(previous_rows) >= old_count
-                       and all(previous_rows[position].segment_uid
-                               == self._rows[position].segment_uid
-                               for position in range(old_count)))
-        if old_count != new_count and append_only:
-            self.segment_list.blockSignals(True)
-            try:
-                self.segment_list.setRowCount(new_count)
-                for position in range(old_count, new_count):
-                    self.segment_list.setItem(position, 0, QTableWidgetItem(""))
-                    self.segment_list.setItem(position, 1, QTableWidgetItem(""))
-                    self.segment_list.setItem(position, 2, QTableWidgetItem(""))
-            finally:
-                self.segment_list.blockSignals(False)
-        elif old_count != new_count:
-            self.segment_list.blockSignals(True)
-            self._painted.clear()  # 下面会换成全新的空单元格，旧缓存不再对应屏幕内容
-            # 行全部重建：展开行要在选回当前段之后重新展开（位置可能变了）。
-            self._active_position = -1
-            self.row_delegate.active_row = -1
+        old_count = self._segment_model.rowCount()
+        self._syncing_segment_selection = True
+        try:
+            moved, changed = self._segment_model.replace_rows(
+                self.job_id, self._rows, self._notes, self._pending_saved)
+        finally:
+            self._syncing_segment_selection = False
+        if moved:
+            self._measured_rows.clear()
+            self._heights_pending.clear()
+            previous = self._active_position
+            self._active_position = self.row_delegate.active_row = -1
             self._selected_key = None
-            self.segment_list.setRowCount(new_count)
-            # 重建之后必须立刻把内容画上去：否则要等到下一次后台刷新才显示文字，
-            # 中间会看到一片空白行（打开任务或段落数变化时最明显）。
-            self._queue_segment_paint(schedule_heights=False)
-            self.segment_list.blockSignals(False)
+            if 0 <= previous < len(self._rows):
+                self.segment_list.setRowHeight(
+                    previous, self.segment_list.verticalHeader().defaultSectionSize())
             target = self._position_of_loaded_segment()
-            if target is None:
-                target = 0 if self._rows else -1
-            if target >= 0:
-                self._select_only(target)
+            if self._rows:
+                self._select_only(0 if target is None else target)
             else:
-                self._activate_position(-1)
-            self._sync_drafts_banner()
-            self._sync_word_count()
-            self._schedule_row_heights()
-            self._refresh_term_focus()
-            return
-        self._queue_segment_paint()
-        if self._rows and self._current_index < 0:
-            # Returning from the library can reuse exactly the same row count
-            # and selection. Qt then emits no selection signal after load().
-            target = max(0, min(self.segment_list.currentRow(), len(self._rows) - 1))
+                self._place_inline_editor()
+        elif self._rows and self._current_index < 0:
+            target = max(0, min(self.segment_list.currentIndex().row(), len(self._rows) - 1))
             self._select_only(target)
         self._place_inline_editor()
+        if moved or old_count != len(self._rows):
+            self._schedule_row_heights()
+        elif changed:
+            self._schedule_row_heights(positions=changed)
         self._sync_drafts_banner()
         self._sync_word_count()
         self._refresh_term_focus()
 
     def refresh_appearance(self) -> None:
-        """Update item brushes with QSS, without reloading text or moving the editor.
-
-        Visible rows repaint immediately; large tables keep the existing chunked
-        painting path for the rest. Preserve any unfinished initial row layout;
-        otherwise color-only changes do not need row layout.
-        """
-        pending_layout = self._paint_timer.isActive() and self._paint_schedules_heights
-        self._queue_segment_paint(schedule_heights=pending_layout)
-
-    @contextmanager
-    def _quiet_segment_model(self):
-        """Block the item model's signals for one painting batch (#226).
-
-        Every ``QTableWidgetItem.setText/setForeground/setToolTip/setData`` makes
-        the model emit ``dataChanged``. Rebuilding a translated task therefore
-        fired tens of thousands of notifications, each handled by the view and
-        the Qt accessibility cache, and the process ballooned (a 27 GB footprint
-        on a ~5.8k-segment task). ``segment_list.blockSignals`` only silences the
-        widget's own signals, never the model's, so the model is blocked here for
-        the batch; the caller repaints its range with a single ``dataChanged``
-        afterwards instead of one notification per cell.
-        """
-        model = self.segment_list.model()
-        previous = model.blockSignals(True) if model is not None else False
-        try:
-            yield model
-        finally:
-            if model is not None:
-                model.blockSignals(previous)
-
-    @staticmethod
-    def _notify_painted_range(model, first: int, last: int) -> None:
-        """Emit one ``dataChanged`` for ``[first, last]`` after a blocked batch.
-
-        One range notification is the chunked equivalent of the single
-        ``layoutChanged`` the synchronous fix used: going through the model's
-        ``dataChanged`` (rather than a full ``layoutChanged``) keeps the current
-        selection, scroll position and inline editor intact, so repainting a
-        visible batch can tell the view once instead of once per cell.
-        """
-        if model is None:
-            return
-        first = max(0, first)
-        last = min(last, model.rowCount() - 1)
-        if last < first or model.columnCount() < 1:
-            return
-        model.dataChanged.emit(model.index(first, 0),
-                               model.index(last, model.columnCount() - 1))
-
-    def _queue_segment_paint(self, *, schedule_heights: bool = True,
-                             positions: list[int] | None = None) -> None:
-        """先把屏幕内的行画上，其余的行在 4 ms 的片段里补。
-
-        ``schedule_heights`` 为 False 时只画不排行高（调用方随后会整表排一次）。
-        同一个行集合、同一组列宽下，只有内容变了的行才可能换行高；这些行在画完
-        之后一起排队，不用整表重算。
-
-        ``positions`` 给出"只重画这些行"（A1 增量批）：一次批提交只碰它提交的段，
-        所以这里不能像整份重建那样扫全表。正在进行的整表补画不会被取消——它的
-        缓存比较会让已画过的行自动跳过。
-        """
-        if positions is not None:
-            self._paint_schedules_heights = schedule_heights
-            self._repainted = []
-            valid = [position for position in positions
-                     if 0 <= position < len(self._rows)]
-            if not valid:
-                self._flush_painted_heights()
-                return
-            first, last = min(valid), max(valid)
-            with self._quiet_segment_model() as model:
-                for position in valid:
-                    if self._paint_row(position, self._rows[position]):
-                        self._repainted.append(position)
-            self._notify_painted_range(model, first, last + 1)
-            self._flush_painted_heights()
-            return
-        # Keep the final model dimensions stable for Qt accessibility. Only cell
-        # contents are filled in batches; selection always uses the full row set.
-        self._paint_timer.stop()
-        self._flush_painted_heights()
-        self._repainted = []
-        self._paint_schedules_heights = schedule_heights
-        if len(self._rows) < 300:
-            with self._quiet_segment_model() as model:
-                for position, row in enumerate(self._rows):
-                    if self._paint_row(position, row):
-                        self._repainted.append(position)
-            self._notify_painted_range(model, 0, len(self._rows) - 1)
-            self._paint_pending = iter(())
-            self._flush_painted_heights()
-            return
-        self._paint_visible_segments()
-        self._paint_pending = iter(range(len(self._rows)))
-        self._paint_timer.start()
-
-    def _paint_visible_segments(self, *_args) -> None:
-        table = self.segment_list
-        first = max(0, table.rowAt(0))
-        last = table.rowAt(table.viewport().height() - 1)
-        last = first + 40 if last < 0 else last + 1
-        first = min(first, len(self._rows))
-        last = min(last, len(self._rows))
-        if last <= first:
-            self._flush_painted_heights()
-            return
-        with self._quiet_segment_model() as model:
-            for position in range(first, last):
-                if self._paint_row(position, self._rows[position]):
-                    self._repainted.append(position)
-        self._notify_painted_range(model, first, last - 1)
-        self._flush_painted_heights()
-
-    def _paint_segment_chunk(self) -> None:
-        started = time.perf_counter()
-        with self._quiet_segment_model():
-            while time.perf_counter() - started < 0.004:
-                position = next(self._paint_pending, None)
-                if position is None:
-                    self._paint_timer.stop()
-                    break
-                if self._paint_row(position, self._rows[position]):
-                    self._repainted.append(position)
-        # The rows in this slice are off-screen (the visible batch was already
-        # painted and notified), so they are filled silently: the model stays
-        # quiet for the whole pass and the grid reads each row's item when it
-        # later scrolls into view (or a scroll re-notifies the visible range).
-        # This keeps a whole rebuild at O(1) notifications, not one per cell.
-        # A new commit can replace the pending paint pass before it finishes.
-        # Preserve height changes from each completed slice, not only its tail.
-        self._flush_painted_heights()
-
-    def _flush_painted_heights(self) -> None:
-        if not self._paint_schedules_heights or not self._repainted:
-            return
-        positions, self._repainted = self._repainted, []
-        self._schedule_row_heights(positions=positions)
+        """Refresh lazy roles and layout without reloading the inline editor."""
+        self._segment_model.refresh_appearance()
+        self.row_delegate.clear_reading_layouts()
+        self._schedule_row_heights(reset=True)
 
     def _sync_word_count(self, count=None) -> None:
         """整份文档的字数与进度（按原文计）。状态没换就不重算。
@@ -6154,80 +5974,6 @@ class WorkbenchView(QWidget):
 
     def _discard_all_drafts(self) -> None:
         self.discardAllDraftsRequested.emit()
-
-    def _paint_row(self, position: int, row: adapter.SegmentRow) -> bool:
-        """Paint one row; True when it was (re)painted, False when the cache hit."""
-        look = (current_theme(), theme_module.accent(), i18n.language())
-        if look != self._painted_look:
-            # 主题、强调色或语言变了：颜色与提示都要重画，缓存整体作废。
-            self._painted.clear()
-            self._painted_look = look
-        if self._painted.get(position) == row:
-            return False
-        tokens = theme_module.tokens(current_theme())
-        tone = _segment_tone(row)
-        number = self.segment_list.item(position, 0)
-        source = self.segment_list.item(position, 1)
-        target = self.segment_list.item(position, 2)
-        if number is None or source is None or target is None:
-            for column in range(3):
-                if self.segment_list.item(position, column) is None:
-                    self.segment_list.setItem(position, column, QTableWidgetItem(""))
-            number = self.segment_list.item(position, 0)
-            source = self.segment_list.item(position, 1)
-            target = self.segment_list.item(position, 2)
-        if number is None or source is None or target is None:
-            # Beyond ``rowCount()`` ``setItem`` is a silent no-op, so the repair
-            # above cannot help: the grid simply has no such row.  Raising from
-            # here used to abort a whole incremental update (P1-5e), so the paint
-            # reports and skips instead -- but under test the same condition is a
-            # bug and must fail loudly.
-            message = (f"segment grid has no cell at position {position} "
-                       f"(rowCount={self.segment_list.rowCount()}, "
-                       f"rows={len(self._rows)})")
-            if os.environ.get("PYTEST_CURRENT_TEST"):
-                raise RuntimeError(message)
-            try:
-                from folith import trace as _trace_module
-                _trace_module.trace.record_point(
-                    "segment_paint_missing_cell", position=int(position),
-                    row_count=int(self.segment_list.rowCount()),
-                    rows=len(self._rows))
-            except Exception:  # noqa: BLE001 - logging must never break painting
-                pass
-            return False
-        self._painted[position] = dataclasses.replace(row)
-        if row.segment_uid in self._notes:
-            # 批注变了也要重画：缓存按行数据比较，批注不在行数据里。
-            self._painted.pop(position, None)
-        marker = ("⚠" if row.stale_draft else "●") if row.has_draft else (
-            "✓ " if row.human_edited and row.index not in self._pending_saved else "")
-        noted = "✎" if row.segment_uid in self._notes else ""
-        number_text = f"{marker}{row.index + 1}{noted}"
-        if number.text() != number_text:
-            number.setText(number_text)
-        number.setForeground(style_module.qcolor(_tone_color(tokens, tone)))
-        number.setToolTip(i18n.tr_dynamic(row.status))
-        # 展开行显示整段原文（委托负责换行）；其余行一行一段。
-        source_text = str(row.source or "")
-        if source.text() != source_text:
-            source.setText(source_text)
-        target_text = str((row.draft_text if row.has_draft else row.target) or "")
-        untranslated = not target_text.strip()
-        if untranslated:
-            # 真正没有译文的段用占位说明，和已译文字一眼区分（第 5 条第 7 点）。
-            target_text = i18n.tr('（未翻译）')
-        if target.text() != target_text:
-            target.setText(target_text)
-        target.setForeground(style_module.qcolor(
-            tokens["text-muted"] if untranslated
-            else tokens["text-secondary"] if row.has_draft else tokens["text-primary"]))
-        for column in range(3):
-            item = self.segment_list.item(position, column)
-            if item is not None:
-                item.setData(Qt.ItemDataRole.UserRole, row.index)
-                item.setData(Qt.ItemDataRole.UserRole + 1, row.segment_uid)
-        return True
 
     def _render_runtime(self) -> None:
         runtime = self._last_runtime or {}
@@ -6905,7 +6651,7 @@ class WorkbenchView(QWidget):
         # would add motion without helping the user locate the selection.
         table = self.segment_list
         anchor = table.visualRect(table.model().index(position, 1)).top() \
-            if 0 <= position < table.rowCount() else -1
+            if 0 <= position < table.model().rowCount() else -1
         try:
             self._load_selected_row(position)
         finally:
@@ -6972,22 +6718,19 @@ class WorkbenchView(QWidget):
 
     # ---- 就地编辑：当前行展开、编辑框跟随 ----------------------------------
     def _activate_position(self, position: int) -> None:
-        """把网格里的第 ``position`` 行设为展开的编辑行（-1 = 收起）。"""
+        """Collapse the old editor row and make room for the new one."""
         previous = self._active_position
-        if previous == position:
-            self._place_inline_editor()
-            return
-        self._active_position = position
-        self.row_delegate.active_row = position
-        if 0 <= previous < self.segment_list.rowCount():
-            self.segment_list.setRowHeight(previous, self._natural_height(previous))
-            self._painted.pop(previous, None)
-            if previous < len(self._rows):
-                self._paint_row(previous, self._rows[previous])
-        if 0 <= position < len(self._rows):
-            self._painted.pop(position, None)
-            self._paint_row(position, self._rows[position])
+        if previous != position:
+            self._active_position = self.row_delegate.active_row = position
+            if 0 <= previous < len(self._rows):
+                self._measured_rows.discard(previous)
+                table = self.segment_list
+                height = (self._natural_height(previous) if previous in self._visible_grid_rows()
+                          else table.verticalHeader().defaultSectionSize())
+                table.setRowHeight(previous, height)
+            self._schedule_row_heights()
         self._place_inline_editor()
+        self.segment_list.viewport().update()
 
     # ---- 自适应行高：每行按原文 / 译文中较长的一方换行后的高度 ------------------
     def _natural_height(self, position: int) -> int:
@@ -6999,9 +6742,11 @@ class WorkbenchView(QWidget):
         source = str(row.source or "")
         target = str((row.draft_text if row.has_draft else row.target) or "") or i18n.tr('（未翻译）')
         widths = (table.columnWidth(1), table.columnWidth(2))
-        key = (source, target, widths)
+        key = (source, target, widths, table.font().key())
         cached = self._height_cache.get(key)
-        if cached is None:
+        if cached is not None:
+            self._height_cache.move_to_end(key)
+        else:
             # 网格行高按字体天然行距量（与网格绘制同口径）。展开那一行的编辑框
             # 自己用阅读行距（F6），高度由 _place_inline_editor 单独算。
             metrics = table.fontMetrics()
@@ -7014,165 +6759,107 @@ class WorkbenchView(QWidget):
                 # 与阅读行距那边同一口径：Linux 字体回退会把整段中文当长词只量一行。
                 # 也只在"只量到一行"时复核，避免给几千行加逐字成本。
                 height = rect.height()
-                if height <= metrics.lineSpacing():
+                if height <= metrics.lineSpacing() and metrics.horizontalAdvance(text) > inner:
                     height = max(height, segment_editor._wrapped_height(
                         text or " ", metrics, inner,
                         segment_editor._font_pixels(table.font())))
                 tallest = max(tallest, height)
             cached = max(segment_editor.ROW_HEIGHT, tallest + 2 * segment_editor.CELL_PAD + 4)
             self._height_cache[key] = cached
+            if len(self._height_cache) > 512:
+                self._height_cache.popitem(last=False)
         return cached
+
+    def _on_grid_geometry(self) -> None:
+        self._place_inline_editor(visible_only=True)
+        self._schedule_row_heights()
+
+    def _visible_grid_rows(self) -> range:
+        table = self.segment_list
+        count = len(self._rows)
+        if not count:
+            return range(0)
+        first = min(count - 1, max(0, table.rowAt(0)))
+        last = table.rowAt(max(0, table.viewport().height() - 1))
+        if last < 0:
+            last = min(count - 1, first + table.viewport().height()
+                       // table.verticalHeader().defaultSectionSize())
+        return range(max(0, first - 8), min(count, last + 9))
 
     def _schedule_row_heights(self, *, reset: bool = False,
                               positions: list[int] | None = None) -> None:
-        """排队重算行高：先算眼前这一屏，再分批（每批 200 行）算其余的。
-
-        一次算完 3 856 行要约 0.3 s，放在主线程一口气做会卡；分批做，每批几毫秒。
-        """
-        if reset:
-            self._height_cache.clear()
-        if positions is not None:
-            # Only these rows changed: queue them ahead of any pass in progress.
-            queued = set(positions)
-            self._heights_pending = positions + [
-                p for p in self._heights_pending if p not in queued]
-            if not self._height_timer.isActive():
-                self._height_anchor_row = None
-                self._height_timer.start()
+        """Measure only the viewport and eight rows of overscan on each side."""
+        if self._applying_heights or not self._rows:
             return
-        table = self.segment_list
-        count = table.rowCount()
-        first = max(0, table.rowAt(0))
-        last = table.rowAt(table.viewport().height() - 1)
-        last = count - 1 if last < 0 else last
-        visible = list(range(first, min(count, last + 40)))
-        rest = [p for p in range(count) if p < first or p >= last + 40]
-        self._heights_pending = visible + rest
-        if not self._height_timer.isActive():
-            # A fresh pass: capture the anchor before the first chunk changes
-            # any height.  A pass already in flight keeps its anchor.
-            self._height_anchor_row = None
+        font = self.segment_list.font().key()
+        if reset or font != self._height_font:
+            self._height_cache.clear()
+            self._measured_rows.clear()
+            self._height_font = font
+        if positions is not None:
+            self._measured_rows.difference_update(positions)
+        visible = self._visible_grid_rows()
+        pending = visible if positions is None else sorted(
+            (set(self._heights_pending) | set(positions)).intersection(visible))
+        self._heights_pending = [position for position in pending
+                                 if position != self._active_position
+                                 and position not in self._measured_rows]
+        if self._heights_pending and not self._height_timer.isActive():
             self._height_timer.start()
 
     def _apply_row_height_chunk(self) -> None:
         table = self.segment_list
-        self._pin_height_anchor()
-        batch, self._heights_pending = self._heights_pending[:200], self._heights_pending[200:]
-        started = time.perf_counter()
-        for offset, position in enumerate(batch):
-            # Wrapping a book after a column transition must leave time for
-            # input and paint events; 200 long paragraphs can take 10–30 ms.
-            if offset and time.perf_counter() - started >= 0.004:
-                self._heights_pending = batch[offset:] + self._heights_pending
-                break
-            if position == self._active_position or position >= table.rowCount():
-                continue
-            height = self._natural_height(position)
-            if table.rowHeight(position) != height:
-                table.setRowHeight(position, height)
-        if not self._heights_pending:
-            self._height_timer.stop()
-            self._update_term_markers()
-        # The editor can be taller than the natural row (it is capped at 60%
-        # of the viewport), so let it settle before measuring the anchor.  It
-        # is repositioned by the scrollbar's valueChanged -> _place_inline_editor
-        # connection after the correction below.
-        self._place_inline_editor()
-        self._restore_height_anchor()
-        if not self._heights_pending:
-            # Pass is over: one final O(1) check, then drop the pin so the next
-            # pass starts from whatever the user is looking at then.
-            self._restore_height_anchor()
-            self._height_anchor_row = None
-
-    def _pin_height_anchor(self) -> None:
-        """Pin the row the pass must not move, before any height changes.
-
-        When the active row is visible it is the anchor: that is the row under
-        the caret, and the rows between the top of the viewport and it are
-        expected to reflow (the old behaviour, and the control case for this
-        fix).  When the active row is outside the viewport there is still a
-        well-defined anchor -- the first visible row -- so the correction is
-        never skipped; that off-screen case used to move the whole screen by
-        the summed height delta of the rows above it (985 px locally, 340 px
-        on CI).
-        """
-        table = self.segment_list
         bar = table.verticalScrollBar()
-        row = self._height_anchor_row
-        if row is not None and (
-                bar.value() == self._height_anchor_scroll
-                and 0 <= row < table.rowCount()):
-            return          # same pass and nobody scrolled since the last chunk
-        row = -1
+        anchor = table.rowAt(0)
         active = self._active_position
-        if 0 <= active < table.rowCount():
-            active_y = table.rowViewportPosition(active)
-            if (active_y < table.viewport().height()
-                    and active_y + table.rowHeight(active) > 0):
-                row = active
-        if row < 0:
-            row = table.rowAt(0)
-        if row < 0 or row >= table.rowCount():
-            # No row intersects the top of the viewport (empty grid, or the
-            # whole job fits without scrolling).  Nothing visible can move, so
-            # there is nothing to compensate: this is a genuinely empty case,
-            # not the old "the active row happened to be off screen" skip.
-            self._height_anchor_row = None
-            return
-        self._height_anchor_row = row
-        self._height_anchor_y = table.rowViewportPosition(row)
-        self._height_anchor_scroll = bar.value()
-
-    def _restore_height_anchor(self) -> None:
-        """Put the pinned row back at its pass-start viewport y.
-
-        The target is absolute (``_height_anchor_y``), not this batch's delta:
-        if one batch's correction is clamped or nudged by the editor layout,
-        the next batch still measures against the original position instead of
-        carrying the error to the end of the pass.  Only the anchor row is read
-        (O(1)); this is not a scan over the queued rows.
-        """
-        row = self._height_anchor_row
-        if row is None:
-            return
-        table = self.segment_list
-        bar = table.verticalScrollBar()
-        for _attempt in range(2):
-            delta = table.rowViewportPosition(row) - self._height_anchor_y
-            if abs(delta) <= 1:
-                break
-            current = bar.value()
-            bar.setValue(current + delta)
-            self._height_anchor_scroll = bar.value()
-            if bar.value() == current:
-                break       # clamped: no offset left in that direction
-        if abs(table.rowViewportPosition(row) - self._height_anchor_y) > 1:
-            # Only a clamped scrollbar at either end of the document lands
-            # here: no offset both restores this row and keeps the content in
-            # range.  Re-pin to where the row actually is so the rest of the
-            # pass is stable from here, and report it in debug mode rather
-            # than skipping silently.
-            wanted = self._height_anchor_y
-            self._height_anchor_y = table.rowViewportPosition(row)
-            self._height_anchor_scroll = bar.value()
-            if os.environ.get("FOLITH_DEBUG_ANCHOR"):
-                print(f"[row-height-anchor] clamped row={row} wanted_y={wanted} "
-                      f"actual_y={self._height_anchor_y} "
-                      f"scroll={bar.value()}/{bar.maximum()}", file=sys.stderr)
+        if 0 <= active < len(self._rows):
+            y = table.rowViewportPosition(active)
+            if y < table.viewport().height() and y + table.rowHeight(active) > 0:
+                anchor = active
+        original_y = table.rowViewportPosition(anchor) if anchor >= 0 else 0
+        pending, self._heights_pending = self._heights_pending, []
+        self._applying_heights = True
+        resized = False
+        try:
+            started = time.perf_counter()
+            for offset, position in enumerate(pending):
+                if offset and time.perf_counter() - started >= .002:
+                    self._heights_pending = pending[offset:]
+                    break
+                if position == active or position >= len(self._rows):
+                    continue
+                height = self._natural_height(position)
+                self._measured_rows.add(position)
+                if table.rowHeight(position) != height:
+                    table.setRowHeight(position, height)
+                    resized = True
+            self._place_inline_editor(visible_only=True)
+            if anchor >= 0:
+                bar.setValue(bar.value() + table.rowViewportPosition(anchor) - original_y)
+        finally:
+            self._applying_heights = False
+        if self._heights_pending:
+            self._height_timer.start()
+        if resized and self._term_focus is not None:
+            self._term_marker_refresh.start()
 
     def _columns_resized(self, index: int, _old: int, _new: int) -> None:
         if index in (1, 2):
             self._height_resize.start()
 
-    def _place_inline_editor(self) -> None:
+    def _place_inline_editor(self, *, visible_only: bool = False) -> None:
         """按当前行的单元格位置摆放编辑框，并让这一行刚好容下原文与译文。"""
         editor = self.inline_editor
         position = self._active_position
-        if not (0 <= position < self.segment_list.rowCount()) or position >= len(self._rows):
+        if not (0 <= position < self._segment_model.rowCount()) or position >= len(self._rows):
             editor.hide_all()
             return
         table = self.segment_list
+        if visible_only:
+            y = table.rowViewportPosition(position)
+            if y >= table.viewport().height() or y + table.rowHeight(position) <= 0:
+                editor.hide_all()
+                return
         source_width = table.columnWidth(1)
         target_width = table.columnWidth(2)
         # 先让译文浮层跟上数据，再按它算高度：反过来行高会按旧文本定死，
@@ -7342,8 +7029,8 @@ class WorkbenchView(QWidget):
         position = self._pos_by_index.get(index)
         if position is not None:
             self._rows[position] = overlaid
-            self._painted.pop(position, None)
-            self._paint_row(position, overlaid)
+            self._segment_model.update_rows(self._rows, [position])
+            self._schedule_row_heights(positions=[position])
 
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
@@ -7351,11 +7038,10 @@ class WorkbenchView(QWidget):
 
     def confirm_saved(self, index: int) -> None:
         """Acknowledge persistence in the row, without changing editor text."""
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._painted.pop(position, None)
-                self._paint_row(position, row)
-                break
+        position = self._pos_by_index.get(index)
+        if position is not None:
+            self._segment_model.notify_rows([position])
+
         def tint(value):
             self.row_delegate.saved[index] = value
             self.segment_list.viewport().update()
@@ -7406,7 +7092,13 @@ class WorkbenchView(QWidget):
         return [self._rows[position].index for position in positions
                 if 0 <= position < len(self._rows)]
 
+    def _segment_current_changed(self, index, _previous) -> None:
+        if not self._syncing_segment_selection:
+            self._row_selected(index.row())
+
     def _selection_changed(self) -> None:
+        if self._syncing_segment_selection:
+            return
         indexes = self.selected_indexes()
         multiple = len(indexes) > 1
         self._sync_selection_count()
@@ -7565,7 +7257,6 @@ class WorkbenchView(QWidget):
             return
         self._notes = adapter.segment_notes(self.job_id)
         self.note_box.set_note(self._notes.get(self._loaded_uid))
-        self._painted.clear()
         self._render_segments()
 
     def _refresh_candidates(self, index: int, *, fresh: bool = False) -> None:
@@ -7612,8 +7303,13 @@ class WorkbenchView(QWidget):
         右侧操作栏就会误以为用户多选了几段。
         """
         flags = QItemSelectionModel.SelectionFlag
-        with QSignalBlocker(self.segment_list):
-            self.segment_list.setCurrentCell(position, 0, flags.ClearAndSelect | flags.Rows)
+        index = self._segment_model.index(position, 0)
+        self._syncing_segment_selection = True
+        try:
+            self.segment_list.selectionModel().setCurrentIndex(index, flags.ClearAndSelect | flags.Rows)
+            self.segment_list.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+        finally:
+            self._syncing_segment_selection = False
         self._row_selected(position)
         self._selection_changed()
 
@@ -7671,20 +7367,17 @@ class WorkbenchView(QWidget):
         return True
 
     def select_segments(self, indexes: list[int]) -> None:
-        self.segment_list.clearSelection()
-        wanted = set(indexes)
-        for position, row in enumerate(self._rows):
-            if row.index in wanted:
-                self._paint_row(position, row)
-                for column in range(len(self.COLUMNS)):
-                    item = self.segment_list.item(position, column)
-                    if item is not None:
-                        item.setSelected(True)
-        self._selection_changed()
+        selection = QItemSelection()
+        for index in set(indexes):
+            position = self._pos_by_index.get(index)
+            if position is not None:
+                cell = self._segment_model.index(position, 0)
+                selection.select(cell, cell)
+        flags = QItemSelectionModel.SelectionFlag
+        self.segment_list.selectionModel().select(selection, flags.ClearAndSelect | flags.Rows)
 
     def segment_row_text(self, row: int, column: int = 1) -> str:
-        item = self.segment_list.item(row, column)
-        return item.text() if item is not None else ""
+        return self._segment_model.index(row, column).data() or ""
 
     def set_editor_text_for_test(self, text: str) -> None:
         """Used by automation to simulate typing (never by production code)."""

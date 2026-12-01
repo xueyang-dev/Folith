@@ -252,7 +252,7 @@ def test_notes_live_outside_the_task_state(bench):  # noqa: F811
     view.select_segment(1)
     _pump(app)
     assert view.note_box.edit.toPlainText() == "客户要求保留英文书名"
-    assert view.segment_list.item(view._rows.index(view._all_rows[1]), 0).text().endswith("✎")
+    assert view.segment_row_text(view._rows.index(view._all_rows[1]), 0).endswith("✎")
     view.filter_actions["notes"].setChecked(True)
     assert view.filtered_indexes() == [1]
     view.filter_actions["notes"].setChecked(False)

@@ -188,7 +188,7 @@ def test_filtered_rows_still_locate_by_source_segment(qapp, nav_job):
     # 过滤后的第 2 行是源段的第 3 段：用户点这一行，定位必须用源段号，不能用行号。
     position = visible.index(2)
     assert position == 1, "过滤后第 3 段被排到了第 2 行"
-    bench.segment_list.setCurrentCell(position, 1)
+    bench.segment_list.setCurrentIndex(bench.segment_list.model().index(position, 1))
     qapp.processEvents()
     assert bench._current_index == 2, "行位置不能当段号"
     bench.view_source_button.click()
@@ -234,9 +234,9 @@ def test_an_older_render_cannot_overwrite_a_newer_location(qapp, nav_job, monkey
 
 
 def test_clicking_the_same_row_again_brings_the_page_back(qapp, nav_job):
-    """#83 的"再点同一段也不动"：Qt 不为重复的同一格发 currentCellChanged。
+    """#83 的"再点同一段也不动"：Qt 不为重复的同一格发 currentRowChanged。
 
-    所以重新定位必须挂在 cellClicked 上，不能只依赖选择变化。
+    所以重新定位必须挂在 clicked 上，不能只依赖选择变化。
     """
     import time
 
@@ -244,13 +244,13 @@ def test_clicking_the_same_row_again_brings_the_page_back(qapp, nav_job):
     bench.view_source_button.click()
     bench._pdf_follow.setInterval(0)     # 测试里不等那 150ms 的防抖
     position = 0
-    bench.segment_list.setCurrentCell(position, 1)
+    bench.segment_list.setCurrentIndex(bench.segment_list.model().index(position, 1))
     qapp.processEvents()
     assert bench.pdf_panel.current_page() == 2, "第 1 段的锚点在第 3 页"
     bench.pdf_panel.goto(0)              # 用户手动翻走
     assert bench.pdf_panel.current_page() == 0
-    # 再点同一行：currentCellChanged 不会发，只有 cellClicked。
-    bench.segment_list.cellClicked.emit(position, 1)
+    # 再点同一行：currentRowChanged 不会发，只有 clicked。
+    bench.segment_list.clicked.emit(bench.segment_list.model().index(position, 1))
     for _ in range(20):
         qapp.processEvents()
         if bench.pdf_panel.current_page() == 2:

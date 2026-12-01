@@ -259,3 +259,24 @@ def test_reading_layout_accepts_a_point_sized_font(app):
     layout = style.reading_layout("hello world with a point sized font", font, 80, 1.5)
     assert layout.lineCount() >= 2
     assert layout.lineAt(1).y() > 0
+
+
+def test_reading_layout_cache_reuses_and_evicts_layouts(app):
+    table, delegate, _, _ = _grid(app, "light")
+    first = delegate.painted_layout
+    table.grab()
+    assert delegate.painted_layout is first
+
+    table.setColumnWidth(0, 300)
+    table.grab()
+    assert delegate.painted_layout is not first
+
+    for number in range(260):
+        table.item(0, 0).setText(f"{PARAGRAPH} {number}")
+        table.grab()
+    assert len(delegate._reading_layouts) == 256
+    assert all(layout is not first for layout in delegate._reading_layouts.values())
+
+    delegate.set_reading_text(False)
+    assert not delegate._reading_layouts
+    table.deleteLater()

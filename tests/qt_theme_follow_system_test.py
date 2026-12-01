@@ -231,8 +231,8 @@ def _assert_workbench_colors(bench, expected):
     tokens = theme.tokens(expected)
     for row, token in ((0, "text-primary"), (1, "text-muted"),
                        (2, "text-secondary"), (3, "text-primary")):
-        assert bench.segment_list.item(row, 2).foreground().color() == theme.qcolor(tokens[token])
-    assert bench.segment_list.item(0, 0).foreground().color() == theme.qcolor(tokens["accent"])
+        assert bench.segment_list.model().index(row, 2).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(tokens[token])
+    assert bench.segment_list.model().index(0, 0).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(tokens["accent"])
 
 
 @pytest.mark.parametrize("system", ["light", "dark"])
@@ -256,7 +256,7 @@ def test_settings_recolor_loaded_rows_before_polling_without_touching_edits(clie
     assert table.verticalScrollBar().value() > 0
     before = (edit.toPlainText(), cursor.position(), cursor.anchor(),
               edit.document().isUndoAvailable(), bench._dirty, bench._loaded_uid,
-              table.currentRow(), table.verticalScrollBar().value(),
+              table.currentIndex().row(), table.verticalScrollBar().value(),
               table.horizontalScrollBar().value())
     dialog = client["window"]._settings_window
     for _ in range(2):
@@ -271,7 +271,7 @@ def test_settings_recolor_loaded_rows_before_polling_without_touching_edits(clie
             cursor = edit.textCursor()
             assert (edit.toPlainText(), cursor.position(), cursor.anchor(),
                     edit.document().isUndoAvailable(), bench._dirty, bench._loaded_uid,
-                    table.currentRow(), table.verticalScrollBar().value(),
+                    table.currentIndex().row(), table.verticalScrollBar().value(),
                     table.horizontalScrollBar().value()) == before
     assert theme.accent() == "slate"
     edit.undo()
@@ -286,17 +286,12 @@ def test_follow_system_recolors_loaded_rows_on_live_scheme_change(client):
         _assert_workbench_colors(bench, expected)
 
 
-def test_large_workbench_recolors_visible_rows_then_finishes_in_chunks(client):
-    import time
+def test_large_workbench_recolors_model_roles_on_demand(client):
     from folith.qt import theme
 
     _choose(client["window"], "light")
     bench = _loaded_workbench(client, count=360)
     _choose(client["window"], "dark")
     _assert_workbench_colors(bench, "dark")
-    deadline = time.monotonic() + 5
-    while bench._paint_timer.isActive() and time.monotonic() < deadline:
-        client["app"].processEvents()
-    assert not bench._paint_timer.isActive()
-    assert bench.segment_list.item(359, 2).foreground().color() == theme.qcolor(
+    assert bench.segment_list.model().index(359, 2).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(
         theme.tokens("dark")["text-primary"])

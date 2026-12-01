@@ -46,7 +46,7 @@ def test_review_jump_clears_filters(window, app, filter_kind):  # noqa: F811
     app.processEvents()
     assert wb._current_index == 5
     assert wb.selection_title.text().endswith('段 6') or '6' in wb.selection_title.text()
-    assert wb.segment_list.currentRow() >= 0
+    assert wb.segment_list.currentIndex().row() >= 0
 
 
 def test_gate_jump_clears_filters_and_notifies(window, app, monkeypatch):  # noqa: F811
