@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -200,22 +201,57 @@ def test_fast_mode_really_skips_knowledge_feedback_and_uses_bigger_batches(
 
 # --------------------------------------------------------------------- 预估 --
 
-#: benchmark/translation-efficiency/workload.json (239 segments, 31,775 chars),
-#: real pipeline + local stub model, P7 re-measure 2026-10-15: (calls, input tokens).
+#: 239 段 / 31,775 字符的基准书（P7 与 0.8.5 都按这个规模测）。
 MEASURED_SIZE = {"segments": 239, "chars": 31_775}
-MEASURED = {"快速": (67, 34_230), "标准": (149, 65_856), "学术增强": (222, 137_707)}
+
+#: 按句组批（老任务）的 P7 实测，2026-10-15：(calls, input tokens)。按句那套系数
+#: 没有改，所以这条仍在守「老任务估算不变」。
+MEASURED_SENTENCE = {"快速": (67, 34_230), "标准": (149, 65_856),
+                     "学术增强": (222, 137_707)}
+
+#: 按段组批（0.8.5 桌面新任务的默认）实测，2026-12-01，`scripts/estimate_benchmark.py`：
+#: 同一规模、同一流水线、零延迟 mock。段落批更大，调用数比按句批少一个量级。
+MEASURED_PARAGRAPH = {"快速": (9, 12_593), "标准": (38, 39_645),
+                      "学术增强": (39, 41_325)}
 
 
-def test_the_estimate_reproduces_the_benchmark_measurement():
+def test_the_paragraph_default_estimate_matches_the_measurement():
+    """按段默认（面板给新任务看的数）与实测误差 ≤15%。"""
     size = dict(MEASURED_SIZE)
-    estimates = adapter.strategy_estimates(size)
-    for preset, (calls, tokens) in MEASURED.items():
-        assert estimates[preset]["calls"] == pytest.approx(calls, rel=0.06), preset
-        assert estimates[preset]["input_tokens"] == pytest.approx(tokens, rel=0.05), preset
+    estimates = adapter.strategy_estimates(size)      # 未标注 → 桌面默认按段
+    for preset, (calls, tokens) in MEASURED_PARAGRAPH.items():
+        assert estimates[preset]["calls"] == pytest.approx(calls, rel=0.15), preset
+        assert estimates[preset]["input_tokens"] == pytest.approx(
+            tokens, rel=0.15), preset
     fast, standard, fine = (estimates[key]["input_tokens"] for key in PRESETS)
-    assert fast < 0.6 * standard and fine > 1.8 * standard, "a clear gradient"
-    assert estimates["快速"]["minutes"] < estimates["标准"]["minutes"] < \
+    # 按段批更大、风险门控只送风险批次：梯度仍在，但不再是指数级差距。
+    assert fast < standard <= fine
+    assert estimates["快速"]["calls"] < estimates["标准"]["calls"] <= \
+        estimates["学术增强"]["calls"]
+    assert estimates["快速"]["minutes"] < estimates["标准"]["minutes"] <= \
         estimates["学术增强"]["minutes"]
+    # 同一份书上，按段默认比按句老任务少得多的调用——这正是 #647 省下的钱。
+    sentence = adapter.strategy_estimate(
+        dict(task_setup.STRATEGY_PRESETS["标准"], batch_strategy="sentence"),
+        size["segments"], size["chars"])
+    assert estimates["标准"]["calls"] < 0.5 * sentence["calls"]
+
+
+def test_the_sentence_estimate_is_unchanged_for_old_tasks():
+    """老任务（显式 sentence）的估算与历史数值逐位相同。"""
+    size = dict(MEASURED_SIZE)
+    for preset, (calls, tokens) in MEASURED_SENTENCE.items():
+        estimate = adapter.strategy_estimate(
+            dict(task_setup.STRATEGY_PRESETS[preset], batch_strategy="sentence"),
+            size["segments"], size["chars"])
+        assert estimate["calls"] == pytest.approx(calls, rel=0.06), preset
+        assert estimate["input_tokens"] == pytest.approx(tokens, rel=0.05), preset
+    fast_sentence, standard_sentence = (
+        adapter.strategy_estimate(
+            dict(task_setup.STRATEGY_PRESETS[preset], batch_strategy="sentence"),
+            size["segments"], size["chars"])["input_tokens"]
+        for preset in ("快速", "标准"))
+    assert fast_sentence < 0.6 * standard_sentence, "按句批的旧梯度不变"
 
 
 def test_the_estimate_follows_the_actual_switches():
@@ -223,10 +259,19 @@ def test_the_estimate_follows_the_actual_switches():
     plain = adapter.strategy_estimate(base, 400, 60_000)
     reviewed = adapter.strategy_estimate(dict(base, enable_review=True), 400, 60_000)
     quiet = adapter.strategy_estimate(dict(base, knowledge_feedback=False), 400, 60_000)
-    assert reviewed["input_tokens"] > 2 * plain["input_tokens"] - plain["input_tokens"] * 0.3
+    assert reviewed["calls"] > plain["calls"]
+    assert reviewed["input_tokens"] > plain["input_tokens"]
+    assert quiet["calls"] < plain["calls"]
     assert quiet["input_tokens"] < plain["input_tokens"]
-    assert adapter.strategy_estimate(base, 0, 0) == {"calls": 0, "input_tokens": 0,
-                                                     "minutes": 0.0}
+    # 按句批的老任务仍按「每批都审校」估：审校会明显抬高 token。
+    sentence = dict(base, batch_strategy="sentence")
+    plain_sentence = adapter.strategy_estimate(sentence, 400, 60_000)
+    reviewed_sentence = adapter.strategy_estimate(
+        dict(sentence, enable_review=True), 400, 60_000)
+    assert reviewed_sentence["input_tokens"] > 1.8 * plain_sentence["input_tokens"]
+    for strategy in (base, sentence):
+        assert adapter.strategy_estimate(strategy, 0, 0) == {
+            "calls": 0, "input_tokens": 0, "minutes": 0.0}
 
 
 def test_source_size_reads_the_text_layer_without_a_model(tmp_path, data_dir):
@@ -305,5 +350,24 @@ def test_the_mode_cards_show_each_modes_cost(tmp_path, data_dir):
     assert "倍" not in panel.mode_summary.text(), "标准 is the reference itself"
     panel.mode_selector.button("学术增强").click()
     app.processEvents()
-    assert "约为「标准」的 2" in panel.mode_summary.text()
+    # 总结行的倍数必须是这次估算算出来的那个数：按段批 + 风险门控下，精细与标准
+    # 的差距比按句批时代小（只有风险批次才送去独立审校），不再固定写死 2 倍。
+    summary_text = panel.mode_summary.text()
+    match = re.search(r"约为「标准」的 ([\d.]+) 倍", summary_text)
+    assert match, summary_text
+    estimates = adapter.strategy_estimates(panel.source_size())
+    expected = (estimates["学术增强"]["input_tokens"]
+                / max(1, estimates["标准"]["input_tokens"]))
+    assert abs(float(match.group(1)) - expected) < 0.1, (summary_text, expected)
+    assert float(match.group(1)) > 1.0, "精细 仍应比 标准 贵"
     panel.deleteLater()
+
+
+def test_the_estimates_can_be_asked_for_the_sentence_model():
+    """同一个 API 也能按老任务的组批方式估：按句批明显更多调用。"""
+    size = {"segments": 239, "chars": 31_775}
+    paragraph = adapter.strategy_estimates(size)
+    sentence = adapter.strategy_estimates(size, batch_strategy="sentence")
+    for preset in PRESETS:
+        assert sentence[preset]["calls"] > paragraph[preset]["calls"], preset
+        assert sentence[preset]["input_tokens"] > paragraph[preset]["input_tokens"], preset

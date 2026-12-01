@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -6071,16 +6072,92 @@ _EST_REVIEW_CALLS_PER_TRANSLATION = 0.64
 _EST_REVIEW_PER_CHAR = 2.18
 _EST_SECONDS = {"translation": 8.2, "review": 7.7, "auxiliary": 8.4}
 
+# ---- 按段组批（0.8.5 桌面新任务的默认，#647）的系数 ---------------------------
+#
+# 上面那组系数是**按句组批**时代的实测（每批 4-8 句）。按段组批把整段装进一批
+# （20 段 / 2000 字符起步，档位越大上限越大），批次更少更大：同一份 239 段 /
+# 31,751 字符的合成书上，标准档从 62 批降到 16 批，翻译调用从 62 次降到 16 次。
+# 继续用按句批的 1.6 次/批会把调用数放大 4 倍以上（面板高估，用户看得见）。
+#
+# 下面这组数字来自 `scripts/estimate_benchmark.py`（同一份合成书、零延迟 mock、
+# 2026-12-01）：快速 9 次 / 12,593 token，标准 38 / 39,645，学术增强 39 / 41,325。
+# 按句组批的旧系数保持不变，老任务（`batch_strategy = "sentence"`）的估算与以前
+# 逐位相同。
+_EST_PARAGRAPH_TOKENS_PER_CALL = 498    # 每次翻译调用的固定开销（指令 + 上下文前缀）
+_EST_PARAGRAPH_TOKENS_PER_CHAR = 0.216  # 原文每字符折合的输入 token（翻译）
+_EST_PARAGRAPH_REPAIR_CALLS = 1.0       # 正常任务整份文档约一轮修复
+_EST_PARAGRAPH_FEEDBACK_SHARE = 0.95    # 段落批更大，几乎每批都可能出现新专名
+_EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL = 833
+_EST_PARAGRAPH_REVIEW_SHARE = 0.10      # 风险门控只把有风险的批次送去独立审校
+_EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL = 1680
+#: 语义单元切分（understanding）的段长上限；批次不跨单元，单元边界会浪费半批。
+_EST_PARAGRAPH_UNIT_CHARS = 12000
+
+
+def _estimate_batch_strategy(strategy: dict) -> str:
+    """这次预估按哪种组批算：显式值优先，未标注时按桌面新任务的默认（按段）。"""
+    value = str(strategy.get("batch_strategy") or "").strip().lower()
+    return value if value in ("sentence", "paragraph") else "paragraph"
+
+
+def _paragraph_batches(strategy: dict, segments: int, chars: int) -> float:
+    """按段组批的批次数：整段装箱 + 语义单元边界。
+
+    条数上限与字符上限跟 `core.translate_stage` 的新任务取值一致（按句档位 ×5、
+    下限 20 段；字符上限取档位的每次请求上限）。开了 understandig 时批次不跨
+    语义单元（`context.DEFAULT_UNIT_CHARS`），每个内部边界会留下半批空位。
+    """
+    batch_size, max_chars = _task_setup.batch_params(strategy)
+    items = max(core.PARAGRAPH_BATCH_MAX_ITEMS,
+                max(1, int(batch_size)) * core.PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
+    batches = max(segments / items, chars / max(1, int(max_chars)))
+    if strategy.get("enable_understanding"):
+        units = max(1, math.ceil(chars / _EST_PARAGRAPH_UNIT_CHARS))
+        batches += max(0, units - 1)
+    return batches
+
+
+def _paragraph_estimate(strategy: dict, segments: int, chars: int) -> dict:
+    """按段组批下的预估（系数见上面的常量注释）。"""
+    batches = _paragraph_batches(strategy, segments, chars)
+    strict = bool(strategy.get("strict_terminology_governance"))
+    translation = batches + _EST_PARAGRAPH_REPAIR_CALLS
+    tokens = (translation * _EST_PARAGRAPH_TOKENS_PER_CALL
+              + chars * _EST_PARAGRAPH_TOKENS_PER_CHAR)
+    auxiliary = 0.0
+    if strategy.get("enable_understanding"):
+        units = max(1, math.ceil(chars / _EST_PARAGRAPH_UNIT_CHARS))
+        # 画像 1 次 + 全文概要 1 次 + 每个语义单元 1 次摘要 + 术语抽取（开了才做）。
+        auxiliary += units + 2 + (1 if strategy.get("auto_term") else 0)
+        tokens += chars * _EST_UNDERSTANDING_PER_CHAR
+    if strategy.get("knowledge_feedback", True) or strict:
+        feedback = batches * (1.0 if strict else _EST_PARAGRAPH_FEEDBACK_SHARE)
+        auxiliary += feedback
+        tokens += feedback * _EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL
+    review = 0.0
+    if strategy.get("enable_review"):
+        review = batches * _EST_PARAGRAPH_REVIEW_SHARE
+        tokens += review * _EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL
+    concurrency = max(1, int(strategy.get("translation_concurrency") or 4))
+    seconds = (translation * _EST_SECONDS["translation"] + review * _EST_SECONDS["review"]
+               + auxiliary * _EST_SECONDS["auxiliary"]) / concurrency
+    return {"calls": int(round(translation + auxiliary + review)),
+            "input_tokens": int(round(tokens)),
+            "minutes": round(seconds / 60.0, 1)}
+
 
 def strategy_estimate(strategy: dict, segments: int, chars: int) -> dict:
     """一种模式配置在这份文档上的大约调用次数、输入 token 与耗时（分钟）。
 
     纯函数：读模式开关、批次与并发，不读任务、不调模型。数值是**估算**，界面必须
-    这样标注。
+    这样标注。组批方式取 ``strategy["batch_strategy"]``：按段（桌面新任务的默认）
+    与按句（老任务）各有一套系数，按句那套与历史数值逐位相同。
     """
     segments, chars = max(0, int(segments or 0)), max(0, int(chars or 0))
     if not segments or not chars:
         return {"calls": 0, "input_tokens": 0, "minutes": 0.0}
+    if _estimate_batch_strategy(strategy) == "paragraph":
+        return _paragraph_estimate(strategy, segments, chars)
     batch_size, max_chars = _task_setup.batch_params(strategy)
     batches = max(segments / batch_size, chars / max_chars)
     translation = _EST_CALLS_PER_BATCH * batches
@@ -6194,11 +6271,17 @@ def source_size(job_id: str) -> dict:
     return _size_after_plan(state, raw_result)
 
 
-def strategy_estimates(size: dict) -> dict:
-    """三种预设在这份原文上的预估（键为预设的内部键）。"""
+def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
+    """三种预设在这份原文上的预估（键为预设的内部键）。
+
+    ``batch_strategy`` 是任务已经记录的组批方式（``"sentence"`` / ``"paragraph"``）；
+    不给时按桌面新任务的默认（按段）估。
+    """
     if not size:
         return {}
-    return {key: strategy_estimate(config, size.get("segments", 0), size.get("chars", 0))
+    extra = {"batch_strategy": batch_strategy} if batch_strategy else {}
+    return {key: strategy_estimate(dict(config, **extra),
+                                   size.get("segments", 0), size.get("chars", 0))
             for key, config in _task_setup.STRATEGY_PRESETS.items()}
 
 
