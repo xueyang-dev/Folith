@@ -50,6 +50,13 @@ on:
 permissions:
   contents: read
 
+# B-131 (#507) 的 journal 状态机属性测试：PR 档 16 seed × 10 步，只有每晚
+# schedule 才放大到 100 × 30。空值会走测试里的 `_env_count` 默认分支，所以
+# push / workflow_dispatch / workflow_call 都保持 PR 规模（不设非空值）。
+env:
+  FOLITH_STATE_MACHINE_SEEDS: ${{ github.event_name == 'schedule' && '100' || '' }}
+  FOLITH_STATE_MACHINE_STEPS: ${{ github.event_name == 'schedule' && '30' || '' }}
+
 # push 按 ref + event 分组、只保留最新一次；schedule / workflow_call /
 # workflow_dispatch 各自成组且 cancel-in-progress 为 false，彼此不会互相取消。
 concurrency:
@@ -79,6 +86,22 @@ jobs:
           python -c "import folith.academic_writer, folith.compliance, folith.thesis_constraints"
       - name: Check complete UI catalogs
         run: python scripts/check_ui_locales.py
+      - name: Report the state-machine sample size
+        # One summary is enough; all three Linux jobs run the same sample.
+        if: matrix.python-version == '3.11'
+        run: |
+          SEEDS="${FOLITH_STATE_MACHINE_SEEDS:-16}"
+          STEPS="${FOLITH_STATE_MACHINE_STEPS:-10}"
+          echo "state-machine: seeds=${SEEDS} steps=${STEPS} (event=${{ github.event_name }})"
+          {
+            echo "### B-131 state-machine sample"
+            echo ""
+            echo "- event: ${{ github.event_name }}"
+            echo "- seeds: **${SEEDS}**"
+            echo "- steps: **${STEPS}**"
+            echo ""
+            echo "Nightly schedule: 100 × 30. Every other event keeps the PR size (16 × 10)."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run the complete regression
         # 已知 flake 在 tests/flaky_watch.txt 里（G-8）：门禁跑剩下的部分，
         # 它们由下面的 flaky-watch job 单独跑、照常可见但不挡门。
