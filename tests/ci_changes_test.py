@@ -237,3 +237,60 @@ def test_main_full_regression_keeps_the_nightly_and_release_triggers():
     workflow = _full_regression_workflow()
     assert "branches: [main]" in workflow
     assert "schedule:" in workflow and "workflow_call:" in workflow
+
+
+# --- G-9：带 Windows 分支的测试/模块必须上 Windows 切片 -------------------------
+
+def test_a_changed_test_file_with_windows_branches_joins_the_windows_slice():
+    """#709 的写集：`ui_health.py` + `ui_watchdog_test.py`（含 `sys.platform != "win32"`）。
+
+    当时它的名字不在风险名单里，Windows 上一次都没跑；复核在 Windows 实测 4/4 失败。
+    """
+    result = ci_changes.classify(["folith/qt/ui_health.py", "tests/ui_watchdog_test.py"])
+    assert result["risk"] == "true"
+    needles = result["risk_tests"].split(",")
+    assert "ui_watchdog_test.py" in needles
+    assert int(result["selected_tests"]) <= 10, "只加相交的文件，别把整片风险集搬上 Windows"
+
+
+def test_a_windows_branch_test_file_alone_pulls_the_windows_job():
+    result = ci_changes.classify(["tests/ui_watchdog_test.py"])
+    assert result["risk"] == "true"
+    assert result["risk_tests"].split(",") == ["ui_watchdog_test.py"]
+
+
+def test_a_linux_only_change_adds_no_windows_tests():
+    """纯 Linux、无 Windows 分支的改动不能因此多跑一遍 Windows。"""
+    result = ci_changes.classify(["folith/translation_core/memory.py"])
+    assert result["risk"] == "false"
+    assert set(result["risk_tests"].split(",")) == set(ci_changes.RISK_SMOKE_TESTS)
+
+
+def test_a_module_with_windows_branches_pulls_the_tests_that_reference_it():
+    result = ci_changes.classify(["folith/desktop/paths.py"])
+    assert result["risk"] == "true"
+    needles = set(result["risk_tests"].split(","))
+    assert "desktop_single_instance_test.py" in needles
+    total = len(ci_changes._test_names())
+    assert 0 < int(result["selected_tests"]) < total // 3
+
+
+def test_hub_modules_keep_the_narrow_risk_slice():
+    """core.py 有 320 个引用：带 Windows 分支也不能整片上 Windows（否则 PR 必超 5 分钟）。"""
+    result = ci_changes.classify(["core.py"])
+    assert result["risk"] == "false"
+    assert int(result["selected_tests"]) < 120
+
+
+def test_windows_branch_detection_covers_the_static_forms():
+    samples = {
+        'tests/a_test.py': 'if sys.platform != "win32":\n    pass\n',
+        'tests/b_test.py': "import pytest\n\n@pytest.mark.windows\ndef test_x():\n    pass\n",
+        'tests/c_test.py': 'import os\n\nif os.name == "nt":\n    pass\n',
+        'tests/d_test.py': "def test_windows_only_gate():\n    assert True\n",
+        'tests/e_test.py': 'import pytest\n\n@pytest.mark.skipif(sys.platform == "win32", reason="x")\ndef test_y():\n    pass\n',
+        'tests/f_test.py': "def test_linux_only():\n    assert True\n",
+    }
+    for name, text in samples.items():
+        matched = ci_changes.WINDOWS_BRANCH.search(text) is not None
+        assert matched == (name != "tests/f_test.py"), name
