@@ -188,3 +188,39 @@ def test_retranslation_without_context_artifacts_still_renders(
                                      index=1, glossary=[], state=state)
     assert "旧译文 0。" in request["user"]
     assert PARAS[1] in request["user"]
+
+
+def test_instruction_survives_a_context_that_fills_the_budget():
+    """CX-63 711-B1：富上下文超过预算时，用户要求不能被队尾截断丢掉。
+
+    旧实现把 instruction 追加在 sections 末尾：画像 + 概要 + 摘要 + 术语 +
+    文体把 7,200 字预算填满后，截断循环在到达它之前 `break`，要求 100% 静默
+    丢失；而且渲染结果与「没有要求」逐字节相同，缓存指纹会撞键、复用旧候选。
+    """
+    from folith import context as _context
+
+    def packet(instruction, budget=7200):
+        return _context.compile_context_packet(
+            document_profile={"domain": "历史档案", "genre": "学术专著",
+                              "audience": "研究者", "register": "正式",
+                              "style_constraints": "保持书面语" * 60},
+            document_synopsis={"summary": "全文概要" * 600},
+            section_digest={"summary": "本节摘要" * 320,
+                            "translation_notes": ["术语按术语表"]},
+            glossary_text="【术语】\n" + "- 术语条目 -> 译名\n" * 900,
+            previous_source=["前文原文甲" * 20], previous_target=[],
+            next_source=["后文原文丙" * 20], current_batch=["本批段一"],
+            style_rules="正式克制" * 200,
+            entity_hints=[{"source_form": "Meridian Institute",
+                           "preferred_target": "梅里迪安研究所"}],
+            context_budget_chars=budget, instruction=instruction)
+
+    instruction = "请用更正式的学术书面语，不要意译。"
+    for budget in (7200, 2400, 1200):
+        plain, plain_stats = _context.render_context_packet_with_stats(packet("", budget))
+        told, told_stats = _context.render_context_packet_with_stats(
+            packet(instruction, budget))
+        assert told_stats["context_truncated"] is True, budget
+        assert instruction in told, f"instruction dropped at budget {budget}"
+        assert told != plain, f"instruction did not change the prompt at {budget}"
+        assert told_stats["context_prefix_chars"] <= budget, budget

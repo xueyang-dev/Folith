@@ -1283,6 +1283,8 @@ PROMPT_COST_CATEGORIES = {
     "【项目知识反馈（人工确认优先）】": "project_knowledge",
 }
 CURRENT_BATCH_TITLE = "【待翻译段落（按序号返回等长数组）】"
+#: 用户这次重译的要求（定点重译专属）。它是**保底段**，不参与贪心截断。
+INSTRUCTION_TITLE = "【本次重译要求（用户指定，优先于风格规则）】"
 GROUPED_BATCH_NOTE = ("同一【第 N 段】内的句子属于原文同一个自然段：请通读整段、按段连贯地翻译，"
                       "但仍按序号逐句返回等长数组，每个序号只放该句的译文。")
 
@@ -1393,16 +1395,23 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             "【项目知识反馈（人工确认优先）】",
             "\n".join(f"- {item}" for item in knowledge_items)))
     sections.extend(dynamic_sections)
-    # 用户这次重译的要求：放在所有上下文之后、待译段落之前，模型不可能读漏，
-    # 也自然进入请求指纹（缓存按渲染后的 prompt 计）。空字符串不渲染。
+    # 用户这次重译的要求：**先于贪心截断预留**，渲染后固定放在所有上下文之后、
+    # 待译段落之前（CX-63 711-B1：放在队尾参与贪心截断时，富上下文长书会把
+    # 它整段丢掉，而且丢掉之后请求指纹与「没有要求」逐字节相同，会命中旧缓存）。
     instruction = _clean(packet.get("instruction"), 800)
-    if instruction:
-        sections.append(("【本次重译要求（用户指定，优先于风格规则）】", instruction))
+    instruction_block = (f"{INSTRUCTION_TITLE}\n{instruction}"
+                         if instruction else "")
     try:
         budget = max(1200, int(packet.get("context_budget_chars") or
                                DEFAULT_CONTEXT_BUDGET_CHARS))
     except (TypeError, ValueError):
         budget = DEFAULT_CONTEXT_BUDGET_CHARS
+    # The instruction is a hard floor, not a tail section: it is never truncated
+    # away, so the rest of the context only gets what the budget leaves.  The
+    # reserve includes the block's separator so the final `prefix_text[:budget]`
+    # guard can never clip the instruction instead of the context.
+    instruction_reserve = (len(instruction_block) + 4) if instruction_block else 0
+    context_budget = max(0, budget - instruction_reserve)
     rendered_sections: List[str] = []
     used = 0
     truncated = False
@@ -1412,7 +1421,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
         if not body:
             continue
         full = f"{title}\n{body}"
-        remaining = budget - used
+        remaining = context_budget - used
         if remaining <= len(title) + 1:
             truncated = True
             break
@@ -1424,12 +1433,15 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             clipped = f"{title}\n{body}…"
             rendered_sections.append(clipped)
             section_chars[title] = len(clipped)
-            used = budget
+            used = context_budget
             truncated = True
             break
         rendered_sections.append(full)
         section_chars[title] = len(full)
         used += len(full) + 2
+    if instruction_block:
+        rendered_sections.append(instruction_block)
+        section_chars[INSTRUCTION_TITLE] = len(instruction_block)
     prefix_text = "\n\n".join(rendered_sections)
     if len(prefix_text) > budget:
         # Account for the separators inserted by the join.  This final guard
