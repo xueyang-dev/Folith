@@ -343,6 +343,17 @@ def _row_format(row) -> str:
 INSPECTOR_YIELD_WIDTH = 1500
 
 
+def _card_signature(row: adapter.JobRow) -> tuple:
+    """Fields that change what a task card paints (#654 card-diff key)."""
+    return (
+        row.job_id, row.filename, row.project_id, row.segment_count,
+        row.updated_at, row.status_label, row.runtime_status, row.active,
+        row.progress_label, row.progress_percent, row.attention_count,
+        row.attention_tone, row.error, row.snapshot_version, row.diverged,
+        row.target_lang,
+    )
+
+
 class _TaskCard(QFrame):
     """任务库里的一张任务：没有卡片外框，文档本身就是卡片（2026-10-15 效果图定稿）。
 
@@ -1762,7 +1773,13 @@ class HomeView(QWidget):
         return self._project_names.get(project_id) or i18n.tr('未命名项目')
 
     def _fill_cards(self, rows: list[adapter.JobRow]) -> None:
-        """按项目分组重建卡片页：分组标题 + 网格任务卡（选中态与表格同步）。"""
+        """按项目分组刷新卡片页：分组标题 + 网格任务卡（选中态与表格同步）。
+
+        #654：按 job id 做增量 **diff**——摘要字段没变的卡片原样复用（不重建、
+        不重新连信号、不重新请求预览），变了的就地替换，消失的 deleteLater，新增
+        的才创建。之前每轮刷新都全量重建所有卡片，20 任务 × 600 段跑 24 轮会留下
+        数 MiB 的分配（C-110 的 Codex 发现）。
+        """
         # 卡片可以拿键盘焦点：重建前先记住焦点在哪张卡上，并把焦点移出卡片页。
         # 否则下面 setParent(None) 会把"持有焦点的控件"整个摘出窗口，整个窗口随之失焦
         # （键盘用户的焦点凭空消失，Tab 也没有起点）。
@@ -1771,18 +1788,24 @@ class HomeView(QWidget):
         if focused_job or (self.focusWidget() is not None
                            and self.card_page.isAncestorOf(self.focusWidget())):
             self.card_scroll.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        # Detach the previous cards from the layout tree but keep the widgets alive:
+        # the ones whose summary did not change are reused in place below.
+        previous_cards = dict(self._cards)
+        previous_signatures = dict(getattr(self, "_card_signatures", {}))
+        for card in previous_cards.values():
+            card.setParent(None)
         self.drop_holder.hide()
         self.drop_holder.setParent(self)      # 摘出卡片页，下面清空时不会跟着销毁
         while self.card_layout.count():
             item = self.card_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                # 先摘出布局树再排队销毁：只 deleteLater() 的话旧卡片会一直挂到
-                # 事件循环回收那一刻，期间和新卡片叠在一起（看起来像重影）。
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)
                 widget.deleteLater()
         self._cards = {}
+        self._card_signatures: dict[str, tuple] = {}
 
         groups: dict[str, list[adapter.JobRow]] = {}
         for row in rows:
@@ -1815,20 +1838,26 @@ class HomeView(QWidget):
             grid.setHorizontalSpacing(theme_module.SPACE["lg"])
             grid.setVerticalSpacing(theme_module.SPACE["lg"])
             for position, row in enumerate(items):
-                card = _TaskCard(row, tone=_status_tone(row), parent=section)
+                signature = _card_signature(row)
+                card = previous_cards.pop(row.job_id, None)
+                if card is None or previous_signatures.get(row.job_id) != signature:
+                    if card is not None:
+                        card.deleteLater()
+                    card = self._build_card(row, section)
+                    self._request_preview(row.job_id, row.filename, card.paper)
+                else:
+                    card.setParent(section)
                 card.set_tile_width(card_width)
-                card.clicked.connect(self._select_job_from_card)
-                card.activated.connect(self._open_job_from_card)
-                card.attentionRequested.connect(self.checkRequested.emit)
-                card.navigate.connect(self._navigate_cards)
                 grid.addWidget(card, position // columns, position % columns)
                 self._cards[row.job_id] = card
-                self._request_preview(row.job_id, row.filename, card.paper)
+                self._card_signatures[row.job_id] = signature
             last_grid, last_count = grid, len(items)
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
             grid.setColumnStretch(columns, 1)     # 多出来的宽度留在右侧，卡片保持紧凑
             self.card_layout.addWidget(section)
+        for stale in previous_cards.values():
+            stale.deleteLater()
         if groups:
             # 虚线格排在最后一组的最后一张卡后面（与卡片同一套网格）。
             self.drop_holder.setParent(last_grid.parentWidget())
@@ -1841,6 +1870,18 @@ class HomeView(QWidget):
         self.card_layout.addStretch(1)
         if focused_job in self._cards:
             self._cards[focused_job].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _build_card(self, row: adapter.JobRow, section: QWidget) -> "_TaskCard":
+        """Create one card and wire it directly (no bound-method signal forwarding)."""
+        card = _TaskCard(row, tone=_status_tone(row), parent=section)
+        card.clicked.connect(self._select_job_from_card)
+        card.activated.connect(self._open_job_from_card)
+        # #654: `connect(self.checkRequested.emit)` stored a bound method per card,
+        # which is retained for the card's lifetime; a signal-to-signal connection
+        # delivers the same signal without the extra object (C-110/Codex finding).
+        card.attentionRequested.connect(self.checkRequested)
+        card.navigate.connect(self._navigate_cards)
+        return card
 
     def _select_job_from_card(self, job_id: str) -> None:
         for row_index in range(self.table.rowCount()):

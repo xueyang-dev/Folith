@@ -235,3 +235,50 @@ def test_cards_are_keyboard_operable(app, home):
     QTest.keyClick(home._cards[order[0]], Qt.Key.Key_Return)
     assert opened and opened[-1] == order[0]
     home.hide()
+
+
+def test_repeated_refresh_reuses_cards_and_does_not_grow_senders(app):
+    """#654: refreshing the same list must not rebuild cards or accumulate senders."""
+    import gc
+    import types
+
+    home = views.HomeView()
+    try:
+        rows = list(ROWS)
+        home.set_rows(rows)
+        first_cards = dict(home._cards)
+        first_children = len(home.findChildren(object))
+        first_senders = [obj for obj in gc.get_objects()
+                         if isinstance(obj, types.MethodType) and obj.__self__ is home]
+
+        for _ in range(10):
+            home.set_rows(list(rows))
+
+        assert set(home._cards) == set(first_cards)
+        for job_id, card in first_cards.items():
+            assert home._cards[job_id] is card, "an unchanged card must be reused"
+        assert len(home.findChildren(object)) == first_children, \
+            "refreshing the same list must not add widgets"
+        senders = [obj for obj in gc.get_objects()
+                   if isinstance(obj, types.MethodType) and obj.__self__ is home]
+        assert len(senders) <= len(first_senders) + 2, \
+            "repeated refreshes must not retain a new bound method per card"
+    finally:
+        home.deleteLater()
+
+
+def test_a_changed_row_replaces_only_its_card(app):
+    """A summary change rebuilds that card; the others stay untouched."""
+    home = views.HomeView()
+    try:
+        rows = list(ROWS)
+        home.set_rows(rows)
+        before = dict(home._cards)
+        changed = _job("j2", "manual-ch1.docx", "p2", status="已交付", segments=9)
+        home.set_rows([rows[0], changed, rows[2], rows[3]])
+        assert home._cards["j1"] is before["j1"]
+        assert home._cards["j3"] is before["j3"]
+        assert home._cards["j2"] is not before["j2"], "the changed row gets a new card"
+        assert home._cards["j2"].job_id == "j2"
+    finally:
+        home.deleteLater()
