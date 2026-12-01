@@ -336,3 +336,63 @@ def test_card_page_hidden_releases_cards_and_show_restores_them(app):
         assert len(home._cards) > 0
     finally:
         home.deleteLater()
+
+
+def test_materialized_cards_request_their_cover_preview(app, monkeypatch):
+    """#654/CX-68: deferring construction must not drop the cover preview request."""
+    requested: list[str] = []
+    original = views.HomeView._request_preview
+
+    def spy(self, job_id, filename, paper):  # noqa: ANN001 - test double
+        requested.append(job_id)
+        return original(self, job_id, filename, paper)
+
+    monkeypatch.setattr(views.HomeView, "_request_preview", spy)
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(60))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert requested, "a materialized card must ask for its cover preview"
+        assert set(home._cards) <= set(requested), "every shown card asked for a preview"
+    finally:
+        home.deleteLater()
+
+
+def test_tile_height_covers_cards_with_a_progress_bar(app):
+    """#654/CX-68: a progress row is taller; the slot height must fit the tallest."""
+    with_progress = _job("progress-1", "progress.docx", "p1", active=True)
+    with_progress.progress_percent = 42
+    without = _job("plain-1", "plain.docx", "p1")
+    home = views.HomeView()
+    try:
+        height_mixed = home._card_tile_height([without, with_progress], 200)
+        height_plain = home._card_tile_height([without], 200)
+        assert height_mixed > height_plain, "progress-bar cards need the taller slot"
+        home.resize(1100, 700)
+        home.set_rows([without, with_progress])
+        slot = home._card_slots["progress-1"]["container"]
+        expected = home._card_tile_height([without, with_progress], slot.width())
+        assert slot.height() == expected
+    finally:
+        home.deleteLater()
+
+
+def test_theme_change_rebuilds_materialized_cards(app):
+    """#654/CX-68: card tint is baked in, so a theme switch must not reuse cards."""
+    home = views.HomeView()
+    try:
+        home.set_rows(list(ROWS))
+        before = dict(home._cards)
+        original = views.current_theme()
+        try:
+            style.set_current_theme("dark" if original != "dark" else "light")
+            home.set_rows(list(ROWS))
+        finally:
+            style.set_current_theme(original)
+        assert home._cards["j1"] is not before["j1"], "a theme change rebuilds the card"
+    finally:
+        style.set_current_theme("light")
+        home.deleteLater()

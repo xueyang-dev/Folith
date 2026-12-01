@@ -344,13 +344,20 @@ INSPECTOR_YIELD_WIDTH = 1500
 
 
 def _card_signature(row: adapter.JobRow) -> tuple:
-    """Fields that change what a task card paints (#654 card-diff key)."""
+    """Fields that change what a task card paints (#654 card-diff key).
+
+    The current theme (light/dark) is part of it: card tint and night dim are baked
+    in at construction, so a theme switch must rebuild the card instead of reusing
+    the old brightness.  ``row.runtime`` feeds the run line, so it is folded in
+    too (rendered as a stable string; the dict itself is not hashable).
+    """
     return (
         row.job_id, row.filename, row.project_id, row.segment_count,
         row.updated_at, row.status_label, row.runtime_status, row.active,
         row.progress_label, row.progress_percent, row.attention_count,
         row.attention_tone, row.error, row.snapshot_version, row.diverged,
-        row.target_lang,
+        row.target_lang, style_module.night_mode(),
+        repr(sorted((row.runtime or {}).items())),
     )
 
 
@@ -1781,10 +1788,12 @@ class HomeView(QWidget):
             self._sync_card_selection()
             return
         width = self._card_width(columns)
+        height = self._card_tile_height(list(self._card_rows.values()), width) \
+            if self._card_rows else 0
         for slot in self._card_slots.values():
             container = slot["container"]
-            if container.width() != width:
-                container.setFixedWidth(width)
+            if container.width() != width or container.height() != height:
+                container.setFixedSize(width, height)
         for card in self._cards.values():
             if card.width() != width:
                 card.set_tile_width(width)
@@ -1850,7 +1859,7 @@ class HomeView(QWidget):
         columns = self._card_columns()
         self._card_columns_applied = columns
         card_width = self._card_width(columns)
-        card_height = self._card_tile_height(rows[0], card_width) if rows else 0
+        card_height = self._card_tile_height(rows, card_width) if rows else 0
         for project_id, items in groups.items():
             section = QWidget()
             section_layout = QVBoxLayout(section)
@@ -1911,12 +1920,28 @@ class HomeView(QWidget):
             self._cards[focused_job].setFocus(Qt.FocusReason.OtherFocusReason)
 
     # -- 卡片虚拟化（#654） -------------------------------------------------
-    def _card_tile_height(self, sample: adapter.JobRow, width: int) -> int:
-        """卡片在给定宽度下的统一高度（用一张临时卡量，保证占位与真卡一致）。"""
-        probe = _TaskCard(sample, tone=_status_tone(sample))
-        probe.set_tile_width(width)
-        height = probe.height()
-        probe.deleteLater()
+    def _card_tile_height(self, rows: list[adapter.JobRow], width: int) -> int:
+        """卡片在给定宽度下的统一高度。
+
+        Cards with a progress bar are 10 px taller than cards without one, so a
+        single sample row can clip the progress bar of another card; measure the
+        tallest of the two shapes and use it for every slot in the grid.
+        """
+        plain = next((row for row in rows if _row_percent(row) is None), None)
+        with_bar = next((row for row in rows if _row_percent(row) is not None), None)
+        height = 0
+        for sample in (plain, with_bar):
+            if sample is None:
+                continue
+            probe = _TaskCard(sample, tone=_status_tone(sample))
+            probe.set_tile_width(width)
+            height = max(height, probe.height())
+            probe.deleteLater()
+        if height <= 0 and rows:
+            probe = _TaskCard(rows[0], tone=_status_tone(rows[0]))
+            probe.set_tile_width(width)
+            height = probe.height()
+            probe.deleteLater()
         return height
 
     def _schedule_materialize(self) -> None:
@@ -1968,6 +1993,9 @@ class HomeView(QWidget):
         card.set_selected(job_id in set(self.selected_job_ids()))
         card.show()
         self._cards[job_id] = card
+        # Virtualization defers construction, so the cover preview must be asked
+        # for when the card actually appears (otherwise every card stays blank).
+        self._request_preview(job_id, row.filename, card.paper)
 
     def _adopt_card(self, job_id: str, card: "_TaskCard",
                     container: QWidget, width: int) -> None:
