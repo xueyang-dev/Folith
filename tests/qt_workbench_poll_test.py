@@ -104,7 +104,7 @@ def test_committed_batch_repaints_only_its_rows(client):
         assert request != "ALL" and len(request) <= 4
 
 
-def test_large_grid_provides_model_data_and_selection_without_prepainting(client):
+def test_large_grid_provides_model_data_and_selection_without_prepainting(client):  # noqa: F811 - imported pytest fixture
     window, adapter, app = client['window'], client['adapter'], client['app']
     job = _book_job(client, 4200)
     state = adapter.load_state(job)
@@ -128,7 +128,7 @@ def test_large_grid_provides_model_data_and_selection_without_prepainting(client
     assert bench.segment_row_text(2, 1) == rows[2].source
 
 
-def test_layout_measures_only_visible_rows_and_nearby_overscan(client, monkeypatch):
+def test_layout_measures_only_visible_rows_and_nearby_overscan(client, monkeypatch):  # noqa: F811 - imported pytest fixture
     window = client["window"]
     job = _book_job(client, segments=4200)
     measured = set()
