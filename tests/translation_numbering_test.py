@@ -77,3 +77,34 @@ def test_malformed_wrappers_are_still_rejected():
     # 括号在正文中间、但整段不是 JSON：仍然是正文，不是「未闭合包装」。
     assert parse_translation_response("He said [hello] and left.", 1) == [
         "He said [hello] and left."]
+
+
+def test_lead_in_with_a_markdown_fence_still_parses():
+    """CX-63 716-B1：最常见的「一句引导 + ```json」回复必须照旧解析。"""
+    assert parse_translation_response('以下是译文：\n```json\n["甲"]\n``` ', 1) == ["甲"]
+    assert parse_translation_response(
+        'Here are the translations:\n```json\n["a", "b"]\n``` ', 2) == ["a", "b"]
+    # 围栏在响应开头时本来就是既有行为，一起守住。
+    assert parse_translation_response('```json\n["甲"]\n```', 1) == ["甲"]
+
+
+def test_multi_segment_lead_in_keeps_trailing_chatter():
+    """多段批次里「引导语 + JSON + 尾随客套话」仍是原来的容忍度。"""
+    assert parse_translation_response(
+        'Here are the translations:\n["a", "b"]\n\nHope this helps!', 2) == ["a", "b"]
+    # 单段时同样的形状是正文里的引用，不能被吞（#673 的验收句）。
+    assert parse_translation_response(
+        'See Smith [1] and ["quoted"] for details.', 1
+    ) == ['See Smith [1] and ["quoted"] for details.']
+
+
+def test_an_empty_array_inside_prose_is_prose():
+    """CX-63 观察 2：正文里的「：[]」不是空信封；整段空数组仍是计数错误。"""
+    import pytest
+
+    from folith.translation_protocol import TranslationProtocolError
+
+    assert parse_translation_response('默认参数为：[]', 1) == ['默认参数为：[]']
+    with pytest.raises(TranslationProtocolError) as wrong_count:
+        parse_translation_response('[]', 1)
+    assert wrong_count.value.code == "wrong_item_count"
