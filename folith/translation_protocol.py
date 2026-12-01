@@ -71,21 +71,88 @@ def _item_text(item: Any, expected: int, response: Any) -> str:
     return text
 
 
-def _decode_json(candidate: str) -> Optional[Any]:
+#: A tolerant prefix is a short lead-in ("以下是译文："), never a paragraph of prose.
+_MAX_TRANSPORT_PREFIX_CHARS = 120
+
+_JSON_START_RE = re.compile(r"[\[{]")
+
+#: 允许出现在 JSON 之前的「引导语」结尾：换行、冒号（中英文）或行首。
+_LEAD_IN_TAIL_RE = re.compile(r"(?:[:：]|\n)\s*$")
+
+#: 引导语末尾就是 Markdown 代码围栏的开头时，JSON 后面的闭合围栏属于同一个
+#: 包装，不是「括号两侧的正文」。模型最常见的回复就是「一句引导 + ```json」。
+_FENCE_OPEN_TAIL_RE = re.compile(r"```(?:json|text|plaintext)?\s*$", re.IGNORECASE)
+_FENCE_CLOSE_LEAD_RE = re.compile(r"^\s*```\s*$")
+
+
+def _looks_like_translation_envelope(value: Any) -> bool:
+    """Could the transport layer legitimately have produced this JSON value?
+
+    A bare ``[1]`` or ``[12]`` inside prose decodes as a JSON array of numbers;
+    it is a citation, not an envelope, and treating it as one replaces the
+    paragraph with an error ("empty_item_or_unsupported_item") or, for a
+    bracketed string such as ``["quoted"]``, silently with ``quoted`` (#673).
+    """
+    if isinstance(value, list):
+        return all(
+            isinstance(item, str)
+            or (isinstance(item, dict)
+                and any(isinstance(item.get(key), str) for key in _TEXT_KEYS))
+            for item in value)
+    if isinstance(value, dict):
+        if isinstance(value.get("translations"), list):
+            return True
+        keys = [str(key) for key in value]
+        return bool(keys) and all(key.isdigit() for key in keys)
+    return False
+
+
+def _decode_json(candidate: str, expected: int = 1) -> Optional[Any]:
+    """Decode a whole-payload JSON value, tolerating a short lead-in wrapper.
+
+    The strict attempt is the canonical contract.  The tolerant scan exists for
+    providers that prepend one sentence (and often a Markdown fence) before the
+    payload; it only accepts a decode that behaves like transport output:
+
+    * the decode is a translation envelope (array of texts / translations
+      object), never an inline ``[1]`` or ``["quoted"]`` from prose;
+    * the lead-in before it is short (≤ :data:`_MAX_TRANSPORT_PREFIX_CHARS`) and
+      ends a line, a colon-like lead-in ("以下是译文：") or an opening fence;
+    * the payload is not surrounded by prose.  A closing fence that matches the
+      lead-in's opening fence is part of the wrapper, not prose.  For a single
+      segment (``expected == 1``) text after a lead-in-wrapped payload means the
+      brackets were citations inside the paragraph; for a multi-segment
+      response trailing chatter is still tolerated (the old behaviour).
+    """
     try:
         return json.loads(candidate)
     except (TypeError, ValueError):
         pass
-    # Keep the old provider tolerance for a short explanation before a JSON
-    # payload, while still validating the decoded shape below.
     decoder = json.JSONDecoder()
-    for marker in ("[", "{"):
-        for match in re.finditer(re.escape(marker), candidate):
-            try:
-                value, _ = decoder.raw_decode(candidate[match.start():])
-            except (TypeError, ValueError):
-                continue
-            return value
+    for match in _JSON_START_RE.finditer(candidate):
+        if match.start() > _MAX_TRANSPORT_PREFIX_CHARS:
+            break
+        lead_in = candidate[:match.start()]
+        fenced_lead_in = bool(_FENCE_OPEN_TAIL_RE.search(lead_in))
+        if lead_in.strip() and not fenced_lead_in \
+                and not _LEAD_IN_TAIL_RE.search(lead_in):
+            continue
+        try:
+            value, end = decoder.raw_decode(candidate[match.start():])
+        except (TypeError, ValueError):
+            continue
+        trailing = candidate[match.start() + end:]
+        if fenced_lead_in and _FENCE_CLOSE_LEAD_RE.match(trailing):
+            trailing = ""
+        if not value or not _looks_like_translation_envelope(value):
+            # `[]` / `{}` are never a payload *found inside prose*: an explicit
+            # empty envelope is handled by the strict path above (and reported
+            # as `wrong_item_count` there), while "默认参数为：[]" is a sentence.
+            continue
+        if trailing.strip() and expected <= 1 and lead_in.strip():
+            # 「引导语 + JSON + 正文」在单段里就是正文里的引用，不是传输层。
+            continue
+        return value
     return None
 
 
@@ -151,7 +218,7 @@ def parse_translation_response(response: Any, expected: int) -> List[str]:
         raise _error("empty_response", expected, response)
     raw = response.strip()
     candidate, fenced = _strip_code_fence(raw)
-    decoded = _decode_json(candidate)
+    decoded = _decode_json(candidate, expected=expected)
     if decoded is not None:
         if isinstance(decoded, list):
             return _array_items(decoded, expected, response)
