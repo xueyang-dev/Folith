@@ -21,8 +21,10 @@ import zipfile
 from pathlib import Path
 from urllib.parse import unquote
 
-from PySide6.QtCore import QObject, QRectF, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
+
+from folith.qt.thread_pools import new_thread_pool
 
 #: 渲染用的纸张宽度（px）。卡片上只显示约 70px 宽，按 2 倍以上渲染，Retina 上也不糊。
 PAGE_WIDTH = 240
@@ -198,9 +200,8 @@ class PreviewLoader(QObject):
         self._render = render or render_preview
         self._cache: dict[tuple, object] = {}
         self._pending: set[tuple] = set()
-        self._pool = QThreadPool(self)
         # 一个线程就够：预览只在首页卡片出现，不值得与翻译 worker 抢 CPU。
-        self._pool.setMaxThreadCount(1)
+        self._pool = new_thread_pool(self, max_threads=1, name="PreviewLoader")
         self._finished.connect(self._store)
 
     @staticmethod

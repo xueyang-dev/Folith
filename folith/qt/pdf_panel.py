@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QScrollArea, QToolButton, QVBoxLayout, QWidget,
@@ -21,6 +21,7 @@ from . import icons
 from . import style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
+from .thread_pools import new_thread_pool
 
 #: (dpi, label).  0 = fit the panel width (rendered at 150 dpi, scaled locally).
 ZOOMS = ((0, "适合宽度"), (100, "100%"), (150, "150%"), (200, "200%"))
@@ -60,8 +61,7 @@ class PdfPanel(QWidget):
         self._segment = -1
         self._generation = 0
         self._source = QPixmap()
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(1)
+        self._pool = new_thread_pool(self, max_threads=1, name="PdfPanel")
         self._tasks: list = []
 
         def nav(name: str, tip: str) -> QToolButton:

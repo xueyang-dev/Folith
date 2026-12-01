@@ -31,10 +31,11 @@ import logging
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Signal
 
 from folith import outline_anchor
 from folith.qt import adapter
+from folith.qt.thread_pools import new_thread_pool
 
 _log = logging.getLogger(__name__)
 
@@ -99,8 +100,7 @@ class OutlineLoader(QObject):
         self._pending: dict[str, _Generation] = {}  # job_id -> generation
         self._generations: dict[str, _Generation] = {}  # job_id -> current gen
         self._lock = threading.Lock()
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(1)
+        self._pool = new_thread_pool(self, max_threads=1, name="OutlineLoader")
         self._finished.connect(self._on_finished)
 
     # ------------------------------------------------------------------
