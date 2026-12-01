@@ -105,7 +105,7 @@ def test_all_skipped_is_visible_coverage_not_completed_review():
     assert readiness["skipped_count"] == 10
     assert readiness["coverage_complete"] is False
     assert readiness["coverage_status"] == "skipped"
-    assert readiness["label"] == "10 段未执行本轮独立语义审校（按策略跳过）"
+    assert readiness["label"] == "10 段未送审（只把有风险信号的批次送独立审校）"
     assert "已完成审校" not in readiness["label"]
     assert view["progress"]["current"] == 0
     assert view["progress"]["skipped"] == 10
@@ -129,7 +129,7 @@ def test_all_skipped_is_visible_coverage_not_completed_review():
     review_stage = next(stage for stage in overview["stages"]
                         if stage["id"] == task_overview.STAGE_REVIEW)
     assert review_stage["state"] == task_overview.CURRENT
-    assert "10 段未执行本轮独立语义审校（按策略跳过）" in review_stage["detail"]
+    assert "10 段未送审（只把有风险信号的批次送独立审校）" in review_stage["detail"]
     assert overview["review"]["skipped"] == 10
     assert overview["review"]["coverage_complete"] is False
 
@@ -146,7 +146,7 @@ def test_all_skipped_is_visible_coverage_not_completed_review():
     assert assets.validate_manifest(manifest, state) == []
 
     report = findings_report_md(state)
-    assert "10 段未执行本轮独立语义审校（按策略跳过）" in report
+    assert "10 段未送审（只把有风险信号的批次送独立审校）" in report
     assert "审校覆盖状态：skipped" in report
     assert "已审校段落：0" in report
 
@@ -199,7 +199,7 @@ def test_mixed_current_and_skipped_is_partial_and_names_both_reasons():
         "clean_deterministic": 2,
     }
     assert readiness["label"] == "部分译文未执行独立语义审校"
-    assert "4 段未执行本轮独立语义审校（按策略跳过" in readiness["detail"]
+    assert "4 段未送审（只把有风险信号的批次送独立审校" in readiness["detail"]
     assert "复用已审校翻译记忆 2 段" in readiness["detail"]
     assert "无确定性风险信号 2 段" in readiness["detail"]
     assert view["progress"]["current"] == 6
@@ -209,14 +209,14 @@ def test_mixed_current_and_skipped_is_partial_and_names_both_reasons():
 
     history = history_copy(state, delivery_state="可以准备交付")
     assert history["status"] == "可以交付"
-    assert "4 段未执行本轮独立语义审校（按策略跳过）" in history["detail"]
+    assert "4 段未送审（只把有风险信号的批次送独立审校）" in history["detail"]
     assert "已完成审校" not in history["detail"]
 
     overview = task_overview.derive_task_overview_state(state)
     review_stage = next(stage for stage in overview["stages"]
                         if stage["id"] == task_overview.STAGE_REVIEW)
     assert review_stage["state"] == task_overview.CURRENT
-    assert "4 段未执行本轮独立语义审校（按策略跳过）" in review_stage["detail"]
+    assert "4 段未送审（只把有风险信号的批次送独立审校）" in review_stage["detail"]
 
 
 def test_review_not_required_has_no_coverage_claim():

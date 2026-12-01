@@ -147,7 +147,7 @@ def findings_report_md(state):
         "", "## 审校覆盖",
     ]
     if skipped:
-        lines.append(f"{skipped} 段未执行本轮独立语义审校（按策略跳过）：")
+        lines.append(f"{skipped} 段未送审（只把有风险信号的批次送独立审校）：")
         for reason, count in sorted(
                 (readiness.get("skipped_reason_counts") or {}).items()):
             lines.append(f"- {reason_labels.get(reason, reason)}：{count} 段")

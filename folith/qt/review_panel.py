@@ -177,16 +177,16 @@ def _coverage_texts(view: dict) -> tuple[str, str]:
     kind = str(coverage.get("kind") or "")
     breakdown = _localized_reason_breakdown(coverage.get("reasons"))
     if kind == "skipped":
-        label = i18n.tr("{v0} 段未执行本轮独立语义审校（按策略跳过）",
+        label = i18n.tr("{v0} 段未送审（只把有风险信号的批次送独立审校）",
                         v0=int(coverage.get("skipped") or 0))
         detail = i18n.tr(
-            "按策略跳过：{v0}。这些段落没有独立审校结论，"
+            "只把有风险信号的批次送独立审校：{v0}。其余段落没有独立审校结论，"
             "不等于审校通过；现有交付门禁保持不变。", v0=breakdown)
     elif kind == "partial":
         label = i18n.tr("部分译文未执行独立语义审校")
         detail = i18n.tr(
-            "{v0} / {v1} 段已完成独立审校，{v2} 段未执行本轮独立语义审校"
-            "（按策略跳过：{v3}）。",
+            "{v0} / {v1} 段已完成独立审校，{v2} 段未送审"
+            "（只把有风险信号的批次送独立审校：{v3}）。",
             v0=int(coverage.get("reviewed") or 0),
             v1=int(coverage.get("total") or 0),
             v2=int(coverage.get("skipped") or 0),
