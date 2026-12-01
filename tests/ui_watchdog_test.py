@@ -124,13 +124,13 @@ def finish():
             stacks = (monitor.directory / "python-stacks.log").read_text()
             if sys.platform != "win32":
                 assert "block_with_gil" in stacks, stacks
-            # #104: on Windows the process keeps its own dump thread, and a stall
-            # that holds the GIL in a C extension cannot be sampled by it.  The
-            # incident report (status/capture/process_resources) is still the
-            # evidence in that case; the native timer that used to cover it
-            # crashed the process when it fired.
+            # #104: on Windows the process keeps its own dump thread.  A stall
+            # that never releases the GIL yields no snapshot; one that releases
+            # it lets the already-waiting dump thread take a single snapshot.
+            # Assert the shape (0 or 1 snapshot), not emptiness: the moment the
+            # GIL is released is timing-dependent, and sleeping on it is a bet.
             else:
-                assert stacks == "", stacks
+                assert stacks.count("Current thread") <= 1, stacks
         assert len(ticks) > 5, ticks
         monitor.stop()
         assert monitor.process is None

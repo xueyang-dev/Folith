@@ -199,6 +199,9 @@ class UiHealthMonitor:
             return True
 
     def _observer_failed(self):
+        # The observer is gone, so no pulse will arrive again; the dump thread
+        # must not treat that silence as a UI stall and dump forever.
+        self._dump_stop.set()
         with contextlib.suppress(OSError):
             _write_report(self.directory, {
                 "status": "observer_failed", "detected_at": _now(),
