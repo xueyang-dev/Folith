@@ -289,9 +289,37 @@ class _ObservedRun:
 # --------------------------------------------------------------------------- #
 # run + digest
 # --------------------------------------------------------------------------- #
+#: A whole wall-clock value: ``2026-12-01T05:41:28+00:00``.  Anchored, so a
+#: sentence that merely mentions a time is left alone.
+_WHOLE_ISO_TIMESTAMP = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+
+
+def _normalise_timestamps(value):
+    """Collapse whole wall-clock values so a hash can ignore *when* it ran.
+
+    A-126: `retrospective_evidence` records carry `recorded_at`, written by
+    `_now_iso()` at the moment the pass runs — two passes one second apart hash
+    differently even though every other field is identical.  Verified before
+    changing this: with the two passes forced into different seconds, the only
+    differing field was `recorded_at`.
+
+    The rule stays as narrow as #704's: only a string that is *entirely* an ISO
+    timestamp is replaced.  An arbitrary value that differs still changes the
+    hash, so this cannot hide a real difference.
+    """
+    if isinstance(value, str):
+        return "<wall-clock>" if _WHOLE_ISO_TIMESTAMP.match(value) else value
+    if isinstance(value, dict):
+        return {key: _normalise_timestamps(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalise_timestamps(item) for item in value]
+    return value
+
+
 def _digest(value, job_id: str = "") -> str:
-    payload = json.dumps(value, ensure_ascii=False, sort_keys=True,
-                         separators=(",", ":"), default=str)
+    payload = json.dumps(_normalise_timestamps(value), ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":"), default=str)
     if job_id:
         # The two passes necessarily use different job ids; that identifier is
         # the only textual difference their artefacts are allowed to have.
@@ -425,3 +453,16 @@ def test_timestamp_tolerance_only_accepts_timestamp_shapes():
     assert not _both_iso_timestamps("2026-12-01T00:39:48+00:00", "other")
     assert not _both_iso_timestamps("a", "b")
     assert not _both_iso_timestamps(None, "2026-12-01T00:39:48+00:00")
+
+
+def test_digest_ignores_only_whole_wall_clock_values():
+    """A-126: the hash may ignore *when* a pass ran, and nothing else."""
+    left = {"recorded_at": "2026-12-01T05:41:28+00:00", "status": "candidate"}
+    right = {"recorded_at": "2026-12-01T05:41:29+00:00", "status": "candidate"}
+    assert _digest(left) == _digest(right)
+
+    # A real difference still changes the hash.
+    assert _digest(left) != _digest({**right, "status": "dismissed"})
+    # Text that merely mentions a time is not normalised.
+    assert _digest({"note": "at 2026-12-01T05:41:28+00:00 we ran"}) != _digest(
+        {"note": "at 2026-12-01T05:41:29+00:00 we ran"})
