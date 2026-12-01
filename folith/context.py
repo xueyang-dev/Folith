@@ -846,6 +846,13 @@ def target_context_level(pair: Dict[str, Any]) -> str:
     provenance = str(pair.get("target_provenance") or "")
     if provenance in ("human_accepted", "human"):
         return "human_accepted"
+    # A human rewrite is human-level continuity even though it is not an
+    # acceptance.  Without this the edited segment fell through to "generated"
+    # and the reviewer's ``previous_target_context`` -- which keeps only
+    # human_accepted / reviewed / tm_approved -- silently dropped the text the
+    # human had just written (#672 point 2).
+    if pair.get("human_edited") or provenance == "human_edit":
+        return "human_accepted"
     if pair.get("reviewed") and (pair.get("from_tm") or provenance == "tm_approved"):
         return "tm_approved"
     if pair.get("reviewed") or provenance == "reviewed":

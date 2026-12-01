@@ -10976,6 +10976,11 @@ def save_translation_edit(job_id, index, target, actor="user"):
             "review_status": pair.get("review_status", "not_reviewed"),
             "target_provenance": pair.get("target_provenance", "generated"),
             "from_tm": bool(pair.get("from_tm")),
+            # A rewrite replaces the accepted text; keep what it replaced so an
+            # undo can put the acceptance back instead of silently dropping it.
+            "accepted_target": pair.get("accepted_target"),
+            "human_accepted": pair.get("human_accepted"),
+            "accepted_by_human": pair.get("accepted_by_human"),
         }
     pair["target"] = new_target
     pair["human_edited"] = True
@@ -10983,6 +10988,14 @@ def save_translation_edit(job_id, index, target, actor="user"):
     pair["review_status"] = "not_reviewed"
     pair["target_provenance"] = "human_edit"
     pair["from_tm"] = False
+    # #672 point 2: every consumer of target continuity reads
+    # ``accepted_target or target``, so a stale acceptance silently shadowed the
+    # text the human just wrote (TM-approved segments, and any segment whose
+    # review was not invalidated, kept the pre-edit string).  The other two
+    # human-rewrite paths (entity-consistency repair, candidate adoption) already
+    # drop all three; do the same here.
+    for _stale in ("accepted_target", "human_accepted", "accepted_by_human"):
+        pair.pop(_stale, None)
     _recount_reviewed_segments(state)
 
     _mark_translation_truth_changed(
