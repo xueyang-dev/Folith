@@ -143,7 +143,10 @@ STYLE_PROFILES: Dict[str, Dict[str, Any]] = {
         },
         "rules": [
             "译文自然通顺，符合目标语言表达习惯",
-            "专有名词、数字、引用标注与 URL 保留原文",
+            # 与译者系统提示（#648 的 genre-neutral 基线）对齐：专名按术语表/既定
+            # 译法走，不再要求「保留原文」——那是与系统提示互相打架的一条规则。
+            "专有名词采用通行译法并与术语表、前文译法一致；"
+            "数字、引用标注与 URL 保留原样",
         ],
     },
 }
@@ -157,11 +160,61 @@ def style_profile_id(profile: Dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
+_RECOMMENDED_RULES_LIMIT = 6
+
+
+def _recommended_rule_texts(value: Any) -> List[str]:
+    """把 ``recommended_rules`` 里的自然语言规则取出来（没有就不编）。
+
+    LLM 的风格推荐把 ``recommended_rules`` 写成对象（见 ``_style_system_prompt``），
+    历史实现整个人丢掉。这里只接受**能直接当规则用**的文字：
+
+    * ``["更书面一些", ...]`` 或 ``{"rules": [...]}``：逐条取用；
+    * ``{"register": "formal"}`` 这类结构化参数不是规则句子，跳过——把它们拼成
+      ``register=formal`` 塞进中文提示只会污染风格规则（界面另有一套特征等级）。
+
+    单条超过 200 字、空串、非字符串都不会进规则文本。
+    """
+    if isinstance(value, str):
+        candidates: List[Any] = [value]
+    elif isinstance(value, (list, tuple)):
+        candidates = list(value)
+    elif isinstance(value, dict):
+        nested = value.get("rules")
+        if isinstance(nested, str):
+            candidates = [nested]
+        elif isinstance(nested, (list, tuple)):
+            candidates = list(nested)
+        else:
+            candidates = []
+    else:
+        return []
+    texts: List[str] = []
+    seen = set()
+    for item in candidates:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text or len(text) > 200:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        texts.append(text)
+        if len(texts) >= _RECOMMENDED_RULES_LIMIT:
+            break
+    return texts
+
+
 def profile_to_rules(profile: Dict[str, Any]) -> str:
-    """把选中的 Style Profile（含微调参数）转成翻译管线使用的规则文本。"""
+    """把选中的 Style Profile（含微调参数与推荐规则）转成管线用的规则文本。"""
     profile = profile or {}
     base_id = profile.get("selected") or profile.get("recommended_style") or "general"
     rules = list(STYLE_PROFILES.get(base_id, STYLE_PROFILES["general"])["rules"])
+    # 智能画像给出的规则优先于模板里的同类说明：放在基础规则之后，模型按顺序读，
+    # 后面的具体补充覆盖前面的泛化说法。
+    rules.extend(_recommended_rule_texts(profile.get("recommended_rules")))
     adjustments = profile.get("adjustments") or {}
     for key, label in (("formality", "表达正式度"),
                        ("terminology", "术语保守程度"),
