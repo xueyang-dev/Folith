@@ -11,7 +11,9 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
                concurrency code changed; the Windows risk regression then runs.
     risk_tests the risk tests this change touches (the intersection with the risk
                suite; the full 17-minute risk regression lives in main's Windows
-               full run). Falls back to a fixed ~3-minute smoke set.
+               full run). A changed test/module that carries Windows-only branches
+               joins the slice even if its name is not on the risk list (G-9).
+               Falls back to a fixed ~3-minute smoke set.
     qt_ui      true when the change can affect the Qt interface or its packaging:
                only then do the two shared Qt platform jobs run.
     packaging  true when the desktop bundle, DMG or Windows installer inputs
@@ -132,6 +134,65 @@ RISK_SMOKE_TESTS = (
     "annotation_concurrency_test.py",
     "job_lock_test.py",
 )
+
+#: 「这段代码有 Windows 分支」的静态特征（G-9）。
+#:
+#: 为什么需要：`#709` 改了带 `sys.platform != "win32"` 断言的
+#: `tests/ui_watchdog_test.py`，它不叫 `*_state_*` / `*_journal*`，风险名单没选中它，
+#: Windows 上一次都没跑；复核在 Windows 上实测 4/4 失败，合入就会打红 main 的 Windows
+#: 全量。静态扫一遍比给每个测试挂标记可靠（标记会忘），成本只是读几 KB 文本。
+WINDOWS_BRANCH = re.compile(
+    r"""sys\.platform\s*(?:==|!=)\s*["']win32["']"""
+    r"""|sys\.platform\.startswith\(\s*["']win"""
+    r"""|os\.name\s*(?:==|!=)\s*["']nt["']"""
+    r"""|platform\.system\(\)\s*(?:==|!=)\s*["']Windows"""
+    r"""|skipif\([^\n]*\b(?:win32|windows)\b"""
+    r"""|@pytest\.mark\.(?:windows|win32)\b"""
+    r"""|def test_[a-z0-9_]*win(?:32|dows)""",
+    re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=1024)
+def has_windows_branches(path: str) -> bool:
+    """这个文件里有没有 Windows 分支。文件不存在（比如刚删掉）→ False。"""
+    try:
+        text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(WINDOWS_BRANCH.search(text))
+
+
+def windows_extra_tests(path: str, sources: dict[str, str]) -> set[str]:
+    """带 Windows 分支的模块要拉上 Windows 的测试。
+
+    中心模块（引用数 ≥ ``HUB_REFERENCE_LIMIT``，例如 ``core.py`` 有 320 个）不算：
+    把它整片引用的测试都搬上 Windows 会让每个 core 改动多跑十几分钟，而它的 Windows
+    行为由 main 的 Windows 全量兜底。这条边界保证 PR 的中位等待仍在 5 分钟内。
+    """
+    if not has_windows_branches(path):
+        return set()
+    referencing = set(_tests_referencing(path, sources))
+    if len(referencing) >= HUB_REFERENCE_LIMIT:
+        return set()
+    return referencing
+
+
+def windows_slice_matters(files: list[str]) -> bool:
+    """这次改动里有没有「只有 Windows 能验证」的东西（G-9）。"""
+    sources: dict[str, str] | None = None
+    for path in files:
+        if not path.endswith(".py") or _is_doc(path):
+            continue
+        if path.startswith("tests/"):
+            if has_windows_branches(path):
+                return True
+            continue
+        if sources is None:
+            sources = _test_sources()
+        if windows_extra_tests(path, sources):
+            return True
+    return False
+
 
 DOC_TEST_MARKERS = re.compile(r'"docs"|docs/|README|release-notes')
 
@@ -307,7 +368,8 @@ def risk_tests_for(files: list[str]) -> list[str]:
     chosen: set[str] = set()
     for path in files:
         if path.startswith("tests/") and path.endswith("_test.py"):
-            if Path(path).name in universe:
+            # 风险名单里的照跑；不在名单里但**自带 Windows 分支**的也要跑（G-9）。
+            if Path(path).name in universe or has_windows_branches(path):
                 chosen.add(Path(path).name)
             continue
         if not path.endswith(".py"):
@@ -320,7 +382,13 @@ def risk_tests_for(files: list[str]) -> list[str]:
                 candidates |= set(matched_tests(area, sorted(sources)))
         else:
             candidates = set(_tests_referencing(path, sources))
-        chosen |= candidates & universe
+        extra = windows_extra_tests(path, sources)
+        if extra:
+            # 模块本身有 Windows 分支（`ui_health.py`、`folith/desktop/*` …）：引用它的
+            # 测试全上 Windows，而不是只上风险名单里那几个（G-9）。
+            chosen |= candidates
+        else:
+            chosen |= candidates & universe
     if not chosen:
         chosen = set(matched_tests(list(RISK_SMOKE_TESTS)))
     return sorted(chosen)
@@ -393,7 +461,7 @@ def classify(files: list[str]) -> dict[str, str]:
     ) or any(
         f.startswith("tests/") and any(n in Path(f).name for n in RISK_TESTS)
         for f in files
-    )
+    ) or windows_slice_matters(files)
     selected = tests_for(files)
     qt_ui = bool(files) and any(QT_UI_PATH.search(f) or QT_HARNESS_PATH.search(f) for f in files)
     return {

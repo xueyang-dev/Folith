@@ -669,7 +669,7 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
     elif review_state == BLOCKED:
         review_detail = "部分段落的独立审校未成功"
     elif review_ready and review_skipped:
-        review_detail = f"{review_skipped} 段未执行本轮独立语义审校（按策略跳过）"
+        review_detail = f"{review_skipped} 段未送审（只把有风险信号的批次送独立审校）"
     elif review_state == PENDING:
         review_detail = "等待译文完成"
     else:
@@ -734,7 +734,7 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
             f'{len(readiness.get("expected_segment_ids") or []):,} 段已有最新审校结果')
         if review_skipped:
             fact_parts.append(
-                f"{review_skipped:,} 段未执行本轮独立语义审校（按策略跳过）")
+                f"{review_skipped:,} 段未送审（只把有风险信号的批次送独立审校）")
     facts_line = " · ".join(fact_parts)
 
     return {

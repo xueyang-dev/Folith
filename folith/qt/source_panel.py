@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import QObject, QRunnable, QSize, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Signal
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QToolButton,
     QVBoxLayout, QWidget,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from . import adapter
 from . import i18n
 from . import icons
+from .thread_pools import new_thread_pool
 
 def _highlight_style() -> str:
     """与 PDF 原页高亮同一种暖黄，两个面板的「找到了」是同一种颜色。
@@ -62,8 +63,7 @@ class SourcePanel(QWidget):
         self._generation = 0
         self._ready = False
         self._pending = -1
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(1)
+        self._pool = new_thread_pool(self, max_threads=1, name="SourcePanel")
         self._task: _LoadTask | None = None
 
         def nav(name: str, tip: str) -> QToolButton:

@@ -12,12 +12,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from PySide6.QtCore import QTimer, qVersion
 
 from folith.desktop.ui_watchdog import TIMEOUT_SECONDS, _write_report, _now
 from folith.qt.jank_monitor import (
     JankMonitor,
+    gui_stack_getter,
     jank_monitor_enabled,
     other_threads_getter,
 )
@@ -37,6 +40,15 @@ class UiHealthMonitor:
         self.timer.timeout.connect(self.pulse)
         self.directory: Path | None = None
         self._stacks = self._crashes = None
+        # #104: the Windows stack dump is driven by this process's own thread.
+        # The previous design re-armed `faulthandler.dump_traceback_later(timeout)`
+        # on every 1 s pulse; on Windows the first fire crashed the process at
+        # exactly that offset (30 s by default, 90 s when the interval was 90 s,
+        # and 0 crashes in 8/8 runs with the timer disabled).
+        self._stack_lock = threading.Lock()
+        self._last_pulse_at = time.monotonic()
+        self._dump_stop = threading.Event()
+        self._dump_thread: "threading.Thread | None" = None
 
     def start(self):
         # The stall sampler is independent of the out-of-process watchdog, so it
@@ -56,6 +68,12 @@ class UiHealthMonitor:
         faulthandler.enable(self._crashes, all_threads=True)
         if sys.platform != "win32":
             faulthandler.register(signal.SIGUSR2, self._stacks, all_threads=True)
+        else:
+            # Windows has no faulthandler.register, so this process keeps its own
+            # dump thread (see _dump_watch for the documented GIL limit).
+            self._dump_thread = threading.Thread(
+                target=self._dump_watch, name="FolithUiHealthDump", daemon=True)
+            self._dump_thread.start()
         arguments = ["--ui-watchdog", str(os.getpid()), str(self.directory),
                      str(self.paths.data_dir), str(self.timeout)]
         command = ([sys.executable] if getattr(sys, "frozen", False)
@@ -84,6 +102,7 @@ class UiHealthMonitor:
         if self.jank is not None:
             return self.jank
         monitor = JankMonitor(enabled=jank_monitor_enabled(),
+                                  stack_getter=gui_stack_getter(),
                                   threads_getter=other_threads_getter())
         try:
             monitor.start()
@@ -112,6 +131,7 @@ class UiHealthMonitor:
             monitor.stop()
 
     def pulse(self):
+        self._last_pulse_at = time.monotonic()
         if self.process is None:
             return
         if self.process.poll() is not None:
@@ -138,17 +158,52 @@ class UiHealthMonitor:
         except (OSError, ValueError):
             self.timer.stop()
             self._observer_failed()
-        if sys.platform == "win32":
-            # Windows has no faulthandler.register. Its native timer still
-            # produces Python stacks when a C extension holds the GIL. A dump
-            # on wake is raw evidence, not a confirmed gate failure; the child
-            # applies the suspend grace before writing incident.json.
-            if self._stacks.tell() > 1024 * 1024:
-                self._stacks.seek(0)
-                self._stacks.truncate()
-            faulthandler.dump_traceback_later(self.timeout, file=self._stacks)
+
+
+    def _dump_watch(self) -> None:
+        """Dump all-thread Python stacks whenever the GUI goes silent.
+
+        The old implementation re-armed a native `dump_traceback_later` timer on
+        every pulse; on Windows its first fire crashed the process at that exact
+        offset (#104: 30 s default, ~86-90 s with the interval moved to 90 s,
+        0/8 crashes with it disabled).  A plain thread cannot take the GIL while
+        a C extension holds it, so a stall that never releases the GIL is
+        covered only by the child watchdog's incident report on Windows — that
+        is a deliberate trade for not crashing the process.
+        """
+        while not self._dump_stop.wait(0.5):
+            self._dump_once_if_stalled()
+
+    def _dump_once_if_stalled(self, now: "float | None" = None) -> bool:
+        """Write one stack snapshot if the last pulse is older than the timeout.
+
+        Returns True only when a dump was written, so callers/tests can tell a
+        healthy window from a stalled one; writes are serialised with the pulse
+        path and the file rotation.
+        """
+        moment = time.monotonic() if now is None else now
+        with self._stack_lock:
+            if self._stacks is None:
+                return False
+            if moment - self._last_pulse_at < self.timeout:
+                return False
+            try:
+                if self._stacks.tell() > 1024 * 1024:
+                    self._stacks.seek(0)
+                    self._stacks.truncate()
+                faulthandler.dump_traceback(file=self._stacks, all_threads=True)
+                self._stacks.flush()
+            except (OSError, ValueError, RuntimeError):
+                return False
+            # One snapshot per silent window: a still-stalled process must not
+            # rewrite the same file twice per timeout.
+            self._last_pulse_at = moment
+            return True
 
     def _observer_failed(self):
+        # The observer is gone, so no pulse will arrive again; the dump thread
+        # must not treat that silence as a UI stall and dump forever.
+        self._dump_stop.set()
         with contextlib.suppress(OSError):
             _write_report(self.directory, {
                 "status": "observer_failed", "detected_at": _now(),
@@ -173,7 +228,10 @@ class UiHealthMonitor:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=1)
         if sys.platform == "win32":
-            faulthandler.cancel_dump_traceback_later()
+            self._dump_stop.set()
+            dump_thread, self._dump_thread = self._dump_thread, None
+            if dump_thread is not None and dump_thread is not threading.current_thread():
+                dump_thread.join(timeout=1.0)
         elif self._stacks is not None:
             faulthandler.unregister(signal.SIGUSR2)
         if self._crashes is not None:

@@ -38,23 +38,52 @@ def distributed_sample(
                  "text": "\n".join(paragraphs)}]
 
     windows = []
-    # 均匀切分段落空间，保证首/中/尾都被覆盖
-    edges = [round(i * (n - 1) / max(1, n_windows - 1)) for i in range(n_windows)]
-    edges = sorted(set(edges))
+    # 均匀切分段落空间，保证首/中/尾都被覆盖。窗口起点仍是原公式
+    # ``round(i * (n - 1) / (k - 1))``，所以首窗在 0、中窗在书的中部、末窗的
+    # 起点恰好是 n - 1 —— 但末窗改为**从书末往前收**：旧实现从起点往后收，
+    # 起点与终点都等于 n - 1，尾窗只采到 1 段，而不是一个满预算的尾窗（#672 第 4 点）。
+    edges = sorted({round(i * (n - 1) / max(1, n_windows - 1))
+                    for i in range(max(1, n_windows))})
+    previous_end = -1
     for i, start in enumerate(edges):
-        end = edges[i + 1] if i + 1 < len(edges) else n - 1
-        # 从 start 起收集段落，直到字符上限
-        text_parts, chars = [], 0
-        seg_end = start
-        for j in range(start, end + 1):
-            text_parts.append(paragraphs[j])
-            chars += len(paragraphs[j])
-            seg_end = j
-            if chars >= chars_per_window:
-                break
+        # 只有"多个窗口里的最后一个"锚到书末；单窗口保持历史上"从开头取"的形状。
+        last = i + 1 >= len(edges) and len(edges) > 1
+        if last:
+            # 下界卡在上一窗结束之后，两个窗口不重叠；从末尾往前收，既覆盖到
+            # 真正的结尾，也能凑满字符预算。
+            lower = previous_end + 1
+            if lower > n - 1:
+                lower = n - 1
+            text_parts, chars, seg_start, j = [], 0, n - 1, n - 1
+            while j >= lower:
+                text_parts.append(paragraphs[j])
+                chars += len(paragraphs[j])
+                seg_start = j
+                j -= 1
+                if chars >= chars_per_window:
+                    break
+            if not text_parts:
+                seg_start = n - 1
+                text_parts = [paragraphs[n - 1]]
+            text_parts.reverse()
+            seg_end = n - 1
+            previous_end = seg_end
+        else:
+            next_edge = edges[i + 1] if i + 1 < len(edges) else n
+            end = max(next_edge - 1, start)
+            # 从 start 起收集段落，直到字符上限
+            text_parts, chars = [], 0
+            seg_start, seg_end = start, start
+            for j in range(start, end + 1):
+                text_parts.append(paragraphs[j])
+                chars += len(paragraphs[j])
+                seg_end = j
+                if chars >= chars_per_window:
+                    break
+            previous_end = seg_end
         windows.append({
             "window": i,
-            "start_segment": start,
+            "start_segment": seg_start,
             "end_segment": seg_end,
             "text": "\n".join(text_parts),
         })

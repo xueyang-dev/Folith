@@ -144,7 +144,7 @@ def delivery_review_gate_copy(
     if translation_gate_pass and skipped:
         return {
             "status": "部分完成",
-            "detail": (f"{skipped} 段未执行本轮独立语义审校（按策略跳过）；"
+            "detail": (f"{skipped} 段未送审（只把有风险信号的批次送独立审校）；"
                        "现有交付门禁允许继续准备交付"),
         }
     if translation_gate_pass:
@@ -279,9 +279,9 @@ def history_copy(state: Mapping[str, Any], *, delivery_state: Optional[str] = No
         reviewed = view["review_reviewed"]
         expected = view["review_readiness"].get("expected_segment_ids") or []
         detail = (f"{reviewed} / {len(expected)} 段已完成独立审校，"
-                  f"{skipped} 段未执行本轮独立语义审校（按策略跳过）"
+                  f"{skipped} 段未送审（只把有风险信号的批次送独立审校）"
                   if reviewed else
-                  f"{skipped} 段未执行本轮独立语义审校（按策略跳过）")
+                  f"{skipped} 段未送审（只把有风险信号的批次送独立审校）")
         if delivery_state in {"可以准备交付", "可以正式交付"}:
             return {"status": "可以交付", "detail": detail, "action": "查看交付"}
         return {"status": "部分审校", "detail": detail, "action": "查看审校"}
