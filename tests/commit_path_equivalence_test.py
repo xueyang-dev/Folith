@@ -24,9 +24,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
+
+#: ``2026-12-01T00:39:48+00:00`` — the shape ``_utc_now_iso`` writes.
+_ISO_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+
+def _both_iso_timestamps(left: object, right: object) -> bool:
+    return (isinstance(left, str) and isinstance(right, str)
+            and bool(_ISO_TIMESTAMP.match(left)) and bool(_ISO_TIMESTAMP.match(right)))
 
 import core
 from folith import models
@@ -365,9 +374,15 @@ def test_commit_path_is_byte_equivalent_to_the_reference_paths(
                 field: (left.get(field), right.get(field))
                 for field in set(left) | set(right)
                 if left.get(field) != right.get(field)}
-            # The job id is the one identifier allowed to differ between passes;
-            # everything else must be identical, field by field.
+            # Two things may legitimately differ between the passes: the job id
+            # (that is what "equiv-" tags) and a wall-clock timestamp, because
+            # the two runs need not fall in the same second — on Windows they
+            # routinely do not.  Everything else must be identical, field by
+            # field; a timestamp-shaped difference is accepted only when *both*
+            # sides are ISO timestamps, so an arbitrary value cannot slip through.
             for field, (left_value, right_value) in differing.items():
+                if _both_iso_timestamps(left_value, right_value):
+                    continue
                 for value in (left_value, right_value):
                     assert "equiv-" in json.dumps(value, ensure_ascii=False,
                                                   default=str), (key, index,
@@ -401,3 +416,12 @@ def test_retrospective_evidence_no_longer_forces_a_snapshot(
     assert state.get("retrospective_evidence"), "fixture produced no evidence"
     # Baseline snapshot (no pairs yet) plus, at most, the loop-exit snapshot.
     assert len(recorder.snapshots) <= 2, recorder.snapshots
+
+
+def test_timestamp_tolerance_only_accepts_timestamp_shapes():
+    """The escape hatch is narrow on purpose: both sides must be timestamps."""
+    assert _both_iso_timestamps("2026-12-01T00:39:48+00:00",
+                                "2026-12-01T00:40:01+00:00")
+    assert not _both_iso_timestamps("2026-12-01T00:39:48+00:00", "other")
+    assert not _both_iso_timestamps("a", "b")
+    assert not _both_iso_timestamps(None, "2026-12-01T00:39:48+00:00")
