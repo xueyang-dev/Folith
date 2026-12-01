@@ -1835,6 +1835,7 @@ class HomeView(QWidget):
         previous_cards = dict(self._cards)
         previous_signatures = dict(getattr(self, "_card_signatures", {}))
         for card in previous_cards.values():
+            card.hide()  # before detaching (see segment_assist._clear)
             card.setParent(None)
         self._cards = {}
         self._card_signatures = {}
