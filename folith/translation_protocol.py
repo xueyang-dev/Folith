@@ -71,21 +71,79 @@ def _item_text(item: Any, expected: int, response: Any) -> str:
     return text
 
 
+#: A tolerant prefix is a short lead-in ("以下是译文："), never a paragraph of prose.
+_MAX_TRANSPORT_PREFIX_CHARS = 120
+
+_JSON_START_RE = re.compile(r"[\[{]")
+
+#: 允许出现在 JSON 之前的「引导语」结尾：换行、冒号（中英文）或行首。
+_LEAD_IN_TAIL_RE = re.compile(r"(?:[:：]|\n)\s*$")
+
+
+def _looks_like_translation_envelope(value: Any) -> bool:
+    """Could the transport layer legitimately have produced this JSON value?
+
+    A bare ``[1]`` or ``[12]`` inside prose decodes as a JSON array of numbers;
+    it is a citation, not an envelope, and treating it as one replaces the
+    paragraph with an error ("empty_item_or_unsupported_item") or, for a
+    bracketed string such as ``["quoted"]``, silently with ``quoted`` (#673).
+    """
+    if isinstance(value, list):
+        return all(
+            isinstance(item, str)
+            or (isinstance(item, dict)
+                and any(isinstance(item.get(key), str) for key in _TEXT_KEYS))
+            for item in value)
+    if isinstance(value, dict):
+        if isinstance(value.get("translations"), list):
+            return True
+        keys = [str(key) for key in value]
+        return bool(keys) and all(key.isdigit() for key in keys)
+    return False
+
+
 def _decode_json(candidate: str) -> Optional[Any]:
+    """Decode a whole-payload JSON value, tolerating a short lead-in.
+
+    The strict attempt is the canonical contract.  The tolerant scan exists for
+    providers that prepend one sentence before the payload; it only accepts a
+    decode that behaves like transport output:
+
+    * the decode is a translation envelope (array of texts / translations
+      object), never an inline ``[1]`` or ``["quoted"]`` from prose;
+    * when the payload does *not* start the response, only whitespace may come
+      after it -- prose on both sides of a bracket run is prose, not transport;
+    * the lead-in before it is short (≤ :data:`_MAX_TRANSPORT_PREFIX_CHARS`) and
+      ends a line or a colon-like lead-in ("以下是译文：", "Here you go:").
+
+    A payload that starts the response may be followed by chatter ("Hope this
+    helps!") -- that was accepted before and models still do it; the trailing
+    text is dropped, exactly as the old tolerant decode did.
+
+    Anything else is prose and must stay prose -- the caller then either parses
+    it as plain text for a single segment or raises the protocol error.
+    """
     try:
         return json.loads(candidate)
     except (TypeError, ValueError):
         pass
-    # Keep the old provider tolerance for a short explanation before a JSON
-    # payload, while still validating the decoded shape below.
     decoder = json.JSONDecoder()
-    for marker in ("[", "{"):
-        for match in re.finditer(re.escape(marker), candidate):
-            try:
-                value, _ = decoder.raw_decode(candidate[match.start():])
-            except (TypeError, ValueError):
-                continue
-            return value
+    for match in _JSON_START_RE.finditer(candidate):
+        if match.start() > _MAX_TRANSPORT_PREFIX_CHARS:
+            break
+        lead_in = candidate[:match.start()]
+        if lead_in.strip() and not _LEAD_IN_TAIL_RE.search(lead_in):
+            continue
+        try:
+            value, end = decoder.raw_decode(candidate[match.start():])
+        except (TypeError, ValueError):
+            continue
+        if lead_in.strip() and candidate[match.start() + end:].strip():
+            # 括号两侧都是文字：那是正文里的引用，不是传输层 JSON。
+            continue
+        if not _looks_like_translation_envelope(value):
+            continue
+        return value
     return None
 
 

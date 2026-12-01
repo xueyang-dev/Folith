@@ -35,3 +35,45 @@ def test_prompt_distinguishes_input_indexes_from_source_numbering():
     prompt = core._translator_system("", "", "English")
     assert "输入段落前的序号仅用于对齐" in prompt
     assert "原文本身的编号和数字须保留" in prompt
+
+
+# ---- #673：正文里的方括号是内容，不是传输层 JSON -----------------------------
+
+def test_inline_citations_and_brackets_stay_inside_a_single_segment():
+    """验收用例：正文里的 ``[1]`` 与 ``["quoted"]`` 不能当成传输层 JSON。"""
+    prose = 'See Smith [1] and ["quoted"] for details.'
+    assert parse_translation_response(prose, 1) == [prose]
+    # 结尾就是引用时同样不能被吞掉（旧实现会解码成 [1] 再报协议错误）。
+    tail = "本文引用见 [1]"
+    assert parse_translation_response(tail, 1) == [tail]
+    # 方括号两侧都是中文正文。
+    mixed = '译文如下 [1] 和 ["quoted"] 都在正文里。'
+    assert parse_translation_response(mixed, 1) == [mixed]
+
+
+def test_canonical_envelopes_and_lead_ins_still_parse():
+    assert parse_translation_response('["甲"]', 1) == ["甲"]
+    assert parse_translation_response('以下是译文：\n["甲"]', 1) == ["甲"]
+    assert parse_translation_response('Here are the translations:\n["a", "b"]', 2) == [
+        "a", "b"]
+    # 载荷在开头时，后面的客套话仍被忽略（旧行为不变）。
+    assert parse_translation_response('["a", "b"]\n\nHope this helps!', 2) == ["a", "b"]
+
+
+def test_malformed_wrappers_are_still_rejected():
+    import pytest
+
+    from folith.translation_protocol import TranslationProtocolError
+
+    with pytest.raises(TranslationProtocolError) as unterminated:
+        parse_translation_response('["unterminated', 1)
+    assert unterminated.value.code == "unparseable_transport_wrapper"
+    with pytest.raises(TranslationProtocolError) as wrong_count:
+        parse_translation_response('["A", "B"]', 1)
+    assert wrong_count.value.code == "wrong_item_count"
+    with pytest.raises(TranslationProtocolError) as unknown_shape:
+        parse_translation_response('{"foo": "bar"}', 1)
+    assert unknown_shape.value.code == "unsupported_structured_shape"
+    # 括号在正文中间、但整段不是 JSON：仍然是正文，不是「未闭合包装」。
+    assert parse_translation_response("He said [hello] and left.", 1) == [
+        "He said [hello] and left."]
