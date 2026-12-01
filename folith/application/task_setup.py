@@ -366,7 +366,8 @@ def delivery_items_for_source(items: Iterable[Mapping[str, Any]],
 PANEL_STATE_KEYS: Tuple[str, ...] = (
     "strategy_preset", "batch_profile", "translation_concurrency",
     "knowledge_feedback",
-    "enable_review", "strict_terminology_governance", "translation_theory",
+    "enable_review", "review_mode", "strict_terminology_governance",
+    "translation_theory",
     "ocr_language", "ocr_mode", "ocr_backend", "ocr_quality",
     # 原文语言（「准备」页选择或由智能画像识别）：读扫描页时交给视觉模型。
     "source_lang",

@@ -226,6 +226,10 @@ _TASK_FIELDS: Tuple[_Field, ...] = (
     _Field("user_glossary", truthy=True, state_keys=("glossary",)),
     _Field("style_rules"),
     _Field("enable_review", state_keys=("enable_review",)),
+    # #650: the task's review routing ("always" = the "review every batch"
+    # switch).  Empty means "say nothing", so a task that never saw the switch
+    # keeps its recorded mode.
+    _Field("review_mode", truthy=True, state_keys=("review_mode",)),
     _Field("enable_annotate", state_keys=("enable_annotate",)),
     _Field("enable_report", state_keys=("report_enabled",)),
     _Field("use_tm", state_keys=("use_tm",)),

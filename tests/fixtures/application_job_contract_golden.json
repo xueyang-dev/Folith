@@ -24,6 +24,7 @@
         ],
         "style_rules": "保持学术书面语。",
         "enable_review": true,
+        "review_mode": "",
         "enable_annotate": true,
         "enable_report": true,
         "use_tm": true,
@@ -98,6 +99,7 @@
         "provider",
         "reasoning_effort",
         "research_settings",
+        "review_mode",
         "reviewer_api_key",
         "reviewer_base_url",
         "reviewer_model",
@@ -112,7 +114,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "250dcfdd75d9fdd90452a97d98a64d97157dbca2eed271264fcfa4b6298e1daf"
+      "fingerprint": "b6d0261b64ea58b5d69e1eb6404f5e9a710e42654d34ddfbccb87b74ba6be682"
     },
     "qt_new_pdf_job": {
       "config": {
@@ -132,6 +134,7 @@
         "user_glossary": [],
         "style_rules": "忠实原文语义与体裁语气，表达自然流畅；遵循术语表与专名一致译法；保留数字、引用标注与 URL；标点遵循目标语言规范。",
         "enable_review": true,
+        "review_mode": "",
         "enable_annotate": false,
         "enable_report": false,
         "use_tm": true,
@@ -200,6 +203,7 @@
         "provider",
         "reasoning_effort",
         "research_settings",
+        "review_mode",
         "reviewer_api_key",
         "reviewer_base_url",
         "reviewer_model",
@@ -214,7 +218,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "c16b67f0cded350299c09022821d0a0ed18aa08b0a552dc675bda62b56aca8bc"
+      "fingerprint": "54e958def66a455bb1314afe40931fa75682b471c03e138071294c8bf16a9eb5"
     },
     "resumed_pdf_job": {
       "config": {
@@ -240,6 +244,7 @@
         ],
         "style_rules": "学术书面语。",
         "enable_review": false,
+        "review_mode": "",
         "enable_annotate": false,
         "enable_report": true,
         "use_tm": true,
@@ -313,6 +318,7 @@
         "provider",
         "reasoning_effort",
         "research_settings",
+        "review_mode",
         "segmentation_mode",
         "strict_terminology_governance",
         "style_rules",
@@ -323,7 +329,7 @@
         "use_tm",
         "user_glossary"
       ],
-      "fingerprint": "d17dd8fc991c0f69273883eb7a3a72f7b0c851e02e02619210485b021550d5d3"
+      "fingerprint": "b076556db04ecf7039f6ddd56b428d35c4dff5060d090ac822d14bec994b10e1"
     }
   }
 }

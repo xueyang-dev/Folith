@@ -90,6 +90,9 @@ _MODE_STEPS: tuple[tuple[str, str, str], ...] = (
 #: 面板没暴露的键（未来的新开关），把它算成"用户改过"会让"已自定义"常年亮着。
 _MANAGED_STRATEGY_KEYS: tuple[str, ...] = (
     "auto_term", "use_tm", "enable_understanding", "enable_review",
+    # #650: not part of any preset — it is the opt-in on top of 审校 — but the
+    # estimate and the panel round-trip both need it.
+    "full_review",
     "strict_terminology_governance", "segmentation_mode",
     "translation_concurrency", "batch_profile", "knowledge_feedback",
 )
@@ -603,7 +606,8 @@ class TaskSetupPanel(QWidget):
         # 高级项改动后重新计算"与预设相差几项"，并联动研究产物的可见性。
         self.auto_term_box.stateChanged.connect(self._on_advanced_changed)
         self.tm_box.stateChanged.connect(self._on_advanced_changed)
-        self.review_box.stateChanged.connect(self._on_advanced_changed)
+        self.review_box.stateChanged.connect(self._on_review_changed)
+        self.full_review_box.stateChanged.connect(self._on_advanced_changed)
         self.strict_terms_box.stateChanged.connect(self._on_advanced_changed)
         self.knowledge_box.stateChanged.connect(self._on_advanced_changed)
         # 「建立文档画像」既是策略模板的一份子（要更新"已自定义"），也决定折叠摘要
@@ -880,10 +884,19 @@ class TaskSetupPanel(QWidget):
             self.tm_box))
 
         self.review_box = style_module.CheckBox("")
+        self.full_review_box = style_module.CheckBox("")
         self.strict_terms_box = style_module.CheckBox("")
+        self.full_review_row = ToggleRow(
+            i18n.tr('每段都送独立审校'),
+            i18n.tr('默认只送被规则判为有风险的批次；打开后每个批次都送模型审阅，'
+                    '调用次数与耗时会明显增加'),
+            self.full_review_box)
         advanced.addWidget(ToggleRow(
             i18n.tr('译后自动审校'), i18n.tr('完成初译后进行额外检查'),
             self.review_box))
+        advanced.addWidget(self.full_review_row)
+        # 默认（审校未勾）就是置灰状态，先对齐一次，别等第一次刷新。
+        self._sync_full_review_enabled()
         advanced.addWidget(ToggleRow(
             i18n.tr('确认并锁定术语'), i18n.tr('确认候选术语，锁定要沿用的译名'),
             self.strict_terms_box))
@@ -1573,6 +1586,8 @@ class TaskSetupPanel(QWidget):
                 self.auto_term_box.setChecked(bool(strategy.get("auto_term")))
                 self.tm_box.setChecked(bool(strategy.get("use_tm")))
                 self.review_box.setChecked(bool(strategy.get("enable_review")))
+                self.full_review_box.setChecked(bool(strategy.get("full_review")))
+                self._sync_full_review_enabled()
                 self.strict_terms_box.setChecked(
                     bool(strategy.get("strict_terminology_governance")))
                 self.knowledge_box.setChecked(bool(strategy.get("knowledge_feedback", True)))
@@ -1661,6 +1676,9 @@ class TaskSetupPanel(QWidget):
         self.auto_term_box.setChecked(bool(preset.get("auto_term")))
         self.tm_box.setChecked(bool(preset.get("use_tm")))
         self.review_box.setChecked(bool(preset.get("enable_review")))
+        # 预设不含「每段都送独立审校」：换模式时不替用户打开/关闭它，只在
+        # 审校被关掉时置灰（见 ``_sync_full_review_enabled``）。
+        self._sync_full_review_enabled()
         self.understanding_box.setChecked(bool(preset.get("enable_understanding")))
         self.strict_terms_box.setChecked(
             bool(preset.get("strict_terminology_governance")))
@@ -1890,6 +1908,18 @@ class TaskSetupPanel(QWidget):
             # 默认配置不需要再说一遍：选中的模式本身已经说明了。
             self.strategy_status_row.setVisible(False)
 
+    def _on_review_changed(self, *_args) -> None:
+        """审校关掉时，"每段都送独立审校"没有意义：置灰并说明原因。"""
+        self._sync_full_review_enabled()
+        self._on_advanced_changed()
+
+    def _sync_full_review_enabled(self) -> None:
+        enabled = self.review_box.isChecked()
+        self.full_review_box.setEnabled(enabled)
+        self.full_review_row.setEnabled(enabled)
+        if not enabled:
+            self.full_review_box.setChecked(False)
+
     def _on_advanced_changed(self, *_args) -> None:
         if self._loading:
             return
@@ -1908,6 +1938,7 @@ class TaskSetupPanel(QWidget):
             "use_tm": self.tm_box.isChecked(),
             "enable_understanding": self.understanding_box.isChecked(),
             "enable_review": self.review_box.isChecked(),
+            "full_review": self.full_review_box.isChecked(),
             "strict_terminology_governance": self.strict_terms_box.isChecked(),
             "segmentation_mode": self.seg_mode_seg.value(),
             "translation_concurrency": int(self.concurrency_box.currentData() or 4),
@@ -2080,6 +2111,10 @@ class TaskSetupPanel(QWidget):
                 "use_tm": self.tm_box.isChecked(),
                 "enable_understanding": self.understanding_box.isChecked(),
                 "enable_review": self.review_box.isChecked(),
+                # #650: "review every batch" only means something when the
+                # review pass is on, so the two are saved as one decision.
+                "full_review": bool(self.review_box.isChecked()
+                                    and self.full_review_box.isChecked()),
                 "strict_terminology_governance": self.strict_terms_box.isChecked(),
                 "segmentation_mode": str(self.seg_mode_seg.value() or "sentence"),
                 "translation_concurrency": int(self.concurrency_box.currentData() or 4),
