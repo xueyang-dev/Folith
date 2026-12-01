@@ -1672,7 +1672,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                     models.get("snapshots") or [], models=models, refresh_delivery=True)
                 self.workbench.update_outline(outline, mapping)
                 if outline.get("pending"):
-                    _outline_loader().request(job_id, state)
+                    ready = _outline_loader().request(job_id, state)
+                    if ready is not None:
+                        self._on_outline_ready(job_id)
                 self._sync_menu_state()
             self._poll_workbench()
             if after_open is not None:

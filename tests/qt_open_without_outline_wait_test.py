@@ -211,8 +211,8 @@ def test_open_job_worker_does_not_call_parse_source_outline(env, monkeypatch):
         def wrapped(**kw):
             worker_thread_id.append(threading.current_thread().ident)
             return fn(**kw)
-        # Only spy on the open-job (label kwarg).
-        if kwargs.get("label") == "open-job":
+        # Spy on both halves of the navigation read.
+        if kwargs.get("label") in ("open-job", "open-job-projections"):
             return real_submit(wrapped, **kwargs)
         return real_submit(fn, **kwargs)
 

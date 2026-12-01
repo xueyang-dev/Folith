@@ -4192,9 +4192,11 @@ class WorkbenchView(QWidget):
         ``followup`` 打开右侧的检查与修复面板，``activity`` 打开运行记录浮窗：
         它们不再是整页，但旧的跳转与菜单仍然用这两个 id。
         """
-        if self._projections_loading and page_id not in ("translate", "source"):
-            self._pending_projection_page = page_id
-            return
+        if self._projections_loading:
+            if page_id not in ("translate", "source"):
+                self._pending_projection_page = page_id
+                return
+            self._pending_projection_page = ""
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return

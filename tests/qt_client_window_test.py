@@ -3942,7 +3942,7 @@ def test_exit_closes_an_open_settings_window(client, monkeypatch):
 class _HeldRunner:
     """Hold operation callbacks; background maintenance keeps running.
 
-    ``open-job`` and the incremental poll reads (``poll-*``) belong to the
+    Navigation reads and incremental poll reads (``poll-*``) belong to the
     window's own machinery (A1): they must keep running so the workbench
     settles, and they are not "operations" the tests below are counting.  Only
     real user operations are held for inspection.
@@ -3953,7 +3953,8 @@ class _HeldRunner:
         self.navigation_submit = navigation_submit
 
     def submit(self, fn, *args, on_done=None, on_error=None, label="", **kwargs):
-        if label == "open-job" or str(label).startswith("poll"):
+        if label in ("open-job", "open-job-projections", "outline-mapping") \
+                or str(label).startswith("poll"):
             return self.navigation_submit(fn, *args, on_done=on_done, on_error=on_error,
                                           label=label, **kwargs)
         self.calls.append({"fn": fn, "args": args, "kwargs": kwargs,
