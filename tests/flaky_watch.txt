@@ -1,0 +1,12 @@
+# 已知 flake 的机械隔离名单（G-8）。
+#
+# 每行：nodeid | 来源证据 | 负责人 | 加入日期
+# `#` 开头与空行忽略；nodeid 必须是 `tests/<file>::<test>` 形式。
+#
+# 语义：
+# - main 全量（linux/windows）用 `scripts/run_regression.py --deselect-from tests/flaky_watch.txt`
+#   把这些用例从各自文件里 deselect 掉，门禁只看剩下的部分；
+# - `flaky-watch` job（`continue-on-error: true`）用 `--only-from` 单独跑这一批并报告，
+#   照常可见，但不挡门；
+# - 只放「已知、有台账、有人认领」的用例。修好之后从名单删除，并在对应 issue 里关掉。
+tests/jank_monitor_test.py::test_attribute_frame_names_a_busy_loop_even_inside_a_library_call | .audit/2026-11-28-comprehensive/report.md:57（14 天 8 次：Linux 7 + Win 1，计时/调度敏感，已知未修） | A（0.8.5 全量通过率） | 2026-12-01

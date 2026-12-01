@@ -17,8 +17,9 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
     packaging  true when the desktop bundle, DMG or Windows installer inputs
                changed; Release Validation then runs on the pull request too.
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
-               that reads ``docs/`` or a README, because several tests check
-               evidence logs, acceptance documents and the README against code.
+               that reads ``docs/`` or a README (and the always-on brand/smoke
+               invariants, see DOC_ALWAYS_TESTS) — main no longer runs the full
+               regression for a docs-only merge.
     tests      the ``run_regression.py -k`` needles for a code PR: the tests that
                actually reference the changed modules, plus the always-on smoke
                and invariant tests. A hub module (``core.py`` is imported by 300+
@@ -136,6 +137,18 @@ DOC_TEST_MARKERS = re.compile(r'"docs"|docs/|README|release-notes')
 
 #: 每个 PR 都跑：整个应用的冒烟 + 三条不变式，合计不到 10 秒。
 SMOKE_TESTS = ("smoke", "agents_rules", "brand_regression", "line_budget", "ci_changes")
+
+#: 纯文档 PR **一定**要跑的测试（G-8 之后 main 不再为纯文档改动跑全量，所以这些必须在
+#: PR 档跑到）：
+#:
+#: - 会读 ``docs/`` 或 README 内容的：``brand_regression``（README/发布说明里的旧品牌）、
+#:   ``brand_assets``（README 引用的资产路径）、``readme_sync``（四份 README 结构一致）；
+#:   ``_docs_tests()`` 会按需自动发现这类测试，这里列出来是兜底；
+#: - 加上 code PR 常跑的冒烟与不变式（``SMOKE_TESTS``）。``brand_compatibility`` /
+#:   ``agents_rules`` / ``a65_privacy`` 不读文档，但都在秒级、且是「文档改动后仍应成立」
+#:   的产品不变式——纯文档 PR 不再有别的门，带上它们成本可以忽略。
+DOC_ALWAYS_TESTS = ("brand_regression", "brand_assets", "readme_sync",
+                    "brand_compatibility", "agents_rules", "a65_privacy") + SMOKE_TESTS
 
 #: 一个模块被这么多测试直接引用时，它就是「中心模块」：``core.py`` 被 320 个测试
 #: import、``folith/__init__.py`` 424 个，按引用集选出来几乎等于全量。这种改动改跑
@@ -364,10 +377,11 @@ def _is_doc(path: str) -> bool:
 
 
 def _docs_tests() -> list[str]:
-    return sorted(
+    discovered = [
         f.name for f in (ROOT / "tests").glob("*_test.py")
         if DOC_TEST_MARKERS.search(f.read_text(encoding="utf-8", errors="replace"))
-    )
+    ]
+    return sorted(set(discovered) | set(matched_tests(list(DOC_ALWAYS_TESTS))))
 
 
 def classify(files: list[str]) -> dict[str, str]:

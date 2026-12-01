@@ -20,9 +20,26 @@ name: Main Full Regression
 # tier 1). This workflow is the safety net for that trade: **a red run here is
 # fixed or reverted the same day** — it is the only place the whole suite runs
 # before a release.
+#
+# Two refinements:
+# - **docs-only merges do not run the full regression** (`paths-ignore` on the
+#   push trigger). 2026-12-01: five consecutive main runs were cancelled, one of
+#   them by a 28-line Markdown merge, and main had no complete result for five
+#   hours. Docs are covered on the PR side by the `docs` job of PR Fast Checks
+#   (`ci_changes.py` selects every test that reads docs/README plus the brand and
+#   smoke invariants). `schedule` / `workflow_call` / `workflow_dispatch` are
+#   unaffected: a docs merge simply does not supersede a waiting code run.
+# - **known flakes are isolated, not tolerated**: `tests/flaky_watch.txt` lists
+#   them, the full runs below deselect them, and the `flaky-watch` job runs them
+#   separately with `continue-on-error` — visible in every run, never a gate.
 on:
   push:
     branches: [main]
+    # 纯文档合入不跑全量：PR 档已经把会读文档的测试跑过了（见文件头）。只对 push
+    # 生效——每晚 schedule 与 Release Validation 的 workflow_call 照旧全量。
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   schedule:
     # Nightly, 03:10 UTC: one full Linux run even when main sat still, so a
     # flake or an environment drift is seen before it blocks a release.
@@ -63,7 +80,9 @@ jobs:
       - name: Check complete UI catalogs
         run: python scripts/check_ui_locales.py
       - name: Run the complete regression
-        run: python scripts/run_regression.py -j 4 --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 --tsv release-regression.tsv
+        # 已知 flake 在 tests/flaky_watch.txt 里（G-8）：门禁跑剩下的部分，
+        # 它们由下面的 flaky-watch job 单独跑、照常可见但不挡门。
+        run: python scripts/run_regression.py -j 4 --deselect-from tests/flaky_watch.txt --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 --tsv release-regression.tsv
       - name: Upload regression diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -109,7 +128,7 @@ jobs:
           $env:QT_QPA_FONTDIR = $fontDir
           python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); assert QFontDatabase.families(), 'Qt offscreen found no fonts'"
       - name: Run the complete Windows regression
-        run: python scripts/run_regression.py --tsv release-regression-windows.tsv
+        run: python scripts/run_regression.py --deselect-from tests/flaky_watch.txt --tsv release-regression-windows.tsv
       - name: Upload regression diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -120,6 +139,37 @@ jobs:
             release-regression-windows.tsv
           include-hidden-files: true
           if-no-files-found: ignore
+
+  flaky-watch:
+    name: flaky watch (known flakes, never gating)
+    runs-on: ubuntu-latest
+    # 不挡门：失败照样出现在这次运行里（红 job + summary），但 workflow 结论不受影响，
+    # 也就不会让 main 的 3 天跟踪表因为一条老 flake 变红。
+    continue-on-error: true
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-test-env
+      - name: Run the known flakes separately
+        run: python scripts/run_regression.py --only-from tests/flaky_watch.txt --tsv flaky-watch.tsv
+      - name: Report what the isolated flakes did
+        if: always()
+        run: |
+          {
+            echo "### flaky watch（已知 flake 单跑，不挡门）"
+            echo
+            echo "名单：\`tests/flaky_watch.txt\`（nodeid | 证据 | 负责人 | 加入日期）"
+            echo
+            echo "| 文件 | 秒 | 结果 |"
+            echo "|---|---:|---|"
+            if [ -f flaky-watch.tsv ]; then
+              tail -n +2 flaky-watch.tsv | cut -f3,4,5 | awk -F'\t' '{printf "| %s | %s | %s |\n", $1, $2, $3}'
+            else
+              echo "| （名单为空，没有要单跑的用例） | | |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   shared-qt-macos:
     uses: ./.github/workflows/shared-qt.yml
