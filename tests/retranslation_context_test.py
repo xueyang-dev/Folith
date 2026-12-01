@@ -145,6 +145,9 @@ def test_retranslation_injects_only_the_glossary_entries_in_scope(
     assert "梅里迪安研究所" in prompt          # global
     assert "北岸地区" in prompt                # section:section-1（本段所在节）
     assert "二号翼楼" not in prompt, "另一节的术语不该进这次请求"
+    # 选择逻辑与批量路径一致，但**不带**审计用的 entry ID：定点重译的提示词
+    # 原本就没有 ID，界面/模型都不该多出 `（ID: t-…）`（E-8：main 全量红）。
+    assert "（ID: " not in prompt, "重译提示词不该带 entry ID"
 
 
 def test_retranslation_instruction_reaches_the_model_and_the_cache_key(

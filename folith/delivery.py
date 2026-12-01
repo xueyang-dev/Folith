@@ -646,7 +646,10 @@ def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any]
     selected, _injected_ids = select_glossary_for_segments(
         [source], glossary + provisional, document_profile, section_profile,
         segment_ids=[index])
-    scoped_glossary_text = glossary_block(selected)
+    # 选择逻辑（scope / 歧义过滤 / 别名）与批量路径一致，但**不**带审计用的
+    # entry ID：定点重译的提示词原本就没有 ID，界面/模型都不该因为 #711 多出来
+    # 一段 `（ID: t-…）`（E-8 二分确认 #711 把这条路径换成了带 ID 的渲染器）。
+    scoped_glossary_text = glossary_block(selected, include_ids=False)
     previous_target = core._context.recent_target_context(
         state.get("pairs") or [], index, 2)
     packet = core._context.compile_context_packet(

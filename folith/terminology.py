@@ -918,8 +918,14 @@ def select_glossary_for_segments(
     return selected, sorted(seen_ids)
 
 
-def glossary_block(entries: List[models.GlossaryEntry]) -> str:
-    """把筛选后的条目渲染成注入翻译/审校 prompt 的文本块（含 entry ID 便于审计）。"""
+def glossary_block(entries: List[models.GlossaryEntry], *,
+                   include_ids: bool = True) -> str:
+    """把筛选后的条目渲染成注入翻译/审校 prompt 的文本块。
+
+    默认带 entry ID（#234：便于在提示词审计里对上具体词条）。``include_ids=False``
+    给「本来就没有 ID、也不该多出 ID」的调用点（定点重译）用：选择逻辑（scope、
+    歧义过滤、别名）与批量路径一致，只是不往提示词里塞审计元数据。
+    """
     translate = [e for e in entries if e["behavior"] == "translate"
                  and str(e.get("preferred") or e.get("target") or "").strip()]
     translations_by_source = {}
@@ -949,17 +955,24 @@ def glossary_block(entries: List[models.GlossaryEntry]) -> str:
     if locked_translate:
         lines.append("【锁定术语（必须使用首选译名，不得使用禁止译名）】：")
         for e in locked_translate:
-            seg = f"- {' / '.join(source_forms(e))} -> {e['preferred']}（ID: {e['id']}）"
+            seg = f"- {' / '.join(source_forms(e))} -> {e['preferred']}"
+            if include_ids:
+                seg += f"（ID: {e['id']}）"
             if e["forbidden"]:
                 seg += f"（禁止：{'、'.join(e['forbidden'])}）"
             lines.append(seg)
     if preserve:
-        ids = "、".join(f"{e['source']}（ID: {e['id']}）" for e in preserve)
+        ids = "、".join(
+            f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
+            for e in preserve)
         lines.append("【必须保留原文的术语/名称】：" + ids)
     if provisional:
         lines.append("【建议术语（仅供参考，请优先采用）】：")
         for e in provisional:
-            lines.append(f"- {' / '.join(source_forms(e))} -> {e['target']}（ID: {e['id']}）")
+            seg = f"- {' / '.join(source_forms(e))} -> {e['target']}"
+            if include_ids:
+                seg += f"（ID: {e['id']}）"
+            lines.append(seg)
     return "\n".join(lines)
 
 
