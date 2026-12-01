@@ -85,6 +85,16 @@ EXCLUSIVE = frozenset({
 })
 
 
+#: 并行时给每个进程一个私有 QSettings 目录（G-10）。
+#:
+#: 产品代码里只有 `folith.qt.preferences.settings()` 构造 QSettings，它认这个环境变量
+#: 并改用 `IniFormat` 文件——于是 Windows 的注册表与 macOS 的 CFPreferences 都不再是
+#: 跨进程共享状态，Windows 全量才可能像 Linux 一样按文件并行。测试里自己 new 的
+#: `QSettings(..., IniFormat)` 早就是 tmp 文件，不受影响。
+SETTINGS_DIR_ENV = "FOLITH_QT_SETTINGS_DIR"
+#: 并行隔离生效时给测试一个显式信号（目前只有诊断用途）。
+ISOLATED_FLAG_ENV = "FOLITH_TEST_QSETTINGS_ISOLATED"
+
 #: 已知 flake 的机械隔离名单（`tests/flaky_watch.txt`，G-8）。
 #:
 #: 每行 `nodeid | 来源证据 | 负责人 | 加入日期`；`#` 开头与空行忽略。名单上的用例在
@@ -222,7 +232,11 @@ def main() -> int:
     parser.add_argument("--tsv", dest="tsv", default="",
                         help="把逐文件结果写成 TSV")
     parser.add_argument("--jobs", "-j", type=int, default=1,
-                        help="同时运行的测试文件进程数（仅 Linux；默认 1 = 串行）")
+                        help="同时运行的测试文件进程数（Linux 直接可用；Windows/macOS 需要"
+                             " --isolate-qsettings；默认 1 = 串行）")
+    parser.add_argument("--isolate-qsettings", action="store_true",
+                        help="并行时给每个测试进程一个私有的 QSettings 目录与 HOME/APPDATA"
+                             "（G-10：Windows 全量并行靠它）")
     parser.add_argument("--split", action="append", default=[], metavar="FILE=N",
                         help="把一个特别慢的 pytest 文件按收集顺序切成 N 个独立进程"
                              "（需要 --jobs > 1），可重复")
@@ -253,11 +267,13 @@ def main() -> int:
 
     jobs = max(1, args.jobs)
     file_timeout = args.file_timeout or (1200 if jobs > 1 else 3000)
-    if jobs > 1 and not sys.platform.startswith("linux"):
-        print(f"--jobs {jobs} 只在 Linux 上可用：{sys.platform} 的 QSettings 无法按进程"
-              "隔离，并行会让 Qt 测试互相污染。改用 --jobs 1。", file=sys.stderr)
+    if jobs > 1 and not sys.platform.startswith("linux") and not args.isolate_qsettings:
+        print(f"--jobs {jobs} 在 {sys.platform} 上需要 --isolate-qsettings：注册表 / "
+              "CFPreferences 里的 QSettings 默认跨进程共享，并行会让 Qt 测试互相污染。"
+              "改用 --jobs 1，或加 --isolate-qsettings。", file=sys.stderr)
         return 2
     isolate_home = jobs > 1
+    isolate_settings = jobs > 1 and args.isolate_qsettings
     splits: dict[str, int] = {}
     for item in args.split:
         name, _, count = item.partition("=")
@@ -286,6 +302,17 @@ def main() -> int:
             env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                        XDG_DATA_HOME=str(home / ".local/share"),
                        XDG_CACHE_HOME=str(home / ".cache"))
+            # Windows 上 Path.home() 看 USERPROFILE，Qt/Python 的缓存还会看 APPDATA 与
+            # LOCALAPPDATA；只改 HOME 在 Windows 上等于没隔离。
+            env.update(USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
+                       LOCALAPPDATA=str(home / "AppData" / "Local"))
+            for name in ("TEMP", "TMP"):
+                env[name] = str(scratch)
+        if isolate_settings:
+            settings_dir = scratch / "qsettings"
+            settings_dir.mkdir(parents=True, exist_ok=True)
+            env[SETTINGS_DIR_ENV] = str(settings_dir)
+            env[ISOLATED_FLAG_ENV] = "1"
         rel = path.relative_to(ROOT).as_posix()
         if only is not None:
             nodes = only.get(rel)

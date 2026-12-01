@@ -1,0 +1,95 @@
+name: Windows parallel trial (manual, G-10)
+
+# 手动试跑单：回答「Windows 全量能不能像 Linux 一样按文件并行」。
+#
+# 现状：main 的 Windows 全量串行约 90 分钟，理由是注册表里的 QSettings 不能按进程
+# 隔离。测试侧现在给了 `run_regression.py --isolate-qsettings`：每个测试进程拿到私有
+# 的 `FOLITH_QT_SETTINGS_DIR`（产品里唯一构造 QSettings 的入口认它）与 HOME/
+# USERPROFILE/APPDATA/LOCALAPPDATA/TEMP 重定向。
+#
+# 这个 workflow 在**同一个提交**上跑 2 次串行 + 2 次并行，用来比耗时与通过数。
+# 只有并行两次都全绿，才允许把 main 的 Windows 全量切到并行。
+on:
+  workflow_dispatch:
+  # 引导用：GitHub 只允许手动派发默认分支上已存在的 workflow，第一次只能靠推这个
+  # 分支触发。除本分支外不挂任何 push。
+  push:
+    branches: [ci/0.8.5-windows-parallel]
+    paths-ignore: ["**/*.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-parallel-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows full (${{ matrix.mode }} #${{ matrix.run }})
+    runs-on: windows-latest
+    # 串行实测 ~90 分钟；并行留足余量，别因为超时白跑。
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [serial, parallel]
+        run: [1, 2]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[test]" PySide6==6.11.2
+      - name: Install the OCR engine and ripgrep used by the test suite
+        run: choco install tesseract ripgrep --no-progress -y
+      - name: Configure fonts for the Qt offscreen backend
+        shell: pwsh
+        run: |
+          $fontDir = Join-Path $env:SystemRoot 'Fonts'
+          "QT_QPA_FONTDIR=$fontDir" >> $env:GITHUB_ENV
+          $env:QT_QPA_FONTDIR = $fontDir
+          python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); assert QFontDatabase.families(), 'Qt offscreen found no fonts'"
+      - name: Run the complete Windows regression
+        shell: bash
+        run: |
+          start=$(date +%s)
+          set +e
+          if [ "${{ matrix.mode }}" = "parallel" ]; then
+            python scripts/run_regression.py -j 4 --isolate-qsettings \
+              --tsv "trial-${{ matrix.mode }}-${{ matrix.run }}.tsv" | tee trial.log
+          else
+            python scripts/run_regression.py \
+              --tsv "trial-${{ matrix.mode }}-${{ matrix.run }}.tsv" | tee trial.log
+          fi
+          code=${PIPESTATUS[0]}
+          set -e
+          seconds=$(( $(date +%s) - start ))
+          echo "mode=${{ matrix.mode }} run=${{ matrix.run }} exit=$code seconds=$seconds" \
+            | tee -a trial-result.txt
+          {
+            echo "### ${{ matrix.mode }} #${{ matrix.run }}"
+            echo '```'
+            tail -14 trial.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Upload trials
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.mode }}-${{ matrix.run }}
+          path: |
+            trial.log
+            trial-result.txt
+            trial-${{ matrix.mode }}-${{ matrix.run }}.tsv
+            .regression-logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
