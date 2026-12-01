@@ -318,6 +318,7 @@
   "任务状态不可读，已返回任务列表。": "Aufgabenstatus nicht lesbar; zur Aufgabenliste zurückgekehrt.",
   "任务状态与自动保存": "Aufgabenstatus und automatisches Speichern",
   "任务自己的术语表不会变；已翻译的部分不会被改动": "Aufgabeneigene Glossare bleiben unverändert; bereits übersetzter Text wird nicht geändert",
+  "任务详情暂未载入，将自动重试。": "Die Aufgabendetails sind noch nicht geladen. Der Vorgang wird automatisch wiederholt.",
   "任务详情": "Aufgabendetails",
   "任务运行时不能更改数据位置。": "Der Datenspeicherort kann nicht geändert werden, während eine Aufgabe ausgeführt wird.",
   "任务还没有分段信息。": "Die Aufgabe hat noch keine Segmentierung.",

@@ -2690,7 +2690,7 @@ def workbench_models(job_id: str, state: dict, *,
     from folith import word_count as _word_count
 
     rows = segment_rows(job_id, state) if rows is None else rows
-    models: dict = {"rows": rows}
+    models: dict = {"rows": rows, "activity_signature": activity_signature(job_id)}
     for name, build in (
             ("word_count", lambda: _word_count.document_count(rows)),
             ("runtime", lambda: runtime_view(job_id, state)),

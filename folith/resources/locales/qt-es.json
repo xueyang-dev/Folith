@@ -318,6 +318,7 @@
   "任务状态不可读，已返回任务列表。": "No se pudo leer el estado de la tarea; se volvió a la lista de tareas.",
   "任务状态与自动保存": "Estado de la tarea y autoguardado",
   "任务自己的术语表不会变；已翻译的部分不会被改动": "Los glosarios de las tareas no cambian; el texto ya traducido no se modifica.",
+  "任务详情暂未载入，将自动重试。": "Los detalles de la tarea aún no se han cargado. Se volverá a intentar automáticamente.",
   "任务详情": "Detalles de la tarea",
   "任务运行时不能更改数据位置。": "No se puede cambiar la ubicación de datos mientras hay una tarea en ejecución.",
   "任务还没有分段信息。": "La tarea aún no tiene segmentación.",

@@ -5349,10 +5349,12 @@ class WorkbenchView(QWidget):
         """活动记录按事件日志的签名重读：日志没变就不碰（轮询每秒一次）。"""
         if not self.job_id:
             return
-        signature = f"{self.job_id}|{adapter.activity_signature(self.job_id)}"
+        revision = adapter.activity_signature(self.job_id)
+        signature = f"{self.job_id}|{revision}"
         if signature == self.activity_panel.signature():
             return
-        rows = self._models.get("activity")
+        rows = (self._models.get("activity")
+                if self._models.get("activity_signature") == revision else None)
         if rows is None:
             try:
                 rows = adapter.activity_events(self.job_id)
