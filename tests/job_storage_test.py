@@ -272,3 +272,17 @@ def test_state_cache_keeps_one_entry_per_job(temp_job_env: Path):
     assert len(keys) == 1
     assert keys[0][2] == path.stat().st_size
     assert [k for k in repo._STATE_CACHE if k[0] == other]
+
+
+def test_state_cache_keeps_a_bounded_number_of_tasks(temp_job_env: Path):
+    """#654: only the open task (plus one fall-back) may stay parsed in memory.
+
+    The endurance run held up to 256 parsed states (~1.5 GB); the GUI only ever
+    re-reads the open task, so the cache must not grow with the task count.
+    """
+    for index in range(6):
+        job_id = f"test-job-bounded-{index}"
+        core.save_job_state(job_id, core.new_job_state(f"doc{index}.docx"))
+        core.load_job_state(job_id)
+    assert len(repo._STATE_CACHE) <= repo._STATE_CACHE_MAX_ENTRIES
+    assert repo._STATE_CACHE_MAX_ENTRIES <= 2

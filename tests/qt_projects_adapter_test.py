@@ -377,5 +377,10 @@ def test_project_overview_does_not_pollute_cached_state(env) -> None:  # noqa: F
     adapter.projects_overview()
     adapter.pending_total()
 
-    after = json.dumps(repo._STATE_CACHE[sig], ensure_ascii=False, sort_keys=True)
-    assert after == before, "the read-only view mutated the cached canonical state"
+    # #654: the snapshot cache keeps only the open task plus one fall-back, so a
+    # full overview may legitimately *evict* this entry.  What must never happen
+    # is a cached canonical state being mutated by a read-only view.
+    cached = repo._STATE_CACHE.get(sig)
+    if cached is not None:
+        after = json.dumps(cached, ensure_ascii=False, sort_keys=True)
+        assert after == before, "the read-only view mutated the cached canonical state"
