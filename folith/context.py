@@ -1255,8 +1255,10 @@ def _compact_profile(profile: Dict[str, Any]) -> str:
 PROMPT_COST_CATEGORIES = {
     "【文档画像】": "document_context",
     "【全文概要】": "document_context",
+    "【全文翻译提示】": "document_context",
     "【当前语义单元摘要】": "document_context",
     "【当前单元翻译提示】": "document_context",
+    "【当前单元叙事线索】": "document_context",
     "【文体与翻译规则】": "style",
     "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
     "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": "entities",
@@ -1269,6 +1271,22 @@ PROMPT_COST_CATEGORIES = {
     "【远距离相关段落（历史上下文，仅供一致性参考）】": "distant_context",
     "【项目知识反馈（人工确认优先）】": "project_knowledge",
 }
+#: 局部连续性段落的最低预算（#673）。贪心前缀截断原来先丢它们：文档级静态段
+#: （画像/文体/摘要/概要）最多能吃掉 ~11.5k 字符，之后才是专名提示、前后邻句和
+#: 前文译文——长书里最该保住的恰好最先被砍。这些下限在渲染时先预留出来。
+CONTINUITY_BUDGET_FLOORS = {
+    "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": 320,
+    "【前文原文上下文】": 200,
+    "【前文已接受译文连续性】": 520,
+    "【后文原文上下文】": 200,
+}
+
+#: 新增的两段精简上下文：单元叙事线索 / 全文翻译提示（都来自已落盘的摘要）。
+OPEN_THREADS_LIMIT = 4
+OPEN_THREADS_MAX_CHARS = 480
+TRANSLATION_NOTES_LIMIT = 5
+TRANSLATION_NOTES_MAX_CHARS = 400
+
 CURRENT_BATCH_TITLE = "【待翻译段落（按序号返回等长数组）】"
 GROUPED_BATCH_NOTE = ("同一【第 N 段】内的句子属于原文同一个自然段：请通读整段、按段连贯地翻译，"
                       "但仍按序号逐句返回等长数组，每个序号只放该句的译文。")
@@ -1285,6 +1303,34 @@ def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> 
             lines.append(f"【第 {group} 段】")
             previous = paragraph
         lines.append(f"{index + 1}. {source}")
+    return "\n".join(lines)
+
+
+def _render_bullets(items: Any, *, limit: int, max_chars: int) -> str:
+    """Render a short bullet list of already-persisted strings.
+
+    Used for the two high-value continuity fields the digest/synopsis already
+    carry but never reached the prompt (#673): ``section_digest["open_threads"]``
+    and ``document_synopsis["translation_notes"]``.  Bounded by both item count
+    and characters so it can never become the section that eats the budget.
+    """
+    if isinstance(items, str):
+        items = [items]
+    if not isinstance(items, (list, tuple)):
+        return ""
+    lines: List[str] = []
+    used = 0
+    for raw in items:
+        text = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not text:
+            continue
+        line = f"- {text}"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        if len(lines) >= max(1, int(limit)):
+            break
     return "\n".join(lines)
 
 
@@ -1325,15 +1371,22 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     profile = _compact_profile(packet.get("document_profile") or {})
     synopsis = packet.get("document_synopsis") or {}
     digest = packet.get("section_digest") or {}
+    # Order matters twice over (#673):
+    #
+    # 1. **Prefix caching (#657).**  Document-level sections are identical for
+    #    every batch of a book, section-level ones are identical inside a
+    #    section, and only then come the per-batch sections.  The old order put
+    #    the per-batch glossary before the document synopsis, so every batch
+    #    invalidated the cached prefix at the third section.
+    # 2. **Budget.**  Local continuity (entity hints, neighbour source, accepted
+    #    previous translations) is what a translator actually needs, so it moves
+    #    after the static block and gets a reserved floor (see
+    #    :data:`CONTINUITY_BUDGET_FLOORS`); greedy prefix truncation can no
+    #    longer spend the whole prompt on summaries first.
     sections = [
+        # -- document-level (identical across the whole book) ----------------
         ("【文档画像】", profile),
         ("【文体与翻译规则】", _clean(packet.get("style_rules"), 1600)),
-        # Locked terminology is authoritative and therefore gets budget
-        # priority over broad narrative context.
-        ("【锁定术语与范围规则（项目人工锁定优先）】",
-         _clean(packet.get("locked_glossary"), 2200)),
-        ("【当前语义单元摘要】", _clean(digest.get("summary"), 1600)),
-        ("【当前单元翻译提示】", "、".join(digest.get("translation_notes") or [])),
         # One whole-document narrative and one local narrative.  The synopsis
         # also carries `document_arc`, which is a second whole-document
         # narrative produced from the same section digests; measured 8-gram
@@ -1342,6 +1395,23 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
         # the persisted synopsis for review/UI; it is simply not repeated in
         # every batch prompt.
         ("【全文概要】", _clean(synopsis.get("summary"), 2400)),
+        # Persisted since the synopsis was introduced, never rendered (#673).
+        ("【全文翻译提示】", _render_bullets(
+            synopsis.get("translation_notes"),
+            limit=TRANSLATION_NOTES_LIMIT,
+            max_chars=TRANSLATION_NOTES_MAX_CHARS)),
+        # -- section-level (identical inside one section) --------------------
+        ("【当前语义单元摘要】", _clean(digest.get("summary"), 1600)),
+        ("【当前单元翻译提示】", "、".join(digest.get("translation_notes") or [])),
+        # Persisted by the understanding pass, never rendered (#673).
+        ("【当前单元叙事线索】", _render_bullets(
+            digest.get("open_threads"),
+            limit=OPEN_THREADS_LIMIT,
+            max_chars=OPEN_THREADS_MAX_CHARS)),
+        # -- per-batch (dynamic) --------------------------------------------
+        # Locked terminology is authoritative, so it leads the dynamic block.
+        ("【锁定术语与范围规则（项目人工锁定优先）】",
+         _clean(packet.get("locked_glossary"), 2200)),
         ("【专名/实体连续性提示（仅作建议；人工实体选择优先）】",
          _render_entity_hints(packet.get("entity_hints") or [])),
         ("【前文原文上下文】", "\n".join(
@@ -1385,30 +1455,59 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
                                DEFAULT_CONTEXT_BUDGET_CHARS))
     except (TypeError, ValueError):
         budget = DEFAULT_CONTEXT_BUDGET_CHARS
-    rendered_sections: List[str] = []
-    used = 0
-    truncated = False
-    section_chars: Dict[str, int] = {}
+    prepared: List[tuple] = []
     for title, body in sections:
         body = str(body or "").strip()
         if not body:
             continue
-        full = f"{title}\n{body}"
-        remaining = budget - used
-        if remaining <= len(title) + 1:
+        prepared.append((title, body))
+    # Reserve the documented floors for local continuity before anything is
+    # rendered: the document/section-level sections may only spend what is left
+    # after them, so a rich profile + big glossary + long synopsis can no longer
+    # push entity hints and the neighbour/accepted context out of the prompt
+    # (#673).  A floor is capped by the section's natural size, so a short
+    # section never reserves budget it cannot use.
+    reserved: Dict[int, int] = {}
+    for index, (title, body) in enumerate(prepared):
+        floor = CONTINUITY_BUDGET_FLOORS.get(title, 0)
+        if not floor:
+            continue
+        natural = len(title) + 1 + len(body) + 2
+        reserved[index] = min(natural, floor + 4)
+    reserved_total = sum(reserved.values())
+    if reserved_total > budget and reserved_total:
+        # A budget smaller than the floors themselves: keep the ratios rather
+        # than dropping the later sections outright.
+        scale = budget / reserved_total
+        reserved = {key: max(0, int(value * scale)) for key, value in reserved.items()}
+        reserved_total = sum(reserved.values())
+    rendered_sections: List[str] = []
+    used = 0
+    truncated = False
+    section_chars: Dict[str, int] = {}
+    for index, (title, body) in enumerate(prepared):
+        later_floors = sum(value for key, value in reserved.items() if key > index)
+        allowance = budget - used - later_floors - 2      # this section's separator
+        own_floor = reserved.get(index, 0)
+        if own_floor:
+            # A protected section always gets at least its reserved floor, even
+            # when earlier sections used the slack their own separators left.
+            allowance = max(allowance, own_floor)
+        if allowance <= len(title) + 1:
             truncated = True
-            break
-        if len(full) > remaining:
-            body = body[:max(0, remaining - len(title) - 1)].rstrip()
+            continue
+        full = f"{title}\n{body}"
+        if len(full) > allowance:
+            body = body[:max(0, allowance - len(title) - 1)].rstrip()
             if not body:
                 truncated = True
-                break
+                continue
             clipped = f"{title}\n{body}…"
             rendered_sections.append(clipped)
             section_chars[title] = len(clipped)
-            used = budget
+            used += len(clipped) + 2
             truncated = True
-            break
+            continue
         rendered_sections.append(full)
         section_chars[title] = len(full)
         used += len(full) + 2
@@ -1439,6 +1538,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
         "context_budget_chars": budget,
         "context_prefix_chars": len(prefix_text),
         "context_truncated": truncated,
+        "context_continuity_reserved": reserved_total,
         "dedupe_removed_count": int(packet.get("context_dedupe_removed_count") or 0),
         "section_chars": section_chars,
         "category_chars": category_chars,
