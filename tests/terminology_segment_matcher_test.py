@@ -10,6 +10,7 @@ from __future__ import annotations
 import random
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -296,3 +297,80 @@ def test_benchmark_2000_and_10000_terms(capsys=None):
         if capsys is not None:
             capsys.write(msg + "\n")
         assert after_ms <= before_ms, msg
+
+
+def _thread_entries():
+    """A mixed CJK/ASCII glossary big enough to exercise aliases and word bounds."""
+    raw = []
+    for index in range(40):
+        if index % 3 == 0:
+            source = f"术语{index}"
+        elif index % 3 == 1:
+            source = f"Term{index}"
+        else:
+            source = f"Mixed{index}值"
+        raw.append({"source": source, "target": f"译{index}", "status": "confirmed"})
+    return models.normalize_glossary(raw)
+
+
+def _thread_segments():
+    return [
+        "术语3 与 Term7 出现在同一段，Mixed11值 也在。",
+        "term7 TERM7 Term7 三种大小写都要命中 Term7。",
+        "没有术语的段落，只有 filler text。",
+        "术语3术语3 连续出现，Mixed11值术语3 混排。",
+        "边界：Term7a 不算命中 Term7；Term7 命中。",
+        "Ｍｉｘｅｄ11值 全角不应命中 Mixed11值。",
+        "ſ 与 s 的 IGNORECASE 特例不该把 Term7 判错。",
+        "最后一段 术语3 与 term7 都要命中。",
+    ]
+
+
+def test_matcher_is_safe_to_share_across_threads():
+    """#101/#102: same matcher from 8 threads, 1 万段，结果与单线程逐段一致。"""
+    matcher = terminology.segment_matcher(_thread_entries())
+    segments = _thread_segments()
+    expected = [matcher.matching_terms(segment) for segment in segments]
+    assert all(isinstance(item, frozenset) for item in expected)
+
+    errors: list = []
+
+    def worker(rounds: int) -> None:
+        try:
+            for _ in range(rounds):
+                for index, segment in enumerate(segments):
+                    got = matcher.matching_terms(segment)
+                    if got != expected[index]:
+                        errors.append((index, got, expected[index]))
+                        return
+        except BaseException as exc:  # noqa: BLE001 - a thread failure must surface
+            errors.append(("exception", repr(exc)))
+
+    # 8 threads × 156 rounds × 8 segments = 9,984 段（≈1 万段）。
+    threads = [threading.Thread(target=worker, args=(156,)) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+    assert not errors, errors[:3]
+
+
+def test_matcher_keeps_its_build_time_state_frozen():
+    """Runtime is read-only: node ends are frozenset and per-thread memos are private."""
+    matcher = terminology.segment_matcher(_thread_entries())
+    before = [(node.ends, dict(node.children)) for node in _walk_nodes(matcher)]
+    matcher.matching_terms("术语3 Term7 Mixed11值")
+    matcher.matching_terms("term7 术语3")
+    after = [(node.ends, dict(node.children)) for node in _walk_nodes(matcher)]
+    assert before == after, "matching must not mutate the frozen trie"
+    assert all(isinstance(ends, frozenset) for ends, _ in after if ends)
+
+
+def _walk_nodes(matcher):
+    seen = []
+    stack = [matcher._word_root, matcher._plain_root]
+    while stack:
+        node = stack.pop()
+        seen.append(node)
+        stack.extend(node.children.values())
+    return seen

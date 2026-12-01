@@ -625,6 +625,8 @@ def _is_word_char(ch: str) -> bool:
 
 
 #: 前缀树节点：字符边与终止词形分开存，术语里的字面 `#`（如 C#）不会与终止标记冲突。
+#: 构造完成后**冻结**（`ends` 变 frozenset、children 不再写入），运行期只读，
+#: 因此多线程共享同一个 matcher 不会写同一份节点数据（#101/#102）。
 class _TrieNode:
     __slots__ = ("children", "ends")
 
@@ -641,13 +643,19 @@ class _SegmentMatcher:
     """
 
     __slots__ = ("revision", "_word_root", "_plain_root",
-                 "_word_chars", "_aliases", "_transitions")
+                 "_word_chars", "_patterns", "_local")
+
+    #: Per-thread memo caps: the memo is a pure cache, so dropping it never
+    #: changes results; the cap only keeps a long session from growing it without
+    #: bound (the old shared `_transitions` grew with every distinct char).
+    _MEMO_LIMIT = 50_000
 
     def __init__(self, revision: str, terms: Iterable[str]):
         self.revision = revision
         self._word_root = _TrieNode()
         self._plain_root = _TrieNode()
         word_chars: set = set()
+        nodes: List[_TrieNode] = []
         for term in terms:
             root = self._plain_root if _CJK_RE.search(term) else self._word_root
             node = root
@@ -655,62 +663,88 @@ class _SegmentMatcher:
                 if root is self._word_root:
                     word_chars.add(ch)
                 node = node.children.setdefault(ch, _TrieNode())
+                nodes.append(node)
             node.ends.add(term)
+        # Freeze the trie: runtime never writes a node again, so any number of
+        # threads may share one matcher without touching the same mutable state.
+        for node in nodes:
+            if node.ends:
+                node.ends = frozenset(node.ends)
         self._word_chars = tuple(word_chars)
-        self._aliases: Dict[str, Tuple[str, ...]] = {}
-        # (id(node), text_char) -> 下一步的活跃节点及其终结词形；把别名展开结果
-        # 记忆化后，第二次及以后扫描每个字符只做一次 dict 查找。
-        self._transitions: Dict[Tuple[int, str], Tuple[List[_TrieNode], set]] = {}
+        # Compiled per term char once; `re.Pattern` objects are thread-safe for
+        # matching, and the table itself is never mutated after construction.
+        self._patterns: Dict[str, "re.Pattern[str]"] = {
+            term_ch: re.compile(re.escape(term_ch), re.IGNORECASE)
+            for term_ch in self._word_chars}
+        # Per-thread memo: (transitions, aliases).  A private dict per thread is
+        # what keeps the hot path lock-free and still amortises alias lookups.
+        self._local = threading.local()
 
-    def _step(self, node: _TrieNode, ch: str, *, word: bool):
-        key = (id(node), ch)
-        cached = self._transitions.get(key)
+    def _memo(self) -> Tuple[dict, dict]:
+        memo = getattr(self._local, "memo", None)
+        if memo is None:
+            memo = self._local.memo = ({}, {})
+        return memo
+
+    def _step(self, node: _TrieNode, ch: str, *, word: bool,
+              transitions: dict):
+        key = (id(node), ch, word)
+        cached = transitions.get(key)
         if cached is not None:
             return cached
         children: List[_TrieNode] = []
-        ends: set = set()
+        ends: frozenset = frozenset()
         if word:
             for term_ch in self._alias_chars(ch):
                 child = node.children.get(term_ch)
                 if child is not None:
                     children.append(child)
-                    ends.update(child.ends)
+                    ends = ends | child.ends
         else:
             child = node.children.get(ch)
             if child is not None:
                 children.append(child)
-                ends.update(child.ends)
-        result = (children, ends)
-        self._transitions[key] = result
+                ends = child.ends
+        result = (tuple(children), ends)
+        if len(transitions) >= self._MEMO_LIMIT:
+            transitions.clear()
+        transitions[key] = result
         return result
 
     def _alias_chars(self, ch: str) -> Tuple[str, ...]:
         """此文本字符在 IGNORECASE 下可对应哪些 term 字符（逐字符精确判定）。"""
-        cached = self._aliases.get(ch)
+        _, aliases = self._memo()
+        cached = aliases.get(ch)
         if cached is None:
             cached = tuple(
-                term_ch for term_ch in self._word_chars
-                if term_ch == ch or
-                re.compile(re.escape(term_ch), re.IGNORECASE).fullmatch(ch)
-            )
-            self._aliases[ch] = cached
+                term_ch for term_ch, pattern in self._patterns.items()
+                if term_ch == ch or pattern.fullmatch(ch))
+            if len(aliases) >= self._MEMO_LIMIT:
+                aliases.clear()
+            aliases[ch] = cached
         return cached
 
-    def matching_terms(self, text: str) -> set:
-        """返回该段命中的**词形**集合（与 entry 下标/条目结构无关）。"""
+    def matching_terms(self, text: str) -> frozenset:
+        """返回该段命中的**词形**集合（与 entry 下标/条目结构无关）。
+
+        返回不可变集合，且运行期只读这份 matcher——多线程并发调用安全
+        （每个线程用自己的 memo，构建期数据已冻结）。
+        """
         hits: set = set()
         if not text:
-            return hits
+            return frozenset()
         n = len(text)
         plain_root = self._plain_root
         word_root = self._word_root
+        transitions, _ = self._memo()
         for i in range(n):
             # CJK / 字面词：精确字符逐字走，无边界、无大小写折叠。
             active = [plain_root]
             for j in range(i, n):
                 next_active = []
                 for node in active:
-                    children, ends = self._step(node, text[j], word=False)
+                    children, ends = self._step(node, text[j], word=False,
+                                                transitions=transitions)
                     if ends:
                         hits.update(ends)
                     next_active.extend(children)
@@ -725,14 +759,15 @@ class _SegmentMatcher:
             for j in range(i, n):
                 next_active = []
                 for node in active:
-                    children, ends = self._step(node, text[j], word=True)
+                    children, ends = self._step(node, text[j], word=True,
+                                                transitions=transitions)
                     if ends and left_ok and (j + 1 >= n or not _is_word_char(text[j + 1])):
                         hits.update(ends)
                     next_active.extend(children)
                 if not next_active:
                     break
                 active = next_active
-        return hits
+        return frozenset(hits)
 
 
 #: 与 `compiled_glossary` 一样按内容修订号键控；只缓存派生结构，不缓存条目。
