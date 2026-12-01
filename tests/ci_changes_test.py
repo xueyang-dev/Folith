@@ -213,3 +213,9 @@ def test_shared_qt_jobs_are_gated_by_the_qt_ui_output():
     workflow = (REPO / ".github" / "workflows" / "pr-checks.yml").read_text(encoding="utf-8")
     assert "needs.changes.outputs.qt_ui == 'true'" in workflow
     assert "qt_ui: ${{ steps.classify.outputs.qt_ui }}" in workflow
+
+
+def test_changing_a_risk_test_file_selects_only_itself_in_the_risk_slice():
+    """改一个风险测试文件时，windows-risk 只跑它自己（不回退到冒烟集）。"""
+    needles = ci_changes.classify(["tests/state_journal_test.py"])["risk_tests"].split(",")
+    assert needles == ["state_journal_test.py"]
