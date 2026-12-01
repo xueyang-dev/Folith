@@ -52,6 +52,8 @@ from PySide6.QtCore import (
 )
 from shiboken6 import isValid
 
+from folith.qt.thread_pools import new_thread_pool
+
 _log = logging.getLogger(__name__)
 
 #: Pools handed off by :meth:`TaskRunner.abandon` while they still had work in
@@ -264,9 +266,8 @@ class TaskRunner(QObject):
         TaskRunner._LIVE.add(self)
 
     def _new_pool(self) -> QThreadPool:
-        pool = QThreadPool()
-        pool.setMaxThreadCount(self._max_threads)
-        return pool
+        # Parentless on purpose (#363); the helper only sets the expiry.
+        return new_thread_pool(max_threads=self._max_threads, name="TaskRunner")
 
     @property
     def busy(self) -> bool:
