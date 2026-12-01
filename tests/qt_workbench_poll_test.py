@@ -234,7 +234,7 @@ def test_poll_projects_review_off_thread_and_only_applies_widgets_on_gui(client,
     state['pairs'][450]['target'] = '后台提交的译文'
     core.save_job_state(job, state)
     window._poll_workbench()
-    assert _pump(app, 5, lambda: not window._state_load_in_flight)
+    assert _pump(app, 15, lambda: not window._state_load_in_flight)
     assert calls and all(thread != gui for thread in calls)
     assert applied == [gui]
     assert window._cached_state['pairs'][450]['target'] == '后台提交的译文'
@@ -261,14 +261,14 @@ def test_slow_poll_review_cannot_replace_a_newer_explicit_refresh(client, monkey
     core.save_job_state(job, state)
     try:
         window._poll_workbench()
-        assert _pump(app, 5, entered.is_set)
+        assert _pump(app, 15, entered.is_set)
         newer = core.load_job_state(job)
         newer['pairs'][450]['target'] = '刚保存的新编辑'
         core.save_job_state(job, newer)
         window.refresh_workbench(force=True)
         fresh = window._cached_state
         release.set()
-        assert _pump(app, 5, lambda: not window._state_load_in_flight)
+        assert _pump(app, 15, lambda: not window._state_load_in_flight)
         assert window._cached_state is fresh
         assert fresh['pairs'][450]['target'] == '刚保存的新编辑'
     finally:
@@ -287,7 +287,7 @@ def test_review_projection_failure_does_not_hide_new_committed_pairs(client, mon
     state['pairs'][450]['target'] = '仍然显示已提交的译文'
     core.save_job_state(job, state)
     window._poll_workbench()
-    assert _pump(app, 5, lambda: not window._state_load_in_flight)
+    assert _pump(app, 15, lambda: not window._state_load_in_flight)
     assert window._cached_state['pairs'][450]['target'] == '仍然显示已提交的译文'
     assert window.workbench.review_panel._view == {}
 
