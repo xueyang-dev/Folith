@@ -849,28 +849,30 @@ class ReadingPreview(QWidget):
         from PySide6.QtGui import QFontMetrics, QPainter, QPen
 
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        tokens = theme_module.tokens(style_module.current_theme())
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(theme_module.qcolor(tokens["border-hairline"]), 1))
-        painter.setBrush(theme_module.qcolor(tokens["bg-surface"]))
-        painter.drawRoundedRect(rect, theme_module.RADIUS["md"], theme_module.RADIUS["md"])
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            tokens = theme_module.tokens(style_module.current_theme())
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.setPen(QPen(theme_module.qcolor(tokens["border-hairline"]), 1))
+            painter.setBrush(theme_module.qcolor(tokens["bg-surface"]))
+            painter.drawRoundedRect(rect, theme_module.RADIUS["md"], theme_module.RADIUS["md"])
 
-        caption_font = self._caption_font()
-        painter.setFont(caption_font)
-        painter.setPen(theme_module.qcolor(tokens["text-muted"]))
-        pad = theme_module.SPACE["md"]
-        baseline = pad + QFontMetrics(caption_font).ascent()
-        x = pad
-        top = pad + QFontMetrics(caption_font).height() + self.CAPTION_GAP
-        for (caption, _text), document in zip(self.SAMPLES, self.documents()):
-            painter.drawText(QPointF(x, baseline), caption)
-            painter.save()
-            painter.translate(x, top)
-            document.drawContents(painter)
-            painter.restore()
-            x += self.column_width() + self.COLUMN_GAP
-        painter.end()
+            caption_font = self._caption_font()
+            painter.setFont(caption_font)
+            painter.setPen(theme_module.qcolor(tokens["text-muted"]))
+            pad = theme_module.SPACE["md"]
+            baseline = pad + QFontMetrics(caption_font).ascent()
+            x = pad
+            top = pad + QFontMetrics(caption_font).height() + self.CAPTION_GAP
+            for (caption, _text), document in zip(self.SAMPLES, self.documents()):
+                painter.drawText(QPointF(x, baseline), caption)
+                painter.save()
+                painter.translate(x, top)
+                document.drawContents(painter)
+                painter.restore()
+                x += self.column_width() + self.COLUMN_GAP
+        finally:
+            painter.end()
 
 
 class ReadingPage(QWidget):

@@ -202,11 +202,13 @@ class ButtonActivity(QObject):
         pixmap.setDevicePixelRatio(2)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(theme_module.qcolor(_tokens()["accent"]), 2,
-                            Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawArc(QRectF(3, 3, 12, 12), -self._angle * 16, 270 * 16)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(theme_module.qcolor(_tokens()["accent"]), 2,
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(QRectF(3, 3, 12, 12), -self._angle * 16, 270 * 16)
+        finally:
+            painter.end()
         for button, *_ in self._original:
             button.setText(self.text)
             button.setIcon(QIcon(pixmap))
@@ -265,16 +267,18 @@ class IconBadge(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme_module.qcolor(_tokens()[self.FILLS[self._tone]]))
-        painter.drawEllipse(QRectF(self.rect()))
-        side = self._icon_size
-        target = self.rect().adjusted((self.width() - side) // 2, (self.height() - side) // 2,
-                                      -((self.width() - side + 1) // 2),
-                                      -((self.height() - side + 1) // 2))
-        self._icon.paint(painter, target, Qt.AlignmentFlag.AlignCenter)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(_tokens()[self.FILLS[self._tone]]))
+            painter.drawEllipse(QRectF(self.rect()))
+            side = self._icon_size
+            target = self.rect().adjusted((self.width() - side) // 2, (self.height() - side) // 2,
+                                          -((self.width() - side + 1) // 2),
+                                          -((self.height() - side + 1) // 2))
+            self._icon.paint(painter, target, Qt.AlignmentFlag.AlignCenter)
+        finally:
+            painter.end()
 
 
 # --------------------------------------------------------------------------
@@ -685,48 +689,50 @@ class _ProjectTab(QPushButton):
         tokens = _tokens()
         checked = self.isChecked()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = float(theme_module.RADIUS["md"])
-        if checked:
-            fill, border = tokens["accent-soft"], tokens["accent-border"]
-        elif self._hover:
-            fill, border = tokens["bg-hover"], tokens["border-subtle"]
-        else:
-            fill, border = tokens["bg-surface"], tokens["border-hairline"]
-        painter.setPen(QPen(theme_module.qcolor(border), 1))
-        painter.setBrush(theme_module.qcolor(fill))
-        painter.drawRoundedRect(rect, radius, radius)
-        if self.hasFocus():
-            painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            radius = float(theme_module.RADIUS["md"])
+            if checked:
+                fill, border = tokens["accent-soft"], tokens["accent-border"]
+            elif self._hover:
+                fill, border = tokens["bg-hover"], tokens["border-subtle"]
+            else:
+                fill, border = tokens["bg-surface"], tokens["border-hairline"]
+            painter.setPen(QPen(theme_module.qcolor(border), 1))
+            painter.setBrush(theme_module.qcolor(fill))
+            painter.drawRoundedRect(rect, radius, radius)
+            if self.hasFocus():
+                painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
 
-        x = 12.0
-        mid = rect.center().y()
-        dot = theme_module.qcolor(tokens[project_dot_token(self.project_id)]
-                                  if self.project_id != ALL_PROJECTS else tokens["accent"])
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(dot)
-        painter.drawEllipse(QPointF(x + 4, mid), 4, 4)
-        x += 16
+            x = 12.0
+            mid = rect.center().y()
+            dot = theme_module.qcolor(tokens[project_dot_token(self.project_id)]
+                                      if self.project_id != ALL_PROJECTS else tokens["accent"])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(dot)
+            painter.drawEllipse(QPointF(x + 4, mid), 4, 4)
+            x += 16
 
-        count_text = str(self.count)
-        count_w = QFontMetrics(self.font()).horizontalAdvance(count_text)
-        name_font = self._bold_font() if checked else self.font()
-        available = max(0, int(self.width() - x - 8 - count_w - 12))
-        name = QFontMetrics(name_font).elidedText(self.name, Qt.TextElideMode.ElideMiddle,
-                                                  available)
-        painter.setFont(name_font)
-        painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-primary"]))
-        name_rect = QRectF(x, rect.top(), available, rect.height())
-        painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                         name)
-        painter.setFont(self.font())
-        painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-muted"]))
-        painter.drawText(QRectF(rect.right() - 12 - count_w, rect.top(), count_w, rect.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, count_text)
-        painter.end()
+            count_text = str(self.count)
+            count_w = QFontMetrics(self.font()).horizontalAdvance(count_text)
+            name_font = self._bold_font() if checked else self.font()
+            available = max(0, int(self.width() - x - 8 - count_w - 12))
+            name = QFontMetrics(name_font).elidedText(self.name, Qt.TextElideMode.ElideMiddle,
+                                                      available)
+            painter.setFont(name_font)
+            painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-primary"]))
+            name_rect = QRectF(x, rect.top(), available, rect.height())
+            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                             name)
+            painter.setFont(self.font())
+            painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-muted"]))
+            painter.drawText(QRectF(rect.right() - 12 - count_w, rect.top(), count_w, rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, count_text)
+        finally:
+            painter.end()
 
 
 #: :class:`ProjectTabs` 里「全部」那一枚的值。
@@ -973,17 +979,19 @@ class Sheet(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = _tokens()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = self._sheet_rect()
-        dark = tokens.get("bg-page", "#fff").lower() < "#808080"
-        painter.setPen(Qt.PenStyle.NoPen)
-        for grow, offset, alpha in ((14, 8, 6), (7, 3, 8), (2, 1, 12)):
-            ink = style_module.shadow_ink()
-            ink.setAlpha(int(alpha * (2.2 if dark else 1.0)))
-            painter.setBrush(ink)
-            painter.drawRoundedRect(rect.adjusted(-grow / 2, -grow / 4 + offset, grow / 2, grow / 2 + offset),
-                                    self.RADIUS + grow / 3, self.RADIUS + grow / 3)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = self._sheet_rect()
+            dark = tokens.get("bg-page", "#fff").lower() < "#808080"
+            painter.setPen(Qt.PenStyle.NoPen)
+            for grow, offset, alpha in ((14, 8, 6), (7, 3, 8), (2, 1, 12)):
+                ink = style_module.shadow_ink()
+                ink.setAlpha(int(alpha * (2.2 if dark else 1.0)))
+                painter.setBrush(ink)
+                painter.drawRoundedRect(rect.adjusted(-grow / 2, -grow / 4 + offset, grow / 2, grow / 2 + offset),
+                                        self.RADIUS + grow / 3, self.RADIUS + grow / 3)
+        finally:
+            painter.end()
 
 
 class WindowDragArea(QObject):
@@ -1038,8 +1046,10 @@ class ShellCanvas(QWidget):
         gradient.setColorAt(0.0, start)
         gradient.setColorAt(1.0, end)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), gradient)
-        painter.end()
+        try:
+            painter.fillRect(self.rect(), gradient)
+        finally:
+            painter.end()
 
 
 class GradientCanvas(QWidget):
@@ -1057,8 +1067,10 @@ class GradientCanvas(QWidget):
         gradient.setColorAt(0.0, start)
         gradient.setColorAt(1.0, end)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), gradient)
-        painter.end()
+        try:
+            painter.fillRect(self.rect(), gradient)
+        finally:
+            painter.end()
 
 
 # --------------------------------------------------------------------------
@@ -1140,17 +1152,19 @@ class DocThumb(QWidget):
         tokens = _tokens()
         dark = _night()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        if self._faded:
-            painter.setOpacity(0.55)
-        page = self.page_rect()
-        self._paint_shadow(painter, page, dark)
-        if self.is_book():
-            self._paint_book(painter, page, tokens, dark)
-        else:
-            self._paint_paper(painter, page, tokens, dark)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if self._faded:
+                painter.setOpacity(0.55)
+            page = self.page_rect()
+            self._paint_shadow(painter, page, dark)
+            if self.is_book():
+                self._paint_book(painter, page, tokens, dark)
+            else:
+                self._paint_paper(painter, page, tokens, dark)
+        finally:
+            painter.end()
 
     def _paint_shadow(self, painter: QPainter, page: QRectF, dark: bool) -> None:
         lift = max(0.0, self._lift)
@@ -1422,27 +1436,29 @@ class CoverArt(QWidget):
         canvas = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
         canvas.fill(QColor("#fdfcf8"))
         painter = QPainter(canvas)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        target = QRectF(0, 0, size.width(), size.height())
-        if self._image is not None:
-            image = self._image
-            scale = max(target.width() / image.width(), target.height() / image.height())
-            w, h = image.width() * scale, image.height() * scale
-            top = (target.height() - h) / 2 if self.is_book() else 0.0
-            painter.drawImage(QRectF((target.width() - w) / 2, top, w, h), image)
-        elif self._ext == "epub":
-            painter.fillRect(target, theme_module.qcolor(_tokens()["accent"]).darker(140))
-        else:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(40, 40, 46, 170))
-            pad = target.width() * 0.11
-            painter.drawRect(QRectF(pad, pad, target.width() * 0.56, target.height() * 0.028))
-            painter.setBrush(QColor(60, 60, 70, 80))
-            y = pad + target.height() * 0.08
-            while y < target.height() * 0.92:
-                painter.drawRect(QRectF(pad, y, target.width() - 2 * pad, max(1.0, ratio)))
-                y += target.height() * 0.028
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            target = QRectF(0, 0, size.width(), size.height())
+            if self._image is not None:
+                image = self._image
+                scale = max(target.width() / image.width(), target.height() / image.height())
+                w, h = image.width() * scale, image.height() * scale
+                top = (target.height() - h) / 2 if self.is_book() else 0.0
+                painter.drawImage(QRectF((target.width() - w) / 2, top, w, h), image)
+            elif self._ext == "epub":
+                painter.fillRect(target, theme_module.qcolor(_tokens()["accent"]).darker(140))
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(40, 40, 46, 170))
+                pad = target.width() * 0.11
+                painter.drawRect(QRectF(pad, pad, target.width() * 0.56, target.height() * 0.028))
+                painter.setBrush(QColor(60, 60, 70, 80))
+                y = pad + target.height() * 0.08
+                while y < target.height() * 0.92:
+                    painter.drawRect(QRectF(pad, y, target.width() - 2 * pad, max(1.0, ratio)))
+                    y += target.height() * 0.028
+        finally:
+            painter.end()
         return canvas
 
     def _glass_image(self, source: QImage) -> QImage:
@@ -1459,16 +1475,20 @@ class CoverArt(QWidget):
         mask = QImage(glass.size(), QImage.Format.Format_ARGB32_Premultiplied)
         mask.fill(Qt.GlobalColor.transparent)
         painter = QPainter(mask)
-        fade = QLinearGradient(0, mask.height(), 0, mask.height() * 0.5)
-        fade.setColorAt(0.0, QColor(0, 0, 0, 255))
-        fade.setColorAt(0.55, QColor(0, 0, 0, 200))
-        fade.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.fillRect(mask.rect(), fade)
-        painter.end()
+        try:
+            fade = QLinearGradient(0, mask.height(), 0, mask.height() * 0.5)
+            fade.setColorAt(0.0, QColor(0, 0, 0, 255))
+            fade.setColorAt(0.55, QColor(0, 0, 0, 200))
+            fade.setColorAt(1.0, QColor(0, 0, 0, 0))
+            painter.fillRect(mask.rect(), fade)
+        finally:
+            painter.end()
         painter = QPainter(glass)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        painter.drawImage(0, 0, mask)
-        painter.end()
+        try:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+            painter.drawImage(0, 0, mask)
+        finally:
+            painter.end()
         self._glass = glass
         return glass
 
@@ -1476,48 +1496,50 @@ class CoverArt(QWidget):
         if self._ghost:
             return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        if self._faded:
-            painter.setOpacity(0.55)
-        rect = QRectF(self.rect())
-        clip = QPainterPath()
-        clip.addRoundedRect(rect, self.radius(), self.radius())
-        painter.setClipPath(clip)
-        source = self._source()
-        painter.drawImage(rect, source)
-        if self.is_book():
-            spine = QLinearGradient(rect.topLeft(), QPointF(rect.left() + rect.width() * 0.12, rect.top()))
-            spine.setColorAt(0.0, QColor(0, 0, 0, 80))
-            spine.setColorAt(1.0, QColor(0, 0, 0, 0))
-            painter.fillRect(rect, spine)
-            painter.fillRect(QRectF(rect.left() + rect.width() * 0.07, rect.top(), 0.8, rect.height()),
-                             QColor(255, 255, 255, 55))
-        if self._glass_enabled:
-            painter.drawImage(rect, self._glass_image(source))
-            scrim = QLinearGradient(rect.bottomLeft(), QPointF(rect.left(), rect.top() + rect.height() * 0.5))
-            # 磨砂跟着主题走（色彩审校 C4）：夜间是暗层配白字；浅色主题是**浅色**磨砂配
-            # 深色字——白纸文档上压一层近黑，在浅色首页上就是一块发灰发脏的深色带。
-            if _night():
-                base, strength = QColor(0, 0, 8), self._scrim
-            else:
-                base, strength = theme_module.qcolor(_tokens()["bg-surface"]), 0.88
-            for stop, share in ((0.0, 1.0), (0.45, 0.62), (1.0, 0.0)):
-                colour = QColor(base)
-                colour.setAlpha(int(255 * strength * share))
-                scrim.setColorAt(stop, colour)
-            painter.fillRect(rect, scrim)
-        if self._night_dim > 0 and _night():
-            # 夜间压暗（F9）：只降亮度、不改色相，纸页纹理与封面图案仍看得出是一张纸。
-            # ``faded``（读不了的文档）已经半透明，额外再压暗减半，避免叠成一块黑。
-            strength = self._night_dim * (0.30 if self._faded else 0.52)
-            painter.fillRect(rect, QColor(0, 0, 10, int(255 * strength)))
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if self._faded:
+                painter.setOpacity(0.55)
+            rect = QRectF(self.rect())
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, self.radius(), self.radius())
+            painter.setClipPath(clip)
+            source = self._source()
+            painter.drawImage(rect, source)
+            if self.is_book():
+                spine = QLinearGradient(rect.topLeft(), QPointF(rect.left() + rect.width() * 0.12, rect.top()))
+                spine.setColorAt(0.0, QColor(0, 0, 0, 80))
+                spine.setColorAt(1.0, QColor(0, 0, 0, 0))
+                painter.fillRect(rect, spine)
+                painter.fillRect(QRectF(rect.left() + rect.width() * 0.07, rect.top(), 0.8, rect.height()),
+                                 QColor(255, 255, 255, 55))
+            if self._glass_enabled:
+                painter.drawImage(rect, self._glass_image(source))
+                scrim = QLinearGradient(rect.bottomLeft(), QPointF(rect.left(), rect.top() + rect.height() * 0.5))
+                # 磨砂跟着主题走（色彩审校 C4）：夜间是暗层配白字；浅色主题是**浅色**磨砂配
+                # 深色字——白纸文档上压一层近黑，在浅色首页上就是一块发灰发脏的深色带。
+                if _night():
+                    base, strength = QColor(0, 0, 8), self._scrim
+                else:
+                    base, strength = theme_module.qcolor(_tokens()["bg-surface"]), 0.88
+                for stop, share in ((0.0, 1.0), (0.45, 0.62), (1.0, 0.0)):
+                    colour = QColor(base)
+                    colour.setAlpha(int(255 * strength * share))
+                    scrim.setColorAt(stop, colour)
+                painter.fillRect(rect, scrim)
+            if self._night_dim > 0 and _night():
+                # 夜间压暗（F9）：只降亮度、不改色相，纸页纹理与封面图案仍看得出是一张纸。
+                # ``faded``（读不了的文档）已经半透明，额外再压暗减半，避免叠成一块黑。
+                strength = self._night_dim * (0.30 if self._faded else 0.52)
+                painter.fillRect(rect, QColor(0, 0, 10, int(255 * strength)))
 
-        painter.setClipping(False)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 60 if _night() else 80), 1))
-        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), self.radius(), self.radius())
-        painter.end()
+            painter.setClipping(False)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, 60 if _night() else 80), 1))
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), self.radius(), self.radius())
+        finally:
+            painter.end()
 
 
 def _bottom_scrim(image: QImage | None) -> float:
@@ -1579,15 +1601,17 @@ class DocumentFlight(QWidget):
         else:
             opacity = min(1.0, 0.35 + t)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.setOpacity(opacity)
-        # 投影随飞行高度变化：中段最高。
-        height = math.sin(math.pi * t)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(10, 15, 25, int(40 * height * opacity)))
-        painter.drawRoundedRect(rect.adjusted(-6 * height, 8 * height, 6 * height, 14 * height), 8, 8)
-        painter.drawPixmap(rect, self._pixmap, QRectF(self._pixmap.rect()))
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.setOpacity(opacity)
+            # 投影随飞行高度变化：中段最高。
+            height = math.sin(math.pi * t)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(10, 15, 25, int(40 * height * opacity)))
+            painter.drawRoundedRect(rect.adjusted(-6 * height, 8 * height, 6 * height, 14 * height), 8, 8)
+            painter.drawPixmap(rect, self._pixmap, QRectF(self._pixmap.rect()))
+        finally:
+            painter.end()
 
 
 def _looks_like_cover(image: QImage) -> bool:
@@ -1635,23 +1659,25 @@ class ProgressLine(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = _tokens()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        rect = QRectF(self.rect())
-        if getattr(self, "on_glass", False):
-            # 玻璃上的轨道：夜间暗玻璃用半透明白，浅色磨砂用分隔线色。
-            track = (QColor(255, 255, 255, 60) if _night()
-                     else theme_module.qcolor(tokens["border-divider"]))
-        else:
-            track = theme_module.qcolor(tokens["bg-surface-sunken"])
-        painter.setBrush(track)
-        painter.drawRoundedRect(rect, 2, 2)
-        if self._value:
-            painter.setBrush(theme_module.qcolor(tokens[self._token]))
-            width = rect.width() * self._value / 100
-            x = rect.width() - width if self.layoutDirection() == Qt.LayoutDirection.RightToLeft else 0
-            painter.drawRoundedRect(QRectF(x, 0, width, rect.height()), 2, 2)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            rect = QRectF(self.rect())
+            if getattr(self, "on_glass", False):
+                # 玻璃上的轨道：夜间暗玻璃用半透明白，浅色磨砂用分隔线色。
+                track = (QColor(255, 255, 255, 60) if _night()
+                         else theme_module.qcolor(tokens["border-divider"]))
+            else:
+                track = theme_module.qcolor(tokens["bg-surface-sunken"])
+            painter.setBrush(track)
+            painter.drawRoundedRect(rect, 2, 2)
+            if self._value:
+                painter.setBrush(theme_module.qcolor(tokens[self._token]))
+                width = rect.width() * self._value / 100
+                x = rect.width() - width if self.layoutDirection() == Qt.LayoutDirection.RightToLeft else 0
+                painter.drawRoundedRect(QRectF(x, 0, width, rect.height()), 2, 2)
+        finally:
+            painter.end()
 
 
 class StatusDot(QWidget):
@@ -1669,19 +1695,21 @@ class StatusDot(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        colour = theme_module.qcolor(_tokens().get(self._token, _tokens()["text-muted"]))
-        rect = QRectF(0.75, 0.75, 6.5, 6.5)
-        if self._hollow:
-            from PySide6.QtGui import QPen
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            colour = theme_module.qcolor(_tokens().get(self._token, _tokens()["text-muted"]))
+            rect = QRectF(0.75, 0.75, 6.5, 6.5)
+            if self._hollow:
+                from PySide6.QtGui import QPen
 
-            painter.setPen(QPen(colour, 1.5))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-        else:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(colour)
-        painter.drawEllipse(rect)
-        painter.end()
+                painter.setPen(QPen(colour, 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(colour)
+            painter.drawEllipse(rect)
+        finally:
+            painter.end()
 
 
 class StatusLabel(QWidget):
@@ -1772,11 +1800,13 @@ def status_dot_icon(tone: str):
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(theme_module.qcolor(_tokens().get(token, _tokens()["text-muted"])))
-    painter.drawEllipse(QRectF(1, 1, 6, 6))
-    painter.end()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme_module.qcolor(_tokens().get(token, _tokens()["text-muted"])))
+        painter.drawEllipse(QRectF(1, 1, 6, 6))
+    finally:
+        painter.end()
     return QIcon(pixmap)
 
 
@@ -1925,31 +1955,33 @@ class Switch(style_module.CheckBox):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = _tokens()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        on = self.isChecked()
-        if not self.isEnabled():
-            fill = tokens["disabled-bg"]
-        else:
-            fill = tokens["accent"] if on else tokens["border-strong"]
-        painter.setBrush(theme_module.qcolor(fill))
-        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
-        knob = track.height() - 4
-        x = track.right() - 2 - knob if on else track.left() + 2
-        painter.setBrush(theme_module.qcolor(tokens["switch-knob"]))
-        painter.drawEllipse(QRectF(x, track.top() + 2, knob, knob))
-        if self.hasFocus():
-            pen = painter.pen()
-            ring = theme_module.qcolor(tokens["accent"])
-            ring.setAlpha(120)
-            from PySide6.QtGui import QPen
-
-            painter.setPen(QPen(ring, 1.5))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            on = self.isChecked()
+            if not self.isEnabled():
+                fill = tokens["disabled-bg"]
+            else:
+                fill = tokens["accent"] if on else tokens["border-strong"]
+            painter.setBrush(theme_module.qcolor(fill))
             painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
-            painter.setPen(pen)
-        painter.end()
+            knob = track.height() - 4
+            x = track.right() - 2 - knob if on else track.left() + 2
+            painter.setBrush(theme_module.qcolor(tokens["switch-knob"]))
+            painter.drawEllipse(QRectF(x, track.top() + 2, knob, knob))
+            if self.hasFocus():
+                pen = painter.pen()
+                ring = theme_module.qcolor(tokens["accent"])
+                ring.setAlpha(120)
+                from PySide6.QtGui import QPen
+
+                painter.setPen(QPen(ring, 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+                painter.setPen(pen)
+        finally:
+            painter.end()
 
 
 # --------------------------------------------------------------------------
@@ -2133,41 +2165,43 @@ class ProgressTrack(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
         tokens = _tokens()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = rect.height() / 2
-        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        # Track: sunken surface, a hairline darker at the top (the groove).
-        painter.setBrush(theme_module.qcolor(tokens["bg-surface-sunken"]))
-        painter.drawRoundedRect(rect, radius, radius)
-        groove = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        shade = QColor(0, 0, 0, 28)
-        groove.setColorAt(0.0, shade)
-        groove.setColorAt(0.5, QColor(0, 0, 0, 0))
-        painter.setBrush(groove)
-        painter.drawRoundedRect(rect, radius, radius)
-        # Fill.
-        colour = theme_module.qcolor(tokens[PROGRESS_TONES.get(self._tone, "accent")])
-        previous = theme_module.qcolor(tokens[PROGRESS_TONES[self._previous_tone]])
-        colour = QColor.fromRgbF(*[a + (b - a) * self._tone_mix for a, b in zip(
-            previous.getRgbF(), colour.getRgbF())])
-        span = self._maximum - self._minimum
-        share = None if span <= 0 else (self._display_value - self._minimum) / span
-        if share is None:
-            share = 1.0 if self._tone in ("failed", "done", "stalled") else 0.0
-        width = rect.width() * max(0.0, min(1.0, share))
-        if width > 0:
-            if width < rect.height():
-                width = rect.height()  # keep the rounded cap visible
-            fill = QRectF(rect.right() - width if rtl else rect.left(), rect.top(),
-                          width, rect.height())
-            body = QLinearGradient(fill.topLeft(), fill.bottomLeft())
-            body.setColorAt(0.0, colour.lighter(118))
-            body.setColorAt(1.0, colour)
-            painter.setBrush(body)
-            painter.drawRoundedRect(fill, radius, radius)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            radius = rect.height() / 2
+            rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            # Track: sunken surface, a hairline darker at the top (the groove).
+            painter.setBrush(theme_module.qcolor(tokens["bg-surface-sunken"]))
+            painter.drawRoundedRect(rect, radius, radius)
+            groove = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            shade = QColor(0, 0, 0, 28)
+            groove.setColorAt(0.0, shade)
+            groove.setColorAt(0.5, QColor(0, 0, 0, 0))
+            painter.setBrush(groove)
+            painter.drawRoundedRect(rect, radius, radius)
+            # Fill.
+            colour = theme_module.qcolor(tokens[PROGRESS_TONES.get(self._tone, "accent")])
+            previous = theme_module.qcolor(tokens[PROGRESS_TONES[self._previous_tone]])
+            colour = QColor.fromRgbF(*[a + (b - a) * self._tone_mix for a, b in zip(
+                previous.getRgbF(), colour.getRgbF())])
+            span = self._maximum - self._minimum
+            share = None if span <= 0 else (self._display_value - self._minimum) / span
+            if share is None:
+                share = 1.0 if self._tone in ("failed", "done", "stalled") else 0.0
+            width = rect.width() * max(0.0, min(1.0, share))
+            if width > 0:
+                if width < rect.height():
+                    width = rect.height()  # keep the rounded cap visible
+                fill = QRectF(rect.right() - width if rtl else rect.left(), rect.top(),
+                              width, rect.height())
+                body = QLinearGradient(fill.topLeft(), fill.bottomLeft())
+                body.setColorAt(0.0, colour.lighter(118))
+                body.setColorAt(1.0, colour)
+                painter.setBrush(body)
+                painter.drawRoundedRect(fill, radius, radius)
+        finally:
+            painter.end()
 
 
 # --------------------------------------------------------------------------
@@ -2334,29 +2368,31 @@ class Popover(QFrame):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._tether is not None:
-            path, panel = self._tether_path()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if self._tether is not None:
+                path, panel = self._tether_path()
+                painter.setPen(Qt.PenStyle.NoPen)
+                style_module.paint_elevation(painter, panel, theme_module.RADIUS["md"], "floating")
+                # 颈部两侧接着「凸」字上半截的投影往下走（上沿在窗口外，被裁掉）。
+                left, right = self._neck
+                paint_tab_shadow(painter, QRectF(left, -40, right - left, 40 + self.TETHER_NECK),
+                                 theme_module.RADIUS["md"])
+                painter.setBrush(theme_module.qcolor(_tokens()["bg-surface-raised"]))
+                painter.drawPath(path)
+                painter.setPen(QPen(outline_colour(), 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+                painter.end()
+                return
+            rect = QRectF(self.rect()).adjusted(9, 7, -9, -11)
+            radius = theme_module.RADIUS["md"]
             painter.setPen(Qt.PenStyle.NoPen)
-            style_module.paint_elevation(painter, panel, theme_module.RADIUS["md"], "floating")
-            # 颈部两侧接着「凸」字上半截的投影往下走（上沿在窗口外，被裁掉）。
-            left, right = self._neck
-            paint_tab_shadow(painter, QRectF(left, -40, right - left, 40 + self.TETHER_NECK),
-                             theme_module.RADIUS["md"])
+            style_module.paint_elevation(painter, rect, radius, "floating")
             painter.setBrush(theme_module.qcolor(_tokens()["bg-surface-raised"]))
-            painter.drawPath(path)
-            painter.setPen(QPen(outline_colour(), 1))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(path)
+            painter.drawRoundedRect(rect, radius, radius)
+        finally:
             painter.end()
-            return
-        rect = QRectF(self.rect()).adjusted(9, 7, -9, -11)
-        radius = theme_module.RADIUS["md"]
-        painter.setPen(Qt.PenStyle.NoPen)
-        style_module.paint_elevation(painter, rect, radius, "floating")
-        painter.setBrush(theme_module.qcolor(_tokens()["bg-surface-raised"]))
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.end()
 
     def set_popup_size(self, size: QSize) -> None:
         """下次打开时的大小（例如按内容决定高度）。"""
@@ -3034,16 +3070,18 @@ class AccentPicker(QWidget):
             pixmap.setDevicePixelRatio(ratio)
             pixmap.fill(Qt.GlobalColor.transparent)
             painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            fill = theme_module.qcolor(colour)
-            if ring:
-                painter.setPen(QPen(fill, 2))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(QRectF(1, 1, size - 2, size - 2))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(fill)
-            painter.drawEllipse(QRectF(3 + (0 if ring else 0), 3, size - 6, size - 6))
-            painter.end()
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                fill = theme_module.qcolor(colour)
+                if ring:
+                    painter.setPen(QPen(fill, 2))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(QRectF(1, 1, size - 2, size - 2))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(fill)
+                painter.drawEllipse(QRectF(3 + (0 if ring else 0), 3, size - 6, size - 6))
+            finally:
+                painter.end()
             icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
         return icon
 
@@ -3189,11 +3227,13 @@ class CountBadge(QWidget):
                      else (tokens["bg-subtle"] if "bg-subtle" in tokens else tokens["border-hairline"],
                            tokens["text-secondary"]))
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme_module.qcolor(fill))
-        painter.drawRoundedRect(QRectF(self.rect()), self.HEIGHT / 2, self.HEIGHT / 2)
-        painter.setFont(self._font())
-        painter.setPen(theme_module.qcolor(ink))
-        painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(fill))
+            painter.drawRoundedRect(QRectF(self.rect()), self.HEIGHT / 2, self.HEIGHT / 2)
+            painter.setFont(self._font())
+            painter.setPen(theme_module.qcolor(ink))
+            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text)
+        finally:
+            painter.end()

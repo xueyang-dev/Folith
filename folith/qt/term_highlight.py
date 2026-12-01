@@ -220,9 +220,11 @@ class ScrollMarkers(QWidget):
             return
         tokens = theme_module.tokens(_current_theme())
         painter = QPainter(self)
-        usable = max(1, self.height() - 6)
-        for fraction, tone in self.marks:
-            colour = theme_module.qcolor(tokens["warning" if tone == "warning" else "accent"])
-            y = 3 + round(max(0.0, min(1.0, fraction)) * usable)
-            painter.fillRect(QRectF(1, y - 1, self.width() - 2, 3), colour)
-        painter.end()
+        try:
+            usable = max(1, self.height() - 6)
+            for fraction, tone in self.marks:
+                colour = theme_module.qcolor(tokens["warning" if tone == "warning" else "accent"])
+                y = 3 + round(max(0.0, min(1.0, fraction)) * usable)
+                painter.fillRect(QRectF(1, y - 1, self.width() - 2, 3), colour)
+        finally:
+            painter.end()

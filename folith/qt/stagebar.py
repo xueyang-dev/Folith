@@ -138,84 +138,87 @@ class StepButton(QAbstractButton):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         tokens = theme_module.tokens(style_module.current_theme())
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = rect.height() / 2
-        hovered = self.underMouse() and self.isEnabled()
-        if self._active:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["accent-soft"]))
-            painter.drawRoundedRect(rect, radius, radius)
-        elif hovered:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["bg-hover"]))
-            painter.drawRoundedRect(rect, radius, radius)
-
-        state = self._state
-        # 从右到左的语言（阿拉伯语）里整条步骤条是镜像的：自绘内容也要跟着镜像。
-        rtl = self.isRightToLeft()
-        label_font, hint_font = self._fonts()
-        # QHBoxLayout may allocate the minimum width before the preferred width
-        # is available. Keep the hint in the accessible name and tooltip rather
-        # than drawing it into the neighbouring step when compact.
-        show_hint = self._shows_hint() and self.width() >= self.sizeHint().width()
-        hint_width = (QFontMetrics(hint_font).horizontalAdvance(self._hint) + 2) if show_hint else 0
-        height = self.height()
-        cursor = 13.0
-        if self._has_marker():
-            marker_x = (self.width() - cursor - self.MARKER) if rtl else cursor
-            marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
-            if state == stage_model.DONE:
-                pixmap = icons.pixmap("check", self.MARKER,
-                                      theme_module.qcolor(tokens["success"]))
-                painter.drawPixmap(int(marker.x()), int(marker.y()), pixmap)
-            else:
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            radius = rect.height() / 2
+            hovered = self.underMouse() and self.isEnabled()
+            if self._active:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(theme_module.qcolor(tokens["warning"]))
-                painter.drawEllipse(marker)
-                painter.setPen(theme_module.qcolor(tokens["text-on-status"]))
-                bang = QFont(self.font())
-                bang.setPixelSize(theme_module.FONT_SIZES["micro"])
-                bang.setWeight(QFont.Weight.Bold)
-                painter.setFont(bang)
-                painter.drawText(marker, int(Qt.AlignmentFlag.AlignCenter), "!")
-            cursor += self.MARKER + 5
-        if state in (stage_model.LOCKED, stage_model.SKIPPED) and not self._active:
-            label_color = tokens["text-muted"]
-        elif self._active:
-            label_color = tokens["accent"]
-        elif state == stage_model.TODO:
-            label_color = tokens["text-secondary"]
-        else:
-            label_color = tokens["text-primary"]
-        # 窄窗里标签按分配到的宽度省略（"Transl…"），完整文字留在提示与无障碍
-        # 名称里；不把半截字画到隔壁一步上去。右内边距与左内边距同为 13。
-        label_font_metrics = QFontMetrics(label_font)
-        label_limit = max(0, int(self.width() - cursor - 13))
-        label_text = (label_font_metrics.elidedText(self._label, Qt.TextElideMode.ElideRight,
-                                                    label_limit)
-                      if label_limit > 0 else "")
-        label_width = min(label_limit, label_font_metrics.horizontalAdvance(label_text) + 2)
-        if rtl:
-            label_x = self.width() - cursor - label_width
-            hint_x = label_x - 6 - hint_width
-        else:
-            label_x = cursor
-            hint_x = label_x + label_width + 6
-        align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        painter.setFont(label_font)
-        painter.setPen(theme_module.qcolor(label_color))
-        painter.drawText(QRectF(label_x, 0, label_width, height), align, label_text)
-        if show_hint:
-            painter.setFont(hint_font)
-            hint_color = tokens["warning"] if state == stage_model.ATTENTION else tokens["text-secondary"]
-            painter.setPen(theme_module.qcolor(hint_color))
-            painter.drawText(QRectF(hint_x, 0, hint_width, height), align, self._hint)
-        if self.hasFocus():
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+                painter.setBrush(theme_module.qcolor(tokens["accent-soft"]))
+                painter.drawRoundedRect(rect, radius, radius)
+            elif hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(theme_module.qcolor(tokens["bg-hover"]))
+                painter.drawRoundedRect(rect, radius, radius)
 
+            state = self._state
+            # 从右到左的语言（阿拉伯语）里整条步骤条是镜像的：自绘内容也要跟着镜像。
+            rtl = self.isRightToLeft()
+            label_font, hint_font = self._fonts()
+            # QHBoxLayout may allocate the minimum width before the preferred width
+            # is available. Keep the hint in the accessible name and tooltip rather
+            # than drawing it into the neighbouring step when compact.
+            show_hint = self._shows_hint() and self.width() >= self.sizeHint().width()
+            hint_width = (QFontMetrics(hint_font).horizontalAdvance(self._hint) + 2) if show_hint else 0
+            height = self.height()
+            cursor = 13.0
+            if self._has_marker():
+                marker_x = (self.width() - cursor - self.MARKER) if rtl else cursor
+                marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
+                if state == stage_model.DONE:
+                    pixmap = icons.pixmap("check", self.MARKER,
+                                          theme_module.qcolor(tokens["success"]))
+                    painter.drawPixmap(int(marker.x()), int(marker.y()), pixmap)
+                else:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(theme_module.qcolor(tokens["warning"]))
+                    painter.drawEllipse(marker)
+                    painter.setPen(theme_module.qcolor(tokens["text-on-status"]))
+                    bang = QFont(self.font())
+                    bang.setPixelSize(theme_module.FONT_SIZES["micro"])
+                    bang.setWeight(QFont.Weight.Bold)
+                    painter.setFont(bang)
+                    painter.drawText(marker, int(Qt.AlignmentFlag.AlignCenter), "!")
+                cursor += self.MARKER + 5
+            if state in (stage_model.LOCKED, stage_model.SKIPPED) and not self._active:
+                label_color = tokens["text-muted"]
+            elif self._active:
+                label_color = tokens["accent"]
+            elif state == stage_model.TODO:
+                label_color = tokens["text-secondary"]
+            else:
+                label_color = tokens["text-primary"]
+            # 窄窗里标签按分配到的宽度省略（"Transl…"），完整文字留在提示与无障碍
+            # 名称里；不把半截字画到隔壁一步上去。右内边距与左内边距同为 13。
+            label_font_metrics = QFontMetrics(label_font)
+            label_limit = max(0, int(self.width() - cursor - 13))
+            label_text = (label_font_metrics.elidedText(self._label, Qt.TextElideMode.ElideRight,
+                                                        label_limit)
+                          if label_limit > 0 else "")
+            label_width = min(label_limit, label_font_metrics.horizontalAdvance(label_text) + 2)
+            if rtl:
+                label_x = self.width() - cursor - label_width
+                hint_x = label_x - 6 - hint_width
+            else:
+                label_x = cursor
+                hint_x = label_x + label_width + 6
+            align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            painter.setFont(label_font)
+            painter.setPen(theme_module.qcolor(label_color))
+            painter.drawText(QRectF(label_x, 0, label_width, height), align, label_text)
+            if show_hint:
+                painter.setFont(hint_font)
+                hint_color = tokens["warning"] if state == stage_model.ATTENTION else tokens["text-secondary"]
+                painter.setPen(theme_module.qcolor(hint_color))
+                painter.drawText(QRectF(hint_x, 0, hint_width, height), align, self._hint)
+            if self.hasFocus():
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
+                painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+
+        finally:
+            painter.end()
     def enterEvent(self, event) -> None:  # noqa: N802
         self.update()
         super().enterEvent(event)
@@ -241,10 +244,13 @@ class _Connector(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         tokens = theme_module.tokens(style_module.current_theme())
         painter = QPainter(self)
-        colour = tokens["success"] if self._done else tokens["border-strong"]
-        painter.setPen(QPen(theme_module.qcolor(colour), 1.5))
-        y = self.height() / 2
-        painter.drawLine(QPointF(3, y), QPointF(self.width() - 3, y))
+        try:
+            colour = tokens["success"] if self._done else tokens["border-strong"]
+            painter.setPen(QPen(theme_module.qcolor(colour), 1.5))
+            y = self.height() / 2
+            painter.drawLine(QPointF(3, y), QPointF(self.width() - 3, y))
+        finally:
+            painter.end()
 
 
 class StageBar(QWidget):

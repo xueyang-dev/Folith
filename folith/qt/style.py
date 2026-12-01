@@ -1848,20 +1848,22 @@ class Surface(QFrame):
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = self.paper_rect()
-        if self._elevation != "flat":
-            paint_paper_shadow(painter, rect, self.RADIUS, self._elevation, strength=1.0 - self._lift)
-            if self._lift:
-                paint_paper_shadow(painter, rect, self.RADIUS, "floating", strength=self._lift)
-        painter.setPen(Qt.PenStyle.NoPen)
-        tokens = theme_module.tokens(current_theme())
-        if self._fill != "none":          # "none"：内容直接放在页面上，不画面
-            painter.setBrush(theme_module.qcolor(tokens.get(self._fill, tokens["bg-surface"])))
-            painter.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
-        if self._selected:
-            paint_selection_ring(painter, rect, self.RADIUS)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = self.paper_rect()
+            if self._elevation != "flat":
+                paint_paper_shadow(painter, rect, self.RADIUS, self._elevation, strength=1.0 - self._lift)
+                if self._lift:
+                    paint_paper_shadow(painter, rect, self.RADIUS, "floating", strength=self._lift)
+            painter.setPen(Qt.PenStyle.NoPen)
+            tokens = theme_module.tokens(current_theme())
+            if self._fill != "none":          # "none"：内容直接放在页面上，不画面
+                painter.setBrush(theme_module.qcolor(tokens.get(self._fill, tokens["bg-surface"])))
+                painter.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+            if self._selected:
+                paint_selection_ring(painter, rect, self.RADIUS)
+        finally:
+            painter.end()
         super().paintEvent(event)
 
 
@@ -2458,19 +2460,21 @@ class CheckBox(QCheckBox):
         option.initFrom(self)
         rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(qcolor(theme_module.tokens(current_theme())["text-on-accent"]))
-        pen.setWidthF(max(1.4, rect.width() / 9))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        left, top, size = rect.left(), rect.top(), rect.width()
-        painter.drawPolyline([
-            QPointF(left + size * 0.24, top + size * 0.52),
-            QPointF(left + size * 0.43, top + size * 0.72),
-            QPointF(left + size * 0.78, top + size * 0.28),
-        ])
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pen = QPen(qcolor(theme_module.tokens(current_theme())["text-on-accent"]))
+            pen.setWidthF(max(1.4, rect.width() / 9))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            left, top, size = rect.left(), rect.top(), rect.width()
+            painter.drawPolyline([
+                QPointF(left + size * 0.24, top + size * 0.52),
+                QPointF(left + size * 0.43, top + size * 0.72),
+                QPointF(left + size * 0.78, top + size * 0.28),
+            ])
+        finally:
+            painter.end()
 
 
 class EmptyState(QFrame):
@@ -2603,12 +2607,14 @@ class RadioButton(QRadioButton):
         rect = self.style().subElementRect(
             QStyle.SubElement.SE_RadioButtonIndicator, option, self)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(qcolor(theme_module.tokens(current_theme())["text-on-accent"]))
-        radius = max(2.0, rect.width() * 0.22)
-        painter.drawEllipse(QPointF(rect.center()), radius, radius)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(theme_module.tokens(current_theme())["text-on-accent"]))
+            radius = max(2.0, rect.width() * 0.22)
+            painter.drawEllipse(QPointF(rect.center()), radius, radius)
+        finally:
+            painter.end()
 
 
 class ComboBox(QComboBox):
@@ -2650,10 +2656,12 @@ class ComboBox(QComboBox):
         token = "text-secondary" if self.isEnabled() else "text-muted"
         arrow = icons.pixmap("chevron-down", self.ARROW, token)
         painter = QPainter(self)
-        painter.drawPixmap(
-            int(rect.center().x() - arrow.width() / 2),
-            int(rect.center().y() - arrow.height() / 2), arrow)
-        painter.end()
+        try:
+            painter.drawPixmap(
+                int(rect.center().x() - arrow.width() / 2),
+                int(rect.center().y() - arrow.height() / 2), arrow)
+        finally:
+            painter.end()
 
 
 def field_label(text: str, parent=None) -> QLabel:
