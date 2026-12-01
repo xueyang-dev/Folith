@@ -5839,6 +5839,9 @@ class WorkbenchView(QWidget):
 
     def _render_segments(self) -> None:
         """Publish row identities and restore the editor by stable segment UID."""
+        previous_row = (self._rows[self._active_position]
+                        if self._current_index >= 0 and 0 <= self._active_position < len(self._rows)
+                        else None)
         self._rows = self._visible_rows()
         self._pos_by_index = {row.index: pos for pos, row in enumerate(self._rows)}
         self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
@@ -5860,6 +5863,14 @@ class WorkbenchView(QWidget):
                 self.segment_list.setRowHeight(
                     previous, self.segment_list.verticalHeader().defaultSectionSize())
             target = self._position_of_loaded_segment()
+            if (target is None and previous_row is not None
+                    and old_count == len(self._rows)
+                    and previous_row.segment_uid == str(previous_row.index)):
+                # Legacy snapshots use the index until the first mutation
+                # assigns durable UIDs. Preserve the row if its source agrees.
+                position = self._pos_by_index.get(previous_row.index)
+                if position is not None and self._rows[position].source == previous_row.source:
+                    target = position
             if self._rows:
                 self._select_only(0 if target is None else target)
             else:

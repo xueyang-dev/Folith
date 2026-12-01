@@ -4191,7 +4191,6 @@ def test_opening_a_task_computes_the_delivery_preview_once(client, monkeypatch):
 def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypatch):
     """FND-3：状态没变的每秒轮询不重建行数据、不重画网格；真有变化（草稿）仍立刻体现。"""
     window, adapter, app = client["window"], client["adapter"], client["app"]
-    from folith.qt import views as views_module
 
     job_a, _job_b = _two_jobs(client)
     open_job_and_wait(window, job_a)
@@ -4202,15 +4201,14 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     real_rows = adapter.segment_rows
     monkeypatch.setattr(adapter, "segment_rows",
                         lambda *a, **k: row_builds.append("rows") or real_rows(*a, **k))
-    paints: list[int] = []
-    real_paint = views_module.style_module.qcolor
-    monkeypatch.setattr(views_module.style_module, "qcolor",
-                        lambda *a, **k: paints.append(1) or real_paint(*a, **k))
+    changes: list[tuple[int, int]] = []
+    bench.segment_list.model().dataChanged.connect(
+        lambda first, last, _roles: changes.append((first.row(), last.row())))
 
     for _ in range(3):
         window.refresh_workbench()  # 与 1 秒轮询同一条路径（非强制）
     assert row_builds == [], "状态与草稿都没变时不应重建段落行"
-    assert paints == [], f"没有变化的行不应重画：{len(paints)} 次"
+    assert changes == [], f"没有变化的行不应通知重画：{changes}"
 
     # 草稿文件变了 → 行数据重算，只有那一行重画，且角标立刻出现。
     uid = bench._rows[1].segment_uid
@@ -4219,13 +4217,13 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     assert row_builds == ["rows"], row_builds
     assert bench.segment_row_text(1, 2) == "未提交的修改"
     assert bench.segment_row_text(1, 0).startswith(("●", "⚠"))
-    assert 0 < len(paints) <= 4, len(paints)  # 一行 = 数字列 + 译文列两次取色
+    assert changes == [(1, 1)]
 
     # 主题变了 → 整张网格按新主题重画。
-    paints.clear()
-    monkeypatch.setattr(views_module, "current_theme", lambda: "dark-probe")
-    window.refresh_workbench()
-    assert len(paints) >= len(bench._rows), len(paints)
+    changes.clear()
+    bench.refresh_appearance()
+    assert changes == [(0, len(bench._rows) - 1)]
+    assert row_builds == ["rows"]
 
 
 def test_start_is_inline_defers_io_and_restores_buttons_on_failure(client, monkeypatch):
