@@ -5955,6 +5955,9 @@ def task_setup_view(config: EngineConfig, job_id: str,
             "enable_understanding": bool(_pick(
                 state, "enable_understanding", config.enable_understanding)),
             "enable_review": bool(_pick(state, "enable_review", config.enable_review)),
+            # #650: only an explicitly recorded "always" turns the switch on; an
+            # old task (no recorded mode) opens with it off.
+            "full_review": str(state.get("review_mode") or "").lower() == "always",
             "strict_terminology_governance": bool(_pick(
                 state, "strict_terminology_governance", False)),
             "segmentation_mode": str(_pick(
@@ -6017,6 +6020,12 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
         "use_tm": bool(strategy.get("use_tm")),
         "enable_understanding": bool(strategy.get("enable_understanding")),
         "enable_review": bool(strategy.get("enable_review")),
+        # #650: the switch is a routing decision, so it is saved as one.  With
+        # the review pass off (or the switch off) the task routes by risk, which
+        # is exactly what an unset task did before the switch existed.
+        "review_mode": ("always" if (strategy.get("enable_review")
+                                     and strategy.get("full_review"))
+                        else "risk_selective"),
         "strict_terminology_governance": bool(
             strategy.get("strict_terminology_governance")),
         "segmentation_mode": str(strategy.get("segmentation_mode") or "sentence"),
@@ -6136,7 +6145,10 @@ def _paragraph_estimate(strategy: dict, segments: int, chars: int) -> dict:
         tokens += feedback * _EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL
     review = 0.0
     if strategy.get("enable_review"):
-        review = batches * _EST_PARAGRAPH_REVIEW_SHARE
+        # #650: "every batch reviewed" turns the risk-routed share into all of
+        # them, so the estimate the panel shows moves with the toggle.
+        share = 1.0 if strategy.get("full_review") else _EST_PARAGRAPH_REVIEW_SHARE
+        review = batches * share
         tokens += review * _EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL
     concurrency = max(1, int(strategy.get("translation_concurrency") or 4))
     seconds = (translation * _EST_SECONDS["translation"] + review * _EST_SECONDS["review"]
@@ -6173,7 +6185,8 @@ def strategy_estimate(strategy: dict, segments: int, chars: int) -> dict:
         tokens += feedback * _EST_FEEDBACK_TOKENS_PER_CALL
     review = 0.0
     if strategy.get("enable_review"):
-        review = translation * _EST_REVIEW_CALLS_PER_TRANSLATION
+        review = translation * (1.0 if strategy.get("full_review")
+                                else _EST_REVIEW_CALLS_PER_TRANSLATION)
         tokens += chars * _EST_REVIEW_PER_CHAR
     concurrency = max(1, int(strategy.get("translation_concurrency") or 4))
     seconds = (translation * _EST_SECONDS["translation"] + review * _EST_SECONDS["review"]

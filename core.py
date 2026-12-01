@@ -13678,6 +13678,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                      source_cleanup_request_interval=None,
                      segmentation_mode=None,
                      translation_concurrency=None,
+                     review_mode=None,
                      ocr_language=None, ocr_dpi=None, ocr_psm=None,
                      ocr_quality=None, ocr_mode=None, ocr_backend=None,
                      ocr_paddle_model=None, ocr_online=None,
@@ -14647,6 +14648,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                             translation_concurrency=_batch_cfg.get(
                                 "translation_concurrency", translation_concurrency),
                             profiler=profiler,
+                            review_mode=review_mode,
                             review_overlap=_batch_cfg.get("review_overlap"),
                             max_review_in_flight=_batch_cfg.get("max_review_in_flight"),
                             review_overlap_strategy=_batch_cfg.get("review_overlap_strategy"))
