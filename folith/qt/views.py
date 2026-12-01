@@ -19,7 +19,7 @@ import sys
 import time
 from contextlib import contextmanager
 
-from PySide6.QtCore import QEvent, QMargins, QRect, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QMargins, QPoint, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
@@ -343,6 +343,24 @@ def _row_format(row) -> str:
 INSPECTOR_YIELD_WIDTH = 1500
 
 
+def _card_signature(row: adapter.JobRow) -> tuple:
+    """Fields that change what a task card paints (#654 card-diff key).
+
+    The current theme (light/dark) is part of it: card tint and night dim are baked
+    in at construction, so a theme switch must rebuild the card instead of reusing
+    the old brightness.  ``row.runtime`` feeds the run line, so it is folded in
+    too (rendered as a stable string; the dict itself is not hashable).
+    """
+    return (
+        row.job_id, row.filename, row.project_id, row.segment_count,
+        row.updated_at, row.status_label, row.runtime_status, row.active,
+        row.progress_label, row.progress_percent, row.attention_count,
+        row.attention_tone, row.error, row.snapshot_version, row.diverged,
+        row.target_lang, style_module.night_mode(),
+        repr(sorted((row.runtime or {}).items())),
+    )
+
+
 class _TaskCard(QFrame):
     """任务库里的一张任务：没有卡片外框，文档本身就是卡片（2026-10-15 效果图定稿）。
 
@@ -648,6 +666,10 @@ def sort_job_rows(rows: list[adapter.JobRow], key: str) -> list[adapter.JobRow]:
 
 
 class HomeView(QWidget):
+    #: #654: below this many tasks every card is materialized (normal libraries);
+    #: above it only the rows near the viewport are, and hidden pages release them.
+    CARD_VIRTUALIZE_MIN = 48
+
     """任务库：品牌栏 + 指标芯片 + 状态化任务表 + 空状态。"""
 
     importRequested = Signal()
@@ -981,9 +1003,24 @@ class HomeView(QWidget):
         self.card_scroll.viewport().setAutoFillBackground(False)
         self.card_scroll.setWidget(self.card_page)
         self.card_scroll.viewport().installEventFilter(self)
+        self.card_scroll.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._schedule_materialize())
         self._cards: dict[str, _TaskCard] = {}
+        # #654: virtualization — the layout only holds one fixed-size container per
+        # task, and real card widgets exist for the rows near the viewport only.
+        # One card per existing task was the last unbounded memory source (#654).
+        self._card_slots: dict[str, dict] = {}
+        self._card_rows: dict[str, adapter.JobRow] = {}
+        self._card_order: list[str] = []
         self._project_names: dict[str, str] = {}
         self._card_columns_applied = 0
+        #: True once the card page was actually shown; before that (tests, first
+        #: layout pass) cards are materialized eagerly so callers can inspect them.
+        self._card_page_shown = False
+        self._materialize_timer = QTimer(self)
+        self._materialize_timer.setSingleShot(True)
+        self._materialize_timer.setInterval(0)
+        self._materialize_timer.timeout.connect(self._materialize_cards)
 
         # ---- 空状态 --------------------------------------------------------
         # 一个任务都没有：整张「任务列表」卡（筛选、视图切换、排序、底部动作）让位给
@@ -1725,11 +1762,17 @@ class HomeView(QWidget):
         # 按卡片的最大宽度排：窗口越宽列越多，而不是每张卡越宽。
         return max(1, min(8, (available + gap) // (_TaskCard.MIN_WIDTH + gap + 20)))
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._card_page_shown = True
+        self._schedule_materialize()
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         """窗口宽度跨过断点时重排卡片：否则列数会和可用宽度脱节。"""
         super().resizeEvent(event)
         self._refresh_continue()
         self._relayout_cards()
+        self._schedule_materialize()
 
     def _relayout_cards(self) -> None:
         """卡片区宽度变了：列数变了就重排，没变就只把现有卡片调到新的等宽。
@@ -1745,16 +1788,27 @@ class HomeView(QWidget):
             self._sync_card_selection()
             return
         width = self._card_width(columns)
+        height = self._card_tile_height(list(self._card_rows.values()), width) \
+            if self._card_rows else 0
+        for slot in self._card_slots.values():
+            container = slot["container"]
+            if container.width() != width or container.height() != height:
+                container.setFixedSize(width, height)
         for card in self._cards.values():
             if card.width() != width:
                 card.set_tile_width(width)
         self._size_drop_holder()
+        self._schedule_materialize()
 
     def _size_drop_holder(self) -> None:
         """虚线格的外框 = 任务卡的外框（卡片换宽度时跟着换）。"""
         sample = next(iter(self._cards.values()), None)
         if sample is not None and self.drop_holder.size() != sample.size():
             self.drop_holder.setFixedSize(sample.size())
+            return
+        slot = next(iter(self._card_slots.values()), None)
+        if slot is not None and self.drop_holder.size() != slot["container"].size():
+            self.drop_holder.setFixedSize(slot["container"].size())
 
     def _project_label(self, project_id: str) -> str:
         if not project_id:
@@ -1762,27 +1816,41 @@ class HomeView(QWidget):
         return self._project_names.get(project_id) or i18n.tr('未命名项目')
 
     def _fill_cards(self, rows: list[adapter.JobRow]) -> None:
-        """按项目分组重建卡片页：分组标题 + 网格任务卡（选中态与表格同步）。"""
+        """按项目分组刷新卡片页：分组标题 + 网格任务卡（选中态与表格同步）。
+
+        #654：卡片页**虚拟化**。布局里每个任务只放一个固定尺寸的空容器（很便宜），
+        真正的 `_TaskCard` 只为视口内行（上下各多留一屏）创建，滚动时回收/复用；
+        卡片对象按 job id 增量复用（摘要没变就不重建、不重连）。这样内存不再随任务
+        数线性增长，而卡片视图的外观、焦点、选中、键盘顺序与原先一致。
+        """
         # 卡片可以拿键盘焦点：重建前先记住焦点在哪张卡上，并把焦点移出卡片页。
-        # 否则下面 setParent(None) 会把"持有焦点的控件"整个摘出窗口，整个窗口随之失焦
-        # （键盘用户的焦点凭空消失，Tab 也没有起点）。
         focused_job = next((job_id for job_id, card in self._cards.items()
                             if card.hasFocus()), "")
         if focused_job or (self.focusWidget() is not None
                            and self.card_page.isAncestorOf(self.focusWidget())):
             self.card_scroll.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        # Keep materialized cards alive across the refresh; unchanged summaries reuse
+        # them, everything else is dropped now (the lazy layer recreates on demand).
+        previous_cards = dict(self._cards)
+        previous_signatures = dict(getattr(self, "_card_signatures", {}))
+        for card in previous_cards.values():
+            card.setParent(None)
+        self._cards = {}
+        self._card_signatures = {}
+        self._card_slots = {}
+        self._card_rows = {}
+        self._card_order = []
+
         self.drop_holder.hide()
         self.drop_holder.setParent(self)      # 摘出卡片页，下面清空时不会跟着销毁
         while self.card_layout.count():
             item = self.card_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                # 先摘出布局树再排队销毁：只 deleteLater() 的话旧卡片会一直挂到
-                # 事件循环回收那一刻，期间和新卡片叠在一起（看起来像重影）。
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)
                 widget.deleteLater()
-        self._cards = {}
 
         groups: dict[str, list[adapter.JobRow]] = {}
         for row in rows:
@@ -1791,6 +1859,7 @@ class HomeView(QWidget):
         columns = self._card_columns()
         self._card_columns_applied = columns
         card_width = self._card_width(columns)
+        card_height = self._card_tile_height(rows, card_width) if rows else 0
         for project_id, items in groups.items():
             section = QWidget()
             section_layout = QVBoxLayout(section)
@@ -1815,20 +1884,27 @@ class HomeView(QWidget):
             grid.setHorizontalSpacing(theme_module.SPACE["lg"])
             grid.setVerticalSpacing(theme_module.SPACE["lg"])
             for position, row in enumerate(items):
-                card = _TaskCard(row, tone=_status_tone(row), parent=section)
-                card.set_tile_width(card_width)
-                card.clicked.connect(self._select_job_from_card)
-                card.activated.connect(self._open_job_from_card)
-                card.attentionRequested.connect(self.checkRequested.emit)
-                card.navigate.connect(self._navigate_cards)
-                grid.addWidget(card, position // columns, position % columns)
-                self._cards[row.job_id] = card
-                self._request_preview(row.job_id, row.filename, card.paper)
+                signature = _card_signature(row)
+                container = QWidget(section)
+                container.setFixedSize(card_width, card_height)
+                grid.addWidget(container, position // columns, position % columns)
+                self._card_slots[row.job_id] = {"container": container, "row": row}
+                self._card_rows[row.job_id] = row
+                self._card_order.append(row.job_id)
+                self._card_signatures[row.job_id] = signature
+                previous = previous_cards.pop(row.job_id, None)
+                if previous is not None and previous_signatures.get(row.job_id) == signature:
+                    # Unchanged: re-parent the existing card instead of rebuilding it.
+                    self._adopt_card(row.job_id, previous, container, card_width)
+                elif previous is not None:
+                    previous.deleteLater()
             last_grid, last_count = grid, len(items)
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
             grid.setColumnStretch(columns, 1)     # 多出来的宽度留在右侧，卡片保持紧凑
             self.card_layout.addWidget(section)
+        for stale in previous_cards.values():
+            stale.deleteLater()
         if groups:
             # 虚线格排在最后一组的最后一张卡后面（与卡片同一套网格）。
             self.drop_holder.setParent(last_grid.parentWidget())
@@ -1839,8 +1915,125 @@ class HomeView(QWidget):
             self.drop_tile.show()
             self.drop_holder.show()
         self.card_layout.addStretch(1)
+        self._materialize_cards()
         if focused_job in self._cards:
             self._cards[focused_job].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    # -- 卡片虚拟化（#654） -------------------------------------------------
+    def _card_tile_height(self, rows: list[adapter.JobRow], width: int) -> int:
+        """卡片在给定宽度下的统一高度。
+
+        Cards with a progress bar are 10 px taller than cards without one, so a
+        single sample row can clip the progress bar of another card; measure the
+        tallest of the two shapes and use it for every slot in the grid.
+        """
+        plain = next((row for row in rows if _row_percent(row) is None), None)
+        with_bar = next((row for row in rows if _row_percent(row) is not None), None)
+        height = 0
+        for sample in (plain, with_bar):
+            if sample is None:
+                continue
+            probe = _TaskCard(sample, tone=_status_tone(sample))
+            probe.set_tile_width(width)
+            height = max(height, probe.height())
+            probe.deleteLater()
+        if height <= 0 and rows:
+            probe = _TaskCard(rows[0], tone=_status_tone(rows[0]))
+            probe.set_tile_width(width)
+            height = probe.height()
+            probe.deleteLater()
+        return height
+
+    def _schedule_materialize(self) -> None:
+        if self._materialize_timer is not None and not self._materialize_timer.isActive():
+            self._materialize_timer.start()
+
+    def _materialize_cards(self) -> None:
+        """Create cards for rows near the viewport, drop cards far outside it."""
+        if not self._card_slots:
+            return
+        if not self._card_page_shown or len(self._card_slots) <= self.CARD_VIRTUALIZE_MIN:
+            # Normal-size libraries and the first layout pass keep every card: the
+            # bound that matters is only for pages that would otherwise hold one card
+            # per task (the endurance run's thousands of tasks).
+            for job_id in list(self._card_slots):
+                self._materialize_one(job_id)
+            return
+        viewport = self.card_scroll.viewport()
+        if not self.card_scroll.isVisible():
+            # Hidden page (the workbench is showing): release every card; they come
+            # back on show.  This is what keeps an endurance run's memory flat.
+            for job_id in list(self._cards):
+                self._dematerialize(job_id)
+            return
+        origin = self.card_page.mapFrom(viewport, QPoint(0, 0))
+        visible = QRect(origin, viewport.size())
+        margin = max(80, visible.height())          # one extra screen above and below
+        window = visible.adjusted(0, -margin, 0, margin)
+        for job_id, slot in self._card_slots.items():
+            container = slot["container"]
+            top_left = container.mapTo(self.card_page, QPoint(0, 0))
+            rect = QRect(top_left, container.size())
+            if window.intersects(rect):
+                self._materialize_one(job_id)
+            else:
+                self._dematerialize(job_id)
+
+    def _materialize_one(self, job_id: str) -> None:
+        if job_id in self._cards:
+            return
+        slot = self._card_slots.get(job_id)
+        if slot is None:
+            return
+        container = slot["container"]
+        row = slot["row"]
+        card = self._build_card(row, container)
+        card.set_tile_width(container.width())
+        card.setGeometry(0, 0, container.width(), container.height())
+        card.set_selected(job_id in set(self.selected_job_ids()))
+        card.show()
+        self._cards[job_id] = card
+        # Virtualization defers construction, so the cover preview must be asked
+        # for when the card actually appears (otherwise every card stays blank).
+        self._request_preview(job_id, row.filename, card.paper)
+
+    def _adopt_card(self, job_id: str, card: "_TaskCard",
+                    container: QWidget, width: int) -> None:
+        card.setParent(container)
+        card.set_tile_width(width)
+        card.setGeometry(0, 0, container.width(), container.height())
+        card.show()
+        self._cards[job_id] = card
+
+    def _dematerialize(self, job_id: str) -> None:
+        card = self._cards.pop(job_id, None)
+        if card is None:
+            return
+        card.hide()
+        card.setParent(None)
+        card.deleteLater()
+
+    def _ensure_card_visible(self, job_id: str) -> "_TaskCard | None":
+        slot = self._card_slots.get(job_id)
+        if slot is None:
+            return None
+        self._materialize_one(job_id)
+        card = self._cards.get(job_id)
+        if card is not None:
+            self.card_scroll.ensureWidgetVisible(slot["container"])
+        return card
+
+    def _build_card(self, row: adapter.JobRow, parent: QWidget) -> "_TaskCard":
+        """Create one card and wire it directly (no bound-method signal forwarding)."""
+        card = _TaskCard(row, tone=_status_tone(row), parent=parent)
+        card.clicked.connect(self._select_job_from_card)
+        card.activated.connect(self._open_job_from_card)
+        # #654: `connect(self.checkRequested.emit)` stored a bound method per card,
+        # which is retained for the card's lifetime; a signal-to-signal connection
+        # delivers the same signal without the extra object (C-110/Codex finding).
+        card.attentionRequested.connect(self.checkRequested)
+        card.navigate.connect(self._navigate_cards)
+        return card
 
     def _select_job_from_card(self, job_id: str) -> None:
         for row_index in range(self.table.rowCount()):
@@ -1852,17 +2045,20 @@ class HomeView(QWidget):
                 return
 
     def _navigate_cards(self, job_id: str, step: int) -> None:
-        """方向键：左右 = 前/后一张，上下 = 上/下一行（±100 表示"一行"）。"""
-        order = list(self._cards)
+        """方向键：左右 = 前/后一张，上下 = 上/下一行（±100 表示"一行"）。
+
+        #654：键盘顺序覆盖**全部**行（不只是已实体化的卡），目标卡按需实体化。
+        """
+        order = self._card_order or list(self._cards)
         if job_id not in order:
             return
         columns = max(1, self._card_columns_applied or 1)
         delta = step if abs(step) < 100 else (columns if step > 0 else -columns)
         target = order.index(job_id) + delta
         if 0 <= target < len(order):
-            card = self._cards[order[target]]
-            card.setFocus(Qt.FocusReason.OtherFocusReason)
-            self.card_scroll.ensureWidgetVisible(card)
+            card = self._ensure_card_visible(order[target])
+            if card is not None:
+                card.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _open_job_from_card(self, job_id: str) -> None:
         self._select_job_from_card(job_id)
