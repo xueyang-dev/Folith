@@ -5,7 +5,16 @@ name: Main Full Regression
 # complete regression on Python 3.10/3.11/3.12 (Linux, parallel with per-file
 # process isolation), the complete Windows regression (serial: Windows QSettings
 # live in the registry and cannot be isolated per process), the shared Qt checks
-# on macOS and the package smoke. Nothing here is cancelled by a newer push.
+# on macOS and the package smoke.
+#
+# Concurrency: **a push supersedes the previous push** (same ref, same event →
+# same group, cancel-in-progress), because three merges in a row used to run
+# three full regressions at once and the Windows job sat in the queue for ~3
+# hours (#668 .. #697). The **nightly schedule and Release Validation
+# (workflow_call) are never cancelled**: the group includes `event_name`, so they
+# live in different groups than push, and `cancel-in-progress` is only true for
+# push. A cancelled middle commit therefore never counts in the 3-day tracking
+# table — only the newest commit does.
 #
 # Pull requests only run the slice that touches the changed code (PR Fast Checks,
 # tier 1). This workflow is the safety net for that trade: **a red run here is
@@ -23,6 +32,12 @@ on:
 
 permissions:
   contents: read
+
+# push 按 ref + event 分组、只保留最新一次；schedule / workflow_call /
+# workflow_dispatch 各自成组且 cancel-in-progress 为 false，彼此不会互相取消。
+concurrency:
+  group: full-regression-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   linux:

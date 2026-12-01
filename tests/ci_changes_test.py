@@ -219,3 +219,21 @@ def test_changing_a_risk_test_file_selects_only_itself_in_the_risk_slice():
     """改一个风险测试文件时，windows-risk 只跑它自己（不回退到冒烟集）。"""
     needles = ci_changes.classify(["tests/state_journal_test.py"])["risk_tests"].split(",")
     assert needles == ["state_journal_test.py"]
+
+
+def _full_regression_workflow() -> str:
+    return (REPO / ".github" / "workflows" / "full-regression.yml").read_text(encoding="utf-8")
+
+
+def test_main_full_regression_cancels_only_superseded_pushes():
+    """连推三次不能并发跑三份全量：push 分组只保最新，其它事件各自成组不取消。"""
+    workflow = _full_regression_workflow()
+    assert "group: full-regression-${{ github.ref }}-${{ github.event_name }}" in workflow
+    assert "cancel-in-progress: ${{ github.event_name == 'push' }}" in workflow
+
+
+def test_main_full_regression_keeps_the_nightly_and_release_triggers():
+    """限并发不能顺手改触发面：每晚与 Release Validation（workflow_call）还在。"""
+    workflow = _full_regression_workflow()
+    assert "branches: [main]" in workflow
+    assert "schedule:" in workflow and "workflow_call:" in workflow
