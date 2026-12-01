@@ -73,6 +73,56 @@ def test_profile_to_rules_and_id():
         style_profile.style_profile_id({**sel, "selected": "technical"})
 
 
+def test_general_style_no_longer_contradicts_the_translator_system_prompt():
+    """#672 第 5 点：通用风格不再要求「专有名词保留原文」。
+
+    译者系统提示（#648 的 genre-neutral 基线）说的是：专名按术语表/实体提示/
+    前文既定译法走，只有明确要求保留的词条才原样保留。通用风格原来那条
+    「专有名词、数字、引用标注与 URL 保留原文」与它正面冲突，模型只能二选一。
+    """
+    general = style_profile.STYLE_PROFILES["general"]
+    rules = "；".join(general["rules"])
+    assert "专有名词、数字、引用标注与 URL 保留原文" not in rules
+    assert "保留原文" not in rules.replace("保留原样", "")
+    assert "通行译法" in rules
+    # 数字/引用/URL 仍然是「保留原样」，不要连带删掉。
+    assert "数字、引用标注与 URL 保留原样" in rules
+    rendered = style_profile.profile_to_rules({"selected": "general"})
+    assert "专有名词采用通行译法" in rendered
+    assert "专有名词、数字、引用标注与 URL 保留原文" not in rendered
+
+
+def test_profile_to_rules_keeps_recommended_rules():
+    """#672 第 5 点：智能画像给的 ``recommended_rules`` 不再被丢掉。"""
+    plain = style_profile.profile_to_rules({"selected": "academic"})
+    with_list = style_profile.profile_to_rules({
+        "selected": "academic",
+        "recommended_rules": ["术语统一使用中文全称，首次出现括注英文",
+                              "脚注编号跟随原书，不重新编号"],
+    })
+    assert "术语统一使用中文全称，首次出现括注英文" in with_list
+    assert "脚注编号跟随原书，不重新编号" in with_list
+    assert with_list.startswith(plain.rstrip("。")), "推荐规则追加在模板规则之后"
+
+    # 结构化形状（``{"rules": [...]}``）同样保留。
+    nested = style_profile.profile_to_rules({
+        "selected": "academic",
+        "recommended_rules": {"rules": ["保留公式编号"], "register": "formal"},
+    })
+    assert "保留公式编号" in nested
+    # 结构化参数不是规则句子，不拼进中文提示。
+    assert "register" not in nested
+
+    # 重复、空串、非字符串、超长都不进规则。
+    messy = style_profile.profile_to_rules({
+        "selected": "general",
+        "recommended_rules": ["保留公式编号", "  保留公式编号 ", "", 42,
+                              "长" * 500],
+    })
+    assert messy.count("保留公式编号") == 1
+    assert "长" * 500 not in messy
+
+
 def test_core_write_profile_artifacts(tmp_path):
     import core
     old_dir = core.OUTPUT_DIR
@@ -101,6 +151,8 @@ def main():
         test_quick_profile_empty_sample()
         test_quick_profile_explains_insufficient_balance()
         test_profile_to_rules_and_id()
+        test_general_style_no_longer_contradicts_the_translator_system_prompt()
+        test_profile_to_rules_keeps_recommended_rules()
         test_core_write_profile_artifacts(Path(tmp))
     print("Style Profile 测试通过 ✅")
 
