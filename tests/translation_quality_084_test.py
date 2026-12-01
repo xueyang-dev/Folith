@@ -99,18 +99,27 @@ def test_translation_temperature_adapts_to_genre():
         "", {"domain": "历史学", "genre": "学术专著"}) == 0.3
 
 
-def test_select_neighbor_source_context_is_two_each_side():
-    """#649 本轮范围：窗口固定 ±2，短句也不再向外扩。"""
+def test_select_neighbor_source_context_uses_the_character_budget():
+    """#649: two segments are the floor, short lines widen up to the cap.
+
+    The 0.8.4 slice pinned ±2 for every document; #649 (D-6) widened it for new
+    tasks.  A task still on the 0.8.4 policy keeps ±2 through ``max_items=2``
+    (see ``tests/neighbor_context_budget_test.py``), so this test checks both.
+    """
     paras = ["No.", "Wait.", "Who?", "She ran.", "He stayed.", "Target.", "End.", "Bye."]
     prev_ctx = qt.select_neighbor_source_context(paras, 5, 6, direction="prev")
-    assert prev_ctx == ["She ran.", "He stayed."]
-    assert len(prev_ctx) == 2
+    assert prev_ctx == ["No.", "Wait.", "Who?", "She ran.", "He stayed."]
+    assert len(prev_ctx) == 5, "短句应向外扩到字符预算/上限，而不是固定 2 段"
     next_ctx = qt.select_neighbor_source_context(paras, 5, 6, direction="next")
     assert next_ctx == ["End.", "Bye."]
 
+    legacy_prev = qt.select_neighbor_source_context(
+        paras, 5, 6, direction="prev", max_items=2)
+    assert legacy_prev == ["She ran.", "He stayed."]
+
     long_paras = ["A" * 500, "B" * 500, "C" * 500, "Target"]
     prev_long = qt.select_neighbor_source_context(long_paras, 3, 4, direction="prev")
-    assert len(prev_long) == 2
+    assert len(prev_long) == 2, "长段落在最小段数处停下，提示词大小有界"
 
 
 # ---------------------------------------------------------------------------
