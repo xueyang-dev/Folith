@@ -282,3 +282,57 @@ def test_a_changed_row_replaces_only_its_card(app):
         assert home._cards["j2"].job_id == "j2"
     finally:
         home.deleteLater()
+
+
+def _many_rows(count: int, project_id: str = "p1") -> list[adapter.JobRow]:
+    return [_job(f"many-{index}", f"task-{index}.docx", project_id) for index in range(count)]
+
+
+def test_card_page_materializes_only_the_visible_rows(app):
+    """#654: the card page holds cards for the viewport (plus a screen), not all tasks."""
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(120))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert 0 < len(home._cards) < 120, "far-off cards must stay unmaterialized"
+        assert len(home._card_slots) == 120, "every task still gets a placeholder slot"
+
+        # Scrolling to the end materializes the last task (and releases the first ones).
+        bar = home.card_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        app.processEvents()
+        home._materialize_cards()
+        assert "many-119" in home._cards, "the last task is reachable by scrolling"
+
+        # A hidden page releases its cards: that is what keeps the endurance run flat.
+        home.hide()
+        app.processEvents()
+        home._materialize_cards()
+        assert home._cards == {}
+    finally:
+        home.deleteLater()
+
+
+def test_card_page_hidden_releases_cards_and_show_restores_them(app):
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(120))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        materialized = len(home._cards)
+        assert materialized > 0
+        home.hide()
+        app.processEvents()
+        home._materialize_cards()
+        assert home._cards == {}
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert len(home._cards) > 0
+    finally:
+        home.deleteLater()
