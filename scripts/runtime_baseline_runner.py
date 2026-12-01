@@ -1284,12 +1284,8 @@ class _ScenarioDriver:
                 # Counted, not skipped silently: a grid with no range means the
                 # rows are not on screen, which changes what the round measured.
                 self.skipped["scroll_not_scrollable"] += 1
-        # A row can only be selected once the table actually has rows: right after
-        # open, ``_rows`` is filled before the QTableWidget is resized, and a
-        # selection change then paints a row whose items do not exist yet
-        # (views.py:6097 ``number.text()`` on None).  Editing an unpopulated table
-        # is not the scenario anyway, so the slot is skipped until it is ready.
-        table_ready = bool(workbench.visible_segment_count()) and table.rowCount() > 0
+        # Wait until the table model exposes rows before sampling an edit.
+        table_ready = bool(workbench.visible_segment_count()) and table.model().rowCount() > 0
         if now - self._last_edit >= 2.0 and not table_ready \
                 and now - self._last_edit_skip >= 1.0:
             self._last_edit_skip = now
