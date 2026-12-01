@@ -17,6 +17,7 @@ import pytest
 
 from folith.qt.jank_monitor import (
     ENV_SWITCH,
+    MAX_OTHER_THREADS,
     JankMonitor,
     ThreadFrame,
     attribute_frame,
@@ -751,15 +752,29 @@ def test_attribute_frame_names_a_busy_loop_even_inside_a_library_call():
     try:
         assert ready.wait(2.0)
         seen = []
+        samples = 0
+        budget_hit = False
+        truncated = False
 
         def saw_it() -> bool:
-            candidate = capture_other_thread_frames()[0].get(hog.ident)
+            nonlocal samples, budget_hit, truncated
+            frames, budget_hit_now = capture_other_thread_frames()
+            samples += 1
+            budget_hit = budget_hit or budget_hit_now
+            truncated = truncated or len(frames) >= MAX_OTHER_THREADS
+            candidate = frames.get(hog.ident)
             if candidate is not None and "_gil_hog_loop" in candidate.frame:
                 seen.append(candidate)
                 return True
             return False
 
-        assert _wait_for(saw_it, 2.0), "the busy thread was never attributed"
+        started = time.monotonic()
+        attributed = _wait_for(saw_it, 2.0)
+        elapsed = time.monotonic() - started
+        assert attributed, (
+            f"the busy thread was never attributed: samples={samples} "
+            f"elapsed={elapsed:.2f}s budget_hit={budget_hit} "
+            f"truncated={truncated} hog_alive={hog.is_alive()}")
     finally:
         stop.set()
         hog.join(2.0)
@@ -767,7 +782,17 @@ def test_attribute_frame_names_a_busy_loop_even_inside_a_library_call():
     assert not seen[-1].frame.startswith("<library>"), seen[-1].frame
     assert seen[-1].frame.endswith("in _gil_hog_loop"), seen[-1].frame
     # Sampled inside its own loop, it was executing application code.
-    assert any(item.running for item in seen), "never sampled in application code"
+    #
+    # A-124: when this fails we need to know *which* explanation fits — a sampler
+    # that ran and saw `running=False`, or one that never got a frame at all on a
+    # loaded box.  The window stays at 2 s on purpose; only the evidence grows.
+    assert any(item.running for item in seen), (
+        "never sampled in application code: "
+        f"samples={samples} elapsed={elapsed:.2f}s "
+        f"frames={[item.frame for item in seen][:3]} "
+        f"running={[item.running for item in seen][:3]} "
+        f"budget_hit={budget_hit} truncated={truncated} "
+        f"hog_alive={hog.is_alive()}")
 
 
 def test_other_thread_snapshot_is_capped_and_budgeted(monkeypatch):
