@@ -2501,6 +2501,9 @@ class WorkbenchView(QWidget):
         # 绝大多数行没有变化：只重画变了的行，否则 4800 段的任务每秒要白画 5 万次。
         self._painted: dict[int, adapter.SegmentRow] = {}
         self._painted_look: tuple = ()
+        self._projections_loading = False
+        self._pending_projection_page = ""
+        self._restore_outline_on_load = False
         self._delivery_state: dict | None = None  # state object the preview was built from
         self._grid_source: tuple | None = None  # (rows, state, job_id, look) last rendered
         #: 本视图渲染的权威状态。**普通属性**：赋值本身没有副作用；换状态一律走
@@ -3792,7 +3795,7 @@ class WorkbenchView(QWidget):
     # ================= 数据 =================
     def load(self, job_id: str, config: adapter.EngineConfig,
              state: dict, rows: list[adapter.SegmentRow],
-             snapshots: list[dict], *, prepared: dict | None = None) -> None:
+             snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
         """Attach a job.  Only call this when switching jobs."""
         for saved_index in self.row_delegate.saved:
             self._motion.stop(f"saved:{saved_index}")
@@ -3801,7 +3804,23 @@ class WorkbenchView(QWidget):
             self.flush_draft()
         # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
         # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
+        self._projections_loading = defer_projections
+        self._pending_projection_page = ""
         self.show_page("translate")
+        if defer_projections:
+            self._restore_outline_on_load = self.settings.value(
+                self.OUTLINE_OPEN_KEY, False, type=bool)
+            self._review_items.clear()
+            self._review_items_by_segment.clear()
+            self._excluded_by_index.clear()
+            self._delivery_preview = {}
+            self._terms_blocked = False
+            self.deliver_button.setEnabled(False)
+            for popover in (self.details_popover, self.activity_popover):
+                popover.hide()
+            if self._left_mode != "source" and self._source_open:
+                self._set_left_panel(self._left_mode, False, remember=False)
+            self.set_followup_drawer_open(False)
         self.job_id = job_id
         self.config = config
         self._replace_state(state)
@@ -3809,7 +3828,6 @@ class WorkbenchView(QWidget):
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
         self._pending_saved = {}
-        self._reset_all_rows(list(rows))
         self._selected_key = None
         self.title_label.setText(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
@@ -3853,7 +3871,8 @@ class WorkbenchView(QWidget):
              adapter.outline_structure_signature(state))
             if self._outline_mapping.get("nodes") else None)
         self.apply(job_id, state, rows, (prepared or {}).get("runtime", self._last_runtime), snapshots,
-                   refresh_delivery=True, prepared=prepared)
+                   refresh_delivery=True, prepared=prepared,
+                   defer_projections=defer_projections)
         if self.settings.value(self.OUTLINE_OPEN_KEY, False, type=bool) \
                 and self._outline_available():
             self._set_left_panel("outline", True)
@@ -3926,7 +3945,7 @@ class WorkbenchView(QWidget):
     def apply(self, job_id: str, state: dict, rows: list[adapter.SegmentRow],
               runtime: dict, snapshots: list[dict],
               *, refresh_delivery: bool = False, prepared: dict | None = None,
-              models: dict | None = None) -> None:
+              models: dict | None = None, defer_projections: bool = False) -> None:
         """Refresh everything that is *not* the text the user is typing.
 
         ``models`` carries the derived, read-only projections (word count,
@@ -3957,10 +3976,14 @@ class WorkbenchView(QWidget):
             self._grid_source is not None and self._grid_source[0] is rows
             and self._grid_source[1] is state and self._grid_source[2] == job_id
             and self._grid_source[3] == grid_key)
-        self._render_excluded()
-        self._render_review()
+        if not defer_projections:
+            self._projections_loading = False
+            self._render_excluded()
+            self._render_review()
         if not grid_unchanged:
-            self._reset_all_rows([self._with_pending_save(row) for row in rows])
+            updated_rows = ([self._with_pending_save(row) for row in rows]
+                            if self._pending_saved else list(rows))
+            self._reset_all_rows(updated_rows)
             if job_id != getattr(self, "_notes_job", None) \
                     or not self._notes_loaded_at_state(state):
                 self._notes = adapter.segment_notes(job_id) if job_id else {}
@@ -3971,6 +3994,10 @@ class WorkbenchView(QWidget):
         # 翻译范围入口跟着工作列表走：只要段落已提取（译前或运行中）就可以
         # 选择范围；还没有段落时按钮隐藏，避免点开一个空对话框。
         self.scope_button.setVisible(bool(self._all_rows))
+        if defer_projections:
+            self._render_runtime()
+            self._render_stage()
+            return
         self._render_outline()
         # 交付预检先于运行区：头部状态芯片要用它给出的任务状态标签。
         self._render_delivery(force=refresh_delivery)
@@ -3986,6 +4013,7 @@ class WorkbenchView(QWidget):
         self._render_activity()
         self._render_details()
         self._render_stage()
+        self._finish_projection_navigation()
 
     # ================= 增量应用（A1 / #324 P2） =================
     def apply_delta(self, job_id: str, rows, positions, *, counts=None,
@@ -4108,6 +4136,8 @@ class WorkbenchView(QWidget):
         self._snapshots = snapshots or []
         self._models = dict(models or {})
         self._delivery_owned_by_background = models is not None
+        opening = self._projections_loading
+        self._projections_loading = False
         self._render_excluded()
         self._render_outline()
         self._render_delivery(force=refresh_delivery)
@@ -4130,6 +4160,14 @@ class WorkbenchView(QWidget):
         # flag this decides -- skipping it left the prepare sheet in front of a
         # running task until some unrelated forced refresh.
         self._sync_segment_placeholder()
+        if opening:
+            self._sync_word_count()
+        self._finish_projection_navigation()
+
+    def _finish_projection_navigation(self) -> None:
+        page, self._pending_projection_page = self._pending_projection_page, ""
+        if page:
+            self.show_page(page)
 
     def apply_runtime(self, runtime: dict | None) -> None:
         """One cheap tick: progress/status only (used while no batch arrived)."""
@@ -4154,6 +4192,9 @@ class WorkbenchView(QWidget):
         ``followup`` 打开右侧的检查与修复面板，``activity`` 打开运行记录浮窗：
         它们不再是整页，但旧的跳转与菜单仍然用这两个 id。
         """
+        if self._projections_loading and page_id not in ("translate", "source"):
+            self._pending_projection_page = page_id
+            return
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return
@@ -4201,6 +4242,9 @@ class WorkbenchView(QWidget):
 
     def open_activity(self) -> None:
         """运行记录：从运行状态组（进度条）下面居中展开；它不可见时锚定在顶栏右端。"""
+        if self._projections_loading:
+            self._pending_projection_page = "activity"
+            return
         anchor = self.run_status if self.run_status.isVisible() else self.details_button
         if not anchor.isVisible():
             anchor = self
@@ -4212,6 +4256,9 @@ class WorkbenchView(QWidget):
 
     def open_details(self) -> None:
         """任务详情浮窗：锚定在顶栏的 ⓘ 上。"""
+        if self._projections_loading:
+            self._pending_projection_page = "details"
+            return
         # 卡片开着时再点 ⓘ：Qt 先因"点在外面"把它收起，这次点击就只是收起，不再重开。
         if time.monotonic() - getattr(self, "_details_closed_at", 0.0) < 0.3:
             return
@@ -4246,6 +4293,9 @@ class WorkbenchView(QWidget):
 
     def set_followup_drawer_open(self, open_: bool) -> None:
         """打开 = 从盾牌图标下面展开检查与修复卡片（并切回翻译页）；关闭 = 收起它。"""
+        if open_ and self._projections_loading:
+            self._pending_projection_page = "followup"
+            return
         open_ = bool(open_)
         if open_:
             self.tabs.setCurrentWidget(self._pages["translate"])
@@ -4707,7 +4757,10 @@ class WorkbenchView(QWidget):
             return self.outline_panel
         return self.terms_side
 
-    def _set_left_panel(self, mode: str, open_: bool) -> None:
+    def _set_left_panel(self, mode: str, open_: bool, *, remember: bool = True) -> None:
+        if open_ and self._projections_loading and mode == "terms":
+            self._pending_projection_page = "terms"
+            return
         if not open_ and self._left_mode != mode:
             # 收起一个本来就没开着的面板（左栏开的是另一个）：什么也不动。
             self._sync_left_buttons()
@@ -4718,7 +4771,9 @@ class WorkbenchView(QWidget):
             self._left_mode = mode
             self.left_stack.setCurrentWidget(self._left_widget(mode))
         self._source_open = open_
-        self._save_outline_preference(self._source_open and self._left_mode == "outline")
+        if remember:
+            self._restore_outline_on_load = False
+            self._save_outline_preference(self._source_open and self._left_mode == "outline")
         self._sync_left_buttons()
         if open_ and mode == "terms":
             self._render_terms()
@@ -4768,6 +4823,8 @@ class WorkbenchView(QWidget):
              adapter.outline_structure_signature(self._state))
             if self._outline_mapping.get("nodes") else None)
         self._render_outline()
+        if self._restore_outline_on_load and self._outline_available():
+            self._set_left_panel("outline", True)
         # Re-enable the workbench scope button if rows are present (#28).
         if self._all_rows:
             self.scope_button.setVisible(True)
@@ -5105,10 +5162,11 @@ class WorkbenchView(QWidget):
 
     def _render_stage(self) -> None:
         """用审校投影、交付预检与运行视图重算阶段步骤条与"下一步"。"""
-        blocking = self.blocking_count()
+        loading = self._projections_loading
+        blocking = None if loading else self.blocking_count()
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
-            state=self._state, review=self.review_panel.view(),
+            state=self._state, review={} if loading else self.review_panel.view(),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
             blocking=blocking)
         self.stage_bar.set_stages(view)
@@ -5122,7 +5180,7 @@ class WorkbenchView(QWidget):
         if not started and self.terms_open():
             self.set_terms_open(False)
         self._sync_check_button()
-        self._stage_action = view.get("action")
+        self._stage_action = None if loading else view.get("action")
         self._sync_stage_page()
 
     def _run_stage_action(self) -> None:
@@ -6008,6 +6066,10 @@ class WorkbenchView(QWidget):
         """
         from folith import word_count
 
+        if self._projections_loading:
+            self._word_count = None
+            self.word_bar.hide()
+            return
         key = (self.job_id, self._domain_version("counts"), len(self._all_rows))
         if count is not None:
             self._word_count = count

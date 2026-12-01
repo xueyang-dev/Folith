@@ -548,17 +548,29 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         _outline_loader().ready.connect(self._on_outline_ready)
 
     def _on_outline_ready(self, job_id: str) -> None:
-        """Background parse finished: update the workbench outline for the current task."""
-        if not job_id or job_id != self._current_job_id or self._opening_job_id:
+        """Resolve a parsed outline against the open snapshot on a worker."""
+        if not job_id or job_id != self._current_job_id or self._open_request is not None:
             return
         state = self._cached_state
         if state is None:
             return
-        outline = adapter.task_outline(job_id, state, no_parse=True)
-        if outline.get("pending"):
-            return  # still pending (shouldn't happen, but guard)
-        outline_mapping = adapter.outline_mapping(job_id, state, outline)
-        self.workbench.update_outline(outline, outline_mapping)
+
+        def read():
+            outline = adapter.task_outline(job_id, state, no_parse=True)
+            if outline.get("pending"):
+                return None
+            return outline, adapter.outline_mapping(job_id, state, outline)
+
+        def done(payload):
+            if (job_id != self._current_job_id or self._open_request is not None
+                    or self._closing_accepted or payload is None):
+                return
+            if self._cached_state is not state:
+                self._on_outline_ready(job_id)
+                return
+            self.workbench.update_outline(*payload)
+
+        self.runner.submit(read, on_done=done, label="outline-mapping")
 
     def _build_menus(self) -> None:
         self.menuBar().setNativeMenuBar(platform_ui.is_macos())
@@ -1524,58 +1536,31 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             signature = adapter.state_signature(job_id)
             with timing.phase("load_state"):
                 state = adapter.load_state(job_id)
-            on_progress(1, 5)
             if not state:
                 return None
+            on_progress(1, 3)
             drafts_signature = adapter.drafts_signature(job_id)
             with timing.phase("segment_rows"):
                 rows = adapter.segment_rows(job_id, state)
-            on_progress(2, 5)
-            with timing.phase("delivery_snapshots"):
-                snapshots = adapter.delivery_snapshots(job_id)
-            on_progress(3, 5)
-            with timing.phase("delivery_preview"):
-                preview = adapter.delivery_preview(job_id, config, state=state)
-            on_progress(4, 5)
-            with timing.phase("review_queue"):
-                review = adapter.review_queue(job_id, state)
-            # #187/#0.8.0: read the persisted outline off the GUI thread.  A
-            # warm sidecar is used immediately; a cold or invalidated sidecar
-            # returns a ``pending`` payload so the open never blocks on parsing.
-            # The actual parse (if needed) is scheduled separately by the
-            # shared OutlineLoader, which the prep panel and workbench both
-            # consume.  Scope controls stay disabled until the parse is done.
-            with timing.phase("source_outline"):
-                outline = adapter.task_outline(job_id, state, no_parse=True)
-                if not outline.get("pending"):
-                    # Warm sidecar: pre-compute the mapping off the GUI thread.
-                    outline_mapping = adapter.outline_mapping(job_id, state, outline)
-                else:
-                    outline_mapping = {}
-            on_progress(5, 5)
+            on_progress(2, 3)
             runtime = adapter.runtime_view(job_id, state)
-            return state, signature, rows, snapshots, {
-                "delivery": preview, "review": review, "runtime": runtime,
-                "outline": outline, "outline_mapping": outline_mapping,
-                "drafts_signature": drafts_signature}
+            return state, signature, rows, runtime, drafts_signature
 
         def done(payload):
             if self._open_request is not request or self._closing_accepted:
                 return
-            self._open_request = None
             self._opening_job_id = ""
             self.workbench.setEnabled(True)
-            self._sync_menu_state()
             if payload is None:
-                self._hide_loading()
+                self._cancel_open_job()
                 self._failure(i18n.tr('无法打开任务'),
                               i18n.tr('任务 {v0} 的状态文件不可读。', v0=job_id), task=False)
                 self.refresh_home()
                 timing.flush()
                 return
             self._apply_open_job(job_id, payload, flight, timing)
-            if after_open is not None:
-                after_open()
+            self._later(0, lambda: self._hydrate_open_job(
+                job_id, request, payload, config, after_open))
 
         def failed(message, detail):
             if self._open_request is not request or self._closing_accepted:
@@ -1585,30 +1570,26 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._failure(i18n.tr('无法打开任务'), message, detail, task=False)
 
         def progress(completed, total):
-            if self._open_request is request and not self._closing_accepted:
+            if self._open_request is request and self._opening_job_id:
                 self._loading_overlay.set_progress(completed, total)
 
         self.runner.submit(read, on_done=done, on_error=failed,
                            on_progress=progress, label="open-job")
 
     def _apply_open_job(self, job_id, payload, flight, timing) -> None:
-        state, signature, rows, snapshots, prepared = payload
+        state, signature, rows, runtime, drafts_signature = payload
         if job_id != self._current_job_id:
             self.workbench.setup_panel.reset_style_profile()
         self._current_job_id = job_id
         self._cached_state = state
         self._cached_signature = signature
-        self._rows_cache = ((job_id, prepared["drafts_signature"]), state, rows)
+        self._rows_cache = ((job_id, drafts_signature), state, rows)
+        self._cached_models = None
+        self._cached_models_key = None
+        self._drop_delta_state()
         # 上一次的终态不该影响新任务的"终态变化"判断（节流键已含任务标识，
         # 这里只是让状态本身不跨任务残留）。
         self._last_runtime_status = ""
-        # If the outline was cold at open time, schedule the background parse
-        # now that we have the state in hand.  The loader deduplicates: if the
-        # prep panel or another consumer already queued a parse for this
-        # generation, this is a no-op.
-        if (prepared.get("outline") or {}).get("pending"):
-            _outline_loader().request(job_id, state)
-        # Only widget updates remain here; file reads and projections are ready.
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         opening = i18n.tr('正在打开任务…')
         self._last_notice = opening
@@ -1618,15 +1599,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             with timing.phase("setup_panel"):
                 self._load_setup(job_id, state)
             with timing.phase("workbench.load"):
-                self.workbench.load(job_id, self.config, state, rows, snapshots,
-                                    prepared=prepared)
+                self.workbench.load(job_id, self.config, state, rows, [],
+                                    prepared={"runtime": runtime},
+                                    defer_projections=True)
                 self.workbench.delivery.set_bilingual_dialect(
                     (state.get("xliff") or {}).get("dialect", ""))
-            self._cached_models = (state, {
-                "rows": rows, "runtime": prepared["runtime"], "snapshots": snapshots,
-                "review": prepared["review"], "delivery": prepared["delivery"]})
-            self._cached_models_key = self._workbench_models_key(job_id, signature)
-            self._delivery_cache.prime(job_id, prepared["delivery"])
             self.stack.setCurrentWidget(self.workbench)
             # 页面换过、内容也铺好了：这时重新同步窗口最小尺寸，别让 minimumSize()
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。
@@ -1634,12 +1611,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._log(f"open job {job_id}")
             self.setWindowTitle(i18n.tr('Folith — {v0}', v0=state.get('filename') or job_id))
             self._sync_menu_state()
-            # `load` has just rendered everything from this state (delivery
-            # included); a forced refresh here re-read and re-rendered it all a
-            # second time (~1.5 s on a book-length task).  An ordinary refresh
-            # only syncs the run state and menus while the signature is unchanged.
-            with timing.phase("refresh_workbench"):
-                self._poll_workbench()
             self._fly(flight, opening=True, overview=self._overview_document())
         finally:
             QApplication.restoreOverrideCursor()
@@ -1649,6 +1620,75 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             if self.last_notice() == opening:
                 self._last_notice = ""
         self.workbench.focus_editor()
+
+    def _hydrate_open_job(self, job_id, request, payload, config, after_open) -> None:
+        state, signature, rows, runtime, _drafts_signature = payload
+
+        def current() -> bool:
+            return (self._open_request is request and self._current_job_id == job_id
+                    and not self._closing_accepted)
+
+        if not current():
+            return
+        timing = _PhaseLog(self._log, "open_job_projections", job_id)
+
+        def read():
+            # Delivery can reconcile a stale persisted gate finding. Read that
+            # verdict before building the other projections, as on the old path.
+            with timing.phase("delivery_preview"):
+                preview = adapter.delivery_preview(job_id, config, state=state)
+            with timing.phase("workbench_models"):
+                models = adapter.workbench_models(job_id, state, rows=rows)
+            models["delivery"] = preview
+            with timing.phase("source_outline"):
+                outline = adapter.task_outline(job_id, state, no_parse=True)
+                mapping = ({} if outline.get("pending")
+                           else adapter.outline_mapping(job_id, state, outline))
+            delta = None
+            if adapter.delta_enabled():
+                with timing.phase("workbench_read_model"):
+                    try:
+                        delta = self._prepare_delta_open(job_id, state)
+                    except Exception as exc:  # noqa: BLE001 - keep legacy polling available
+                        self._log(f"workbench delta disabled for {job_id}: {type(exc).__name__}: {exc}")
+            return models, outline, mapping, delta
+
+        def done(result):
+            timing.flush()
+            if not current():
+                return
+            self._open_request = None
+            if self._cached_state is state and self._cached_signature == signature:
+                models, outline, mapping, delta = result
+                self._cached_models = (state, models)
+                self._cached_models_key = self._workbench_models_key(job_id, signature)
+                self._delivery_cache.prime(job_id, models["delivery"])
+                if delta is not None:
+                    self._install_delta_open(job_id, delta)
+                elif adapter.delta_enabled():
+                    self._delta_legacy_job = job_id
+                self.workbench.apply_projection(
+                    job_id, state, models.get("runtime") or runtime,
+                    models.get("snapshots") or [], models=models, refresh_delivery=True)
+                self.workbench.update_outline(outline, mapping)
+                if outline.get("pending"):
+                    _outline_loader().request(job_id, state)
+                self._sync_menu_state()
+            self._poll_workbench()
+            if after_open is not None:
+                after_open()
+
+        def failed(message, detail):
+            timing.flush()
+            if not current():
+                return
+            self._open_request = None
+            self._notice(i18n.tr('任务详情暂未载入，将自动重试。'), error=True, detail=detail or message)
+            self._poll_workbench_full(force=True)
+            if after_open is not None:
+                after_open()
+
+        self.runner.submit(read, on_done=done, on_error=failed, label="open-job-projections")
 
     def delete_jobs_requested(self, job_id: str) -> None:
         """首页的删除请求：把当前选中集合一次性处理（避免逐个弹确认框）。
