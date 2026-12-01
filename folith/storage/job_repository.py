@@ -31,7 +31,15 @@ from folith.storage.atomic_file import read_shared_text, replace_file, stat_shar
 # load replays it: without it, a journal append between two snapshots would be
 # invisible to every reader until the next snapshot.
 _STATE_CACHE: collections.OrderedDict[Tuple[str, int, int, int, int], Dict[str, Any]] = collections.OrderedDict()
-_STATE_CACHE_MAX_ENTRIES = 256
+# #654: a cached entry is a *parsed* book state (issue: 2.1 MB of state.json is
+# several MB in Python).  The endurance run kept up to 256 of them (~1.5 GB) while
+# only the current task and the one the user just left are ever re-read: the GUI
+# polls the open task, and the home list is served by the summary read model.
+# Two entries keep the open task's snapshot and one fall-back for a quick switch
+# or a return to the import screen; W-64 measured that this alone halves the
+# Windows slope (+2.96 -> +1.69 MB/round) with no 3-ms+ reload visible in a task
+# switch (measure with scripts/state_cache_switch_benchmark.py).
+_STATE_CACHE_MAX_ENTRIES = 2
 # The normalized state and its replay position have the same lifetime. A file
 # identity change or a new snapshot requires a cold load, never a suffix read.
 _STATE_REPLAY = {}
