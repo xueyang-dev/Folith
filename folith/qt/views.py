@@ -7598,8 +7598,8 @@ class WorkbenchView(QWidget):
         return len(self._rows)
 
     def select_segment(self, index: int) -> bool:
-        position = self._pos_by_index.get(index)
-        if position is None:
+        position = self._pos_by_index.get(index, -1)
+        if not 0 <= position < len(self._rows) or self._rows[position].index != index:
             return False
         self._select_only(position)
         return True
