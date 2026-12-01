@@ -1165,12 +1165,18 @@ def compile_context_packet(
     style_rules: str = "",
     entity_hints: Optional[Sequence[Dict[str, Any]]] = None,
     context_budget_chars: int = DEFAULT_CONTEXT_BUDGET_CHARS,
+    instruction: str = "",
 ) -> Dict[str, Any]:
     """Compile a stable-order packet for generation/review prompts.
 
     The packet keeps the source batch authoritative and treats all surrounding
     material as bounded context.  Exact duplicate source snippets are removed
     at the boundary so callers can safely provide overlapping windows.
+
+    ``instruction`` is the user's per-run retranslation request ("更书面一些").
+    It is rendered as its own section right before the batch, so it reaches the
+    model *and* the request fingerprint (the cache key hashes the rendered
+    prompt); empty means "no instruction" and renders nothing.
     """
     current = [str(item or "").strip() for item in current_batch or []]
     current = [item for item in current if item]
@@ -1205,7 +1211,7 @@ def compile_context_packet(
         budget = max(1200, int(context_budget_chars or DEFAULT_CONTEXT_BUDGET_CHARS))
     except (TypeError, ValueError):
         budget = DEFAULT_CONTEXT_BUDGET_CHARS
-    return {
+    packet = {
         "document_profile": document_profile or {},
         "document_synopsis": document_synopsis or {},
         "section_digest": section_digest or {},
@@ -1221,6 +1227,13 @@ def compile_context_packet(
             0, raw_previous_source_count - len(previous_source)
         ) + max(0, raw_next_source_count - len(next_source)),
     }
+    # Only present when there is one: the packet's key set is a compatibility
+    # surface (`folith.dynamic_context` must stay shape-compatible), and a batch
+    # translation never carries a per-run instruction.
+    cleaned_instruction = _clean(instruction, 800)
+    if cleaned_instruction:
+        packet["instruction"] = cleaned_instruction
+    return packet
 
 
 def _compact_profile(profile: Dict[str, Any]) -> str:
@@ -1380,6 +1393,11 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             "【项目知识反馈（人工确认优先）】",
             "\n".join(f"- {item}" for item in knowledge_items)))
     sections.extend(dynamic_sections)
+    # 用户这次重译的要求：放在所有上下文之后、待译段落之前，模型不可能读漏，
+    # 也自然进入请求指纹（缓存按渲染后的 prompt 计）。空字符串不渲染。
+    instruction = _clean(packet.get("instruction"), 800)
+    if instruction:
+        sections.append(("【本次重译要求（用户指定，优先于风格规则）】", instruction))
     try:
         budget = max(1200, int(packet.get("context_budget_chars") or
                                DEFAULT_CONTEXT_BUDGET_CHARS))
