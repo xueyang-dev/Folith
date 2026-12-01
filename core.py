@@ -6707,12 +6707,18 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
         try:
             from folith.engine import quality_tuning as _qt
+            # #649: short lines widen the window up to the character budget; a
+            # task still on the 0.8.4 policy keeps the historic ±2 so its next
+            # batch renders the same prompt it always would (CX-49 / CX-54).
+            _neighbor_max = 2 if legacy_policy else None
             ctx_prev = _qt.select_neighbor_source_context(
                 paras, offset, offset + len(batch),
-                direction="prev", blocked=blocked_source_indexes)
+                direction="prev", blocked=blocked_source_indexes,
+                max_items=_neighbor_max)
             ctx_next = _qt.select_neighbor_source_context(
                 paras, offset, offset + len(batch),
-                direction="next", blocked=blocked_source_indexes)
+                direction="next", blocked=blocked_source_indexes,
+                max_items=_neighbor_max)
             with commit_lock:
                 pairs_to_query = pairs if effective_pairs is None else effective_pairs
                 recent_targets = (2 if legacy_policy
