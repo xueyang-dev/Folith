@@ -222,6 +222,15 @@ class EntityRegistry:
             record["provenance"] = provenance
             record["status"] = _status(provenance)
             record["confidence"] = max(float(record.get("confidence") or 0), float(confidence or 0))
+        # A note supplied later used to be dropped for existing records: only a
+        # brand-new record stored it (#672 point 1).  A human decision replaces
+        # whatever was there; a machine observation never overwrites a note a
+        # human wrote.
+        incoming_note = _clean(note, 1000)
+        if incoming_note:
+            current_note = _clean(record.get("notes") or record.get("note"))
+            if not current_note or _rank(provenance) >= _rank("human_accepted"):
+                record["notes"] = incoming_note
         return record
 
     def lock(
@@ -312,7 +321,11 @@ class EntityRegistry:
                 "aliases": aliases,
                 "preferred_target": target,
                 "entity_type": record.get("entity_type"),
-                "note": _clean(record.get("note"), 240),
+                # The record stores ``notes`` (plural, see normalize_entity_record
+                # and observe); the legacy singular key is still honoured for
+                # records written before that rename.  Reading only ``note`` made
+                # every identity note invisible to the prompt (#672 point 1).
+                "note": _clean(record.get("notes") or record.get("note"), 240),
                 "scope": record.get("scope") or "document",
                 "provenance": record.get("provenance"),
                 "status": record.get("status"),
