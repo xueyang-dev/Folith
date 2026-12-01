@@ -85,6 +85,30 @@ EXCLUSIVE = frozenset({
 })
 
 
+#: 已知 flake 的机械隔离名单（`tests/flaky_watch.txt`，G-8）。
+#:
+#: 每行 `nodeid | 来源证据 | 负责人 | 加入日期`；`#` 开头与空行忽略。名单上的用例在
+#: main 全量里被 `--deselect` 掉（`--deselect-from`），再由一个 `continue-on-error`
+#: 的 flaky-watch job 用 `--only-from` 单独跑——照常可见，但不挡门。
+FLAKY_WATCH = TESTS / "flaky_watch.txt"
+
+
+def load_flaky_watch(path: Path) -> dict[str, list[str]]:
+    """读名单：文件路径 → 该文件里被隔离的 nodeid 列表。文件不存在或为空时返回 {}。"""
+    if not path.is_file():
+        return {}
+    mapping: dict[str, list[str]] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("|", 1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        file_part = line.split("::", 1)[0].strip()
+        if not file_part:
+            continue
+        mapping.setdefault(file_part, []).append(line)
+    return mapping
+
+
 def _classify(path: Path) -> str:
     """按文件内容分类，避免把文件名写死。"""
     src = path.read_text(encoding="utf-8", errors="replace")
@@ -98,7 +122,8 @@ def _classify(path: Path) -> str:
 
 
 def _command(path: Path, kind: str, scratch: Path,
-             nodes: list[str] | None = None) -> list[str]:
+             nodes: list[str] | None = None,
+             extra: tuple[str, ...] = ()) -> list[str]:
     """构造单文件命令。scratch 必须是一个**尚不存在**的路径。
 
     `--basetemp` 指向不存在的路径时 pytest 只做一次 mkdir，不会触发 shim 的
@@ -112,6 +137,7 @@ def _command(path: Path, kind: str, scratch: Path,
             # A test that hangs prints every thread's stack after this long, so a
             # cancelled CI job leaves evidence of where it was stuck.
             "-o", f"faulthandler_timeout={FAULTHANDLER_SECONDS}",
+            *extra,
             "--basetemp", str(scratch / "pytest-base")]
 
 
@@ -200,6 +226,11 @@ def main() -> int:
     parser.add_argument("--split", action="append", default=[], metavar="FILE=N",
                         help="把一个特别慢的 pytest 文件按收集顺序切成 N 个独立进程"
                              "（需要 --jobs > 1），可重复")
+    parser.add_argument("--deselect-from", default="", metavar="FILE",
+                        help="flaky 名单（默认格式见 load_flaky_watch）：把这些 nodeid 从"
+                             "对应文件的运行里 deselect 掉")
+    parser.add_argument("--only-from", default="", metavar="FILE",
+                        help="只跑名单里的这些 nodeid（flaky-watch job 用）")
     parser.add_argument("--file-timeout", type=int, default=0, metavar="SECONDS",
                         help="单个进程的墙钟上限，超时即杀掉并记为失败；0 = 自动"
                              "（并行 1200 秒，串行 3000 秒，都高于最慢的合法单元）")
@@ -209,6 +240,13 @@ def main() -> int:
     if args.pattern:
         needles = [n.strip() for n in args.pattern.split(",") if n.strip()]
         files = [f for f in files if any(n in f.name for n in needles)]
+    deselect = load_flaky_watch(Path(args.deselect_from)) if args.deselect_from else {}
+    only = load_flaky_watch(Path(args.only_from)) if args.only_from else None
+    if only is not None:
+        files = [f for f in files if f.relative_to(ROOT).as_posix() in only]
+        if not files:
+            print(f"--only-from 的名单里没有可跑的测试文件：{args.only_from}", file=sys.stderr)
+            return 1
     if not files:
         print("没有匹配的测试文件", file=sys.stderr)
         return 1
@@ -248,9 +286,13 @@ def main() -> int:
             env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                        XDG_DATA_HOME=str(home / ".local/share"),
                        XDG_CACHE_HOME=str(home / ".cache"))
+        rel = path.relative_to(ROOT).as_posix()
+        if only is not None:
+            nodes = only.get(rel)
+        extra = tuple(f"--deselect={node}" for node in deselect.get(rel, ()))
         begin = time.time()
         try:
-            proc = subprocess.run(_command(path, kind, scratch, nodes), cwd=ROOT,
+            proc = subprocess.run(_command(path, kind, scratch, nodes, extra), cwd=ROOT,
                                   capture_output=True, text=True, env=env,
                                   timeout=file_timeout)
         except subprocess.TimeoutExpired as exc:
