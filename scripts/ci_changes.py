@@ -9,7 +9,11 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
                smoke then run.
     risk       true when persistence, task recovery, state migration, locking or
                concurrency code changed; the Windows risk regression then runs.
-    risk_tests the ``run_regression.py -k`` needles for that risk regression.
+    risk_tests the risk tests this change touches (the intersection with the risk
+               suite; the full 17-minute risk regression lives in main's Windows
+               full run). Falls back to a fixed ~3-minute smoke set.
+    qt_ui      true when the change can affect the Qt interface or its packaging:
+               only then do the two shared Qt platform jobs run.
     packaging  true when the desktop bundle, DMG or Windows installer inputs
                changed; Release Validation then runs on the pull request too.
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
@@ -63,6 +67,20 @@ PACKAGING_PATH = re.compile(
     r"folith/(desktop/(updates\.py|install-update\.ps1)|qt/(updater|sparkle)\.py))"
 )
 
+#: 改动这些 = 可能影响用户在 Windows/macOS 上看到的 Qt 界面或它的安装形态，两个
+#: 平台的共享 Qt 检查才跑。其它改动（引擎、存储、状态机）由 PR 的 Linux 层覆盖。
+QT_UI_PATH = re.compile(
+    r"^(folith/qt/|qt_client\.py|packaging/|tests/qt_|"
+    r"scripts/(build_qt_|build_app_icon|qt_|render_brand_assets|check_qt_)|"
+    r"folith/resources/(brand|locales)/|folith/desktop/updates\.py)")
+
+#: 改动这些等于改「Qt 作业本身怎么跑/怎么装」：共享 Qt 检查仍然要跑，否则改了
+#: conftest 或依赖表、Qt 作业红在 main 上才被发现。
+QT_HARNESS_PATH = re.compile(
+    r"^(\.github/|pyproject\.toml|requirements[^/]*\.txt$|"
+    r"scripts/(run_regression|ci_changes)\.py$|"
+    r"tests/(conftest|optional_deps)\.py$)")
+
 # Source paths whose changes can corrupt or lose user data, or break resuming a
 # task: state files and journals, storage and locks, migrations, recovery and
 # resume, schedulers and workers, atomic writes.
@@ -94,6 +112,24 @@ RISK_TESTS = (
     # regression found it once in seven runs, so the delete paths only ever got
     # a signal from the job that takes longest to say anything.
     "task_delete", "project_delete",
+)
+
+#: 没有映射到具体风险测试的改动跑的固定小冒烟（Windows 上实测合计约 193s，
+#: 取最近 8 次 windows-risk 的逐文件耗时）。覆盖：journal/状态、引擎监督、子进程
+#: 边界、持久化、锁与删除、运行时状态、原子写。
+RISK_SMOKE_TESTS = (
+    "state_journal_test.py",
+    "engine_supervisor_test.py",
+    "subprocess_bounds_test.py",
+    "persistence_phase_a_test.py",
+    "task_delete_active_engine_test.py",
+    "state_mutation_lock_test.py",
+    "windows_atomic_file_test.py",
+    "runtime_state_test.py",
+    "runtime_write_lock_bound_test.py",
+    "checkpoint_event_append_test.py",
+    "annotation_concurrency_test.py",
+    "job_lock_test.py",
 )
 
 DOC_TEST_MARKERS = re.compile(r'"docs"|docs/|README|release-notes')
@@ -244,6 +280,39 @@ def _engine_tests(path: str, sources: dict[str, str]) -> list[str]:
     return sorted(selected)
 
 
+def risk_tests_for(files: list[str]) -> list[str]:
+    """windows-risk 在 PR 上跑的测试：**只跑与改动相交的风险测试**。
+
+    风险测试全集（``RISK_TESTS``，Windows 上实测约 17 分钟 / 77 个文件）留在 main
+    的 Windows 全量里；PR 上取交集，取不到就退固定小冒烟（``RISK_SMOKE_TESTS``，
+    实测约 3 分钟）。``folith/engine/`` 的模块按 G-4 的公开名反查算候选，否则漏。
+    """
+    universe = set(matched_tests(list(RISK_TESTS)))
+    if not universe:
+        return []
+    sources = _test_sources()
+    chosen: set[str] = set()
+    for path in files:
+        if path.startswith("tests/") and path.endswith("_test.py"):
+            if Path(path).name in universe:
+                chosen.add(Path(path).name)
+            continue
+        if not path.endswith(".py"):
+            continue
+        if path.startswith("folith/engine/"):
+            candidates = set(_engine_tests(path, sources))
+            # 区域兜底返回的是片段（`state_` 这种），摊成具体文件再取交集。
+            area = [c for c in candidates if c in ENGINE_AREA]
+            if area:
+                candidates |= set(matched_tests(area, sorted(sources)))
+        else:
+            candidates = set(_tests_referencing(path, sources))
+        chosen |= candidates & universe
+    if not chosen:
+        chosen = set(matched_tests(list(RISK_SMOKE_TESTS)))
+    return sorted(chosen)
+
+
 def _test_names() -> list[str]:
     return sorted(path.name for path in (ROOT / "tests").glob("*_test.py"))
 
@@ -312,11 +381,13 @@ def classify(files: list[str]) -> dict[str, str]:
         for f in files
     )
     selected = tests_for(files)
+    qt_ui = bool(files) and any(QT_UI_PATH.search(f) or QT_HARNESS_PATH.search(f) for f in files)
     return {
         "code": str(code).lower(),
         "risk": str(risk).lower(),
         "packaging": str(any(PACKAGING_PATH.search(f) for f in files)).lower(),
-        "risk_tests": ",".join(RISK_TESTS),
+        "qt_ui": str(qt_ui).lower(),
+        "risk_tests": ",".join(risk_tests_for(files)),
         "docs_tests": ",".join(_docs_tests()),
         "tests": ",".join(selected),
         "selected_tests": str(len(matched_tests(selected)) if code else 0),
