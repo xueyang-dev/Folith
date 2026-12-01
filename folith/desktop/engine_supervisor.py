@@ -879,16 +879,21 @@ class EngineSupervisor:
         The cold-start bridge keeps a run we were following by its stdio alive
         for :data:`COLD_START_GRACE_SECONDS`; when that window closed and the
         executor registered just before it, the id is new but the *generation*
-        is ours.  A different launch token is the one thing that proves another
-        run owns the task, so that is what we require before calling takeover —
-        otherwise this would weaken CX-12's protection against an early
-        takeover.
+        is ours.
+
+        This is a **positive** proof, not a negative one: the generation is ours
+        only when we hold a token *and* the disk agrees.  Every other shape — we
+        have no token, the record has none, both are empty, or they differ —
+        cannot show that the worker id belongs to this launch, so it is takeover
+        evidence.  A fail-open version let an empty token on either side overwrite
+        another run's `running` state and clear its `worker id` (CX-59), which is
+        exactly what CX-12 exists to prevent.
         """
         recorded = str((runtime.get("launch") or {}).get("token") or "")
         mine = self._end_launch_token or ""
-        if mine and recorded and recorded != mine:
-            return "worker_id_replaced"
-        return ""
+        if mine and recorded == mine:
+            return ""
+        return "worker_id_replaced"
 
     def _publish_terminal_state(self) -> bool:
         """Never trust the exit code: only ``runtime_state.json`` says success.

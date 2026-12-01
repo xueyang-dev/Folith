@@ -887,3 +887,21 @@ def test_a_foreign_worker_id_is_still_takeover_without_an_end_worker_id(
     runtime = {"status": "running", "launch": {"token": "launch-theirs"},
                "worker": {"owner_pid": 0, "worker_id": "w-foreign"}}
     assert sup._takeover_evidence(runtime) == "worker_id_replaced"
+
+
+def test_an_empty_own_token_cannot_claim_a_late_worker_id(tmp_path, monkeypatch):
+    """CX-59: without a token of our own we cannot prove the id is ours."""
+    sup = _supervisor_shim("a123-mine-empty", "")
+    monkeypatch.setattr(sup, "_live_ownership_evidence", lambda runtime: "")
+    runtime = {"status": "running", "launch": {"token": "launch-theirs"},
+               "worker": {"owner_pid": 0, "worker_id": "w-foreign"}}
+    assert sup._takeover_evidence(runtime) == "worker_id_replaced"
+
+
+def test_an_empty_recorded_token_cannot_be_claimed(tmp_path, monkeypatch):
+    """CX-59: an old record with no token proves nothing either — fail closed."""
+    sup = _supervisor_shim("a123-disk-empty", "launch-mine")
+    monkeypatch.setattr(sup, "_live_ownership_evidence", lambda runtime: "")
+    runtime = {"status": "running", "launch": {},
+               "worker": {"owner_pid": 0, "worker_id": "w-foreign"}}
+    assert sup._takeover_evidence(runtime) == "worker_id_replaced"
