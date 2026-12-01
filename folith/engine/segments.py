@@ -2577,6 +2577,16 @@ def restore_translation_edit(job_id, index, actor="user"):
     pair["from_tm"] = False
     pair.pop("human_edited", None)
     pair.pop("adopted_candidate_id", None)
+    # The edit dropped the acceptance it replaced (``accepted_target`` and the
+    # two human-accepted flags); put it back when the edit recorded it, so an
+    # undo restores the segment instead of quietly leaving it un-accepted
+    # (#672 point 2).
+    for key in ("accepted_target", "human_accepted", "accepted_by_human"):
+        value = restore.get(key)
+        if value:
+            pair[key] = value
+        else:
+            pair.pop(key, None)
     _c._recount_reviewed_segments(state)
 
     _c._mark_translation_truth_changed(
