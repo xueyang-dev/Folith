@@ -9,7 +9,11 @@ explanation to ``$GITHUB_STEP_SUMMARY``:
                smoke then run.
     risk       true when persistence, task recovery, state migration, locking or
                concurrency code changed; the Windows risk regression then runs.
-    risk_tests the ``run_regression.py -k`` needles for that risk regression.
+    risk_tests the risk tests this change touches (the intersection with the risk
+               suite; the full 17-minute risk regression lives in main's Windows
+               full run). Falls back to a fixed ~3-minute smoke set.
+    qt_ui      true when the change can affect the Qt interface or its packaging:
+               only then do the two shared Qt platform jobs run.
     packaging  true when the desktop bundle, DMG or Windows installer inputs
                changed; Release Validation then runs on the pull request too.
     docs_tests the ``-k`` needles for a documentation-only PR: every test file
@@ -30,6 +34,8 @@ Usage: ``python scripts/ci_changes.py <base-sha> <head-sha>``
 """
 from __future__ import annotations
 
+import ast
+import functools
 import os
 import re
 import subprocess
@@ -60,6 +66,20 @@ PACKAGING_PATH = re.compile(
     r"write_desktop_build_info|write_release_checksums|create_update_manifest|embed_macos_updater|prepare_macos_update)|"
     r"folith/(desktop/(updates\.py|install-update\.ps1)|qt/(updater|sparkle)\.py))"
 )
+
+#: 改动这些 = 可能影响用户在 Windows/macOS 上看到的 Qt 界面或它的安装形态，两个
+#: 平台的共享 Qt 检查才跑。其它改动（引擎、存储、状态机）由 PR 的 Linux 层覆盖。
+QT_UI_PATH = re.compile(
+    r"^(folith/qt/|qt_client\.py|packaging/|tests/qt_|"
+    r"scripts/(build_qt_|build_app_icon|qt_|render_brand_assets|check_qt_)|"
+    r"folith/resources/(brand|locales)/|folith/desktop/updates\.py)")
+
+#: 改动这些等于改「Qt 作业本身怎么跑/怎么装」：共享 Qt 检查仍然要跑，否则改了
+#: conftest 或依赖表、Qt 作业红在 main 上才被发现。
+QT_HARNESS_PATH = re.compile(
+    r"^(\.github/|pyproject\.toml|requirements[^/]*\.txt$|"
+    r"scripts/(run_regression|ci_changes)\.py$|"
+    r"tests/(conftest|optional_deps)\.py$)")
 
 # Source paths whose changes can corrupt or lose user data, or break resuming a
 # task: state files and journals, storage and locks, migrations, recovery and
@@ -94,6 +114,24 @@ RISK_TESTS = (
     "task_delete", "project_delete",
 )
 
+#: 没有映射到具体风险测试的改动跑的固定小冒烟（Windows 上实测合计约 193s，
+#: 取最近 8 次 windows-risk 的逐文件耗时）。覆盖：journal/状态、引擎监督、子进程
+#: 边界、持久化、锁与删除、运行时状态、原子写。
+RISK_SMOKE_TESTS = (
+    "state_journal_test.py",
+    "engine_supervisor_test.py",
+    "subprocess_bounds_test.py",
+    "persistence_phase_a_test.py",
+    "task_delete_active_engine_test.py",
+    "state_mutation_lock_test.py",
+    "windows_atomic_file_test.py",
+    "runtime_state_test.py",
+    "runtime_write_lock_bound_test.py",
+    "checkpoint_event_append_test.py",
+    "annotation_concurrency_test.py",
+    "job_lock_test.py",
+)
+
 DOC_TEST_MARKERS = re.compile(r'"docs"|docs/|README|release-notes')
 
 #: 每个 PR 都跑：整个应用的冒烟 + 三条不变式，合计不到 10 秒。
@@ -109,6 +147,23 @@ HUB_REFERENCE_LIMIT = 150
 CORE_AREA = ("state_", "runtime_", "task_", "engine_", "import_", "export_",
              "pipeline", "translation", "quality_", "delivery_")
 
+#: ``folith/engine/`` 的区域集。这些模块大多只经 ``core`` 一层被间接调用（测试
+#: 只 ``import core``），光靠模块路径反查会漏掉一大片；区域集覆盖这些测试家族。
+#: 前六条是原有条目，其余是 #G-4 用数据补的（``delivery_``/``glossary_``/``tm_``/
+#: ``triage_``/``candidate``/``runtime_state``/``sm_b``/``worker_``/
+#: ``translation_quality`` 等，每个家族实测 ≤ 11 个文件）。
+ENGINE_AREA = (
+    "engine_", "ocr_", "pdf_", "typst_", "segmentation", "source_quality",
+    "delivery_", "glossary_", "tm_", "triage_", "candidate", "runtime_state",
+    "sm_b", "worker_", "translation_quality", "quality_", "document_",
+    "project_", "lock", "owner", "llm_", "redact", "migration_", "reasoning_",
+    "concept_", "effort_", "credential",
+)
+
+#: 一个公开函数/类名在这么多测试文件里都出现时，它太通用了（``preview``、
+#: ``observe``、``main``），不能当作「这个模块被哪些测试测」的证据。
+GENERIC_NAME_LIMIT = 150
+
 #: 兜底：既没有区域规则、也没有任何测试引用它的文件（新脚本、新 module）。
 DEFAULT_AREA = ("import_", "application_", "runtime_", "state_")
 
@@ -120,6 +175,7 @@ AREA_TESTS = (
      ("ci_changes", "run_regression", "line_budget", "agents_rules")),
     (re.compile(r"^scripts/(ci_changes|run_regression)\.py$"),
      ("ci_changes", "run_regression", "line_budget", "agents_rules")),
+    (re.compile(r"^scripts/pre_pr_check\.py$"), ("pre_pr_check",)),
     (re.compile(r"^(pyproject\.toml|requirements[^/]*\.txt)$"),
      ("optional_deps", "d0_stub_import", "release_blockers")),
     (re.compile(r"^packaging/"),
@@ -128,8 +184,7 @@ AREA_TESTS = (
     (re.compile(r"^core\.py$"), CORE_AREA),
     (re.compile(r"^qt_client\.py$"), ("qt_", "app_")),
     (re.compile(r"^folith/qt/"), ("qt_",)),
-    (re.compile(r"^folith/engine/"),
-     ("engine_", "ocr_", "pdf_", "typst_", "segmentation", "source_quality")),
+    (re.compile(r"^folith/engine/"), ENGINE_AREA),
     (re.compile(r"^folith/application/"), ("application_", "settings", "commands")),
     (re.compile(r"^folith/desktop/"), ("desktop_", "d0_", "d1_", "paths")),
     # 包内其它模块（含以后新增的）统一按 core 区域兜底；逐模块引用集优先。
@@ -144,8 +199,9 @@ def _area_tests(path: str) -> tuple[str, ...]:
     return ()
 
 
+@functools.lru_cache(maxsize=1)
 def _test_sources() -> dict[str, str]:
-    """测试文件名 → 源码；一次读入，用来做「谁引用了这个模块」的反查。"""
+    """测试文件名 → 源码；读一次就复用（一次 classify 里会被反查上百次）。"""
     return {path.name: path.read_text(encoding="utf-8", errors="replace")
             for path in sorted((ROOT / "tests").glob("*_test.py"))}
 
@@ -177,6 +233,84 @@ def _tests_referencing(path: str, sources: dict[str, str]) -> list[str]:
         return []
     return [name for name, text in sources.items()
             if any(pattern.search(text) for pattern in patterns)]
+
+
+def _module_public_names(path: Path) -> list[str]:
+    """模块顶层的公开函数/类名（去掉私有的、太短的）。
+
+    这些名字是测试断言里真实出现的东西（``tm_path``、``runtime_state_path``、
+    ``parse_termbase``…），用来补「只 import core、不 import 具体模块」的漏网。
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return []
+    names: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if node.name.startswith("_") or len(node.name) < 6:
+            continue
+        names.append(node.name)
+    return names
+
+
+def _engine_tests(path: str, sources: dict[str, str]) -> list[str]:
+    """``folith/engine/`` 模块的测试：import 反查 + 公开名反查 + 模块名前缀。
+
+    例：改 ``folith/engine/tm_store.py``，测试大多不 import 它，但会断言
+    ``tm_path()`` / ``tm_normalize()`` 或落在 ``tm_*_test.py`` 里——三条路并集，
+    一条都没命中才退回 ``ENGINE_AREA``。这比「整片 engine 区域」窄，比只有 import
+    反查全（G-4）。
+    """
+    selected = set(_tests_referencing(path, sources))
+    for name in _module_public_names(ROOT / path):
+        # 先做子串预筛：478 个测试文件 × 每个模块十来个名字，直接跑正则太慢。
+        hits = {test for test, text in sources.items()
+                if name in text and re.search(rf"\b{re.escape(name)}\b", text)}
+        if len(hits) > GENERIC_NAME_LIMIT:
+            continue
+        selected |= hits
+    token = Path(path).stem.split("_")[0]
+    if len(token) >= 2:
+        selected |= {test for test in sources if f"{token}_" in test}
+    if not selected:
+        # 还是空的：交给区域集（作为片段，让 -k 一次覆盖整个家族）。
+        return list(ENGINE_AREA)
+    return sorted(selected)
+
+
+def risk_tests_for(files: list[str]) -> list[str]:
+    """windows-risk 在 PR 上跑的测试：**只跑与改动相交的风险测试**。
+
+    风险测试全集（``RISK_TESTS``，Windows 上实测约 17 分钟 / 77 个文件）留在 main
+    的 Windows 全量里；PR 上取交集，取不到就退固定小冒烟（``RISK_SMOKE_TESTS``，
+    实测约 3 分钟）。``folith/engine/`` 的模块按 G-4 的公开名反查算候选，否则漏。
+    """
+    universe = set(matched_tests(list(RISK_TESTS)))
+    if not universe:
+        return []
+    sources = _test_sources()
+    chosen: set[str] = set()
+    for path in files:
+        if path.startswith("tests/") and path.endswith("_test.py"):
+            if Path(path).name in universe:
+                chosen.add(Path(path).name)
+            continue
+        if not path.endswith(".py"):
+            continue
+        if path.startswith("folith/engine/"):
+            candidates = set(_engine_tests(path, sources))
+            # 区域兜底返回的是片段（`state_` 这种），摊成具体文件再取交集。
+            area = [c for c in candidates if c in ENGINE_AREA]
+            if area:
+                candidates |= set(matched_tests(area, sorted(sources)))
+        else:
+            candidates = set(_tests_referencing(path, sources))
+        chosen |= candidates & universe
+    if not chosen:
+        chosen = set(matched_tests(list(RISK_SMOKE_TESTS)))
+    return sorted(chosen)
 
 
 def _test_names() -> list[str]:
@@ -213,6 +347,10 @@ def tests_for(files: list[str]) -> list[str]:
             continue
         if not sources:
             sources = _test_sources()
+        if path.startswith("folith/engine/"):
+            # 引擎模块经 core 间接被调，单靠 import 反查会漏（G-4）。
+            selected |= set(_engine_tests(path, sources))
+            continue
         references = _tests_referencing(path, sources)
         if len(references) >= HUB_REFERENCE_LIMIT or not references:
             selected |= set(area or DEFAULT_AREA)
@@ -243,11 +381,13 @@ def classify(files: list[str]) -> dict[str, str]:
         for f in files
     )
     selected = tests_for(files)
+    qt_ui = bool(files) and any(QT_UI_PATH.search(f) or QT_HARNESS_PATH.search(f) for f in files)
     return {
         "code": str(code).lower(),
         "risk": str(risk).lower(),
         "packaging": str(any(PACKAGING_PATH.search(f) for f in files)).lower(),
-        "risk_tests": ",".join(RISK_TESTS),
+        "qt_ui": str(qt_ui).lower(),
+        "risk_tests": ",".join(risk_tests_for(files)),
         "docs_tests": ",".join(_docs_tests()),
         "tests": ",".join(selected),
         "selected_tests": str(len(matched_tests(selected)) if code else 0),

@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
+
 _SPEC = importlib.util.spec_from_file_location(
     "ci_changes", Path(__file__).resolve().parent.parent / "scripts" / "ci_changes.py")
 ci_changes = importlib.util.module_from_spec(_SPEC)
@@ -128,3 +130,92 @@ def test_the_selected_needles_all_match_at_least_one_test_file():
         needles = _needles(path)
         unmatched = [n for n in needles if not ci_changes.matched_tests([n])]
         assert not unmatched, (path, unmatched)
+
+
+def test_an_engine_module_runs_the_tests_that_use_its_public_names():
+    """`tm_store` 大多经 `core` 间接被调：只按 import 反查会漏掉 `tm_*`（G-4）。"""
+    needless = _needles("folith/engine/tm_store.py")
+    assert "tm_fuzzy_matching_test.py" in needless
+    assert "tm_context_scope_test.py" in needless
+    assert 0 < int(ci_changes.classify(["folith/engine/tm_store.py"])["selected_tests"]) < 100
+
+
+def test_engine_runtime_state_selects_the_runtime_tests():
+    needless = _needles("folith/engine/runtime_state.py")
+    assert "runtime_state_test.py" in needless
+    assert any(n.startswith("runtime_") for n in needless)
+
+
+def test_engine_glossary_checks_selects_the_glossary_tests():
+    needless = _needles("folith/engine/glossary_checks.py")
+    assert "glossary_tm_preservation_test.py" in needless
+
+
+def test_a_private_engine_helper_falls_back_to_the_engine_area():
+    """没有公开名（`_link.py` 这种）时退回 engine 区域集，而不是什么都不跑。"""
+    needless = _needles("folith/engine/_link.py")
+    for expected in ("delivery_", "glossary_", "tm_", "runtime_state", "worker_"):
+        assert expected in needless, expected
+
+
+def test_every_engine_module_selects_tests_and_never_the_whole_suite():
+    """新增 engine 模块不能悄悄变成「PR 上什么都不跑」，也不能变成全量。"""
+    total = len(ci_changes._test_names())
+    modules = sorted(path.name for path in (REPO / "folith" / "engine").glob("*.py")
+                     if path.name != "__init__.py")
+    assert len(modules) >= 20
+    for name in modules:
+        needless = ci_changes.tests_for([f"folith/engine/{name}"])
+        selected = len(ci_changes.matched_tests(needless))
+        assert 0 < selected < total * 0.5, (name, selected, total)
+
+
+def test_windows_risk_runs_only_the_risk_tests_that_touch_the_change():
+    """17 分钟的全风险集只在 main 的 Windows 全量里；PR 上取交集。"""
+    result = ci_changes.classify(["folith/store_lock.py"])
+    needles = result["risk_tests"].split(",")
+    assert needles == ["state_mutation_lock_test.py"]
+    assert len(needles) < len(ci_changes.RISK_TESTS)
+
+
+def test_an_unmapped_risk_change_runs_the_fixed_small_smoke_set():
+    result = ci_changes.classify(["folith/zz_new_lock_module.py"])
+    assert result["risk"] == "true"
+    assert set(result["risk_tests"].split(",")) == set(ci_changes.RISK_SMOKE_TESTS)
+
+
+def test_the_risk_selection_is_a_subset_of_the_risk_universe():
+    universe = set(ci_changes.matched_tests(list(ci_changes.RISK_TESTS)))
+    for path in ("folith/store_lock.py", "core.py", "tests/state_journal_test.py",
+                 "folith/engine/runtime_state.py"):
+        chosen = set(ci_changes.classify([path])["risk_tests"].split(","))
+        assert chosen <= universe, (path, sorted(chosen - universe)[:3])
+
+
+def test_qt_ui_is_only_true_when_the_qt_interface_can_change():
+    for path, expected in (
+            ("folith/qt/views.py", "true"),
+            ("qt_client.py", "true"),
+            ("packaging/folith-windows.nsi", "true"),
+            ("folith/resources/locales/en.json", "true"),
+            ("tests/qt_window_migration_test.py", "true"),
+            ("pyproject.toml", "true"),
+            ("tests/conftest.py", "true"),
+            (".github/workflows/pr-checks.yml", "true"),
+            ("folith/engine/runtime_state.py", "false"),
+            ("core.py", "false"),
+            ("docs/guide.md", "false")):
+        assert ci_changes.classify([path])["qt_ui"] == expected, path
+
+
+def test_shared_qt_jobs_are_gated_by_the_qt_ui_output():
+    """工作流必须真的接上 qt_ui，否则上面那项只是算着好看。"""
+    workflow = (REPO / ".github" / "workflows" / "pr-checks.yml").read_text(encoding="utf-8")
+    assert "needs.changes.outputs.qt_ui == 'true'" in workflow
+    assert "qt_ui: ${{ steps.classify.outputs.qt_ui }}" in workflow
+
+
+def test_changing_a_risk_test_file_selects_only_itself_in_the_risk_slice():
+    """改一个风险测试文件时，windows-risk 只跑它自己（不回退到冒烟集）。"""
+    needles = ci_changes.classify(["tests/state_journal_test.py"])["risk_tests"].split(",")
+    assert needles == ["state_journal_test.py"]

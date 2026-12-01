@@ -1044,7 +1044,9 @@ from folith.engine.document_export import (  # noqa: F401  (re-export: core keep
     translations_to_pdf,
     translations_to_word,
 )
+from folith.engine import commit_index as _commit_index  # #656: incremental commit-path indexes
 from folith.engine import reasoning_catalog as _reasoning_catalog  # noqa: F401  (#540: dispatch + unified level field)
+from folith.engine import section_scheduler as _section_scheduler  # #647: 章节并行 / 节内顺序
 from folith.engine.redaction import redact_error_text  # CX-06 §3: model errors are redacted before they persist
 from folith.engine.llm_provider import (  # noqa: F401  (re-export: core keeps its public surface)
     _fetch_gemini_models,
@@ -3526,10 +3528,17 @@ _JOURNAL_SET_KEYS = (
     "review_stats", "entity_registry", "knowledge_feedback_policy",
     "knowledge_feedback_failures", "has_blocking",
     "terminology_variant_decisions", "concept_decisions",
+    # #656: the retrospective counters now travel with the batch that produced
+    # them instead of forcing a full snapshot.
+    "retrospective_stats",
 )
 _JOURNAL_EXTEND_KEYS = (
     "findings", "review_evidence", "repair_overlays", "human_actions",
     "knowledge_events", "context_packet_log", "glossary_injection_log",
+    # #656: retrospective evidence/suggestions are append-only between prunes,
+    # so the batch delta describes them exactly like the other accumulators.
+    # Pruning (bounded caps) falls back to an immediate snapshot for that batch.
+    "retrospective_evidence", "retrospective_suggestions",
 )
 
 
@@ -3588,9 +3597,13 @@ def build_batch_journal_record(state, baseline, patches, *, batch, offset,
     extend_values = {}
     for key in _JOURNAL_EXTEND_KEYS:
         items = state.get(key)
+        start = baseline["len"][key]
+        if items is None and start == 0:
+            # Absent and empty are the same accumulator (old tasks predate a
+            # key); there is nothing to describe.
+            continue
         if not isinstance(items, list):
             return None
-        start = baseline["len"][key]
         if len(items) < start:
             return None
         if len(items) > start:
@@ -3649,6 +3662,10 @@ def make_batches(paragraphs, batch_size=BATCH_SIZE, max_chars=MAX_BATCH_CHARS,
 #: 这个上限，每个原文字符分摊的开销越低；条数上限限制一次错位/重试的代价。
 PARAGRAPH_BATCH_MAX_CHARS = 2000
 PARAGRAPH_BATCH_MAX_ITEMS = 20
+#: 按段组批时，一次请求能装下的句数是按句批配置的这么多倍（下限见上）。
+#: 一次请求的字符上限不变，变的只是「整段不拆」——所以档位越大批次越大这条
+#: 在按段组批下依然成立。
+PARAGRAPH_ITEMS_PER_SENTENCE_BATCH = 5
 BATCH_STRATEGIES = ("sentence", "paragraph")
 
 
@@ -3676,16 +3693,24 @@ def _resolve_entry_batch_strategy(saved_strategy=None, explicit_strategy=None,
                                   has_pairs=False, has_batch_args=False):
     """任务开跑时组批方式的显式裁决（Phase 3 合同化）。
 
-    优先级固定为：任务已保存的策略 > 入口显式给的策略 > 兼容推断 > 核心新任务
-    默认。兼容推断保留旧行为——已经开译（``has_pairs``）或调用方给了批次大小
-    （``has_batch_args``，桌面合同总会给）的老任务/直接调用沿用每批 4 句。非法
-    的**已保存**值按未提供处理而不是落到新任务默认：一个配置损坏的既有任务不
-    能因此被静默切换到按段组批；显式传入的非法值仍由 :class:`JobConfig` 合同
-    层拒绝。
+    优先级固定为：任务已保存的策略 > 已经开译的任务的推断 > 入口显式给的策略 >
+    兼容推断 > 核心新任务默认。兼容推断保留旧行为——已经开译（``has_pairs``）或
+    调用方给了批次大小（``has_batch_args``，桌面合同总会给）的老任务/直接调用
+    沿用每批 4 句。非法**已保存**值按未提供处理而不是落到新任务默认：一个配置
+    损坏的既有任务不能因此被静默切换到按段组批；显式传入的非法值仍由
+    :class:`JobConfig` 合同层拒绝。
+
+    **已开译、却没有记录过组批方式的任务（0.8.3 / 早期 0.8.4）必须在入口默认
+    之前定为 ``sentence``**：它的批次划分就是按句做的，而桌面入口现在会补一个
+    默认 ``paragraph`` 当显式策略传进来（#647）。让入口默认压过 ``has_pairs``
+    会改写批次边界，``translate_stage`` 对齐断点时就会截断并重译已有译文
+    （CX-57）。这里和「已保存策略」同级，不允许被入口默认覆盖。
     """
     saved = str(saved_strategy or "").strip().lower()
     if saved not in BATCH_STRATEGIES:
         saved = None
+    if saved is None and has_pairs:
+        return "sentence"
     return _batch_strategy(
         None,
         saved or explicit_strategy
@@ -3817,40 +3842,33 @@ def make_paragraph_batches(segments, paragraph_ranges, *,
 def _translation_evidence_index(
     paras, pairs, batch_pairs, glossary, document_profile,
     document_synopsis, section_digests, findings_all, blind=False,
-    candidate_targets=None, blocked_source_indexes=None,
+    candidate_targets=None, blocked_source_indexes=None, findings_index=None,
 ):
-    # The index copies every committed pair (`list(pairs)`) plus the whole
-    # glossary and findings list, so its cost is a function of document length,
-    # not batch length.  Recording items-scanned is what makes that visible.
+    # #656: this used to materialise `list(pairs) + list(batch_pairs)`, a full
+    # masked copy of the paragraphs and a filtered copy of the findings -- on
+    # every formal review, repair shadow review and blind validation -- and
+    # ``TranslationEvidenceIndex.__init__`` then copied all three again.  The
+    # cost was a function of document length, not batch length.
+    #
+    # It is now a read-only view: lengths are frozen here, elements are read
+    # lazily, and ``blocked_source_indexes`` masking happens in ``__getitem__``.
+    # The reviewer therefore sees the byte-identical sequence it saw before, and
+    # the phase costs O(1).  Index re-use is safe because the findings index
+    # freezes its own visible count.
     with _critical_path.phase("review_input_evidence_index") as _index_sink:
-        _index_sink.traversed(
-            len(pairs) + len(batch_pairs) + len(glossary) + len(findings_all))
         blocked = {int(index) for index in (blocked_source_indexes or set())
                    if isinstance(index, int) and not isinstance(index, bool)}
-        safe_paras = ["" if index in blocked else source
-                      for index, source in enumerate(paras or [])]
-        safe_pairs = []
-        for index, pair in enumerate(list(pairs or []) + list(batch_pairs or [])):
-            if index not in blocked or not isinstance(pair, dict):
-                safe_pairs.append(pair)
-                continue
-            safe_pair = dict(pair)
-            for key in ("source", "target", "initial_target", "accepted_target",
-                        "suggested_target"):
-                safe_pair[key] = ""
-            safe_pairs.append(safe_pair)
-        safe_findings = [
-            finding for finding in findings_all or []
-            if not (isinstance(finding, dict)
-                    and finding.get("type") == "source_quality_gate"
-                    and isinstance(finding.get("segment_index"), int)
-                    and not isinstance(finding.get("segment_index"), bool)
-                    and finding.get("segment_index") in blocked)
-        ]
+        # Four view objects, nothing proportional to the document.
+        _index_sink.traversed(4)
+        _index_sink.materialized(4)
+        paras_view = _commit_index.ParagraphsView(paras, blocked)
+        pairs_view = _commit_index.PairsView(pairs, batch_pairs, blocked)
+        findings_view = _commit_index.FindingsView(
+            findings_all, blocked, index=findings_index)
         return _translation_evidence.TranslationEvidenceIndex(
-            safe_paras, safe_pairs, glossary, document_profile,
-            document_synopsis, section_digests, safe_findings,
-            blind=blind, candidate_targets=candidate_targets)
+            paras_view, pairs_view, glossary, document_profile,
+            document_synopsis, section_digests, findings_view,
+            blind=blind, candidate_targets=candidate_targets, owned=True)
 
 
 def _review_finding_record(finding, review_event_id):
@@ -3880,6 +3898,7 @@ def _review_finding_record(finding, review_event_id):
 
 def _runtime_review_context(
     state, offset, batch_len, glossary_text, style_rules, target_lang,
+    provenance=None,
 ):
     # Phase 7 (§5) verified this call site rather than rewrote it.  It must keep
     # ``select_target_context``: ``limit=2`` really does truncate here, so the
@@ -3889,18 +3908,30 @@ def _runtime_review_context(
     # context: ``state["pairs"]`` filtered by the caller below to
     # ``human_accepted | reviewed | tm_approved`` -- never provisional output.
     #
-    # Phase 5 already removed the prefix materialisation from the helper
-    # (``list(pairs)[:offset]`` plus a dict per historical segment); what
-    # remains is an O(offset) *dereference* walk that cannot early-exit, because
-    # only the top provenance slot is allowed to stop the scan.  That is a
-    # semantic property, not slack: see docs/translation-review-context-scaling.md.
+    # Phase 5 removed the prefix materialisation from the helper and #656
+    # removed the remaining O(offset) walk: ``provenance`` is a
+    # ``context.ProvenanceLedger`` bound to ``state["pairs"]`` that classifies
+    # each committed pair once, in order, and answers the same question in
+    # constant time.  It declines (returns ``None``) when it cannot promise
+    # identity, and the reference implementation takes over -- see
+    # docs/evidence/0.8.5-656-commit-path.md.
     with _critical_path.phase("review_input_previous_context") as _ctx_sink:
-        _ctx_sink.traversed(max(0, int(offset or 0)))
         paras = state.get("paras") or []
         pairs = state.get("pairs") or []
         profile = state.get("document_profile") or {}
         digests = state.get("section_digests") or []
-        previous_target = _context.select_target_context(pairs, offset, limit=2)
+        previous_target = None
+        # Items this phase actually dereferenced.  With the ledger that is the
+        # amortised per-batch increment; without it, the historical O(offset)
+        # walk is still what happens and still what gets reported.
+        _traversed = max(0, int(offset or 0))
+        if provenance is not None:
+            previous_target = provenance.select(offset, 2)
+            if previous_target is not None:
+                _traversed = provenance.last_scanned
+        _ctx_sink.traversed(_traversed)
+        if previous_target is None:
+            previous_target = _context.select_target_context(pairs, offset, limit=2)
         dependency_ids = _runtime_review_dependency_ids(
             state, offset, batch_len, previous_target)
         target_dependency_ids = set(range(
@@ -4317,7 +4348,8 @@ def _native_translation_response_format(provider, model, expected):
 
 def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
                     provider, api_key, model, context_packet=None, call_llm_fn=None,
-                    prompt_stats=None, result_cache=None, legacy_policy=False):
+                    prompt_stats=None, result_cache=None, legacy_policy=False,
+                    rendered_prompt=None):
     """翻译一个语义批次，返回与 segments 等长的译文列表；失败抛出 RuntimeError。
 
     ``prompt_stats`` (optional list) collects one compact cost record per real
@@ -4340,8 +4372,13 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
         # carried once in the ordered context packet below.
         sys_prompt = _translator_system("", "", target_lang,
                                          source_text=source_sample, legacy=legacy_policy)
-        user_prompt, render_stats = _context.render_context_packet_with_stats(
-            context_packet)
+        if rendered_prompt is not None:
+            # #656: the caller already rendered this exact packet; rendering is
+            # pure, so reusing it produces the same prompt and the same stats.
+            user_prompt, render_stats = rendered_prompt
+        else:
+            user_prompt, render_stats = _context.render_context_packet_with_stats(
+                context_packet)
     else:
         sys_prompt = _translator_system(
             glossary_text, style_rules, target_lang, source_text=source_sample,
@@ -5908,6 +5945,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     legacy_policy = _translation_policy(state) == "0.8.4"
     if not legacy_policy and not str(state.get("translation_policy") or ""):
         state["translation_policy"] = "0.8.5"
+    # 上一轮的批次计划（含调度方式）。续跑时据此保持批次划分与调度：
+    # 已开译的任务换上限会合并批次、对齐断点时截断既有译文（CX-57 场景 2）；
+    # 换调度会让它的请求与上一轮不同（见下面的分节调度分支）。
+    previous_batch_plan = dict(state.get("batch_plan") or {})
+    previous_scheduling = dict(previous_batch_plan.get("scheduling") or {})
     state["translation_core_review_required"] = bool(enable_review)
     # ---- context selector resolution (production default: fixed) -------------
     # Resolved once per stage.  This is the ONLY place the mode is decided, so
@@ -6211,7 +6253,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         })
 
     def _commit_translation_batch(batch_pairs, offset, bi, baseline, patches,
-                                  segment_ids):
+                                  segment_ids, after_pairs_commit=None):
         nonlocal truncated_indexes, _pending_snapshot_batches, _cadence
         nonlocal _journal_seq, _journal_bytes_written, _journal_enabled
         nonlocal _journal_retire_pending
@@ -6231,6 +6273,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     actor="pipeline", action="translation_batch",
                     stale_translation_reviews=False, patches=patches)
         truncated_indexes = []
+        # #99 / #656: retrospective terminology evidence is produced here, after
+        # the batch's pairs are committed (it needs the committed targets) and
+        # *before* the journal record is built, so its delta is described by the
+        # same record as the rest of the batch instead of forcing an
+        # out-of-cadence full ``state.json`` rewrite on every hit.
+        _retro_wants_snapshot = False
+        if after_pairs_commit is not None:
+            _retro_wants_snapshot = bool(after_pairs_commit())
         # The record is built here, after every state mutation for this batch and
         # before the cadence decision, so it describes the committed batch
         # exactly and is on disk before the window that may swallow it.
@@ -6281,6 +6331,12 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         elif _journal_budget_bytes \
                 and _journal_bytes_written >= _journal_budget_bytes:
             due = True
+        if _retro_wants_snapshot:
+            # The retrospective accumulators were pruned rather than appended
+            # to; their delta cannot be described as an append, so this batch
+            # takes the authoritative snapshot now (exactly what every
+            # retrospective hit used to do).
+            due = True
         if fallback:
             # Preserve the old durable journal until the complete replacement
             # snapshot succeeds, including when another cadence trigger fired.
@@ -6323,13 +6379,39 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     batch_strategy = _batch_strategy(state)
     paragraph_ranges = (state.get("segmentation") or {}).get("paragraph_ranges") or []
     if batch_strategy == "paragraph":
+        # 段落批的规模：新任务跟着任务带来的批次参数走（桌面预设 保守 4/2400、
+        # 均衡 6/4800、快速 8/6400）——一次请求的字符上限照用调用方给的值，
+        # 条数上限按 5 倍放大、下限 20 段，整段不拆，同时「快速」的批次仍然
+        # 明显大于「标准」（更少调用）；没有显式批次参数（直接调用）时保持
+        # 模块常量，与 490 段对照实验一致。
+        #
+        # 已经开译、且上一轮就是段落批的任务（升级前开的 20/2000 段落任务）
+        # 必须沿用上一轮记录的批次计划：上限一变，批次边界就跟着变，断点对齐
+        # 会截断已提交的译文并整段重译（CX-57 场景 2）。新上限只给新任务。
+        paragraph_items = PARAGRAPH_BATCH_MAX_ITEMS
+        paragraph_chars = PARAGRAPH_BATCH_MAX_CHARS
+        resumed_paragraph_plan = previous_batch_plan if (
+            pairs and str(previous_batch_plan.get("strategy") or "") == "paragraph"
+        ) else None
+        if resumed_paragraph_plan is not None:
+            paragraph_items = int(resumed_paragraph_plan.get("batch_size")
+                                  or paragraph_items)
+            paragraph_chars = int(resumed_paragraph_plan.get("max_batch_chars")
+                                  or paragraph_chars)
+        else:
+            if batch_size:
+                paragraph_items = max(paragraph_items,
+                                      int(batch_size) * PARAGRAPH_ITEMS_PER_SENTENCE_BATCH)
+            if max_batch_chars:
+                paragraph_chars = int(max_batch_chars)
         batches = make_paragraph_batches(
             paras, paragraph_ranges,
+            max_chars=paragraph_chars, max_items=paragraph_items,
             semantic_units=state.get("semantic_units")
             or state.get("section_digests") or None)
         state["batch_plan"].update(
-            strategy="paragraph", max_batch_chars=PARAGRAPH_BATCH_MAX_CHARS,
-            batch_size=PARAGRAPH_BATCH_MAX_ITEMS)
+            strategy="paragraph", max_batch_chars=paragraph_chars,
+            batch_size=paragraph_items)
         segment_paragraph = _paragraph_labels(len(paras), paragraph_ranges)
     else:
         batches = make_batches(
@@ -6433,8 +6515,32 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     )
     frozen_hash = (state.get("glossary_frozen") or {}).get("glossary_hash")
     sections = (document_profile or {}).get("sections") or []
+    # #647 分节调度的章节来源：语义单元是最完整的分区（覆盖全部段落、首尾相接），
+    # 其次是画像阶段的 section 摘要，最后才是画像的 sections。没有它们时整篇算
+    # 一个分组，调度器会回退到原有的批次窗口。
+    section_units = (state.get("semantic_units") or state.get("section_digests")
+                     or sections)
     section_digests = state.get("section_digests") or []
     document_synopsis = state.get("document_synopsis") or {}
+
+    # #656: the commit path and the review-input builder used to re-derive the
+    # same whole-document facts per batch.  Both indices are created here, after
+    # the resume truncation above, and are bound to the lists that live for the
+    # rest of the stage:
+    #   * ``_findings_index`` answers "findings for this segment" in O(1) instead
+    #     of scanning every accumulated finding for every pair in the batch;
+    #   * ``_provenance_ledger`` classifies each committed pair once instead of
+    #     re-walking the whole prefix per batch.
+    # See docs/evidence/0.8.5-656-commit-path.md.
+    _findings_index = _commit_index.FindingsBySegment(findings_all)
+    # The evidence surface asks "either field names this segment", which is not
+    # the commit path's question, so it gets its own incremental index rather
+    # than a per-call rebuild.
+    _evidence_findings_index = _commit_index.FindingsBySegment(
+        findings_all, mode=_commit_index.KEY_MODE_ANY)
+    _provenance_ledger = _context.ProvenanceLedger(pairs)
+    # Casefolded "forms the project already knows" for the knowledge trigger.
+    _knowledge_known_forms = _commit_index.KnownFormsIndex(glossary)
 
     offsets = []
     _cur_offset = 0
@@ -6771,8 +6877,22 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         # 按自然段组批：告诉模型哪些句子同属一段（渲染时分段显示）。
                         context_packet["current_paragraphs"] = [
                             segment_paragraph[offset + i] for i, _ in to_translate]
+            # #656: render this packet exactly once.  The prompt is built here and
+            # both the provider request and the commit-path audit record consume
+            # this result, instead of the commit path re-rendering the same
+            # packet.  Rendering is a pure function of the packet.
+            _rendered_prompt = None
+            try:
+                _rendered_text, _rendered_stats = \
+                    _context.render_context_packet_with_stats(context_packet)
+                _rendered_prompt = (_rendered_text, _rendered_stats)
+            except Exception:
+                # A packet the renderer rejects must fail the same way it did
+                # before: inside translate_batch, not here.  Defer it.
+                _rendered_prompt = None
             review_context = _runtime_review_context(
-                state, offset, len(batch), glossary_text, style_rules, target_lang)
+                state, offset, len(batch), glossary_text, style_rules, target_lang,
+                provenance=_provenance_ledger)
 
             # 2) 未命中段落批次翻译
             _mark("_setup")
@@ -6794,7 +6914,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                                   call_llm_fn=translator_call,
                                                   prompt_stats=batch_prompt_cost,
                                                   legacy_policy=legacy_policy,
-                                                  result_cache=_result_cache)
+                                                  result_cache=_result_cache,
+                                                  rendered_prompt=_rendered_prompt)
                 except RuntimeError as batch_error:
                     _workflow_errors.raise_if_fatal(batch_error, job_id)
                     if "任务已请求取消" in str(batch_error):
@@ -6944,18 +7065,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 f["severity"] in ("blocking", "actionable")
                                 for f in shadow_findings):
                             with _critical_path.phase("repair_shadow_state_copy") as _copy_sink:
-                                with commit_lock:
-                                    current_pairs = list(pairs)
-                                    current_findings_all = list(findings_all)
-                                _copy_sink.traversed(
-                                    len(current_pairs) + len(current_findings_all))
+                                # #656: bind the live lists; the evidence index
+                                # views them read-only and freezes its own length,
+                                # so no copy (and no lock) is needed.
+                                current_pairs = pairs
+                                current_findings_all = findings_all
+                                _copy_sink.traversed(2)
                             shadow_index = _translation_evidence_index(
                                 paras, current_pairs, batch_pairs, glossary, document_profile,
                                 document_synopsis, section_digests, current_findings_all,
                                 blind=True,
                                 candidate_targets={offset + j: shadow_targets[j]
                                                    for j in reviewable_local_indexes},
-                                blocked_source_indexes=blocked_source_indexes)
+                                blocked_source_indexes=blocked_source_indexes,
+                                findings_index=_evidence_findings_index)
                             reviewable_pairs = [batch_pairs[j]
                                                 for j in reviewable_local_indexes]
                             reviewable_targets = [shadow_targets[j]
@@ -7053,15 +7176,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 _translation_runtime("translation_review", f"正在审校第 {bi + 1} 批译文")
                 if formal_segment_ids:
                     with _critical_path.phase("review_input_state_copy") as _copy_sink:
-                        with commit_lock:
-                            current_pairs = list(pairs)
-                            current_findings_all = list(findings_all)
-                        _copy_sink.traversed(len(current_pairs) + len(current_findings_all))
+                        # #656: no prefix copy; see _translation_evidence_index.
+                        current_pairs = pairs
+                        current_findings_all = findings_all
+                        _copy_sink.traversed(2)
                     _critical_path.count("reviewer_calls_formal")
                     evidence_index = _translation_evidence_index(
                         paras, current_pairs, batch_pairs, glossary, document_profile,
                         document_synopsis, section_digests, current_findings_all,
-                        blocked_source_indexes=blocked_source_indexes)
+                        blocked_source_indexes=blocked_source_indexes,
+                        findings_index=_evidence_findings_index)
                     reviewable_pairs = [batch_pairs[index]
                                         for index in reviewable_local_indexes]
                     reviewable_sources = [batch_sources[index]
@@ -7131,15 +7255,16 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     if not any(f["severity"] in ("blocking", "actionable")
                                                for f in recheck):
                                         with _critical_path.phase("review_input_state_copy") as _copy_sink:
-                                            with commit_lock:
-                                                cur_pairs = list(pairs)
-                                                cur_f_all = list(findings_all)
-                                            _copy_sink.traversed(len(cur_pairs) + len(cur_f_all))
+                                            # #656: no prefix copy.
+                                            cur_pairs = pairs
+                                            cur_f_all = findings_all
+                                            _copy_sink.traversed(2)
                                         blind_index = _translation_evidence_index(
                                             paras, cur_pairs, batch_pairs, glossary, document_profile,
                                             document_synopsis, section_digests, cur_f_all,
                                             blind=True, candidate_targets={segment_id: suggested},
-                                            blocked_source_indexes=blocked_source_indexes)
+                                            blocked_source_indexes=blocked_source_indexes,
+                                            findings_index=_evidence_findings_index)
                                         suggested_packet = \
                                             _translation_evidence.build_runtime_review_packet(
                                                 state, [batch_pairs[idx]], [segment_id], glossary,
@@ -7222,13 +7347,15 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 }
                 _mark("translation_semantic_review_skipped")
             elif not run_review and enable_review and formal_segment_ids and not review_skipped:
-                with commit_lock:
-                    current_pairs = list(pairs) if effective_pairs is None else list(effective_pairs)
-                    current_findings_all = list(findings_all)
+                # #656: no prefix copy.  ``effective_pairs`` is an explicit
+                # override from the caller and is used as-is.
+                current_pairs = pairs if effective_pairs is None else effective_pairs
+                current_findings_all = findings_all
                 evidence_index = _translation_evidence_index(
                     paras, current_pairs, batch_pairs, glossary, document_profile,
                     document_synopsis, section_digests, current_findings_all,
-                    blocked_source_indexes=blocked_source_indexes)
+                    blocked_source_indexes=blocked_source_indexes,
+                    findings_index=_evidence_findings_index)
                 reviewable_pairs = [batch_pairs[index]
                                     for index in reviewable_local_indexes]
                 formal_packet = _translation_evidence.build_runtime_review_packet(
@@ -7248,6 +7375,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "injected_ids": injected_ids,
                 "entity_hints": entity_hints,
                 "context_packet": context_packet,
+                "context_render": _rendered_prompt,
                 "section_digest": section_digest,
                 "section_profile": section_profile,
                 "blocked_local_indexes": blocked_local_indexes,
@@ -7506,10 +7634,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         )
 
         with _critical_path.phase("commit_log_append") as _log_sink:
+            # #656: the batch already rendered this packet to build the prompt;
+            # reuse it instead of rendering the whole prompt a second time.
+            _context_render = bundle.get("context_render") or (None, None)
+            if _context_render[0] is None or _context_render[1] is None:
+                _context_metadata = _context.context_metadata(context_packet)
+            else:
+                _context_metadata = _context.context_metadata(
+                    context_packet,
+                    rendered_len=len(_context_render[0]),
+                    render_stats=_context_render[1])
             state.setdefault("context_packet_log", []).append({
                 "batch": bi,
                 "offset": offset,
-                **_context.context_metadata(context_packet),
+                **_context_metadata,
             })
             state.setdefault("glossary_injection_log", []).append({
                 "batch": bi,
@@ -7632,31 +7770,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 accepted_for_knowledge.append(j)
         # Everything the project already knows about a name-like form: the
         # frozen glossary, the entity registry (including aliases) and the
-        # provisional candidate queue.  Recomputed per batch because the queue
-        # grows; the sets are small and the check is a casefolded membership
-        # test, so this never reaches the provider.
-        _knowledge_known_forms = {
-            str(entry.get("source") or "").casefold()
-            for entry in glossary if isinstance(entry, dict)
-        }
-        _knowledge_known_forms.update(
-            str(item.get("source") or item.get("source_expression") or "").casefold()
-            for item in (state.get("knowledge_candidates") or [])
-            if isinstance(item, dict))
-        for _record in registry.records:
-            _knowledge_known_forms.add(
-                str(_record.get("source_form") or "").casefold())
-            _knowledge_known_forms.update(
-                str(alias or "").casefold()
-                for alias in _record.get("aliases") or [])
+        # provisional candidate queue.  #656: maintained incrementally -- the
+        # glossary is fixed for the stage and both collections only grow, so
+        # only the in-flight extraction set is re-derived per batch.
+        _knowledge_known_forms.refresh_candidates(
+            state.get("knowledge_candidates") or [])
+        _knowledge_known_forms.refresh_records(registry.records)
         # A name queued in a still-unmerged extraction is already being
         # observed; do not pay for it again while that call is in flight.
-        for _pending in _knowledge_pending:
-            for _source in _pending["sources"]:
-                _knowledge_known_forms.update(
-                    form.casefold()
-                    for form in _knowledge.named_source_forms(_source))
-        _knowledge_known_forms.discard("")
+        _knowledge_known_forms.set_pending([
+            form.casefold()
+            for _pending in _knowledge_pending
+            for _source in _pending["sources"]
+            for form in _knowledge.named_source_forms(_source)
+        ])
         if knowledge_feedback_off:
             knowledge_due, knowledge_reason = False, "disabled_by_strategy"
         else:
@@ -7722,7 +7849,12 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         # 6) 审校通过的段落 -> 翻译记忆
         if enable_review:
             with _critical_path.phase("commit_tm_eligibility") as _tm_sink:
-                _tm_sink.traversed(len(batch_pairs) * max(1, len(findings_all)))
+                # #656: "which findings touch this segment" is now an O(1) index
+                # lookup (``commit_index.FindingsBySegment``) instead of a scan
+                # of every accumulated finding for every pair in the batch.  The
+                # index's own cost is only the findings appended since the last
+                # batch, counted here so this phase's items stay honest.
+                _tm_sink.traversed(len(batch_pairs) + _findings_index.sync())
                 for j, p in enumerate(batch_pairs):
                     if j in blocked_local_indexes:
                         continue
@@ -7731,10 +7863,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                 if segment_id > 0 else None)
                     next_src = (paras[segment_id + 1].replace('\n', ' ')
                                 if segment_id + 1 < len(paras) else None)
-                    seg_findings = [
-                        f for f in findings_all
-                        if f.get("segment_id", f.get("segment_index")) == segment_id
-                    ]
+                    seg_findings = _findings_index.by_segment(segment_id)
                     if not p.get("from_tm"):
                         if review_skipped:
                             # Not independently reviewed: explicit, and never
@@ -7784,6 +7913,40 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     tm_norm_index[_norm] = _key
                         stats["reviewed_segments"] += 1
 
+        # #99: accumulate the terminology evidence this batch already produced
+        # and prepare suggestions for earlier segments.  Pure local work, no
+        # model call; it never writes pairs, review state or findings.  #656 runs
+        # it inside the state commit, after the pairs land and before the journal
+        # record is built, so the evidence travels with the batch delta instead
+        # of forcing a full snapshot.
+        def _observe_retrospective():
+            with _critical_path.phase("commit_retrospective_suggestions") as _retro_sink:
+                _evidence_key = _retrospective.EVIDENCE_KEY
+                _suggestions_key = _retrospective.SUGGESTIONS_KEY
+                _before_evidence = len(state.get(_evidence_key) or [])
+                _before_suggestions = len(state.get(_suggestions_key) or [])
+                _retro_counts = _retrospective.observe_batch(
+                    state, findings=_batch_conflict_findings,
+                    pairs=state.get("pairs") or [], glossary=glossary, batch=bi,
+                    sections=sections)
+                _retro_sink.traversed(len(_batch_conflict_findings))
+                state["retrospective_stats"] = _retro_counts
+                _after_evidence = len(state.get(_evidence_key) or [])
+                _after_suggestions = len(state.get(_suggestions_key) or [])
+                _pure_append = (
+                    _after_evidence - _before_evidence
+                    == _retro_counts.get("evidence_added")
+                    and _after_suggestions - _before_suggestions
+                    == _retro_counts.get("suggestions_added"))
+                if _pure_append:
+                    return False
+                # Bounded-cap pruning rewrote the list; describe nothing and let
+                # the commit take an authoritative snapshot for this batch.
+                if _journal_before is not None:
+                    _journal_before["len"][_evidence_key] = _after_evidence
+                    _journal_before["len"][_suggestions_key] = _after_suggestions
+                return True
+
         _translation_runtime("state_commit", f"正在写入第 {bi + 1} 批译文")
         _snapshot_taken_before = _snapshot_stats["taken"]
         _state_commit_started = time.perf_counter()
@@ -7791,7 +7954,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         _commit_translation_batch(
             batch_pairs, offset, bi, _journal_before, _journal_patches,
             [_finalization.segment_id(job_id, offset + index, pair)
-             for index, pair in enumerate(batch_pairs)])
+             for index, pair in enumerate(batch_pairs)],
+            after_pairs_commit=_observe_retrospective)
         _state_commit_finished = time.perf_counter()
         _translation_runtime("state_commit_done", f"已保存第 {bi + 1} 批译文", saved=True)
         _critical_path.profiler().record(
@@ -7806,18 +7970,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             "batch": bi, "offset": offset, "phase": "state_commit_done",
             "pairs_count": len(pairs),
         })
-        # #99: accumulate the terminology evidence this batch already produced
-        # and prepare suggestions for earlier segments.  Pure local work, no
-        # model call; it never writes pairs, review state or findings.
-        with _critical_path.phase("commit_retrospective_suggestions") as _retro_sink:
-            _retro_counts = _retrospective.observe_batch(
-                state, findings=_batch_conflict_findings,
-                pairs=state.get("pairs") or [], glossary=glossary, batch=bi,
-                sections=sections)
-            _retro_sink.traversed(len(_batch_conflict_findings))
-            state["retrospective_stats"] = _retro_counts
-            if _retro_counts.get("evidence_added") or _retro_counts.get("suggestions_added"):
-                _flush_state_snapshot("retrospective_evidence")
         tm_entries = _checkpoint.batch_entries([
             pair for pair in batch_pairs
             if not pair.get("from_tm")
@@ -7882,6 +8034,28 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     )
     state["batch_plan"]["review_overlap_enabled"] = bool(overlap_active)
 
+    # #647 分节调度：并行单位换成章节，章节之间并行、章节内批次顺序执行。
+    # 已开译、且上一次运行不是分节调度的任务继续走历史窗口预提交——它之前发出
+    # 的请求是按窗口组装的，续跑时不该换（#644/CX-49 的「旧任务请求不变」同样
+    # 适用于调度）；分节任务自己续跑则继续分节（请求与一次跑完逐条相同）。
+    # 还没开译的任务没有「原来的请求」，直接用它。
+    #
+    # 规划与 ``batch_plan.scheduling`` 标记必须在 ``journal_baseline`` 快照之前
+    # 落盘：硬崩溃发生在第一个 cadence 快照之前时，日志回放只恢复到最后一次
+    # 快照里有的字段，晚写的标记会丢，续跑就会静默退回旧调度。
+    section_groups = _section_scheduler.plan_section_groups(
+        batches, section_units, start_batch=start_batch)
+    use_section_pipeline = (
+        effective_concurrency > 1
+        and (len(batches) - start_batch) > 1
+        and len(section_groups) > 1
+        and (start_batch == 0
+             or previous_scheduling.get("mode") == "section_pipeline")
+    )
+    if use_section_pipeline:
+        state["batch_plan"]["scheduling"] = {
+            "mode": "section_pipeline", "sections": len(section_groups)}
+
     # The journal describes each batch against the state as it is *now*, but
     # replay applies it to the last snapshot on disk.  Everything this function
     # changed before the first batch (source-quality findings, the quality gate,
@@ -7893,6 +8067,29 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
     _translated_pair_count = sum(bool(str(pair.get("target") or "").strip())
                                  for pair in pairs)
+    # #647 分节调度的上下文基线：阶段开始时已提交的译文冻结在这里（恢复点），
+    # 之后只追加本章节刚产出的批次。一个批次的提示词因此只取决于它自己的章节
+    # 和恢复点，与其它章节「此刻提交到哪」无关——并行的章节不会让同一份输入
+    # 生成不同的请求。
+    _stage_base_pairs = list(pairs)
+
+    def _section_pair_context(bi, staged, group):
+        staged_by_index = {}
+        for prev_bi, prev_pairs in staged:
+            prev_offset = offsets[prev_bi]
+            for position, pair in enumerate(prev_pairs):
+                staged_by_index[prev_offset + position] = pair
+        # 只把本章节的段落当作「前文」：并行章节之间没有先后关系，跨章节的
+        # 已提交译文若混进来，同一份输入的请求就会随线程时序变化。章节区间取
+        # 完整的段范围（不是本组批次覆盖的部分），断点续跑时才能看到本节已提交
+        # 的前几批。
+        last_bi = group.batch_indexes[-1]
+        start = (group.start_segment if group.start_segment is not None
+                 else offsets[group.batch_indexes[0]])
+        end = (group.end_segment if group.end_segment is not None
+               else offsets[last_bi] + len(batches[last_bi]) - 1)
+        return _section_scheduler.BatchPairContext(
+            _stage_base_pairs, staged_by_index, offsets[bi], start=start, end=end)
 
     try:
         _resume_knowledge_pending()
@@ -8071,25 +8268,40 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 bundle = _prepare_batch(bi)
                 _commit_batch_with_timing(bundle)
         else:
-            window = min(len(batches) - start_batch, effective_concurrency * 2)
-            futures = {}
-            with ThreadPoolExecutor(max_workers=effective_concurrency, thread_name_prefix="ft-trans") as executor:
-                for bi in range(start_batch, start_batch + window):
-                    futures[bi] = _submit_batch(executor, bi)
+            # #647：分节调度（判定与 plan 上面已经算好，登记也已在
+            # journal_baseline 之前落盘，崩溃回放才能接着用分节调度）。
+            if use_section_pipeline:
+                pipeline = _section_scheduler.SectionBatchPipeline(
+                    section_groups,
+                    prepare=lambda bi, previous: _prepare_batch(
+                        bi, effective_pairs=previous),
+                    commit=_commit_batch_with_timing,
+                    concurrency=effective_concurrency,
+                    pair_context=_section_pair_context,
+                    pause_check=lambda: _runtime_pause_checkpoint(job_id),
+                    cancel_check=lambda: _runtime_cancel_requested(job_id),
+                )
+                state["batch_plan"]["scheduling"].update(pipeline.run())
+            else:
+                window = min(len(batches) - start_batch, effective_concurrency * 2)
+                futures = {}
+                with ThreadPoolExecutor(max_workers=effective_concurrency, thread_name_prefix="ft-trans") as executor:
+                    for bi in range(start_batch, start_batch + window):
+                        futures[bi] = _submit_batch(executor, bi)
 
-                for bi in range(start_batch, len(batches)):
-                    _runtime_pause_checkpoint(job_id)
-                    if _runtime_cancel_requested(job_id):
-                        for f in futures.values():
-                            f.cancel()
-                        raise RuntimeError("任务已请求取消")
-                    next_bi = bi + window
-                    if next_bi < len(batches):
-                        futures[next_bi] = _submit_batch(executor, next_bi)
+                    for bi in range(start_batch, len(batches)):
+                        _runtime_pause_checkpoint(job_id)
+                        if _runtime_cancel_requested(job_id):
+                            for f in futures.values():
+                                f.cancel()
+                            raise RuntimeError("任务已请求取消")
+                        next_bi = bi + window
+                        if next_bi < len(batches):
+                            futures[next_bi] = _submit_batch(executor, next_bi)
 
-                    bundle = futures[bi].result()
-                    _commit_batch_with_timing(bundle)
-                    del futures[bi]
+                        bundle = futures[bi].result()
+                        _commit_batch_with_timing(bundle)
+                        del futures[bi]
         # Every submitted extraction is merged before the stage ends, so the
         # final batch is observed and nothing is left pending.
         if _knowledge_pending:

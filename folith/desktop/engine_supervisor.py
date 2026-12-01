@@ -765,8 +765,13 @@ class EngineSupervisor:
                     # once the run has had the window to publish its own
                     # traces — a dropped pipe alone is not a death
                     # certificate for a run that never said anything.
-                    if (self._end_evidence == "engine_stdio_open"
-                            and time.monotonic() - stdio_alive_at
+                    # A clean exit with no worker id yet is the fast-cold-start
+                    # shape: the executor may still be importing and about to
+                    # register.  A non-zero exit is immediate, as before.
+                    baseline = stdio_alive_at or started
+                    if ((self._end_evidence == "engine_stdio_open"
+                         or (self._exit_code == 0 and not worker_id))
+                            and time.monotonic() - baseline
                             < COLD_START_GRACE_SECONDS):
                         time.sleep(POLL_SECONDS)
                         continue
@@ -854,9 +859,41 @@ class EngineSupervisor:
         if live:
             return live
         worker_id = str((runtime.get("worker") or {}).get("worker_id") or "")
-        if worker_id and worker_id != self._end_worker_id:
+        if not worker_id:
+            return ""
+        if not self._end_worker_id:
+            # We never saw a worker id for this run.  With a fast cold start
+            # (#679: `import core` down to ~0.23 s) our shim can exit *before*
+            # the executor registers, so the id that appeared afterwards is
+            # usually this same handover, not a replacement.  It only counts as
+            # takeover evidence when the generation is demonstrably someone
+            # else's (CX-12) — see :meth:`_cold_start_handoff`.
+            return self._cold_start_handoff(runtime)
+        if worker_id != self._end_worker_id:
             return "worker_id_replaced"
         return ""
+
+    def _cold_start_handoff(self, runtime: Dict[str, Any]) -> str:
+        """Is a worker id that appeared after our shim exited someone else's?
+
+        The cold-start bridge keeps a run we were following by its stdio alive
+        for :data:`COLD_START_GRACE_SECONDS`; when that window closed and the
+        executor registered just before it, the id is new but the *generation*
+        is ours.
+
+        This is a **positive** proof, not a negative one: the generation is ours
+        only when we hold a token *and* the disk agrees.  Every other shape — we
+        have no token, the record has none, both are empty, or they differ —
+        cannot show that the worker id belongs to this launch, so it is takeover
+        evidence.  A fail-open version let an empty token on either side overwrite
+        another run's `running` state and clear its `worker id` (CX-59), which is
+        exactly what CX-12 exists to prevent.
+        """
+        recorded = str((runtime.get("launch") or {}).get("token") or "")
+        mine = self._end_launch_token or ""
+        if mine and recorded == mine:
+            return ""
+        return "worker_id_replaced"
 
     def _publish_terminal_state(self) -> bool:
         """Never trust the exit code: only ``runtime_state.json`` says success.
