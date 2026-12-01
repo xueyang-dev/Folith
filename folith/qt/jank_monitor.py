@@ -25,6 +25,16 @@ Stack capture
     ``stack_captured: false`` — they show up in the watchdog's faulthandler dump
     instead, and the report says so.
 
+    **Off by default (P2-21b residue, CX-61).**  There is no per-thread frame
+    API in CPython 3.11, so ``sys._current_frames()`` materialises a frame for
+    *every* thread and the helper drops them all again.  That is the same walk
+    P2-21 measured corrupting a thread parked in C++ with the GIL released;
+    #446 removed it for *other* threads, but the GUI thread's own frame came
+    from the same call.  The stall record, ``blocked_ms`` and the 25 ms pulse
+    never needed it, so they keep working; only the function name attached to
+    a stall needs ``FOLITH_JANK_STACK_CAPTURE=1`` (see
+    :func:`jank_stack_capture_enabled`).
+
 Other threads
     Naming the GUI function says *where* the stall happened; it does not say who
     else was runnable at that moment.  So the same ``sys._current_frames()``
@@ -105,6 +115,9 @@ WATCHER_THREAD_NAME = "FolithJankWatcher"
 #: 只采主线程自身、跳过"跨线程取帧"的开关（P2-21b 判别实验用）。
 ENV_OTHER_THREADS = "FOLITH_JANK_OTHER_THREADS"
 
+#: 允许后台采样线程 `sys._current_frames()` 抓 GUI 线程栈的诊断开关（P2-21b 残留）。
+ENV_STACK_CAPTURE = "FOLITH_JANK_STACK_CAPTURE"
+
 
 def jank_other_threads_enabled(environ: Optional[Dict[str, str]] = None) -> bool:
     """Whether the sampler may walk **other** threads' frames.
@@ -132,6 +145,48 @@ def other_threads_getter():
 
     def _none(_exclude: Optional[int] = None):
         return {}, False
+
+    return _none
+
+
+def jank_stack_capture_enabled(environ: Optional[Dict[str, str]] = None) -> bool:
+    """Whether the sampler may read the GUI thread's frames from its own thread.
+
+    **Off by default (P2-21b residue, CX-61).**  CPython 3.11 has no per-thread
+    frame API: ``sys._current_frames()`` builds a frame object for *every*
+    thread of the process, and the watcher thread then releases them all.  P2-21
+    measured that walk corrupting a thread that sat in C++ with the GIL
+    released (Windows ``0xC0000005``); #446 removed it for *other* threads, but
+    the GUI thread's own stack still came from the same call — the process-wide
+    materialisation is not optional, only the walk over its result is.
+
+    What stays on without the switch: every pulse, the 100 ms/500 ms counters,
+    ``blocked_ms``, percentiles and the per-event record.  Those events carry
+    ``stack_captured: false`` and aggregate under ``UNCAPPED_STACK`` instead of
+    naming a function, which is the same shape as a stall taken while a C
+    extension held the GIL.
+
+    ``FOLITH_JANK_STACK_CAPTURE=1`` turns the walk back on for diagnosis.  An
+    unset or empty value follows :func:`jank_other_threads_enabled`: a run that
+    already opted into the diagnostic all-thread ranking keeps complete stacks,
+    and an explicit value always wins, so ``FOLITH_JANK_STACK_CAPTURE=0`` with
+    ``FOLITH_JANK_OTHER_THREADS=1`` is the discriminator arm (other threads,
+    no GUI stack).
+    """
+    source = os.environ if environ is None else environ
+    value = source.get(ENV_STACK_CAPTURE)
+    if value is None or not str(value).strip():
+        return jank_other_threads_enabled(source)
+    return str(value).strip().lower() in _ENABLED_VALUES
+
+
+def gui_stack_getter(environ: Optional[Dict[str, str]] = None):
+    """采样器用的 getter：关掉抓栈时返回空栈（停顿照样计数）。"""
+    if jank_stack_capture_enabled(environ):
+        return capture_thread_stack
+
+    def _none(_ident: Optional[int] = None):
+        return ()
 
     return _none
 
