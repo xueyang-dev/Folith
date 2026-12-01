@@ -438,7 +438,7 @@ def test_per_batch_delta_touches_only_the_batch(client, capsys):
             # Event-driven with a generous safety bound; the paint pass may
             # still be chunking on a large book, which the delta path tolerates
             # (it repaints its own rows).
-            assert _pump(app, 300, lambda: workbench.segment_list.model().rowCount() == segments), (
+            assert _pump(app, 300, lambda view=workbench, count=segments: view.segment_list.model().rowCount() == count), (
                 f"grid did not reach {segments} rows: "
                 f"{workbench.segment_list.model().rowCount()}")
             # Start from a settled workbench: a slow projection or background
