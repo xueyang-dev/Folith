@@ -177,7 +177,10 @@ jobs:
       - name: Run the complete Windows regression in parallel
         # --isolate-qsettings：每个测试进程一个私有 FOLITH_QT_SETTINGS_DIR
         # （产品里唯一构造 QSettings 的入口认它）+ HOME/USERPROFILE/APPDATA/TEMP 重定向。
-        run: python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
+        run: |
+          python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 \
+            --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 \
+            --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
       - name: Upload regression diagnostics
         if: always()
         uses: actions/upload-artifact@v4
