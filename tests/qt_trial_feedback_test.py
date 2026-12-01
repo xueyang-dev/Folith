@@ -666,7 +666,8 @@ def test_term_and_context_lists_are_not_rebuilt_with_the_same_content(app):
     terms.set_terms([{"source": "a", "target": "b"}], {"a": 2})
     assert terms.buttons[0] is chip
     terms.set_terms([{"source": "a", "target": "c"}], {"a": 2})
-    assert terms.buttons[0] is not chip
+    assert terms.buttons[0] is chip
+    assert chip.target_label.text() == "c"
 
     context = segment_assist.ContextView()
     value = {"previous": {"index": 1, "source": "s", "target": "t"}}

@@ -361,7 +361,12 @@ def test_term_list_forwards_edit_and_change_key_guard_skips_untouched_polls(qapp
     # 术语修订成功之后首选译名变了：key 跟着变，卡片必须刷新。
     corrected = [dict(term, target="薇奥莱特的一生") for term in terms]
     listing.set_terms(corrected, {"Midnight Library": 3})
-    assert listing.buttons[0] is not first, "首选译名变化必须重建卡片"
+    assert listing.buttons[0] is first
+    assert listing.buttons[0].target_label.text() == "薇奥莱特的一生"
+    inserted = []
+    listing.insertRequested.connect(inserted.append)
+    first.insert_button.click()
+    assert inserted == ["薇奥莱特的一生"]
 
 
 def test_term_chip_edit_is_reachable_by_tab_and_activated_by_space(qapp):

@@ -213,7 +213,6 @@ class TermChip(QFrame):
     def __init__(self, term: dict, count: int | None, parent: QWidget | None = None,
                  *, editable: bool = True) -> None:
         super().__init__(parent)
-        self.term = dict(term)
         self.setObjectName("termChip")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -221,48 +220,65 @@ class TermChip(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)
         self.setProperty("active", "false")
-        target = str(term.get("target") or "")
-        source = QLabel(str(term.get("source") or ""))
-        source.setObjectName("termSource")
+        self.source_label = QLabel()
+        self.source_label.setObjectName("termSource")
         arrow = QLabel("→")
         arrow.setObjectName("termArrow")
-        preferred = QLabel(target or "—")
-        preferred.setObjectName("termTarget")
-        self.count_label = QLabel(i18n.tr('本文 {v0} 处', v0=count) if count else "", self)
+        self.target_label = QLabel()
+        self.target_label.setObjectName("termTarget")
+        self.count_label = QLabel(self)
         self.count_label.setObjectName("termCount")
-        self.count_label.setVisible(bool(count))
         self.insert_button = QToolButton()
         self.insert_button.setObjectName("termInsert")
         self.insert_button.setText("↵")
-        self.insert_button.setToolTip(i18n.tr('插入「{v0}」到译文光标处（{v1}点击术语也可以）', v0=target, v1=platform_ui.modifier_text(Qt.KeyboardModifier.AltModifier)))
         self.insert_button.setAccessibleName(i18n.tr('插入译名'))
-        self.insert_button.setEnabled(bool(target) and target != "—")
-        self.insert_button.clicked.connect(lambda: self.insertRequested.emit(target))
+        self.insert_button.clicked.connect(
+            lambda: self.insertRequested.emit(str(self.term.get("target") or "")))
         self.edit_button = QToolButton(self)
         self.edit_button.setObjectName("termEdit")
         self.edit_button.setText("✎")
         self.edit_button.setToolTip(i18n.tr('编辑这条术语：改首选译名、禁用译名或状态'))
         self.edit_button.setAccessibleName(i18n.tr('编辑术语'))
-        self.edit_button.setVisible(bool(editable))
         self.edit_button.clicked.connect(lambda: self.editRequested.emit(self.term))
-        for label in (source, arrow, preferred, self.count_label):
+        for label in (self.source_label, arrow, self.target_label, self.count_label):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        row = QHBoxLayout(self)
+        row = QHBoxLayout()
         row.setContentsMargins(theme_module.SPACE["sm"], 3, 3, 3)
         row.setSpacing(theme_module.SPACE["xs"])
-        row.addWidget(source)
+        row.addWidget(self.source_label)
         row.addWidget(arrow)
-        row.addWidget(preferred)
+        row.addWidget(self.target_label)
         row.addStretch(1)
         row.addWidget(self.count_label)
         row.addWidget(self.edit_button)
         row.addWidget(self.insert_button)
+        self.setLayout(row)
         self.setToolTip(i18n.tr('点击：在全文中定位这个术语；悬停：在本段里标出它'))
-        self.setAccessibleName(f"{term.get('source')} → {target}")
+        self.update_term(term, count, editable=editable)
+
+    def update_term(self, term: dict, count: int | None, *, editable: bool) -> None:
+        self.term = dict(term)
+        source = str(term.get("source") or "")
+        target = str(term.get("target") or "")
+        self.source_label.setText(source)
+        self.target_label.setText(target or "—")
+        self.set_count(count)
+        self.insert_button.setEnabled(bool(target) and target != "—")
+        self.insert_button.setToolTip(i18n.tr(
+            '插入「{v0}」到译文光标处（{v1}点击术语也可以）', v0=target,
+            v1=platform_ui.modifier_text(Qt.KeyboardModifier.AltModifier)))
+        self.edit_button.setVisible(editable)
+        self.setAccessibleName(f"{source} → {target}")
+
+    def set_count(self, count: int | None) -> None:
+        self.count_label.setText(i18n.tr('本文 {v0} 处', v0=count) if count else "")
+        self.count_label.setVisible(bool(count))
 
     def set_active(self, active: bool) -> None:
-        self.setProperty("active", "true" if active else "false")
-        style_module.repolish(self)
+        value = "true" if active else "false"
+        if self.property("active") != value:
+            self.setProperty("active", value)
+            style_module.repolish(self)
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self.hovered.emit(self.term)
@@ -305,44 +321,53 @@ class TermList(QWidget):
         self.buttons: list[TermChip] = []
         self.terms: list[dict] = []
         self._key = None
-        self._editable = True
+        self._slots: list[tuple[TermChip, QLabel, QLabel]] = []
+        self._empty = _wrapped(i18n.tr('本段没有命中术语。'), "hint")
+        self._layout.addWidget(self._empty)
 
     def set_terms(self, terms: list[dict], counts: dict | None = None,
                   *, editable: bool = True) -> None:
         terms = [dict(term) for term in terms or []]
         counts = counts or {}
-        # 每秒的轮询都会用同样的术语再调一次：内容没变就什么都不做。以前每次都拆掉重建
-        # 所有术语条，整个检查器重新排版、整窗重绘——后台的 Folith 在台前调度和菜单栏里
-        # 一直闪（2026-10-16 试用反馈）。
-        key = repr((terms, sorted((str(k), repr(v)) for k, v in counts.items()
-                                  if any(str(t.get("source") or "") == str(k) for t in terms)),
-                   editable))
+        key = (terms, editable)
         if key == self._key:
+            self.set_counts(counts)
             return
         self._key = key
-        self._editable = editable
-        _clear(self._layout)
-        self.buttons = []
         self.terms = terms
-        if not self.terms:
-            self._layout.addWidget(_wrapped(i18n.tr('本段没有命中术语。'), "hint"))
-            return
-        for term in self.terms:
-            chip = TermChip(term, counts.get(str(term.get("source") or "")),
-                            editable=editable)
-            chip.insertRequested.connect(self.insertRequested.emit)
-            chip.hovered.connect(self.hovered.emit)
-            chip.activated.connect(self.activated.emit)
-            chip.editRequested.connect(self.editRequested.emit)
-            self._layout.addWidget(chip)
-            self.buttons.append(chip)
-            for hit in term.get("forbidden_hits") or []:
-                self._layout.addWidget(
-                    _wrapped(i18n.tr('译文用了禁用译名「{v0}」', v0=hit), "forbiddenTerm"))
-            if term.get("missing_preferred"):
-                self._layout.addWidget(
-                    _wrapped(i18n.tr('译文里没有用首选译名「{v0}」', v0=term.get("target")),
-                             "termMissing"))
+        self._empty.setVisible(not terms)
+        for position, term in enumerate(terms):
+            count = counts.get(str(term.get("source") or ""))
+            if position == len(self._slots):
+                chip = TermChip(term, count, editable=editable)
+                chip.insertRequested.connect(self.insertRequested.emit)
+                chip.hovered.connect(self.hovered.emit)
+                chip.activated.connect(self.activated.emit)
+                chip.editRequested.connect(self.editRequested.emit)
+                forbidden = _wrapped("", "forbiddenTerm")
+                missing = _wrapped("", "termMissing")
+                for widget in (chip, forbidden, missing):
+                    self._layout.addWidget(widget)
+                self._slots.append((chip, forbidden, missing))
+            else:
+                chip, forbidden, missing = self._slots[position]
+                chip.update_term(term, count, editable=editable)
+            chip.show()
+            hits = term.get("forbidden_hits") or []
+            forbidden.setText("\n".join(
+                i18n.tr('译文用了禁用译名「{v0}」', v0=hit) for hit in hits))
+            forbidden.setVisible(bool(hits))
+            missing.setText(i18n.tr('译文里没有用首选译名「{v0}」', v0=term.get("target"))
+                            if term.get("missing_preferred") else "")
+            missing.setVisible(bool(term.get("missing_preferred")))
+        for slot in self._slots[len(terms):]:
+            for widget in slot:
+                widget.hide()
+        self.buttons = [chip for chip, _, _ in self._slots[:len(terms)]]
+
+    def set_counts(self, counts: dict) -> None:
+        for chip in self.buttons:
+            chip.set_count(counts.get(str(chip.term.get("source") or "")))
 
     def set_active(self, source: str) -> None:
         for chip in self.buttons:

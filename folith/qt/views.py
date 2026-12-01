@@ -17,9 +17,11 @@ import dataclasses
 import os
 import sys
 import time
+from collections import defaultdict
 from contextlib import contextmanager
 
-from PySide6.QtCore import QEvent, QMargins, QPoint, QRect, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import (QEvent, QItemSelectionModel, QMargins, QPoint, QRect, QRectF,
+                            QSignalBlocker, QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
@@ -2481,6 +2483,17 @@ class WorkbenchView(QWidget):
         self.job_id = ""
         self.config: adapter.EngineConfig | None = None
         self._all_rows: list[adapter.SegmentRow] = []
+        self._rows_by_index: dict[int, adapter.SegmentRow] = {}
+        self._rows_by_uid: dict[str, adapter.SegmentRow] = {}
+        self._pos_by_index: dict[int, int] = {}
+        self._pos_by_uid: dict[str, int] = {}
+        self._selection_version = 0
+        self._selected_key: tuple | None = None
+        self._excluded_by_index: dict[int, dict] = {}
+        self._findings_by_segment: dict[int, list[dict]] = {}
+        self._source_flags_by_segment: dict[int, list[dict]] = {}
+        self._review_items_by_segment: dict[int, list[dict]] = {}
+        self._segment_glossary = None
         #: Submitted edits whose background save has not landed yet (index → text).
         self._pending_saved: dict[int, str] = {}
         self._rows: list[adapter.SegmentRow] = []
@@ -2530,6 +2543,8 @@ class WorkbenchView(QWidget):
         self._terms_key: tuple = ()
         from .workers import TaskRunner
         self._terms_runner = TaskRunner(self, max_threads=1)
+        self._term_count_runner = TaskRunner(self, max_threads=1)
+        self._term_count_pending = False
         self._terms_generation = 0
         self._terms_dialog = None
         self._followup_key: tuple = ()
@@ -2859,7 +2874,8 @@ class WorkbenchView(QWidget):
         segment_editor.install_repositioning(self.segment_list, self._place_inline_editor)
         self.segment_list.itemSelectionChanged.connect(self._selection_changed)
         self.segment_list.currentCellChanged.connect(
-            lambda row, *_rest: self._row_selected(row))
+            lambda row, _col, previous, _prev_col:
+                self._row_selected(row) if row != previous else None)
         # 同一行再点一次：Qt 不为重复的同一格发 currentCellChanged（见
         # _load_selected_row 的"同一段"分支），于是"再点一下原页跟着回去"完全没有反应
         # （#83 里"再点同一段也不动"）。cellClicked 每次都会发，补这一条即可。
@@ -3035,7 +3051,8 @@ class WorkbenchView(QWidget):
         self._hover = None
         self._decision_marks: dict = {}    # 决策痕迹的高亮（叠在术语标注之上）
         self._term_focus = None            # term_highlight.Occurrences
-        self._term_counts: dict = {}
+        self._term_counts: dict[str, int] = {}
+        self._term_count_key: tuple = ()
         self.term_add_button = _icon_button(QPushButton(i18n.tr('加入术语库…')), "plus",
                                             "text-secondary")
         self.term_add_button.setToolTip(
@@ -3792,7 +3809,8 @@ class WorkbenchView(QWidget):
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
         self._pending_saved = {}
-        self._all_rows = list(rows)
+        self._reset_all_rows(list(rows))
+        self._selected_key = None
         self.title_label.setText(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
         # "全部行消失 → 重新出现"两次变更；macOS 27 上外部辅助功能客户端
@@ -3867,12 +3885,30 @@ class WorkbenchView(QWidget):
         if state is self._state:
             return                      # same object: nothing derived changed
         self._state = state
+        self._selection_version += 1
+        self._findings_by_segment = self._index_segment_records(state.get("findings"))
+        self._source_flags_by_segment = self._index_segment_records(
+            (state.get("source_quality_gate") or {}).get("flags"))
+        self._segment_glossary = adapter.segment_glossary(state)
         revisions = getattr(self, "_domain_revs", None)
         if revisions is not None:
             for name in revisions:
                 revisions[name] += 1
         self._blocking_cached = None
         self._blocking_items_cached = None
+
+    @staticmethod
+    def _index_segment_records(records) -> dict[int, list[dict]]:
+        grouped = defaultdict(list)
+        for record in records or ():
+            if isinstance(record, dict) and isinstance(record.get("segment_index"), int):
+                grouped[record["segment_index"]].append(record)
+        return grouped
+
+    def _reset_all_rows(self, rows: list[adapter.SegmentRow]) -> None:
+        self._all_rows = rows
+        self._rows_by_index = {row.index: row for row in rows}
+        self._rows_by_uid = {row.segment_uid: row for row in rows}
 
     def _domain_version(self, name: str) -> int:
         """Monotonic revision of one projection domain."""
@@ -3921,8 +3957,10 @@ class WorkbenchView(QWidget):
             self._grid_source is not None and self._grid_source[0] is rows
             and self._grid_source[1] is state and self._grid_source[2] == job_id
             and self._grid_source[3] == grid_key)
+        self._render_excluded()
+        self._render_review()
         if not grid_unchanged:
-            self._all_rows = [self._with_pending_save(row) for row in rows]
+            self._reset_all_rows([self._with_pending_save(row) for row in rows])
             if job_id != getattr(self, "_notes_job", None) \
                     or not self._notes_loaded_at_state(state):
                 self._notes = adapter.segment_notes(job_id) if job_id else {}
@@ -3933,13 +3971,12 @@ class WorkbenchView(QWidget):
         # 翻译范围入口跟着工作列表走：只要段落已提取（译前或运行中）就可以
         # 选择范围；还没有段落时按钮隐藏，避免点开一个空对话框。
         self.scope_button.setVisible(bool(self._all_rows))
-        self._render_excluded()
         self._render_outline()
         # 交付预检先于运行区：头部状态芯片要用它给出的任务状态标签。
         self._render_delivery(force=refresh_delivery)
         self._render_runtime()
-        self._render_segment_detail()
         self._render_review()
+        self._render_segment_detail()
         self._render_terms()
         self._render_followup()
         self._sync_academic_tabs()
@@ -4026,20 +4063,32 @@ class WorkbenchView(QWidget):
         for position, row in zip(positions, rows):
             overlaid = self._with_pending_save(row)
             if position < len(all_rows):
+                before = all_rows[position]
+                self._rows_by_index.pop(before.index, None)
+                self._rows_by_uid.pop(before.segment_uid, None)
                 all_rows[position] = overlaid
             elif position == len(all_rows):
                 all_rows.append(overlaid)
             else:
                 return False            # a gap: the caller must resync
+            self._rows_by_index[overlaid.index] = overlaid
+            self._rows_by_uid[overlaid.segment_uid] = overlaid
             replacements.append(overlaid)
+        if replacements:
+            self._selection_version += 1
         if unfiltered:
             for position, overlaid in zip(positions, replacements):
                 if position < len(visible):
+                    before = visible[position]
+                    self._pos_by_index.pop(before.index, None)
+                    self._pos_by_uid.pop(before.segment_uid, None)
                     visible[position] = overlaid
                 elif position == len(visible):
                     visible.append(overlaid)
                 else:
                     return False
+                self._pos_by_index[overlaid.index] = position
+                self._pos_by_uid[overlaid.segment_uid] = position
         return True
 
     def apply_projection(self, job_id: str, state: dict, runtime: dict, snapshots,
@@ -4063,8 +4112,8 @@ class WorkbenchView(QWidget):
         self._render_outline()
         self._render_delivery(force=refresh_delivery)
         self._render_runtime()
-        self._render_segment_detail()
         self._render_review()
+        self._render_segment_detail()
         self._render_terms()
         self._render_followup()
         self._sync_academic_tabs()
@@ -4311,23 +4360,39 @@ class WorkbenchView(QWidget):
         self.context_heading.setVisible(shown)
         self.context_view.setVisible(shown)
 
-    def _document_term_counts(self, terms: list[dict]) -> dict:
-        """每条术语在全文原文里出现在几段（按任务状态缓存）。"""
-        from . import term_highlight
+    def _document_term_counts(self, terms: list[dict]) -> dict[str, int]:
+        """Show cached counts and calculate misses outside the selection path."""
+        key = (self.job_id, self._domain_version("terms"), self._domain_version("rows"))
+        if self._term_count_key != key:
+            self._term_count_key = key
+            self._term_counts.clear()
+        missing = {str(term.get("source") or ""): tuple(term.get("source_aliases") or ())
+                   for term in terms if str(term.get("source") or "") not in self._term_counts}
+        if missing and not self._term_count_pending:
+            # Each authoritative snapshot is replaced, never edited in place.
+            pairs = self._state.get("pairs") or ()
+            _, matcher = self._segment_glossary or adapter.segment_glossary(self._state)
 
-        key = self._domain_version("terms")
-        if self._term_counts.get("__domain__") != key:
-            self._term_counts = {"__domain__": key}
-        counts = {}
-        for term in terms:
-            source = str(term.get("source") or "")
-            if source not in self._term_counts:
-                self._term_counts[source] = sum(
-                    1 for row in self._all_rows if any(
-                        term_highlight.spans(form, row.source)
-                        for form in (source, *(term.get('source_aliases') or []))))
-            counts[source] = self._term_counts[source]
-        return counts
+            def count():
+                texts = [str(pair.get("source") or "") for pair in pairs
+                         if isinstance(pair, dict)]
+                return {source: sum(
+                    any(matcher.matches(form, text) for form in (source, *aliases))
+                    for text in texts) for source, aliases in missing.items()}
+
+            def finished(result):
+                self._term_count_pending = False
+                if self._term_count_key == key:
+                    self._term_counts.update(result)
+                # Only the currently displayed chips may receive late results.
+                if result:
+                    self.term_list.set_counts(self._document_term_counts(self.term_list.terms))
+
+            self._term_count_pending = True
+            self._term_count_runner.submit(count, on_done=finished,
+                                           on_error=lambda *_: finished({}))
+        return {source: self._term_counts[source] for term in terms
+                if (source := str(term.get("source") or "")) in self._term_counts}
 
     def _hover_term(self, term) -> None:
         self._hover = dict(term) if term else None
@@ -5483,6 +5548,8 @@ class WorkbenchView(QWidget):
         except Exception:  # noqa: BLE001 - 审校页坏了不能拖垮翻译页
             view = {}
         self._review_items = list(view.get("queue_items") or [])
+        self._review_items_by_segment = self._index_segment_records(
+            item for item in self._review_items if item.get("kind") == "finding")
         # 原文可能刚被改过（补读 / 重新扫描）：定位要按新的状态来。
         self.review_panel.set_source_state(self._state or {})
         self.terms_panel.set_review_items(self._review_items)
@@ -5737,6 +5804,8 @@ class WorkbenchView(QWidget):
         """按可见集合更新网格；重建时按稳定段身份恢复选中，不触碰编辑器。"""
         previous_rows = self._rows
         self._rows = self._visible_rows()
+        self._pos_by_index = {row.index: pos for pos, row in enumerate(self._rows)}
+        self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
         self._sync_segment_placeholder()
         old_count = self.segment_list.rowCount()
         new_count = len(self._rows)
@@ -5763,6 +5832,7 @@ class WorkbenchView(QWidget):
             # 行全部重建：展开行要在选回当前段之后重新展开（位置可能变了）。
             self._active_position = -1
             self.row_delegate.active_row = -1
+            self._selected_key = None
             self.segment_list.setRowCount(new_count)
             # 重建之后必须立刻把内容画上去：否则要等到下一次后台刷新才显示文字，
             # 中间会看到一片空白行（打开任务或段落数变化时最明显）。
@@ -5772,9 +5842,7 @@ class WorkbenchView(QWidget):
             if target is None:
                 target = 0 if self._rows else -1
             if target >= 0:
-                self.segment_list.selectRow(target)
-                # 选回的是同一格时 Qt 不发 currentCellChanged：展开行要自己补上。
-                self._row_selected(target)
+                self._select_only(target)
             else:
                 self._activate_position(-1)
             self._sync_drafts_banner()
@@ -5787,8 +5855,7 @@ class WorkbenchView(QWidget):
             # Returning from the library can reuse exactly the same row count
             # and selection. Qt then emits no selection signal after load().
             target = max(0, min(self.segment_list.currentRow(), len(self._rows) - 1))
-            self.segment_list.selectRow(target)
-            self._row_selected(target)
+            self._select_only(target)
         self._place_inline_editor()
         self._sync_drafts_banner()
         self._sync_word_count()
@@ -5972,13 +6039,8 @@ class WorkbenchView(QWidget):
         indexes = set(self.selected_indexes())
         if len(indexes) <= 1 and self._current_index >= 0:
             indexes = {self._current_index}
-        # Row.index is its position in _all_rows (both the pairs and the paras
-        # branch build it that way), so a selection lookup is O(selected), not a
-        # whole-book scan.  The scan showed up as the residual per-batch growth
-        # (1k 0.76 ms -> 10k 2.0 ms) whenever the committed batch touched the
-        # current row.
-        rows = [self._all_rows[position] for position in sorted(indexes)
-                if 0 <= position < len(self._all_rows)]
+        rows = [self._rows_by_index[index] for index in sorted(indexes)
+                if index in self._rows_by_index]
         if not rows:
             self.word_selection_label.setText("")
             return
@@ -6520,6 +6582,8 @@ class WorkbenchView(QWidget):
     def _render_excluded(self) -> None:
         records = adapter.excluded_segments(self.job_id, self._state) \
             if self.job_id else []
+        self._excluded_by_index = {index: items[0] for index, items in
+                                   self._index_segment_records(records).items()}
         # 内容没变就**不动列表**：后台每 1 秒刷新一次，clear()+重建会让
         # ① 用户在这一栏里的选择被清掉（"恢复本段"随即失效），
         # ② 可访问性树的子元素每秒换一批身份——macOS 27 上外部 AX 扫描遍历时
@@ -6619,7 +6683,8 @@ class WorkbenchView(QWidget):
         self.includeRequested.emit(str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _render_segment_detail(self) -> None:
-        if not (0 <= self._current_index < len(self._all_rows)) or not self._rows:
+        row = self._rows_by_index.get(self._current_index)
+        if row is None or not self._rows:
             self.segment_status.set_status(i18n.tr('尚未选择段落'), "idle")
             self.attention_list.set_items([], [])
             self.attention_label.setVisible(False)
@@ -6645,12 +6710,7 @@ class WorkbenchView(QWidget):
             self.undo_structure_action.setEnabled(bool(undo.get("available")))
             self.structure_button.setEnabled(bool(undo.get("available")))
             return
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
-        if row is None:
-            return
-        position = next((index for index, item in enumerate(self._rows)
-                         if item.index == row.index), -1)
+        position = self._pos_by_index.get(row.index, -1)
         readonly = adapter.segment_is_readonly(self._state, row.index)
         editable = not row.excluded and not readonly
         self.target_edit.setReadOnly(readonly)
@@ -6694,22 +6754,15 @@ class WorkbenchView(QWidget):
         elif from_tm and not row.human_edited:
             self.segment_status.setText(self.segment_status.text() + " · "
                                         + i18n.tr('来自翻译记忆'))
-        reason = ""
-        for record in adapter.excluded_segments(self.job_id, self._state):
-            if record.get("segment_index") == row.index:
-                reason = str(record.get("reason") or "")
-                break
+        record = self._excluded_by_index.get(row.index) or {}
+        reason = str(record.get("reason") or "")
         self.fact_excluded.setText(i18n.tr("已排除") if row.excluded else i18n.tr("未排除"))
         if reason:
             self.fact_excluded.setText(i18n.tr('已排除（{v0}）', v0=reason))
-        pair = None
-        pairs = self._state.get("pairs") or []
-        if 0 <= row.index < len(pairs):
-            pair = pairs[row.index]
         # `core.translation_terms_for_pair` 的契约是 [(source, target, kind), …]，
         # 不是字典列表：按字典取键会直接抛 AttributeError（真实运行中已出现过）。
-        terms = adapter.core.translation_terms_for_pair(self._state, pair) \
-            if pair else []
+        terms = (adapter.core.translation_terms_for_pair(self._state, pair_now)
+                 if pair_now.get("glossary_entry_ids") else [])
         labels = []
         for item in terms[:6]:
             if isinstance(item, (tuple, list)) and len(item) >= 2:
@@ -6719,16 +6772,15 @@ class WorkbenchView(QWidget):
             else:
                 labels.append(str(item))
         self.fact_terms.setText("、".join(label for label in labels if label) or "—")
-        all_findings = [item for item in adapter.findings(self.job_id, self._state)
-                        if item.get("segment_index") == row.index]
+        all_findings = self._findings_by_segment.get(row.index, [])
         open_count = sum(1 for item in all_findings if not item.get("resolved"))
         resolved_count = len(all_findings) - open_count
         # 可处置的检查项用审校队列里的同一份（带 finding_id / 建议译文 / 能否决定），
         # 这样「保留译文」「采用建议」与审校页走同一条路径。
-        self._render_review()
-        queue = [item for item in self._review_items
-                 if item.get("kind") == "finding" and item.get("segment_index") == row.index]
-        decisions = adapter.segment_decisions(self._state, row.index)
+        queue = self._review_items_by_segment.get(row.index, [])
+        decisions = adapter.segment_decisions(
+            self._state, row.index, findings=all_findings,
+            source_quality_blocked=bool(self._source_flags_by_segment.get(row.index)))
         self.attention_list.set_items(queue, decisions, resolved_count)
         # 「需要注意」只在真的有项时出现：标题下写"没有需要注意的地方"是自相矛盾。
         attention = len(queue) + len(decisions)
@@ -6740,7 +6792,7 @@ class WorkbenchView(QWidget):
         analyzing = self._analyzing_index == row.index
         self.analyze_button.setEnabled(can_analyze and not analyzing)
         self.analyze_button.setText(i18n.tr('点评中…') if analyzing else i18n.tr('点评'))
-        terms = adapter.segment_terms(self._state, row.index)
+        terms = adapter.segment_terms(self._state, row.index, glossary=self._segment_glossary)
         self.terms_panel.set_current_source(row.source)
         self.term_list.set_terms(terms, self._document_term_counts(terms),
                                   editable=self._task_started())
@@ -6759,12 +6811,7 @@ class WorkbenchView(QWidget):
 
     # ================= 选择 / 编辑器 =================
     def _position_of_loaded_segment(self) -> int | None:
-        if not self._loaded_uid:
-            return None
-        for position, row in enumerate(self._rows):
-            if row.segment_uid == self._loaded_uid:
-                return position
-        return None
+        return self._pos_by_uid.get(self._loaded_uid) if self._loaded_uid else None
 
     def _row_reclicked(self, position: int) -> None:
         """点在同一行上也要重新定位（#83）：选中没变，Qt 不会发 currentCellChanged。
@@ -6777,7 +6824,15 @@ class WorkbenchView(QWidget):
         if self.source_open():
             self._pdf_follow.start()
 
-    def _row_selected(self, position: int) -> None:
+    def _row_selected(self, position: int, *, force: bool = False) -> None:
+        if 0 <= position < len(self._rows):
+            row = self._rows[position]
+            key = (self.job_id, row.segment_uid or row.index, self._selection_version, position)
+            if key == self._selected_key and not force:
+                return
+            self._selected_key = key
+        else:
+            self._selected_key = None
         # Restore the target's visible position after the previous editor row
         # regains its natural height AND the new editor loads its actual text.
         # Natural rows already show all text (P3b); animating their text layout
@@ -7145,8 +7200,7 @@ class WorkbenchView(QWidget):
 
     def _sync_inline_footer(self) -> None:
         """改过（或有草稿）才出现保存条；没改时编辑框下面什么都没有。"""
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         has_draft = bool(row and row.has_draft)
         stale = bool(row and row.stale_draft)
         visible = bool(self._dirty or has_draft)
@@ -7167,8 +7221,7 @@ class WorkbenchView(QWidget):
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         if self._dirty or (row is not None and row.has_draft):
             self.save_and_next()
         else:
@@ -7181,11 +7234,8 @@ class WorkbenchView(QWidget):
         if not self._dirty or not self._loaded_uid or not self.job_id:
             return True
         text = self.target_edit.toPlainText()
-        committed = ""
-        for row in self._all_rows:
-            if row.segment_uid == self._loaded_uid:
-                committed = row.target
-                break
+        row = self._rows_by_uid.get(self._loaded_uid)
+        committed = row.target if row is not None else ""
         try:
             self.draftSaved.emit(self.job_id, self._loaded_uid, text)
             adapter.save_draft(self.job_id, self._loaded_uid, text, committed,
@@ -7212,12 +7262,22 @@ class WorkbenchView(QWidget):
         pre-save state) until :meth:`settle_saved` drops it.
         """
         self._pending_saved[index] = text
-        self._all_rows = [self._with_pending_save(row) for row in self._all_rows]
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._rows[position] = self._with_pending_save(row)
-                self._painted.pop(position, None)
-                self._paint_row(position, self._rows[position])
+        row = self._rows_by_index.get(index)
+        if row is None:
+            return
+        overlaid = self._with_pending_save(row)
+        self._rows_by_index[index] = overlaid
+        self._rows_by_uid[overlaid.segment_uid] = overlaid
+        if 0 <= index < len(self._all_rows) and self._all_rows[index].index == index:
+            self._all_rows[index] = overlaid
+        else:
+            self._reset_all_rows([overlaid if item.index == index else item
+                                  for item in self._all_rows])
+        position = self._pos_by_index.get(index)
+        if position is not None:
+            self._rows[position] = overlaid
+            self._painted.pop(position, None)
+            self._paint_row(position, overlaid)
 
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
@@ -7270,8 +7330,8 @@ class WorkbenchView(QWidget):
             return True
         if not self._loaded_uid:
             return False
-        return any(row.segment_uid == self._loaded_uid and row.has_draft
-                   for row in self._all_rows)
+        row = self._rows_by_uid.get(self._loaded_uid)
+        return bool(row and row.has_draft)
 
     def selected_indexes(self) -> list[int]:
         """Segment indexes currently selected in the grid, in grid order."""
@@ -7315,8 +7375,7 @@ class WorkbenchView(QWidget):
             self.view_source_button.setVisible(False)
         elif 0 <= self._current_index:
             self.selection_title.setText(i18n.tr('第 {v0} 段', v0=self._current_index + 1))
-            row = next((item for item in self._all_rows
-                        if item.index == self._current_index), None)
+            row = self._rows_by_index.get(self._current_index)
             if row is not None:
                 editable = not row.excluded and not adapter.segment_is_readonly(self._state, row.index)
                 self._sync_exclude_action(enabled=editable, excluded=bool(row.excluded))
@@ -7331,8 +7390,7 @@ class WorkbenchView(QWidget):
         """把原文放进编辑器（只改未提交内容，不写业务真值）。"""
         if self._current_index < 0 or adapter.segment_is_readonly(self._state, self._current_index):
             return
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         if row is None:
             return
         self.target_edit.setPlainText(row.source)
@@ -7351,19 +7409,17 @@ class WorkbenchView(QWidget):
         """
         if self._dirty and not force:
             return
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         if position < 0:
             return
         self._loaded_uid = ""
         self._dirty = False
-        self._row_selected(position)
+        self._row_selected(position, force=True)
 
     def _step(self, delta: int) -> None:
         if not self._rows:
             return
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         target = position + delta
         if 0 <= target < len(self._rows):
             self._select_only(target)
@@ -7489,9 +7545,11 @@ class WorkbenchView(QWidget):
         扩展多选模式下 ``selectRow`` 会**追加**到现有选区：逐段前进时选区越滚越大，
         右侧操作栏就会误以为用户多选了几段。
         """
-        self.segment_list.setCurrentCell(position, 0)
-        self.segment_list.clearSelection()
-        self.segment_list.selectRow(position)
+        flags = QItemSelectionModel.SelectionFlag
+        with QSignalBlocker(self.segment_list):
+            self.segment_list.setCurrentCell(position, 0, flags.ClearAndSelect | flags.Rows)
+        self._row_selected(position)
+        self._selection_changed()
 
     def _submit(self) -> None:
         if self._current_index < 0 or adapter.segment_is_readonly(self._state, self._current_index):
@@ -7516,8 +7574,7 @@ class WorkbenchView(QWidget):
         或仍有未解决的检查项。"""
         if not self._rows:
             return None
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         open_issues = {int(item["segment_index"])
                        for item in self._state.get("findings") or []
                        if isinstance(item, dict) and not item.get("resolved")
@@ -7541,11 +7598,11 @@ class WorkbenchView(QWidget):
         return len(self._rows)
 
     def select_segment(self, index: int) -> bool:
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._select_only(position)
-                return True
-        return False
+        position = self._pos_by_index.get(index)
+        if position is None:
+            return False
+        self._select_only(position)
+        return True
 
     def select_segments(self, indexes: list[int]) -> None:
         self.segment_list.clearSelection()
