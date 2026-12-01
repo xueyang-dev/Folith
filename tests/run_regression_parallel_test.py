@@ -17,8 +17,14 @@ sys.path.insert(0, str(REPO / "scripts"))
 import run_regression
 
 
-def test_default_process_env_is_unchanged(tmp_path):
-    """不开并行隔离时一个变量都不注入——串行与现有 CI 行为不变。"""
+def test_default_process_env_is_unchanged(tmp_path, monkeypatch):
+    """不开并行隔离时不*新增*重定向——串行与现有 CI 行为不变。
+
+    注意环境是继承的：如果外层（例如一次 `--isolate-qsettings` 的父 runner）已经设了
+    `FOLITH_QT_SETTINGS_DIR`，这里看到它是对的；不该出现的是「未开开关却改了指向」。
+    """
+    monkeypatch.delenv(run_regression.SETTINGS_DIR_ENV, raising=False)
+    monkeypatch.delenv(run_regression.ISOLATED_FLAG_ENV, raising=False)
     env = run_regression.process_env(tmp_path / "scratch", isolate_home=False,
                                      isolate_settings=False)
     assert env["TMPDIR"] == str(tmp_path / "scratch")

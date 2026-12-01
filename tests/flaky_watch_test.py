@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import textwrap
 from pathlib import Path
@@ -146,8 +147,13 @@ def test_docs_are_ignored_only_on_the_push_trigger():
 
 
 def test_the_full_runs_deselect_the_known_flakes():
+    """每个全量 job 都要 deselect：linux、windows，以及手动开关的 windows-parallel。"""
     workflow = _workflow("full-regression.yml")
-    assert workflow.count("--deselect-from tests/flaky_watch.txt") == 2  # linux + windows
+    assert workflow.count("--deselect-from tests/flaky_watch.txt") >= 2
+    segments = re.split(r"\n  (?=[A-Za-z])", workflow)
+    for job in ("linux", "windows", "windows-parallel"):
+        block = next((seg for seg in segments if seg.startswith(f"{job}:")), "")
+        assert "--deselect-from tests/flaky_watch.txt" in block, job
 
 
 def test_the_flaky_watch_job_never_gates():

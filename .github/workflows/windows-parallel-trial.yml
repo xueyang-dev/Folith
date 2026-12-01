@@ -63,7 +63,7 @@ jobs:
           start=$(date +%s)
           set +e
           if [ "${{ matrix.mode }}" = "parallel" ]; then
-            python scripts/run_regression.py -j 4 --isolate-qsettings \
+            python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 \
               --tsv "trial-${{ matrix.mode }}-${{ matrix.run }}.tsv" | tee trial.log
           else
             python scripts/run_regression.py \
