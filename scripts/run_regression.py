@@ -119,6 +119,39 @@ def load_flaky_watch(path: Path) -> dict[str, list[str]]:
     return mapping
 
 
+def process_env(scratch: Path, *, isolate_home: bool,
+                isolate_settings: bool) -> dict[str, str]:
+    """一个测试进程的环境变量。
+
+    `isolate_home`（并行时总是开）把 HOME / XDG 指向该进程的 scratch；Windows 上
+    `Path.home()` 看 `USERPROFILE`、Qt/Python 的缓存看 `APPDATA`/`LOCALAPPDATA`，
+    所以这几个一起改，只改 HOME 等于没隔离。
+
+    `isolate_settings`（`--isolate-qsettings`）再给一个私有的
+    `FOLITH_QT_SETTINGS_DIR`：产品里唯一构造 QSettings 的入口
+    `folith.qt.preferences.settings()` 认它并改用 IniFormat 文件——这是 Windows 全量
+    能按文件并行的前提（G-10）。
+    """
+    env = dict(os.environ, TMPDIR=str(scratch))
+    if isolate_home:
+        home = scratch / "home"
+        for sub in ("", ".config", ".local/share", ".cache"):
+            (home / sub).mkdir(parents=True, exist_ok=True)
+        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_DATA_HOME=str(home / ".local/share"),
+                   XDG_CACHE_HOME=str(home / ".cache"),
+                   USERPROFILE=str(home),
+                   APPDATA=str(home / "AppData" / "Roaming"),
+                   LOCALAPPDATA=str(home / "AppData" / "Local"),
+                   TEMP=str(scratch), TMP=str(scratch))
+    if isolate_settings:
+        settings_dir = scratch / "qsettings"
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        env[SETTINGS_DIR_ENV] = str(settings_dir)
+        env[ISOLATED_FLAG_ENV] = "1"
+    return env
+
+
 def _classify(path: Path) -> str:
     """按文件内容分类，避免把文件名写死。"""
     src = path.read_text(encoding="utf-8", errors="replace")
@@ -294,25 +327,8 @@ def main() -> int:
         name = path.name + label
         scratch = scratch_root / (path.stem + label.replace("/", "of"))
         scratch.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, TMPDIR=str(scratch))
-        if isolate_home:
-            home = scratch / "home"
-            for sub in ("", ".config", ".local/share", ".cache"):
-                (home / sub).mkdir(parents=True, exist_ok=True)
-            env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-                       XDG_DATA_HOME=str(home / ".local/share"),
-                       XDG_CACHE_HOME=str(home / ".cache"))
-            # Windows 上 Path.home() 看 USERPROFILE，Qt/Python 的缓存还会看 APPDATA 与
-            # LOCALAPPDATA；只改 HOME 在 Windows 上等于没隔离。
-            env.update(USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
-                       LOCALAPPDATA=str(home / "AppData" / "Local"))
-            for name in ("TEMP", "TMP"):
-                env[name] = str(scratch)
-        if isolate_settings:
-            settings_dir = scratch / "qsettings"
-            settings_dir.mkdir(parents=True, exist_ok=True)
-            env[SETTINGS_DIR_ENV] = str(settings_dir)
-            env[ISOLATED_FLAG_ENV] = "1"
+        env = process_env(scratch, isolate_home=isolate_home,
+                          isolate_settings=isolate_settings)
         rel = path.relative_to(ROOT).as_posix()
         if only is not None:
             nodes = only.get(rel)

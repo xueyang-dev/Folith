@@ -1,8 +1,12 @@
-"""G-10：Windows/macOS 上按文件并行时，QSettings 与家目录必须按进程隔离。"""
+"""G-10：Windows/macOS 上按文件并行时，QSettings 与家目录必须按进程隔离。
+
+这里只测 `run_regression.process_env()`（纯函数）与两件事实：非 Linux 上并行必须显式
+开开关、产品侧 QSettings 的入口认那个变量。**不要在测试里嵌套调用 `main()`**：那会在
+全量回归里再起一层 runner，慢且会被外层隔离环境干扰（第一次试跑就是这么红的）。
+"""
 from __future__ import annotations
 
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -13,70 +17,48 @@ sys.path.insert(0, str(REPO / "scripts"))
 import run_regression
 
 
-def _probe_tests(tmp_path: Path, shared: Path) -> Path:
-    """两个测试文件，各自把「自己看到的 QSettings 目录」写进同一个共享文件。"""
-    tests_dir = tmp_path / "tests"
-    tests_dir.mkdir()
-    for name in ("isolation_a_test.py", "isolation_b_test.py"):
-        (tests_dir / name).write_text(textwrap.dedent(f"""\
-            import os
-            from pathlib import Path
+def test_default_process_env_is_unchanged(tmp_path):
+    """不开并行隔离时一个变量都不注入——串行与现有 CI 行为不变。"""
+    env = run_regression.process_env(tmp_path / "scratch", isolate_home=False,
+                                     isolate_settings=False)
+    assert env["TMPDIR"] == str(tmp_path / "scratch")
+    assert run_regression.SETTINGS_DIR_ENV not in env
+    assert run_regression.ISOLATED_FLAG_ENV not in env
 
 
-            def test_settings_dir_is_private():
-                value = os.environ.get("{run_regression.SETTINGS_DIR_ENV}")
-                assert value, "并行进程必须在私有 QSettings 目录里跑"
-                assert Path(value).is_dir()
-                with open({str(shared)!r}, "a", encoding="utf-8") as handle:
-                    handle.write(value + "\\n")
-                assert os.environ.get("{run_regression.ISOLATED_FLAG_ENV}") == "1"
-            """), encoding="utf-8")
-    return tests_dir
+def test_isolation_gives_each_process_a_private_settings_dir(tmp_path):
+    first = run_regression.process_env(tmp_path / "a", isolate_home=False,
+                                       isolate_settings=True)
+    second = run_regression.process_env(tmp_path / "b", isolate_home=False,
+                                        isolate_settings=True)
+    for env in (first, second):
+        directory = Path(env[run_regression.SETTINGS_DIR_ENV])
+        assert directory.is_dir(), "settings 目录必须预先建好"
+        assert env[run_regression.ISOLATED_FLAG_ENV] == "1"
+    assert first[run_regression.SETTINGS_DIR_ENV] != second[run_regression.SETTINGS_DIR_ENV]
+
+
+def test_isolation_also_redirects_the_home_style_variables(tmp_path):
+    """Windows 上 `Path.home()` 看 USERPROFILE、Qt 缓存看 APPDATA/LOCALAPPDATA。"""
+    env = run_regression.process_env(tmp_path / "s", isolate_home=True,
+                                     isolate_settings=True)
+    scratch = str(tmp_path / "s")
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        assert env[name].startswith(scratch), name
+    assert Path(env["HOME"]).is_dir()
 
 
 def test_parallel_on_non_linux_requires_the_isolation_switch(tmp_path, monkeypatch, capsys):
     if sys.platform.startswith("linux"):
         pytest.skip("Linux 上 --jobs 一直可用，不需要开关")
-    monkeypatch.setattr(run_regression, "TESTS", tmp_path / "tests")
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "x_test.py").write_text("def test_x():\n    assert True\n")
-    monkeypatch.setattr(sys, "argv", ["run_regression.py", "-j", "2", "-k", "x_test"])
-    assert run_regression.main() == 2
-    assert "--isolate-qsettings" in capsys.readouterr().err
-
-
-def test_each_parallel_process_gets_its_own_settings_dir(tmp_path, monkeypatch):
-    shared = tmp_path / "seen.txt"
-    tests_dir = _probe_tests(tmp_path, shared)
-    monkeypatch.setattr(run_regression, "ROOT", tmp_path)
-    monkeypatch.setattr(run_regression, "TESTS", tests_dir)
-    monkeypatch.setattr(run_regression, "LOGS", tmp_path / ".regression-logs")
-    monkeypatch.setattr(sys, "argv", ["run_regression.py", "-j", "2",
-                                      "--isolate-qsettings", "-k", "isolation_"])
-    # Linux 上 -j 2 本来就允许；其它平台加了开关也允许。
-    assert run_regression.main() == 0
-    seen = [line for line in shared.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(seen) == 2
-    assert len(set(seen)) == 2, "两个进程必须拿到不同的 QSettings 目录"
-
-
-def test_the_isolation_switch_is_off_by_default(tmp_path, monkeypatch):
-    """不开开关时不注入 FOLITH_QT_SETTINGS_DIR（串行/现有 CI 行为不变）。"""
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
-    (tests_dir / "solo_test.py").write_text(textwrap.dedent(f"""\
-        import os
-
-
-        def test_env_is_absent():
-            assert "{run_regression.SETTINGS_DIR_ENV}" not in os.environ
-            assert "{run_regression.ISOLATED_FLAG_ENV}" not in os.environ
-        """), encoding="utf-8")
-    monkeypatch.setattr(run_regression, "ROOT", tmp_path)
+    (tests_dir / "x_test.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
     monkeypatch.setattr(run_regression, "TESTS", tests_dir)
-    monkeypatch.setattr(run_regression, "LOGS", tmp_path / ".regression-logs")
-    monkeypatch.setattr(sys, "argv", ["run_regression.py", "-k", "solo_test"])
-    assert run_regression.main() == 0
+    monkeypatch.setattr(sys, "argv", ["run_regression.py", "-j", "2", "-k", "x_test"])
+    # 不带开关时在跑任何测试之前就拒绝，退出码 2。
+    assert run_regression.main() == 2
+    assert "--isolate-qsettings" in capsys.readouterr().err
 
 
 def test_the_product_preferences_follow_the_redirect(tmp_path, monkeypatch):
