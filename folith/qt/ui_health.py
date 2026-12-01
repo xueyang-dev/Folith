@@ -18,6 +18,7 @@ from PySide6.QtCore import QTimer, qVersion
 from folith.desktop.ui_watchdog import TIMEOUT_SECONDS, _write_report, _now
 from folith.qt.jank_monitor import (
     JankMonitor,
+    gui_stack_getter,
     jank_monitor_enabled,
     other_threads_getter,
 )
@@ -84,6 +85,7 @@ class UiHealthMonitor:
         if self.jank is not None:
             return self.jank
         monitor = JankMonitor(enabled=jank_monitor_enabled(),
+                                  stack_getter=gui_stack_getter(),
                                   threads_getter=other_threads_getter())
         try:
             monitor.start()
