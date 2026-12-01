@@ -177,9 +177,12 @@ jobs:
       - name: Run the complete Windows regression in parallel
         # --isolate-qsettings：每个测试进程一个私有 FOLITH_QT_SETTINGS_DIR
         # （产品里唯一构造 QSettings 的入口认它）+ HOME/USERPROFILE/APPDATA/TEMP 重定向。
+        # 实测（G-10，同一提交）：串行 64m25s / 72m50s → 并行 32m46s / 44m30s，
+        # 两次都 7160 用例全绿。qt_client_window_test.py 在 4 进程下仍是长尾（一次
+        # 1477s），--file-timeout 2400 兜住；额外加 --split 切片没有再变快
+        # （33m30s / 41m50s），所以这里保持最简单的命令。
         run: |
           python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 \
-            --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 \
             --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
       - name: Upload regression diagnostics
         if: always()
