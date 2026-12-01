@@ -25,8 +25,10 @@
     python scripts/release_preflight.py                 # 以 HEAD 为基准
     python scripts/release_preflight.py --ref v0.4.0    # 以某个 tag 为基准（发布时推荐）
     python scripts/release_preflight.py --quiet         # 只输出失败项
+    python scripts/release_preflight.py --version 0.8.5 # 发布前只读预检（版本/G-UV/说明数字/里程碑/main）
 
 退出码：全部通过 0，有 FAIL 为 1（ref 不存在也算 FAIL）。WARN 不影响退出码。
+`--version` 模式：0 = 没有 FAIL，1 = 至少一项 FAIL，2 = 版本号格式不对。
 
 注意：本脚本**不做** commit / tag / push。形成可发布的 commit 与 tag 是人的决定，
 因为它需要判断哪些改动属于同一个发布单元（工作区可能同时存在多条工作流）。
@@ -415,7 +417,7 @@ def _is_generated(rel: str) -> bool:
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="发布卫生预检（只读）")
     parser.add_argument("--dist", type=Path, default=DIST, help="构建产物目录")
     parser.add_argument("--quiet", action="store_true", help="只输出失败项")
@@ -424,7 +426,37 @@ def main() -> int:
         default="HEAD",
         help="产物比对的基准 revision（默认 HEAD；发布时建议显式给 tag，如 --ref v0.4.0）",
     )
-    args = parser.parse_args()
+    parser.add_argument("--version", default=None,
+                        help="发布前版本预检（如 --version 0.8.5）；只读，不打包不发布")
+    parser.add_argument("--plan", type=Path,
+                        default=ROOT / "docs" / "worker-prompts" / "0.8.5-plan.md",
+                        help="G-UV 计划文件（默认 docs/worker-prompts/0.8.5-plan.md）")
+    parser.add_argument("--notes", type=Path,
+                        default=ROOT / "docs" / "release" / "0.8.5-notes-draft.md",
+                        help="发布说明草稿")
+    parser.add_argument("--evidence-dir", type=Path,
+                        default=ROOT / "docs" / "evidence",
+                        help="证据目录")
+    parser.add_argument("--gh", default="gh",
+                        help="gh 可执行文件（默认 gh）")
+    args = parser.parse_args(argv)
+
+    if args.version:
+        try:
+            from release_version_preflight import run as run_version_preflight
+        except ImportError:  # imported as scripts.release_preflight in tests
+            from scripts.release_version_preflight import run as run_version_preflight
+
+        return run_version_preflight(
+            args.version,
+            root=ROOT,
+            plan=args.plan,
+            notes=args.notes,
+            evidence_dir=args.evidence_dir,
+            gh_executable=args.gh,
+            quiet=args.quiet,
+        )
+
     globals()["DIST"] = args.dist.resolve()
 
     if _git("rev-parse", "--verify", args.ref).returncode != 0:
