@@ -137,9 +137,12 @@ hiddenimports = [
     "folith.qt.workers",
     "folith.qt.bootstrap",
     "folith.qt.branding",
-    # Loaded dynamically by the core's optional paths.
+    # Loaded dynamically by the core's optional paths (#659: these six are
+    # imported on first real use, so PyInstaller must still bundle them).
     "pymupdf",
     "fitz",
+    "pandas",
+    "numpy",
     "docx",
     "openpyxl",
     "xlsxwriter",
