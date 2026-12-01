@@ -72,8 +72,8 @@ def _coverage_copy(readiness: Mapping[str, Any], blocking: int = 0) -> tuple[str
     breakdown = _skip_reason_breakdown(readiness.get("skipped_reason_counts") or {})
     if coverage == "skipped":
         return (
-            f"{skipped} 段未执行本轮独立语义审校（按策略跳过）",
-            (f"按策略跳过：{breakdown}。这些段落没有独立审校结论，"
+            f"{skipped} 段未送审（只把有风险信号的批次送独立审校）",
+            (f"只把有风险信号的批次送独立审校：{breakdown}。其余段落没有独立审校结论，"
              "不等于审校通过；现有交付门禁保持不变。"),
             "warning",
         )
@@ -81,7 +81,7 @@ def _coverage_copy(readiness: Mapping[str, Any], blocking: int = 0) -> tuple[str
         return (
             "部分译文未执行独立语义审校",
             (f"{reviewed} / {total} 段已完成独立审校，"
-             f"{skipped} 段未执行本轮独立语义审校（按策略跳过：{breakdown}）。"),
+             f"{skipped} 段未送审（只把有风险信号的批次送独立审校：{breakdown}）。"),
             "warning",
         )
     return label, detail, tone
@@ -836,7 +836,7 @@ def _delivery_copy(readiness: Mapping[str, Any], counts: Mapping[str, int]) -> D
     if readiness.get("ready") and skipped:
         return {
             "title": "可以准备交付（审校覆盖不完整）",
-            "detail": (f"{skipped} 段未执行本轮独立语义审校（按策略跳过）。"
+            "detail": (f"{skipped} 段未送审（只把有风险信号的批次送独立审校）。"
                        "现有交付门禁允许继续准备交付。"),
             "tone": "warning",
         }
