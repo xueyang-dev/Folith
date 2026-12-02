@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from tests.project_language_fixture import build  # noqa: E402
@@ -282,14 +284,16 @@ def test_candidate_rows_match_per_candidate_context(env):  # noqa: F811
 # ---------------------------------------------------------------------------
 # A3: read-only state view must not pickle-copy a cached 30 MB state.
 # ---------------------------------------------------------------------------
-def test_state_view_of_cached_job_never_isolated_copies(env, monkeypatch) -> None:  # noqa: F811
+@pytest.mark.parametrize("warm", [False, True])
+def test_state_view_never_isolated_copies(env, monkeypatch, warm) -> None:  # noqa: F811
     from folith.storage import job_repository as repo
 
     core = env["core"]
     state = core.new_job_state("view.docx")
     state["pairs"] = [{"source": "a", "target": "b"}]
     core.save_job_state("view-job", state)
-    assert core.load_job_state("view-job") is not None  # warm the state cache
+    if warm:
+        assert core.load_job_state("view-job") is not None
 
     calls: list[str] = []
     real_copy = repo._isolated_copy
@@ -298,7 +302,12 @@ def test_state_view_of_cached_job_never_isolated_copies(env, monkeypatch) -> Non
 
     view = repo.load_job_state_view("view-job", ("filename", "pairs"), output_dir=None)
     assert view is not None and view["filename"] == "view.docx"
-    assert calls == [], "a cached view must not pickle-copy the whole state"
+    assert calls == [], "views must not pickle-copy the whole state"
+    view["filename"] = "private"
+    mutable = core.load_job_state("view-job")
+    assert mutable["filename"] == "view.docx"
+    mutable["pairs"][0]["target"] = "private"
+    assert view["pairs"][0]["target"] == "b"
 
 
 def test_state_view_shares_nested_objects_with_cache(env) -> None:  # noqa: F811

@@ -2,6 +2,7 @@
 PySide6>=6.11
 cryptography>=43
 packaging>=24
+orjson>=3.11,<4
 # 2.x changed PDF text extraction/placement behavior; 1.28.2 is the release-tested
 # series used by the frozen Windows/macOS candidates.
 PyMuPDF>=1.24,<2

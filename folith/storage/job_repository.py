@@ -4,7 +4,7 @@ Architectural guarantees:
 1. `state.json` remains the single authoritative ground truth.
 2. `load_job_state` employs a file signature cache (mtime_ns, size) to eliminate
    expensive repeated disk parsing and migration while auto-invalidating on atomic replace.
-3. Cache returns deep-copied snapshots to prevent caller mutations from polluting the cache.
+3. Mutable callers get isolated snapshots. Read-only projections borrow cache data.
 4. `summary.json` is a lightweight derived read model written ONLY during mutation paths.
 5. The read path has strictly NO write side-effects: missing summaries fall back to
    loading state without creating or touching files on disk.
@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import profiler
-from folith.storage import state_journal
-from folith.storage.atomic_file import read_shared_text, replace_file, stat_shared
+from folith.storage import json_codec, state_journal
+from folith.storage.atomic_file import read_shared_bytes, replace_file, stat_shared
 
 # Cache mapping (job_id, mtime_ns, file_size, journal_mtime_ns, journal_size)
 # -> normalized state dict.  The journal is part of the signature because a
@@ -56,18 +56,7 @@ _SNAPSHOT_REVISIONS = collections.OrderedDict()
 _DIR_READY: set = set()
 _DIR_READY_LOCK = threading.Lock()
 
-# Serializer for the authoritative snapshot and the derived summary.
-# ``indent=2`` is presentation, not data: the compact encoder emits the same
-# keys, values, ordering and Unicode escaping with fewer bytes, which is what
-# the write path actually pays for.  Measured in
-# ``scripts/persistence_serializer_benchmark.py``.
-#
-# Public because the project translation memory (written by ``core.save_tm``)
-# is the same kind of artifact read back with ``json.loads``; sharing one
-# definition keeps the two writers from drifting apart.
-COMPACT_JSON = {"ensure_ascii": False, "separators": (",", ":")}
-
-_COMPACT_JSON = COMPACT_JSON
+COMPACT_JSON = json_codec.COMPACT_JSON
 
 _STATS = {
     "cache_hits": 0,
@@ -161,46 +150,49 @@ def get_job_summary_path(job_id: str, output_dir: Optional[Path] = None) -> Path
 _COOPERATIVE_CHUNK = 256
 
 
-def _encode_part(value: Any, depth: int) -> List[str]:
-    """JSON text of ``value`` as pieces, yielding the GIL between large pieces."""
+def _encode_part(value: Any, depth: int, cooperate: bool) -> List[bytes]:
+    """Encode key groups and list slices so long worker saves yield the GIL."""
     if depth > 0 and isinstance(value, dict) and len(value) > 1:
-        pieces = ["{"]
+        pieces = [b"{"]
         for position, (key, item) in enumerate(value.items()):
             if position:
-                pieces.append(",")
-            # The stdlib encodes the key (including non-str keys) and separator.
-            head = json.dumps({key: None}, **_COMPACT_JSON)
-            pieces.append(head[1:-5])  # '"key":'  (strip "{" and "null}")
-            pieces.extend(_encode_part(item, depth - 1))
-        pieces.append("}")
+                pieces.append(b",")
+            # The stdlib preserves the conversion of JSON-compatible non-str keys.
+            head = json.dumps({key: None}, **COMPACT_JSON).encode("utf-8")
+            pieces.append(head[1:-5])  # '"key":' (strip "{" and "null}")
+            pieces.extend(_encode_part(item, depth - 1, cooperate))
+        pieces.append(b"}")
         return pieces
     if depth > 0 and isinstance(value, list) and len(value) > _COOPERATIVE_CHUNK:
-        pieces = ["["]
+        pieces = [b"["]
         for start in range(0, len(value), _COOPERATIVE_CHUNK):
             if start:
-                pieces.append(",")
-            pieces.append(json.dumps(value[start:start + _COOPERATIVE_CHUNK],
-                                     **_COMPACT_JSON)[1:-1])
-            time.sleep(0)  # let the GUI thread run between slices
-        pieces.append("]")
+                pieces.append(b",")
+            pieces.append(json_codec.dumps(value[start:start + _COOPERATIVE_CHUNK])[1:-1])
+            if cooperate:
+                time.sleep(0)
+        pieces.append(b"]")
         return pieces
-    text = json.dumps(value, **_COMPACT_JSON)
-    time.sleep(0)
-    return [text]
+    encoded = json_codec.dumps(value)
+    if cooperate:
+        time.sleep(0)
+    return [encoded]
+
+
+def encode_state_bytes(state: Dict[str, Any]) -> bytes:
+    """Write the same compact JSON schema and values, with legacy fallback.
+
+    Both encoders hold the GIL. Short pieces keep worker saves cooperative and
+    limit a fallback (such as a legacy NaN) to the affected piece.
+    """
+    cooperate = threading.current_thread() is not threading.main_thread()
+    if not isinstance(state, dict) or (not cooperate and json_codec.orjson is None):
+        return json_codec.dumps(state)
+    return b"".join(_encode_part(state, depth=2, cooperate=cooperate))
 
 
 def encode_state(state: Dict[str, Any]) -> str:
-    """``json.dumps(state, **COMPACT_JSON)``, byte for byte.
-
-    The C encoder never releases the GIL, so dumping a book-length state (tens of
-    MB) on a worker thread froze the GUI thread for the whole encode, during
-    every pipeline snapshot and every saved edit.  Off the main thread the state
-    is encoded in pieces (top-level and second-level keys, long lists in slices)
-    with a GIL release between them; the output is identical.
-    """
-    if threading.current_thread() is threading.main_thread() or not isinstance(state, dict):
-        return json.dumps(state, **_COMPACT_JSON)
-    return "".join(_encode_part(state, depth=2))
+    return encode_state_bytes(state).decode("utf-8")
 
 
 def _isolated_copy(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -303,30 +295,25 @@ def snapshot_revision(job_id: str, output_dir: Optional[Path] = None) -> Optiona
             if key[:3] == signature and metadata and metadata[0] == str(path.absolute()):
                 return int(state.get("snapshot_revision") or 0)
     with profiler.span("snapshot_revision_read", job_id=job_id):
-        raw = json.loads(read_shared_text(path))
+        raw = json_codec.loads(read_shared_bytes(path), utf8_only=True)
     return int(raw.get("snapshot_revision") or 0)
 
 
-def load_job_state_view(job_id: str, keys, output_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-    """Return a read-only projection of the cached state (#514/A3).
+def load_job_state_view(
+    job_id: str, keys=None, output_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Borrow a read-only projection of one snapshot. Omit keys for the whole view.
 
-    Unlike :func:`load_job_state_cached` this never pickle-round-trips a
-    30 MB state: it copies only the requested top-level keys.  Callers must not
-    mutate nested values -- the returned lists/dicts are shared with the cached
-    canonical state.  Use this only for read-only consumers (project digests,
-    the home list); every write path must keep using the isolated copy.
+    The outer dict is private. Nested values are shared with the canonical
+    snapshot, so only readers that neither mutate nor expose those values may
+    use this API. Writers and callers returning mutable state use the isolated
+    loader. Both paths observe the same signature and journal replay.
     """
-    signature = state_signature(job_id, output_dir=output_dir)
-    if signature is not None:
-        with _STATE_CACHE_LOCK:
-            cached = _STATE_CACHE.get(signature)
-            if isinstance(cached, dict):
-                return {key: cached[key] for key in keys if key in cached}
-    # Cold path: fall back to the normal loader (one isolated copy).
-    state = load_job_state_cached(job_id, output_dir=output_dir)
-    if not isinstance(state, dict):
-        return None
-    return {key: state[key] for key in keys if key in state}
+    with _STATE_CACHE_LOCK:
+        state = _load_job_state(job_id, output_dir, force_reload=False)
+        if state is None:
+            return None
+        return dict(state) if keys is None else {key: state[key] for key in keys if key in state}
 
 
 def load_job_state_cached(
@@ -342,10 +329,11 @@ def load_job_state_cached(
     # The GUI poll and worker callbacks can load/invalidate concurrently. Keep
     # the state and its byte offset paired throughout an incremental load.
     with _STATE_CACHE_LOCK:
-        return _load_job_state_cached(job_id, output_dir, force_reload)
+        state = _load_job_state(job_id, output_dir, force_reload)
+        return None if state is None else _isolated_copy(state)
 
 
-def _load_job_state_cached(job_id, output_dir, force_reload):
+def _load_job_state(job_id, output_dir, force_reload):
     p = get_job_state_path(job_id, output_dir=output_dir)
     signature = state_signature(job_id, output_dir=output_dir)
     if signature is None:
@@ -366,7 +354,7 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
         profiler.count("load_job_state_cache_hit")
         # Move to end for LRU
         _STATE_CACHE.move_to_end(signature)
-        return _isolated_copy(_STATE_CACHE[signature])
+        return _STATE_CACHE[signature]
 
     _STATS["cache_misses"] += 1
     profiler.count("load_job_state_cache_miss")
@@ -394,7 +382,7 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
             _STATS["disk_reads"] += 1
             profiler.count("load_job_state_disk_read")
             try:
-                raw = json.loads(read_shared_text(p))
+                raw = json_codec.loads(read_shared_bytes(p), utf8_only=True)
             except Exception:
                 return None
             state = _delivery.normalize_state_findings(_state_migration.migrate_state(raw))
@@ -419,7 +407,7 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
             # This read happened without a usable journal signature, so no key
             # can describe it: caching it would hand the next caller a state
             # whose bounds were never established. Serve this one and move on.
-            return _isolated_copy(state)
+            return state
 
         # Store in LRU cache.  Only the newest signature of a job is worth
         # keeping: every save or journal append makes the older ones stale,
@@ -434,7 +422,7 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
         if not report["gap"]:
             _STATE_REPLAY[signature] = (path, identity, report["byte_offset"])
 
-        return _isolated_copy(state)
+        return state
 
 
 def save_job_state_atomic(
@@ -483,7 +471,7 @@ def save_job_state_atomic(
         # Encode once here and hand the bytes to the writer: the UTF-8 pass is
         # part of serialization, and doing it twice would be pure waste on a
         # multi-megabyte payload.
-        encoded = encode_state(state).encode("utf-8")
+        encoded = encode_state_bytes(state)
         sink.serialized(len(encoded))
     try:
         with _pprof.phase("state_file_write") as sink:
@@ -592,7 +580,7 @@ def _write_job_summary(job_id, summary, output_dir):
     from folith import persistence_profiler as _pprof
     d = _ensure_job_dir(_get_output_dir(output_dir), job_id)
     with _pprof.phase("summary_serialization") as sink:
-        encoded = json.dumps(summary, **_COMPACT_JSON).encode("utf-8")
+        encoded = json_codec.dumps(summary)
         sink.serialized(len(encoded))
     with _pprof.phase("summary_write") as sink:
         tmp = d / f"summary.json.{uuid.uuid4().hex}.tmp"
@@ -613,7 +601,7 @@ def load_job_summary(
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json_codec.loads(p.read_bytes(), utf8_only=True)
     except Exception:
         return None
 
@@ -636,7 +624,7 @@ def list_job_summaries(output_dir: Optional[Path] = None) -> List[Dict[str, Any]
         summary_path = d / "summary.json"
         if summary_path.is_file():
             try:
-                data = json.loads(summary_path.read_text(encoding="utf-8"))
+                data = json_codec.loads(summary_path.read_bytes(), utf8_only=True)
                 summaries.append(data)
                 profiler.count("summary_cache_hit")
                 continue
@@ -646,7 +634,7 @@ def list_job_summaries(output_dir: Optional[Path] = None) -> List[Dict[str, Any]
         # Fallback to state.json if summary.json missing (DO NOT WRITE TO DISK)
         state_path = d / "state.json"
         if state_path.is_file():
-            state = load_job_state_cached(job_id, output_dir=out)
+            state = load_job_state_view(job_id, output_dir=out)
             if state is not None:
                 summary = build_job_summary(job_id, state)
                 summaries.append(summary)
@@ -684,7 +672,7 @@ def read_runtime_view(
         if summary and summary.get("runtime_status"):
             status = summary.get("runtime_status")
         else:
-            state = load_job_state_cached(job_id, output_dir=output_dir)
+            state = load_job_state_view(job_id, output_dir=output_dir)
             if state:
                 status = "idle" if core._runtime_business_complete(state) else "idle_incomplete"
             else:

@@ -105,6 +105,7 @@ from folith import critical_path as _critical_path
 from folith.storage import job_repository as _job_repo
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
+from folith.storage import json_codec as _storage_json
 from folith import translation_target as _translation_target
 from folith import finalization as _finalization
 from folith import rendered_qa as _rendered_qa
@@ -4174,7 +4175,7 @@ def load_tm(project_id=None):
     p = tm_path(project_id)
     if p.is_file():
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = _storage_json.loads(p.read_bytes(), utf8_only=True)
         except Exception:
             return _TranslationMemory()
         return _TranslationMemory({k: v for k, v in raw.items()
@@ -4227,7 +4228,7 @@ def save_tm(tm, project_id=None):
         tmp = p.with_suffix(".json.tmp")
         try:
             with _persistence_profiler.phase("tm_json_serialization") as sink:
-                encoded = json.dumps(merged, **_job_repo.COMPACT_JSON).encode("utf-8")
+                encoded = _storage_json.dumps(merged)
                 sink.serialized(len(encoded))
             with _persistence_profiler.phase("tm_file_write") as sink:
                 _write_tm_bytes(tmp, encoded)
@@ -9488,7 +9489,7 @@ def get_job_runtime_status(job_id, state=None):
     persisted here; publishing is the job of
     :func:`publish_lost_runtime_state` and of the owners themselves.
     """
-    state = state if isinstance(state, dict) else load_job_state(job_id)
+    state = state if isinstance(state, dict) else _job_repo.load_job_state_view(job_id)
     runtime = load_runtime_state(job_id)
     failure = _workflow_errors.failure(job_id)
     if failure is not None and failure.reason == "disk_full":
@@ -9709,7 +9710,7 @@ def _active_connection_view(state):
 
 def build_job_runtime_view(job_id, state=None):
     """Canonical user-facing runtime view shared by every product surface."""
-    state = state if isinstance(state, dict) else load_job_state(job_id)
+    state = state if isinstance(state, dict) else _job_repo.load_job_state_view(job_id)
     runtime = get_job_runtime_status(job_id, state)
     status = runtime.get("status") or "idle_incomplete"
     if status == "idle" and not _runtime_business_complete(state):
@@ -15166,7 +15167,7 @@ def import_xliff_task(filename, file_bytes, *, project_id=None, target_lang=None
         staging = Path(tempfile.mkdtemp(prefix=".folith-xliff-", dir=OUTPUT_DIR.parent))
         try:
             (staging / "source.bin").write_bytes(payload)
-            (staging / "state.json").write_text(_job_repo.encode_state(state), encoding="utf-8")
+            (staging / "state.json").write_bytes(_job_repo.encode_state_bytes(state))
             os.rename(staging, destination)
         finally:
             if staging.exists():

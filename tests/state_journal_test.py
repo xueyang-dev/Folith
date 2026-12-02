@@ -994,6 +994,24 @@ def _replace_journal_with_a_larger_single_record(job_id: str, records) -> None:
     replacement.replace(path)
 
 
+def test_state_view_keeps_old_generation_when_the_journal_advances(temp_job_env):
+    job_id = "journal-view"
+    _seed(job_id, ["source"])
+    before = repo.load_job_state_view(job_id, ("pairs", "journal_cursor"))
+    assert before["pairs"] == []
+    journal.append_mutation(job_id, {
+        "schema": journal.JOURNAL_SCHEMA_VERSION,
+        "seq": 1,
+        "mutation": journal.MUTATION_TRANSLATION_BATCH,
+        "offset": 0,
+        "pairs": [{"source": "source", "target": "译文"}],
+    })
+    after = repo.load_job_state_view(job_id, ("pairs", "journal_cursor"))
+    assert before["pairs"] == []
+    assert after["journal_cursor"] == 1
+    assert after["pairs"][0]["target"] == "译文"
+
+
 def test_a_failed_journal_stat_never_serves_a_state_without_the_journal(
         temp_job_env, monkeypatch):
     """A journal we cannot stat is not an empty journal (#441).
