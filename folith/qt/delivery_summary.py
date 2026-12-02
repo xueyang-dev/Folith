@@ -30,6 +30,7 @@ class DeliverySummaryRow(QFrame):
         self.preset.setObjectName("rowTitle")
         self.detail = QLabel("")
         self.detail.setObjectName("rowValue")
+        self.detail.setWordWrap(True)
         self.detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.chevron = icons.IconLabel("chevron-down", 13, "text-muted", parent=self)
         self.chevron.setVisible(chevron)

@@ -3748,24 +3748,19 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.runner.submit(adapter.ask_about_segment, job_id, index, question, self.config,
                            on_done=done, on_error=failed, label="ask-agent")
 
-    def supplement_delivery(self, key: str) -> None:
-        """补生成一个当初没选的交付文件（例如电子书），冻结为新的交付版本。"""
+    def supplement_delivery(self, keys: list[str]) -> None:
+        """Add the selected outputs and freeze them together in one version."""
         job_id = self._current_job_id
-        if not job_id or not key:
+        if not job_id or not keys:
             return
-        item = next((entry for entry in adapter.supplementable_outputs(job_id)
-                     if entry["key"] == key), None)
-        if item is None:
-            return
-        title = i18n.tr(item["title"])
 
         def done(result) -> None:
-            self._notice(i18n.tr('已生成{v0}，交付更新为 v{v1}。',
-                                 v0=title, v1=result.get("version")), job_id=job_id)
+            self._notice(i18n.tr('交付已更新为 v{v0}。', v0=result.get("version")),
+                         job_id=job_id)
 
-        self._run_with_busy(i18n.tr('生成{v0}', v0=title),
+        self._run_with_busy(i18n.tr('补生成交付文件'),
                             i18n.tr('正在从已完成的译文生成，并冻结新的交付版本…'),
-                            adapter.add_delivery_outputs, job_id, [key], self.config,
+                            adapter.add_delivery_outputs, job_id, keys, self.config,
                             on_done=done)
 
     def export_copy(self) -> None:

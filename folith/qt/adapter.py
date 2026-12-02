@@ -4670,29 +4670,30 @@ def deliver(job_id: str, config: EngineConfig, *, note: str = "",
             "renderer_notes": renderer_notes}
 
 
-def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
-    """翻译完成后还能补生成、但这份任务还没选的交付文件（「交付」页的补生成）。
-
-    只列翻译与资产两组：它们都由已保存的译文渲染，不需要重新翻译。研究类产物
-    依赖整次运行，不在这里出现；"标记术语与翻译难点"跟随任务的标注开关，也不列。
-    """
-    state = state if state is not None else load_state(job_id)
-    configured = (state or {}).get("delivery_config")
-    if not state or not state.get("p2_done") or not isinstance(configured, dict) \
-            or not configured:
-        return []
-    current = core.normalize_delivery_config(configured)
+def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
+    """Saved choices and formats that can be added using the existing translation."""
+    configured = state.get("delivery_config")
+    if not state.get("p2_done") or not isinstance(configured, dict) or not configured:
+        return None
+    current = core.normalize_delivery_config(
+        configured, enable_report=state.get("report_enabled", False),
+        enable_annotate=state.get("enable_annotate", False))
+    filename = state.get("filename", "")
+    source = core.load_source(job_id)
+    is_pdf = core.original_layout_pdf_applicable(filename, source)
+    is_docx = core.original_format_docx_applicable(filename, source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        core.original_layout_pdf_applicable(state.get("filename", ""),
-                                            core.load_source(job_id)),
-        core.original_format_docx_applicable(state.get("filename", ""),
-                                             core.load_source(job_id)))
-    return [{"key": str(item["key"]), "title": str(item["title"]),
-             "format": str(item.get("format") or ""),
-             "detail": str(item.get("detail") or "")}
-            for item in items
-            if not item.get("nested") and not current.get(str(item["key"]))]
+        is_pdf, is_docx)
+    offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
+               for item in items if not item.get("nested") and not current.get(item["key"])]
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+
+
+def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
+    """Files that can be added without changing what was already selected."""
+    view = delivery_supplement_view(job_id, state if state is not None else load_state(job_id) or {})
+    return view["offered"] if view else []
 
 
 def add_delivery_outputs(job_id: str, keys: list[str], config: EngineConfig) -> dict:
@@ -6298,6 +6299,21 @@ def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
             for key, config in _task_setup.STRATEGY_PRESETS.items()}
 
 
+def delivery_output_choices() -> dict:
+    """Shared catalogue for the two desktop output selectors."""
+    return {
+        "delivery_presets": [
+            {"key": key, "label": str(value["label"]),
+             "description": str(value["description"])}
+            for key, value in _task_setup.DELIVERY_PRESETS.items()],
+        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
+        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
+        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        "delivery_preset_configs": {
+            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
+    }
+
+
 def setup_choices() -> dict:
     """译前准备面板需要的目录（预设 / 交付项 / OCR / 项目 / 目标语言）。"""
     return {
@@ -6313,16 +6329,8 @@ def setup_choices() -> dict:
              "label": _task_setup.BATCH_PROFILE_LABELS.get(key, key),
              "hint": str(value.get("hint") or "")}
             for key, value in _task_setup.BATCH_PROFILES.items()],
-        "delivery_presets": [
-            {"key": key, "label": str(value["label"]),
-             "description": str(value["description"])}
-            for key, value in _task_setup.DELIVERY_PRESETS.items()],
-        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
-        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
-        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        **delivery_output_choices(),
         "research_strategy_presets": sorted(_task_setup.RESEARCH_STRATEGY_PRESETS),
-        "delivery_preset_configs": {
-            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
         "default_delivery": _task_setup.default_delivery_config(),
         "stemming_unit_options": [("按句", "sentence"), ("按段", "paragraph")],
         "ocr_languages": ocr_language_choices(),
