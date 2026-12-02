@@ -640,8 +640,7 @@ def test_delivery_changes_do_not_touch_the_translation_settings(data_env, qt_app
         qt_app.processEvents()
         strategy_before = dict(panel.payload()["strategy"])
 
-        panel.delivery_seg.set_value("complete")
-        panel._on_delivery_preset("complete")
+        panel.delivery_seg.button("complete").click()
         qt_app.processEvents()
 
         assert panel.mode_selector.value() == "标准"
@@ -797,8 +796,13 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
         for key in panel.mode_selector.options():
             button = panel.mode_selector.button(key)
             assert button.width() >= button.minimumWidth(), key
-        # 交付卡片的两列在窄窗下仍要等宽（被压成不等宽 = 某一列藏了固定宽度）。
-        assert abs(panel.translation_group.width() - panel.asset_group.width()) <= 2
+        panel.delivery_section.button.setChecked(True)
+        qt_app.processEvents()
+        assert panel.scroll.horizontalScrollBar().maximum() == 0
+        assert panel.translation_group.width() == panel.asset_group.width()
+        for chip in panel.delivery_selector.buttons.values():
+            if chip.isVisible():
+                assert chip.width() >= chip.minimumSizeHint().width()
     finally:
         scroll.close()
 
@@ -1333,8 +1337,7 @@ def test_the_delivery_summary_tracks_the_selection(data_env, qt_app):
         assert panel.delivery_summary.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1", \
             panel.delivery_summary.text()
 
-        panel.delivery_seg.set_value("compact")
-        panel._on_delivery_preset("compact")
+        panel.delivery_seg.button("compact").click()
         qt_app.processEvents()
         assert panel.delivery_summary.text() == "将生成 1 个文件 · DOCX ×1", \
             panel.delivery_summary.text()

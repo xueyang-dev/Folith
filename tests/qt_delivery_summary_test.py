@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
-from PySide6.QtWidgets import QApplication  # noqa: E402, F401
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -75,3 +75,166 @@ def test_unknown_delivery_preset_is_labelled_custom(qapp):
     panel.delivery_seg.value = lambda: "unknown-key"
     panel._sync_delivery_summary()
     assert panel.delivery_summary_row.preset.text() == "自定义"
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("source_type", ["docx", "scan"])
+def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatch, theme, source_type):
+    import time
+
+    from PySide6.QtCore import QPoint, QRect
+
+    import core
+    from folith.desktop.paths import resolve_paths
+    from folith.qt import adapter, style
+    from folith.qt.selftest import open_job_and_wait
+    from folith.qt.window import MainWindow
+    from tests.qt_workers import drain_job_workers
+
+    data = tmp_path / "jobs"
+    for key in ("FOLITH_OUTPUT_DIR", "FOLITH_DESKTOP_DATA_DIR"):
+        monkeypatch.setenv(key, str(data))
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("FOLITH_SKIP_ONBOARDING", "1")
+    monkeypatch.setattr(core, "OUTPUT_DIR", data)
+    if source_type == "docx":
+        from docx import Document
+
+        source = tmp_path / "Chapter One.docx"
+        doc = Document()
+        doc.add_paragraph("Chapter One. Opening paragraph.")
+        doc.save(source)
+    else:
+        import pymupdf
+
+        source = tmp_path / "44-page scan.pdf"
+        # Raster-only pages have no selectable text layer.
+        pixmap = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 64, 64), False)
+        pixmap.clear_with(220)
+        with pymupdf.open() as doc:
+            image = 0
+            for _ in range(44):
+                page = doc.new_page()
+                image = (page.insert_image(page.rect, xref=image) if image
+                         else page.insert_image(page.rect, pixmap=pixmap))
+            doc.save(source)
+
+    config = adapter.EngineConfig(provider="自定义中转站", model="stub-model",
+                                  api_key="stub-key", target_lang="English")
+    job = adapter.import_documents([source], config)[0].job_id
+    window = MainWindow(config, resolve_paths(), None)
+    previous_theme = style.current_theme()
+    style.apply_theme(qapp, theme)
+    window.resize(1280, 800)
+    window.show()
+    try:
+        open_job_and_wait(window, job)
+        workbench = window.workbench
+        panel = workbench.setup_panel
+        assert workbench.setup_page.isVisible()
+        assert not workbench.translation_split.isVisible()
+        for section in (panel.source_section.section, panel.doc_section, panel.delivery_section,
+                        panel.advanced_section):
+            assert not section.button.isChecked()
+
+        deadline = time.monotonic() + 10
+        while not panel.source_size() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert panel.overview.mode_label.text()
+        assert panel.overview.estimate_label.text()
+        assert panel.overview.outputs_label.text() == "将生成 3 个文件"
+
+        def bounds(widget, ancestor):
+            return QRect(widget.mapTo(ancestor, QPoint()), widget.size())
+
+        viewport = panel.scroll.viewport()
+        for width, height in ((1280, 800), (1366, 768)):
+            window.resize(width, height)
+            qapp.processEvents()
+            assert window.size().toTuple() == (width, height)
+            assert panel.body.height() <= viewport.height()
+            assert panel.scroll.verticalScrollBar().maximum() == 0
+            for control in (panel.source_box, panel.target_box, panel.mode_selector,
+                            panel.options_group, panel.delivery_section.button):
+                assert viewport.rect().contains(bounds(control, viewport))
+            assert panel.start_button.isVisible()
+            assert window.rect().contains(bounds(panel.start_button, window))
+
+        window.resize(1000, 600)
+        panel.delivery_section.button.setChecked(True)
+        qapp.processEvents()
+        vertical = panel.scroll.verticalScrollBar()
+        assert vertical.maximum() > 0
+        assert panel.scroll.horizontalScrollBar().maximum() == 0
+        vertical.setValue(vertical.maximum())
+        qapp.processEvents()
+        group = panel.delivery_selector.groups["asset_items"]
+        assert viewport.rect().contains(bounds(group, viewport).bottomRight())
+        assert window.rect().contains(bounds(panel.start_button, window))
+    finally:
+        window.timer.stop()
+        window._closing_accepted = True
+        drain_job_workers(core)
+        window.close()
+        qapp.removeEventFilter(window)
+        window.deleteLater()
+        qapp.processEvents()
+        style.apply_theme(qapp, previous_theme)
+
+
+@pytest.mark.parametrize("source", ["pdf", "docx", "txt"])
+def test_setup_deliverable_rows_show_unavailable_reasons(qapp, source):
+    from folith.application.task_setup import DELIVERY_OUTPUT_KEYS
+    from folith.qt import adapter
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    panel.load({"filename": f"sample.{source}", "is_pdf": source == "pdf",
+                "is_docx": source == "docx"})
+    panel.delivery_section.button.setChecked(True)
+    selector = panel.delivery_selector
+
+    assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
+    assert sum(len(row.keys) for row in selector.rows.values()) == len(selector.buttons)
+    assert selector.rows["deliver_plain_docx"].keys == ["deliver_plain_docx", "deliver_pdf"]
+    assert selector.rows["deliver_original_pdf"].keys == [
+        "deliver_original_pdf", "deliver_original_docx"]
+    for row in selector.rows.values():
+        for key in row.keys:
+            chip = selector.buttons[key]
+            if not chip.isEnabled():
+                assert not row.reason.isHidden()
+                assert chip.accessibleDescription() in row.reason.text()
+                assert chip.accessibleDescription().strip()
+    assert selector.buttons["deliver_original_pdf"].isEnabled() == (source == "pdf")
+    assert selector.buttons["deliver_original_docx"].isEnabled() == (source == "docx")
+    assert not selector.buttons["enable_annotate"].isEnabled()
+    selector.buttons["deliver_bilingual_docx"].click()
+    selector.buttons["enable_annotate"].click()
+    selector.buttons["deliver_bilingual_docx"].click()
+    assert not panel.payload()["delivery"]["enable_annotate"]
+
+
+def test_manual_chip_edit_stays_custom_even_if_it_matches_another_preset(qapp):
+    from folith.qt import adapter
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    panel.load({"filename": "scan.pdf", "is_pdf": True})
+    selector = panel.delivery_selector
+    selector.presets.button("compact").click()
+    assert "精简交付" in panel.delivery_section.summary_label.fullText()
+    selector.buttons["deliver_bilingual_docx"].click()
+    selector.buttons["deliver_terms_xlsx"].click()
+    assert selector.presets.value() == "custom"
+    assert panel.delivery_summary_row.detail.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1"
+    assert panel.overview.outputs_label.text() == "将生成 3 个文件"
+    assert panel.payload()["delivery"] == adapter.delivery_output_choices()["delivery_preset_configs"]["standard"]
+    selector.presets.button("standard").click()
+    assert selector.presets.value() == "standard"
+    assert "标准交付" in panel.delivery_section.summary_label.fullText()
+    assert panel.delivery_summary_row.detail.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1"
