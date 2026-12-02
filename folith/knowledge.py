@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import models, terminology, translation_target
+from .textual import is_unspaced_cjk_character
 
 
 def _parse_array(text: Any) -> Optional[List[Any]]:
@@ -600,6 +602,12 @@ _CAPITALISED_RUN_RE = re.compile(
     r"\b[A-Z][\w'’\-]*(?:\s+(?:of|the|and|for|de|van|von|del|la|le)?\s*"
     r"[A-Z][\w'’\-]*)*\b")
 _ACRONYM_RE = re.compile(r"\b[A-Z]{2,8}\b")
+_NAME_QUOTE_PAIRS = dict(zip("「『《〈«“‘", "」』》〉»”’"))
+_QUOTED_NAME_RE = re.compile(r"[「『《〈«“‘]([^「『《〈«“‘」』》〉»”’。！？؟.!?\n]{2,48})[」』》〉»”’]")
+_KOREAN_ORG_RE = re.compile(r"(?<!\w)[가-힣]{2,16}(?:대학교|연구소|병원)")
+_ARABIC_ORG_RE = re.compile(
+    r"(?<!\w)(?:جامعة|شركة|مؤسسة|منظمة)\s+[\u0621-\u063a\u0641-\u065f\u0670-\u06d3]{2,24}(?!\w)"
+)
 _MASK_CHAR = "\u0000"
 
 
@@ -633,6 +641,22 @@ def named_source_forms(text: Any, limit: int = 40) -> List[str]:
         if key not in seen:
             seen.add(key)
             forms.append(form)
+    # Titles set off by matching quotes and explicit organization names
+    # let scripts without capitals supply evidence on the same cadence.
+    quoted_names = (
+        match.group(1).strip() for match in _QUOTED_NAME_RE.finditer(value)
+        if _NAME_QUOTE_PAIRS[match.group(0)[0]] == match.group(0)[-1]
+        and any(is_unspaced_cjk_character(char) or "가" <= char <= "힣"
+                or unicodedata.bidirectional(char) == "AL" for char in match.group(1))
+    )
+    for candidates in (quoted_names,
+                       (match.group(0) for match in _KOREAN_ORG_RE.finditer(value)),
+                       (match.group(0) for match in _ARABIC_ORG_RE.finditer(value))):
+        for form in candidates:
+            key = form.casefold()
+            if len(form) >= 2 and key not in seen:
+                seen.add(key)
+                forms.append(form)
     return forms[:max(0, int(limit or 0))]
 
 

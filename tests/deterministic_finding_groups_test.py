@@ -95,6 +95,30 @@ def test_unit_detection_positive_and_negative():
     assert len(_by_kind(missing, "unit")) == 1
 
 
+@pytest.mark.parametrize("lang", ["English", "英语", "en", "EN-GB"])
+def test_english_target_aliases_use_the_same_residual_and_copy_through_rules(lang):
+    leftovers = _findings("译文里仍有源语片段。", "The text still says 源语片段.", lang)
+    assert [item["detected_text"] for item in _by_kind(leftovers, "source_residue")] == ["源语片段"]
+    copied = _findings("A short sentence.", "A short sentence.", lang)
+    assert all(item["title"] != "译文仍保留整段源文" for item in copied)
+
+
+@pytest.mark.parametrize(("unit", "word"), [("s", "samples"), ("h", "houses"), ("mi", "minutes")])
+def test_unit_check_rejects_matching_letters_inside_ordinary_words(unit, word):
+    findings = _findings(f"The value is 5 {unit}.", f"The result is 5 {word}.", "en")
+    assert [item["expected_unit"] for item in _by_kind(findings, "unit")] == [unit]
+
+
+def test_unit_check_matches_localized_quantities_and_respects_unit_boundaries():
+    src = "It is 5 m tall and was measured for 10s."
+    assert not _by_kind(_findings(src, "高5公尺，量測了10秒。", "繁体中文"), "unit")
+    assert not _by_kind(_findings(src, "5 metres tall, measured for 10 seconds.", "en"), "unit")
+    assert not _by_kind(_findings("5 km.", "半徑5km以内。"), "unit")
+    assert not _by_kind(_findings("It represents 5M.", "它代表500萬。"), "unit")
+    assert not _by_kind(_findings("5 m² of space.", "面積5平方米。"), "unit")
+    assert _by_kind(_findings(src, "It is 10 m tall and it has 5 seconds left.", "en"), "unit")
+
+
 def test_tag_detection_positive_and_negative():
     lost = _findings("<b>Warning</b> read this.", "警告：请阅读。")
     tags = _by_kind(lost, "tag")

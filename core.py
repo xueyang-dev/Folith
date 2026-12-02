@@ -139,6 +139,7 @@ from folith.ocr_cache import (
 )
 from folith.performance import PipelineProfiler
 from folith.textual import has_textual_content, normalize_language, text_direction
+from folith.textual import is_english_language
 from folith.trace import trace, TraceLevel, RunContext
 
 # ================= 常量 =================
@@ -3167,6 +3168,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     normalized_glossary = normalize_glossary(glossary)
     from folith.terminology import compiled_glossary as _compiled_glossary
     glossary_matcher = _compiled_glossary(normalized_glossary)
+    english_target = is_english_language(target_lang)
     for i, (src, tgt) in enumerate(zip(sources, targets)):
         raw_src, raw_tgt = src, tgt
         src = "" if src is None else str(src)
@@ -3219,7 +3221,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             and re.sub(r"\s+", " ", str(entry.get("source") or "")).strip().casefold()
             == re.sub(r"\s+", " ", src or "").strip().casefold()
             for entry in glossary or [])
-        if target_lang != "English" and source_has_text \
+        if not english_target and source_has_text \
                 and re.sub(r"\s+", " ", src or "").strip().casefold() \
                 == re.sub(r"\s+", " ", tgt or "").strip().casefold() \
                 and not whole_source_preserved \

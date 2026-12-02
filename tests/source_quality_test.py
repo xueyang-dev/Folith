@@ -306,3 +306,20 @@ def test_source_quality_gate_does_not_block_model_designations():
     report = core.audit_source_quality(paragraphs)
     assert report["status"] == "passed"
     assert report["flagged_count"] == 0
+
+
+
+def test_non_latin_fragments_and_long_ocr_garble_are_flagged():
+    garbage = "Первые несколько строк были распознаны �¦ неправильно �¦ �¦ в этом длинном абзаце."
+    report = core.audit_source_quality([
+        "这 是 断 片",
+        "النص المقطوع）",
+        "5я",
+        garbage,
+        "目次",
+        "هذه فقرة عربية طويلة تتضمن نصًا طبيعيًا وواضحًا، وتحافظ على علامات الترقيم المعتادة.",
+        "这是一段普通的中文，介绍如何从报告中提取实验数据。它包含完整句子以及正常的中文标点，不应当被视为识别错误。",
+        "Это длинный абзац: в нём есть обычные слова, пробелы, многоточие... и знаки препинания.",
+    ])
+    assert len(garbage) > 50
+    assert [row["segment_index"] for row in report["flags"]] == [0, 1, 2, 3]
