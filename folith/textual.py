@@ -43,6 +43,16 @@ def text_direction(text, language=None) -> str:
     return "rtl" if rtl > ltr else "ltr"
 
 
+# Han and kana generally do not use spaces between words. Hangul does.
+_UNSPACED_CJK_CHARACTER_RE = re.compile(
+    r"[\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff\uf900-\ufaff"
+    r"\U00020000-\U0002fa1f\U00030000-\U000323af]"
+)
+
+def is_unspaced_cjk_character(character: str) -> bool:
+    return bool(_UNSPACED_CJK_CHARACTER_RE.fullmatch(character))
+
+
 def has_textual_content(text) -> bool:
     """段落是否含正文内容：任何 Unicode 字母（L*）或数字（N*）即算正文。
 

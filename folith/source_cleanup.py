@@ -19,7 +19,9 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Sequence, Tuple
 
-from .textual import has_textual_content
+from .pdf_ingestion import _looks_like_title
+from .segmentation import _HEADING_RE, _LIST_RE
+from .textual import has_textual_content, is_unspaced_cjk_character
 from .workflow_errors import raise_if_fatal
 from .request_control import ProviderRequestController as _ProviderRequestController
 
@@ -120,10 +122,6 @@ def _normalise_text(value: Any) -> str:
     return re.sub(r" {2,}", " ", text).strip()
 
 
-def _is_cjk(value: str) -> bool:
-    return any("\u3400" <= char <= "\u9fff" for char in value or "")
-
-
 def _join(left: str, right: str) -> str:
     left, right = _normalise_text(left), _normalise_text(right)
     if not left:
@@ -135,7 +133,7 @@ def _join(left: str, right: str) -> str:
     # Arabic.  Do not replace it with a language-agnostic guess.
     if left.endswith(("-", "‐", "‑")) and right[:1].islower():
         return left[:-1] + right
-    if ((_is_cjk(left[-1:]) and _is_cjk(right[:1]))
+    if ((is_unspaced_cjk_character(left[-1:]) and is_unspaced_cjk_character(right[:1]))
             or right.startswith(tuple(",.!?;:%)]}»”’。，！？；：％）】」』"
                                       "،؛؟۔"))):
         return left + right
@@ -147,7 +145,7 @@ def _is_sentence_terminal(text: str) -> bool:
     if not value:
         return False
     value = re.sub(r"[\]\)}」』”’]+$", "", value).rstrip()
-    return value[-1:] in set('.!?"”’…:;)؟۔')
+    return value[-1:] in set('.!?"”’…:;)。！？؟۔')
 
 
 def _is_pure_symbol_fragment(text: Any) -> bool:
@@ -170,7 +168,7 @@ def _is_unfinished_line(text: Any) -> bool:
     value = str(text or "").rstrip()
     if not value or _is_sentence_terminal(value):
         return False
-    return value[-1:].isalpha() or _is_cjk(value[-1:])
+    return value[-1:].isalpha() or is_unspaced_cjk_character(value[-1:])
 
 
 def _strip_trailing_sentence_terminal(text: str) -> str:
@@ -382,6 +380,33 @@ def _load_cleanup_checkpoint(path: Path | None, fingerprint: str) -> Dict[str, A
     return value
 
 
+_LATIN_CONTINUATION_RE = re.compile(
+    r"\b(?:a|an|the|and|or|to|of|in|at|by|for|from|with|as|that|is|was|were|until|into|between)\s*$",
+    re.IGNORECASE,
+)
+_OCR_CONFUSION_RE = re.compile(r"[^\W\d_][01][^\W\d_]{2,}")
+_EMBEDDED_WRAP_RE = re.compile(r"\S[^\S\r\n]*[\r\n]+\s*\S")
+
+
+def _obvious_line_join(left: str, right: str) -> bool:
+    if len(left) >= 180 or _is_sentence_terminal(left):
+        return False
+    # Keep explicit list starts and headings separate. A capital, quote, or
+    # digit begins a continuation only with evidence that the left phrase is
+    # still open, e.g. "in the" / "2020 census" or "described as" / '"urgent"'.
+    if _LIST_RE.match(right) or _HEADING_RE.match(right):
+        return False
+    open_phrase = bool(_LATIN_CONTINUATION_RE.search(left))
+    if _HEADING_RE.match(left) or (_looks_like_title(left) and not open_phrase):
+        return False
+    if not _is_sentence_terminal(right) and _looks_like_title(right):
+        return False
+    head = right[0]
+    return (head.islower()
+            or (is_unspaced_cjk_character(left[-1]) and is_unspaced_cjk_character(head))
+            or (open_phrase and (head.isupper() or head.isdecimal() or head in '"“‘«(')))
+
+
 def _deterministic_prepare(items: Sequence[str], *, frozen: Iterable[int] = (),
                            hard_breaks: Iterable[int] = (),
                            ) -> Tuple[List[str], List[bool], List[Dict[str, Any]], List[str]]:
@@ -426,11 +451,7 @@ def _deterministic_prepare(items: Sequence[str], *, frozen: Iterable[int] = (),
         if not left or not right or index in locked:
             continue
         obvious_hyphen = left.endswith(("-", "‐", "‑")) and right[:1].islower()
-        obvious_line_join = (
-            len(left) < 180
-            and not _is_sentence_terminal(left)
-            and (right[:1].islower() or (_is_cjk(left[-1:]) and _is_cjk(right[:1])))
-        )
+        obvious_line_join = _obvious_line_join(left, right)
         if obvious_hyphen or obvious_line_join:
             mark_join(index, REASON_HYPHENATION if obvious_hyphen
                       else REASON_OBVIOUS_LINE_JOIN)
@@ -466,15 +487,22 @@ def _confidence_for(confidence_by_index: Any, index: int) -> float | None:
         return None
 
 
-def _uncertainty_reasons(text: str, confidence: float | None, threshold: float) -> List[str]:
+def _uncertainty_reasons(text: str, confidence: float | None, threshold: float, *,
+                         native_text_layer: bool, physical_wrap: bool) -> List[str]:
     reasons: List[str] = []
-    if confidence is None:
-        reasons.append("missing_ocr_confidence")
-    elif confidence < threshold:
-        reasons.append("low_ocr_confidence")
+    if not native_text_layer:
+        if confidence is None:
+            reasons.append("missing_ocr_confidence")
+        elif confidence < threshold:
+            reasons.append("low_ocr_confidence")
+        if physical_wrap:
+            reasons.append("embedded_line_break")
+        if _OCR_CONFUSION_RE.search(text):
+            reasons.append("mixed_letter_digit_word")
     if "�" in text or "□" in text:
         reasons.append("replacement_character")
-    if re.search(r"([!?.,:;])\1{2,}", text):
+    punctuation = r"([!?,:;])\1{2,}" if native_text_layer else r"([!?.,:;])\1{2,}"
+    if re.search(punctuation, text):
         reasons.append("repeated_punctuation")
     alpha_numeric = sum(1 for char in text if char.isalnum())
     if text and alpha_numeric / max(1, len(text)) < 0.28:
@@ -642,6 +670,7 @@ def cleanup_source_paragraphs(
     max_batch_items: int = MAX_BATCH_ITEMS,
     parallelism: int = DEFAULT_PARALLELISM,
     confidence_by_index: Any = None,
+    native_text_layer: bool = False,
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     checkpoint_dir: str | Path | None = None,
     cancel_check: Callable[[], bool] | None = None,
@@ -675,7 +704,8 @@ def cleanup_source_paragraphs(
     fingerprint: changing the OCR language must not resume another language's
     cleanup results.
     """
-    original = [_normalise_text(item) for item in (paragraphs or [])]
+    raw_items = paragraphs or ()
+    original = [_normalise_text(item) for item in raw_items]
     if not original:
         if profiler is not None:
             for stage_name in ("deterministic_cleanup", "llm_cleanup"):
@@ -711,13 +741,17 @@ def cleanup_source_paragraphs(
     threshold = max(0.0, min(100.0, float(confidence_threshold or 0.0)))
     uncertainty: Dict[int, List[str]] = {}
     for index, text in enumerate(deterministic_items):
-        reasons = _uncertainty_reasons(text, _confidence_for(confidence_by_index, index), threshold)
+        if not text or index in frozen:
+            continue
+        reasons = _uncertainty_reasons(
+            text, _confidence_for(confidence_by_index, index), threshold,
+            native_text_layer=native_text_layer,
+            physical_wrap=not native_text_layer and bool(_EMBEDDED_WRAP_RE.search(
+                str(raw_items[index] or ""))),
+        )
         if reasons:
             uncertainty[index] = reasons
-    # 被确定性层判为噪声并清空的行没有可修复的正文：不送模型，模型也无权把它填回来
-    # （否则"猜正文"就会以"修一个孤立的句点"的名义重新发生）。
-    llm_indices = [index for index in uncertainty
-                   if deterministic_items[index] and index not in frozen]
+    llm_indices = list(uncertainty)
     # 碎片两侧的断段决定由确定性层拍板，模型只能改文字、不能把这一句重新截断。
     stray_spans = [
         list(merge.get("input_indices") or [])
@@ -1082,7 +1116,12 @@ def cleanup_source_paragraphs(
                     after = guarded
             cleaned_items[global_index] = after
             if global_index not in locked_breaks:
-                break_after[global_index] = bool(row.get("break_after")) if isinstance(row, dict) else False
+                model_break = bool(row.get("break_after")) if isinstance(row, dict) else False
+                # A sparse cleanup request can edit text but cannot remove a
+                # boundary to an item it saw only as read-only context.
+                break_after[global_index] = (model_break or (
+                    break_after[global_index] and global_index + 1 not in uncertainty
+                ))
             if after != before:
                 changed.append({"index": global_index, "before": before, "after": after})
 

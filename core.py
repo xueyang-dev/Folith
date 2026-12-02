@@ -2434,7 +2434,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
 
 
 
-def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
+def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
     """Persist paragraph structure and replace only the translation units."""
     source_paragraphs = [str(item or "").strip() for item in cleaned_paragraphs]
     segments, metadata = segment_source_paragraphs(
@@ -2447,7 +2447,10 @@ def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
     from folith.document_ir import segment_spans
     document = (state.get("extraction_report") or {}).get("document_ir")
     if document:
-        spans = segment_spans(document, source_paragraphs, segments, metadata)
+        spans = segment_spans(
+            document, source_paragraphs, segments, metadata,
+            output_input_indices=(cleanup_meta or {}).get("output_input_indices"),
+        )
         state["segment_source_spans"] = spans
         from folith.document_ir import segment_marks
         state["segment_source_marks"] = segment_marks(document, spans, segments)
@@ -11997,6 +12000,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model, call_llm_fn=cleanup_call,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=report, max_batch_chars=max_batch_chars,
                 max_batch_items=max_batch_items, parallelism=effective_parallelism,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -12015,7 +12019,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
         state["extraction_report"] = extraction_report
         cleanup_meta = dict(cleanup_meta or {})
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned, mode=segmentation_mode)
+            state, cleaned, mode=segmentation_mode, cleanup_meta=cleanup_meta)
         cleanup_meta.update({
             "forced_rescan": True,
             "previous_pair_count": previous_pairs,
@@ -14147,8 +14151,11 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         if legacy_source:
             if on_status:
                 on_status("【阶段一】恢复 LLM 原文纠错与断行整理…")
+            extraction = state.get("extraction_report") or {}
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 legacy_source, provider, api_key, model,
+                native_text_layer=extraction.get("semantic_source") == "native_pdf",
+                confidence_by_index=(extraction.get("ocr") or {}).get("paragraph_confidences"),
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_threshold=effective_cleanup_confidence_threshold,
@@ -14163,7 +14170,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                 ocr_engine_code=(resolved_ocr.engine_code if resolved_ocr else ""),
                 ocr_backend=(((state.get("extraction_report") or {}).get("ocr") or {}).get("actual_engine") or effective_ocr_backend))
             segments, segmentation_meta = _apply_source_segmentation(
-                state, cleaned, mode=effective_segmentation_mode)
+                state, cleaned, mode=effective_segmentation_mode, cleanup_meta=cleanup_meta)
             state["source_paras"] = legacy_source
             state["paras"] = segments
             state["segmentation"] = segmentation_meta
@@ -14348,6 +14355,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             paragraphs, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -14384,7 +14392,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             raise ValueError(f"未提取到有效文本：{detail}")
         cleaned_paragraphs = list(paragraphs)
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned_paragraphs, mode=effective_segmentation_mode)
+            state, cleaned_paragraphs, mode=effective_segmentation_mode,
+            cleanup_meta=cleanup_meta)
         state["paras"] = segments
         # 清洗映射（output_input_indices）必须在任何排除/计划应用之前落位：
         # 译前范围计划要经"原始段落 → 清洗段落 → 翻译单元"映射定位，读的就是
