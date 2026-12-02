@@ -947,9 +947,9 @@ def test_long_document_simulation_and_performance():
             work["snapshot_reads"] += 1
         return old_read(path)
 
-    def reconcile(state):
+    def reconcile(state, *args, **kwargs):
         work["reconciled_pair_slots"] += len(state.get("pairs") or [])
-        return old_reconcile(state)
+        return old_reconcile(state, *args, **kwargs)
 
     repo.save_job_state_atomic, repo.read_shared_text = save, read
     evidence.reconcile_runtime_review_truth = reconcile
