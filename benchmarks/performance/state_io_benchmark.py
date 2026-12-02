@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 
 
@@ -128,7 +129,9 @@ def main():
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     with tempfile.TemporaryDirectory(prefix="folith-state-io-") as folder:
-        print(json.dumps(benchmark(args.repo.resolve(), Path(folder), args.rounds), indent=2))
+        with redirect_stdout(sys.stderr):
+            report = benchmark(args.repo.resolve(), Path(folder), args.rounds)
+        print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
