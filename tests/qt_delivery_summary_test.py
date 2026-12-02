@@ -53,12 +53,14 @@ def test_setup_panel_owns_a_summary_row(qapp):
 
 
 def test_setup_uses_a_compact_overview(qapp):
+    from folith.qt.components import DocThumb
     from folith.qt.setup_overview import CompactOverview
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
     assert isinstance(panel.overview, CompactOverview)
     assert panel.overview.paper.height() <= 200, "the cover must not eat the viewport"
+    assert panel.overview.findChildren(DocThumb) == [panel.overview.paper]
     panel.resize(1280, 800)
     panel.show()
     qapp.processEvents()
@@ -123,9 +125,10 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
     config = adapter.EngineConfig(provider="自定义中转站", model="stub-model",
                                   api_key="stub-key", target_lang="English")
     job = adapter.import_documents([source], config)[0].job_id
-    window = MainWindow(config, resolve_paths(), None)
     previous_theme = style.current_theme()
-    style.apply_theme(qapp, theme)
+    window = MainWindow(config, resolve_paths(), None)
+    window.settings.setValue(window.THEME_KEY, theme)
+    assert window.apply_theme_preference() == theme
     window.resize(1280, 800)
     window.show()
     try:
