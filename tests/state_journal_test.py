@@ -1049,6 +1049,45 @@ def _journal_cache_diagnostic(job_id, probe_before, probe_after, loaded, cold):
     )
 
 
+def test_replaced_journal_reads_share_one_stale_timestamp(
+        temp_job_env, monkeypatch):
+    """Read-time stale stamps come from the persisted files, not the wall clock.
+
+    `reconcile_runtime_review_truth` runs during *load* to detect reviews that
+    the replayed journal invalidated.  It used to stamp `stale_at` with
+    `_now_iso()` on every read, so two reads of the same files disagreed by one
+    second whenever they straddled a second boundary -- the Windows gate flake
+    (2 failures / 800 attempts, W-74).  Advancing a fake clock on every call
+    makes that race deterministic here, and the test runs on every platform.
+    """
+    from folith import translation_evidence
+
+    ticks = {"n": 0}
+    def advancing_clock():
+        ticks["n"] += 1
+        return f"2026-12-02T03:51:{ticks['n']:02d}+00:00"
+
+    monkeypatch.setattr(translation_evidence, "_now_iso", advancing_clock)
+    job_id = "journal-replaced-shared-stamp"
+    _crash_run(job_id, _paragraphs(8))
+    records = journal.read_mutations(job_id)
+    _rewrite_journal(job_id, records[:2])
+    repo.invalidate_cache()
+    assert len(core.load_job_state(job_id)["pairs"]) == 4
+    _replace_journal_with_a_larger_single_record(job_id, records)
+
+    ticks["n"] = 0  # only the two reads below must stay off the wall clock
+    loaded = core.load_job_state(job_id)
+    cold = repo.load_job_state_cached(job_id, force_reload=True)
+
+    assert loaded == cold, "two reads of the same files must agree"
+    event = loaded["review_evidence"][0]
+    assert event["freshness_status"] == "stale", "the scenario must stale a review"
+    expected = repo._read_stamp_iso(repo.state_signature(job_id))
+    assert event["stale_at"] == expected
+    assert ticks["n"] == 0, "read normalization must not consult the wall clock"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows repetition of the #441 flake")
 @pytest.mark.parametrize("attempt", range(20))
 def test_replaced_journal_reloads_cold_repeatedly(temp_job_env, attempt):

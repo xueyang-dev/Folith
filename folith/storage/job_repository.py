@@ -14,6 +14,7 @@ from __future__ import annotations
 import collections
 import copy
 import json
+from datetime import datetime, timezone
 import os
 import pickle
 import threading
@@ -215,6 +216,24 @@ def _isolated_copy(state: Dict[str, Any]) -> Dict[str, Any]:
         return copy.deepcopy(state)
 
 
+def _read_stamp_iso(signature: Optional[Tuple[str, int, int, int, int]]) -> Optional[str]:
+    """Deterministic "when the persisted state last changed" stamp for read paths.
+
+    Read-only normalization must not stamp the wall clock: two reads of the same
+    files seconds apart would then disagree (a second boundary is enough), and
+    callers reasonably compare loaded states for equality (W-74/C-113).  The
+    newest of the snapshot/journal mtimes is stable for a given pair of files and
+    is the closest persisted answer to "when did this become stale".
+    """
+    if not signature:
+        return None
+    nanoseconds = max(int(signature[1] or 0), int(signature[3] or 0))
+    if nanoseconds <= 0:
+        return None
+    return datetime.fromtimestamp(
+        nanoseconds / 1e9, timezone.utc).isoformat(timespec="seconds")
+
+
 def state_signature(
     job_id: str, output_dir: Optional[Path] = None,
 ) -> Optional[Tuple[str, int, int, int, int]]:
@@ -389,7 +408,11 @@ def _load_job_state_cached(job_id, output_dir, force_reload):
         report = state_journal.replay_from(
             job_id, state, offset, output_dir=output_dir,
             end_offset=None if journal_unknown else signature[4])
-        _translation_evidence.reconcile_runtime_review_truth(state)
+        # Read-only normalization: stamp "stale since" from the persisted file
+        # mtimes, never from the wall clock (two reads of the same state must
+        # agree; W-74/C-113 gate flake: stale_at differed by one second).
+        _translation_evidence.reconcile_runtime_review_truth(
+            state, stale_at=_read_stamp_iso(signature))
         state = core._reconcile_final_delivery_snapshot(job_id, state)
 
         if journal_unknown:

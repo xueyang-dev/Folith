@@ -214,3 +214,16 @@ def test_neighbour_target_edit_stales_the_review_but_a_late_fill_does_not(
     refreshed["pairs"][4]["target"] = "一个全新的诗节。"
     assert reconcile_runtime_review_truth(refreshed)["events"] == 1
     assert refreshed["review_evidence"][0]["freshness_status"] == "stale"
+
+
+def test_stale_timestamp_uses_the_callers_deterministic_stamp(tmp_path, monkeypatch):
+    """Read-only callers pass a persisted-file stamp instead of the wall clock."""
+    job_id = "cross-segment-review-stale-stamp"
+    _save_job(tmp_path, monkeypatch, job_id)
+    refreshed, _ = core.review_translation_segments(
+        job_id, [1], "p", "k", "m", "简体中文",
+        call_llm_fn=lambda *a, **k: json.dumps({"findings": [], "evidence_requests": []}))
+    refreshed["pairs"][4]["target"] = "一个全新的诗节。"
+    stamp = "2026-12-02T03:51:42+00:00"
+    assert reconcile_runtime_review_truth(refreshed, stale_at=stamp)["events"] == 1
+    assert refreshed["review_evidence"][0]["stale_at"] == stamp

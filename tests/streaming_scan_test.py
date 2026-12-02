@@ -156,6 +156,15 @@ def test_streaming_produces_the_same_units_as_the_whole_book_path(streaming_job,
 
 def test_interrupted_stream_resumes_and_appends(streaming_job, monkeypatch):
     vision, started, args = streaming_job
+    # C-113: pace the page reader. With the instant fixture reader the whole
+    # 45-page book can be recognised before the first window commits, in which
+    # case the stream is already ``complete`` and the translate loop never asks
+    # for a second window -- the interruption this test injects would never run
+    # (observed as `DID NOT RAISE` on Python 3.10 in a full run).  READ_PACE_S is
+    # the pace the file already uses for "translation before recognition ends"
+    # tests: the second window then arrives at ~25 pages (~1.2 s), leaving >1 s
+    # of margin before all 45 pages are read.
+    vision.page_seconds = READ_PACE_S
     source = scanned_pdf()
     original = core._advance_scan_stream
     calls = {"n": 0}

@@ -260,8 +260,18 @@ def mark_runtime_review_stale(
     }
 
 
-def reconcile_runtime_review_truth(state: Dict[str, Any]) -> Dict[str, int]:
-    """Detect dependency changes even when state was edited outside core helpers."""
+def reconcile_runtime_review_truth(
+    state: Dict[str, Any], *, stale_at: Optional[str] = None,
+) -> Dict[str, int]:
+    """Detect dependency changes even when state was edited outside core helpers.
+
+    ``stale_at`` is forwarded to :func:`mark_runtime_review_stale`.  Write paths
+    omit it (the wall clock is right, and the value is persisted with the save),
+    while read-only normalization must pass a deterministic stamp derived from
+    the persisted files: stamping ``_now_iso()`` on every read made two reads of
+    the same state differ by one second whenever they straddled a second
+    boundary (#gate flake, W-74).
+    """
     stale_ids = set()
     stale_event_ids = set()
     pairs = state.get("pairs") or []
@@ -319,7 +329,8 @@ def reconcile_runtime_review_truth(state: Dict[str, Any]) -> Dict[str, int]:
         return {"events": 0, "findings": 0, "decisions": 0}
     return mark_runtime_review_stale(
         state, valid_ids, "persisted translation truth changed after review",
-        dependency_change=True, review_event_ids=sorted(stale_event_ids))
+        stale_at=stale_at, dependency_change=True,
+        review_event_ids=sorted(stale_event_ids))
 
 
 def register_runtime_review_event(
