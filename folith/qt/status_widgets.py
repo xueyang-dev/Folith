@@ -74,11 +74,14 @@ class StatusLineLabel(QLabel):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         # QLabel 只会把尾巴硬裁掉；这里按最终宽度省略，并沿用 QSS 给的颜色。
         painter = QPainter(self)
-        self.style().drawItemText(
-            painter, self.contentsRect(),
-            int(self.alignment() | Qt.AlignmentFlag.AlignVCenter),
-            self.palette(), self.isEnabled(), self.elided_text(),
-            self.foregroundRole())
+        try:
+            self.style().drawItemText(
+                painter, self.contentsRect(),
+                int(self.alignment() | Qt.AlignmentFlag.AlignVCenter),
+                self.palette(), self.isEnabled(), self.elided_text(),
+                self.foregroundRole())
+        finally:
+            painter.end()
 
 
 class RunStatusGroup(QFrame):
@@ -152,16 +155,18 @@ class RunStatusGroup(QFrame):
         # 上、左、右三面有投影和一圈发丝线，底边敞开，与浮层连成一块。
         path = components.tab_path(self.tab_rect(), theme_module.RADIUS["md"])
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        components.paint_tab_shadow(painter, self.tab_rect(), theme_module.RADIUS["md"])
-        tokens = theme_module.tokens(style_module.current_theme())
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme_module.qcolor(tokens["bg-surface-raised"]))
-        painter.drawPath(path)
-        painter.setPen(QPen(components.outline_colour(), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(components.tab_outline(self.tab_rect(), theme_module.RADIUS["md"]))
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            components.paint_tab_shadow(painter, self.tab_rect(), theme_module.RADIUS["md"])
+            tokens = theme_module.tokens(style_module.current_theme())
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(tokens["bg-surface-raised"]))
+            painter.drawPath(path)
+            painter.setPen(QPen(components.outline_colour(), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(components.tab_outline(self.tab_rect(), theme_module.RADIUS["md"]))
+        finally:
+            painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         # 收下按下：否则它冒泡到顶栏，被当成拖动窗口，松开时就点不开运行记录。
@@ -213,15 +218,17 @@ class RoundTab(QWidget):
         rect = self.tab_rect()
         radius = rect.width() / 2  # 顶上是半圆，与里面的圆形按钮同心
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        components.paint_tab_shadow(painter, rect, radius)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme_module.qcolor(theme_module.tokens(style_module.current_theme())["bg-surface-raised"]))
-        painter.drawPath(components.tab_path(rect, radius))
-        painter.setPen(QPen(components.outline_colour(), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(components.tab_outline(rect, radius))
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            components.paint_tab_shadow(painter, rect, radius)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(theme_module.tokens(style_module.current_theme())["bg-surface-raised"]))
+            painter.drawPath(components.tab_path(rect, radius))
+            painter.setPen(QPen(components.outline_colour(), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(components.tab_outline(rect, radius))
+        finally:
+            painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         # 留白处的按下不冒泡成拖动窗口。

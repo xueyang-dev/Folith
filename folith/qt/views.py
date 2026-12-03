@@ -551,21 +551,23 @@ class _TaskCard(QFrame):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         """投影（没有卡片外框，层次只靠文档自己的影子）与选中 / 焦点描边。"""
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self._cover_rect())
-        lift = max(0.0, self._lift)
-        dark = style_module.night_mode()
-        radius = self.paper.radius()
-        painter.setPen(Qt.PenStyle.NoPen)
-        for spread, alpha in ((16, 5), (10, 8), (5, 12), (1.5, 20)):
-            grow = spread * (1 + 0.5 * lift)
-            offset = 1.5 + 3.5 * lift
-            painter.setBrush(QColor(10, 15, 25, int(alpha * (1.6 if dark else 1.0))))
-            painter.drawRoundedRect(rect.adjusted(-grow / 3, grow / 4 + offset, grow / 3,
-                                                  grow / 3 + offset), radius + grow / 4, radius + grow / 4)
-        if self._selected or self.hasFocus():
-            style_module.paint_selection_ring(painter, rect, radius)
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = QRectF(self._cover_rect())
+            lift = max(0.0, self._lift)
+            dark = style_module.night_mode()
+            radius = self.paper.radius()
+            painter.setPen(Qt.PenStyle.NoPen)
+            for spread, alpha in ((16, 5), (10, 8), (5, 12), (1.5, 20)):
+                grow = spread * (1 + 0.5 * lift)
+                offset = 1.5 + 3.5 * lift
+                painter.setBrush(QColor(10, 15, 25, int(alpha * (1.6 if dark else 1.0))))
+                painter.drawRoundedRect(rect.adjusted(-grow / 3, grow / 4 + offset, grow / 3,
+                                                      grow / 3 + offset), radius + grow / 4, radius + grow / 4)
+            if self._selected or self.hasFocus():
+                style_module.paint_selection_ring(painter, rect, radius)
+        finally:
+            painter.end()
 
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().focusOutEvent(event)

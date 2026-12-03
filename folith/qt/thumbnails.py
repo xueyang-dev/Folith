@@ -127,25 +127,27 @@ def _text_page(paragraphs: list[str]) -> QImage | None:
     image = QImage(width, height, QImage.Format.Format_RGB32)
     image.fill(QColor("#ffffff"))
     painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    margin = round(width * 0.1)
-    area = QRectF(margin, margin, width - 2 * margin, height - 2 * margin)
-    painter.setClipRect(area)
-    flags = int(Qt.TextFlag.TextWordWrap)
-    y = area.top()
-    for index, text in enumerate(paragraphs):
-        font = QFont()
-        font.setPixelSize(13 if index == 0 else 7)
-        font.setBold(index == 0)
-        painter.setFont(font)
-        painter.setPen(QColor("#1f2328" if index == 0 else "#3d434b"))
-        box = QRectF(area.left(), y, area.width(), area.bottom() - y)
-        used = painter.boundingRect(box, flags, text)
-        painter.drawText(box, flags, text)
-        y += used.height() + (7 if index == 0 else 3)
-        if y >= area.bottom():
-            break
-    painter.end()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        margin = round(width * 0.1)
+        area = QRectF(margin, margin, width - 2 * margin, height - 2 * margin)
+        painter.setClipRect(area)
+        flags = int(Qt.TextFlag.TextWordWrap)
+        y = area.top()
+        for index, text in enumerate(paragraphs):
+            font = QFont()
+            font.setPixelSize(13 if index == 0 else 7)
+            font.setBold(index == 0)
+            painter.setFont(font)
+            painter.setPen(QColor("#1f2328" if index == 0 else "#3d434b"))
+            box = QRectF(area.left(), y, area.width(), area.bottom() - y)
+            used = painter.boundingRect(box, flags, text)
+            painter.drawText(box, flags, text)
+            y += used.height() + (7 if index == 0 else 3)
+            if y >= area.bottom():
+                break
+    finally:
+        painter.end()
     return image
 
 

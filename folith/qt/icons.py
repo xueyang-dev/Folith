@@ -307,36 +307,38 @@ def render(name: str, width: int, height: int, color: str | QColor, *,
         image = QImage(result.size(), QImage.Format.Format_ARGB32_Premultiplied)
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.scale(width / _GRID, height / _GRID)
-        if duotone and not closed.isEmpty():
-            wash = QColor(qcolor)
-            wash.setAlphaF(min(1.0, wash.alphaF() * DUOTONE_ALPHA))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(wash)
-            painter.drawPath(closed)
-        pen = QPen(qcolor)
-        pen.setWidthF(stroke if stroke is not None else _STROKE)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(stroke_path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(qcolor)
-        for dot in dots:
-            painter.drawPath(dot)
-        painter.drawPath(solid)
-        if not cut.isEmpty():
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-            clear = QPen(Qt.GlobalColor.black)
-            clear.setWidthF(stroke if stroke is not None else _STROKE)
-            clear.setCapStyle(Qt.PenCapStyle.RoundCap)
-            clear.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(clear)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.scale(width / _GRID, height / _GRID)
+            if duotone and not closed.isEmpty():
+                wash = QColor(qcolor)
+                wash.setAlphaF(min(1.0, wash.alphaF() * DUOTONE_ALPHA))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(wash)
+                painter.drawPath(closed)
+            pen = QPen(qcolor)
+            pen.setWidthF(stroke if stroke is not None else _STROKE)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(cut)
-        painter.end()
+            painter.drawPath(stroke_path)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor)
+            for dot in dots:
+                painter.drawPath(dot)
+            painter.drawPath(solid)
+            if not cut.isEmpty():
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+                clear = QPen(Qt.GlobalColor.black)
+                clear.setWidthF(stroke if stroke is not None else _STROKE)
+                clear.setCapStyle(Qt.PenCapStyle.RoundCap)
+                clear.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(clear)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(cut)
+        finally:
+            painter.end()
         result = QPixmap.fromImage(image)
     result.setDevicePixelRatio(dpr)
     if len(_PIXMAP_CACHE) > 600:
@@ -472,8 +474,10 @@ class IconLabel(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        self._icon.paint(painter, self.rect(), Qt.AlignmentFlag.AlignCenter)
-        painter.end()
+        try:
+            self._icon.paint(painter, self.rect(), Qt.AlignmentFlag.AlignCenter)
+        finally:
+            painter.end()
 
 
 def names() -> list[str]:
