@@ -1587,7 +1587,7 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     provider, key, model, base = review_role.manual_review_runtime(config, core)
     problem = config.connection_problem()
     if not (provider and model and (key or base)):
-        raise AdapterError(problem or i18n.tr("尚未配置可用的审校连接。"))
+        raise AdapterError(problem or i18n.tr("当前没有可用的审校连接，先到设置里配置审校模型。"))
     if ai_explain.privacy_mode_blocks("review_explain", provider=provider, base_url=base):
         return {"ok": False, "error": i18n.tr("隐私模式已开启"), "cached": False}
     state = core.load_job_state(job_id) or {}
