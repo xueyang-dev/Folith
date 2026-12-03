@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
@@ -28,7 +28,6 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QApplication, QLabel
 
 import core
-from folith import concordance
 from folith.concordance import ConcordanceItem, search_concordance
 from folith.qt import adapter, platform_ui
 from folith.qt.concordance_panel import RENDER_LIMIT, ConcordancePanel
@@ -277,7 +276,6 @@ def test_ui_navigation_and_editor_insertion(app):
 
     # 2. Test insertion into target editor
     # Currently segment 1 is selected; active editor is open
-    initial_editor_text = workbench.target_edit.toPlainText()
     initial_state_target = state["pairs"][1]["target"]
 
     inserted_snippet = "【已插入的测试译文】"
