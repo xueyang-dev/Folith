@@ -1152,7 +1152,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # 卡片要等任务库排好版才有位置：下一轮事件循环再飞回去。
             self._later(0, lambda: self._fly_back(returning, origin))
 
-    def _refresh_home_async(self) -> None:
+    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None) -> None:
         self._home_generation = getattr(self, "_home_generation", 0) + 1
         generation = self._home_generation
 
@@ -1160,16 +1160,24 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             return adapter.list_jobs(), adapter.project_options()
 
         def done(result) -> None:
-            if generation != self._home_generation:
-                return  # a newer read was asked for meanwhile
-            rows, projects = result
-            self.home.set_projects(projects)
-            self.home.set_rows(rows)
-            self.home.set_status("")
+            try:
+                if generation != self._home_generation:
+                    return  # a newer read was asked for meanwhile
+                rows, projects = result
+                self.home.set_projects(projects)
+                self.home.set_rows(rows)
+                self.home.set_status("")
+            finally:
+                if on_finished is not None:
+                    on_finished()
 
         def failed(message: str, _detail: str) -> None:
-            if generation == self._home_generation:
-                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+            try:
+                if generation == self._home_generation:
+                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+            finally:
+                if on_finished is not None:
+                    on_finished()
 
         self.runner.submit(read, on_done=done, on_error=failed, label="home-list")
 
@@ -1675,62 +1683,43 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.refresh_pending_badge(force=True)
 
         if not self.delete_jobs(job_ids, on_finished=finished):
-            # 没有真正开始（对话框取消 / 上一批还在删）：刷新照旧，别让项目页
-            # 停在旧数字上。
+            # 没接手本次请求，例如上一批还在删。接手后的取消和失败由回调刷新。
             finished()
 
     def delete_jobs(self, job_ids: list[str], *,
                     on_finished: Callable[[], None] | None = None) -> bool:
-        """删除一批任务；返回是否真的把这一批交给了后台。
+        """Queue a deletion request and ask for confirmation after reading task names.
 
-        确认框留在 GUI 线程（它本来就是对的），删除**循环**放进
-        ``self.runner.submit(...)``：每个任务的删除是"先取消 + 有界等待"（M-1
-        收紧到 3.0 + 0.6 s），在 GUI 线程上逐个同步调用时，选 5 个卡住的任务就是
-        ~18 s 界面冻结（E-4e，M-1 报告 §5①）。有界语义一条都没改，只是换了个线程
-        去等；``adapter.delete_job`` 仍是唯一的被调用者。
-
-        ``on_finished``：整批结束（含失败收尾）后、界面已刷新完毕时回调一次，给
-        项目页这类"删完还要复读别的东西"的调用方用。
+        The runner owns reads and deletes. The GUI owns confirmation and rendering.
+        An accepted request calls on_finished after cancellation, failure, or the
+        post-delete refresh. The guard spans all three phases.
         """
         ids = [item for item in job_ids if item]
         if not ids:
             return False
         if self._delete_in_flight:
-            # 明确拒绝，而不是排队：两批同时删同一批目录会撞 rmtree。
             self._notice(i18n.tr('上一批任务还在删除中，请等它完成后再试。'), task=False)
             return False
-        names = []
-        for item in ids:
-            state = adapter.load_state(item)
-            names.append(state.get("filename") or item)
-        if len(ids) == 1:
-            question = i18n.tr(
-                '将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？',
-                v0=names[0])
-        else:
-            preview = "、".join(names[:5]) + ("…" if len(names) > 5 else "")
-            question = i18n.tr(
-                '将永久删除选中的 {v0} 个任务及其输出目录（含交付快照）：\n\n{v1}\n\n这个操作不可撤销。确定删除吗？',
-                v0=len(ids), v1=preview)
-        if not self._confirm(i18n.tr('删除任务'), question, yes=i18n.tr('永久删除'),
-                             no=i18n.tr('取消'), tone="danger"):
-            return False
-        return self._delete_jobs_async(ids, names, on_finished=on_finished)
 
-    def _delete_jobs_async(self, ids: list[str], names: list[str], *,
-                           on_finished: Callable[[], None] | None = None) -> bool:
-        """把逐个删除放进 ``self.runner``，拒绝逐条收集、完成后如实展示。
+        def finish() -> None:
+            self._delete_in_flight = False
+            if on_finished is not None:
+                on_finished()
 
-        worker 线程**只**碰 ``adapter``；控件、提示、选中态都在 ``on_done`` 里，
-        由 ``TaskRunner`` 投回 GUI 线程执行。
-        """
-        by_id = dict(zip(ids, names))
+        def failed(message: str, detail: str) -> None:
+            try:
+                self._failure(i18n.tr('删除任务失败'), message, detail, task=False)
+            finally:
+                finish()
 
-        def work() -> tuple[list[str], list[str]]:
+        def read_names() -> dict[str, str]:
+            return {item: adapter.job_name_for_delete(item) for item in ids}
+
+        def work(names: dict[str, str]) -> tuple[list[str], list[str]]:
             deleted: list[str] = []
             refused: list[str] = []
             for item in ids:
-                name = by_id.get(item, item)
+                name = names[item]
                 try:
                     adapter.delete_job(item)
                 except adapter.AdapterError as exc:
@@ -1742,68 +1731,75 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 deleted.append(item)
             return deleted, refused
 
-        def done(result) -> None:
-            self._delete_in_flight = False
+        def confirm(names: dict[str, str]) -> None:
+            try:
+                if self._confirm_delete_jobs([names[item] for item in ids]):
+                    self.runner.submit(work, names, on_done=lambda result: deleted(names, result),
+                                       on_error=failed, label="delete-jobs")
+                    return
+            except Exception as exc:  # noqa: BLE001 - the accepted request must finish
+                failed(str(exc), "")
+                return
+            finish()
+
+        def deleted(names: dict[str, str], result: tuple[list[str], list[str]]) -> None:
             deleted_ids, refused = result
             for item in deleted_ids:
-                # Drop the in-memory outline cache so a re-import of the same
-                # filename cannot return stale outline data from a deleted task.
                 _outline_loader().invalidate(item)
+                if self._opening_job_id == item:
+                    self._cancel_open_job()
                 if self._current_job_id == item:
                     self._current_job_id = ""
                     self.stack.setCurrentWidget(self.home)
-            self.refresh_home()
-            if refused:
-                self._failure(
-                    i18n.tr('{v0} 个任务未能删除', v0=len(refused)),
-                    "；".join(refused)
-                    + i18n.tr("。运行中的任务需要先取消再删除。"), task=False)
-            deleted = [by_id.get(item, item) for item in deleted_ids]
-            if deleted:
-                self._notice(
-                    i18n.tr("已删除 {v0} 个任务", v0=len(deleted))
-                    + (i18n.tr("：{v0}", v0="、".join(deleted[:3]))
-                       if len(deleted) <= 3 else ""), task=False)
-            if on_finished is not None:
-                on_finished()
+                    self._sync_sidebar()
+                    self.setWindowTitle(self._app_title())
+                    self._sync_menu_state()
 
-        def failed(message: str, detail: str) -> None:
-            # 循环本身炸了（不是逐任务的拒绝）：批次同样结束，界面必须能恢复。
-            self._delete_in_flight = False
-            self._failure(i18n.tr('删除任务失败'), message, detail, task=False)
-            if on_finished is not None:
-                on_finished()
+            def refreshed() -> None:
+                try:
+                    if refused:
+                        self._failure(
+                            i18n.tr('{v0} 个任务未能删除', v0=len(refused)),
+                            "；".join(refused)
+                            + i18n.tr("。运行中的任务需要先取消再删除。"), task=False)
+                    if deleted_ids:
+                        display = [names[item] for item in deleted_ids]
+                        self._notice(
+                            i18n.tr("已删除 {v0} 个任务", v0=len(display))
+                            + (i18n.tr("：{v0}", v0="、".join(display))
+                               if len(display) <= 3 else ""), task=False)
+                finally:
+                    finish()
+
+            try:
+                self._refresh_home_async(on_finished=refreshed)
+            except Exception as exc:  # noqa: BLE001 - refresh submission failed
+                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
+                refreshed()
 
         self._delete_in_flight = True
         try:
-            self.runner.submit(work, on_done=done, on_error=failed, label="delete-jobs")
+            self.runner.submit(read_names, on_done=confirm, on_error=failed, label="delete-job-names")
         except Exception:
             self._delete_in_flight = False
             raise
         return True
 
+    def _confirm_delete_jobs(self, names: list[str]) -> bool:
+        if len(names) == 1:
+            question = i18n.tr(
+                '将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？',
+                v0=names[0])
+        else:
+            preview = "、".join(names[:5]) + ("…" if len(names) > 5 else "")
+            question = i18n.tr(
+                '将永久删除选中的 {v0} 个任务及其输出目录（含交付快照）：\n\n{v1}\n\n这个操作不可撤销。确定删除吗？',
+                v0=len(names), v1=preview)
+        return self._confirm(i18n.tr('删除任务'), question, yes=i18n.tr('永久删除'),
+                             no=i18n.tr('取消'), tone="danger")
+
     def delete_job(self, job_id: str) -> None:
-        """单个删除（保留给菜单/测试等直接调用）。"""
-        state = adapter.load_state(job_id)
-        name = state.get("filename") or job_id
-        if not self._confirm(
-                i18n.tr('删除任务'),
-                i18n.tr('将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？', v0=name),
-                yes=i18n.tr('永久删除'), no=i18n.tr('取消'), tone="danger"):
-            return
-        try:
-            adapter.delete_job(job_id)
-        except adapter.AdapterError as exc:
-            self._failure(i18n.tr('无法删除'), str(exc), task=False)
-            return
-        except Exception as exc:  # noqa: BLE001
-            self._failure(i18n.tr('删除失败'), f"{type(exc).__name__}: {exc}", task=False)
-            return
-        _outline_loader().invalidate(job_id)
-        if self._current_job_id == job_id:
-            self.show_home()
-        self.refresh_home()
-        self._notice(i18n.tr('已删除任务「{v0}」', v0=name), task=False)
+        self.delete_jobs([job_id])
 
     def create_project_from_setup(self) -> None:
         """译前准备里的「新建项目…」：建完之后把它选为本次任务的归属。
