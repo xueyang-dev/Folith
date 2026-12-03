@@ -355,3 +355,101 @@ def test_explain_reports_the_gateway_failure_without_raising():
     finally:
         server.shutdown()
         server.server_close()
+
+
+# --- CX-80 round 3 -----------------------------------------------------------
+
+def test_a_broken_translator_address_does_not_reject_a_complete_reviewer():
+    """probe.log `separate_reviewer_*`: the review role is chosen first."""
+    from folith.qt import review_role
+
+    class Config:
+        provider = "自定义中转站"
+        model = "t"
+        api_key = "k"
+        reviewer_mode = "separate"
+        reviewer_provider = "OpenAI"
+        reviewer_model = "gpt-x"
+        reviewer_api_key = "review-key"
+        reviewer_base_url = "http://127.0.0.1:9/v1"
+
+        def translator_base_url(self):
+            raise ValueError("自定义中转站未配置有效的 API 地址（需要 http(s)://…/v1）")
+
+    provider, key, model, base = review_role.manual_review_runtime(
+        Config(), __import__("core"))
+    assert provider == "OpenAI"
+    assert key == "review-key"
+    assert model == "gpt-x"
+
+
+def test_a_key_missing_openai_reviewer_is_rejected_even_with_a_base_url():
+    """probe.log: `key or base` used to let this through into the model call."""
+    from folith.qt import adapter
+
+    calls = []
+    cfg = adapter.EngineConfig(provider="OpenAI", model="t", api_key="k")
+    cfg.reviewer_mode = "separate"
+    cfg.reviewer_provider = "OpenAI"
+    cfg.reviewer_model = "gpt-x"
+    cfg.reviewer_api_key = ""
+    cfg.reviewer_base_url = "https://api.example.invalid/v1"
+
+    import core as core_module
+    original = core_module.call_llm
+    try:
+        def counting(*a, **k):
+            calls.append(1)
+            return "should not happen"
+        core_module.call_llm = counting
+        with __import__("pytest").raises(adapter.AdapterError) as info:
+            adapter.explain_review_item("job", {"source": "a", "target": "b"}, cfg)
+        assert "API" in str(info.value) or "密钥" in str(info.value)
+        assert calls == [], "the model must not be called without a key"
+    finally:
+        core_module.call_llm = original
+
+
+def test_a_keyless_local_reviewer_still_works():
+    """The local-gateway exemption must survive the stricter check."""
+    from folith.qt import adapter
+
+    cfg = adapter.EngineConfig(provider="OpenAI", model="t", api_key="k")
+    cfg.reviewer_mode = "separate"
+    cfg.reviewer_provider = "OpenAI"
+    cfg.reviewer_model = "stub-model"
+    cfg.reviewer_api_key = ""
+    cfg.reviewer_base_url = "http://127.0.0.1:9/v1"
+    problem = adapter._review_role_problem(
+        cfg, "OpenAI", "", "stub-model", cfg.reviewer_base_url)
+    assert problem == "", problem
+
+
+def test_collapsing_the_current_group_invalidates_the_explanation():
+    """CX-80 blocker 2: _rebuild_list bypassed the invalidation."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.review_panel import ReviewPanel
+
+    QApplication.instance() or QApplication([])
+    panel = ReviewPanel()
+    panel._show_explain_loading()
+    panel._apply_explanation((panel._explain_ticket,
+                              {"ok": True, "text": "f1 的解读"}))
+    assert not panel.explain_area.isHidden()
+    stale = panel._explain_ticket
+
+    panel._expanded["needs_you"] = False      # collapse the group holding f1
+    panel._visible = [{"id": "f3"}]
+    panel._selected_id = "f1"
+    panel.list.blockSignals(True)
+    panel.list.clear()
+    panel.list.blockSignals(False)
+    # emulate the tail of _rebuild_list by calling it through the real path
+    panel._view = {"items": [], "handled": [], "auto": []}
+    panel._rebuild_list()
+    assert panel.explain_area.isHidden(), (
+        "a collapsed group moved the selection, so the old answer must be gone")
+    assert panel._explain_ticket >= stale
+    panel._apply_explanation((stale, {"ok": True, "text": "迟到的 f1"}))
+    assert panel.explain_text.toPlainText() == ""
+    panel.close()

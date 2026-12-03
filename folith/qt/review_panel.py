@@ -991,8 +991,15 @@ class ReviewPanel(QWidget):
         else:
             self.list.setCurrentRow(-1)
         self.list.blockSignals(False)
-        self._selected_id = (str(self._visible[row].get("id"))
-                             if 0 <= row < len(self._visible) else "")
+        # The rows were rebuilt with signals blocked, so _current_changed never
+        # ran: if the selection identity actually moved (e.g. the group holding
+        # the current finding was collapsed and another group's first row is now
+        # selected), the explanation must be invalidated here too (#753 CX-80).
+        new_selected = (str(self._visible[row].get("id"))
+                        if 0 <= row < len(self._visible) else "")
+        if new_selected != getattr(self, "_selected_id", ""):
+            self._reset_explanation()
+        self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
             self._expanded["auto"] and self._auto))
         self.empty_label.setText(
