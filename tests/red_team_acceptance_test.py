@@ -899,6 +899,13 @@ def test_external_evidence_attack_and_prompt_scan():
         if path == "folith/qt/support.py" and \
                 'X_URL = "https://x.com/xueyang2216"' in line:
             continue
+        # #489: reviewed, user-click-only official docs links for local model runtimes
+        # (Ollama / LM Studio) shown when the local service is not running; never
+        # sent into any model prompt or generated citation.
+        if path == "folith/local_models.py" and any(doc in line for doc in (
+                '"doc_url": "https://ollama.com/download"',
+                '"doc_url": "https://lmstudio.ai/docs"')):
+            continue
         # 界面静态多语言资源不包含任何模型 prompt
         if "folith/resources/locales/" in path:
             continue

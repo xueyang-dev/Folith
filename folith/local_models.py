@@ -3,7 +3,7 @@
 Detects locally running Ollama and LM Studio services over loopback HTTP with
 short timeouts and system-proxy bypass, probes per-model capabilities when the
 service exposes them (reporting ``"unknown"`` when not advertised), and maps
-detected models onto FolioThread's existing multi-connection / role schema.
+detected models onto Folith's existing multi-connection / role schema.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import time
 from typing import Any, Mapping, Sequence
+from urllib.parse import urlunsplit
 import uuid
 
 import httpx
@@ -89,11 +90,11 @@ def validate_port(value: Any, default: int) -> int:
 
 def openai_base_url(port: int, host: str = DEFAULT_HOST) -> str:
     """OpenAI-compatible ``/v1`` base URL for a local service."""
-    return f"http://{host}:{int(port)}/v1"
+    return urlunsplit(("http", f"{host}:{int(port)}", "/v1", "", ""))
 
 
 def service_root_url(port: int, host: str = DEFAULT_HOST) -> str:
-    return f"http://{host}:{int(port)}"
+    return urlunsplit(("http", f"{host}:{int(port)}", "", "", ""))
 
 
 def is_local_connection(provider: Any = "", base_url: Any = "") -> bool:

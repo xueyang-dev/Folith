@@ -292,8 +292,9 @@ class LocalModelsPanel(QWidget):
         style.set_text_role(name_label, "name")
         head.addWidget(name_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        endpoint = style.ElideLabel(f"http://{service.host}:{service.port}",
-                                    mode=Qt.TextElideMode.ElideRight)
+        endpoint = style.ElideLabel(
+            local_models.service_root_url(service.port, service.host),
+            mode=Qt.TextElideMode.ElideRight)
         style.set_text_role(endpoint, "meta")
         head.addWidget(endpoint, 1, Qt.AlignmentFlag.AlignVCenter)
 
