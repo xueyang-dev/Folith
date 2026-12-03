@@ -113,11 +113,11 @@ def test_the_packet_carries_only_the_whitelisted_fields():
         "source": "Crown", "target": "皇冠", "reason": "术语疑似误译",
         "type": "glossary", "segment_index": 7,
         "file_path": "/srv/private/secret/book.docx", "filename": "book.docx",
-        "api_key": "sk-live-should-not-leak", "other_segments": ["x", "y"],
+        "api_key": "relay-live-credential-value-0123456789", "other_segments": ["x", "y"],
     }
     packet = ai_explain.build_packet(item)
     blob = json.dumps(packet, ensure_ascii=False)
-    assert "sk-live" not in blob
+    assert "relay-live" not in blob
     assert "/srv/" not in blob and "book.docx" not in blob
     assert "other_segments" not in blob
     assert packet["item"]["source"] == "Crown"
