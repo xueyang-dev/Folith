@@ -2339,14 +2339,14 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
             return f"{title} · {body}"
         return title or body
 
-    if operation == "translation_generation" and latest:
-        return "running", _titled(latest)
+    # CX-85 阻断 3：等待 / 停滞必须先判，不能被翻译生成的「有最新事件」提前返回
+    # 覆盖。基线的顺序就是 stalled → waiting → 普通 running。
     if "retry" in operation:
         return "retrying", _titled(latest or note)
     if last_progress and now - last_progress > _STALL_AFTER_S:
         minutes = int((now - last_progress) // 60)
         stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=max(2, minutes))
-        # 页级重试 / 失败也在这里：停滞提示不能把它们盖住。
+        # 停滞提示可以与最新事件并列，但不被它盖住。
         return "stalled", " · ".join(p for p in (stalled, latest) if p)
     if waiting_since and (not last_progress or waiting_since >= last_progress):
         seconds = int(max(0, now - waiting_since))
@@ -4044,6 +4044,8 @@ class WorkbenchView(QWidget):
         self._render_activity()
         self._render_details()
         self._render_stage()
+        # CX-85 阻断 1：整投影刷新也刷新底栏阶段（与卡片/步骤条同一次运行态）。
+        self._sync_stage_footer()
         self._finish_projection_navigation()
 
     # ================= 增量应用（A1 / #324 P2） =================
@@ -4194,6 +4196,10 @@ class WorkbenchView(QWidget):
         self._sync_segment_placeholder()
         if opening:
             self._sync_word_count()
+        else:
+            # CX-85 阻断 1：非首次的整投影刷新也要把底栏阶段改到最新（词数可缓存，
+            # 阶段必须跟着这次运行态走），否则底栏停在上一阶段。
+            self._sync_stage_footer()
         self._finish_projection_navigation()
 
     def _finish_projection_navigation(self) -> None:
@@ -4209,6 +4215,8 @@ class WorkbenchView(QWidget):
         self._last_runtime = dict(runtime)
         self._render_runtime()
         self._render_stage()
+        # CX-85 阻断 1：运行态 tick 也要刷新底栏阶段，否则底栏会停留在上一个阶段。
+        self._sync_stage_footer()
 
     # ================= 阶段与页面导航 =================
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
@@ -6008,30 +6016,36 @@ class WorkbenchView(QWidget):
             if count is None:
                 count = word_count.document_count(self._all_rows)
             self._word_count = count
-        count = self._word_count
-        if count is None or not count.total.segments:
-            self.word_total_label.setText("")
-            self.word_bar.setVisible(False)
+        # CX-85 阻断 1：词数可缓存，但**阶段前缀每次都刷新**——运行态 tick 与
+        # 整投影刷新都要把底栏阶段改到最新，不能被词数缓存短路掉。
+        self._sync_stage_footer(self._word_count)
+        self._sync_selection_count()
+
+    def _sync_stage_footer(self, count=None) -> None:
+        """底栏阶段前缀 + 词数：阶段与百分比来自运行期唯一投影（``_running_progress``）。
+
+        CX-85 阻断 1：以前这段只在词数刷新时算，运行态 tick（``apply_runtime``）
+        不碰底栏，于是卡片/步骤条切到「译后检查」时底栏还停在「翻译进行中」。
+        现在 ``_render_runtime``（每次运行态刷新都会走）也调用本函数，且分母/阶段
+        与卡片完全一致。
+        """
+        if count is None:
+            count = self._word_count
+        progress = self._running_progress()
+        prefix = ""
+        if progress["running"] and progress["percent"] is not None:
+            prefix = i18n.tr('{v0} · {v1}%', v0=progress["title"],
+                             v1=progress["percent"]) + " · "
+        if not count or not getattr(count, "total", None) or not count.total.segments:
+            # 没有词数：底栏仍把当前阶段说清楚（运行期有意义），否则收起。
+            self.word_total_label.setText(prefix.rstrip(" ·"))
+            self.word_bar.setVisible(bool(prefix))
             return
         self.word_bar.setVisible(True)
-        # B-134：底栏在运行期把当前阶段写出来，和步骤条 / 进度卡同源，避免出现
-        # 「底栏已译 100% · 顶栏还在翻某一批」读起来像自相矛盾。阶段文案来自
-        # ``stage.stage_headline``；没有运行中阶段时退回原来的四项统计。
-        stage_prefix = ""
-        runtime = self._last_runtime or {}
-        if str(runtime.get("status") or "") in RUNNING_STATUSES:
-            headline = stage_model.stage_headline(
-                runtime=runtime, state=self._state or {},
-                stage_progress=runtime.get("stage_progress") or {})
-            if headline.get("percent") is not None:
-                stage_prefix = i18n.tr(
-                    '{v0} · {v1}%', v0=str(headline["label_key"]),
-                    v1=headline["percent"]) + " · "
-        self.word_total_label.setText(stage_prefix + i18n.tr(
+        self.word_total_label.setText(prefix + i18n.tr(
             '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
             v0=f"{count.total.words:,}", v1=count.percent(count.translated),
             v2=count.percent(count.reviewed)))
-        self._sync_selection_count()
 
     def _sync_selection_count(self) -> None:
         """当前段（或所选多段）的词数：原文 → 译文。"""
@@ -6092,6 +6106,42 @@ class WorkbenchView(QWidget):
     def _discard_all_drafts(self) -> None:
         self.discardAllDraftsRequested.emit()
 
+    def _running_progress(self) -> dict:
+        """B-134 / CX-85：运行期进度的**唯一投影**——步骤条、进度卡、底栏共用。
+
+        返回 ``{"running": bool, "stage": id, "title": str, "percent": int|None,
+        "completed": int, "total": int, "unit": str}``。分母的选择只在这里做一次：
+        有单位进度（学术写作的 ``progress_completed/total``）就用它；否则用
+        ``stage_progress`` 的批次。阶段与百分比来自 ``stage.stage_headline``，
+        所以三处永远不会各算一套。运行态每 tick 与整投影刷新都走它。
+        """
+        runtime = self._last_runtime or {}
+        running = str(runtime.get("status") or "") in RUNNING_STATUSES
+        stage_progress = runtime.get("stage_progress") or {}
+        headline = stage_model.stage_headline(
+            runtime=runtime, state=self._state or {}, stage_progress=stage_progress)
+        unit_total = int(runtime.get("progress_total") or 0)
+        unit_completed = int(runtime.get("progress_completed") or 0)
+        stage_total = int(stage_progress.get("total") or 0)
+        stage_completed = int(stage_progress.get("completed") or 0)
+        # 分母单一来源：单位进度优先（与既有契约一致），否则批次。
+        if unit_total:
+            total, completed, unit = unit_total, unit_completed, \
+                str(stage_progress.get("unit") or "")
+        else:
+            total, completed = stage_total, stage_completed
+            unit = str(stage_progress.get("unit") or "")
+        # 百分比从**选定的分母**算一次，卡片与底栏都用它（CX-85：两处分母必须一致）。
+        percent = None
+        if total:
+            percent = int(round(100 * min(completed, total) / total))
+        elif headline.get("stage") == "translate" and bool((self._state or {}).get("p2_done")):
+            percent = 100
+        return {"running": running, "stage": headline.get("stage"),
+                "title": str(headline.get("label_key") or ""),
+                "percent": percent,
+                "completed": completed, "total": total, "unit": unit}
+
     def _render_runtime(self) -> None:
         runtime = self._last_runtime or {}
         raw_status = str(runtime.get("status") or "")
@@ -6141,29 +6191,12 @@ class WorkbenchView(QWidget):
             self._sync_header_actions()
             return
 
-        # 进度条用核心自己的进度与它的单位（翻译阶段是"批次"），不另算一套。
-        # `progress_completed/total` 只在学术写作阶段才有值；此前只读它，于是普通
-        # 翻译运行期间进度条整段是空的、最后一下跳到满——不可信。
-        stage_progress = runtime.get("stage_progress") or {}
+        # B-134 / CX-85：进度条、标题、百分比、底栏都从**同一个投影**取值
+        # （``_running_progress`` + ``stage.stage_headline``），三处不会再各算一套。
         self.progress.set_stage((self.job_id, (runtime.get("runtime") or {}).get("stage")))
-        unit_total = int(runtime.get("progress_total") or 0)
-        completed = int(runtime.get("progress_completed") or 0)
-        total = unit_total
-        if not total:
-            total = int(stage_progress.get("total") or 0)
-            completed = int(stage_progress.get("completed") or 0)
-        # B-134：进度卡的阶段标题、百分比与步骤条同源（stage.stage_headline）。
-        # 译后检查 / 审校阶段用「同一阶段」的分母（批次数），不再把「已译 100%」
-        # 与「检查第 N 批」并排摆着自相矛盾。单位进度（学术写作）仍优先——与
-        # 既有契约一致：有 progress_completed/total 时用它，批次只是翻译阶段的补充。
-        headline = stage_model.stage_headline(runtime=runtime, state=self._state or {},
-                                              stage_progress=stage_progress)
-        stage_title = str(headline.get("label_key") or "")
-        if running and not unit_total and headline.get("percent") is not None \
-                and total and headline.get("stage") == stage_model.TRANSLATE:
-            # 翻译阶段且没有单位进度：进度条用批次数，与标题的百分比一致。
-            completed = int(stage_progress.get("completed") or completed)
-            total = int(stage_progress.get("total") or total)
+        progress = self._running_progress()
+        stage_title = progress["title"]
+        completed, total, unit = progress["completed"], progress["total"], progress["unit"]
         if total:
             self.progress.setRange(0, total)
             self.progress.setValue(min(completed, total))
@@ -6176,7 +6209,7 @@ class WorkbenchView(QWidget):
             self.progress.setValue(0)
         tone, line = run_status_view(runtime, note=note, running=running,
                                      completed=completed, total=total,
-                                     unit=str(stage_progress.get("unit") or ""),
+                                     unit=unit,
                                      job_id=str(getattr(self, "job_id", "") or ""),
                                      stage_title=stage_title)
         # F2：这一次运行跑完了，不等于这个任务做完了。只要交付门禁还挂着未解决的
@@ -6205,7 +6238,17 @@ class WorkbenchView(QWidget):
             if reviewer_label and reviewer_label != conn_label:
                 extra += "；" + i18n.tr('审校') + " " + reviewer_label
             line = line + " · " + i18n.tr('连接') + " " + extra
-        self.run_status.set_state(tone=tone, line=line)
+        # B-134 / CX-85：顶栏卡片放不下完整事件句；画的是阶段标题（不与百分比
+        # 冗余），完整进展（如「正在检查第 111 批译文」）放 tooltip，避免在关键
+        # 状态词处被截成「正在检查第 111 …」。
+        if running and stage_title:
+            line_full = line
+            self.run_status.set_state(tone=tone, line=stage_title)
+            if line_full and line_full != stage_title:
+                self.run_status.line.setToolTip(line_full)
+            self.run_status.setToolTip(line_full or stage_title)
+        else:
+            self.run_status.set_state(tone=tone, line=line)
         # 任务开始后运行状态一直在：跑完了只剩「已完成 · N 分钟」一行（没有进度条），
         # 它也是运行记录唯一的入口（「更多」菜单撤掉了）。
         notice = self._live_task_notice(runtime)
