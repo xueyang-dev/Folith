@@ -34,6 +34,10 @@ from . import theme as theme_module
 from .style import Card
 from .workers import TaskRunner
 
+#: Shown in the status line whenever there is nothing to report (idle, cleared
+#: query, invalidated in-flight search).
+IDLE_HINT = '输入关键词并检索项目语料库与任务'
+
 #: How many hits are turned into widgets.  The engine still returns up to its
 #: own ``limit`` (500); the panel says how many were found, not only rendered.
 RENDER_LIMIT = 100
@@ -71,7 +75,8 @@ def _stamp(value: str) -> str:
     return text.replace("T", " ")[:16]
 
 
-def highlight_html(text: str, spans: Sequence[Tuple[int, int]], color: str) -> str:
+def highlight_html(text: str, spans: Sequence[Tuple[int, int]], background: str,
+                   ink: str = "inherit") -> str:
     """Escape ``text`` and wrap ``spans`` in a themed highlight.
 
     Overlapping spans are merged first so a query matching inside itself cannot
@@ -91,7 +96,7 @@ def highlight_html(text: str, spans: Sequence[Tuple[int, int]], color: str) -> s
         if start > last:
             parts.append(html.escape(text[last:start]))
         parts.append(
-            f"<span style='background-color: {color}; color: inherit; "
+            f"<span style='background-color: {background}; color: {ink}; "
             f"font-weight: 600; border-radius: 2px; padding: 0 2px;'>"
             f"{html.escape(text[start:end])}</span>")
         last = end
@@ -121,8 +126,10 @@ def _clear_layout(layout) -> None:
         item = layout.takeAt(0)
         widget = item.widget()
         if widget is not None:
+            # takeAt() already detached the layout item; reparenting a PySide
+            # wrapper that Qt is about to delete is the #326 crash shape, so the
+            # widget is only hidden and scheduled for deletion.
             widget.hide()
-            widget.setParent(None)
             widget.deleteLater()
 
 
@@ -197,7 +204,7 @@ class ConcordancePanel(QWidget):
         controls.addWidget(self.search_button)
         root.addWidget(controls_holder)
 
-        self.status_label = QLabel(i18n.tr('输入关键词并检索项目语料库与任务'))
+        self.status_label = QLabel(i18n.tr(IDLE_HINT))
         self.status_label.setObjectName("hint")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
@@ -261,9 +268,17 @@ class ConcordancePanel(QWidget):
             self.search()
 
     def _invalidate_search(self, *_args) -> None:
+        """Drop the in-flight search and go back to the idle state.
+
+        ``search()`` disables the button and writes "正在检索语料…"; a task switch
+        or an edited query invalidates that run, so the panel must not stay stuck
+        on a spinner that will never finish (CX-81 blocker 3).
+        """
         self._generation += 1
         self._items = []
         self._total = 0
+        self.search_button.setEnabled(True)
+        self.status_label.setText(IDLE_HINT)
         self._render_results([])
 
     def search(self, *, sync: bool = False) -> None:
@@ -275,7 +290,7 @@ class ConcordancePanel(QWidget):
             self._items = []
             self._total = 0
             self._render_results([])
-            self.status_label.setText(i18n.tr('输入关键词并检索项目语料库与任务'))
+            self.status_label.setText(i18n.tr(IDLE_HINT))
             return
 
         direction = self.direction_box.currentData() or "source"
@@ -309,21 +324,30 @@ class ConcordancePanel(QWidget):
 
     @staticmethod
     def _run_search(query: str, direction: str, sort_by: str,
-                    context: dict) -> List[concordance.ConcordanceItem]:
-        return concordance.search_concordance(
+                    context: dict) -> concordance.ConcordanceReport:
+        # The report carries the true hit count: the engine truncates at
+        # ``limit``, and the status line must say 2,000, not 500.
+        return concordance.search_concordance_report(
             query, direction=direction, **context, sort_by=sort_by)
 
-    def _on_search_done(self, results, query: str) -> None:
+    def _on_search_done(self, report, query: str) -> None:
         self.search_button.setEnabled(True)
-        self._items = list(results)
-        self._total = len(self._items)
+        # Accept a bare list too (older callers / tests): then the shown count is
+        # all the caller knows about.
+        if isinstance(report, concordance.ConcordanceReport):
+            items, total = report.items, report.total
+        else:
+            items, total = list(report), len(report)
+        self._items = list(items)
+        self._total = int(total)
+        shown = min(self._total, len(self._items), RENDER_LIMIT)
         if not self._total:
             self.status_label.setText(
                 i18n.tr('未找到与「{v0}」相关的双语语料', v0=query))
-        elif self._total > RENDER_LIMIT:
+        elif self._total > shown:
             self.status_label.setText(
                 i18n.tr('找到 {v0} 条匹配结果（显示前 {v1} 条）',
-                        v0=self._total, v1=RENDER_LIMIT))
+                        v0=self._total, v1=shown))
         else:
             self.status_label.setText(i18n.tr('找到 {v0} 条匹配结果', v0=self._total))
         self._render_results(self._items)
@@ -342,8 +366,7 @@ class ConcordancePanel(QWidget):
         for item in list(results)[:RENDER_LIMIT]:
             self.results_layout.addWidget(self._create_result_card(item, tokens))
         if not results:
-            empty = QLabel(i18n.tr('输入关键词并检索项目语料库与任务'),
-                           objectName="hint")
+            empty = QLabel(i18n.tr(IDLE_HINT), objectName="hint")
             empty.setWordWrap(True)
             empty.setAlignment(Qt.AlignmentFlag.AlignTop)
             self.results_layout.addWidget(empty)
@@ -361,6 +384,9 @@ class ConcordancePanel(QWidget):
         # concordance highlight must look like the rest of the app's "this is
         # your keyword" marks, in both themes.
         highlight = tokens.get("highlight-bg") or tokens.get("accent-soft") or "transparent"
+        # The dark theme's highlight background is bright, so `inherit` (light
+        # text) loses contrast; the inc token is the pair the source panel uses.
+        highlight_ink = tokens.get("highlight-ink") or tokens.get("text-primary", "inherit")
         for text, spans, color in (
             (item.source, item.source_highlights, tokens.get("text-primary", "inherit")),
             (item.target, item.target_highlights, tokens.get("text-secondary", "inherit")),
@@ -371,7 +397,7 @@ class ConcordancePanel(QWidget):
             label.setWordWrap(True)
             label.setText(
                 f"<div style='color: {color}; line-height: 1.4;'>"
-                f"{highlight_html(text, spans, highlight)}</div>")
+                f"{highlight_html(text, spans, highlight, highlight_ink)}</div>")
             layout.addWidget(label)
 
         # Badges get their own line and the actions the next one: long
@@ -390,7 +416,8 @@ class ConcordancePanel(QWidget):
 
         actions_holder, actions = _row(theme_module.SPACE["xs"])
         actions.addStretch(1)
-        if item.segment_index >= 0:
+        current_job = str((self._state or {}).get("job_id") or "")
+        if item.segment_index >= 0 and item.job_id in ("", current_job):
             locate = QPushButton(i18n.tr('定位到段'))
             locate.setObjectName("linkButton")
             locate.setToolTip(i18n.tr('在工作台中定位到对应段落（第 {v0} 段）',

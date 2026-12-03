@@ -171,7 +171,24 @@ def format_highlighted_html(text: str, spans: Sequence[Tuple[int, int]]) -> str:
     return "".join(parts)
 
 
-def search_concordance(
+@dataclass
+class ConcordanceReport:
+    """Hits plus the *true* number of matches, before ``limit`` truncation.
+
+    ``search_concordance`` keeps returning a plain list for callers that only
+    want the hits; the panel needs the total so a 2,000-hit search does not get
+    reported as "500 results" (CX-81 blocker 4).
+    """
+    items: List[ConcordanceItem] = field(default_factory=list)
+    total: int = 0
+    limit: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.items)
+
+
+def search_concordance_report(
     query: str,
     *,
     direction: str = "source",  # "source" | "target"
@@ -183,8 +200,8 @@ def search_concordance(
     sort_by: str = "relevance",  # "relevance" | "time"
     case_sensitive: bool = False,
     limit: int = 500,
-) -> List[ConcordanceItem]:
-    """Search bilingual concordance across project TM and task pairs.
+) -> ConcordanceReport:
+    """Search bilingual concordance and report the true hit count.
 
     Zero model/LLM/network dependency. Fully local and deterministic.
     """
@@ -380,7 +397,28 @@ def search_concordance(
         results.sort(key=lambda item: (item.score, _timestamp_key(item.updated_at)),
                      reverse=True)
 
-    return results[:limit]
+    total = len(results)
+    return ConcordanceReport(items=results[:limit], total=total, limit=limit)
+
+
+def search_concordance(
+    query: str,
+    *,
+    direction: str = "source",  # "source" | "target"
+    project_id: Optional[str] = None,
+    state: Optional[Mapping[str, Any]] = None,
+    tm: Optional[Mapping[str, Any]] = None,
+    extra_jobs: Optional[Sequence[Mapping[str, Any]]] = None,
+    target_lang: Optional[str] = None,
+    sort_by: str = "relevance",  # "relevance" | "time"
+    case_sensitive: bool = False,
+    limit: int = 500,
+) -> List[ConcordanceItem]:
+    """The hits only (kept for CLI/tests); see :func:`search_concordance_report`."""
+    return search_concordance_report(
+        query, direction=direction, project_id=project_id, state=state, tm=tm,
+        extra_jobs=extra_jobs, target_lang=target_lang, sort_by=sort_by,
+        case_sensitive=case_sensitive, limit=limit).items
 
 
 def _timestamp_key(value: str) -> float:

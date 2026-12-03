@@ -394,3 +394,72 @@ def test_rendered_results_are_bounded_but_the_count_is_complete():
     assert str(RENDER_LIMIT) in panel.status_label.text()
     assert str(RENDER_LIMIT + 25) in panel.status_label.text()
     panel.deleteLater()
+
+
+def test_invalidating_an_in_flight_search_restores_the_idle_ui():
+    """CX-81 blocker 3：在途检索期间切任务/改输入，按钮与状态行不能永久卡死。"""
+    from folith.qt import i18n
+    from folith.qt.concordance_panel import IDLE_HINT
+
+    panel = ConcordancePanel()
+    queued = []
+
+    def queue(fn, *args, on_done, on_error, **kwargs):
+        queued.append((fn, args, on_done, on_error))
+
+    panel._runner.submit = queue
+    panel.set_context(state={"job_id": "task-a", "pairs": []}, tm={})
+    panel.set_query("quantum")
+    panel.search()
+    assert panel.search_button.isEnabled() is False
+    assert panel.status_label.text() == i18n.tr('正在检索语料…')
+
+    # The user switches task while the worker is still running.
+    panel.set_context(state={"job_id": "task-b", "pairs": []}, tm={})
+    assert panel.search_button.isEnabled() is True, "作废后按钮必须恢复可用"
+    assert panel.status_label.text() == i18n.tr(IDLE_HINT)
+    assert panel.items() == []
+
+    # The stale worker then finishes: nothing is written and the UI stays idle.
+    stale = queued[-1]
+    stale[2]([ConcordanceItem(source="过期结果", target="x")])
+    assert panel.items() == []
+    assert panel.search_button.isEnabled() is True
+    assert panel.status_label.text() == i18n.tr(IDLE_HINT)
+
+    # Editing the query mid-flight has the same effect.
+    panel.set_query("quantum error correction")
+    panel.search()
+    assert panel.search_button.isEnabled() is False
+    panel.query_edit.setText("quantum e")
+    assert panel.search_button.isEnabled() is True
+    assert panel.status_label.text() == i18n.tr(IDLE_HINT)
+    panel.deleteLater()
+
+
+def test_more_than_the_limit_reports_the_true_total():
+    """CX-81 blocker 4：命中 2,000 条时状态行不能只报 500。"""
+    from folith import concordance as engine
+
+    tm: Dict[str, Any] = {}
+    for index in range(600):
+        core.tm_put(tm, f"Quantum error correction note {index}",
+                    f"量子纠错说明 {index}", "简体中文")
+    report = engine.search_concordance_report(
+        "quantum error correction", tm=tm,
+        state={"job_id": "big", "target_lang": "简体中文"})
+    assert report.total == 600, "引擎必须回报截断前的真实命中数"
+    assert len(report.items) == 500
+    assert report.truncated is True
+
+    panel = ConcordancePanel()
+    panel._on_search_done(report, "quantum error correction")
+    status = panel.status_label.text()
+    assert "600" in status, status
+    assert panel.result_count() == 600
+    assert len(panel.items()) == 500, "渲染用的是 limit 之内的命中"
+    panel.deleteLater()
+
+    # The list API keeps its old shape for CLI/tests.
+    assert len(engine.search_concordance(
+        "quantum error correction", tm=tm, state={"job_id": "big"})) == 500
