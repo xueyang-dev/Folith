@@ -3424,7 +3424,7 @@ def test_review_step_reflects_the_gate_not_only_the_flags(client):
     assert review_step.hint() == "未启用"
 
 
-def test_blocking_chip_and_filter_agree_on_the_same_rule(client):
+def test_blocking_chip_and_filter_agree_on_the_same_rule(client, monkeypatch):
     """「必须处理 N」芯片与「只看必须处理」筛选必须是同一条规则。
 
     真实缺陷（两处）：
@@ -3471,6 +3471,17 @@ def test_blocking_chip_and_filter_agree_on_the_same_rule(client):
     assert [item["finding_id"] for item in blocking] == ["f-block"], blocking
     review_step = workbench.stage_bar.steps["review"]
     assert review_step.hint() == "必须处理 1", review_step.hint()
+
+    blocking_calls = []
+    original = adapter.unresolved_blocking
+
+    def read_blocking(job, current):
+        blocking_calls.append(job)
+        return original(job, current)
+
+    monkeypatch.setattr(adapter, "unresolved_blocking", read_blocking)
+    assert workbench.filtered_indexes() == [0, 1, 2]
+    assert not blocking_calls, "an unfiltered render must skip the delivery fingerprint scan"
 
     workbench.only_issues_box.setChecked(True)
     app.processEvents()

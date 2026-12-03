@@ -5583,10 +5583,12 @@ class WorkbenchView(QWidget):
         # 与"必须处理"芯片**同一条规则**（未解决的阻断级检查项）：勾选这个筛选就是
         # 要找到"什么在挡住交付"。此前用的是"任何检查项"（含已解决的），于是芯片说
         # "必须处理 1"、筛选却列出 3 行，用户找不出到底是哪一行。
-        issues = sorted({
-            int(item["segment_index"])
-            for item in adapter.unresolved_blocking(self.job_id, self._state)
-            if item.get("segment_index") is not None})
+        issues = None
+        if self._only_issues:
+            issues = {
+                int(item["segment_index"])
+                for item in adapter.unresolved_blocking(self.job_id, self._state)
+                if item.get("segment_index") is not None}
         visible = list(adapter.core.translation_visible_indexes(
             self._state, self._search,
             STATUS_FILTER_VALUES.get(self._status_filter, "全部"),
