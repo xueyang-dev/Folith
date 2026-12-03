@@ -89,12 +89,8 @@ SUFFIX_ICONS: dict[str, str] = {
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
 }
 
-#: 格式标签的语义色调（QSS 里按 ``format`` 属性取底色，不靠单一蓝色区分）。
-FORMAT_TONES: dict[str, str] = {
-    "DOCX": "accent", "PDF": "warning", "EPUB": "info", "XLSX": "success",
-    "TBX": "success", "TMX": "info", "JSON": "muted", "JSONL": "muted",
-    "ZIP": "muted", "MD": "muted", "CSV": "success",
-}
+#: 格式标签的语义色调来自 ``style.FORMAT_TONES``（#759：只留一个来源）。
+FORMAT_TONES = style_module.FORMAT_TONES
 
 
 def format_label(name: str) -> str:
@@ -389,7 +385,7 @@ class FormatBadge(QLabel):
     def set_format(self, text: str) -> None:
         value = str(text or "FILE").upper()
         self.setText(value)
-        tone = FORMAT_TONES.get(value, "muted")
+        tone = style_module.format_tone(value)
         if self.property("format") != tone:
             self.setProperty("format", tone)
             style_module.repolish(self)
@@ -945,6 +941,7 @@ class DeliveryWorkspace(QWidget):
         self.supplement_body = QWidget()
         body = QVBoxLayout(self.supplement_body)
         body.setContentsMargins(0, 0, 0, 0)
+        self._research_output_keys: list[str] = []
         self.delivery_selector = DeliverySelector(DeliverySummaryRow(chevron=False))
         self.delivery_selector.changed.connect(self._sync_supplement_selection)
         body.addWidget(self.delivery_selector)
@@ -972,7 +969,7 @@ class DeliveryWorkspace(QWidget):
         if view is None or view == self._supplement_view:
             return  # A refresh must leave pending chip selections alone.
         self._supplement_view = view
-        if not self.delivery_selector.buttons:
+        if not self.delivery_selector.has_choices():
             choices = adapter.delivery_output_choices()
             self._research_output_keys = [item["key"] for item in choices["research_items"]]
             self.delivery_selector.set_choices(choices)

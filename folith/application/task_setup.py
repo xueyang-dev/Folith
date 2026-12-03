@@ -28,6 +28,7 @@ __all__ = [
     "DELIVERY_ASSET_ITEMS",
     "DELIVERY_OUTPUT_KEYS",
     "DELIVERY_PRESETS",
+    "default_new_task_delivery",
     "DELIVERY_PRESET_CONFIGS",
     "DELIVERY_PRESET_KEYS",
     "DELIVERY_RESEARCH_ITEMS",
@@ -180,6 +181,17 @@ def delivery_config_for_outputs(*selected: str) -> Dict[str, Any]:
         if key in config:
             config[key] = True
     return config
+
+
+def default_new_task_delivery() -> Dict[str, Any]:
+    """The outputs a brand-new task starts from when nothing was remembered (#759).
+
+    Plain-translation DOCX + bilingual DOCX + plain-translation EPUB + terms
+    XLSX = four files; this replaces the old "standard" preset as the default.
+    """
+    return delivery_config_for_outputs(
+        "deliver_plain_docx", "deliver_bilingual_docx", "deliver_epub",
+        "deliver_terms_xlsx")
 
 
 DELIVERY_PRESETS: Dict[str, Dict[str, Any]] = {
