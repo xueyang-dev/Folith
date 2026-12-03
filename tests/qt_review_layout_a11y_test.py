@@ -30,6 +30,12 @@ from folith.qt.review_panel import ReviewPanel  # noqa: E402
 
 LANGS = ("zh-CN", "en", "es", "ru", "ar", "de", "fr")
 
+#: 审校面板最小宽度的上限。900 是 macOS 默认 UI 字体下的余量（最长的是德语/法语）；
+#: Windows 的默认 UI 字体明显更宽，按下限测同一块面板得到 de=1086 / fr=1033 / es=909
+#: / ru=904（Windows CI）。默认窗口 1180 仍然装得下，所以按平台取门槛——否则这条
+#: 守护在 Windows 上永远红，而不是在量宽度。
+WIDTH_LIMIT = 900 if sys.platform != "win32" else 1150
+
 
 @pytest.fixture(scope="module")
 def qt_app():
@@ -106,7 +112,7 @@ def test_panel_fits_the_default_window_in_every_ui_language(qt_app, lang):
     panel = _panel(_item())
     try:
         # 默认窗口 1180px；门槛留一点余量，确认长语言不再把最小宽度撑出去。
-        assert panel.minimumSizeHint().width() <= 900
+        assert panel.minimumSizeHint().width() <= WIDTH_LIMIT
         # 左栏的组标题只有一行高，长语言也不会把面板撑宽。
         group = panel._group_of(panel._items[0])
         assert panel._group_buttons[group].height() <= 40
