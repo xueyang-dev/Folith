@@ -199,7 +199,7 @@ def test_article_guard_keeps_existing_sentence_protections_intact():
         "Next sentence.",
         "A Short Heading",
     ]
-    assert metadata["rules_version"] == segmentation.RULES_VERSION == 7
+    assert metadata["rules_version"] == segmentation.RULES_VERSION == 8
 
 
 def test_quote_aware_segmentation_preserves_dialogue_sentences():
@@ -418,3 +418,36 @@ def test_blocked_paragraph_keeps_its_characters_and_stays_atomic():
     assert row["gate"]["characters_exact"] == segmentation._characters_exact(
         units[row["start"]:row["end"]], paragraph)
     assert row["gate"]["characters_exact"] is True
+
+
+
+def test_academic_abbreviations_preserve_citations_and_following_sentences():
+    paragraph = (
+        "See Smith et al. (2020) and cf. Brown. "
+        "References appear in Vol. 3, pp. 12–15. "
+        "The passage is cited in ibid. 17 and ed. Jones, ch. 2. "
+        "The argument applies in the U.K. It also applies in the U.S."
+    )
+    segments, _metadata = segmentation.segment_paragraphs([paragraph])
+    assert segments == [
+        "See Smith et al. (2020) and cf. Brown.",
+        "References appear in Vol. 3, pp. 12–15.",
+        "The passage is cited in ibid. 17 and ed. Jones, ch. 2.",
+        "The argument applies in the U.K.",
+        "It also applies in the U.S.",
+    ]
+
+
+def test_lowercase_fragments_only_remove_their_own_boundaries():
+    paragraph = "First sentence. Is that so? iPhone supports it. Really! pH varies. Last sentence."
+    segments, metadata = segmentation.segment_paragraphs([paragraph])
+    assert segments == [
+        "First sentence.", "Is that so? iPhone supports it.",
+        "Really! pH varies.", "Last sentence.",
+    ]
+    gate = metadata["paragraph_ranges"][0]["gate"]
+    assert gate["status"] == "passed"
+    assert gate["characters_exact"]
+    assert segmentation.segment_paragraphs(["注意！iPhone 正在更新。更新已完成。"])[0] == [
+        "注意！iPhone 正在更新。", "更新已完成。",
+    ]

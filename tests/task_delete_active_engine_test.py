@@ -489,17 +489,17 @@ def test_window_delete_jobs_reports_the_guarded_refusal(delete_env, monkeypatch)
     notices: list[str] = []
     stub = types.SimpleNamespace(
         _current_job_id="",
+        _opening_job_id="",
         _delete_in_flight=False,
         runner=_SyncRunner(),
         stack=None,
         _confirm=lambda *a, **k: True,
-        refresh_home=lambda: None,
+        _refresh_home_async=lambda *, on_finished: on_finished(),
         _failure=lambda title, message, task=True: failures.append((title, message)),
         _notice=lambda message, task=True: notices.append(message),
     )
-    # E-4e 把 worker/on_done 拆成了独立方法；未绑定的调用需要一个 stub 上的绑定。
-    stub._delete_jobs_async = types.MethodType(
-        window_module.MainWindow._delete_jobs_async, stub)
+    stub._confirm_delete_jobs = types.MethodType(
+        window_module.MainWindow._confirm_delete_jobs, stub)
     assert window_module.MainWindow.delete_jobs(stub, [JOB_ID, "e4b-other-job"]) is True
 
     assert called == [JOB_ID, "e4b-other-job"]

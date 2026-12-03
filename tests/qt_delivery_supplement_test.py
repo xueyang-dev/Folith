@@ -134,25 +134,58 @@ def test_a_failed_delivery_puts_the_choice_back(env, monkeypatch):
     assert adapter.delivery_preview(job_id, config)["snapshot"]["current"]
 
 
-def test_delivery_page_shows_a_button_per_missing_file():
+def test_delivery_page_sends_chip_selection_through_the_supplement_flow(env):
     app = QApplication.instance() or QApplication([])
     from folith.qt import views
+    from folith.qt.delivery_selector import DeliverySelector
 
+    adapter, core = env["adapter"], env["core"]
+    job, config = _finished(env)
+    first = adapter.deliver(job, config)
+    state = core.load_job_state(job)
+    view = adapter.delivery_supplement_view(job, state)
     bench = views.WorkbenchView()
-    emitted: list[str] = []
+    emitted: list[list[str]] = []
     bench.supplementRequested.connect(emitted.append)
-    bench._fill_supplements([
-        {"key": "deliver_epub", "title": "译文电子书", "format": "EPUB", "detail": ""},
-        {"key": "deliver_tmx", "title": "翻译记忆", "format": "TMX", "detail": ""},
-    ])
-    assert not bench.supplement_card.isHidden()
-    button = bench.supplement_buttons["deliver_epub"]
-    assert button.text() == "生成译文电子书（EPUB）"
-    button.click()
-    assert emitted == ["deliver_epub"]
-    bench._fill_supplements([])
-    assert bench.supplement_card.isHidden()
-    assert bench.supplement_buttons == {}
+    pane = bench.delivery
+    pane.set_supplements(job, view)
+    pane.supplement_header.toggled.emit(True)
+
+    assert isinstance(pane.delivery_selector, DeliverySelector)
+    assert type(pane.delivery_selector) is type(bench.setup_panel.delivery_selector)
+    assert not pane.supplement_card.isHidden()
+    selector = pane.delivery_selector
+    already_delivered = selector.buttons["deliver_bilingual_docx"]
+    assert already_delivered.isChecked() and not already_delivered.isEnabled()
+    assert selector.rows["deliver_bilingual_docx"].reason.text()
+    selector.presets.button("complete").click()
+    assert selector.presets.value() == "complete"
+    assert selector.buttons["deliver_tmx"].isChecked()
+    assert selector.buttons["deliver_pdf"].isChecked()
+    selector.buttons["deliver_epub"].click()
+    assert selector.presets.value() == "custom"
+    assert "EPUB ×1" in selector.summary_row.detail.text()
+    pane.set_supplements(job, view)
+    assert selector.buttons["deliver_epub"].isChecked()
+    assert pane.supplement_button.isEnabled()
+    pane.supplement_button.click()
+
+    assert len(emitted) == 1
+    assert {"deliver_epub", "deliver_tmx", "deliver_pdf"} <= set(emitted[0])
+    assert "deliver_bilingual_docx" not in emitted[0]
+    result = adapter.add_delivery_outputs(job, emitted[0], config)
+    assert result["version"] == first["version"] + 1
+    new_files = _asset_names(core, job, result["version"])
+    assert _asset_names(core, job, first["version"]) <= new_files
+    assert {"translation.epub", "translation.pdf", "memory.tmx"} <= new_files
+    pane.set_supplements(job, adapter.delivery_supplement_view(job, core.load_job_state(job)))
+    assert not pane.supplement_button.isEnabled()
+
+    pane.set_supplements("other-task", None)
+    assert pane.supplement_card.isHidden()
+    pane.set_supplements(job, view)
+    assert pane.supplement_body.isHidden()
+    assert not selector.buttons["deliver_epub"].isChecked()
     bench.deleteLater()
     app.processEvents()
 

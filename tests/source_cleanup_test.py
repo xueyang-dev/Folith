@@ -90,15 +90,14 @@ def test_pdf_pipeline_persists_cleaned_source_before_translation(tmp_path: Path,
             calls["cleanup"] += 1
             return json.dumps({
                 "segments": [
-                    {"index": 0, "text": "The: \"Midnight", "break_after": False},
-                    {"index": 1, "text": "Library.", "break_after": True},
+                    {"index": 0, "text": "The Midnight Library.", "break_after": True},
                 ]
             })
         calls["translation"] += 1
         return json.dumps(["午夜图书馆。"])
 
     monkeypatch.setattr(core, "extract_pdf_paragraphs",
-                        lambda _bytes: ["The: “Midnacht", "Library."])
+                        lambda _bytes: ["The Midn�ght Library."])
     document = fitz.open()
     document.new_page()
     pdf_bytes = document.tobytes()
@@ -118,9 +117,9 @@ def test_pdf_pipeline_persists_cleaned_source_before_translation(tmp_path: Path,
         )
         assert calls["cleanup"] == 1
         assert state["source_cleanup_done"] is True
-        assert state["source_paras"] == ["The: “Midnacht", "Library."]
-        assert state["paras"] == ['The: "Midnight Library.']
-        assert state["pairs"][0]["source"] == 'The: "Midnight Library.'
+        assert state["source_paras"] == ["The Midn�ght Library."]
+        assert state["paras"] == ['The Midnight Library.']
+        assert state["pairs"][0]["source"] == 'The Midnight Library.'
         performance = json.loads(
             (tmp_path / "source-cleanup-pipeline" / "performance.json")
             .read_text(encoding="utf-8")
@@ -461,3 +460,56 @@ def test_cleanup_constraints_freeze_vlm_blocks_and_break_across_skipped_pages():
         "frozen_indices": [2], "hard_breaks_after": [3]}
     assert core._cleanup_constraints({"semantic_source": "native_pdf"}, 5) == {}
     assert core._cleanup_constraints({"semantic_source": "vlm"}, 5) == {}
+
+
+
+def test_native_cleanup_joins_proper_names_quotes_and_numbers_with_open_phrase():
+    raw = [
+        "She was working at the", "Midnight Library that evening.",
+        "The memo described it as", "“urgent” before noon.",
+        "The results appeared in the", "2020 census.",
+        "She stayed after closing", "A new paragraph starts here.",
+        "The items include", "1. First item",
+        "An unfinished line ends with the", "Chapter Four",
+        "The Moving Shelves", "a note for the reader.",
+    ]
+    cleaned, metadata, _ = core.cleanup_source_paragraphs(
+        raw, "offline", "key", "model", native_text_layer=True,
+        call_llm_fn=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected model call")),
+    )
+    assert cleaned == [
+        "She was working at the Midnight Library that evening.",
+        "The memo described it as “urgent” before noon.",
+        "The results appeared in the 2020 census.",
+        *raw[6:],
+    ]
+    assert metadata["llm_input_count"] == 0
+    assert metadata["output_input_indices"][:3] == [[0, 1], [2, 3], [4, 5]]
+
+
+def test_high_confidence_ocr_still_sends_visible_defects_for_cleanup():
+    raw = [
+        "A normal paragraph.",
+        "A broken\nline.",
+        "A corrupted w0rd.",
+        "This is an independent paragraph.",
+    ]
+    prompts = []
+
+    def llm(_provider, _key, _model, _system, prompt, **_kwargs):
+        prompts.append(prompt)
+        return json.dumps({"segments": [
+            {"index": 0, "text": "A broken line.", "break_after": True},
+            {"index": 1, "text": "A corrupted word.", "break_after": False},
+        ]})
+
+    cleaned, metadata, warnings = core.cleanup_source_paragraphs(
+        raw, "offline", "key", "model", confidence_by_index=[99] * len(raw),
+        call_llm_fn=llm,
+    )
+    assert not warnings
+    assert cleaned == ["A normal paragraph.", "A broken line.", "A corrupted word.",
+                       "This is an independent paragraph."]
+    assert metadata["llm_input_count"] == 2
+    assert metadata["uncertainty_counts"] == {"embedded_line_break": 1, "mixed_letter_digit_word": 1}
+    assert len(prompts) == 1

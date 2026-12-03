@@ -141,6 +141,7 @@ from folith.ocr_cache import (
 )
 from folith.performance import PipelineProfiler
 from folith.textual import has_textual_content, normalize_language, text_direction
+from folith.textual import is_english_language
 from folith.trace import trace, TraceLevel, RunContext
 
 # ================= 常量 =================
@@ -1326,6 +1327,21 @@ from folith.engine.candidates import (  # noqa: F401  (re-export: core keeps its
     stage_concept_revision,
     stage_term_revision,
 )
+from folith.source_update import (  # noqa: F401  (re-export: core keeps its public surface)
+    align_source_paragraphs,
+    align_docx_units,
+    create_source_update_plan,
+    apply_source_update_plan,
+    create_source_update_snapshot,
+    rollback_source_update,
+    recover_source_update,
+    retranslate_incremental,
+    calculate_source_update_savings,
+    SourceUpdatePlan,
+    SourceUpdateEntry,
+    Classification as SourceUpdateClassification,
+    Resolution as SourceUpdateResolution,
+)
 
 
 
@@ -2436,7 +2452,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
 
 
 
-def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
+def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
     """Persist paragraph structure and replace only the translation units."""
     source_paragraphs = [str(item or "").strip() for item in cleaned_paragraphs]
     segments, metadata = segment_source_paragraphs(
@@ -2449,7 +2465,10 @@ def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
     from folith.document_ir import segment_spans
     document = (state.get("extraction_report") or {}).get("document_ir")
     if document:
-        spans = segment_spans(document, source_paragraphs, segments, metadata)
+        spans = segment_spans(
+            document, source_paragraphs, segments, metadata,
+            output_input_indices=(cleanup_meta or {}).get("output_input_indices"),
+        )
         state["segment_source_spans"] = spans
         from folith.document_ir import segment_marks
         state["segment_source_marks"] = segment_marks(document, spans, segments)
@@ -3166,6 +3185,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     normalized_glossary = normalize_glossary(glossary)
     from folith.terminology import compiled_glossary as _compiled_glossary
     glossary_matcher = _compiled_glossary(normalized_glossary)
+    english_target = is_english_language(target_lang)
     for i, (src, tgt) in enumerate(zip(sources, targets)):
         raw_src, raw_tgt = src, tgt
         src = "" if src is None else str(src)
@@ -3218,7 +3238,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             and re.sub(r"\s+", " ", str(entry.get("source") or "")).strip().casefold()
             == re.sub(r"\s+", " ", src or "").strip().casefold()
             for entry in glossary or [])
-        if target_lang != "English" and source_has_text \
+        if not english_target and source_has_text \
                 and re.sub(r"\s+", " ", src or "").strip().casefold() \
                 == re.sub(r"\s+", " ", tgt or "").strip().casefold() \
                 and not whole_source_preserved \
@@ -10977,6 +10997,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
     pair = pairs[index]
     if is_excluded(pair):
         raise ValueError("该段落已被排除，不会进入翻译与交付；请先恢复本段再编辑译文。")
+    if pair.get("locked"):
+        raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)
     new_target = str(target or "").strip()
     if not pair.get("human_edited"):
@@ -10993,6 +11015,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
             "accepted_by_human": pair.get("accepted_by_human"),
         }
     pair["target"] = new_target
+    from folith.source_update.retranslation import mark_segment_resolved
+    mark_segment_resolved(state, pair)
     pair["human_edited"] = True
     pair["reviewed"] = False
     pair["review_status"] = "not_reviewed"
@@ -12001,6 +12025,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model, call_llm_fn=cleanup_call,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=report, max_batch_chars=max_batch_chars,
                 max_batch_items=max_batch_items, parallelism=effective_parallelism,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -12019,7 +12044,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
         state["extraction_report"] = extraction_report
         cleanup_meta = dict(cleanup_meta or {})
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned, mode=segmentation_mode)
+            state, cleaned, mode=segmentation_mode, cleanup_meta=cleanup_meta)
         cleanup_meta.update({
             "forced_rescan": True,
             "previous_pair_count": previous_pairs,
@@ -14151,8 +14176,11 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         if legacy_source:
             if on_status:
                 on_status("【阶段一】恢复 LLM 原文纠错与断行整理…")
+            extraction = state.get("extraction_report") or {}
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 legacy_source, provider, api_key, model,
+                native_text_layer=extraction.get("semantic_source") == "native_pdf",
+                confidence_by_index=(extraction.get("ocr") or {}).get("paragraph_confidences"),
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_threshold=effective_cleanup_confidence_threshold,
@@ -14167,7 +14195,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                 ocr_engine_code=(resolved_ocr.engine_code if resolved_ocr else ""),
                 ocr_backend=(((state.get("extraction_report") or {}).get("ocr") or {}).get("actual_engine") or effective_ocr_backend))
             segments, segmentation_meta = _apply_source_segmentation(
-                state, cleaned, mode=effective_segmentation_mode)
+                state, cleaned, mode=effective_segmentation_mode, cleanup_meta=cleanup_meta)
             state["source_paras"] = legacy_source
             state["paras"] = segments
             state["segmentation"] = segmentation_meta
@@ -14352,6 +14380,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             paragraphs, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -14388,7 +14417,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             raise ValueError(f"未提取到有效文本：{detail}")
         cleaned_paragraphs = list(paragraphs)
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned_paragraphs, mode=effective_segmentation_mode)
+            state, cleaned_paragraphs, mode=effective_segmentation_mode,
+            cleanup_meta=cleanup_meta)
         state["paras"] = segments
         # 清洗映射（output_input_indices）必须在任何排除/计划应用之前落位：
         # 译前范围计划要经"原始段落 → 清洗段落 → 翻译单元"映射定位，读的就是
@@ -14630,6 +14660,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 
     # ---------------- 阶段二：双语翻译（批次 + 确定性检查 + 独立审校 + 翻译记忆）----------------
     if not state["p2_done"]:
+        if state.get("source_update_pending"):
+            raise ValueError("源文更新仍有待处理段落，请先完成增量翻译或人工确认。")
         if _runtime_cancel_requested(job_id):
             raise RuntimeError("任务已请求取消")
         if on_status:

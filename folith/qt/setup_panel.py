@@ -43,6 +43,9 @@ from . import adapter
 from . import components
 from . import i18n
 from . import icons
+from .delivery_selector import DeliverySelector, source_reasons
+from .delivery_summary import DeliverySummaryRow
+from .setup_overview import CompactOverview
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
 from .style import Card
@@ -73,12 +76,6 @@ _MODE_ICONS: dict[str, str] = {
 
 #: 模式卡片上的"倾向"：这个模式的工作流包含哪几步（亮 = 包含，暗 = 不包含）。
 #: 直接读预设里的真实开关，所以图标说的就是这个模式实际会做的事。
-#: 交付文件格式 → 行图标（中性色）。研究产物统一用学位帽。
-_FORMAT_ICONS: dict[str, str] = {
-    "DOCX": "file-text", "PDF": "file", "EPUB": "book", "XLSX": "file-sheet",
-    "TMX": "memory", "TBX": "termbase", "JSONL": "file-code",
-}
-
 _MODE_STEPS: tuple[tuple[str, str, str], ...] = (
     ("book-open", "建立文档画像", "enable_understanding"),
     ("termbase", "自动识别术语", "auto_term"),
@@ -460,10 +457,6 @@ class TaskSetupPanel(QWidget):
         self.setObjectName("pageCanvas")
         self._choices: dict = {}
         self._view: dict = {}
-        self._delivery: dict = {}
-        self._delivery_boxes: dict[str, QWidget] = {}
-        self._group_widgets: dict[str, QWidget] = {}
-        self._delivery_groups: dict[str, "SettingsGroup"] = {}
         self._loading = False
         #: 用户已主动修改过的字段组：``"delivery"`` 和 ``"strategy"``。
         #: 同一任务的后台刷新遇到脏字段时跳过对应控件，避免覆盖未提交的编辑。
@@ -477,11 +470,6 @@ class TaskSetupPanel(QWidget):
         self._size_runner = TaskRunner(self, max_threads=1)
         #: 当前任务是不是 PDF。扫描件识别整块只对 PDF 出现（见 `_sync_ocr_visibility`）。
         self._is_pdf = False
-        #: 当前任务是不是 DOCX。「原格式译文」只对 DOCX 原文可用（见 `_sync_docx_only`）。
-        self._is_docx = False
-        #: 研究产物那一组是否适用（由翻译策略决定）。汇总行不能用 ``isVisible()`` 判断：
-        #: 面板还没 show 时任何子控件都是"不可见"的，会把研究产物静默漏掉。
-        self._research_visible = False
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("sectionTitle")
@@ -501,14 +489,11 @@ class TaskSetupPanel(QWidget):
         self.body = QWidget()
         self.body.setObjectName("transparent")
         page = QHBoxLayout(self.body)
-        page.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["md"],
-                                theme_module.SPACE["lg"], theme_module.SPACE["lg"])
-        page.setSpacing(theme_module.SPACE["xl"] + 8)
+        page.setContentsMargins(theme_module.SPACE["lg"], theme_module.SPACE["sm"],
+                                theme_module.SPACE["lg"], theme_module.SPACE["sm"])
+        page.setSpacing(theme_module.SPACE["lg"])
         # 两栏作为一个整体居中：宽屏上左右留白对称，内容不贴在一边。
         page.addStretch(1)
-        # #521：准备页用紧凑左栏（小封面），为后续「整页免滚动」腾出纵向空间。
-        # 是否真正免滚动要在不同文档/窗口尺寸下逐项验收，本 PR 不先下结论。
-        from .setup_overview import CompactOverview
         self.overview = CompactOverview()
         page.addWidget(self.overview, 0, Qt.AlignmentFlag.AlignTop)
         content = QWidget()
@@ -518,7 +503,7 @@ class TaskSetupPanel(QWidget):
         page.addStretch(1)
         column = QVBoxLayout(content)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["lg"])
+        column.setSpacing(theme_module.SPACE["md"])
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         head = QVBoxLayout()
         column.addLayout(head)
@@ -573,6 +558,8 @@ class TaskSetupPanel(QWidget):
         column.addWidget(options)
         # ⑤ 交付文件：一行摘要，点开才是文件清单（翻译完成后也能在「交付」补生成）
         self.delivery_section = DisclosureSection(i18n.tr('交付内容'), icon="package")
+        self.delivery_section.body_layout.setContentsMargins(
+            theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"], theme_module.SPACE["sm"])
         self.delivery_section.body_layout.addWidget(self._build_delivery_card())
         delivery_group = SettingsGroup()
         delivery_group.add_row(self.delivery_section)
@@ -827,11 +814,7 @@ class TaskSetupPanel(QWidget):
         self.mode_selector = components.ModeCards()
         self.mode_selector.changed.connect(self._on_strategy_preset)
         body.addWidget(self.mode_selector)
-        self.mode_summary = QLabel("")
-        self.mode_summary.setObjectName("hint")
-        self.mode_summary.setWordWrap(True)
-        self.mode_summary.setContentsMargins(4, 2, 0, 0)
-        body.addWidget(self.mode_summary)
+        self.mode_summary = self.overview.steps_label
 
         # 自定义状态：只在**实际生效的配置**与所选预设不同时亮出来，
         # 并且同时给出"退回该预设默认值"的出口（否则用户只能靠记忆手动改回去）。
@@ -1229,46 +1212,18 @@ class TaskSetupPanel(QWidget):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(theme_module.SPACE["sm"])
 
-        # 小标题与方案选择同一行：方案是快捷入口，下面每个文件的开关才是事实。
-        self.delivery_seg = style_module.SegmentedControl([])
-        self.delivery_seg.changed.connect(self._on_delivery_preset)
-        head = QHBoxLayout()
-        body.addLayout(head)
-        head.setContentsMargins(0, 0, 0, 0)
-        head.addStretch(1)
-        head.addWidget(self.delivery_seg)
-
-        # 实时汇总：把"选了哪套方案"与"实际会产出什么"直接对上。方案是**快捷入口**，
-        # 勾选才是事实，两者一旦不一致就换到「自定义」，这一行说的就是事实。
-        # #521：共用摘要组件（与交付页同一套视觉），收起时也一眼看到会产出什么。
-        from .delivery_summary import DeliverySummaryRow
         self.delivery_summary_row = DeliverySummaryRow()
-        self.delivery_section.body_layout.addWidget(self.delivery_summary_row)
-        self.delivery_summary = QLabel("")
-        self.delivery_summary.setObjectName("hint")
-        self.delivery_summary.setWordWrap(True)
-        self.delivery_summary.setContentsMargins(4, 0, 0, 0)
-        self.delivery_summary.setVisible(False)   # 事实只由共用摘要行说一遍
-        body.addWidget(self.delivery_summary)
+        self.delivery_selector = DeliverySelector(self.delivery_summary_row)
+        self.delivery_selector.changed.connect(self._on_delivery_changed)
+        body.addWidget(self.delivery_selector)
+        self.delivery_seg = self.delivery_selector.presets
+        self._delivery_boxes = self.delivery_selector.buttons
+        self.translation_group = self.delivery_selector.groups["translation_items"]
+        self.asset_group = self.delivery_selector.groups["asset_items"]
+        self.research_group = self.delivery_selector.groups["research_items"]
 
-        self.translation_group = self._build_delivery_group(
-            i18n.tr('译文文件'), "translation_items")
-        self.asset_group = self._build_delivery_group(
-            i18n.tr('语言资产'), "asset_items")
-        self.research_group = self._build_delivery_group(
-            i18n.tr('研究产物'), "research_items")
-
-        groups = QWidget()
-        groups_layout = QGridLayout(groups)
-        groups_layout.setContentsMargins(0, 0, 0, 0)
-        groups_layout.setHorizontalSpacing(theme_module.SPACE["lg"])
-        groups_layout.setVerticalSpacing(theme_module.SPACE["md"])
-        groups_layout.addWidget(self.translation_group, 0, 0)
-        groups_layout.addWidget(self.asset_group, 0, 1)
-        groups_layout.addWidget(self.research_group, 1, 0, 1, 2)
-        groups_layout.setColumnStretch(0, 1)
-        groups_layout.setColumnStretch(1, 1)
-        body.addWidget(groups)
+        self.delivery_summary = QLabel("", card)
+        self.delivery_summary.hide()
 
         # 报告打开时才需要理论框架（与 Web 端"研究产物 → 报告设置"一致）。
         self.theory_box = style_module.ComboBox()
@@ -1303,20 +1258,6 @@ class TaskSetupPanel(QWidget):
         self.literature_field.setVisible(False)
         body.addWidget(self.literature_field)
         return card
-
-    def _build_delivery_group(self, title: str, key: str) -> QWidget:
-        """一组交付产物：小标题 + 圆角分组（每个文件一行：格式图标 + 名称 + 开关）。"""
-        holder = QWidget()
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(theme_module.SPACE["xs"])
-        column.addWidget(_group_header(title))
-        group = SettingsGroup()
-        column.addWidget(group)
-        column.addStretch(1)
-        self._group_widgets[key] = holder
-        self._delivery_groups[key] = group
-        return holder
 
     def _build_footer(self) -> QWidget:
         self.start_button = QPushButton(i18n.tr('开始翻译'))
@@ -1408,10 +1349,7 @@ class TaskSetupPanel(QWidget):
                 (str(profile["key"]),
                  i18n.tr(str(profile.get("label") or profile["key"])))
                 for profile in self._choices.get("batch_profiles") or []])
-            self.delivery_seg.set_options([
-                (str(preset["key"]), i18n.tr(str(preset["label"])))
-                for preset in self._choices.get("delivery_presets") or []])
-            self._build_delivery_boxes()
+            self.delivery_selector.set_choices(self._choices)
         finally:
             self._loading = False
 
@@ -1462,53 +1400,6 @@ class TaskSetupPanel(QWidget):
         for item in items:
             box.addItem(i18n.tr(str(item.get("label") or item.get("value") or "")),
                         item.get("value"))
-
-    def _build_delivery_boxes(self) -> None:
-        """按目录重建三组交付复选框（重复调用只更新，不叠加）。"""
-        for key, items_key in (("translation_items", "translation_items"),
-                               ("asset_items", "asset_items"),
-                               ("research_items", "research_items")):
-            group = self._delivery_groups[key]
-            group.clear()
-            self._delivery_boxes = {
-                k: v for k, v in self._delivery_boxes.items()
-                if k not in {str(i.get("key")) for i in self._choices.get(items_key) or []}}
-            for item in self._choices.get(items_key) or []:
-                key_name = str(item.get("key") or "")
-                label = i18n.tr(str(item.get("title") or key_name))
-                fmt = str(item.get("format") or "")
-                detail = i18n.tr(str(item.get("detail") or ""))
-                box = components.Switch()
-                box.setAccessibleName(f"{label}（{fmt}）" if fmt else label)
-                box.setToolTip(detail)
-                box.stateChanged.connect(
-                    lambda _state, k=key_name: self._on_delivery_item_changed(k))
-                self._delivery_boxes[key_name] = box
-                icon_name = ("graduation" if key == "research_items"
-                             else _FORMAT_ICONS.get(fmt.upper(), "file-text"))
-                value = QLabel(fmt)
-                value.setObjectName("rowValue")
-                value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                group.add_row(_icon_row(icon_name, label, box, value=value, tooltip=detail))
-        self._sync_docx_only()
-
-    def _sync_docx_only(self) -> None:
-        """仅适用于 DOCX 原文的交付项：其它来源禁用、取消勾选并说明原因。"""
-        for items_key in ("translation_items", "asset_items"):
-            for item in self._choices.get(items_key) or []:
-                if not item.get("docx_only"):
-                    continue
-                box = self._delivery_boxes.get(str(item.get("key") or ""))
-                if box is None:
-                    continue
-                detail = i18n.tr(str(item.get("detail") or ""))
-                if self._is_docx:
-                    box.setEnabled(True)
-                    box.setToolTip(detail)
-                else:
-                    box.setChecked(False)
-                    box.setEnabled(False)
-                    box.setToolTip(i18n.tr('仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。'))
 
     def load(self, view: dict) -> None:
         """按视图回填控件（adapter.task_setup_view()）。
@@ -1598,21 +1489,16 @@ class TaskSetupPanel(QWidget):
                 self.batch_seg.set_value(str(strategy.get("batch_profile") or "保守"))
                 self.mode_selector.set_value(str(self._view.get("strategy_preset") or ""))
 
-            # 交付内容：用户已主动修改过时跳过，避免后台刷新覆盖未提交的勾选。
-            if "delivery" not in self._dirty:
-                self._delivery = dict(self._view.get("delivery") or {})
-                for key, box in self._delivery_boxes.items():
-                    box.setChecked(bool(self._delivery.get(key)))
-                self._normalise_delivery_child()
-                self.delivery_seg.set_value(
-                    str(self._view.get("delivery_preset") or "custom"))
-                self._sync_delivery_preset_label()
-            self._set_combo_data(self.theory_box, self._view.get("translation_theory"))
-
+            # A poll can refresh availability while retaining this task's pending edits.
             is_pdf = bool(self._view.get("is_pdf"))
             self._is_pdf = is_pdf
-            self._is_docx = bool(self._view.get("is_docx"))
-            self._sync_docx_only()
+            edited = "delivery" in self._dirty
+            self.delivery_selector.load(
+                self.delivery_selector.config() if edited else self._view.get("delivery") or {},
+                unavailable=source_reasons(is_pdf=is_pdf, is_docx=bool(self._view.get("is_docx"))),
+                preset=self.delivery_seg.value() if edited else None)
+            self._set_combo_data(self.theory_box, self._view.get("translation_theory"))
+
             if is_pdf:
                 ocr = self._view.get("ocr") or {}
                 self._set_combo_data(self.ocr_language_box, ocr.get("language"))
@@ -1626,7 +1512,6 @@ class TaskSetupPanel(QWidget):
             self._sync_strategy_note()
             self._sync_batch_hint()
             self._sync_research_visibility()
-            self._sync_delivery_summary()
         finally:
             self._loading = False
 
@@ -1709,84 +1594,10 @@ class TaskSetupPanel(QWidget):
             self._loading = False
         self._sync_strategy_note()
 
-    def _on_delivery_preset(self, key: str) -> None:
-        if self._loading or key == "custom":
-            return
-        config = dict((self._choices.get("delivery_preset_configs") or {}).get(key) or {})
-        if not config:
-            return
-        self._dirty.add("delivery")  # 用户主动选了交付方案预设
-        self._loading = True
-        try:
-            self._apply_delivery_config(config)
-        finally:
-            self._loading = False
-
-    def _apply_delivery_config(self, config: dict) -> None:
-        for key, box in self._delivery_boxes.items():
-            box.setChecked(bool(config.get(key)))
-        self._delivery = dict(config)
-        self._normalise_delivery_child()
-        self._sync_research_visibility()
-        self._sync_delivery_summary()
-
-    def _normalise_delivery_child(self) -> None:
-        """子项的取值必须跟着父项走：「标记术语与翻译难点」属于「双语对照」。
-
-        父项没勾时它换不来任何产物（``payload()`` 与 ``_sync_delivery_summary()`` 都按这条
-        办），所以**显示**也必须跟着清掉 —— 否则就是一个"勾着却什么都不会发生"的复选框。
-        Web 端把这一项置灰（``app.py:610``），桌面端没有禁用态样式，所以这里跟
-        :meth:`_on_delivery_item_changed` 用同一条规则：**清掉**。
-
-        三个入口（回填 / 勾选 / 套用交付方案）都调它，避免只对齐其中一处 —— `load()` 以前
-        就是不调的那一处，从别处带进来的 ``enable_annotate=True`` + 双语关闭会原样显示。
-        """
-        annotated = self._delivery_boxes.get("enable_annotate")
-        parent = self._delivery_boxes.get("deliver_bilingual_docx")
-        if annotated is None or parent is None:
-            return
-        if not parent.isChecked() and annotated.isChecked():
-            annotated.setChecked(False)
-        self._delivery["enable_annotate"] = bool(annotated.isChecked())
-
-    def _on_delivery_item_changed(self, key: str) -> None:
-        if self._loading:
-            return
-        box = self._delivery_boxes.get(key)
-        if box is None:
-            return
-        self._dirty.add("delivery")  # 用户手动勾选了交付项
-        self._delivery[key] = bool(box.isChecked())
-        self._loading = True
-        try:
-            # `_loading` 先立起来：下面清子项时会再发一次 stateChanged，
-            # 那条信号必须被忽略，否则这套刷新会跑两遍。
-            self._normalise_delivery_child()
-            self._sync_delivery_preset_label()
+    def _on_delivery_changed(self) -> None:
+        if not self._loading:
+            self._dirty.add("delivery")
             self._sync_research_visibility()
-            self._sync_delivery_summary()
-        finally:
-            self._loading = False
-
-    def _sync_delivery_preset_label(self) -> None:
-        """勾选与预设不一致时，把方案切到「自定义」（与 Web 端一致）。"""
-        current = self.delivery_seg.value()
-        if current and current != "custom" and self._matches_delivery_preset(current):
-            return
-        for preset in (self._choices.get("delivery_presets") or []):
-            key = str(preset["key"])
-            if key != "custom" and self._matches_delivery_preset(key):
-                self.delivery_seg.set_value(key)
-                return
-        if self.delivery_seg.button("custom") is not None:
-            self.delivery_seg.set_value("custom")
-
-    def _matches_delivery_preset(self, key: str) -> bool:
-        config = (self._choices.get("delivery_preset_configs") or {}).get(key)
-        if not config:
-            return False
-        return all(bool(self._delivery.get(name)) == bool(value)
-                   for name, value in config.items())
 
     def _sync_mode_summary(self) -> None:
         """翻译模式下方的一句话：当前配置实际会做哪几步（读真实开关，不读模式名）。"""
@@ -1802,17 +1613,19 @@ class TaskSetupPanel(QWidget):
         # 两处"约 4 次调用 · 620 token · 不到 1 分钟"）。这里只补卡片没有的信息：
         # 与「标准」相比的倍数；当前配置是自定义（不对应任何一张卡）时，卡片没有数字可读，
         # 才在这一行把绝对值写出来。
+        mode = self.mode_selector.value()
+        self.overview.mode_label.setText(
+            self._preset_label(mode) if mode else i18n.tr('自定义'))
         estimate = self._current_estimate()
+        estimate_text = ""
         if estimate.get("calls"):
             base = adapter.strategy_estimates(self._size).get("标准") or {}
             standard = self._preset_config("标准")
-            custom = not self.mode_selector.value()
-            line = ""
-            if custom:
-                line = i18n.tr('预估：约 {v0} 次模型调用 · 输入约 {v1} token · {v2}',
-                               v0=format(estimate["calls"], ","),
-                               v1=_compact_count(estimate["input_tokens"]),
-                               v2=_duration(estimate["minutes"]))
+            estimate_text = i18n.tr('预估：约 {v0} 次模型调用 · 输入约 {v1} token · {v2}',
+                                    v0=format(estimate["calls"], ","),
+                                    v1=_compact_count(estimate["input_tokens"]),
+                                    v2=_duration(estimate["minutes"]))
+            line = "" if mode else estimate_text
             if base.get("input_tokens") and any(
                     self._strategy_value(key) != value for key, value in standard.items()
                     if key in _MANAGED_STRATEGY_KEYS):
@@ -1822,6 +1635,8 @@ class TaskSetupPanel(QWidget):
             if line:
                 text += "\n" + line
         self.mode_summary.setText(text)
+        self.overview.estimate_label.setText(estimate_text if mode else "")
+        self.overview.estimate_label.setVisible(bool(estimate_text and mode))
         if self._size:
             tip = i18n.tr('按本文约 {v0} 段、{v1} 字符和基准实测比例估算，只计输入 token；'
                           '术语多、上下文长时实际会更高。',
@@ -1832,6 +1647,7 @@ class TaskSetupPanel(QWidget):
             self.mode_summary.setToolTip(tip)
         else:
             self.mode_summary.setToolTip("")
+        self.overview.estimate_label.setToolTip(self.mode_summary.toolTip())
 
     # ---- 模式成本预估 ----------------------------------------------------------
     def refresh_scope_estimate(self, job_id: str) -> None:
@@ -2020,82 +1836,30 @@ class TaskSetupPanel(QWidget):
                 visible = True
                 break
         visible = visible or self._report_box_checked()
-        self._research_visible = bool(visible)
-        self.research_group.setVisible(visible)
+        self.delivery_selector.set_research_visible(visible)
         self.theory_field.setVisible(bool(visible and self._report_box_checked()))
         self.literature_field.setVisible(bool(visible and self._report_box_checked()))
         self._sync_delivery_summary()
 
     def _sync_delivery_summary(self) -> None:
-        """一行说清"这套勾选实际会产出什么"（与 Web 端的文件汇总同一口径）。
-
-        它让「交付方案」与下面的勾选对得上：方案只是快捷入口，勾选才是事实 ——
-        两者不一致时 `_sync_delivery_preset_label` 会把方案切到「自定义」，
-        这一行说的是**事实**。
-        """
-        counts: dict[str, int] = {}
-        total = 0
-        for items_key in ("translation_items", "asset_items", "research_items"):
-            if items_key == "research_items" and not self._research_visible:
-                continue
-            for item in self._choices.get(items_key) or []:
-                key = str(item.get("key") or "")
-                box = self._delivery_boxes.get(key)
-                if box is None or not box.isChecked():
-                    continue
-                # 标记术语是双语对照的子项：父项没勾就不算产物（与 Web 端一致）。
-                if key == "enable_annotate":
-                    parent = self._delivery_boxes.get("deliver_bilingual_docx")
-                    if parent is None or not parent.isChecked():
-                        continue
-                for kind, amount in item.get("file_units") or ():
-                    counts[str(kind)] = counts.get(str(kind), 0) + int(amount)
-                    total += int(amount)
-        if total:
-            text = i18n.tr('将生成 {count} 个文件', count=total)
-            parts = " · ".join(f"{kind} ×{amount}"
-                               for kind, amount in counts.items())
-            if parts:
-                text += " · " + parts
-        else:
-            text = i18n.tr('尚未选择交付文件')
-        self.delivery_summary.setText(text)
-        # 交付行收起时也说清楚会得到哪些文件（用文件名，不用方案名）。
-        names = []
-        for items_key in ("translation_items", "asset_items", "research_items"):
-            if items_key == "research_items" and not self._research_visible:
-                continue
-            for item in self._choices.get(items_key) or []:
-                box = self._delivery_boxes.get(str(item.get("key") or ""))
-                if box is not None and box.isChecked():
-                    if item.get("key") == "enable_annotate" and not (
-                            self._delivery_boxes.get("deliver_bilingual_docx")
-                            and self._delivery_boxes["deliver_bilingual_docx"].isChecked()):
-                        continue
-                    names.append(i18n.tr(str(item.get("title") or item.get("key"))))
-        if hasattr(self, "delivery_section"):
-            current = str(self.delivery_seg.value() or "")
-            label = next((i18n.tr(str(p.get("label") or p.get("key")))
-                          for p in (self._choices.get("delivery_presets") or [])
-                          if str(p.get("key")) == current), i18n.tr('自定义'))
-            self.delivery_summary_row.set_summary(label, text)
-            self.delivery_section.set_summary(text)
+        self.delivery_selector.refresh()
+        count = self.delivery_selector.file_summary(formats=False)
+        detail = self.delivery_summary_row.detail.text()
+        preset = self.delivery_summary_row.preset.text()
+        self.delivery_summary.setText(detail)
+        self.delivery_section.set_summary(f"{preset} · {count}")
+        self.delivery_section.summary_label.setToolTip(detail)
+        self.delivery_section.button.setAccessibleName(self.delivery_summary_row.accessibleName())
+        self.overview.outputs_label.setText(count)
 
     def _report_box_checked(self) -> bool:
-        box = self._delivery_boxes.get("enable_report")
-        return bool(box is not None and box.isChecked())
+        return bool(self.delivery_selector.config().get("enable_report"))
 
     # ================= 输出 =================
 
     def payload(self) -> dict:
         """面板当前选择的纯值（交给 adapter.apply_task_setup）。"""
-        delivery = dict(self._delivery)
-        for key, box in self._delivery_boxes.items():
-            delivery[key] = bool(box.isChecked())
-        if not delivery.get("deliver_bilingual_docx"):
-            delivery["enable_annotate"] = False
-        if not self._is_docx:
-            delivery["deliver_original_docx"] = False
+        delivery = self.delivery_selector.config()
         theory = self.theory_box.currentData()
         if theory is None:
             theory = str(self._view.get("translation_theory") or "")

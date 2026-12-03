@@ -86,12 +86,25 @@ def test_delivery_action_buttons_keep_their_full_text(app, language):
         view.deleteLater()
 
 
-def test_supplement_buttons_keep_their_full_text(app, language):
-    """补生成按钮同样不裁字。"""
+def test_supplement_chips_and_reasons_fit(app, language):
+    from folith.application.task_setup import delivery_config_for_outputs
+
     view = _workbench(app, language)
     try:
-        for button in view.supplement_buttons.values():
-            assert QPushButton.text(button) == button.text(), (language, button.text())
+        pane = view.delivery
+        pane.set_supplements("sample", {
+            "config": delivery_config_for_outputs("deliver_bilingual_docx"),
+            "offered": [{"key": "deliver_epub"}], "is_pdf": False, "is_docx": False,
+        })
+        pane.supplement_header.toggled.emit(True)
+        app.processEvents()
+        for chip in pane.delivery_selector.buttons.values():
+            if chip.isVisible():
+                assert chip.width() >= chip.sizeHint().width(), (language, chip.text())
+        for row in pane.delivery_selector.rows.values():
+            reason = row.reason
+            if reason.isVisible():
+                assert reason.height() >= reason.heightForWidth(reason.width()), language
     finally:
         view.deleteLater()
 

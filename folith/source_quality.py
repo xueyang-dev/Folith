@@ -15,8 +15,9 @@ from typing import Any, Dict, List, Sequence
 from .textual import has_textual_content
 
 
-VERSION = 2
+VERSION = 3
 
+_LETTER_RUN_RE = re.compile(r"[^\W\d_]+")
 _WORD_RE = re.compile(r"[A-Za-z]+(?:['\u2019\u2013\u2014-][A-Za-z]+)?")
 _TERMINAL_RE = re.compile(r"[.!?\u2026:;»\u201d\u2019\"'\-]+$")
 _SPACED_DASH_RE = re.compile(
@@ -26,8 +27,11 @@ _IDENTIFIER_RE = re.compile(
     r"^(?:@\S+|(?:https?://|www\.)\S+|\S+@\S+|[A-Za-z0-9.-]+\.\w{2,})$",
     re.IGNORECASE,
 )
-_ALPHANUM_FRAGMENT_RE = re.compile(r"^(?:\d+[A-Za-z]+|[A-Za-z]+\d+)[A-Za-z0-9]*$")
+_ALPHANUM_FRAGMENT_RE = re.compile(r"^(?:\d+[^\W\d_]+|[^\W\d_]+\d+)[^\W_]*$")
 _MODEL_DESIGNATION_RE = re.compile(r"^[A-Za-z]{1,4}-\d{1,4}(?:-[A-Za-z0-9]+)?$")
+_BROKEN_GLYPH_RE = re.compile(r"[�\ue000-\uf8ff]")
+_ORPHAN_NOISE_RE = re.compile(r"(?<!\S)[|¦_~]{2,}(?!\S)")
+_BRACKETS = ("()", "[]", "{}", "（）", "【】", "〔〕", "［］", "｛｝", "「」", "『』", "《》", "〈〉")
 _TITLE_PARTICLES = {
     "a", "an", "the", "and", "but", "or", "for", "nor", "on", "at",
     "to", "from", "by", "of", "in", "with", "as", "is", "it", "its",
@@ -41,13 +45,7 @@ def _normalise(value: Any) -> str:
 
 
 def _has_unmatched_bracket(text: str) -> bool:
-    if text.count(")") > text.count("("):
-        return True
-    if text.count("]") > text.count("["):
-        return True
-    if text.count("}") > text.count("{"):
-        return True
-    return False
+    return any(text.count(close) > text.count(open_) for open_, close in _BRACKETS)
 
 
 def _is_title_case(words: Sequence[str]) -> bool:
@@ -58,7 +56,13 @@ def _is_title_case(words: Sequence[str]) -> bool:
 
 def _reasons(text: str) -> List[str]:
     value = _normalise(text)
-    if not value or not has_textual_content(value):
+    if not value:
+        return []
+    # Several explicit decode artifacts can flag an OCR run at any length.
+    # Keep long prose outside the heuristics calibrated for short fragments.
+    if len(_BROKEN_GLYPH_RE.findall(value)) >= 3 or len(_ORPHAN_NOISE_RE.findall(value)) >= 3:
+        return ["多处异常字形，疑似 OCR 乱码"]
+    if not has_textual_content(value):
         return []
     # Handles page numbers/isolated OCR numerals without treating numbers in a
     # normal sentence as suspicious.
@@ -76,19 +80,28 @@ def _reasons(text: str) -> List[str]:
     # are legitimate headings/titles and not isolated OCR noise.
     if _MODEL_DESIGNATION_RE.fullmatch(value):
         return []
-    words = _WORD_RE.findall(value)
-    if not words or len(value) > 50:
+    if len(value) > 50:
         return []
 
+    words = _WORD_RE.findall(value)
     reasons: List[str] = []
 
     # 1. Alphanumeric noise tokens like 5p, 2a
-    if len(words) == 1 and _ALPHANUM_FRAGMENT_RE.fullmatch(value) and len(value) <= 6:
+    if (len(value) <= 6 and _ALPHANUM_FRAGMENT_RE.fullmatch(value)
+            and len(_LETTER_RUN_RE.findall(value)) == 1):
         reasons.append("孤立字母数字杂质")
 
     # 2. Unmatched closing brackets in short text (e.g. Otte.))
     if _has_unmatched_bracket(value):
         reasons.append("含未配对的闭合括号")
+
+    if not words:
+        pieces = value.split()
+        # A one- or two-character title is ordinary in unspaced scripts.
+        # Several single letters separated by spaces indicate a broken run.
+        if len(pieces) >= 4 and all(len(piece) == 1 and piece.isalpha() for piece in pieces):
+            reasons.append("非拉丁文字被异常空格打断")
+        return reasons
 
     # 3. Lowercase start in Latin-based text (e.g. eth Se 5th, ie oy a oy ipennaa. aan in., stud with ber)
     if value[:1].islower() and len(words) <= 12:

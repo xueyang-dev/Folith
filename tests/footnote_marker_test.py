@@ -160,3 +160,52 @@ def test_marks_of_an_unreferenced_block_are_not_copied_around():
         {"text": "1", "text_offset": 1}]}]}
     spans = [[{"block_id": "b1"}], []]
     assert segment_marks(document, spans, ["abc", "def"]) == [[], []]
+
+
+
+def test_cleanup_lineage_keeps_original_spans_and_routes_each_footnote():
+    import json
+
+    import core
+
+    raw = ["The archive kept the", "register. A m�rker follows.", "A separate paragraph."]
+    blocks = []
+    for index, text in enumerate(raw):
+        raw_id = f"raw-{index}"
+        block = {"block_id": raw_id, "text": text}
+        if index == 1:
+            block["marks"] = [
+                {"text": "1", "text_offset": text.index(".") + 1},
+                {"text": "2", "text_offset": len(text)},
+            ]
+        blocks.append(block)
+        blocks.append({
+            "block_id": f"paragraph-{index}", "text": text,
+            "source_anchor": {"source_spans": [{"block_id": raw_id, "page_id": f"p{index}"}]},
+        })
+    document = {
+        "blocks": blocks, "translation_block_ids": [f"paragraph-{i}" for i in range(3)],
+    }
+
+    def llm(*_args, **_kwargs):
+        return json.dumps({"segments": [
+            {"index": 0, "text": "register. A marker follows.", "break_after": True},
+        ]})
+
+    cleaned, cleanup, warnings = core.cleanup_source_paragraphs(
+        raw, "offline", "key", "model", native_text_layer=True, call_llm_fn=llm,
+    )
+    assert not warnings
+    state = {"extraction_report": {"document_ir": document}}
+    segments, _ = core._apply_source_segmentation(state, cleaned, cleanup_meta=cleanup)
+    assert segments == ["The archive kept the register.", "A marker follows.",
+                        "A separate paragraph."]
+    spans = state["segment_source_spans"]
+    assert [[span["block_id"] for span in row] for row in spans] == [
+        ["raw-0", "raw-1"], ["raw-1"], ["raw-2"],
+    ]
+    assert spans[1][0]["char_start"] == raw[1].index("A")
+    assert spans[1][0]["char_end"] == len(raw[1])
+    assert [[mark["text"] for mark in row] for row in state["segment_source_marks"]] == [
+        ["1"], ["2"], [],
+    ]

@@ -2405,7 +2405,7 @@ class WorkbenchView(QWidget):
     structureRequested = Signal(str, int)     # 操作名（见 adapter.STRUCTURE_OPERATIONS / "undo"）, 段索引
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()        # 接受剩余风险后交付
-    supplementRequested = Signal(str)          # 补生成：交付开关键（如 deliver_epub）
+    supplementRequested = Signal(list)         # 这次补生成的交付开关键
     exportRequested = Signal()
     saveSnapshotRequested = Signal(int)
     # 交付工作区的文件级/整包动作：版本号随信号一起走，窗口层不必再猜"当前是哪个版本"。
@@ -3406,6 +3406,7 @@ class WorkbenchView(QWidget):
         panel.saveFileCopyRequested.connect(self._save_asset_copy)
         panel.copyFilePathRequested.connect(self._copy_asset_path)
         panel.fileInfoRequested.connect(self._show_asset_info)
+        panel.supplementRequested.connect(self.supplementRequested.emit)
 
         # 旧调用点（窗口信号、既有用例）继续可用：这些控件现在由交付工作区持有。
         self.delivery_label = panel.status_label
@@ -3421,31 +3422,6 @@ class WorkbenchView(QWidget):
         self.delivery_product_row = panel.header.identity_column
         self.asset_notice = panel.notice
         self.asset_empty = panel.empty_state
-
-        # 补生成：翻译完成后还能从已保存的译文生成、但当初没选的文件（例如电子书）。
-        # 不用重新翻译；点一下就走同一道交付门禁，冻结一个包含它的新版本。
-        self.supplement_card = Card()
-        supplement_layout = QVBoxLayout(self.supplement_card)
-        supplement_layout.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["lg"],
-                                             theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        supplement_layout.setSpacing(theme_module.SPACE["sm"])
-        supplement_title = QLabel(i18n.tr('补生成交付文件'))
-        supplement_title.setObjectName("cardTitle")
-        self.supplement_hint = QLabel(
-            i18n.tr('不用重新翻译：从已完成的译文生成，交付会更新为新版本，原有文件保持不变。'))
-        self.supplement_hint.setObjectName("hint")
-        self.supplement_hint.setWordWrap(True)
-        # 补生成的按钮同样会折行：俄语/西语的格式名比中文长得多，固定三列会被裁。
-        self.supplement_grid = components.FlowRow(spacing=theme_module.SPACE["sm"], fill=False)
-        supplement_layout.addWidget(supplement_title)
-        supplement_layout.addWidget(self.supplement_hint)
-        supplement_layout.addLayout(self.supplement_grid)
-        self.supplement_buttons: dict[str, QPushButton] = {}
-        self._supplement_keys: tuple = ()
-        # 补生成是次要入口：用低权重的浅面，不与四个交付成果卡抢视线。
-        self.supplement_card.set_elevation("flat")
-        self.supplement_card.set_fill("bg-surface-subtle")
-        self.supplement_card.setVisible(False)
 
         # 已排除段落：它们已不在工作台里，恢复必须从这里进行。
         self.excluded_list = QListWidget()
@@ -3487,7 +3463,6 @@ class WorkbenchView(QWidget):
         delivery_content_layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
         delivery_content_layout.setSpacing(theme_module.SPACE["md"])
         delivery_content_layout.addWidget(panel)
-        delivery_content_layout.addWidget(self.supplement_card)
         delivery_content_layout.addWidget(excluded_card)
         delivery_content_layout.addStretch(1)
         delivery_centre = QHBoxLayout(delivery_content)
@@ -5761,10 +5736,12 @@ class WorkbenchView(QWidget):
         # 与"必须处理"芯片**同一条规则**（未解决的阻断级检查项）：勾选这个筛选就是
         # 要找到"什么在挡住交付"。此前用的是"任何检查项"（含已解决的），于是芯片说
         # "必须处理 1"、筛选却列出 3 行，用户找不出到底是哪一行。
-        issues = sorted({
-            int(item["segment_index"])
-            for item in adapter.unresolved_blocking(self.job_id, self._state)
-            if item.get("segment_index") is not None})
+        issues = None
+        if self._only_issues:
+            issues = {
+                int(item["segment_index"])
+                for item in adapter.unresolved_blocking(self.job_id, self._state)
+                if item.get("segment_index") is not None}
         visible = list(adapter.core.translation_visible_indexes(
             self._state, self._search,
             STATUS_FILTER_VALUES.get(self._status_filter, "全部"),
@@ -6391,8 +6368,9 @@ class WorkbenchView(QWidget):
         # 补生成只在"交付已是当前版本"或"现在就能冻结"时出现：其余时候点了也会被
         # 门禁拒绝，不如不给这个入口。
         offer = bool(snapshot.get("current") or preview.get("can_deliver"))
-        self._fill_supplements(adapter.supplementable_outputs(self.job_id, self._state)
-                               if offer and self.job_id else [])
+        panel.set_supplements(self.job_id,
+                              adapter.delivery_supplement_view(self.job_id, self._state)
+                              if offer and self.job_id else None)
 
     def _snapshot_asset_resolver(self, version):
         """快照资产名 -> 磁盘路径（找不到版本时不猜路径，让行显式报"文件缺失"）。"""
@@ -6431,35 +6409,6 @@ class WorkbenchView(QWidget):
         index = items[0].get("segment_index")
         if isinstance(index, int) and index >= 0:
             self._locate_segment(index)
-
-    def _fill_supplements(self, items: list[dict]) -> None:
-        """按"还能补生成的文件"重建按钮（每秒刷新：清单没变就不动控件）。"""
-        keys = tuple(item["key"] for item in items)
-        if keys == self._supplement_keys:
-            return
-        self._supplement_keys = keys
-        while self.supplement_grid.count():
-            widget = self.supplement_grid.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()  # before detaching (see segment_assist._clear)
-                widget.setParent(None)
-                widget.deleteLater()
-        self.supplement_buttons = {}
-        from .setup_panel import _FORMAT_ICONS
-
-        for index, item in enumerate(items):
-            fmt = str(item.get("format") or "")
-            title = i18n.tr(str(item.get("title") or item["key"]))
-            button = style_module.ElideButton(i18n.tr('生成{v0}', v0=title)
-                                             + (f"（{fmt}）" if fmt else ""))
-            button.setIcon(icons.icon(_FORMAT_ICONS.get(fmt.upper(), "file-text"), 16))
-            button.setIconSize(QSize(16, 16))
-            button.setToolTip(i18n.tr(str(item.get("detail") or "")))
-            button.clicked.connect(
-                lambda _checked=False, k=item["key"]: self.supplementRequested.emit(k))
-            self.supplement_buttons[item["key"]] = button
-            self.supplement_grid.addWidget(button)
-        self.supplement_card.setVisible(bool(items))
 
     def _fill_delivery_assets(self, latest: dict | None, *, snapshot: dict | None = None) -> None:
         """把一份 manifest 交给交付工作区（旧调用点与用例继续走这里）。

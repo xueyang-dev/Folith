@@ -155,9 +155,7 @@ def test_delivery_preset_survives_preloaded_poll(client):
     if not preset_config:
         pytest.skip(f"预设 '{preset_key}' 没有配置数据")
 
-    # 模拟用户点击预设按钮（通过直接调用 handler，因为 SegmentedControl
-    # 在 offscreen 测试里可能没渲染按钮）
-    panel._on_delivery_preset(preset_key)
+    panel.delivery_seg.button(preset_key).click()
     client["app"].processEvents()
 
     assert "delivery" in panel._dirty, \
