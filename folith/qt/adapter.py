@@ -1571,6 +1571,39 @@ def review_segments(job_id: str, indexes: Sequence[int], config: EngineConfig,
     return {"state": state, "result": result}
 
 
+def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
+                        cache=None) -> dict:
+    """Read-only AI explanation of one review item (#525).
+
+    Goes through the **review** connection (#616's rule: the reviewer role, never
+    the translator), sends only the whitelisted packet, and returns a result the
+    panel renders.  Nothing here writes job state: no decision, no resolution.
+    """
+    from folith.qt import ai_explain
+
+    problem = config.connection_problem()
+    if problem:
+        raise AdapterError(problem)
+    if ai_explain.privacy_mode_blocks("review_explain"):
+        return {"ok": False, "error": "隐私模式已开启" , "cached": False}
+    provider, key, model, base = review_role.manual_review_runtime(config, core)
+    state = core.load_job_state(job_id) or {}
+    packet = ai_explain.build_packet(
+        item,
+        state=state,
+        surrounding=None,          # a single item only: never other segments (#525 item 3)
+        glossary=(state.get("glossary") or {}).get("entries") if isinstance(
+            state.get("glossary"), dict) else None,
+        tm=None,
+        entities=None,
+        prior_decisions=None,
+    )
+    identity = ai_explain.cache_key(job_id, packet,
+                                    connection=f"{provider}|{model}|{base or ''}")
+    return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
+                              provider=provider, api_key=key, model=model)
+
+
 def _rough_tokens(text: str) -> int:
     """Local token guess: ~1 token per CJK character, ~1 per 4 other characters."""
     cjk = sum(1 for ch in text

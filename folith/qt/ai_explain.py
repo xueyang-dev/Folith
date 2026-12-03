@@ -27,6 +27,39 @@ def fingerprint(packet: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def cache_key(job_id: str, packet: dict[str, Any], *,
+              connection: str = "") -> str:
+    """Cache identity: task + segment + content + connection (#525 item 4).
+
+    The packet fingerprint already changes when the text changes.  Adding the job
+    and the connection means the same sentence explained in two books, or through
+    two different review providers, is two entries — not one stale answer.  The
+    key is never persisted.
+    """
+    item = packet.get("item") or {}
+    segment = item.get("segment_index")
+    identity = json.dumps(
+        {"job": str(job_id or ""), "segment": segment,
+         "packet": fingerprint(packet), "connection": str(connection or "")},
+        ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+#: Purposes that a future privacy mode may block (#491).  Present so callers can
+#: ask the question now; until #491 lands nothing is blocked.
+_PRIVACY_BLOCKED: set[str] = set()
+
+
+def privacy_mode_blocks(purpose: str) -> bool:
+    """Would the (not yet existing) privacy mode block this purpose?
+
+    #525 asks for the seam, not the policy: #491 has not landed, so this always
+    answers ``False`` and the call site is already in the right shape.  When #491
+    lands it fills ``_PRIVACY_BLOCKED`` and the panel needs no further change.
+    """
+    return str(purpose or "") in _PRIVACY_BLOCKED
+
+
 def build_packet(item: dict[str, Any], *, state: dict[str, Any] | None = None,
                  surrounding: list[dict[str, Any]] | None = None,
                  glossary: list[dict[str, Any]] | None = None,
@@ -55,12 +88,36 @@ def build_packet(item: dict[str, Any], *, state: dict[str, Any] | None = None,
         "prior_decisions": cap(prior_decisions, 6),
         "job_language": (state or {}).get("target_lang", ""),
     }
-    # Deterministic truncation by serialized size: keep the head of each list.
+    # Deterministic truncation by serialized size: keep the head of each list,
+    # then cut the item text itself - a single 20k-character paragraph must not
+    # exceed the limit either (#525 item 3).
     text = json.dumps(packet, ensure_ascii=False, default=str)
     if len(text) > char_limit:
         packet["surrounding"] = cap(packet["surrounding"], 4)
         packet["glossary"] = cap(packet["glossary"], 4)
         packet["translation_memory"] = cap(packet["translation_memory"], 2)
+        packet["truncated"] = True
+        text = json.dumps(packet, ensure_ascii=False, default=str)
+    if len(text) > char_limit:
+        def shrink(value):
+            if isinstance(value, str):
+                return value if len(value) <= budget else value[:budget] + "…"
+            if isinstance(value, dict):
+                return {k: shrink(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [shrink(v) for v in value]
+            return value
+
+        budget = max(120, char_limit // 8)
+        packet = shrink(packet)
+        # Keep shrinking until the serialized packet fits: a pathological item
+        # with many long lists must not get through just because each list was
+        # capped (the cap is on elements, not on their size).
+        while budget > 40 and len(
+                json.dumps(packet, ensure_ascii=False, default=str)) > char_limit:
+            budget //= 2
+            packet = shrink(packet)
+        packet["truncated"] = True
     return packet
 
 
@@ -82,14 +139,15 @@ class ExplanationCache:
 
 def explain(packet: dict[str, Any], *, call: Callable[..., str],
             cache: ExplanationCache | None = None,
-            provider: str = "", api_key: str = "", model: str = "") -> dict[str, Any]:
+            provider: str = "", api_key: str = "", model: str = "",
+            key: str = "") -> dict[str, Any]:
     """Run exactly one model call for a new fingerprint; return a result dict.
 
     ``call`` has the same signature as ``core.call_llm``.  Any exception is
     returned as an error result — the UI must show failure, never a decision.
     """
     cache = cache or ExplanationCache()
-    cached = cache.get(packet)
+    cached = cache.get(packet) if not key else cache._entries.get(key)  # noqa: SLF001 - same module
     if cached is not None:
         return {**cached, "cached": True}
     user_prompt = json.dumps(packet, ensure_ascii=False, sort_keys=True, default=str)
@@ -98,5 +156,8 @@ def explain(packet: dict[str, Any], *, call: Callable[..., str],
     except Exception as exc:  # noqa: BLE001 - surfaced as an error state, never swallowed
         return {"ok": False, "error": str(exc), "cached": False}
     result = {"ok": True, "text": str(text or ""), "cached": False}
-    cache.put(packet, result)
+    if key:
+        cache._entries[key] = dict(result)  # noqa: SLF001 - same module
+    else:
+        cache.put(packet, result)
     return result

@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (
@@ -301,6 +303,10 @@ class ReviewPanel(QWidget):
     triageRevokeRequested = Signal(str)             # triage record key
     triageToggleRequested = Signal(bool)            # 本任务的自动处理开关
     explainRequested = Signal(dict)                 # #525: 当前条目的只读解读请求
+    #: Internal: worker thread -> GUI thread.  Carries ``(ticket, result)`` so a
+    #: late answer for a previous selection can be dropped (never touch widgets
+    #: from the worker: that is the QPainter lesson from A-129).
+    _explainFinished = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -662,12 +668,48 @@ class ReviewPanel(QWidget):
         # Keep the core module and tests, but hide the入口 until it is complete.
         self.ai_explain_button = button(i18n.tr('AI 解读'), "sparkles")
         self.ai_explain_button.clicked.connect(self._explain_selected)
-        self.ai_explain_button.setVisible(False)
+        # #525: the entry is live again now that the click -> provider -> result
+        # chain exists (the panel still never calls a model itself: it asks the
+        # injected explainer, which the view layer wires to the review connection).
+        self.ai_explain_button.setToolTip(i18n.tr("只解释当前选中的问题，不改动译文"))
         evidence_header_layout.addStretch(1)
         evidence_header_layout.addWidget(self.ai_explain_button)
         self._ai_explain_cache = None
+        self._explainer = None
+        self._explain_ticket = 0
+        self._explain_finished = self._explainFinished
+        self._explain_finished.connect(self._apply_explanation)
         evidence_layout.addWidget(evidence_header)
         evidence_layout.addWidget(self.evidence_body, 1)
+
+        # #525：只读解读结果。默认隐藏，点击后出现；失败时给原因与「重试」，
+        # 成功时可复制。它不写任务状态、不产生任何决定。
+        self.explain_area = QFrame()
+        self.explain_area.setObjectName("qaExplain")
+        explain_layout = QVBoxLayout(self.explain_area)
+        explain_layout.setContentsMargins(12, 8, 12, 8)
+        explain_layout.setSpacing(6)
+        self.explain_status = QLabel("")
+        self.explain_status.setWordWrap(True)
+        explain_layout.addWidget(self.explain_status)
+        self.explain_text = QTextBrowser()
+        self.explain_text.setOpenExternalLinks(False)
+        self.explain_text.setVisible(False)
+        explain_layout.addWidget(self.explain_text, 1)
+        explain_actions = QHBoxLayout()
+        explain_actions.setContentsMargins(0, 0, 0, 0)
+        self.explain_retry = button(i18n.tr('重试'), "refresh-cw")
+        self.explain_retry.clicked.connect(self._explain_selected)
+        self.explain_retry.setVisible(False)
+        self.explain_copy = button(i18n.tr('复制'), "copy")
+        self.explain_copy.clicked.connect(self._copy_explanation)
+        self.explain_copy.setVisible(False)
+        explain_actions.addStretch(1)
+        explain_actions.addWidget(self.explain_copy)
+        explain_actions.addWidget(self.explain_retry)
+        explain_layout.addLayout(explain_actions)
+        self.explain_area.setVisible(False)
+        evidence_layout.addWidget(self.explain_area)
         evidence_layout.addWidget(self.audit_hint)
         self.evidence_area.setMinimumWidth(180)
         self.evidence_area.setMaximumWidth(320)
@@ -1293,11 +1335,88 @@ class ReviewPanel(QWidget):
             chip.setVisible(not (key == "auto" and not self._triage_on))
             chip.setChecked(bool(self._expanded.get(key)))
 
+    def set_explainer(self, explainer) -> None:
+        """Wire the read-only explainer (#525).
+
+        ``explainer(item) -> dict`` runs on a worker thread and must return
+        ``{"ok": bool, "text": str, "error": str, "cached": bool}``.  The view
+        layer supplies it so this panel keeps owning no job state and no model
+        configuration.
+        """
+        self._explainer = explainer
+
     def _explain_selected(self) -> None:
         """#525：只在点击时请求只读解读；面板不调用模型、不写状态。"""
         item = self.selected_item()
-        if item:
-            self.explainRequested.emit(dict(item))
+        if not item:
+            return
+        self.explainRequested.emit(dict(item))
+        if self._explainer is None:
+            self._show_explain_message(i18n.tr("当前没有可用的审校连接，先到设置里配置审校模型。"),
+                                       retry=False)
+            return
+        self._explain_ticket += 1
+        ticket = self._explain_ticket
+        payload = dict(item)
+        self._show_explain_loading()
+
+        def work() -> None:
+            try:
+                result = self._explainer(payload)
+            except Exception as exc:  # noqa: BLE001 - shown as a failure state
+                result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self._explain_finished.emit((ticket, result))
+
+        threading.Thread(target=work, name="folith-explain", daemon=True).start()
+
+    def _show_explain_loading(self) -> None:
+        self.explain_area.setVisible(True)
+        self.explain_status.setText(i18n.tr("正在请求解读…"))
+        self.explain_text.setVisible(False)
+        self.explain_text.setPlainText("")
+        self.explain_retry.setVisible(False)
+        self.explain_copy.setVisible(False)
+        self.ai_explain_button.setEnabled(False)
+
+    def _show_explain_message(self, message: str, *, retry: bool) -> None:
+        self.explain_area.setVisible(True)
+        self.explain_status.setText(message)
+        self.explain_text.setVisible(False)
+        self.explain_retry.setVisible(bool(retry))
+        self.explain_copy.setVisible(False)
+        self.ai_explain_button.setEnabled(True)
+
+    def _apply_explanation(self, payload) -> None:
+        """GUI thread only: show the result unless a newer request superseded it."""
+        ticket, result = payload
+        if ticket != self._explain_ticket:
+            return
+        self.ai_explain_button.setEnabled(True)
+        result = result or {}
+        if result.get("ok"):
+            text = str(result.get("text") or "").strip()
+            if not text:
+                self._show_explain_message(i18n.tr("模型没有返回内容，可以重试。"), retry=True)
+                return
+            self.explain_area.setVisible(True)
+            self.explain_status.setText(
+                i18n.tr("已缓存") if result.get("cached")
+                else i18n.tr("解读完成。只读，未改动译文。"))
+            self.explain_text.setPlainText(text)
+            self.explain_text.setVisible(True)
+            self.explain_retry.setVisible(True)
+            self.explain_copy.setVisible(True)
+            return
+        message = str(result.get("error") or "").strip()
+        self._show_explain_message(
+            i18n.tr("解读失败：{v0}").format(v0=message) if message
+            else i18n.tr("解读失败，可以重试。"), retry=True)
+
+    def _copy_explanation(self) -> None:
+        text = self.explain_text.toPlainText()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
 
     def _toggle_evidence(self) -> None:
         if self.width() >= 1000:
