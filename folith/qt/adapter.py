@@ -5242,6 +5242,12 @@ def job_is_active(job_id: str) -> bool:
         return False
 
 
+def job_name_for_delete(job_id: str) -> str:
+    """Resolve a confirmation label using the same summary as the task library."""
+    summary = _read_models.get_job(job_id)
+    return (summary.filename if summary else "") or job_id
+
+
 def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
     """Delete one task, stopping a live engine first.
 

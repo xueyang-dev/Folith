@@ -2407,6 +2407,7 @@ def test_main_window_confirm_uses_the_apps_own_dialog(client, monkeypatch):
     assert calls[-1]["tone"] == "info"
     # 不可撤销的操作必须以危险语义弹出（红色按钮，回车落在取消上）。
     window.delete_job("no-such-job")
+    assert _pump(client["app"], 5, lambda: not window._delete_in_flight)
     assert calls[-1]["title"] == "删除任务" and calls[-1]["tone"] == "danger"
     window.clear_project_memory("some-project")
     assert calls[-1]["tone"] == "danger"
