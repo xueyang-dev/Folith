@@ -12,6 +12,8 @@ import hashlib
 import json
 from typing import Any, Callable
 
+from folith.privacy_mode import privacy_mode_blocks
+
 SYSTEM_PROMPT = (
     "You are a read-only terminology reviewer. Judge whether the reported "
     "problem is real, explain why, suggest a change, and cite the evidence you "
@@ -43,25 +45,6 @@ def cache_key(job_id: str, packet: dict[str, Any], *,
          "packet": fingerprint(packet), "connection": str(connection or "")},
         ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-
-
-#: Purposes that a future privacy mode may block (#491).  Present so callers can
-#: ask the question now; until #491 lands nothing is blocked.
-_PRIVACY_BLOCKED: set[str] = set()
-
-
-def privacy_mode_blocks(purpose: str, *, provider: str = "", base_url: str = "") -> bool:
-    """Would the (not yet existing) privacy mode block this purpose?
-
-    #525 asks for the seam, not the policy: #491 has not landed, so this always
-    answers ``False`` and the call site is already in the right shape.
-
-    The signature already takes ``provider``/``base_url`` because #755's
-    ``folith.privacy_mode.privacy_mode_blocks`` decides by endpoint — a local
-    loopback review model must stay allowed.  When #755 lands this delegates to
-    it; the panel and adapter need no further change.
-    """
-    return str(purpose or "") in _PRIVACY_BLOCKED
 
 
 def build_packet(item: dict[str, Any], *, state: dict[str, Any] | None = None,
@@ -150,6 +133,10 @@ def explain(packet: dict[str, Any], *, call: Callable[..., str],
     ``call`` has the same signature as ``core.call_llm``.  Any exception is
     returned as an error result — the UI must show failure, never a decision.
     """
+    blocked = privacy_mode_blocks("ai_explain", provider=provider, base_url=base_url)
+    if blocked:
+        return {"ok": False, "error": blocked, "blocked_by_privacy_mode": True,
+                "cached": False}
     cache = cache or ExplanationCache()
     cached = cache.get(packet) if not key else cache._entries.get(key)  # noqa: SLF001 - same module
     if cached is not None:

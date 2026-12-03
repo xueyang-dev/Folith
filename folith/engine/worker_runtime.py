@@ -214,13 +214,21 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         core.reset_runtime_status(job_id)
         runtime_after = core.load_runtime_state(job_id)
         exit_requested = bool(runtime_after.get("exit_requested"))
+        from folith import privacy_mode as _privacy_mode
+        privacy_exc = _privacy_mode.is_privacy_blocked_error(exc)
+        privacy_blocked = (
+            privacy_exc is not None
+            or (isinstance(exc, core._workflow_errors.WorkflowStopped)
+                and exc.reason == "privacy_mode_blocked")
+        )
         storage_failed = isinstance(exc, core._workflow_errors.AnnotationStagingError)
-        cancelled = (not exit_requested) and not storage_failed and (
+        cancelled = (not exit_requested) and not storage_failed and not privacy_blocked and (
             bool(runtime_after.get("cancel_requested")) or "请求取消" in str(exc))
-        if storage_failed:
+        if storage_failed or privacy_blocked:
             exit_requested = False
-        final_status = "interrupted" if exit_requested else (
-            "cancelled" if cancelled else "failed")
+        final_status = "paused" if privacy_blocked else (
+            "interrupted" if exit_requested else (
+                "cancelled" if cancelled else "failed"))
         # CX-15：性能摘要、技术日志和用户可见失败文案共用这一组凭据。短凭据
         # 没有 sk- 形状，trace 自己的模式匹配兜不住，必须在进摘要前替换。
         known_secrets = tuple(
@@ -255,29 +263,52 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
             "timestamp": core._utc_now_iso(),
             "technical_log": core.RUNTIME_TECHNICAL_LOG,
         }
-        if storage_failed:
-            error["errno"] = exc.errno
-            error["storage_error_type"] = type(exc.storage_error).__name__
-        try:
+        if privacy_blocked:
+            privacy_reason = str(privacy_exc or exc).splitlines()[0].strip() or _privacy_mode.block_reason("translation")
+            error = {
+                "type": "PrivacyModeBlockedError",
+                "message": privacy_reason,
+                "stage": current.get("stage_id") or current.get("stage"),
+                "operation": current.get("operation_id") or current.get("operation"),
+                "connection": core._connection_label_from_kwargs(kwargs),
+                "timestamp": core._utc_now_iso(),
+            }
             core._write_terminal_runtime_state(
-                job_id, what="job_failed", status=final_status,
-                phase=final_status,
-                phase_label="已停止以便退出" if exit_requested
-                else ("已取消" if cancelled else "步骤失败"),
+                job_id, what="job_paused_privacy_mode", status="paused",
+                phase="paused", phase_label="隐私模式已暂停",
                 error=error,
-                event="任务已停止以便退出；可继续处理。" if exit_requested
-                else ("任务已取消" if cancelled else f"步骤失败：{user_error_message[:180]}"),
-                event_name="job_stopped_for_exit" if exit_requested
-                else ("job_cancelled" if cancelled else "job_failed"),
+                event=privacy_reason,
+                event_name="job_paused_privacy_mode",
                 event_visibility="user",
-                event_category="lifecycle" if (cancelled or exit_requested) else "error",
+                event_category="lifecycle",
                 progress=True, heartbeat=True,
-                **({"pause_requested": False} if storage_failed else {}),
+                pause_requested=False,
                 worker={"owner_pid": None, "worker_id": None,
                         "lease_expires_at": None})
-        except core._workflow_errors.WorkflowStopped as stopped:
-            if stopped.reason != "disk_full":
-                raise
+        else:
+            if storage_failed:
+                error["errno"] = exc.errno
+                error["storage_error_type"] = type(exc.storage_error).__name__
+            try:
+                core._write_terminal_runtime_state(
+                    job_id, what="job_failed", status=final_status,
+                    phase=final_status,
+                    phase_label="已停止以便退出" if exit_requested
+                    else ("已取消" if cancelled else "步骤失败"),
+                    error=error,
+                    event="任务已停止以便退出；可继续处理。" if exit_requested
+                    else ("任务已取消" if cancelled else f"步骤失败：{user_error_message[:180]}"),
+                    event_name="job_stopped_for_exit" if exit_requested
+                    else ("job_cancelled" if cancelled else "job_failed"),
+                    event_visibility="user",
+                    event_category="lifecycle" if (cancelled or exit_requested) else "error",
+                    progress=True, heartbeat=True,
+                    **({"pause_requested": False} if storage_failed else {}),
+                    worker={"owner_pid": None, "worker_id": None,
+                            "lease_expires_at": None})
+            except core._workflow_errors.WorkflowStopped as stopped:
+                if stopped.reason != "disk_full":
+                    raise
         return None
     finally:
         core._take_pending_restart(job_id)
@@ -527,7 +558,13 @@ def resume_job(job_id, filename, pipeline_kwargs, base_url=None,
         # ``pausing``/``cancelling`` with nothing executing is a request written
         # during the engine child's cold start, addressed to the run being
         # resumed — not a run that owns the task (E-6a).
-        if status in core.RUNTIME_ACTIVE_STATUSES and status not in core.REQUEST_ONLY_STATUSES:
+        privacy_paused = (
+            status == "paused"
+            and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError"
+        )
+        if (status in core.RUNTIME_ACTIVE_STATUSES
+                and status not in core.REQUEST_ONLY_STATUSES
+                and not privacy_paused):
             return False
         state = core.load_job_state(job_id) or core.new_job_state(filename)
         request_id = resume_request_id or uuid.uuid4().hex

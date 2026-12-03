@@ -385,6 +385,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.home.set_status(i18n.tr("正在载入任务…")); self._refresh_home_async()  # #514
         self.refresh_pending_badge(force=True)
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         if self.data_dir_notice:
             # `enforce_output_dir` 是**替用户把相对路径改回数据目录并成功了**
             # （返回的是"已更正为 …"），属于告知性的信息而不是失败。
@@ -444,6 +445,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.home.moveToProjectRequested.connect(self.move_to_project)
         self.home.settingsRequested.connect(self.open_settings)
         self.home.connectionRequested.connect(self.show_connections)
+        self.home.privacyModeToggled.connect(self.set_privacy_mode)
+        self.home.privacyBadgeClicked.connect(lambda: self.open_settings("general"))
+        self.workbench.privacyBadgeClicked.connect(lambda: self.open_settings("general"))
 
         self.workbench.backRequested.connect(self.show_home)
         self.workbench.startRequested.connect(self.start_or_resume)
@@ -2006,6 +2010,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         # 侧栏的「最近项目」与任务库的项目筛选都读项目列表。
         self.refresh_home()
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         # 准备页的「归入项目」下拉框只在启动时读过一次：新建的项目要在这里补进去。
         if self._setup_choices_loaded:
             self.workbench.set_setup_projects(adapter.project_options())
@@ -4283,7 +4288,27 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         dialog._loading = False
         dialog.preferencesChanged.connect(lambda: self._settings_preferences(dialog))
         dialog.connectionApplied.connect(lambda: self._settings_connection(dialog))
+        dialog.privacyModeChanged.connect(self.set_privacy_mode)
         return dialog
+
+    def set_privacy_mode(self, enabled: bool) -> None:
+        """Toggle Zero-egress Privacy Mode and keep sidebar, badge, and settings in sync (#491)."""
+        from folith import privacy_mode
+        privacy_mode.set_enabled(bool(enabled))
+        self.refresh_privacy_mode()
+
+    def refresh_privacy_mode(self) -> None:
+        from folith import privacy_mode
+        enabled = privacy_mode.is_enabled()
+        self.home.privacy_control.set_enabled(enabled)
+        self.home.privacy_badge.setVisible(enabled)
+        self.workbench.privacy_badge.setVisible(enabled)
+        dialog = getattr(self, "_settings_window", None)
+        if dialog is not None:
+            try:
+                dialog.set_privacy_mode(enabled)
+            except RuntimeError:
+                pass
 
     # ================= 新手指南（第 9 条） =================
     def maybe_start_onboarding(self) -> str:
@@ -4391,6 +4416,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._notice(i18n.tr('界面语言已切换为「{v0}」；重启应用后整个窗口生效。',
                                  v0=i18n.language_label(i18n.language())), task=False)
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         if self.stack.currentWidget() is self.workbench:
             self.workbench.config = self.config
 
@@ -4399,6 +4425,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.config = dialog.config
         self._save_client_defaults()
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         self._refresh_home_async()
         self._notice(i18n.tr('模型连接已应用。'), task=False)
         if self.stack.currentWidget() is self.workbench:

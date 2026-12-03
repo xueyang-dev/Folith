@@ -670,6 +670,8 @@ class HomeView(QWidget):
     tasksRequested = Signal()
     manageProjectsRequested = Signal()
     moveToProjectRequested = Signal(list)
+    privacyModeToggled = Signal(bool)
+    privacyBadgeClicked = Signal()
     settingsRequested = Signal()
     connectionRequested = Signal()          # 侧栏连接状态芯片：打开逐项状态的浮窗
     #: 文档被拖进来、且至少有一个格式能导入（只带能导入的路径）。
@@ -790,7 +792,11 @@ class HomeView(QWidget):
         sidebar_footer.setObjectName("sidebarFooterGG")
         footer_layout = QVBoxLayout(sidebar_footer)
         footer_layout.setContentsMargins(0, 0, 0, 0)
-        footer_layout.setSpacing(0)
+        footer_layout.setSpacing(theme_module.SPACE["xs"])
+        from .privacy_widgets import PrivacyBadge, SidebarPrivacyControl
+        self.privacy_control = SidebarPrivacyControl()
+        self.privacy_control.toggled.connect(self.privacyModeToggled.emit)
+        footer_layout.addWidget(self.privacy_control)
         footer_row = QHBoxLayout()
         footer_layout.addLayout(footer_row)
         footer_row.setContentsMargins(0, 0, 0, 0)
@@ -861,6 +867,10 @@ class HomeView(QWidget):
         title_box.addLayout(title_row)
         title_row.setSpacing(theme_module.SPACE["lg"])
         title_row.addWidget(title, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.privacy_badge = PrivacyBadge()
+        self.privacy_badge.setVisible(False)
+        self.privacy_badge.clicked.connect(self.privacyBadgeClicked.emit)
+        title_row.addWidget(self.privacy_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.stats_line, 1, Qt.AlignmentFlag.AlignBaseline)
         title_box.addWidget(self.subtitle)
 
@@ -2437,6 +2447,7 @@ class WorkbenchView(QWidget):
     structureRequested = Signal(str, int)     # 操作名（见 adapter.STRUCTURE_OPERATIONS / "undo"）, 段索引
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()        # 接受剩余风险后交付
+    privacyBadgeClicked = Signal()
     supplementRequested = Signal(list)         # 这次补生成的交付开关键
     exportRequested = Signal()
     saveSnapshotRequested = Signal(int)
@@ -2736,6 +2747,11 @@ class WorkbenchView(QWidget):
         # 分配权重后，它与步骤条一起承担压缩，1440 宽下能拿到自己需要的宽度；
         # 真放不下时由 StatusLineLabel 用省略号收尾。
         header_layout.addWidget(self.run_status, 1, Qt.AlignmentFlag.AlignVCenter)
+        from .privacy_widgets import PrivacyBadge
+        self.privacy_badge = PrivacyBadge()
+        self.privacy_badge.setVisible(False)
+        self.privacy_badge.clicked.connect(self.privacyBadgeClicked.emit)
+        header_layout.addWidget(self.privacy_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.check_tab, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.header_actions_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         self.header_more_button = QToolButton()

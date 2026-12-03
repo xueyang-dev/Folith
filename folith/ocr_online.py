@@ -645,6 +645,8 @@ class OnlineOCRBackend(OCRBackend):
         return body
 
     def _attempt(self, png_bytes: bytes, system_prompt: str, user_prompt=None) -> Dict[str, Any]:
+        from folith import privacy_mode
+        privacy_mode.guard_url(self.config.base_url, purpose="vision")
         user_content = [
             {"type": "image_url",
              "image_url": {"url": "data:image/png;base64,"
@@ -656,6 +658,12 @@ class OnlineOCRBackend(OCRBackend):
         started = time.perf_counter()
         response = request_control.call_cancellable(
             lambda: client.chat.completions.create(**body), self._cancel_check)
+        try:
+            import core as _core
+            privacy_mode.record_job_call_locality(
+                _core._runtime_job_id(), url=self.config.base_url)
+        except Exception:  # noqa: BLE001
+            pass
         elapsed = time.perf_counter() - started
         choices = getattr(response, "choices", None) or []
         if not choices:
@@ -871,6 +879,9 @@ class OnlineOCRBackend(OCRBackend):
                     result = (self._attempt(png_bytes, system_prompt, user_prompt=user_prompt)
                               if user_prompt is not None else self._attempt(png_bytes, system_prompt))
                 except BaseException as exc:  # noqa: BLE001 - classified below
+                    from folith import privacy_mode
+                    if privacy_mode.is_privacy_blocked_error(exc) is not None:
+                        raise
                     self._ensure_cancelled()  # a cancel is not a failed attempt to retry
                     # CX-06 §3: a rejected reply can echo the credential it was
                     # sent with; every piece of it that is kept is redacted first.
@@ -1186,11 +1197,11 @@ def _parse_failure_message(code: str) -> str:
 def _default_client_factory(config: OnlineOCRConfig):
     """Build the pooled OpenAI-compatible client. Imported lazily: no network at import."""
     from openai import OpenAI
-    from folith import llm_transport
-    import httpx
+    from folith import llm_transport, privacy_mode
 
     if not config.base_url:
         raise OnlineOCRUnavailable("unconfigured", "线上 OCR 缺少服务地址。")
+    privacy_mode.guard_url(config.base_url, purpose="vision")
     timeout = (15.0, float(config.timeout_s))
 
     bypass_proxy = llm_transport.proxy_bypass_for(config.proxy_bypass, config.base_url)
@@ -1201,11 +1212,13 @@ def _default_client_factory(config: OnlineOCRConfig):
         if config.provider == "Local Gateway" and not config.api_key:
             # The SDK refuses an empty key; the gateway ignores whatever we send.
             kwargs["api_key"] = "local-gateway"
-        bypass = None
-        if bypass_proxy or config.provider == "Local Gateway":
-            bypass = httpx.Client(trust_env=not bypass_proxy, timeout=timeout,
-                                  follow_redirects=False)
-            kwargs["http_client"] = bypass
+        bypass = privacy_mode.guarded_httpx_client(
+            purpose="vision",
+            trust_env=not (bypass_proxy or config.provider == "Local Gateway"),
+            timeout=timeout,
+            follow_redirects=False,
+        )
+        kwargs["http_client"] = bypass
         try:
             return OpenAI(**kwargs)
         except BaseException:

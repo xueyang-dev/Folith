@@ -218,8 +218,14 @@ class LocalModelsPanel(QWidget):
         )
 
     def _open_doc(self, url: str) -> None:
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
+        if not url:
+            return
+        from folith import privacy_mode
+        blocked = privacy_mode.privacy_mode_blocks("external_link", url=url)
+        if blocked:
+            self.show_feedback(i18n.tr('隐私模式已开启，已拦截外链访问。'), "attention")
+            return
+        QDesktopServices.openUrl(QUrl(url))
 
     def _toggle_expand(self, service_id: str) -> None:
         if service_id in self._expanded:

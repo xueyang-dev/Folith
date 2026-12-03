@@ -6137,13 +6137,17 @@ def task_details(config: EngineConfig, job_id: str,
     ])
     reviewer = state.get("reviewer_config") or {}
     translator = state.get("translator_config") or {}
-    engine = group("模型", [
+    from folith import privacy_mode as _privacy_mode
+    engine_rows = [
         ("翻译", " · ".join(str(item) for item in (
             translator.get("provider") or state.get("provider"),
             translator.get("model") or state.get("model")) if item)),
         ("审校", " · ".join(str(item) for item in (
             reviewer.get("provider"), reviewer.get("model")) if item) or "与翻译相同"),
-    ])
+    ]
+    if _privacy_mode.evaluate_job_fully_local(state):
+        engine_rows.append(("隐私模式", "fully local（全程仅本机）"))
+    engine = group("模型", engine_rows)
     ocr = setup.get("ocr") or {}
     cleanup = state.get("source_cleanup") or {}
     gate = state.get("source_quality_gate") or {}

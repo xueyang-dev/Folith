@@ -223,10 +223,14 @@ def _create_snapshot_locked(root, job_root, job_id, state, assets,
         final_docx_payload = _artifact_payload(job_root, final_docx_record)
         render_payload = _artifact_payload(job_root, render_record)
         truth_hash = translation_truth_hash(state)
+        from folith import privacy_mode as _privacy_mode
+        privacy_record = _privacy_mode.delivery_privacy_record(state)
         manifest = {
             "snapshot_version": version,
             "created_at": approval.get("timestamp") or _now_iso(),
             "job_identity": {"job_id": job_id},
+            "privacy_mode": privacy_record["label"],
+            "fully_local": bool(privacy_record["fully_local"]),
             "approval": approval,
             "accepted_risks": accepted_risks,
             "source_identity": dict(source_identity or {}),

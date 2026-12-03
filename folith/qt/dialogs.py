@@ -143,6 +143,7 @@ class EngineDialog(QDialog):
 
     preferencesChanged = Signal()       # 立即生效的选项变了（窗口据此持久化并套用）
     connectionApplied = Signal()        # 模型 / 视觉连接已测试并保存
+    privacyModeChanged = Signal(bool)   # 零出境隐私模式开关变更（#491）
     revealRequested = Signal(str)
     diagnosticsRequested = Signal()
     shortcutsRequested = Signal()
@@ -1036,8 +1037,42 @@ class EngineDialog(QDialog):
         group.add_row(_setting_row(i18n.tr('主题色'), self.accent_picker))
         group.add_row(_setting_row(i18n.tr('界面语言'), self.language_box))
         page_layout.addWidget(group)
+
+        from folith import privacy_mode
+        privacy_group = components.FormGroup()
+        self.privacy_mode_switch = components.Switch()
+        self.privacy_mode_switch.setObjectName("settingsPrivacySwitch")
+        self.privacy_mode_switch.setAccessibleName(i18n.tr('零出境隐私模式'))
+        self.privacy_mode_switch.setChecked(privacy_mode.is_enabled())
+        self.privacy_mode_switch.toggled.connect(self._on_privacy_mode_toggled)
+        privacy_group.add_row(_setting_row(i18n.tr('零出境隐私模式'), self.privacy_mode_switch))
+        privacy_hint = QLabel(
+            i18n.tr('开启后仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部网络、云端模型、在线更新与外链请求。'))
+        privacy_hint.setObjectName("hint")
+        privacy_hint.setWordWrap(True)
+        hint_holder = QWidget()
+        hint_row = QHBoxLayout(hint_holder)
+        hint_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
+                                    theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        hint_row.addWidget(privacy_hint)
+        privacy_group.add_row(hint_holder)
+        page_layout.addWidget(privacy_group)
         page_layout.addStretch(1)
         return page
+
+    def _on_privacy_mode_toggled(self, enabled: bool) -> None:
+        if getattr(self, "_loading", False):
+            return
+        from folith import privacy_mode
+        privacy_mode.set_enabled(bool(enabled))
+        self.privacyModeChanged.emit(bool(enabled))
+        self.preferencesChanged.emit()
+
+    def set_privacy_mode(self, enabled: bool) -> None:
+        if hasattr(self, "privacy_mode_switch"):
+            self.privacy_mode_switch.blockSignals(True)
+            self.privacy_mode_switch.setChecked(bool(enabled))
+            self.privacy_mode_switch.blockSignals(False)
 
     def _build_appearance_picker(self) -> QWidget:
         """首次引导用的外观三段：和「外观」下拉框是同一个值，两边互相跟随。"""

@@ -131,8 +131,10 @@ def config_uses_local_model(config: Any, role: str = "translation") -> bool:
 
 
 def _client(timeout: float) -> httpx.Client:
+    from folith import privacy_mode
     connect = min(float(timeout), 0.8)
-    return httpx.Client(
+    return privacy_mode.guarded_httpx_client(
+        purpose="local_model_probe",
         trust_env=False,
         follow_redirects=False,
         timeout=httpx.Timeout(float(timeout), connect=connect),
@@ -257,7 +259,24 @@ def detect_ollama(
                     parameter_size=str(details.get("parameter_size") or ""),
                     quantization=str(details.get("quantization_level") or ""),
                 ))
-    except (httpx.HTTPError, ValueError) as exc:
+    except Exception as exc:
+        from folith import privacy_mode
+        if isinstance(exc, privacy_mode.PrivacyModeBlockedError):
+            return ServiceDetection(
+                service_id=meta["id"],
+                name=meta["name"],
+                host=host,
+                port=resolved_port,
+                base_url=base_url,
+                doc_url=meta["doc_url"],
+                running=False,
+                models=(),
+                reason_key="privacy_blocked",
+                reason=str(exc),
+                probe_ms=int((time.monotonic() - started) * 1000),
+            )
+        if not isinstance(exc, (httpx.HTTPError, ValueError)):
+            raise
         key, reason = _offline_reason(meta["name"], resolved_port, exc)
         return ServiceDetection(
             service_id="ollama",
@@ -341,7 +360,24 @@ def detect_lm_studio(
                 resp = client.get(f"{base_url}/models")
             resp.raise_for_status()
             payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
+    except Exception as exc:
+        from folith import privacy_mode
+        if isinstance(exc, privacy_mode.PrivacyModeBlockedError):
+            return ServiceDetection(
+                service_id=meta["id"],
+                name=meta["name"],
+                host=host,
+                port=resolved_port,
+                base_url=base_url,
+                doc_url=meta["doc_url"],
+                running=False,
+                models=(),
+                reason_key="privacy_blocked",
+                reason=str(exc),
+                probe_ms=int((time.monotonic() - started) * 1000),
+            )
+        if not isinstance(exc, (httpx.HTTPError, ValueError)):
+            raise
         key, reason = _offline_reason(meta["name"], resolved_port, exc)
         return ServiceDetection(
             service_id="lm_studio",

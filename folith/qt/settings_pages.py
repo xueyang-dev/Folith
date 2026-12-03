@@ -33,9 +33,12 @@ A65_SCOPE_NOTE = "也会清理各项目内的派生缓存；项目翻译记忆�
 
 
 def _open_url(url: str) -> bool:
-    """系统浏览器打开；脚本化运行与测试里不打开任何东西。"""
+    """系统浏览器打开；脚本化运行、测试或隐私模式拦截外链时不打开任何东西。"""
+    from folith import privacy_mode
     from . import bootstrap
 
+    if privacy_mode.privacy_mode_blocks("external_link", url=url):
+        return False
     if bootstrap.automation():
         return False
     return QDesktopServices.openUrl(QUrl(url))
