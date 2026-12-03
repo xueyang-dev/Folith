@@ -1572,36 +1572,46 @@ def review_segments(job_id: str, indexes: Sequence[int], config: EngineConfig,
 
 
 def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
-                        cache=None) -> dict:
+                        cache=None, force: bool = False) -> dict:
     """Read-only AI explanation of one review item (#525).
 
     Goes through the **review** connection (#616's rule: the reviewer role, never
     the translator), sends only the whitelisted packet, and returns a result the
     panel renders.  Nothing here writes job state: no decision, no resolution.
     """
+    from . import i18n
     from folith.qt import ai_explain
 
-    problem = config.connection_problem()
-    if problem:
-        raise AdapterError(problem)
-    if ai_explain.privacy_mode_blocks("review_explain"):
-        return {"ok": False, "error": "隐私模式已开启" , "cached": False}
+    # Validate the connection that is actually used for the explanation — the
+    # review role — not the main translation connection (CX-78 blocker 1).
     provider, key, model, base = review_role.manual_review_runtime(config, core)
+    problem = config.connection_problem()
+    if not (provider and model and (key or base)):
+        raise AdapterError(problem or i18n.tr("尚未配置可用的审校连接。"))
+    if ai_explain.privacy_mode_blocks("review_explain", provider=provider, base_url=base):
+        return {"ok": False, "error": i18n.tr("隐私模式已开启"), "cached": False}
     state = core.load_job_state(job_id) or {}
     packet = ai_explain.build_packet(
         item,
         state=state,
         surrounding=None,          # a single item only: never other segments (#525 item 3)
-        glossary=(state.get("glossary") or {}).get("entries") if isinstance(
-            state.get("glossary"), dict) else None,
+        # ``state["glossary"]`` is a list of entries; ``glossary_frozen`` is the
+        # dict form.  The earlier ``.get("entries")`` never matched, so the
+        # model never saw the glossary at all (CX-78 non-blocking item 1).
+        glossary=(state.get("glossary") if isinstance(
+            state.get("glossary"), list) else None),
         tm=None,
         entities=None,
         prior_decisions=None,
     )
     identity = ai_explain.cache_key(job_id, packet,
                                     connection=f"{provider}|{model}|{base or ''}")
+    if force and cache is not None:
+        # "Retry" means ask again: a cached answer would make the button a no-op.
+        cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
     return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
-                              provider=provider, api_key=key, model=model)
+                              provider=provider, api_key=key, model=model,
+                              base_url=base or "")
 
 
 def _rough_tokens(text: str) -> int:

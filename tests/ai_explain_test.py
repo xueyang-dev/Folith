@@ -26,7 +26,7 @@ def _packet(**over):
 
 def test_click_produces_one_request_and_readonly_packet():
     calls = []
-    def fake(*args):
+    def fake(*args, **kwargs):
         calls.append(args)
         return "皇冠标识 is Crown colophon, a different term."
     packet = _packet()
@@ -42,7 +42,7 @@ def test_click_produces_one_request_and_readonly_packet():
 
 def test_second_click_with_unchanged_input_hits_cache():
     calls = []
-    def fake(*_args):
+    def fake(*_args, **_kwargs):
         calls.append(1)
         return "cached answer"
     cache = ai_explain.ExplanationCache()
@@ -54,7 +54,7 @@ def test_second_click_with_unchanged_input_hits_cache():
 
 def test_changed_text_invalidates_cache():
     calls = []
-    def fake(*_args):
+    def fake(*_args, **_kwargs):
         calls.append(1)
         return "answer"
     cache = ai_explain.ExplanationCache()
@@ -64,11 +64,11 @@ def test_changed_text_invalidates_cache():
 
 
 def test_failure_and_missing_model_are_error_states():
-    def boom(*_args):
+    def boom(*_args, **_kwargs):
         raise TimeoutError("timed out")
     failed = ai_explain.explain(_packet(), call=boom)
     assert failed["ok"] is False and "timed out" in failed["error"]
-    missing = ai_explain.explain(_packet(), call=lambda *_a: "", provider="", model="")
+    missing = ai_explain.explain(_packet(), call=lambda *_a, **_k: "", provider="", model="")
     assert missing["ok"] is True and missing["text"] == ""
 
 
@@ -204,3 +204,154 @@ def test_explain_panel_renders_loading_success_and_failure():
     assert "限流" in panel.explain_status.text()
     assert not panel.explain_retry.isHidden(), "failure must offer retry"
     panel.close()
+
+
+def test_switching_findings_clears_the_explanation_and_drops_late_replies():
+    """CX-78 blocker 2: f1's explanation must not survive onto f2."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.review_panel import ReviewPanel
+
+    QApplication.instance() or QApplication([])
+    panel = ReviewPanel()
+    panel._show_explain_loading()
+    panel._apply_explanation((panel._explain_ticket,
+                              {"ok": True, "text": "f1 的解读"}))
+    assert not panel.explain_area.isHidden()
+    stale_ticket = panel._explain_ticket
+
+    panel._reset_explanation()                    # the selection changed
+    assert panel.explain_area.isHidden(), "old explanation must leave the panel"
+    assert panel.explain_text.toPlainText() == ""
+    assert panel.ai_explain_button.isEnabled() is True, "the button must unlock"
+    assert panel._explain_ticket == stale_ticket + 1
+
+    # f1's late reply arrives while f2 is selected: it must be dropped.
+    panel._apply_explanation((stale_ticket, {"ok": True, "text": "迟到的 f1"}))
+    assert panel.explain_text.toPlainText() == ""
+    panel.close()
+
+
+def test_retry_asks_again_instead_of_replaying_the_cache():
+    """CX-78 blocker 2: 「重试」must bypass the cached answer."""
+    packet = ai_explain.build_packet({"source": "a", "target": "b"})
+    calls = []
+
+    def call(*_a, **_k):
+        calls.append(1)
+        return f"answer {len(calls)}"
+
+    cache = ai_explain.ExplanationCache()
+    key = "k-1"
+    first = ai_explain.explain(packet, call=call, cache=cache, key=key)
+    again = ai_explain.explain(packet, call=call, cache=cache, key=key)
+    assert first["text"] == "answer 1" and again["cached"] is True
+
+    cache._entries.pop(key, None)                 # what `force=True` does
+    forced = ai_explain.explain(packet, call=call, cache=cache, key=key)
+    assert forced["cached"] is False and forced["text"] == "answer 2"
+
+
+def _stub_gateway(payload_text: str):
+    """A tiny OpenAI-compatible loopback server; returns (url, hits)."""
+    import json as _json
+    import threading as _threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    hits = {"n": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            hits["n"] += 1
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            body = _json.dumps({
+                "id": "chatcmpl-stub", "object": "chat.completion",
+                "created": 0, "model": "stub-model",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant",
+                                         "content": payload_text}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5,
+                          "total_tokens": 15},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):  # silence the test output
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    _threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    return url, hits, server
+
+
+def test_explain_uses_the_review_connections_base_url():
+    """CX-78 blocker 1: a loopback review gateway must actually be called."""
+    from folith.qt import adapter, i18n
+
+    i18n.set_language("zh-CN")
+    url, hits, server = _stub_gateway("STUB_OK: Crown colophon is a compound term.")
+    try:
+        cfg = adapter.EngineConfig(provider="OpenAI", model="t", api_key="k",
+                                   base_url="http://translate.invalid/v1")
+        cfg.reviewer_mode = "separate"
+        cfg.reviewer_provider = "OpenAI"
+        cfg.reviewer_model = "stub-model"
+        cfg.reviewer_api_key = "review-key"
+        cfg.reviewer_base_url = url
+
+        result = adapter.explain_review_item(
+            "job-stub", {"source": "Crown", "target": "皇冠",
+                         "reason": "术语疑似误译", "segment_index": 3}, cfg)
+
+        assert hits["n"] >= 1, "the review gateway received no request"
+        assert result["ok"] is True, result
+        assert "STUB_OK" in result["text"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_explain_reports_the_gateway_failure_without_raising():
+    """A non-200 from the review gateway becomes an error state, not a crash."""
+    from folith.qt import adapter, i18n
+
+    i18n.set_language("zh-CN")
+    import threading as _threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Failing(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            body = b'{"error":{"message":"stub rate limit 429"}}'
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Failing)
+    _threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    try:
+        cfg = adapter.EngineConfig(provider="OpenAI", model="t", api_key="k")
+        cfg.reviewer_mode = "separate"
+        cfg.reviewer_provider = "OpenAI"
+        cfg.reviewer_model = "stub-model"
+        cfg.reviewer_api_key = "review-key"
+        cfg.reviewer_base_url = url
+
+        result = adapter.explain_review_item(
+            "job-stub", {"source": "a", "target": "b"}, cfg)
+        assert result["ok"] is False
+        assert result["error"]
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -50,12 +50,16 @@ def cache_key(job_id: str, packet: dict[str, Any], *,
 _PRIVACY_BLOCKED: set[str] = set()
 
 
-def privacy_mode_blocks(purpose: str) -> bool:
+def privacy_mode_blocks(purpose: str, *, provider: str = "", base_url: str = "") -> bool:
     """Would the (not yet existing) privacy mode block this purpose?
 
     #525 asks for the seam, not the policy: #491 has not landed, so this always
-    answers ``False`` and the call site is already in the right shape.  When #491
-    lands it fills ``_PRIVACY_BLOCKED`` and the panel needs no further change.
+    answers ``False`` and the call site is already in the right shape.
+
+    The signature already takes ``provider``/``base_url`` because #755's
+    ``folith.privacy_mode.privacy_mode_blocks`` decides by endpoint — a local
+    loopback review model must stay allowed.  When #755 lands this delegates to
+    it; the panel and adapter need no further change.
     """
     return str(purpose or "") in _PRIVACY_BLOCKED
 
@@ -140,7 +144,7 @@ class ExplanationCache:
 def explain(packet: dict[str, Any], *, call: Callable[..., str],
             cache: ExplanationCache | None = None,
             provider: str = "", api_key: str = "", model: str = "",
-            key: str = "") -> dict[str, Any]:
+            base_url: str = "", key: str = "") -> dict[str, Any]:
     """Run exactly one model call for a new fingerprint; return a result dict.
 
     ``call`` has the same signature as ``core.call_llm``.  Any exception is
@@ -152,7 +156,8 @@ def explain(packet: dict[str, Any], *, call: Callable[..., str],
         return {**cached, "cached": True}
     user_prompt = json.dumps(packet, ensure_ascii=False, sort_keys=True, default=str)
     try:
-        text = call(provider, api_key, model, SYSTEM_PROMPT, user_prompt)
+        text = call(provider, api_key, model, SYSTEM_PROMPT, user_prompt,
+                    base_url=base_url or None)
     except Exception as exc:  # noqa: BLE001 - surfaced as an error state, never swallowed
         return {"ok": False, "error": str(exc), "cached": False}
     result = {"ok": True, "text": str(text or ""), "cached": False}

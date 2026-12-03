@@ -701,8 +701,8 @@ class ReviewPanel(QWidget):
         # Attach before filling: a sub-layout that is added after its widgets
         # produces parentless (stale) wrappers on some Qt versions.
         explain_layout.addLayout(explain_actions)
-        self.explain_retry = button(i18n.tr('重试'), "refresh-cw")
-        self.explain_retry.clicked.connect(self._explain_selected)
+        self.explain_retry = button(i18n.tr('重试'), "refresh")
+        self.explain_retry.clicked.connect(lambda: self._explain_selected(force=True))
         self.explain_retry.setVisible(False)
         self.explain_copy = button(i18n.tr('复制'), "copy")
         self.explain_copy.clicked.connect(self._copy_explanation)
@@ -819,6 +819,7 @@ class ReviewPanel(QWidget):
     def apply(self, view: dict, *, busy: bool = False) -> None:
         """用新的视图模型重画队列；保持当前选中项（按稳定标识）。"""
         self._view = view or {}
+        self._reset_explanation()
         if self._view.get("job_id"):
             self.bind_job(str(self._view["job_id"]))
         self._busy = busy
@@ -1187,6 +1188,9 @@ class ReviewPanel(QWidget):
         self.note_edit.clear()
         self.source_note_edit.clear()
         self.source_confirm_box.setChecked(False)
+        # A different finding is a different explanation: drop the old text and
+        # invalidate any in-flight request so a late reply cannot land here.
+        self._reset_explanation()
         self._render_detail()
 
     def selected_item(self) -> dict:
@@ -1337,6 +1341,26 @@ class ReviewPanel(QWidget):
             chip.setVisible(not (key == "auto" and not self._triage_on))
             chip.setChecked(bool(self._expanded.get(key)))
 
+    def _reset_explanation(self) -> None:
+        """Forget the current explanation and invalidate anything in flight."""
+        self._explain_ticket = getattr(self, "_explain_ticket", 0) + 1
+        area = getattr(self, "explain_area", None)
+        if area is not None:
+            area.setVisible(False)
+        text = getattr(self, "explain_text", None)
+        if text is not None:
+            text.setPlainText("")
+            text.setVisible(False)
+        for name in ("explain_retry", "explain_copy", "explain_status"):
+            widget = getattr(self, name, None)
+            if widget is not None and name != "explain_status":
+                widget.setVisible(False)
+        if getattr(self, "explain_status", None) is not None:
+            self.explain_status.setText("")
+        button = getattr(self, "ai_explain_button", None)
+        if button is not None:
+            button.setEnabled(True)
+
     def set_explainer(self, explainer) -> None:
         """Wire the read-only explainer (#525).
 
@@ -1347,7 +1371,7 @@ class ReviewPanel(QWidget):
         """
         self._explainer = explainer
 
-    def _explain_selected(self) -> None:
+    def _explain_selected(self, *, force: bool = False) -> None:
         """#525：只在点击时请求只读解读；面板不调用模型、不写状态。"""
         item = self.selected_item()
         if not item:
@@ -1364,10 +1388,15 @@ class ReviewPanel(QWidget):
 
         def work() -> None:
             try:
-                result = self._explainer(payload)
+                result = self._explainer(payload, force=force)
             except Exception as exc:  # noqa: BLE001 - shown as a failure state
                 result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            self._explain_finished.emit((ticket, result))
+            try:
+                self._explain_finished.emit((ticket, result))
+            except RuntimeError:
+                # The panel was destroyed while the request was in flight; the
+                # answer has nowhere to go and must not crash the worker.
+                pass
 
         threading.Thread(target=work, name="folith-explain", daemon=True).start()
 
@@ -1411,7 +1440,7 @@ class ReviewPanel(QWidget):
             return
         message = str(result.get("error") or "").strip()
         self._show_explain_message(
-            i18n.tr("解读失败：{v0}").format(v0=message) if message
+            i18n.tr("解读失败：{v0}", v0=message) if message
             else i18n.tr("解读失败，可以重试。"), retry=True)
 
     def _copy_explanation(self) -> None:

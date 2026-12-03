@@ -3595,7 +3595,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                             adapter.review_segments, job_id, valid, self.config,
                             on_done=self._review_done, progress_text=_review_progress_text)
 
-    def _explain_review_item(self, item: dict) -> dict:
+    def _explain_review_item(self, item: dict, *, force: bool = False) -> dict:
         """Read-only explanation for one review item (#525).  Runs on a worker thread.
 
         Returns the panel's result dict; never raises (a failure is a state the
@@ -3606,7 +3606,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             return {"ok": False, "error": i18n.tr("还没有打开任务。")}
         try:
             return adapter.explain_review_item(
-                job_id, item, self.config, cache=self._explain_cache)
+                job_id, item, self.config, cache=self._explain_cache, force=force)
         except Exception as exc:  # noqa: BLE001 - surfaced in the panel
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
