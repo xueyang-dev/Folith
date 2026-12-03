@@ -4580,17 +4580,37 @@ def test_open_job_reads_and_projects_off_the_gui_thread(client, monkeypatch):
     assert not window._loading_overlay.isVisible()
 
 
+def test_open_job_migrates_legacy_layout_once_and_keeps_it_off_the_workbench(client):
+    from epub_export_test import visual_pdf_state
+    from folith.storage import cold_state, job_repository
+
+    window, core = client["window"], client["core"]
+    source, state = visual_pdf_state()
+    job_id = "sidecar-window-fixture"
+    core.save_source(job_id, source)
+    path = core.job_state_path(job_id)
+    legacy = job_repository.encode_state_bytes(state)
+    path.write_bytes(legacy)
+
+    open_job_and_wait(window, job_id)
+    assert window._current_job_id == job_id
+    assert "document_ir" not in window._cached_state["extraction_report"]
+    assert path.with_name(cold_state.PREVIOUS_STATE).read_bytes() == legacy
+    assert core.load_job_state(job_id)["extraction_report"] == state["extraction_report"]
+    assert json.loads(path.read_text(encoding="utf-8"))[cold_state.VERSION_KEY] == 2
+
+
 def test_open_job_keeps_events_live_and_drops_result_after_returning_home(client, monkeypatch):
     import threading
     window, adapter, app = client['window'], client['adapter'], client['app']
     job, _ = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     finished = []
     try:
         window.open_job(job, after_open=lambda: finished.append(job))
@@ -4614,13 +4634,13 @@ def test_latest_open_request_wins_when_an_earlier_read_finishes_late(client, mon
     window, adapter, app = client['window'], client['adapter'], client['app']
     first, second = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         if job_id == first:
             entered.set()
             assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     completed = []
     try:
         window.open_job(first, after_open=lambda: completed.append(first))
@@ -4708,7 +4728,7 @@ def test_failed_async_open_clears_loading_and_keeps_previous_task(client, monkey
     open_job_and_wait(window, first)
     def fail(job_id):
         raise OSError('snapshot unreadable')
-    monkeypatch.setattr(adapter, 'load_state', fail)
+    monkeypatch.setattr(adapter, 'load_workbench_state', fail)
     window.open_job(second)
     assert _pump(app, 5, lambda: not window._opening_job_id)
     assert window._current_job_id == first
@@ -4723,14 +4743,14 @@ def test_loading_another_task_disables_old_editor_and_task_shortcuts(client, mon
     first, second = _two_jobs(client)
     open_job_and_wait(window, first)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
 
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
 
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     try:
         window.open_job(second)
         assert _pump(app, 5, entered.is_set)
@@ -4752,12 +4772,12 @@ def test_closing_during_async_open_drops_the_completion_callback(client, monkeyp
     window, adapter, app = client['window'], client['adapter'], client['app']
     job, _ = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     completed = []
     try:
         window.open_job(job, after_open=lambda: completed.append(job))

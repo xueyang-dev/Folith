@@ -1556,9 +1556,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         config = dataclasses.replace(self.config)
 
         def read(*, on_progress):
-            signature = adapter.state_signature(job_id)
             with timing.phase("load_state"):
-                state = adapter.load_state(job_id)
+                adapter.migrate_layout_on_open(job_id)
+                signature = adapter.state_signature(job_id)
+                state = adapter.load_workbench_state(job_id)
             if not state:
                 return None
             on_progress(1, 3)
@@ -2166,7 +2167,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # would be applied on top of rows the refresh already replaced.
             self._drop_delta_state()
             with timing.phase("load_state"):
-                state = adapter.load_state(job_id)
+                state = adapter.load_workbench_state(job_id)
             if not state:
                 self._notice(i18n.tr('任务状态不可读，已返回任务列表。'), error=True)
                 self.show_home()

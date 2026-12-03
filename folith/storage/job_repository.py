@@ -1,13 +1,13 @@
 """Authoritative state storage repository and derived summary read-model.
 
 Architectural guarantees:
-1. `state.json` remains the single authoritative ground truth.
+1. `state.json` is the commit point for its referenced, immutable source layout.
 2. `load_job_state` employs a file signature cache (mtime_ns, size) to eliminate
    expensive repeated disk parsing and migration while auto-invalidating on atomic replace.
 3. Mutable callers get isolated snapshots. Read-only projections borrow cache data.
 4. `summary.json` is a lightweight derived read model written ONLY during mutation paths.
-5. The read path has strictly NO write side-effects: missing summaries fall back to
-   loading state without creating or touching files on disk.
+5. Plain reads never migrate on disk. Opening a task explicitly can migrate it
+   under the existing job mutation and worker locks.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import profiler
-from folith.storage import json_codec, state_journal
+from folith.storage import cold_state, json_codec, state_journal
 from folith.storage.atomic_file import read_shared_bytes, replace_file, stat_shared
 
 # Cache mapping (job_id, mtime_ns, file_size, journal_mtime_ns, journal_size)
@@ -79,6 +79,7 @@ def invalidate_cache(job_id: Optional[str] = None) -> None:
     """Clear cached state snapshots for a specific job or all jobs."""
     with _STATE_CACHE_LOCK:
         _invalidate_cache(job_id)
+        cold_state.invalidate(job_id)
 
 
 def _invalidate_cache(job_id: Optional[str] = None) -> None:
@@ -273,64 +274,130 @@ def _snapshot_file_signature(stat):
     return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
-def snapshot_revision(job_id: str, output_dir: Optional[Path] = None) -> Optional[int]:
-    """Return the persisted snapshot generation; legacy snapshots are generation 0.
-
-    A cached state with the same snapshot signature already carries this value.
-    Only a cold check needs to parse the snapshot. The caller holds the existing
-    state transaction or worker lifetime lock across check and replacement.
-    """
-    path = get_job_state_path(job_id, output_dir=output_dir)
+def _snapshot_header(path: Path):
+    """Read a persisted revision and layout reference once per file identity."""
     try:
-        stat = stat_shared(path)
+        signature = _snapshot_file_signature(stat_shared(path))
     except FileNotFoundError:
-        return None
-    signature = (str(job_id), stat.st_mtime_ns, stat.st_size)
+        return None, 0, None, False
+    key = str(path.absolute())
     with _STATE_CACHE_LOCK:
-        written = _SNAPSHOT_REVISIONS.get(str(path.absolute()))
-        if written is not None and written[0] == _snapshot_file_signature(stat):
-            return written[1]
-        for key, state in _STATE_CACHE.items():
-            metadata = _STATE_REPLAY.get(key)
-            if key[:3] == signature and metadata and metadata[0] == str(path.absolute()):
-                return int(state.get("snapshot_revision") or 0)
-    with profiler.span("snapshot_revision_read", job_id=job_id):
+        cached = _SNAPSHOT_REVISIONS.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached
+        for cache_key, state in _STATE_CACHE.items():
+            metadata = _STATE_REPLAY.get(cache_key)
+            if cache_key[:3] == (path.parent.name, signature[2], signature[3]) \
+                    and metadata and metadata[0] == key:
+                return (signature, int(state.get("snapshot_revision") or 0),
+                        cold_state.reference(state), cold_state.VERSION_KEY in state)
+    with profiler.span("snapshot_revision_read", job_id=path.parent.name):
         raw = json_codec.loads(read_shared_bytes(path), utf8_only=True)
-    return int(raw.get("snapshot_revision") or 0)
+        return (signature, int(raw.get("snapshot_revision") or 0),
+                cold_state.reference(raw), cold_state.VERSION_KEY in raw)
+
+
+def snapshot_revision(job_id: str, output_dir: Optional[Path] = None) -> Optional[int]:
+    """Return the persisted snapshot generation; legacy snapshots are generation 0."""
+    signature, revision, _, _ = _snapshot_header(get_job_state_path(job_id, output_dir))
+    return revision if signature is not None else None
+
+
+def _read_projected(job_id, output_dir, *, force_reload=False, include_layout=True):
+    path = get_job_state_path(job_id, output_dir)
+    state = _load_job_state(job_id, output_dir, force_reload)
+    if state is None:
+        return None
+    try:
+        return cold_state.project(path.parent, state, include_layout=include_layout)
+    except cold_state.ColdStateError:
+        # Writers may reclaim an old generation after this reader opened
+        # state.json. Retry against the current commit before diagnosing damage.
+        current = _load_job_state(job_id, output_dir, force_reload=True)
+        if current is not None and cold_state.reference(current) != cold_state.reference(state):
+            return cold_state.project(path.parent, current, include_layout=include_layout)
+        raise
 
 
 def load_job_state_view(
-    job_id: str, keys=None, output_dir: Optional[Path] = None,
+    job_id: str, keys=None, output_dir: Optional[Path] = None, *, include_layout=True,
 ) -> Optional[Dict[str, Any]]:
-    """Borrow a read-only projection of one snapshot. Omit keys for the whole view.
-
-    The outer dict is private. Nested values are shared with the canonical
-    snapshot, so only readers that neither mutate nor expose those values may
-    use this API. Writers and callers returning mutable state use the isolated
-    loader. Both paths observe the same signature and journal replay.
-    """
+    """Borrow a read-only projection. Only layout keys require the sidecar."""
     with _STATE_CACHE_LOCK:
-        state = _load_job_state(job_id, output_dir, force_reload=False)
-        if state is None:
-            return None
-        return dict(state) if keys is None else {key: state[key] for key in keys if key in state}
+        if keys is not None:
+            keys = tuple(keys)
+            include_layout = include_layout and any(
+                key in ("extraction_report", "segment_source_spans", "segment_source_marks")
+                for key in keys)
+        state = _read_projected(job_id, output_dir, include_layout=include_layout)
+        if state is None or keys is None:
+            return state
+        return {key: state[key] for key in keys if key in state}
 
 
 def load_job_state_cached(
     job_id: str,
     output_dir: Optional[Path] = None,
     force_reload: bool = False,
+    *,
+    include_layout: bool = True,
 ) -> Optional[Dict[str, Any]]:
-    """Load job state with safe file signature caching and caller isolation.
-
-    Returns a deepcopy of the normalized state to guarantee caller mutations
-    cannot corrupt the cached internal representation.
-    """
-    # The GUI poll and worker callbacks can load/invalidate concurrently. Keep
-    # the state and its byte offset paired throughout an incremental load.
+    """Load an isolated state, hydrating source layout only when requested."""
     with _STATE_CACHE_LOCK:
-        state = _load_job_state(job_id, output_dir, force_reload)
+        state = _read_projected(job_id, output_dir, force_reload=force_reload,
+                                include_layout=include_layout)
         return None if state is None else _isolated_copy(state)
+
+
+def materialize_layout(job_id: str, view: dict) -> dict:
+    """Borrow source layout matching a workbench projection, on demand."""
+    path = get_job_state_path(job_id)
+    try:
+        return cold_state.materialize(path.parent, view)
+    except cold_state.ColdStateError as exc:
+        _, _, current, _ = _snapshot_header(path)
+        previous, _ = view[cold_state.VIEW_KEY]
+        if current != previous:
+            raise cold_state.ColdStateError("任务布局已更新，请刷新任务后重试。") from exc
+        raise
+
+
+def migrate_source_layout(job_id: str) -> None:
+    """Move an idle legacy snapshot's layout, keeping its revision and journal."""
+    from folith.engine import locks
+    from folith.store_lock import StoreLockTimeout
+
+    with _STATE_CACHE_LOCK:
+        state = _load_job_state(job_id, None, force_reload=False)
+        if (not state or cold_state.VERSION_KEY in state
+                or not cold_state.split(state)[1]):
+            return
+    path = get_job_state_path(job_id)
+    try:
+        with locks.job_state_mutation_lock(job_id, timeout=0):
+            lock = locks.acquire_worker_lock_or_settle(job_id, status="", timeout=0)
+            if lock is None:
+                return  # the owning worker can split its next full snapshot
+            try:
+                try:
+                    original = read_shared_bytes(path)
+                except FileNotFoundError:
+                    return
+                raw = json_codec.loads(original, utf8_only=True)
+                if not isinstance(raw, dict) or cold_state.VERSION_KEY in raw:
+                    return
+                hot, layout = cold_state.split(raw)
+                if not layout:
+                    return
+                cold_state.retain_legacy(path, original, state_journal.journal_path(job_id))
+                ref = cold_state.store(path.parent, layout, None, encode_state_bytes)
+                hot.update({cold_state.VERSION_KEY: cold_state.VERSION, cold_state.REFERENCE_KEY: ref})
+                cold_state.publish(path, encode_state_bytes(hot), snapshot=True)
+                invalidate_cache(job_id)
+            finally:
+                lock.close()
+    except StoreLockTimeout:
+        return  # the task is already being changed; the current snapshot stays readable
 
 
 def _load_job_state(job_id, output_dir, force_reload):
@@ -385,6 +452,8 @@ def _load_job_state(job_id, output_dir, force_reload):
                 raw = json_codec.loads(read_shared_bytes(p), utf8_only=True)
             except Exception:
                 return None
+            if isinstance(raw, dict):
+                cold_state.reference(raw)
             state = _delivery.normalize_state_findings(_state_migration.migrate_state(raw))
             state.setdefault("snapshot_revision", 0)
         # The journal holds every translation batch committed after this
@@ -401,7 +470,14 @@ def _load_job_state(job_id, output_dir, force_reload):
         # agree; W-74/C-113 gate flake: stale_at differed by one second).
         _translation_evidence.reconcile_runtime_review_truth(
             state, stale_at=_read_stamp_iso(signature))
-        state = core._reconcile_final_delivery_snapshot(job_id, state)
+        if state.get("delivery_status") == "final":
+            # Keep historical snapshot hashes over the full logical state.
+            full = cold_state.project(p.parent, state, include_layout=True)
+            core._reconcile_final_delivery_snapshot(job_id, full)
+            if full.get("delivery_status") != "final":
+                for key in ("delivery_status", "delivery_approved_by_human", "delivery_approval", "stage"):
+                    if key in full:
+                        state[key] = full[key]
 
         if journal_unknown:
             # This read happened without a usable journal signature, so no key
@@ -429,18 +505,23 @@ def save_job_state_atomic(
     job_id: str,
     state: Dict[str, Any],
     output_dir: Optional[Path] = None,
-) -> None:
+) -> bool:
     """Atomically save state.json and update the derived summary.json.
 
     ``state.json`` stays the single authoritative complete task snapshot; this
     function only decides *how* that snapshot reaches the disk.  The work is
     split into named sub-phases (see ``folith.persistence_profiler``) so
-    the cost of a save can be attributed instead of guessed.
+    the cost of a save can be attributed instead of guessed. A False result
+    means the snapshot was replaced but its directory could not be synced;
+    the caller must keep the journal.
     """
     import core
     from folith import delivery as _delivery
     from folith import persistence_profiler as _pprof
     from folith import translation_evidence as _translation_evidence
+
+    if any(key in state for key in (cold_state.VIEW_KEY, cold_state.VERSION_KEY, cold_state.REFERENCE_KEY)):
+        raise cold_state.ColdStateError("不能保存省略布局数据的工作台视图或原始快照。")
 
     _pprof.count_save()
 
@@ -471,11 +552,27 @@ def save_job_state_atomic(
         # Encode once here and hand the bytes to the writer: the UTF-8 pass is
         # part of serialization, and doing it twice would be pure waste on a
         # multi-megabyte payload.
-        encoded = encode_state_bytes(state)
+        hot, layout = cold_state.split(state)
+        signature, _, previous_ref, already_split = _snapshot_header(dest)
+        if previous_ref is not None:
+            cold_state.load(d, previous_ref)
+        ref = None
+        if layout:
+            if signature is not None and not already_split:
+                cold_state.retain_legacy(dest, read_shared_bytes(dest),
+                                         state_journal.journal_path(job_id, output_dir))
+            ref = cold_state.store(d, layout, previous_ref, encode_state_bytes)
+        versioned = already_split or ref is not None
+        if versioned:
+            hot.update({cold_state.VERSION_KEY: cold_state.VERSION, cold_state.REFERENCE_KEY: ref})
+        encoded = encode_state_bytes(hot)
         sink.serialized(len(encoded))
     try:
         with _pprof.phase("state_file_write") as sink:
-            _write_bytes(tmp, encoded)
+            if versioned:
+                cold_state.write_durable(tmp, encoded)
+            else:
+                _write_bytes(tmp, encoded)
             sink.written(len(encoded))
         with _pprof.phase("atomic_replace"):
             # Capture the temporary file's identity before replacement. A
@@ -483,23 +580,28 @@ def save_job_state_atomic(
             # file as ours when this low-level API is called without a lock.
             written_signature = _snapshot_file_signature(tmp.stat())
             replace_file(tmp, dest)
+            durable = not versioned or cold_state.sync_after_commit(d)
     finally:
         tmp.unlink(missing_ok=True)
 
     # Invalidate cache for this job_id so next read picks up the new file stat
     with _pprof.phase("cache_invalidation"):
         with _STATE_CACHE_LOCK:
-            invalidate_cache(job_id)
+            _invalidate_cache(job_id)
             _SNAPSHOT_REVISIONS[str(dest.absolute())] = (
-                written_signature, int(state.get("snapshot_revision") or 0))
+                written_signature, int(state.get("snapshot_revision") or 0), ref, versioned)
             if len(_SNAPSHOT_REVISIONS) > _STATE_CACHE_MAX_ENTRIES:
                 _SNAPSHOT_REVISIONS.popitem(last=False)
+
+    if durable and ref != previous_ref:
+        cold_state.recycle(d, ref, previous_ref)
 
     # Derived read-model: save summary.json during this write path
     try:
         save_job_summary(job_id, state, output_dir=output_dir)
     except Exception:
         pass
+    return durable
 
 
 def build_job_summary(job_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -634,7 +736,7 @@ def list_job_summaries(output_dir: Optional[Path] = None) -> List[Dict[str, Any]
         # Fallback to state.json if summary.json missing (DO NOT WRITE TO DISK)
         state_path = d / "state.json"
         if state_path.is_file():
-            state = load_job_state_view(job_id, output_dir=out)
+            state = load_job_state_view(job_id, output_dir=out, include_layout=False)
             if state is not None:
                 summary = build_job_summary(job_id, state)
                 summaries.append(summary)
@@ -672,7 +774,7 @@ def read_runtime_view(
         if summary and summary.get("runtime_status"):
             status = summary.get("runtime_status")
         else:
-            state = load_job_state_view(job_id, output_dir=output_dir)
+            state = load_job_state_view(job_id, output_dir=output_dir, include_layout=False)
             if state:
                 status = "idle" if core._runtime_business_complete(state) else "idle_incomplete"
             else:

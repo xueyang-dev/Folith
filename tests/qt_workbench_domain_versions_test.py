@@ -169,8 +169,8 @@ def test_no_slow_domain_dirty_means_no_projection_worker(client, monkeypatch):
     window, adapter = client["window"], client["adapter"]
     job_id = _open(client)
     loads = {"count": 0}
-    original = adapter.load_state
-    monkeypatch.setattr(adapter, "load_state",
+    original = adapter.load_workbench_state
+    monkeypatch.setattr(adapter, "load_workbench_state",
                         lambda job: (loads.__setitem__("count", loads["count"] + 1),
                                      original(job))[1])
     _pin_slow_cadence(window)
@@ -191,8 +191,8 @@ def test_delivery_domain_alone_starts_the_projection(client, monkeypatch):
     job_id = _open(client)
     loads = {"count": 0}
     previews = {"count": 0}
-    original_load, original_preview = adapter.load_state, adapter.delivery_preview
-    monkeypatch.setattr(adapter, "load_state",
+    original_load, original_preview = adapter.load_workbench_state, adapter.delivery_preview
+    monkeypatch.setattr(adapter, "load_workbench_state",
                         lambda job: (loads.__setitem__("count", loads["count"] + 1),
                                      original_load(job))[1])
     monkeypatch.setattr(adapter, "delivery_preview",
@@ -598,7 +598,7 @@ def test_a_failed_projection_reissues_the_pending_poll(client, monkeypatch):
                         lambda: (polls.__setitem__("count", polls["count"] + 1),
                                  original_poll())[1])
 
-    real_load = adapter.load_state
+    real_load = adapter.load_workbench_state
     failures = {"count": 0}
 
     def unreadable_once(job):
@@ -607,7 +607,7 @@ def test_a_failed_projection_reissues_the_pending_poll(client, monkeypatch):
             raise OSError("projection read failed")
         return real_load(job)
 
-    monkeypatch.setattr(adapter, "load_state", unreadable_once)
+    monkeypatch.setattr(adapter, "load_workbench_state", unreadable_once)
     _pin_slow_cadence(window)
     window._delivery_cache._at = 0.0
     window._pending_poll = True          # a tick arrived while the read was in flight
