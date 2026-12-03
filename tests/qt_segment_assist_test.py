@@ -478,3 +478,28 @@ def test_the_stylesheet_treats_both_buttons_identically(qapp):
         "the two buttons must share one rule, otherwise #termEdit falls back to the "
         "default QToolButton chrome (the grey chip in the issue)")
     assert re.search(r"QToolButton#termEdit:hover, QToolButton#termInsert:hover", css)
+
+
+def test_rtl_puts_the_source_on_the_right_and_the_arrow_points_left(qapp):
+    """#761: in RTL the pair must read 译名 ← 原文, i.e. the source starts on the right."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.segment_assist import TermChip
+
+    app = QApplication.instance()
+    previous = app.layoutDirection()
+    try:
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        chip = TermChip(dict(LONG_TERM), 3)
+        chip.resize(300, 90)
+        chip.show()
+        app.processEvents()
+        assert chip.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert chip.source_label.geometry().x() > chip.target_label.geometry().x(), (
+            "RTL: the source must start on the right, the target on the left")
+        assert chip.arrow_label.text() == "←", "the arrow must point at the target"
+        # Row 2 mirrors too: the count starts on the right.
+        assert chip.count_label.geometry().x() > chip.edit_button.geometry().x()
+        chip.close()
+    finally:
+        app.setLayoutDirection(previous)
