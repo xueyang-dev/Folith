@@ -51,7 +51,7 @@ All desktop packages are on the [latest release](https://github.com/xueyang-dev/
 Download `Folith-Qt-<version>-macos-arm64.dmg`, open it and drag Folith into Applications.
 
 - Requirements: macOS 15.8.1 or later on Apple silicon (M-series). Intel Macs are not supported.
-- The package is unsigned and not notarized. The first time, right-click Folith in Applications → Open, and allow it once. **Do not** turn Gatekeeper off globally.
+- The package is unsigned and not notarized, so macOS blocks it at first. Open Folith once and dismiss the warning, then go to System Settings → Privacy & Security, scroll to Security, click **Open Anyway** (some versions show **Open** first) and enter your login password. The button stays for about an hour. **Do not** turn Gatekeeper off globally.
 - Tesseract (English, Simplified Chinese, Arabic) is bundled, so there is nothing else to install.
 - Verify (optional): run `shasum -a 256 Folith-Qt-<version>-macos-arm64.dmg` in Terminal and compare it with `SHA256SUMS.txt`.
 - After launching, add a model connection in Settings (see Quick start below).
@@ -123,7 +123,7 @@ After import, the prepare page lets you pick source and target language and a tr
 </p>
 
 ### Translation workbench
-Source and translation side by side, segment by segment; the step bar at the top shows Prepare → Translation → Review → Delivery. The right-hand panel offers actions for the current segment: review, comment, re-translate, re-translate on instruction, ask a question, add to the termbase, annotate. For PDF tasks you can open the original page; selecting a segment locates and highlights it there.
+Source and translation side by side, segment by segment; the step bar at the top shows Prepare → Translation → Review → Delivery. The right-hand panel offers actions for the current segment: review, comment, re-translate, re-translate on instruction, ask a question, add to the termbase, annotate. For PDF tasks you can open the original page; selecting a segment locates and highlights it there. For DOCX, EPUB, TXT and Markdown sources the same entry shows the source context (heading path, chapter or line number, plus neighbouring paragraphs) with the matching block highlighted.
 
 <p align="center">
   <img src="docs/assets/qt-03-workbench.en.png" alt="Folith translation workbench" width="1000">
@@ -167,7 +167,7 @@ After review, the result is frozen into an immutable delivery version with a man
 - **🔍 Independent review and cross-segment checks**: review is done by a separate model, not the translator grading itself; segments are batched by sentence so one sentence is never split. Issues are graded by category and severity, and only blocking ones stop delivery.
 - **🛡️ Protected translations**: re-translations and review suggestions are shown as candidates next to the current text and a diff, and replace it only when you accept; batch replacement skips manually edited or manually confirmed translations by default. Review decisions (issue confirmed, confirmed fixed, keep current translation) are recorded separately from text edits.
 - **🧾 Auditable and resumable**: manual edits are recorded faithfully and re-reviewed before being accepted; a review decision enters the project translation memory only after it has been saved; task state is saved continuously, so an interrupted task resumes from the last completed batch.
-- **📍 Original-page view**: for PDF tasks the workbench can show the original page; selecting a segment locates and highlights it, so scans can be checked line by line.
+- **📍 Source location**: for PDF tasks the workbench shows the original page and highlights the selected segment, so scans can be checked line by line; for DOCX, EPUB, TXT and Markdown it highlights the segment in its source context (no original styling).
 - **📦 Traceable delivery**: translation-only DOCX, bilingual DOCX, EPUB, PDF, glossary, TMX, JSONL and a `delivery_manifest.json`; a frozen version cannot be modified.
 - **🎓 Academic mode** (off by default): exports the translation process, case comparisons and reflections as a practice report, for settings such as MTI (translation master's) assessment.
 
@@ -238,7 +238,7 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 
 ## ❓ FAQ
 
-**macOS blocks the first launch?** The app is unsigned and not notarized. In Applications, right-click Folith, choose Open, then click Open in the dialog. This is needed only once. Do not turn Gatekeeper off globally.
+**macOS blocks the first launch?** The app is unsigned and not notarized. Open it once and dismiss the warning, then go to System Settings → Privacy & Security → Security and click Open Anyway (some versions show Open first), then enter your login password. The button stays for about an hour. Do not turn Gatekeeper off globally.
 
 **Test and save fails?** Check the API key, model name and endpoint. If a system proxy or VPN is on, it may return errors such as 502; try turning it off or exempting the provider's domain. For a custom gateway, make sure it is OpenAI-API compatible.
 
