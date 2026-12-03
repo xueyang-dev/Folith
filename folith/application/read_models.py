@@ -28,6 +28,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from folith.storage import job_repository, json_codec
+
 #: Runtime status given to a task directory whose state cannot be parsed.
 UNREADABLE_STATUS = "unreadable"
 UNREADABLE_LABEL = "无法读取（数据可能损坏）"
@@ -166,13 +168,12 @@ def _cached_summary(job_id: str, entry: Path) -> Optional[Dict[str, Any]]:
     discarded (its document name, segment count and language would describe a
     different task).
     """
-    import json
 
     summary_path = entry / "summary.json"
     if not summary_path.is_file():
         return None
     try:
-        data = json.loads(summary_path.read_text(encoding="utf-8"))
+        data = json_codec.loads(summary_path.read_bytes(), utf8_only=True)
     except Exception:  # noqa: BLE001 - a broken cache falls back to state
         return None
     if not isinstance(data, dict) or not data:
@@ -187,12 +188,9 @@ def _cached_summary(job_id: str, entry: Path) -> Optional[Dict[str, Any]]:
 
 
 def _rebuilt_summary(job_id: str) -> Optional[Dict[str, Any]]:
-    core = _core()
-    state = core.load_job_state(job_id)
+    state = job_repository.load_job_state_view(job_id)
     if not state:
         return None
-    from folith.storage import job_repository
-
     summary = job_repository.build_job_summary(job_id, state)
     summary["job_id"] = job_id
     return summary
@@ -260,7 +258,7 @@ def _last_saved_at(job_id: str) -> str:
         return cached[1]
     core = _core()
     try:
-        state = core.load_job_state(job_id) or {}
+        state = job_repository.load_job_state_view(job_id) or {}
         updated = str(core.recovery_summary(job_id, state).get("last_saved_at") or "")
     except Exception:  # noqa: BLE001 - the list must still render
         return ""
@@ -408,8 +406,7 @@ def get_job(job_id: str, *, output_dir: Optional[Path] = None) -> Optional[JobSu
 def get_job_runtime(job_id: str, state: Optional[Mapping[str, Any]] = None) -> JobRuntimeView:
     """The canonical runtime view of one job (progress, actions, message)."""
     core = _core()
-    state = state if isinstance(state, Mapping) else core.load_job_state(job_id)
-    payload = core.build_job_runtime_view(job_id, dict(state) if state else state)
+    payload = core.build_job_runtime_view(job_id, dict(state) if isinstance(state, Mapping) else None)
     status = str(payload.get("status") or "idle")
     error = payload.get("runtime", {}).get("error") if isinstance(
         payload.get("runtime"), Mapping) else None
@@ -439,8 +436,7 @@ def get_job_runtime(job_id: str, state: Optional[Mapping[str, Any]] = None) -> J
 def get_available_actions(job_id: str, state: Optional[Mapping[str, Any]] = None) -> Tuple[str, ...]:
     """The actions a user may take on this job, from the one action policy."""
     core = _core()
-    state = state if isinstance(state, Mapping) else core.load_job_state(job_id)
-    payload = core.build_job_runtime_view(job_id, dict(state) if state else state)
+    payload = core.build_job_runtime_view(job_id, dict(state) if isinstance(state, Mapping) else None)
     return tuple(payload.get("available_actions") or ())
 
 

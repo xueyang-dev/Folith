@@ -934,7 +934,7 @@ def test_long_document_simulation_and_performance():
     tmp, old = _tmp_output_dir()
     old_llm = core.call_llm
     repo, evidence = core._job_repo, core._translation_evidence
-    old_save, old_read = repo.save_job_state_atomic, repo.read_shared_text
+    old_save, old_read = repo.save_job_state_atomic, repo.read_shared_bytes
     old_reconcile = evidence.reconcile_runtime_review_truth
     work = {}
 
@@ -951,7 +951,7 @@ def test_long_document_simulation_and_performance():
         work["reconciled_pair_slots"] += len(state.get("pairs") or [])
         return old_reconcile(state, *args, **kwargs)
 
-    repo.save_job_state_atomic, repo.read_shared_text = save, read
+    repo.save_job_state_atomic, repo.read_shared_bytes = save, read
     evidence.reconcile_runtime_review_truth = reconcile
     try:
         segs = _synthetic_segments(400)
@@ -1058,7 +1058,7 @@ def test_long_document_simulation_and_performance():
     finally:
         core.OUTPUT_DIR = old
         core.call_llm = old_llm
-        repo.save_job_state_atomic, repo.read_shared_text = old_save, old_read
+        repo.save_job_state_atomic, repo.read_shared_bytes = old_save, old_read
         evidence.reconcile_runtime_review_truth = old_reconcile
         shutil.rmtree(tmp, ignore_errors=True)
 

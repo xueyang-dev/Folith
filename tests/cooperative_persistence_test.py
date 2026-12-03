@@ -1,8 +1,8 @@
 """Persistence work that runs beside the GUI must not change what is written.
 
 * ``job_repository.encode_state`` encodes the state in pieces off the main
-  thread (the C JSON encoder never releases the GIL); its output must be the
-  bytes ``json.dumps(state, **COMPACT_JSON)`` produces.
+  thread. Legacy readers must recover the same values, including for inputs
+  the accelerated codec cannot represent.
 * ``epub.bind_source_references`` remembers inputs it could not bind, so a
   saved edit does not re-segment the whole document; any changed input must be
   evaluated again.
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import sys
 import threading
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from folith import epub  # noqa: E402
 from folith.storage import job_repository as repository  # noqa: E402
+from folith.storage import json_codec  # noqa: E402
 
 
 def _on_worker(fn, *args):
@@ -64,6 +66,58 @@ def test_worker_encoding_matches_json_dumps(seed):
 def test_main_thread_and_non_dict_states_use_the_plain_encoder():
     for value in ({"a": [1] * 1000}, [1, 2], "x"):
         assert repository.encode_state(value) == json.dumps(value, **repository.COMPACT_JSON)
+
+
+@pytest.mark.parametrize("accelerated", [False, True])
+def test_snapshot_codec_preserves_legacy_values(monkeypatch, accelerated):
+    if accelerated:
+        pytest.importorskip("orjson")
+    else:
+        monkeypatch.setattr(json_codec, "orjson", None)
+    state = {
+        "segments": [{"source": "汉字 😀 \t\n", "target": "AR النص العربي"}] * 300,
+        "numbers": [1e-5, 1e-7, -0.0, 2**70, None, float("nan"), float("inf"), -float("inf")],
+        "geometry": {"bbox": [1e-5, 1e-7, -0.0, 2.5]},
+        "legacy_keys": {1: "first", None: "unlocated"},
+    }
+    legacy = json.dumps(state, **repository.COMPACT_JSON).encode("utf-8")
+    candidate = _on_worker(repository.encode_state_bytes, state)
+    for payload in (legacy, candidate):
+        decoded = json_codec.loads(payload, utf8_only=True)
+        old_reader = json.loads(payload)
+        for output in (decoded, old_reader):
+            assert output["segments"] == state["segments"]
+            assert output["geometry"]["bbox"] == state["geometry"]["bbox"]
+            assert math.copysign(1, output["geometry"]["bbox"][2]) == -1
+            assert output["numbers"][:5] == state["numbers"][:5]
+            assert type(output["numbers"][3]) is int
+            assert math.isnan(output["numbers"][5])
+            assert output["numbers"][6:] == state["numbers"][6:]
+            assert output["legacy_keys"] == {"1": "first", "null": "unlocated"}
+    if not accelerated:
+        assert candidate == legacy
+
+
+def test_codec_keeps_wide_integers_across_scan_boundaries():
+    pytest.importorskip("orjson")
+    wide = -2**63 - 1
+    payload = b" " * (json_codec._SCAN_BYTES - 6) + str(wide).encode()
+    loaded = json_codec.loads(payload)
+    assert type(loaded) is int and loaded == wide
+
+
+def test_orjson_handles_the_ordinary_compact_fast_path(monkeypatch):
+    pytest.importorskip("orjson")
+    state = {"paras": ["中文", "العربية", "emoji 😀"], "count": 3}
+    expected = json.dumps(state, **json_codec.COMPACT_JSON).encode("utf-8")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("plain document JSON unexpectedly went through the stdlib codec")
+
+    monkeypatch.setattr(json_codec.json, "loads", unexpected)
+    monkeypatch.setattr(json_codec.json, "dumps", unexpected)
+    assert json_codec.dumps(state) == expected
+    assert json_codec.loads(expected) == state
 
 
 def _unbindable_state():

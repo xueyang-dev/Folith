@@ -84,7 +84,7 @@ def replace_file(source: Path, destination: Path) -> None:
 
 
 @contextmanager
-def shared_text_reader(path, encoding: str = "utf-8"):
+def _shared_reader(path, mode: str, encoding=None):
     """Open a file for reading so a concurrent ``ReplaceFileW`` can proceed.
 
     Python's regular ``open`` omits ``FILE_SHARE_DELETE`` on Windows, so the
@@ -93,7 +93,7 @@ def shared_text_reader(path, encoding: str = "utf-8"):
     writer.  On POSIX this is a plain ``open``.
     """
     if not _WINDOWS:
-        with open(path, "r", encoding=encoding) as stream:
+        with open(path, mode, encoding=encoding) as stream:
             yield stream
         return
 
@@ -103,12 +103,17 @@ def shared_text_reader(path, encoding: str = "utf-8"):
     handle = _winapi.CreateFile(
         str(path), _GENERIC_READ, _SHARE_ALL, 0, _OPEN_EXISTING, 0, 0)
     try:
-        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        flags = os.O_RDONLY | (os.O_BINARY if mode == "rb" else 0)
+        descriptor = msvcrt.open_osfhandle(handle, flags)
     except BaseException:
         _winapi.CloseHandle(handle)
         raise
-    with os.fdopen(descriptor, "r", encoding=encoding) as stream:
+    with os.fdopen(descriptor, mode, encoding=encoding) as stream:
         yield stream
+
+
+def shared_text_reader(path, encoding: str = "utf-8"):
+    return _shared_reader(path, "r", encoding)
 
 
 # ``ReplaceFileW`` is not atomic for a reader that opens the destination while
@@ -167,6 +172,14 @@ def read_shared_text(path, encoding: str = "utf-8") -> str:
     """
     def read():
         with shared_text_reader(path, encoding) as stream:
+            return stream.read()
+    return _retry_windows_read(path, read)
+
+
+def read_shared_bytes(path) -> bytes:
+    """Read raw bytes with the same Windows sharing and retries as text."""
+    def read():
+        with _shared_reader(path, "rb") as stream:
             return stream.read()
     return _retry_windows_read(path, read)
 

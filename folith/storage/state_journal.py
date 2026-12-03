@@ -70,7 +70,6 @@ same snapshot reproduces the same state exactly.
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 from datetime import datetime, timezone
@@ -78,6 +77,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from folith import critical_path as _critical_path
+from folith.storage import json_codec
 
 #: Version 2 adds the ``candidates`` delta.  A reader that only knows version 1
 #: stops at the first version-2 record (a reported gap) instead of silently
@@ -95,10 +95,6 @@ MUTATION_TRANSLATION_BATCH = "translation_batch_committed"
 #: snapshot that was loaded.  It is the *only* thing that decides what a replay
 #: applies, which is what makes replay repeatable.
 CURSOR_KEY = "journal_cursor"
-
-#: Compact, unsorted: the record's own key order is deterministic, and sorting
-#: a multi-kilobyte record on every batch is pure encoder cost.
-_COMPACT = {"ensure_ascii": False, "separators": (",", ":")}
 
 # Tail scanning constants.  ``max_seq`` must stay cheap because it runs on every
 # state load, including UI reads that will find nothing to replay.
@@ -175,7 +171,7 @@ def append_mutation(job_id: str, record: Dict[str, Any],
         raise ValueError("journal record needs an integer seq")
     path = journal_path(job_id, output_dir=output_dir)
     with _critical_path.phase("journal_serialize") as _ser_sink:
-        payload = (json.dumps(record, **_COMPACT) + "\n").encode("utf-8")
+        payload = json_codec.dumps(record) + b"\n"
         _ser_sink.written(len(payload))
     _ensure_dir(path)
 
@@ -241,7 +237,7 @@ def read_mutations_from(job_id: str, offset: int = 0, after_seq: int = 0,
                     position = stream.tell()
                     continue
                 try:
-                    record = json.loads(line)
+                    record = json_codec.loads(line)
                 except (ValueError, UnicodeDecodeError):
                     break
                 seq = record.get("seq") if isinstance(record, dict) else None
@@ -303,7 +299,7 @@ def _tail_seq(path: Path) -> Optional[int]:
             if seen > _TAIL_SCAN_LINES:
                 return None
             try:
-                record = json.loads(chunk.decode("utf-8"))
+                record = json_codec.loads(chunk, utf8_only=True)
             except (ValueError, UnicodeDecodeError):
                 continue
             seq = record.get("seq") if isinstance(record, dict) else None
