@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import QBrush, QFontMetrics, QKeySequence, QTextCursor, QTextOption
+from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QPlainTextEdit, QStyleOptionViewItem,
     QTableView, QVBoxLayout, QWidget,
@@ -272,6 +273,18 @@ class InlineSegmentEditor(QWidget):
                 style_module.reading_line_height(text))
 
     def hide_all(self) -> None:
+        if self.isHidden() and self.source_view.isHidden():
+            return
+        focus = QApplication.focusWidget()
+        if focus is not None and (focus is self or self.isAncestorOf(focus)
+                                  or focus is self.source_view or self.source_view.isAncestorOf(focus)):
+            # Hiding a focused editor lets Qt advance the tab chain while the
+            # table is scrolling or changing rows. Transfer focus explicitly
+            # so that hide cannot select a row and re-enter the placement code.
+            if self._table.currentIndex().isValid():
+                self._table.setFocus(Qt.FocusReason.OtherFocusReason)
+            else:
+                focus.clearFocus()
         self.hide()
         self.source_view.hide()
 

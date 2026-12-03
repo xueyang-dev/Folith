@@ -26,7 +26,7 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 from folith.qt import flow_layout, i18n, style, views  # noqa: E402
@@ -109,6 +109,41 @@ def test_flow_row_still_wraps_when_the_row_is_too_narrow(app):
     try:
         assert second.y() > first.y()
         assert row.heightForWidth(host.width()) >= first.sizeHint().height() * 2
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("direction", [Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft])
+def test_flow_layout_measures_each_item_once_per_placement(app, direction, monkeypatch):
+    host = QWidget()
+    host.setLayoutDirection(direction)
+    row = flow_layout.FlowRow(host, spacing=8)
+    buttons = [QPushButton("Alpha", host), QPushButton("Beta", host)]
+    for button in buttons:
+        row.addWidget(button)
+    host.resize(400, 140)
+    host.show()
+    app.processEvents()
+
+    measured = []
+    original = flow_layout._width_bounds
+
+    def count_bounds(item):
+        measured.append(item.widget())
+        return original(item)
+
+    monkeypatch.setattr(flow_layout, "_width_bounds", count_bounds)
+    try:
+        row.setGeometry(QRect(0, 0, 400, 140))
+        assert measured == buttons
+        if direction == Qt.LayoutDirection.RightToLeft:
+            assert buttons[0].x() > buttons[1].x()
+        else:
+            assert buttons[0].x() < buttons[1].x()
+
+        buttons[0].setMaximumWidth(80)
+        row.setGeometry(QRect(0, 0, 420, 140))
+        assert buttons[0].width() <= 80
     finally:
         host.close()
 

@@ -87,6 +87,40 @@ def _apply_targets(view, targets):
                getattr(view, "_last_runtime", {}), getattr(view, "_snapshots", []))
 
 
+@pytest.mark.parametrize("focus_source", [False, True])
+def test_scrolling_a_focused_editor_offscreen_preserves_selection(bench, focus_source):
+    from folith.qt import adapter
+
+    view, app = bench
+    sources = [f"Paragraph {index} of the synthetic book." for index in range(120)]
+    state = dict(view._state, paras=sources, pairs=[
+        {"source": source, "target": f"第 {index} 段", "segment_uid": f"segment-{index}"}
+        for index, source in enumerate(sources)
+    ])
+    view.apply(view.job_id, state, adapter.segment_rows(view.job_id, state), {}, [])
+    view.select_segment(0)
+    _pump(app)
+    table = view.segment_list
+    editor = view.inline_editor
+    focus = editor.source_view if focus_source else view.target_edit
+    focus.setFocus()
+    app.processEvents()
+    assert focus.hasFocus()
+
+    scroll = table.verticalScrollBar()
+    assert scroll.maximum() > table.viewport().height()
+    scroll.setValue(scroll.maximum())
+    app.processEvents()
+    assert table.currentIndex().row() == view._active_position == 0
+    assert editor.isHidden() and editor.source_view.isHidden()
+    assert table.hasFocus()
+
+    scroll.setValue(0)
+    app.processEvents()
+    assert editor.isVisible() and editor.source_view.isVisible()
+    assert view.target_edit.toPlainText() == "第 0 段"
+
+
 def test_the_only_editor_sits_in_the_selected_row_of_the_grid(bench):
     view, app = bench
     view.select_segment(1)
