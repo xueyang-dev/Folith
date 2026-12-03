@@ -23,8 +23,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QToolButton,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from folith import concordance
@@ -100,6 +100,22 @@ def highlight_html(text: str, spans: Sequence[Tuple[int, int]], color: str) -> s
     return "".join(parts)
 
 
+def _row(spacing: int) -> Tuple[QWidget, QHBoxLayout]:
+    """A horizontal row as a real widget.
+
+    The layout-order guard (#326) rejects ``outer.addLayout(inner)`` after
+    ``inner`` already holds widgets: PySide wraps them in a ``QWidgetItem`` that
+    outlives the C++ item and a later allocation at the same address segfaults.
+    Wrapping the row in its own widget and adding *that* is the safe form.
+    """
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(spacing)
+    holder.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+    return holder, layout
+
+
 def _clear_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
@@ -132,8 +148,7 @@ class ConcordancePanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(theme_module.SPACE["sm"])
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
+        header_holder, header = _row(theme_module.SPACE["sm"])
         self.title_label = QLabel(i18n.tr('语料检索'))
         self.title_label.setObjectName("sectionTitle")
         header.addWidget(self.title_label, 1)
@@ -146,7 +161,7 @@ class ConcordancePanel(QWidget):
         self.close_button.setAccessibleName(i18n.tr('收起语料检索'))
         self.close_button.clicked.connect(self.closeRequested.emit)
         header.addWidget(self.close_button)
-        root.addLayout(header)
+        root.addWidget(header_holder)
 
         self.query_edit = QLineEdit()
         self.query_edit.setObjectName("searchField")
@@ -159,9 +174,7 @@ class ConcordancePanel(QWidget):
         self.query_edit.textChanged.connect(self._invalidate_search)
         root.addWidget(self.query_edit)
 
-        controls = QHBoxLayout()
-        controls.setContentsMargins(0, 0, 0, 0)
-        controls.setSpacing(theme_module.SPACE["xs"])
+        controls_holder, controls = _row(theme_module.SPACE["xs"])
 
         self.direction_box = style_module.ComboBox()
         self.direction_box.addItem(i18n.tr('检索源文'), "source")
@@ -182,7 +195,7 @@ class ConcordancePanel(QWidget):
         style_module.set_button(self.search_button, "secondary")
         self.search_button.clicked.connect(self.search)
         controls.addWidget(self.search_button)
-        root.addLayout(controls)
+        root.addWidget(controls_holder)
 
         self.status_label = QLabel(i18n.tr('输入关键词并检索项目语料库与任务'))
         self.status_label.setObjectName("hint")
@@ -364,9 +377,7 @@ class ConcordancePanel(QWidget):
         # Badges get their own line and the actions the next one: long
         # translations (English/German card text) must never push the buttons
         # out of the panel's default width.
-        meta = QHBoxLayout()
-        meta.setContentsMargins(0, 0, 0, 0)
-        meta.setSpacing(theme_module.SPACE["xs"])
+        meta_holder, meta = _row(theme_module.SPACE["xs"])
         meta.addWidget(QLabel(origin_label(item), objectName="keyHint"))
         meta.addWidget(QLabel(
             i18n.tr('已审校') if item.reviewed else i18n.tr('未审校'),
@@ -375,11 +386,9 @@ class ConcordancePanel(QWidget):
         if stamp:
             meta.addWidget(QLabel(stamp, objectName="hint"))
         meta.addStretch(1)
-        layout.addLayout(meta)
+        layout.addWidget(meta_holder)
 
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(theme_module.SPACE["xs"])
+        actions_holder, actions = _row(theme_module.SPACE["xs"])
         actions.addStretch(1)
         if item.segment_index >= 0:
             locate = QPushButton(i18n.tr('定位到段'))
@@ -397,7 +406,7 @@ class ConcordancePanel(QWidget):
         insert.clicked.connect(
             lambda _checked=False, t=item.target: self.insertRequested.emit(t))
         actions.addWidget(insert)
-        layout.addLayout(actions)
+        layout.addWidget(actions_holder)
         return card
 
     # -- introspection (tests, accessibility) -----------------------------
