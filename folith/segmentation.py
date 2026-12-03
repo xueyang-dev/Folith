@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-RULES_VERSION = 7
+RULES_VERSION = 8
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
 SUPPORTED_MODES = ("sentence", "paragraph")
@@ -34,13 +34,17 @@ _HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_EMAIL_RE = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\S+", re.IGNORECASE)
-_ABBREVIATIONS = {
+_REFERENCE_ABBREVIATIONS = {
+    "al", "art", "ca", "cf", "ch", "cit", "ed", "eds", "est", "fn",
+    "op", "p", "pp", "rev", "sec", "ser", "trans", "vol", "vols",
+}
+_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "asap", "approx", "dept", "dr", "e.g", "etc", "fig", "i.e", "inc", "jan",
     "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
     "nov", "dec", "jr", "misc", "mr", "mrs", "ms", "prof", "sr", "st",
-    "vs", "no", "pvt", "co", "corp", "bros",
+    "vs", "no", "pvt", "co", "corp", "bros", "ibid", "u.s", "u.k",
 }
-_NON_TERMINAL_ABBREVIATIONS = {
+_NON_TERMINAL_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "approx", "dept", "dr", "e.g", "fig", "i.e", "inc", "jan", "feb", "mar",
     "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "jr",
     "misc", "mr", "mrs", "ms", "prof", "sr", "st", "vs", "no",
@@ -186,6 +190,9 @@ def _dot_is_boundary(text: str, index: int) -> bool:
         if next_index >= len(text):
             return True
         next_char = text[next_index]
+        # Ibid. can end a citation or continue into a locator (Ibid. 23).
+        if word == "ibid" and (next_char.isdigit() or next_char in "(["):
+            return False
         return _starts_sentence(next_char)
     if len(word) == 1 and word.isalpha():
         return False
@@ -336,16 +343,23 @@ def _gate_sentence_parts(raw: str, parts: List[str]) -> Tuple[List[str], Dict[st
         return [text], {
             "status": "blocked", "reason": "lossless_coverage_failed",
         }
-    # A sentence fragment beginning with a lowercase word indicates a missed
-    # attribution boundary or an otherwise ambiguous text-layer break.  Keep
-    # the paragraph atomic until a human can decide where it belongs.
-    for part in candidates[1:]:
-        first = re.match(r"[A-Za-z]", part)
-        if first and first.group(0).islower():
-            return [text], {
-                "status": "blocked", "reason": "lowercase_fragment",
-            }
-    return candidates, {"status": "passed", "reason": "lossless_sentence_split"}
+    # A lowercase fragment can be an attribution or a text-layer break.
+    # Repair that boundary without discarding the other sentence boundaries.
+    rejected = {index for index, part in enumerate(candidates[1:], 1)
+                if "a" <= part[0] <= "z"}
+    if not rejected:
+        return candidates, {"status": "passed", "reason": "lossless_sentence_split"}
+    separators, exact = _locate_parts(text, candidates)
+    parts = [candidates[0]]
+    for index, part in enumerate(candidates[1:], 1):
+        if index in rejected:
+            parts[-1] += (separators[index - 1] if exact else " ") + part
+        else:
+            parts.append(part)
+    return parts, {
+        "status": "passed" if len(parts) > 1 else "blocked",
+        "reason": "lowercase_fragment",
+    }
 
 
 def _split_sentences(raw: str) -> List[str]:

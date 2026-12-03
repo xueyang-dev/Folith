@@ -14,12 +14,13 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from folith.lazy_imports import LazyModule
+from folith.textual import is_unspaced_cjk_character
 
 # #659: PyMuPDF is only needed when a PDF is actually parsed.
 fitz = LazyModule("fitz")
 
 
-SENTENCE_TERMINAL = set('.!?"”’…:;؟۔)')
+SENTENCE_TERMINAL = set('.!?"”’…:;。！？؟۔)')
 ORNAMENT_RE = re.compile(r"^[\s*•·▪◦‣❦❧—–\-]{1,12}$")
 PAGE_NUMBER_RE = re.compile(
     r"^\s*(?:page\s+)?\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?\s*$",
@@ -792,19 +793,13 @@ def _is_sentence_terminal(text: str) -> bool:
     return value[-1] in SENTENCE_TERMINAL
 
 
-def _is_cjk(value: str) -> bool:
-    return any("\u3400" <= char <= "\u9fff" for char in value or "")
-
-
 #: 「句内标点」：以它们收尾的行是**在短语中间被切断**的直接证据。
 #:
 #: 这里刻意不必与 `source_cleanup._is_unfinished_line` 完全同口径。那个判据服务
 #: 的是"模型可以改写这一行"的准入，它排除逗号是因为**改写**可能把真标点删掉；
 #: 本路径只做拼接（`_join_text` 除了行末连字符不删任何字符），所以逗号可以收。
 #:
-#: 注意**不能**把全角句末（`。！？`）算进来：它们虽不在 pdf_ingestion 的
-#: `SENTENCE_TERMINAL`（那是给拉丁/阿拉伯系用的）里，但同样是句末，收进来会把
-#: 中文段落逐段粘起来。
+#: 全角句末（。！？）仍然是段落边界。
 INLINE_PUNCTUATION = set(",，、")
 
 
@@ -818,7 +813,7 @@ def _ends_open(text: str) -> bool:
     if not value or _is_sentence_terminal(value):
         return False
     last = value[-1:]
-    return last.isalpha() or _is_cjk(last) or last in INLINE_PUNCTUATION
+    return last.isalpha() or is_unspaced_cjk_character(last) or last in INLINE_PUNCTUATION
 
 
 def _starts_continuation(left: str, right: str) -> bool:
@@ -831,7 +826,7 @@ def _starts_continuation(left: str, right: str) -> bool:
         return False
     if head.islower():
         return True
-    return _is_cjk(_normalise_line(left)[-1:]) and _is_cjk(head)
+    return is_unspaced_cjk_character(_normalise_line(left)[-1:]) and is_unspaced_cjk_character(head)
 
 
 def _is_obvious_continuation(
@@ -1196,6 +1191,9 @@ def _join_text(left: str, right: str) -> str:
     left, right = _normalise_line(left), _normalise_line(right)
     if left.endswith("-") and right[:1].islower():
         return left[:-1] + right
+    if (is_unspaced_cjk_character(left[-1:])
+            and (is_unspaced_cjk_character(right[:1]) or right.startswith(tuple("、。，！？")))):
+        return left + right
     return f"{left} {right}".strip()
 
 
