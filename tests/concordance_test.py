@@ -463,3 +463,47 @@ def test_more_than_the_limit_reports_the_true_total():
     # The list API keeps its old shape for CLI/tests.
     assert len(engine.search_concordance(
         "quantum error correction", tm=tm, state={"job_id": "big"})) == 500
+
+
+def test_the_idle_hint_after_an_invalidated_search_is_translated():
+    """E-10 / CX-83：英文界面上「检索失效」的恢复提示不能漏成中文。
+
+    两条失效入口（切任务、改查询）都要走 `i18n.tr(IDLE_HINT)`；之前切任务那条
+    直接显示 `IDLE_HINT` 原文，英文界面会冒出中文。
+    """
+    from folith.qt import i18n
+    from folith.qt.concordance_panel import IDLE_HINT
+
+    previous_language = i18n.language()
+    i18n.set_language("en")
+    panel = ConcordancePanel()
+    try:
+        english_hint = i18n.tr(IDLE_HINT)
+        assert english_hint != IDLE_HINT, "英文目录必须有这条译文"
+
+        def queue(fn, *args, on_done, on_error, **kwargs):
+            pass
+
+        panel._runner.submit = queue
+
+        # 入口 1：在途检索期间切任务。
+        panel.set_context(state={"job_id": "task-a", "pairs": []}, tm={})
+        panel.set_query("quantum")
+        panel.search()
+        panel.set_context(state={"job_id": "task-b", "pairs": []}, tm={})
+        assert panel.status_label.text() == english_hint
+        assert panel.status_label.text() != IDLE_HINT
+
+        # 入口 2：在途检索期间改查询。
+        panel.set_query("quantum error correction")
+        panel.search()
+        panel.query_edit.setText("quantum e")
+        assert panel.status_label.text() == english_hint
+
+        # 清空查询走的是同一条提示，也必须是英文。
+        panel.query_edit.setText("")
+        panel.search()
+        assert panel.status_label.text() == english_hint
+    finally:
+        panel.deleteLater()
+        i18n.set_language(previous_language)

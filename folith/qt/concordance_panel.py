@@ -278,7 +278,7 @@ class ConcordancePanel(QWidget):
         self._items = []
         self._total = 0
         self.search_button.setEnabled(True)
-        self.status_label.setText(IDLE_HINT)
+        self.status_label.setText(i18n.tr(IDLE_HINT))
         self._render_results([])
 
     def search(self, *, sync: bool = False) -> None:
