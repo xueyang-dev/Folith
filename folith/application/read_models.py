@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from folith.storage import job_repository, json_codec
+from folith.storage import cold_state, job_repository, json_codec
 
 #: Runtime status given to a task directory whose state cannot be parsed.
 UNREADABLE_STATUS = "unreadable"
@@ -188,7 +188,10 @@ def _cached_summary(job_id: str, entry: Path) -> Optional[Dict[str, Any]]:
 
 
 def _rebuilt_summary(job_id: str) -> Optional[Dict[str, Any]]:
-    state = job_repository.load_job_state_view(job_id)
+    try:
+        state = job_repository.load_job_state_view(job_id, include_layout=False)
+    except cold_state.ColdStateError:
+        return None
     if not state:
         return None
     summary = job_repository.build_job_summary(job_id, state)
@@ -258,7 +261,7 @@ def _last_saved_at(job_id: str) -> str:
         return cached[1]
     core = _core()
     try:
-        state = job_repository.load_job_state_view(job_id) or {}
+        state = job_repository.load_job_state_view(job_id, include_layout=False) or {}
         updated = str(core.recovery_summary(job_id, state).get("last_saved_at") or "")
     except Exception:  # noqa: BLE001 - the list must still render
         return ""

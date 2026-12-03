@@ -10924,7 +10924,7 @@ def save_job_state(job_id, state):
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
-            _job_repo.save_job_state_atomic(job_id, state)
+            durable = _job_repo.save_job_state_atomic(job_id, state)
         except BaseException as exc:
             if had_revision:
                 state["snapshot_revision"] = revision
@@ -10933,10 +10933,11 @@ def save_job_state(job_id, state):
             if isinstance(exc, OSError):
                 _workflow_errors.raise_if_fatal(exc, job_id)
             raise
-        try:
-            _state_journal.rotate_if_applied(job_id, state)
-        except OSError:
-            pass
+        if durable is not False:
+            try:
+                _state_journal.rotate_if_applied(job_id, state)
+            except OSError:
+                pass
     finally:
         if execution_lock is not None:
             execution_lock.close()

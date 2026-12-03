@@ -508,7 +508,7 @@ class _WorkbenchPollMixin:
         refresh_delivery = terminal_change
 
         def read():
-            state = _window_module().adapter.load_state(job_id)
+            state = _window_module().adapter.load_workbench_state(job_id)
             if not state:
                 return None
             models = _window_module().adapter.workbench_models(
@@ -594,7 +594,7 @@ class _WorkbenchPollMixin:
 
         def read():
             state = (cached_state if signature == cached_at_start
-                     else _window_module().adapter.load_state(job_id))
+                     else _window_module().adapter.load_workbench_state(job_id))
             if not state:
                 return state, None
             models = _window_module().adapter.workbench_models(

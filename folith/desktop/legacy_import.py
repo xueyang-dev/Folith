@@ -188,7 +188,12 @@ def _verify_job(staged: Path, original: Path) -> list[str]:
                 problems.append("state.json is not an object")
             elif "pairs" not in payload and "filename" not in payload:
                 problems.append("state.json has no job fields")
-        except (OSError, ValueError) as exc:
+            else:
+                from folith.storage import cold_state
+                ref = cold_state.reference(payload)
+                if ref is not None:
+                    cold_state.read_bytes(staged, ref)
+        except (OSError, ValueError, RuntimeError) as exc:
             problems.append(f"state.json unreadable: {exc}")
     journal = staged / JOURNAL_FILE
     if journal.exists():

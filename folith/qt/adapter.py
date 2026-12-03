@@ -734,6 +734,15 @@ def unlock_source_update_segment(job_id: str, index: int) -> None:
     core.mutate_job_state(job_id, unlock)
 
 
+def load_workbench_state(job_id: str) -> dict:
+    """An isolated UI snapshot, leaving source layout on disk until needed."""
+    return core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+
+
+def migrate_layout_on_open(job_id: str) -> None:
+    core._job_repo.migrate_source_layout(job_id)
+
+
 
 def state_signature(job_id: str) -> str:
     """Cheap revision marker so the UI reloads only on real changes."""
@@ -2256,7 +2265,12 @@ def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
         text = str(paras[index] or "")
     if not text:
         return {"page": None, "rects": [], "hint": "这一段没有原文，无法定位。"}
-    locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
+    from folith.storage.cold_state import ColdStateError
+
+    try:
+        locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
+    except ColdStateError as exc:
+        return {"page": None, "rects": [], "hint": str(exc)}
     current = next((loc for loc in locations if loc[0] == current_page), None)
     page, rects = current or pdf_preview.get_cached_segment_location(
         job_id, index, text, start_page_hint=current_page)
