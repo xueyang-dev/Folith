@@ -532,6 +532,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.analyzeRequested.connect(self.analyze_segment)
         self.workbench.exportRequested.connect(self.export_copy)
         self.workbench.delivery.bilingualExportRequested.connect(self.export_bilingual_file)
+        self.workbench.delivery.anyXliffExportRequested.connect(self.export_any_xliff)
+        self.workbench.delivery.anyXliffImportRequested.connect(self.import_any_bilingual)
         self.workbench.saveSnapshotRequested.connect(self.save_snapshot)
         self.workbench.editSubmitted.connect(self.submit_edit)
         self.workbench.revealRequested.connect(self.reveal_path)
@@ -1415,6 +1417,59 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.runner.submit(xliff_io.import_files, paths, project_id=project,
                            on_done=done, on_error=failed, label="import-xliff")
 
+    def export_any_xliff(self) -> None:
+        """#526: export the open task as a fresh XLIFF 1.2 file (any source format).
+
+        Failure messages come from the writer and are one readable line naming
+        the segment and the reason (locked segment, inline tags, empty task).
+        """
+        job_id = self._current_job_id
+        state = self._cached_state or {}
+        if not job_id:
+            return
+        if not state.get("pairs"):
+            self._notice(i18n.tr('还没有可导出的译文段；完成翻译后再导出。'),
+                         job_id=job_id)
+            return
+        name = Path(str(state.get("filename") or "export.txt")).stem + ".xlf"
+        destination = ""
+        if _automation():
+            return
+        destination, _ = QFileDialog.getSaveFileName(
+            self, i18n.tr('导出 XLIFF 1.2'), name,
+            i18n.tr('XLIFF 1.2 (*.xlf *.xliff)'))
+        if not destination:
+            return
+
+        def done(result) -> None:
+            units = int((result or {}).get("units") or 0)
+            self._notice(i18n.tr('已导出 XLIFF 1.2（{v0} 段）。', v0=units), job_id=job_id)
+            self.workbench.delivery.set_any_xliff_availability(units)
+
+        def failed(message: str, detail: str) -> None:
+            # The writer's reason is the first line: it names the segment and why.
+            self._failure(i18n.tr('XLIFF 1.2 导出失败'), i18n.tr_dynamic(message), detail,
+                          job_id=job_id)
+
+        self.runner.submit(xliff_io.export_any_file, job_id, destination,
+                           on_done=done, on_error=failed, label="export-any-xliff")
+
+    def import_any_bilingual(self) -> None:
+        """#526: bilingual import entry next to the export entry."""
+        if self._imports_active:
+            self._notice(i18n.tr('正在导入，请等这一批完成后再导入。'))
+            return
+        if _automation():
+            self._notice(i18n.tr('导入双语文件：自动化运行不打开系统面板，请用 import_paths 直接提供路径。'))
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, i18n.tr('导入双语文件'), str(Path.home()),
+            xliff_io.bilingual_filter())
+        if not paths:
+            self._notice(i18n.tr('已取消导入，没有创建任何任务。'))
+            return
+        self.import_paths(paths)
+
     def export_bilingual_file(self, write_targets: bool = False, destination: str = "") -> None:
         """Choose a destination natively; all file processing runs in TaskRunner."""
         job_id = self._current_job_id
@@ -1628,6 +1683,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                                     defer_projections=True)
                 self.workbench.delivery.set_bilingual_dialect(
                     (state.get("xliff") or {}).get("dialect", ""))
+                self.workbench.delivery.set_any_xliff_availability(
+                    len(state.get("pairs") or []))
             self.stack.setCurrentWidget(self.workbench)
             # 页面换过、内容也铺好了：这时重新同步窗口最小尺寸，别让 minimumSize()
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。
@@ -2226,6 +2283,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.workbench.apply(job_id, state, rows, runtime, snapshots,
                                  refresh_delivery=force or terminal_change, prepared=prepared,
                                  models=models)
+        # #526/CX-79: a task opened before it had any segments must get its XLIFF
+        # entry enabled on the same-session refresh, not only after reopening.
+        self.workbench.delivery.set_any_xliff_availability(
+            len(state.get("pairs") or []))
         self._sync_menu_state()
         # 内容变了，布局的最小尺寸也可能跟着变（标题、阶段条、检查器动作条）。
         # 每次刷新同步一次，窗口的 minimumSize() 才不会比真实下限小 1–8px——

@@ -816,6 +816,9 @@ class DeliveryWorkspace(QWidget):
     fixBlockingRequested = Signal()
     exportCopyRequested = Signal()
     bilingualExportRequested = Signal(bool)
+    #: #526: XLIFF 1.2 exchange for *any* task, not only bilingual-file jobs.
+    anyXliffExportRequested = Signal()
+    anyXliffImportRequested = Signal()
     openFileRequested = Signal(str)
     revealFileRequested = Signal(str)
     saveFileCopyRequested = Signal(str)
@@ -871,6 +874,27 @@ class DeliveryWorkspace(QWidget):
         bilingual_layout.addStretch(1)
         self.bilingual_actions.setVisible(False)
         layout.addWidget(self.bilingual_actions)
+
+        # #526: every task can be handed to a CAT tool as XLIFF 1.2, and the
+        # import entry sits next to it so both directions are one glance apart.
+        self.any_xliff = QWidget(self)
+        any_layout = QHBoxLayout(self.any_xliff)
+        any_layout.setContentsMargins(0, 0, 0, 0)
+        any_layout.setSpacing(theme_module.SPACE["sm"])
+        self.any_xliff_export = style_module.ElideButton(i18n.tr('导出 XLIFF 1.2…'))
+        style_module.set_button(self.any_xliff_export, "secondary")
+        self.any_xliff_export.clicked.connect(self.anyXliffExportRequested.emit)
+        self.any_xliff_import = style_module.ElideButton(i18n.tr('导入双语文件…'))
+        style_module.set_button(self.any_xliff_import, "secondary")
+        self.any_xliff_import.clicked.connect(self.anyXliffImportRequested.emit)
+        any_layout.addWidget(self.any_xliff_export)
+        any_layout.addWidget(self.any_xliff_import)
+        self.any_xliff_reason = QLabel("")
+        self.any_xliff_reason.setProperty("role", "muted")
+        self.any_xliff_reason.setWordWrap(True)
+        any_layout.addWidget(self.any_xliff_reason)
+        any_layout.addStretch(1)
+        layout.addWidget(self.any_xliff)
         layout.addSpacing(theme_module.SPACE["md"])
 
         self.notice = style_module.NoticeStrip("", tone="warn", parent=self)
@@ -989,6 +1013,18 @@ class DeliveryWorkspace(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self._sync_width()
+
+    def set_any_xliff_availability(self, segments: int, reason: str = "") -> None:
+        """Enable/explain the XLIFF 1.2 export for the current task (#526).
+
+        The reason is a single readable line (never a vague "unavailable"): the
+        button is disabled and the line says what is missing.
+        """
+        ready = int(segments or 0) > 0
+        self.any_xliff_export.setEnabled(ready)
+        self.any_xliff_reason.setText(
+            "" if ready else (i18n.tr_dynamic(reason) if reason
+                              else i18n.tr('还没有可导出的译文段；完成翻译后再导出。')))
 
     def set_bilingual_dialect(self, dialect: str) -> None:
         """Only generic XLIFF may offer writing the current targets back."""
