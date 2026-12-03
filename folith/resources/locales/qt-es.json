@@ -836,6 +836,7 @@
   "审校记录": "Registro de revisión",
   "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能冻结交付。": "Los registros de revisión están completos, pero la compuerta de entrega aún tiene problemas bloqueantes sin resolver; congela solo después de resolverlos.",
   "审校详情": "Detalles de la revisión",
+  "审校连接缺少有效的接口地址。": "La conexión de revisión no tiene una dirección de endpoint válida.",
   "审校通过的句对会记在这里，同一方向的新任务遇到相同的句子会直接复用。": "Aquí se guardan los pares revisados; las tareas nuevas en la misma dirección los reutilizan cuando aparece la misma frase.",
   "审校问题": "Problema de revisión",
   "审校队列": "Cola de revisión",

@@ -836,6 +836,7 @@
   "审校记录": "Enregistrement de révision",
   "审校记录齐全，但交付门禁仍挂着未解决的阻断项；处理完才能冻结交付。": "Les enregistrements de révision sont complets, mais le contrôle de livraison comporte encore des problèmes bloquants non résolus ; ne gelez qu'après les avoir traités.",
   "审校详情": "Détails de la révision",
+  "审校连接缺少有效的接口地址。": "La connexion de révision n'a pas d'adresse de point de terminaison valide.",
   "审校通过的句对会记在这里，同一方向的新任务遇到相同的句子会直接复用。": "Les paires de phrases révisées sont enregistrées ici ; les nouvelles tâches dans la même combinaison linguistique réutilisent directement les phrases identiques.",
   "审校问题": "Problème de révision",
   "审校队列": "File de révision",
