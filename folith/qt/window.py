@@ -932,7 +932,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             "tools": True,
             "start": on_workbench and not workbench.start_button.isHidden(),
             "pause": on_workbench and not workbench.pause_button.isHidden(),
-            "cancel": on_workbench and not workbench.cancel_button.isHidden(),
+            "cancel": on_workbench and workbench.cancel_action.isVisible(),
             "reload": on_workbench,
             "submit": on_workbench and workbench.submit_button.isEnabled(),
             "deliver": on_workbench and workbench.deliver_button.isEnabled(),
@@ -1699,7 +1699,12 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。
             self._sync_minimum_size()
             self._log(f"open job {job_id}")
-            self.setWindowTitle(i18n.tr('Folith — {v0}', v0=state.get('filename') or job_id))
+            # #763: the book name already lives in the workbench top bar; the
+            # native title bar repeats the product identity instead of echoing
+            # the filename (with its extension) right above it.  Same rule on
+            # macOS and Windows: only the title *text* changes, the native
+            # window decorations are untouched.
+            self.setWindowTitle(self._app_title())
             self._sync_menu_state()
             self._fly(flight, opening=True, overview=self._overview_document())
         finally:

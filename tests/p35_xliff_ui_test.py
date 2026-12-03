@@ -102,7 +102,7 @@ def test_window_import_export_run_on_worker_threads(client, app, tmp_path, monke
     assert core.load_job_state(job_id)["xliff"]["dialect"] == "xliff12"
     assert not client.workbench.delivery.bilingual_actions.isHidden()
     assert client.workbench.start_button.isHidden()
-    assert client.workbench.retry_button.isHidden()
+    assert not client.workbench.retry_action.isVisible()
     output = tmp_path / "output.xlf"
     client.export_bilingual_file(False, str(output))
     wait_for(app, output.exists)
