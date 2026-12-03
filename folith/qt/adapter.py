@@ -394,8 +394,11 @@ def pipeline_kwargs(config: EngineConfig, state: dict | None = None) -> dict:
     authority for the effective configuration of a task.
     """
     state = state if isinstance(state, dict) else {}
-    return _resolve_settings(settings_sources(config, state)).to_job_config() \
+    kwargs = _resolve_settings(settings_sources(config, state)).to_job_config() \
         .to_pipeline_kwargs()
+    from folith.model_connections import auxiliary_pipeline_kwargs
+    kwargs.update(auxiliary_pipeline_kwargs(config))
+    return kwargs
 
 
 # --------------------------------------------------------------- launch window
@@ -1588,7 +1591,7 @@ def _rough_tokens(text: str) -> int:
     return cjk + (len(text) - cjk + 3) // 4
 
 
-def review_cost_estimate(state: dict, indexes: Sequence[int]) -> dict:
+def review_cost_estimate(state: dict, indexes: Sequence[int], *, is_local: bool = False) -> dict:
     """Rough size of a manual review of ``indexes``; computed locally, no model call.
 
     The reviewer reads source + target of every segment, so the estimate is the
@@ -1605,7 +1608,10 @@ def review_cost_estimate(state: dict, indexes: Sequence[int]) -> dict:
         segments += 1
         tokens += _rough_tokens(str(pair.get("source") or "")) \
             + _rough_tokens(str(pair.get("target") or ""))
-    return {"segments": segments, "tokens": tokens}
+    result = {"segments": segments, "tokens": tokens}
+    if is_local:
+        result.update({"local": True, "cost_usd": 0.0})
+    return result
 
 
 def findings(job_id: str, state: dict | None = None) -> list[dict]:
@@ -5966,8 +5972,10 @@ def _cost_report_group(report: dict):
     if len(models) > 1:
         for entry in models:
             rows.append((f"模型 · {entry.get('label')}", _cost_usage_text(entry)))
-    # No price table exists in this repository: tokens and calls only, never USD.
-    rows.append(("金额", "未计算：仓库内没有该服务商的价目表，只报 token 与调用次数。"))
+    if (report.get("pricing") or {}).get("local"):
+        rows.append(("金额", "本地（0 费用）"))
+    else:
+        rows.append(("金额", "未计算：仓库内没有该服务商的价目表，只报 token 与调用次数。"))
     return {"title": "成本",
             "rows": [(label, value) for label, value in rows
                      if value not in (None, "", [])]}
@@ -6420,7 +6428,8 @@ def source_size(job_id: str) -> dict:
     return _size_after_plan(state, raw_result)
 
 
-def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
+def strategy_estimates(size: dict, batch_strategy: str | None = None, *,
+                       is_local: bool = False) -> dict:
     """三种预设在这份原文上的预估（键为预设的内部键）。
 
     ``batch_strategy`` 是任务已经记录的组批方式（``"sentence"`` / ``"paragraph"``）；
@@ -6429,9 +6438,13 @@ def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
     if not size:
         return {}
     extra = {"batch_strategy": batch_strategy} if batch_strategy else {}
-    return {key: strategy_estimate(dict(config, **extra),
-                                   size.get("segments", 0), size.get("chars", 0))
-            for key, config in _task_setup.STRATEGY_PRESETS.items()}
+    out = {key: strategy_estimate(dict(config, **extra),
+                                  size.get("segments", 0), size.get("chars", 0))
+           for key, config in _task_setup.STRATEGY_PRESETS.items()}
+    if is_local:
+        for item in out.values():
+            item.update({"local": True, "cost_usd": 0.0})
+    return out
 
 
 def delivery_output_choices() -> dict:

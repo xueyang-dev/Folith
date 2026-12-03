@@ -3660,12 +3660,19 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         if not indexes:
             self._notice(i18n.tr('还没有可审校的段落。'), error=True)
             return
-        estimate = adapter.review_cost_estimate(state, indexes)
+        from folith import local_models
+        local_review = local_models.config_uses_local_model(self.config, "reviewer")
+        estimate = adapter.review_cost_estimate(state, indexes, is_local=local_review)
+        prompt = (
+            i18n.tr('将把全部 {v0} 段（原文与译文）发送给本机审校模型（本地 · 0 费用），预计处理约 {v1} 个 token。\n\n确定继续吗？',
+                    v0=estimate["segments"], v1=f"{estimate['tokens']:,}")
+            if local_review else
+            i18n.tr('将把全部 {v0} 段（原文与译文）发送给审校模型，预计至少消耗约 {v1} 个 token。'
+                    '这是仅按文本长度在本地估算的下限，实际用量取决于模型与提示词。\n\n确定继续吗？',
+                    v0=estimate["segments"], v1=f"{estimate['tokens']:,}")
+        )
         if not self._confirm(
-                i18n.tr('审校全部段落'),
-                i18n.tr('将把全部 {v0} 段（原文与译文）发送给审校模型，预计至少消耗约 {v1} 个 token。'
-                        '这是仅按文本长度在本地估算的下限，实际用量取决于模型与提示词。\n\n确定继续吗？',
-                        v0=estimate["segments"], v1=f"{estimate['tokens']:,}"),
+                i18n.tr('审校全部段落'), prompt,
                 yes=i18n.tr('开始审校'), no=i18n.tr('取消')):
             return
         self._run_with_busy(i18n.tr('审校'), i18n.tr('正在审校全部 {v0} 段…', v0=len(indexes)),
@@ -4366,8 +4373,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._refresh_home_async()
         self._notice(i18n.tr('模型连接已应用。'), task=False)
         if self.stack.currentWidget() is self.workbench:
+            from folith import local_models
             self.workbench.config = self.config
             self.workbench.setup_panel.set_connection_problem(self.config.connection_problem())
+            self.workbench.setup_panel.set_local_cost(local_models.config_uses_local_model(self.config))
             self.refresh_workbench(force=True)
 
     @staticmethod

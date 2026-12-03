@@ -467,6 +467,7 @@ class TaskSetupPanel(QWidget):
         # 模式成本预估：原文的段数与字符数在后台读一次（每个任务一次）。
         self._size: dict = {}
         self._size_job = ""
+        self._local_cost = False
         self._size_runner = TaskRunner(self, max_threads=1)
         #: 当前任务是不是 PDF。扫描件识别整块只对 PDF 出现（见 `_sync_ocr_visibility`）。
         self._is_pdf = False
@@ -1626,12 +1627,17 @@ class TaskSetupPanel(QWidget):
                                     v1=_compact_count(estimate["input_tokens"]),
                                     v2=_duration(estimate["minutes"]))
             line = "" if mode else estimate_text
+            if self._local_cost and not mode:
+                line += " · " + i18n.tr('本地（0 费用）')
             if base.get("input_tokens") and any(
                     self._strategy_value(key) != value for key, value in standard.items()
                     if key in _MANAGED_STRATEGY_KEYS):
                 ratio = _ratio(estimate["input_tokens"] / base["input_tokens"])
                 line += (i18n.tr('（约为「标准」的 {v0} 倍）', v0=ratio) if line
                          else i18n.tr('约为「标准」的 {v0} 倍', v0=ratio))
+            if self._local_cost and mode:
+                local_note = i18n.tr('本地（0 费用）')
+                line = f"{local_note} · {line}" if line else local_note
             if line:
                 text += "\n" + line
         self.mode_summary.setText(text)
@@ -1670,16 +1676,31 @@ class TaskSetupPanel(QWidget):
             on_done=lambda size, job=job_id: self._source_size_ready(job, size),
             on_error=lambda *_args: None)
 
+    def set_local_cost(self, is_local: bool) -> None:
+        """当前翻译连接是否为本机模型：为真时预估标注「本地（0 费用）」。"""
+        flag = bool(is_local)
+        if flag == self._local_cost:
+            return
+        self._local_cost = flag
+        if self._size:
+            self._apply_mode_estimates()
+        self._sync_mode_summary()
+
+    def _apply_mode_estimates(self) -> None:
+        local_suffix = (" · " + i18n.tr('本地（0 费用）')) if self._local_cost else ""
+        self.mode_selector.set_estimates({
+            key: (i18n.tr('{v0} token', v0=_compact_count(value["input_tokens"])) + local_suffix,
+                  _duration(value["minutes"]),
+                  i18n.tr('约 {v0} 次调用', v0=format(value["calls"], ",")))
+            for key, value in adapter.strategy_estimates(
+                self._size, is_local=self._local_cost).items()
+            if value.get("calls")})
+
     def _source_size_ready(self, job_id: str, size) -> None:
         if job_id != self._size_job:
             return  # the panel moved on to another task meanwhile
         self._size = dict(size or {})
-        self.mode_selector.set_estimates({
-            key: (i18n.tr('{v0} token', v0=_compact_count(value["input_tokens"])),
-                  _duration(value["minutes"]),
-                  i18n.tr('约 {v0} 次调用', v0=format(value["calls"], ",")))
-            for key, value in adapter.strategy_estimates(self._size).items()
-            if value.get("calls")})
+        self._apply_mode_estimates()
         self._sync_mode_summary()
 
     def _current_estimate(self) -> dict:

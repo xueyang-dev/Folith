@@ -32,9 +32,9 @@ def cannot_switch(provider: str, model: str) -> bool:
 
 
 def effective_level(levels: Mapping[str, str], role: str) -> str:
-    """The level for a role, inheriting translation when unset on reviewer/vision."""
+    """The level for a role, inheriting translation when unset on reviewer/auxiliary/vision."""
     value = str(levels.get(role) or "")
-    if value or role not in INHERITING_ROLES:
+    if value or role not in (*INHERITING_ROLES, "auxiliary"):
         return value
     return str(levels.get("translation") or "")
 

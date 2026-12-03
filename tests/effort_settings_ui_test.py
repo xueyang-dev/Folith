@@ -134,7 +134,7 @@ def test_every_role_row_has_a_level_combo(app, monkeypatch):
     dlg = _dialog(monkeypatch)
     try:
         lib = dlg.connection_library
-        assert set(lib.level_selectors) == {"translation", "reviewer", "vision"}
+        assert set(lib.level_selectors) == {"translation", "reviewer", "auxiliary", "vision"}
         for role, box in lib.level_selectors.items():
             assert isinstance(box, QComboBox)
             assert box.isEnabled() is False or box.count() >= 1

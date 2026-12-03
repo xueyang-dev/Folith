@@ -23,7 +23,7 @@ class ConnectionLibrary(QWidget):
                   "missing": "未配置完整"}
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention"}
-    ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("vision", "视觉"))
+    ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("auxiliary", "辅助"), ("vision", "视觉"))
     #: 超过这个数量的连接先折叠，省下的高度留给「用途」（#517）。
     COLLAPSE_AFTER = 4
 
@@ -98,6 +98,12 @@ class ConnectionLibrary(QWidget):
                 self.role_group.add_row(holder)
                 self.vision_modality_hint = hint
         layout.addWidget(self.role_group)
+
+        # ---- 本地模型：自动检测 Ollama / LM Studio，一键指派给翻译 / 审校 / 辅助（#489）----
+        from .local_models_panel import LocalModelsPanel
+        self.local_models_panel = LocalModelsPanel(dialog.runner, self)
+        self.local_models_panel.assignRequested.connect(self.assign_local_model)
+        layout.addWidget(self.local_models_panel)
         layout.addStretch(1)
         # 「测试并保存」由对话框固定在滚动区之外（#517），不放在这一页里。
 
@@ -523,12 +529,45 @@ class ConnectionLibrary(QWidget):
             self.fill_selector(box, role)
         if hasattr(self.dialog, "vision_connection_box"):
             self.fill_selector(self.dialog.vision_connection_box, "vision")
-        for role in ("translation", "reviewer", "vision"):
+        for role in ("translation", "reviewer", "auxiliary", "vision"):
             self.update_level_selector(role)
+        if hasattr(self, "local_models_panel"):
+            self.local_models_panel.set_active_bindings(
+                self.profiles, self.roles, self.role_models)
         # C-45: keep the pinned footer button in sync after save/delete/refresh,
         # without waiting for a page switch.
         if hasattr(self.dialog, "sync_models_primary_button"):
             self.dialog.sync_models_primary_button()
+
+    def assign_local_model(self, service, model_id: str, role: str) -> bool:
+        """One-click create/reuse a local connection and assign *role* (#489)."""
+        from folith import local_models
+
+        old_profiles = list(self.profiles)
+        old_roles = dict(self.roles)
+        old_models = dict(self.role_models)
+        try:
+            profiles, roles, role_models, _profile = local_models.assign_local_model_role(
+                self.profiles, self.roles, self.role_models, service, model_id, role)
+        except ValueError as exc:
+            self.local_models_panel.show_feedback(str(exc), "error")
+            return False
+        self.profiles = profiles
+        self.roles = roles
+        self.role_models = role_models
+        if self.persist():
+            self.refresh()
+            role_label = dict(self.ROLES).get(role, role)
+            self.local_models_panel.show_feedback(
+                i18n.tr('已将 {v0} 设为{v1}连接（本地 · 0 费用）',
+                        v0=model_id, v1=i18n.tr(role_label)),
+                "done",
+            )
+            return True
+        self.profiles = old_profiles
+        self.roles = old_roles
+        self.role_models = old_models
+        return False
 
     def _show_all_connections(self):
         self._show_all = True
@@ -560,6 +599,11 @@ class ConnectionLibrary(QWidget):
         if p.get("custom"):
             row.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
                           Qt.AlignmentFlag.AlignVCenter)
+        else:
+            from folith import local_models
+            if local_models.is_local_connection(p.get("provider", ""), p.get("base_url", "")):
+                row.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
+                              Qt.AlignmentFlag.AlignVCenter)
         models = list(dict.fromkeys([p["model"], *p.get("models", [])]))
         provider = i18n.tr('OpenAI 兼容') if p.get("custom") else i18n.tr_dynamic(p["provider"])
         detail = f"{provider} · {p['model']}"
@@ -609,7 +653,9 @@ class ConnectionLibrary(QWidget):
         index = box.findData(self.roles.get(role, ""))
         box.setCurrentIndex(max(0, index))
         box.blockSignals(False)
-        self.roles[role] = str(box.currentData() or "")
+        selected_id = str(box.currentData() or "")
+        if selected_id or role != "auxiliary" or role in self.roles:
+            self.roles[role] = selected_id
         self.update_model_selector(role)
 
     def make_level_selector(self, role):
@@ -627,7 +673,7 @@ class ConnectionLibrary(QWidget):
     def _level_provider_model(self, role):
         profile = next((p for p in self.profiles if p["id"] == self.roles.get(role)), None)
         from folith.engine import effort_settings
-        if profile is None and role in effort_settings.INHERITING_ROLES:
+        if profile is None and role in (*effort_settings.INHERITING_ROLES, "auxiliary"):
             # No dedicated connection: the inherited level is expressed with
             # the translation model's own catalogue (U-11).
             profile = next((p for p in self.profiles
@@ -650,7 +696,7 @@ class ConnectionLibrary(QWidget):
         box.clear()
         # 没有显式选择时沿用翻译行：显示继承来的实际档位并标注出处（U-11）。
         inherited = ""
-        if not current and role in effort_settings.INHERITING_ROLES:
+        if not current and role in (*effort_settings.INHERITING_ROLES, "auxiliary"):
             inherited = effort_settings.effective_level(
                 self.dialog.config.connection_levels, role) or "service_default"
         for key, label in choices:
@@ -663,11 +709,14 @@ class ConnectionLibrary(QWidget):
         box.setCurrentIndex(index if index >= 0 else 0)
         box.blockSignals(False)
         box.setEnabled(bool(model))
-        from folith.engine import effort_settings
+        profile = next((p for p in self.profiles if p["id"] == self.roles.get(role)), None)
+        thinking_state = ((profile or {}).get("model_thinking") or {}).get(model, "")
         if not model or not effort_settings.choices(provider, model)[1:]:
             # #540 C-21：目录里没有这个模型 → 灰字「服务默认」不可选 + 专门说明。
             box.setEnabled(False)
             box.setToolTip(i18n.tr('这个模型没有已验证的思考档位'))
+        elif thinking_state == "unknown":
+            box.setToolTip(i18n.tr('思考能力未知：本地服务未声明该模型是否支持思考开关。'))
         elif effort_settings.cannot_switch(provider, model):
             box.setToolTip(i18n.tr('这个模型无法关闭思考；可在这里调整推理强度。'))
         else:

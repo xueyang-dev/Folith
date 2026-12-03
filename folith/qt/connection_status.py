@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from . import adapter, preferences
 
 ROLES = ("translation", "reviewer", "vision")
-ROLE_LABELS = {"translation": "翻译模型", "reviewer": "审校模型", "vision": "视觉模型"}
+ROLE_LABELS = {"translation": "翻译模型", "reviewer": "审校模型", "auxiliary": "辅助模型", "vision": "视觉模型"}
 #: 状态 → 呈现用的 tone。
 #: 未配置是"还没做"，不是错误：用警告色（色彩审校：红色留给真正失败的连接）。
 TONES = {"ok": "ok", "failed": "danger", "untested": "warning",
@@ -51,6 +51,10 @@ def endpoint(role: str, config: adapter.EngineConfig) -> dict | None:
                             else config.reviewer_api_key or config.api_key),
                 "base_url": config.reviewer_base_url
                 or (config.base_url if config.reviewer_provider == config.provider else "")}
+    if role == "auxiliary":
+        from folith.model_connections import role_endpoint
+        return role_endpoint(config.connections, config.connection_roles,
+                             config.connection_models, "auxiliary")
     if role == "vision":
         profile = adapter.core.load_ocr_online_config() or {}
         if not profile:

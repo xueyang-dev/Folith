@@ -294,6 +294,8 @@ class EngineDialog(QDialog):
         self._pinned_actions.setVisible(key == "models")
         if key == "models":
             self.sync_models_primary_button()
+            if hasattr(self, "connection_library") and hasattr(self.connection_library, "local_models_panel"):
+                self.connection_library.local_models_panel.ensure_detected()
         label = next(text for value, _icon, text in self.PAGES if value == key)
         self.setWindowTitle(i18n.tr(label))
         if key == "storage":
