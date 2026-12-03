@@ -15,6 +15,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from folith import translation_candidates as candidates  # noqa: E402
@@ -132,6 +133,40 @@ def test_empty_and_unavailable_states(bench):
     box.set_candidates([], error=True)
     assert box.error_label.isVisibleTo(view)
     assert not box.empty_label.isVisibleTo(view)
+
+
+def test_tm_shortcut_only_edits_the_visible_editor(bench):
+    view, app, job_id = bench
+    view.activateWindow()
+    view._select_only(0)
+    view.target_edit.setFocus()
+    _pump(app)
+    assert view.target_edit.isVisible()
+
+    QTest.keySequence(view.target_edit, platform_ui.shortcut("tm_insert"))
+    _pump(app, 0.05)
+    assert view.target_edit.toPlainText() == "TM 候选译文"
+    view.target_edit.undo()
+
+    view.target_edit.selectAll()
+    view.target_edit.insertPlainText("手工草稿")
+    assert view.flush_draft()
+    view.show_page("review")
+    view.review_panel.list.setFocus()
+    _pump(app, 0.1)
+    assert not view.target_edit.isVisible()
+
+    QTest.keySequence(view.review_panel.list, platform_ui.shortcut("tm_insert"))
+    _pump(app, 0.05)
+    assert view.target_edit.toPlainText() == "手工草稿"
+    assert not view._dirty
+    assert view.flush_draft()
+
+    import core
+    drafts = core.load_translation_drafts(job_id) or {}
+    assert drafts["s0"]["text"] == "手工草稿"
+    committed = adapter.load_state(job_id)["pairs"][0]["target"]
+    assert committed == "旧译文"
 
 
 def test_shortcut_comes_from_platform_ui(bench):

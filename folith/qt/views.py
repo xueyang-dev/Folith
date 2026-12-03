@@ -3781,12 +3781,16 @@ class WorkbenchView(QWidget):
         next_shortcut.triggered.connect(self._commit_and_next)
         self.addAction(next_shortcut)
 
-        self.tm_insert_action = QAction(i18n.tr('插入 TM 建议'), self)
+        # The TM shortcut lives on the visible editor, not on the workbench
+        # window: switching to Review must not let it edit a hidden draft.
+        self.tm_insert_action = QAction(i18n.tr('插入 TM 建议'), self.target_edit)
         self.tm_insert_action.setShortcut(platform_ui.shortcut("tm_insert"))
+        self.tm_insert_action.setShortcutContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.tm_insert_action.setToolTip(
             i18n.tr('插入 TM 建议（{v0}）', v0=platform_ui.shortcut_text("tm_insert")))
         self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
-        self.addAction(self.tm_insert_action)
+        self.target_edit.addAction(self.tm_insert_action)
 
     # ================= 数据 =================
     def load(self, job_id: str, config: adapter.EngineConfig,
@@ -7233,8 +7237,15 @@ class WorkbenchView(QWidget):
             self._select_only(target)
 
     def insert_editor_text(self, text: str, *, replace: bool = False) -> None:
-        """Insert into the target editor without touching the saved state."""
+        """Insert into the target editor without touching the saved state.
+
+        Only the editor that is actually visible on the current page may be
+        changed.  The same guard keeps the window-level shortcut from editing
+        the hidden translate draft while the user is on the review page.
+        """
         if not text or self._active_position < 0:
+            return
+        if not self.target_edit.isVisible() or not self.target_edit.isVisibleTo(self):
             return
         if adapter.segment_is_readonly(self._state, self._current_index):
             return
