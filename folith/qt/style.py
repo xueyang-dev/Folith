@@ -796,12 +796,18 @@ QLabel#termSource {{ color: {t['text-primary']}; }}
 QLabel#termArrow {{ color: {t['text-muted']}; }}
 QLabel#termTarget {{ color: {t['text-primary']}; font-weight: 600; }}
 QLabel#termCount {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-QToolButton#termInsert {{
+/* #761: 编辑与插入是同一类轻量图标按钮，尺寸、底色、边框、hover 完全一致；
+   以前 #termEdit 没有规则，落回 QToolButton 默认样式，于是留下灰底边框。 */
+QToolButton#termEdit, QToolButton#termInsert {{
     background: transparent; border: none; border-radius: {r['sm']}px;
     color: {t['accent']}; font-weight: 700; min-width: 22px; min-height: 20px; padding: 0;
 }}
-QToolButton#termInsert:hover {{ background: {t['bg-hover']}; }}
-QToolButton#termInsert:disabled {{ color: {t['text-muted']}; }}
+QToolButton#termEdit:hover, QToolButton#termInsert:hover {{
+    background: {t['bg-hover']};
+}}
+QToolButton#termEdit:disabled, QToolButton#termInsert:disabled {{
+    color: {t['text-muted']};
+}}
 QLabel#termMissing {{ color: {t['warning']}; font-size: {f['caption']}px; }}
 /* 全文定位条：「Pixie · 第 3 / 12 处 ↑ ↓ ✕」 */
 QFrame#termFocusBar {{

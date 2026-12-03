@@ -220,11 +220,15 @@ class TermChip(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)
         self.setProperty("active", "false")
-        self.source_label = QLabel()
+        # #761: two rows.  A single row had to fit source, arrow, target, count and
+        # two buttons; a 30-character term was hard-cut mid-glyph (QSizePolicy
+        # Ignored, no eliding).  Row 1 is the pair, row 2 is the count and the
+        # actions, so the text gets the full width and elides with an ellipsis.
+        self.source_label = style_module.ElideLabel()
         self.source_label.setObjectName("termSource")
-        arrow = QLabel("→")
-        arrow.setObjectName("termArrow")
-        self.target_label = QLabel()
+        self.arrow_label = QLabel("→")
+        self.arrow_label.setObjectName("termArrow")
+        self.target_label = style_module.ElideLabel()
         self.target_label.setObjectName("termTarget")
         self.count_label = QLabel(self)
         self.count_label.setObjectName("termCount")
@@ -240,19 +244,31 @@ class TermChip(QFrame):
         self.edit_button.setToolTip(i18n.tr('编辑这条术语：改首选译名、禁用译名或状态'))
         self.edit_button.setAccessibleName(i18n.tr('编辑术语'))
         self.edit_button.clicked.connect(lambda: self.editRequested.emit(self.term))
-        for label in (self.source_label, arrow, self.target_label, self.count_label):
+        for label in (self.source_label, self.arrow_label, self.target_label,
+                      self.count_label):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        row = QHBoxLayout()
-        row.setContentsMargins(theme_module.SPACE["sm"], 3, 3, 3)
-        row.setSpacing(theme_module.SPACE["xs"])
-        row.addWidget(self.source_label)
-        row.addWidget(arrow)
-        row.addWidget(self.target_label)
-        row.addStretch(1)
-        row.addWidget(self.count_label)
-        row.addWidget(self.edit_button)
-        row.addWidget(self.insert_button)
-        self.setLayout(row)
+
+        pair_row = QHBoxLayout()
+        pair_row.setContentsMargins(0, 0, 0, 0)
+        pair_row.setSpacing(theme_module.SPACE["xs"])
+        pair_row.addWidget(self.source_label, 1)
+        pair_row.addWidget(self.arrow_label, 0)
+        pair_row.addWidget(self.target_label, 1)
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(theme_module.SPACE["xs"])
+        action_row.addWidget(self.count_label, 0)
+        action_row.addStretch(1)
+        action_row.addWidget(self.edit_button, 0)
+        action_row.addWidget(self.insert_button, 0)
+        outer = QVBoxLayout()
+        outer.setContentsMargins(theme_module.SPACE["sm"], 4, 4, 4)
+        outer.setSpacing(2)
+        # Attach before filling (scripts/check_qt_layout_order.py): the sub-layouts
+        # exist before anything is added to them.
+        outer.addLayout(pair_row)
+        outer.addLayout(action_row)
+        self.setLayout(outer)
         self.setToolTip(i18n.tr('点击：在全文中定位这个术语；悬停：在本段里标出它'))
         self.update_term(term, count, editable=editable)
 
@@ -263,6 +279,12 @@ class TermChip(QFrame):
         self.source_label.setText(source)
         self.target_label.setText(target or "—")
         self.set_count(count)
+        # #761: in RTL the pair reads right-to-left, so the arrow must point left.
+        self.arrow_label.setText("←" if self.isRightToLeft() else "→")
+        pair = f"{source} → {target or '—'}"
+        self.setAccessibleName(pair)
+        self.source_label.setAccessibleName(source)
+        self.target_label.setAccessibleName(target or '—')
         self.insert_button.setEnabled(bool(target) and target != "—")
         self.insert_button.setToolTip(i18n.tr(
             '插入「{v0}」到译文光标处（{v1}点击术语也可以）', v0=target,
