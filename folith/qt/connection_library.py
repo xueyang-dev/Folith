@@ -2,13 +2,31 @@
 from __future__ import annotations
 
 import uuid
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea,
-                               QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QStyle, QStyleOptionComboBox,
+                               QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
 from . import theme as theme_module
 from folith.model_connections import effective_config
+
+
+class _EffortComboBox(style.ComboBox):
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        size = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.rect = QRect(0, 0, size.width(), size.height())
+        field = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option,
+            QStyle.SubControl.SC_ComboBoxEditField, self)
+        # Measure the actual text area after the styled arrow, frame and padding.
+        metrics = self.fontMetrics()
+        text_width = max((metrics.horizontalAdvance(self.itemText(i))
+                          for i in range(self.count())), default=0)
+        size.setWidth(max(size.width(), size.width() - field.width() + text_width + 2))
+        return size
 
 
 class ConnectionLibrary(QWidget):
@@ -23,13 +41,12 @@ class ConnectionLibrary(QWidget):
                   "missing": "未配置完整"}
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention"}
-    ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("vision", "视觉"))
+    ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("auxiliary", "辅助"), ("vision", "视觉"))
     #: 超过这个数量的连接先折叠，省下的高度留给「用途」（#517）。
     COLLAPSE_AFTER = 4
 
     def __init__(self, dialog):
         super().__init__()
-        from .dialogs import _setting_row
         self.dialog = dialog
         self.profiles = [dict(p) for p in dialog.config.connections]
         self.roles = dict(dialog.config.connection_roles)
@@ -80,10 +97,8 @@ class ConnectionLibrary(QWidget):
             level_box = self.make_level_selector(role)
             if role != "vision":
                 self.selectors[role] = box
-                self.role_group.add_row(
-                    self._role_row_with_warning(role, i18n.tr(label), box, model_box, level_box))
-            else:
-                self.role_group.add_row(_setting_row(i18n.tr(label), box, model_box, level_box))
+            self.role_group.add_row(
+                self._role_row(role, i18n.tr(label), box, model_box, level_box))
             if role == "vision":
                 # #48 / #258：所选视觉模型的能力提示——OCR 专用、仅文本或未知，如实显示。
                 # 能力警告可能不止一行（别的语言更长），所以折行显示，不省略。
@@ -98,6 +113,12 @@ class ConnectionLibrary(QWidget):
                 self.role_group.add_row(holder)
                 self.vision_modality_hint = hint
         layout.addWidget(self.role_group)
+
+        # ---- 本地模型：自动检测 Ollama / LM Studio，一键指派给翻译 / 审校 / 辅助（#489）----
+        from .local_models_panel import LocalModelsPanel
+        self.local_models_panel = LocalModelsPanel(dialog.runner, self)
+        self.local_models_panel.assignRequested.connect(self.assign_local_model)
+        layout.addWidget(self.local_models_panel)
         layout.addStretch(1)
         # 「测试并保存」由对话框固定在滚动区之外（#517），不放在这一页里。
 
@@ -119,8 +140,8 @@ class ConnectionLibrary(QWidget):
             row.addWidget(control)
         return holder
 
-    def _role_row_with_warning(self, role, title, *controls):
-        """用途行（翻译 / 审校）：选择器在上，模型不匹配该角色时下面跟一行警告（#258）。
+    def _role_row(self, role, title, *controls):
+        """用途选择器按可用宽度折行，能力警告仍跟随对应的用途。
 
         警告放在同一行内（而不是另起 FormGroup 行），隐藏时不占高度、也不留多余的发丝线。
         """
@@ -131,19 +152,16 @@ class ConnectionLibrary(QWidget):
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme_module.SPACE["xxs"])
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        line = QHBoxLayout()
+        line = components.FlowRow(spacing=theme_module.SPACE["md"], fill=False)
         column.addLayout(line)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(theme_module.SPACE["md"])
         for control in controls:
-            line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-        line.addStretch(1)
-        warning = components.StatusLabel("", "attention", wrap=True)
-        warning.dot.hide()
-        warning.setVisible(False)
-        column.addWidget(warning)
-        self.capability_warnings[role] = warning
+            line.addWidget(control)
+        if role != "vision":
+            warning = components.StatusLabel("", "attention", wrap=True)
+            warning.dot.hide()
+            warning.setVisible(False)
+            column.addWidget(warning)
+            self.capability_warnings[role] = warning
         row = components.FormRow(title, value=holder)
         row.title_label.setFixedWidth(SETTING_LABEL_WIDTH)
         row.title_label.setWordWrap(True)
@@ -523,12 +541,45 @@ class ConnectionLibrary(QWidget):
             self.fill_selector(box, role)
         if hasattr(self.dialog, "vision_connection_box"):
             self.fill_selector(self.dialog.vision_connection_box, "vision")
-        for role in ("translation", "reviewer", "vision"):
+        for role in ("translation", "reviewer", "auxiliary", "vision"):
             self.update_level_selector(role)
+        if hasattr(self, "local_models_panel"):
+            self.local_models_panel.set_active_bindings(
+                self.profiles, self.roles, self.role_models)
         # C-45: keep the pinned footer button in sync after save/delete/refresh,
         # without waiting for a page switch.
         if hasattr(self.dialog, "sync_models_primary_button"):
             self.dialog.sync_models_primary_button()
+
+    def assign_local_model(self, service, model_id: str, role: str) -> bool:
+        """One-click create/reuse a local connection and assign *role* (#489)."""
+        from folith import local_models
+
+        old_profiles = list(self.profiles)
+        old_roles = dict(self.roles)
+        old_models = dict(self.role_models)
+        try:
+            profiles, roles, role_models, _profile = local_models.assign_local_model_role(
+                self.profiles, self.roles, self.role_models, service, model_id, role)
+        except ValueError as exc:
+            self.local_models_panel.show_feedback(str(exc), "error")
+            return False
+        self.profiles = profiles
+        self.roles = roles
+        self.role_models = role_models
+        if self.persist():
+            self.refresh()
+            role_label = dict(self.ROLES).get(role, role)
+            self.local_models_panel.show_feedback(
+                i18n.tr('已将 {v0} 设为{v1}连接（本地 · 0 费用）',
+                        v0=model_id, v1=i18n.tr(role_label)),
+                "done",
+            )
+            return True
+        self.profiles = old_profiles
+        self.roles = old_roles
+        self.role_models = old_models
+        return False
 
     def _show_all_connections(self):
         self._show_all = True
@@ -539,7 +590,7 @@ class ConnectionLibrary(QWidget):
             area.verticalScrollBar().setValue(0)
 
     def _connection_row(self, p):
-        """一行：圆点 · 名称 · 提供商 · 默认模型（+模型数）· 状态 · ⋯ 操作菜单。
+        """连接行：圆点 · 名称 · 可折行的模型摘要 · 状态 · ⋯ 操作菜单。
 
         #517：编辑 / 删除收进「⋯」，一行就够；折叠长列表后「用途」不必滚就能看见。
         """
@@ -560,6 +611,11 @@ class ConnectionLibrary(QWidget):
         if p.get("custom"):
             row.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
                           Qt.AlignmentFlag.AlignVCenter)
+        else:
+            from folith import local_models
+            if local_models.is_local_connection(p.get("provider", ""), p.get("base_url", "")):
+                row.addWidget(style.Chip(i18n.tr('本地 · 0 费用'), "muted"), 0,
+                              Qt.AlignmentFlag.AlignVCenter)
         models = list(dict.fromkeys([p["model"], *p.get("models", [])]))
         provider = i18n.tr('OpenAI 兼容') if p.get("custom") else i18n.tr_dynamic(p["provider"])
         detail = f"{provider} · {p['model']}"
@@ -571,7 +627,11 @@ class ConnectionLibrary(QWidget):
                         effort_settings.choices(p["provider"], p["model"])[1:]]
         if level_labels:
             detail += " · " + i18n.tr('思考：{v0}', v0=" / ".join(level_labels))
-        meta = style.ElideLabel(detail, mode=Qt.TextElideMode.ElideRight)
+        meta = QLabel(detail)
+        meta.setObjectName("connectionSummary")
+        meta.setTextFormat(Qt.TextFormat.PlainText)
+        meta.setWordWrap(True)
+        meta.setToolTip(detail)
         style.set_text_role(meta, "meta")
         row.addWidget(meta, 1, Qt.AlignmentFlag.AlignVCenter)
         state = components.StatusLabel(i18n.tr(self.STATE_TEXT.get(status["state"], "")), tone)
@@ -609,12 +669,15 @@ class ConnectionLibrary(QWidget):
         index = box.findData(self.roles.get(role, ""))
         box.setCurrentIndex(max(0, index))
         box.blockSignals(False)
-        self.roles[role] = str(box.currentData() or "")
+        selected_id = str(box.currentData() or "")
+        if selected_id or role != "auxiliary" or role in self.roles:
+            self.roles[role] = selected_id
         self.update_model_selector(role)
 
     def make_level_selector(self, role):
-        box = style.ComboBox()
+        box = _EffortComboBox()
         box.setMinimumContentsLength(10)
+        box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToContents)
         box.setAccessibleName(i18n.tr('{v0}的思考强度', v0=i18n.tr(connection_status.ROLE_LABELS[role])))
         box.currentIndexChanged.connect(lambda _i, r=role: self._set_level(r, box))
         self.level_selectors[role] = box
@@ -627,7 +690,7 @@ class ConnectionLibrary(QWidget):
     def _level_provider_model(self, role):
         profile = next((p for p in self.profiles if p["id"] == self.roles.get(role)), None)
         from folith.engine import effort_settings
-        if profile is None and role in effort_settings.INHERITING_ROLES:
+        if profile is None and role in (*effort_settings.INHERITING_ROLES, "auxiliary"):
             # No dedicated connection: the inherited level is expressed with
             # the translation model's own catalogue (U-11).
             profile = next((p for p in self.profiles
@@ -650,7 +713,7 @@ class ConnectionLibrary(QWidget):
         box.clear()
         # 没有显式选择时沿用翻译行：显示继承来的实际档位并标注出处（U-11）。
         inherited = ""
-        if not current and role in effort_settings.INHERITING_ROLES:
+        if not current and role in (*effort_settings.INHERITING_ROLES, "auxiliary"):
             inherited = effort_settings.effective_level(
                 self.dialog.config.connection_levels, role) or "service_default"
         for key, label in choices:
@@ -663,11 +726,14 @@ class ConnectionLibrary(QWidget):
         box.setCurrentIndex(index if index >= 0 else 0)
         box.blockSignals(False)
         box.setEnabled(bool(model))
-        from folith.engine import effort_settings
+        profile = next((p for p in self.profiles if p["id"] == self.roles.get(role)), None)
+        thinking_state = ((profile or {}).get("model_thinking") or {}).get(model, "")
         if not model or not effort_settings.choices(provider, model)[1:]:
             # #540 C-21：目录里没有这个模型 → 灰字「服务默认」不可选 + 专门说明。
             box.setEnabled(False)
             box.setToolTip(i18n.tr('这个模型没有已验证的思考档位'))
+        elif thinking_state == "unknown":
+            box.setToolTip(i18n.tr('思考能力未知：本地服务未声明该模型是否支持思考开关。'))
         elif effort_settings.cannot_switch(provider, model):
             box.setToolTip(i18n.tr('这个模型无法关闭思考；可在这里调整推理强度。'))
         else:

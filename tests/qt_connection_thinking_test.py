@@ -251,7 +251,7 @@ def test_thinking_levels_are_per_role_not_a_connection_switch(app, isolated):
     dialog = _dialog(app, profiles=[profile])
     lib = dialog.connection_library
     app.processEvents()
-    assert set(lib.level_selectors) == {"translation", "reviewer", "vision"}
+    assert set(lib.level_selectors) == {"translation", "reviewer", "auxiliary", "vision"}
     assert dialog.thinking_hint.isHidden(), "连接编辑器不再展示作用范围提示"
     # 视觉沿用翻译但可单独改
     from folith.engine import effort_settings

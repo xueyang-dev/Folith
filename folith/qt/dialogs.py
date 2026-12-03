@@ -294,6 +294,8 @@ class EngineDialog(QDialog):
         self._pinned_actions.setVisible(key == "models")
         if key == "models":
             self.sync_models_primary_button()
+            if hasattr(self, "connection_library") and hasattr(self.connection_library, "local_models_panel"):
+                self.connection_library.local_models_panel.ensure_detected()
         label = next(text for value, _icon, text in self.PAGES if value == key)
         self.setWindowTitle(i18n.tr(label))
         if key == "storage":
@@ -324,9 +326,17 @@ class EngineDialog(QDialog):
         area = screen.availableGeometry() if screen is not None else None
         # C-35：不再用 85% / 820 的猜测。窗口取内容所需高度，但不超过可用区域；
         # 超出时页面自己的 QScrollArea 滚动，标题和底栏固定。
-        from .dialog_fit import max_client_height
+        from .dialog_fit import MARGIN as _FIT_MARGIN, max_client_height
 
         max_height = max_client_height(self) if area is not None else 820
+        if self.isVisible() and area is not None and isinstance(page, QScrollArea):
+            # 窗口已显示且当前页自带滚动区时，向下伸展以不顶动顶边为上限（#533），
+            # 剩余高度由滚动区承接，避免切页时窗口整体往上跳。
+            frame = self.frameGeometry()
+            extra_h = max(0, frame.height() - self.geometry().height())
+            below_top = area.bottom() - frame.top() - _FIT_MARGIN + 1 - extra_h
+            if below_top >= 360:
+                max_height = min(max_height, below_top)
         target = max(360, min(wanted, max_height))
         from . import motion
 

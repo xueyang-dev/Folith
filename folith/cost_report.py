@@ -89,6 +89,17 @@ def read_model_calls(requests_paths: Iterable[Path]) -> List[Dict[str, Any]]:
     return calls
 
 
+def _all_local_calls(calls: List[Dict[str, Any]]) -> bool:
+    if not calls:
+        return False
+    from folith import local_models
+
+    return all(
+        local_models.is_local_connection(call.get("provider"), call.get("base_url"))
+        for call in calls
+    )
+
+
 def build_cost_report(calls: List[Dict[str, Any]], *, run_count: int = 0,
                       price_table: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Turn the trace's model_call events into a per-task cost report."""
@@ -133,6 +144,14 @@ def build_cost_report(calls: List[Dict[str, Any]], *, run_count: int = 0,
     }
     if price_table:
         report["pricing"] = _price_report(calls, price_table)
+    elif _all_local_calls(calls):
+        report["pricing"] = {
+            "available": True,
+            "reason": "local_model",
+            "currency": None,
+            "amount": 0.0,
+            "local": True,
+        }
     return report
 
 
