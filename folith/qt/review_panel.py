@@ -698,6 +698,9 @@ class ReviewPanel(QWidget):
         explain_layout.addWidget(self.explain_text, 1)
         explain_actions = QHBoxLayout()
         explain_actions.setContentsMargins(0, 0, 0, 0)
+        # Attach before filling: a sub-layout that is added after its widgets
+        # produces parentless (stale) wrappers on some Qt versions.
+        explain_layout.addLayout(explain_actions)
         self.explain_retry = button(i18n.tr('重试'), "refresh-cw")
         self.explain_retry.clicked.connect(self._explain_selected)
         self.explain_retry.setVisible(False)
@@ -707,7 +710,6 @@ class ReviewPanel(QWidget):
         explain_actions.addStretch(1)
         explain_actions.addWidget(self.explain_copy)
         explain_actions.addWidget(self.explain_retry)
-        explain_layout.addLayout(explain_actions)
         self.explain_area.setVisible(False)
         evidence_layout.addWidget(self.explain_area)
         evidence_layout.addWidget(self.audit_hint)
