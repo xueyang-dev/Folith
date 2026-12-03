@@ -110,7 +110,11 @@ def test_tool_buttons_use_the_control_surface_not_the_sunken_track(name):
     assert bodies, "toolbarButton has no rule"
     body = bodies[0]
     assert tokens["control-bg"] in body, body
-    assert tokens["border-hairline"] in body, body
+    # #765 dropped the standing hairline (a row of identical outlined capsules
+    # flattened the hierarchy) but kept the raised surface: F7's point is that a
+    # tool button is a small raised plate, not a sunken track.
+    assert "border: 1px solid transparent" in body, body
+    assert tokens["border-hairline"] not in body, body
     assert tokens["bg-surface-sunken"] not in body, body
 
 
