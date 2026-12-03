@@ -46,6 +46,7 @@ from .outline_panel import OutlinePanel, reason_text as outline_reason_text
 from .pdf_panel import PdfPanel
 from .qa_panel import QAPanel
 from .report_panel import ReportPanel
+from .concordance_panel import ConcordancePanel
 from .review_panel import ReviewPanel
 from .source_panel import SourcePanel
 from .terms_panel import TermsPanel
@@ -2765,6 +2766,21 @@ class WorkbenchView(QWidget):
         self.find_replace_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.find_replace_button.clicked.connect(self._request_find_replace)
         toolbar.addWidget(self.find_replace_button)
+        # 语料检索（#149）：绑定与提示同源 platform_ui，右侧左栏展开。
+        self.concordance_button = QToolButton()
+        self.concordance_button.setObjectName("toolbarButton")
+        self.concordance_button.setCheckable(True)
+        self.concordance_button.setText(i18n.tr('语料检索…'))
+        self.concordance_button.setIcon(icons.icon("search", 16, "text-secondary"))
+        self.concordance_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
+        self.concordance_button.setToolTip(
+            i18n.tr('在项目 TM 与任务中检索双语语料（{v0}）',
+                    v0=platform_ui.shortcut_text("concordance")))
+        self.concordance_button.clicked.connect(
+            lambda checked: self.set_concordance_open(checked))
+        toolbar.addWidget(self.concordance_button)
         # 术语：在左侧展开术语表（和 PDF 原页同一个位置、同样宽），不再是整页。
         # 原页不在这里另放按钮：检查器的「原位置」就是它的入口（⌘⌥P 照旧）。
         self.terms_button = QToolButton()
@@ -3611,6 +3627,18 @@ class WorkbenchView(QWidget):
         self.outline_panel.closeRequested.connect(lambda: self.set_outline_open(False))
         self.outline_panel.nodeActivated.connect(self._outline_node_activated)
         self.outline_panel.correctionRequested.connect(self._outline_correction)
+        # 语料检索（#149）：与其它左栏面板共用同一个位置与宽度动画。
+        self.concordance_panel = ConcordancePanel()
+        self.concordance_panel.closeRequested.connect(
+            lambda: self.set_concordance_open(False))
+        self.concordance_panel.insertRequested.connect(self._insert_into_target)
+        self.concordance_panel.navigateRequested.connect(
+            lambda _job, segment: self.show_segment_for_edit(segment))
+        self.concordance_side = QWidget()
+        concordance_layout = QVBoxLayout(self.concordance_side)
+        concordance_layout.setContentsMargins(0, theme_module.SPACE["sm"],
+                                              theme_module.SPACE["sm"], 0)
+        concordance_layout.addWidget(self.concordance_panel)
         # 左栏：原页与术语轮流占它（一个位置一个宽度）。`_source_open` 指左栏开着，
         # `_left_mode` 说开的是哪一个。
         self.left_stack = QStackedWidget()
@@ -3618,6 +3646,7 @@ class WorkbenchView(QWidget):
         self.left_stack.addWidget(self.source_panel)
         self.left_stack.addWidget(self.terms_side)
         self.left_stack.addWidget(self.outline_panel)
+        self.left_stack.addWidget(self.concordance_side)
         self.source_clip = components.ClippedWidget(self.left_stack, 400)
         self._source_open = False
         self._left_mode = "source"
@@ -3657,6 +3686,16 @@ class WorkbenchView(QWidget):
         # 让 Qt 改走快捷键分发（与 macOS 上 Command 抑制文本输入的效果一致）。
         self._source_shortcut_actions = (self.source_shortcut, self.outline_shortcut)
         self._install_source_shortcut_guards()
+        # 语料检索（#149）：F3 在编辑框里也要能用——同一个守卫机制，键帽与
+        # tooltip 都取 platform_ui 的唯一定义。
+        self._concordance_shortcut = QAction(i18n.tr('语料检索'), self)
+        self._concordance_shortcut.setShortcut(platform_ui.shortcut("concordance"))
+        self._concordance_shortcut.triggered.connect(
+            self._toggle_or_focus_concordance)
+        self.addAction(self._concordance_shortcut)
+        for field in (self.target_edit, self.inline_editor.source_view,
+                      self.segment_list, self.search_edit):
+            platform_ui.install_shortcut_guard(field, (self._concordance_shortcut,))
         # 检查与修复：从顶栏的盾牌图标下面展开的「凸」字下拉卡片（与运行记录同一种），
         # 不再挤占右栏、也不会自己弹出来挡住操作键（2026-10-16 第三轮试用反馈）。
         # 点外面或 Esc 收起；处理某一条（定位段落、预览）时卡片保持打开。
@@ -3768,6 +3807,10 @@ class WorkbenchView(QWidget):
         self.job_id = job_id
         self.config = config
         self._replace_state(state)
+        # 语料检索（#149）读的是这份快照；换任务会清掉上一任务的命中，避免
+        # 「定位到段」跳到不对的段落。
+        self.concordance_panel.set_context(
+            state=state, project_id=state.get("project_id"))
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
@@ -3901,6 +3944,8 @@ class WorkbenchView(QWidget):
         """
         self.job_id = job_id
         self._replace_state(state)
+        self.concordance_panel.set_context(
+            state=state, project_id=state.get("project_id"))
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._last_runtime = runtime or {}
@@ -4689,6 +4734,32 @@ class WorkbenchView(QWidget):
         """文档结构在工作台左侧展开 / 收起（#187）。"""
         self._set_left_panel("outline", bool(open_) and self._outline_available())
 
+    def concordance_open(self) -> bool:
+        return self._source_open and self._left_mode == "concordance"
+
+    def set_concordance_open(self, open_: bool) -> None:
+        """语料检索在工作台左侧展开 / 收起（#149）。"""
+        self._set_left_panel("concordance", bool(open_))
+        if open_:
+            self.concordance_panel.focus_search()
+
+    def _toggle_or_focus_concordance(self) -> None:
+        """F3：有选中的词就拿去检索（译文里选中→译文方向），否则打开/聚焦。"""
+        selected = ""
+        target_focused = self.target_edit.hasFocus()
+        if target_focused:
+            selected = self.target_edit.textCursor().selectedText().strip()
+        elif self.inline_editor.source_view.hasFocus():
+            selected = self.inline_editor.source_view.textCursor().selectedText().strip()
+        if not self.concordance_open():
+            self.set_concordance_open(True)
+        if selected:
+            self.concordance_panel.set_query(
+                selected, direction="target" if target_focused else "source")
+            self.concordance_panel.search()
+        else:
+            self.concordance_panel.focus_search()
+
     def _install_source_shortcut_guards(self) -> None:
         """Let Ctrl+Alt+P / Ctrl+Alt+O survive a focused text widget (#276).
 
@@ -4707,6 +4778,8 @@ class WorkbenchView(QWidget):
             return self._source_widget()
         if mode == "outline":
             return self.outline_panel
+        if mode == "concordance":
+            return self.concordance_side
         return self.terms_side
 
     def _set_left_panel(self, mode: str, open_: bool, *, remember: bool = True) -> None:
@@ -4743,6 +4816,7 @@ class WorkbenchView(QWidget):
     def _sync_left_buttons(self) -> None:
         self.terms_button.setChecked(self.terms_open())
         self.outline_button.setChecked(self.outline_open())
+        self.concordance_button.setChecked(self.concordance_open())
 
     def _save_outline_preference(self, open_: bool) -> None:
         """Panel open/closed is a client preference, never task data (#187)."""

@@ -415,3 +415,91 @@ def test_term_edit_dialog_collects_fields_and_requires_preferred(qapp):
     dialog.ok_button.click()
     assert dialog.result() != QDialog.DialogCode.Accepted
     assert not dialog.ok_button.isEnabled()
+
+
+# --- #761: two-row TermChip, no half-cut glyphs, unified action buttons ------
+
+LONG_TERM = {
+    "source": "Crown Colophon International Publishing Group",
+    "target": "皇冠版权页国际出版集团",
+    "status": "confirmed",
+}
+
+
+def _chip(term=None, count=3, width=300):
+    from folith.qt.segment_assist import TermChip
+
+    chip = TermChip(dict(term or LONG_TERM), count)
+    chip.resize(width, max(48, chip.sizeHint().height()))
+    return chip
+
+
+def test_a_long_term_elides_with_an_ellipsis_instead_of_being_cut_glyph_by_glyph(qapp):
+    """#761 acceptance: 30+ chars inside a 300 px inspector must not be cut mid-glyph."""
+    chip = _chip()
+    chip.show()
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    shown = chip.source_label.text()
+    full = chip.source_label.fullText()
+    assert full == LONG_TERM["source"], "the full text must survive for tooltip/a11y"
+    assert chip.width() <= 310, chip.width()
+    if len(shown) < len(full):
+        assert shown.endswith("…"), f"expected an ellipsis, got {shown!r}"
+        assert chip.source_label.toolTip() == full
+    # the accessible name carries the pair, so a screen reader never sees the elided form
+    assert LONG_TERM["source"] in chip.accessibleName()
+    assert LONG_TERM["target"] in chip.accessibleName()
+
+
+def test_the_chip_uses_two_rows(qapp):
+    chip = _chip()
+    outer = chip.layout()
+    assert outer is not None and outer.count() == 2, "row 1 = pair, row 2 = actions"
+
+
+def test_both_action_buttons_share_the_same_look(qapp):
+    """#761: 编辑 and 插入 must be the same kind of light icon button."""
+    chip = _chip()
+    assert chip.edit_button.objectName() == "termEdit"
+    assert chip.insert_button.objectName() == "termInsert"
+    for button in (chip.edit_button, chip.insert_button):
+        assert button.text() in ("✎", "↵")
+        assert button.accessibleName(), "each action needs an accessible name"
+    # the size/colour/hover live in the shared stylesheet rule (next test)
+
+
+def test_the_stylesheet_treats_both_buttons_identically(qapp):
+    """The rule that made them look different was #termEdit having no rule at all."""
+    import pathlib
+    import re
+    css = pathlib.Path("folith/qt/style.py").read_text(encoding="utf-8")
+    assert re.search(r"QToolButton#termEdit, QToolButton#termInsert \{", css), (
+        "the two buttons must share one rule, otherwise #termEdit falls back to the "
+        "default QToolButton chrome (the grey chip in the issue)")
+    assert re.search(r"QToolButton#termEdit:hover, QToolButton#termInsert:hover", css)
+
+
+def test_rtl_puts_the_source_on_the_right_and_the_arrow_points_left(qapp):
+    """#761: in RTL the pair must read 译名 ← 原文, i.e. the source starts on the right."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.segment_assist import TermChip
+
+    app = QApplication.instance()
+    previous = app.layoutDirection()
+    try:
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        chip = TermChip(dict(LONG_TERM), 3)
+        chip.resize(300, 90)
+        chip.show()
+        app.processEvents()
+        assert chip.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert chip.source_label.geometry().x() > chip.target_label.geometry().x(), (
+            "RTL: the source must start on the right, the target on the left")
+        assert chip.arrow_label.text() == "←", "the arrow must point at the target"
+        # Row 2 mirrors too: the count starts on the right.
+        assert chip.count_label.geometry().x() > chip.edit_button.geometry().x()
+        chip.close()
+    finally:
+        app.setLayoutDirection(previous)

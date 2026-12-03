@@ -53,8 +53,10 @@ def test_overview_reports_projection_counts(qapp):
     assert panel.overview.value("must") == "2"
     assert panel.overview.value("suggested") == "3"
     assert panel.overview.value("reference") == "1"
-    # triage off: never a fake 0 for a disabled capability
-    assert panel.overview.value("auto") == "未启用"
+    # triage off (#767): the cell folds away instead of printing a third
+    # 「未启用」; it never shows a fake 0 for a disabled capability either.
+    assert panel.overview.cell("auto").isVisible() is False
+    assert panel.overview.value("auto") != "0"
 
 
 def test_overview_auto_count_only_when_triage_on(qapp):
@@ -308,6 +310,10 @@ def test_evidence_toggle_can_reopen_wide_inspector_and_switch_narrow(qapp):
     panel.apply(_view(queue_items=[item], group_counts={"suggested": 1}))
     panel.show()
     qapp.processEvents()
+    # #767: an inspector with nothing but the title's own segment count starts
+    # folded, and the switch is how the user gets it back.
+    assert not panel.evidence_area.isVisible()
+    panel.evidence_toggle.click()
     assert panel.evidence_area.isVisible()
     panel.evidence_toggle.click()
     assert not panel.evidence_area.isVisible()

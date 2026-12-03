@@ -711,7 +711,9 @@ QListWidget#reviewQueue {{ background: transparent; border: none;
 QListWidget#reviewQueue::item {{ border-radius: 0; padding: 4px 12px; }}
 QListWidget#reviewQueue::item:selected {{ background: {t['qa-selected']};
     color: {t['text-primary']}; }}
-QListWidget#reviewQueue:focus {{ border: 1px solid {t['qa-focus']}; }}
+/* #767：整列都套一圈粗蓝框，会让人以为"整列被选中"。焦点提示保留，但只在
+   列表本身需要键盘焦点时才用一条浅色内描边，选中行的高亮仍然是主角。 */
+QListWidget#reviewQueue:focus {{ border: 1px solid {t['qa-hover']}; }}
 /* 决策工作台：分组标题是一行轻量的分节标题，不是一排大按钮——扁平、左对齐、
    只在悬停时给极浅底色，让左栏读起来像一份队列而不是一排控件。 */
 QPushButton#reviewGroupHeader {{
@@ -796,12 +798,18 @@ QLabel#termSource {{ color: {t['text-primary']}; }}
 QLabel#termArrow {{ color: {t['text-muted']}; }}
 QLabel#termTarget {{ color: {t['text-primary']}; font-weight: 600; }}
 QLabel#termCount {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-QToolButton#termInsert {{
+/* #761: 编辑与插入是同一类轻量图标按钮，尺寸、底色、边框、hover 完全一致；
+   以前 #termEdit 没有规则，落回 QToolButton 默认样式，于是留下灰底边框。 */
+QToolButton#termEdit, QToolButton#termInsert {{
     background: transparent; border: none; border-radius: {r['sm']}px;
     color: {t['accent']}; font-weight: 700; min-width: 22px; min-height: 20px; padding: 0;
 }}
-QToolButton#termInsert:hover {{ background: {t['bg-hover']}; }}
-QToolButton#termInsert:disabled {{ color: {t['text-muted']}; }}
+QToolButton#termEdit:hover, QToolButton#termInsert:hover {{
+    background: {t['bg-hover']};
+}}
+QToolButton#termEdit:disabled, QToolButton#termInsert:disabled {{
+    color: {t['text-muted']};
+}}
 QLabel#termMissing {{ color: {t['warning']}; font-size: {f['caption']}px; }}
 /* 全文定位条：「Pixie · 第 3 / 12 处 ↑ ↓ ✕」 */
 QFrame#termFocusBar {{
