@@ -7245,7 +7245,7 @@ class WorkbenchView(QWidget):
         """
         if not text or self._active_position < 0:
             return
-        if not self.target_edit.isVisible() or not self.target_edit.isVisibleTo(self):
+        if self.current_page_id() != "translate":
             return
         if adapter.segment_is_readonly(self._state, self._current_index):
             return
