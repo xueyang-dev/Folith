@@ -243,6 +243,8 @@ class _WorkbenchPollMixin:
         job_id = self._current_job_id
         if not job_id:
             return
+        if self._open_request is not None:
+            return  # The open worker is already building these projections.
         if self._state_load_in_flight:
             # A read (feed suffix, whole state or slow projection) is running.
             # Remember the request so it is re-issued the moment that read
@@ -280,23 +282,32 @@ class _WorkbenchPollMixin:
         if not state:
             return False
         try:
-            feed = _window_module().adapter.new_delta_feed(job_id)
-            model = _window_module().adapter.new_workbench_model()
-            drafts = _window_module().adapter.load_drafts(job_id)
-            _window_module().adapter.reset_workbench_model(model, state, drafts)
-            cursor = int(state.get("journal_cursor") or 0)
-            feed.start(cursor_seq=cursor)
+            payload = self._prepare_delta_open(job_id, state)
         except Exception as exc:  # noqa: BLE001 - the legacy path must keep working
             self._log(f"workbench delta disabled for {job_id}: {type(exc).__name__}: {exc}")
             self._delta_legacy_job = job_id
             return False
+        self._install_delta_open(job_id, payload)
+        return True
+
+    @staticmethod
+    def _prepare_delta_open(job_id: str, state: dict):
+        adapter = _window_module().adapter
+        feed = adapter.new_delta_feed(job_id)
+        model = adapter.new_workbench_model()
+        adapter.reset_workbench_model(model, state, adapter.load_drafts(job_id))
+        cursor = int(state.get("journal_cursor") or 0)
+        feed.start(cursor_seq=cursor)
+        return feed, model, cursor
+
+    def _install_delta_open(self, job_id: str, payload) -> None:
+        feed, model, cursor = payload
         self._delta_feed = feed
         self._delta_model = model
         self._delta_job_id = job_id
         self._delta_applied_seq = cursor
         self._delta_first_poll = True
         self._delta_projection_at = time.monotonic()
-        return True
 
     def _drop_delta_state(self) -> None:
         """Forget the incremental state; the next tick rebuilds from a full load."""
@@ -347,7 +358,7 @@ class _WorkbenchPollMixin:
 
         def done(payload) -> None:
             self._state_load_in_flight = False
-            if (job_id != self._current_job_id or self._opening_job_id
+            if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted or self._delta_feed is not feed):
                 return
             result, runtime, drafts = payload
@@ -511,7 +522,7 @@ class _WorkbenchPollMixin:
         def done(payload) -> None:
             self._delta_projection_in_flight = False
             self._state_load_in_flight = False
-            if (job_id != self._current_job_id or self._opening_job_id
+            if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted or payload is None):
                 return
             state, models, signature = payload
@@ -597,7 +608,7 @@ class _WorkbenchPollMixin:
 
         def done(payload) -> None:
             self._state_load_in_flight = False
-            if (job_id != self._current_job_id or self._opening_job_id
+            if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted):
                 return
             # An explicit refresh/edit can finish while this background read is

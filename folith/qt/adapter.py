@@ -2666,7 +2666,8 @@ def activity_events(job_id: str, limit: int = 200) -> list[dict]:
 
 
 def workbench_models(job_id: str, state: dict, *,
-                     count_occurrences: bool = False) -> dict:
+                     count_occurrences: bool = False,
+                     rows: list[SegmentRow] | None = None) -> dict:
     """The derived, read-only projections the workbench renders.
 
     Every one of these walks the whole document: the word count, the follow-up
@@ -2688,8 +2689,8 @@ def workbench_models(job_id: str, state: dict, *,
     """
     from folith import word_count as _word_count
 
-    rows = segment_rows(job_id, state)
-    models: dict = {"rows": rows}
+    rows = segment_rows(job_id, state) if rows is None else rows
+    models: dict = {"rows": rows, "activity_signature": activity_signature(job_id)}
     for name, build in (
             ("word_count", lambda: _word_count.document_count(rows)),
             ("runtime", lambda: runtime_view(job_id, state)),

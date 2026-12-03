@@ -318,6 +318,7 @@
   "任务状态与自动保存": "Task state and autosave",
   "任务自己的术语表不会变；已翻译的部分不会被改动": "The tasks' own glossaries stay as they are; translated text is not changed.",
   "任务详情": "Task details",
+  "任务详情暂未载入，将自动重试。": "Task details have not loaded yet. Retrying automatically.",
   "任务运行时不能更改数据位置。": "The data location cannot be changed while a task is running.",
   "任务还没有分段信息。": "The task has no segmentation yet.",
   "任务还没有开始：这里的范围来自本地读取的原文结构。现在排除的内容在开始翻译时生效，不产生任何模型调用；开始后也能在这里恢复。": "The task has not started yet: the scope here comes from the source structure read locally. What you exclude now takes effect when the translation starts and triggers no model calls; it can also be restored here afterwards.",

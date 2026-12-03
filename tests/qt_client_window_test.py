@@ -3942,7 +3942,7 @@ def test_exit_closes_an_open_settings_window(client, monkeypatch):
 class _HeldRunner:
     """Hold operation callbacks; background maintenance keeps running.
 
-    ``open-job`` and the incremental poll reads (``poll-*``) belong to the
+    Navigation reads and incremental poll reads (``poll-*``) belong to the
     window's own machinery (A1): they must keep running so the workbench
     settles, and they are not "operations" the tests below are counting.  Only
     real user operations are held for inspection.
@@ -3953,7 +3953,8 @@ class _HeldRunner:
         self.navigation_submit = navigation_submit
 
     def submit(self, fn, *args, on_done=None, on_error=None, label="", **kwargs):
-        if label == "open-job" or str(label).startswith("poll"):
+        if label in ("open-job", "open-job-projections", "outline-mapping") \
+                or str(label).startswith("poll"):
             return self.navigation_submit(fn, *args, on_done=on_done, on_error=on_error,
                                           label=label, **kwargs)
         self.calls.append({"fn": fn, "args": args, "kwargs": kwargs,
@@ -4636,6 +4637,46 @@ def test_latest_open_request_wins_when_an_earlier_read_finishes_late(client, mon
         release.set()
 
 
+def test_open_editor_before_projections_and_discard_late_hydration(client, monkeypatch):
+    import threading
+
+    window, adapter, app = client["window"], client["adapter"], client["app"]
+    first, second = _two_jobs(client)
+    entered, release, exited = threading.Event(), threading.Event(), threading.Event()
+    original = adapter.delivery_preview
+
+    def blocked(job_id, *args, **kwargs):
+        if job_id != first:
+            return original(job_id, *args, **kwargs)
+        entered.set()
+        try:
+            assert release.wait(10)
+            return original(job_id, *args, **kwargs)
+        finally:
+            exited.set()
+
+    monkeypatch.setattr(adapter, "delivery_preview", blocked)
+    completed = []
+    try:
+        window.open_job(first, after_open=lambda: completed.append(first))
+        assert _pump(app, 5, entered.is_set)
+        assert window.stack.currentWidget() is window.workbench
+        assert window.workbench.isEnabled()
+        assert window.workbench.select_segment(0)
+        assert not window._loading_overlay.isVisible()
+        assert window.workbench._projections_loading
+        assert not window.workbench.deliver_button.isEnabled()
+        window.open_job(second, after_open=lambda: completed.append(second))
+        assert _pump(app, 10, lambda: completed == [second])
+        release.set()
+        assert _pump(app, 10, lambda: exited.is_set() and not window.runner.busy)
+        assert window.workbench.job_id == second
+        assert not window.workbench._projections_loading
+        assert completed == [second]
+    finally:
+        release.set()
+
+
 def test_loading_progress_advances_on_completed_read_phases(client, monkeypatch):
     import threading
     window, adapter, app = client['window'], client['adapter'], client['app']
@@ -4653,7 +4694,7 @@ def test_loading_progress_advances_on_completed_read_phases(client, monkeypatch)
         window.open_job(job)
         assert _pump(app, 5, lambda: entered.is_set() and
                      window._loading_overlay._track.value() == 1)
-        assert window._loading_overlay._track.maximum() == 5
+        assert window._loading_overlay._track.maximum() == 3
         release.set()
         assert _pump(app, 10, lambda: not window._opening_job_id)
         assert window.workbench.job_id == job
