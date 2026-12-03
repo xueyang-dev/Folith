@@ -263,13 +263,23 @@ def test_stage_hint_does_not_impose_its_preferred_width(qapp):
 
     assert review.hint() == "1 段未完成"
     assert "1 段未完成" in review.accessibleName()
-    assert review.minimumSizeHint().width() < review.sizeHint().width()
+    with_hint = review._size_hint(show_hint=True).width()
+    without_hint = review.minimumSizeHint().width()
+    assert without_hint < with_hint
 
     bar.resize(bar.minimumSizeHint().width(), bar.minimumSizeHint().height())
     bar.show()
     qapp.processEvents()
-    assert review.width() < review.sizeHint().width(), \
-        "步骤条压缩时应让状态提示退到无障碍名称，而不是继续撑宽工具栏"
+    # B-134：压缩后尺寸与绘制同步——不再画提示，sizeHint 也收紧到无提示的宽度，
+    # 控件宽度贴着无提示宽度（而不是继续按「含提示」的宽度占位、右侧留一片空底）。
+    assert review.hint_visible_at(review.width()) is False, \
+        "空间不够时不该画状态提示"
+    assert review.width() <= without_hint + 1, \
+        "步骤条压缩后不该继续按含提示的宽度占位（会留下空白胶囊）"
+    # 松开窗口后提示重新出现。
+    bar.resize(bar.sizeHint().width() + 200, bar.sizeHint().height())
+    qapp.processEvents()
+    assert review.hint_visible_at(review.width()) is True
     bar.close()
 
 
@@ -319,3 +329,96 @@ def test_side_entries_hide_before_the_task_starts(qapp):
     assert not bar.more_button.isHidden()
     bar.set_more_pages([])
     assert bar.more_button.isHidden(), "菜单里什么都没有时，更多整个收起"
+
+
+# --------------------------------------------------- B-134：三处口径一致 ----
+
+def test_qa_phase_moves_the_highlight_to_review_and_uses_the_same_denominator():
+    """B-134：已译 100% 且正在检查第 111 批时，三处口径一致。
+
+    构造「已译 100%、检查第 111 批」的状态：翻译一步已完成、审校一步高亮为当前，
+    ``stage_headline`` 给出的阶段是「审校 / 译后检查进行中」，百分比用**这一阶段**
+    的批次分母（而不是把「已译 100%」和「检查第 N 批」并排摆着）。步骤条、进度卡
+    标题、底栏都读同一个 ``stage_headline``，所以口径天然一致。
+    """
+    state = {"p2_done": True, "pairs": [{"target": "a"}] * 100}
+    runtime = {
+        "status": "running",
+        "operation_id": "translation_qa",
+        "stage_progress": {"completed": 111, "total": 111, "unit": "批次"},
+    }
+    view = stage.stage_view(started=True, runtime=runtime, state=state,
+                            review={}, delivery={})
+    steps = _steps(view)
+    # 步骤条：翻译已完成、审校高亮为当前（不再停在翻译）。
+    assert steps["translate"]["state"] == stage.DONE
+    assert steps["review"]["state"] == stage.CURRENT
+    assert view["current"] == stage.REVIEW
+    # 进度卡标题 / 百分比：阶段是「译后检查进行中」，分母是本阶段的批次。
+    headline = view["headline"]
+    assert headline["stage"] == stage.REVIEW
+    assert headline["label_key"] == "译后检查进行中"
+    assert headline["percent"] == 100  # 111/111 批次
+
+
+def test_translation_phase_uses_its_own_batch_denominator():
+    state = {"p2_done": False}
+    runtime = {"status": "running", "operation_id": "translation_generation",
+               "stage_progress": {"completed": 2, "total": 8, "unit": "批次"}}
+    view = stage.stage_view(started=True, runtime=runtime, state=state,
+                            review={}, delivery={})
+    assert _steps(view)["translate"]["state"] == stage.CURRENT
+    assert view["headline"]["stage"] == stage.TRANSLATE
+    assert view["headline"]["label_key"] == "翻译进行中"
+    assert view["headline"]["percent"] == 25  # 2/8 批次
+
+
+def test_qa_headline_percent_matches_the_card_and_footer_source():
+    """三处（步骤条 / 进度卡 / 底栏）都从 ``stage_headline`` 取阶段与百分比。"""
+    runtime = {"status": "running", "operation_id": "translation_review",
+               "stage_progress": {"completed": 3, "total": 6, "unit": "批次"}}
+    headline = stage.stage_headline(runtime=runtime, state={"p2_done": True})
+    # 底栏与进度卡用的是同一个 dict；这里断言它与步骤条 current 描述的阶段一致。
+    assert headline["stage"] == stage.REVIEW and headline["percent"] == 50
+    view = stage.stage_view(started=True, runtime=runtime,
+                            state={"p2_done": True, "pairs": [{}]},
+                            review={}, delivery={})
+    assert view["current"] == stage.REVIEW
+    assert view["headline"]["percent"] == headline["percent"]
+
+
+# --------------------------------------------------- B-134：胶囊贴合文字 ----
+
+def _capsule_width(button):
+    """按 paintEvent 同一套算法算出高亮底框的宽度（贴住实际绘制内容）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFontMetrics
+    label_font, hint_font = button._fonts()
+    show_hint = button.hint_visible_at(button.width())
+    hint_w = (QFontMetrics(hint_font).horizontalAdvance(button._hint) + 2) if show_hint else 0
+    cursor = 13.0
+    if button._has_marker():
+        cursor += button.MARKER + 5
+    limit = max(0, int(button.width() - cursor - 13))
+    lm = QFontMetrics(label_font)
+    label_text = (lm.elidedText(button._label, Qt.TextElideMode.ElideRight, limit)
+                  if limit > 0 else "")
+    label_w = min(limit, lm.horizontalAdvance(label_text) + 2)
+    content = label_w + (6 + hint_w if show_hint else 0)
+    return content + 13  # 两侧各 13 内边距
+
+
+def test_narrow_capsule_hugs_the_text_without_a_gutter(qapp):
+    """B-134：比带 hint 宽度略窄时，高亮胶囊贴合实际文字，不留大片空白。"""
+    bar = _bar(qapp, stage.stage_view(
+        started=True, runtime={"status": "completed"},
+        state={"p2_done": True, "pairs": [{}]}, review=_review(), delivery={}))
+    translate = bar.steps["translate"]
+    with_hint = translate._size_hint(show_hint=True).width()
+    # 分配一个只比含 hint 宽度小几像素的宽度。
+    translate.resize(with_hint - 4, translate.height())
+    # 不该画提示（放不下），胶囊宽度应贴合「标签 + 内边距」，远小于控件宽度。
+    capsule = _capsule_width(translate)
+    assert translate.hint_visible_at(translate.width()) is False
+    assert capsule <= translate.width() + 1
+    assert capsule < with_hint - 4, "窄窗下不该按含 hint 的宽度画出大段空底"

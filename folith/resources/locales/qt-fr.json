@@ -2476,6 +2476,7 @@
   "译名": "Traduction",
   "译名不一致 · {v0}": "Nom incohérent · {v0}",
   "译名不一致 · {v0} 个名字": "Noms incohérents · {v0} noms",
+  "译后检查进行中": "Vérification post-traduction en cours",
   "译后自动审校": "Révision automatique après traduction",
   "译审同源时审校只是自查；换一个模型能降低同一模型自我确认的风险，代价是更慢、需要额外的额度。": "Lorsque le même modèle traduit et révise, la révision n'est qu'une auto-vérification ; utiliser un modèle différent réduit le risque d'auto-confirmation, au détriment de la vitesse et d'un quota supplémentaire.",
   "译文": "Traduction",

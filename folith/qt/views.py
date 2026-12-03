@@ -2284,7 +2284,7 @@ def _active_run_minutes(job_id: str, raw: dict) -> int | None:
 
 def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
                     total: int, unit: str, now: float | None = None,
-                    job_id: str = "") -> tuple[str, str]:
+                    job_id: str = "", stage_title: str = "") -> tuple[str, str]:
     """(tone, line) for the run status group: colour and the words that say the same.
 
     Tones: running / waiting (model call in flight) / retrying / stalled / failed /
@@ -2294,6 +2294,11 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     ``job_id`` is optional: with it, a finished run's active work time (#320) is
     preferred over the ``started_at`` → ``finished_at`` difference; when no active
     record exists the old wall-clock wording is kept unchanged.
+
+    ``stage_title`` (B-134): the phase label from :func:`stage.stage_headline`
+    ("翻译进行中" / "译后检查进行中").  While a run is in flight the line starts
+    with it so "翻译" and "译后检查 / 审校" are never conflated — that title, the
+    step bar highlight and the footer percentage all come from the same source.
     """
     now = time.time() if now is None else now
     status = str(runtime.get("status") or "")
@@ -2325,8 +2330,19 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
         return "paused", note or i18n.tr('已暂停')
     if not running:
         return "idle", note
+
+    def _titled(message: str) -> str:
+        """运行中的行：阶段标题在前，具体进展在后（B-134 口径唯一的标题来源）。"""
+        title = stage_title  # already translated by stage_headline
+        body = str(message or "").strip()
+        if title and body and body != title:
+            return f"{title} · {body}"
+        return title or body
+
+    if operation == "translation_generation" and latest:
+        return "running", _titled(latest)
     if "retry" in operation:
-        return "retrying", latest or note
+        return "retrying", _titled(latest or note)
     if last_progress and now - last_progress > _STALL_AFTER_S:
         minutes = int((now - last_progress) // 60)
         stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=max(2, minutes))
@@ -2334,8 +2350,8 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
         return "stalled", " · ".join(p for p in (stalled, latest) if p)
     if waiting_since and (not last_progress or waiting_since >= last_progress):
         seconds = int(max(0, now - waiting_since))
-        return "waiting", i18n.tr('正在等待模型响应 · {v0} 秒', v0=seconds)
-    return "running", latest or note
+        return "waiting", _titled(i18n.tr('正在等待模型响应 · {v0} 秒', v0=seconds))
+    return "running", _titled(latest or note)
 
 
 from .status_widgets import (CheckStatusButton, ClickableLabel,
@@ -5998,7 +6014,20 @@ class WorkbenchView(QWidget):
             self.word_bar.setVisible(False)
             return
         self.word_bar.setVisible(True)
-        self.word_total_label.setText(i18n.tr(
+        # B-134：底栏在运行期把当前阶段写出来，和步骤条 / 进度卡同源，避免出现
+        # 「底栏已译 100% · 顶栏还在翻某一批」读起来像自相矛盾。阶段文案来自
+        # ``stage.stage_headline``；没有运行中阶段时退回原来的四项统计。
+        stage_prefix = ""
+        runtime = self._last_runtime or {}
+        if str(runtime.get("status") or "") in RUNNING_STATUSES:
+            headline = stage_model.stage_headline(
+                runtime=runtime, state=self._state or {},
+                stage_progress=runtime.get("stage_progress") or {})
+            if headline.get("percent") is not None:
+                stage_prefix = i18n.tr(
+                    '{v0} · {v1}%', v0=str(headline["label_key"]),
+                    v1=headline["percent"]) + " · "
+        self.word_total_label.setText(stage_prefix + i18n.tr(
             '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
             v0=f"{count.total.words:,}", v1=count.percent(count.translated),
             v2=count.percent(count.reviewed)))
@@ -6117,11 +6146,24 @@ class WorkbenchView(QWidget):
         # 翻译运行期间进度条整段是空的、最后一下跳到满——不可信。
         stage_progress = runtime.get("stage_progress") or {}
         self.progress.set_stage((self.job_id, (runtime.get("runtime") or {}).get("stage")))
+        unit_total = int(runtime.get("progress_total") or 0)
         completed = int(runtime.get("progress_completed") or 0)
-        total = int(runtime.get("progress_total") or 0)
+        total = unit_total
         if not total:
             total = int(stage_progress.get("total") or 0)
             completed = int(stage_progress.get("completed") or 0)
+        # B-134：进度卡的阶段标题、百分比与步骤条同源（stage.stage_headline）。
+        # 译后检查 / 审校阶段用「同一阶段」的分母（批次数），不再把「已译 100%」
+        # 与「检查第 N 批」并排摆着自相矛盾。单位进度（学术写作）仍优先——与
+        # 既有契约一致：有 progress_completed/total 时用它，批次只是翻译阶段的补充。
+        headline = stage_model.stage_headline(runtime=runtime, state=self._state or {},
+                                              stage_progress=stage_progress)
+        stage_title = str(headline.get("label_key") or "")
+        if running and not unit_total and headline.get("percent") is not None \
+                and total and headline.get("stage") == stage_model.TRANSLATE:
+            # 翻译阶段且没有单位进度：进度条用批次数，与标题的百分比一致。
+            completed = int(stage_progress.get("completed") or completed)
+            total = int(stage_progress.get("total") or total)
         if total:
             self.progress.setRange(0, total)
             self.progress.setValue(min(completed, total))
@@ -6135,7 +6177,8 @@ class WorkbenchView(QWidget):
         tone, line = run_status_view(runtime, note=note, running=running,
                                      completed=completed, total=total,
                                      unit=str(stage_progress.get("unit") or ""),
-                                     job_id=str(getattr(self, "job_id", "") or ""))
+                                     job_id=str(getattr(self, "job_id", "") or ""),
+                                     stage_title=stage_title)
         # F2：这一次运行跑完了，不等于这个任务做完了。只要交付门禁还挂着未解决的
         # 阻断项，页头就不能说「已完成」——它与交付页、审校步骤条必须同一个数。
         blocking = self.blocking_items()

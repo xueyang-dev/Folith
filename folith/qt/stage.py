@@ -43,14 +43,85 @@ def _step(step_id: str, state: str, hint: str = "") -> dict:
             "state": state, "hint": hint}
 
 
-def _translate_step(translated: bool, runtime: Mapping, state: Mapping) -> dict:
+#: 运行阶段里「翻译」之外的子步骤：译后确定性检查、独立审校、全书一致性终检。
+#: B-134：这些阶段的进度不再冒充「翻译 N%」——步骤条高亮应落在「审校」，进度卡
+#: 标题写明当前阶段，分母用**同一阶段**的批次，而不是把「已译 100%」与「检查第
+#: 111 批」并排摆着自相矛盾。
+_QA_PHASES = frozenset({
+    "translation_qa", "translation_review", "translation_repair",
+    "final_review",
+})
+
+
+def runtime_phase(runtime: Mapping | None) -> str:
+    """当前运行所处的子阶段 id（``translation_generation`` / ``translation_qa`` …）。
+
+    这些 id 由核心的 ``_translation_runtime`` 写进 ``operation_id`` / ``phase``。
+    取不到就返回空串（当作「没有可区分的阶段」）。
+    """
+    runtime = runtime or {}
+    raw = runtime.get("runtime") if isinstance(runtime.get("runtime"), Mapping) else runtime
+    for source in (runtime, raw):
+        if not isinstance(source, Mapping):
+            continue
+        for key in ("operation_id", "phase", "operation"):
+            value = str(source.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def stage_headline(*, runtime: Mapping | None, state: Mapping | None,
+                   stage_progress: Mapping | None = None) -> dict:
+    """B-134：运行期「当前阶段」的**唯一口径**，供进度卡标题与百分比使用。
+
+    Returned ``label_key`` is the **already-translated** phase label (via
+    ``i18n.tr`` literals so every catalog sees it); ``stage`` and ``percent``
+    let the step bar, the progress card and the footer share one number.
+    """
+    runtime = runtime or {}
+    state = state or {}
+    stage_progress = stage_progress if stage_progress is not None else (
+        runtime.get("stage_progress") or {})
+    phase = runtime_phase(runtime)
+    translated = bool(state.get("p2_done"))
+    total = _count(stage_progress.get("total"))
+    completed = _count(stage_progress.get("completed"))
+    unit = str(stage_progress.get("unit") or "")
+    if phase in _QA_PHASES:
+        stage = REVIEW
+    elif phase in {"translation_generation", "context_build"}:
+        stage = TRANSLATE
+    elif phase in {"state_commit", "state_commit_done"}:
+        # 提交阶段仍属于这一批的翻译收尾：高亮留在翻译，别提前跳到审校。
+        stage = TRANSLATE
+    else:
+        stage = REVIEW if translated else TRANSLATE
+    percent = None
+    if total and unit == "批次":
+        percent = int(round(100 * min(completed, total) / total))
+    elif stage == TRANSLATE and translated:
+        # 已译完：翻译阶段就是 100%（分母与翻译阶段一致）。
+        percent = 100
+    label = i18n.tr("译后检查进行中") if stage == REVIEW else i18n.tr("翻译进行中")
+    return {"stage": stage, "label_key": label, "percent": percent}
+
+
+def _translate_step(translated: bool, runtime: Mapping, state: Mapping,
+                    *, qa_running: bool = False) -> dict:
     status = str(runtime.get("status") or "")
     pairs = len(state.get("pairs") or [])
     if translated:
+        # B-134：已译完但仍在译后检查 / 审校时，翻译这一步保持 DONE、hint 说已译
+        # 段数；高亮交给审校一步（见 ``stage_view`` 的 ``qa_running``）。
         return _step(TRANSLATE, DONE, i18n.tr("{v0} 段", v0=pairs) if pairs else "")
     # 步骤条只说「已译 / 总」段数：批次是内部概念，识别页数等细节在运行状态那一行
     # 与运行记录里（acceptance-feedback 第 5 条第 5 点）。学术写作阶段由核心给出
     # 自己的单位进度，照用。
+    # B-134：只有**当前真的在翻译**时才说 ATTENTION（失败）/CURRENT（进行中）；
+    # 译后检查阶段翻译本身已不是「当前步」，交给 stage_view 让审校亮起。
+    if qa_running:
+        return _step(TRANSLATE, DONE, i18n.tr("{v0} 段", v0=pairs) if pairs else "")
     total, done = _count(runtime.get("progress_total")), _count(runtime.get("progress_completed"))
     if total:
         hint = i18n.tr("{v0}/{v1} {v2}", v0=done, v1=total, v2=i18n.tr("段"))
@@ -171,16 +242,31 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
         return {"steps": steps, "current": PREPARE, "action": None}
 
     translated = bool(state.get("p2_done"))
+    running = str(runtime.get("status") or "") in _RUNNING
+    # B-134：译后检查 / 独立审校 / 全书终检这几个子阶段，步骤条高亮要落到「审校」，
+    # 翻译一步保持「已完成」。判定只看运行阶段与「翻译是否已经跑完」，不改业务状态。
+    phase = runtime_phase(runtime)
+    qa_running = running and translated and (
+        phase in _QA_PHASES
+        or (not phase and translated))
 
-    translate = _translate_step(translated, runtime, state)
+    translate = _translate_step(translated, runtime, state, qa_running=qa_running)
     if terms_blocked and not translated:
         translate = _step(TRANSLATE, ATTENTION, i18n.tr("待确认术语"))
     review_step, review_ok = _review_step(translated, review, blocking)
     deliver = _deliver_step(translated, review_ok, delivery, blocking)
+    if qa_running:
+        # 正在译后检查 / 审校：审校一步亮成「当前」，即便审校投影还没给出可审段数。
+        # 已经 ATTENTION（有未完成段）时保留那个更强的告警态。
+        if review_step["state"] not in (ATTENTION, DONE):
+            review_step = {**review_step, "state": CURRENT}
     steps = [prepare, translate, review_step, deliver]
 
     current = next((s["id"] for s in steps if s["state"] in (CURRENT, ATTENTION)),
                    DELIVER)
-    running = str(runtime.get("status") or "") in _RUNNING
+    # B-134：运行期进度卡的阶段标题与百分比和步骤条同源（一处算、三处用）。
+    headline = stage_headline(runtime=runtime, state=state)
     return {"steps": steps, "current": current,
+            "headline": headline,
+            "running": running,
             "action": None if running else _action(review, delivery, current)}
