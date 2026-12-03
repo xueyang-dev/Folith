@@ -21,6 +21,14 @@ def picker_filters(source_suffixes):
             i18n.tr("双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual))
 
 
+def bilingual_filter() -> str:
+    """Translated file-dialog filter for the bilingual-import entry (#526)."""
+    from . import i18n
+
+    bilingual = " ".join(f"*{item}" for item in sorted(BILINGUAL_SUFFIXES))
+    return i18n.tr("双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual)
+
+
 def import_file(path: str, *, project_id: str | None = None) -> dict:
     source = Path(path).expanduser()
     if source.stat().st_size > adapter.MAX_SOURCE_BYTES:
@@ -44,3 +52,14 @@ def import_files(paths: list[str], *, project_id: str | None = None) -> list[dic
 
 def export_file(job_id: str, destination: str, *, write_targets: bool = False) -> dict:
     return adapter.core.export_xliff_task(job_id, destination, write_targets=write_targets)
+
+
+def export_any_file(job_id: str, destination: str) -> dict:
+    """#526: export any task as a fresh XLIFF 1.2 file (generated, not original).
+
+    Unlike :func:`export_file` this works for DOCX/EPUB/PDF/TXT/MD tasks: it
+    serialises the task's current translation state through ``xliff_writer``.
+    """
+    from folith import xliff_writer
+
+    return xliff_writer.export_task(job_id, destination)
