@@ -1645,7 +1645,6 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     the translator), sends only the whitelisted packet, and returns a result the
     panel renders.  Nothing here writes job state: no decision, no resolution.
     """
-    from . import i18n
     from folith.qt import ai_explain
 
     # Validate the connection that is actually used for the explanation — the
@@ -1656,8 +1655,6 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     problem = _review_role_problem(config, provider, key, model, base)
     if problem:
         raise AdapterError(problem)
-    if ai_explain.privacy_mode_blocks("review_explain", provider=provider, base_url=base):
-        return {"ok": False, "error": i18n.tr("隐私模式已开启"), "cached": False}
     state = core.load_job_state(job_id) or {}
     packet = ai_explain.build_packet(
         item,

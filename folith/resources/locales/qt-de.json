@@ -2856,6 +2856,7 @@
   "随包 / 本机工具探测结果": "Ergebnisse der Erkennung mitgelieferter / lokaler Werkzeuge",
   "隐私模式": "Datenschutzmodus",
   "隐私模式 · 仅本机": "Datenschutz · Nur lokal",
+  "隐私模式下，AI 解读只允许连接本机模型。": "Im Datenschutzmodus kann die KI-Erklärung nur lokale Modelle verwenden.",
   "隐私模式已开启": "Der Datenschutzmodus ist aktiv",
   "隐私模式已开启，已拦截外链访问。": "Datenschutzmodus aktiv; externer Link blockiert.",
   "隐私模式已拦截更新下载。": "Update-Download durch Datenschutzmodus blockiert.",

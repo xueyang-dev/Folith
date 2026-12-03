@@ -12,7 +12,7 @@ import hashlib
 import json
 from typing import Any, Callable
 
-from folith.privacy_mode import privacy_mode_blocks
+from folith.privacy_mode import PrivacyModeBlockedError, privacy_mode_blocks
 
 SYSTEM_PROMPT = (
     "You are a read-only terminology reviewer. Judge whether the reported "
@@ -145,6 +145,9 @@ def explain(packet: dict[str, Any], *, call: Callable[..., str],
     try:
         text = call(provider, api_key, model, SYSTEM_PROMPT, user_prompt,
                     base_url=base_url or None)
+    except PrivacyModeBlockedError as exc:
+        return {"ok": False, "error": str(exc), "blocked_by_privacy_mode": True,
+                "cached": False}
     except Exception as exc:  # noqa: BLE001 - surfaced as an error state, never swallowed
         return {"ok": False, "error": str(exc), "cached": False}
     result = {"ok": True, "text": str(text or ""), "cached": False}

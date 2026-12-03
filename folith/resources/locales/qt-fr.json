@@ -2856,6 +2856,7 @@
   "随包 / 本机工具探测结果": "Résultats de détection des outils intégrés / locaux",
   "隐私模式": "Mode privé",
   "隐私模式 · 仅本机": "Privé · Local uniquement",
+  "隐私模式下，AI 解读只允许连接本机模型。": "En mode confidentialité, les explications par IA utilisent uniquement des modèles locaux.",
   "隐私模式已开启": "Le mode confidentialité est activé",
   "隐私模式已开启，已拦截外链访问。": "Le mode privé est activé ; lien externe bloqué.",
   "隐私模式已拦截更新下载。": "Téléchargement de la mise à jour bloqué par le mode privé.",

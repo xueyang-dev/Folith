@@ -115,6 +115,53 @@ def test_loopback_check_accepts_only_loopback_and_rejects_lan_and_dns():
         assert privacy_mode.is_loopback_url(url) is False, url
 
 
+def test_review_explanation_checks_the_selected_connection_before_cache(
+        isolated_privacy, loopback_llm, monkeypatch):
+    port, calls = loopback_llm
+    local_base = f"http://127.0.0.1:{port}/v1"
+    remote_base = "https://review.example.invalid/v1"
+    config = adapter.EngineConfig(provider="Local Gateway", model="local",
+                                  base_url=local_base)
+    config.reviewer_mode = "separate"
+    config.reviewer_provider = "OpenAI"
+    config.reviewer_model = "remote-reviewer"
+    config.reviewer_api_key = "synthetic-key"
+    config.reviewer_base_url = remote_base
+
+    provider_calls = []
+    real_call = core.call_llm
+
+    def call(provider, key, model, system, user, *, base_url):
+        provider_calls.append(base_url)
+        if base_url == remote_base:
+            return "remote explanation"
+        return real_call(provider, key, model, system, user, base_url=base_url)
+
+    monkeypatch.setattr(core, "call_llm", call)
+    item = {"source": "Crown", "target": "皇冠", "segment_index": 3}
+    cache = ai_explain.ExplanationCache()
+    assert adapter.explain_review_item("job", item, config, cache=cache)["text"] == "remote explanation"
+    assert adapter.explain_review_item("job", item, config, cache=cache)["cached"] is True
+
+    privacy_mode.set_enabled(True)
+    blocked = adapter.explain_review_item("job", item, config, cache=cache)
+    assert blocked["ok"] is False and blocked["blocked_by_privacy_mode"] is True
+    assert "AI 解读" in blocked["error"] and "text" not in blocked
+    assert provider_calls == [remote_base]
+    assert calls == []
+
+    config.reviewer_provider = "Local Gateway"
+    config.reviewer_model = "local-qwen:8b"
+    config.reviewer_api_key = ""
+    config.reviewer_base_url = local_base
+    local = adapter.explain_review_item("job", item, config, cache=cache)
+    assert local["ok"] is True and local["text"] == "LOCAL-OK"
+    assert provider_calls == [remote_base, local_base]
+    assert [(method, path) for method, path, _ in calls] == [
+        ("POST", "/v1/chat/completions")
+    ]
+
+
 def test_every_non_local_egress_category_is_blocked_while_loopback_works(
         isolated_privacy, loopback_llm, monkeypatch):
     port, calls = loopback_llm
@@ -147,13 +194,13 @@ def test_every_non_local_egress_category_is_blocked_while_loopback_works(
     packet = ai_explain.build_packet(
         {"source": "term", "target": "术语", "reason": "conflict", "type": "terminology"})
     blocked_res = ai_explain.explain(
-        packet, call=lambda *a: explain_calls.append(a) or "x",
+        packet, call=lambda *a, **_k: explain_calls.append(a) or "x",
         provider="OpenAI", model="gpt-5")
     assert blocked_res["ok"] is False
     assert blocked_res["blocked_by_privacy_mode"] is True
     assert explain_calls == []
     allowed_res = ai_explain.explain(
-        packet, call=lambda *a: explain_calls.append(a) or "local explain",
+        packet, call=lambda *a, **_k: explain_calls.append(a) or "local explain",
         provider="Local Gateway", model="local-qwen:8b", base_url=local_base)
     assert allowed_res["ok"] is True and len(explain_calls) == 1
 

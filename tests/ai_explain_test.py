@@ -145,11 +145,6 @@ def test_cache_identity_includes_job_segment_content_and_connection():
     assert base != ai_explain.cache_key("job-1", changed, connection="p|m|u")  # content
 
 
-def test_privacy_seam_exists_and_blocks_nothing_yet():
-    assert ai_explain.privacy_mode_blocks("review_explain") is False
-    assert ai_explain.privacy_mode_blocks("") is False
-
-
 def test_explain_reports_failure_without_raising():
     packet = ai_explain.build_packet({"source": "a", "target": "b"})
 
@@ -178,6 +173,7 @@ def test_explain_uses_the_explicit_cache_key():
 def test_explain_panel_renders_loading_success_and_failure():
     """The panel's own state machine: loading -> success / failure (retry)."""
     from PySide6.QtWidgets import QApplication
+    from folith.qt import i18n
     from folith.qt.review_panel import ReviewPanel
 
     QApplication.instance() or QApplication([])
@@ -203,6 +199,12 @@ def test_explain_panel_renders_loading_success_and_failure():
     assert panel.explain_text.isHidden(), "a failure shows the message, not stale text"
     assert "限流" in panel.explain_status.text()
     assert not panel.explain_retry.isHidden(), "failure must offer retry"
+
+    panel._apply_explanation((5, {"ok": False, "blocked_by_privacy_mode": True}))
+    assert panel.explain_status.text() == i18n.tr("隐私模式下，AI 解读只允许连接本机模型。")
+    assert panel.explain_text.isHidden()
+    assert panel.explain_copy.isHidden()
+    assert not panel.explain_retry.isHidden()
     panel.close()
 
 

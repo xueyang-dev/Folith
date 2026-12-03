@@ -2855,6 +2855,7 @@
   "随包 / 本机工具探测结果": "Bundled / local tool detection results",
   "隐私模式": "Privacy mode",
   "隐私模式 · 仅本机": "Privacy · Local only",
+  "隐私模式下，AI 解读只允许连接本机模型。": "In privacy mode, AI explanations can only use local models.",
   "隐私模式已开启": "Privacy mode is on",
   "隐私模式已开启，已拦截外链访问。": "Privacy mode is enabled; external link blocked.",
   "隐私模式已拦截更新下载。": "Update download blocked by Privacy mode.",
