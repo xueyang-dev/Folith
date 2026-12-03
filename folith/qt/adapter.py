@@ -1583,6 +1583,73 @@ def review_segments(job_id: str, indexes: Sequence[int], config: EngineConfig,
     return {"state": state, "result": result}
 
 
+def _review_role_problem(config: EngineConfig, provider: str, key: str,
+                         model: str, base: str) -> str:
+    """Why this review runtime cannot be used, or "" when it can.
+
+    Resolved *after* the role is chosen, so an unusable main translation
+    connection cannot reject a working reviewer, and a reviewer that needs a key
+    cannot slip through on the strength of its base URL.  A local endpoint keeps
+    working without one (same rule as the rest of the app).
+    """
+    from folith.llm_transport import is_local_endpoint
+
+    from . import i18n
+
+    if not str(provider or "").strip() or not str(model or "").strip():
+        return i18n.tr("当前没有可用的审校连接，先到设置里配置审校模型。")
+    if config.needs_base_url(provider) and not str(base or "").strip():
+        return i18n.tr("审校连接缺少有效的接口地址。")
+    if not str(key or "").strip() and not is_local_endpoint(base):
+        return i18n.tr("审校模型缺少 API 密钥")
+    return ""
+
+
+def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
+                        cache=None, force: bool = False) -> dict:
+    """Read-only AI explanation of one review item (#525).
+
+    Goes through the **review** connection (#616's rule: the reviewer role, never
+    the translator), sends only the whitelisted packet, and returns a result the
+    panel renders.  Nothing here writes job state: no decision, no resolution.
+    """
+    from . import i18n
+    from folith.qt import ai_explain
+
+    # Validate the connection that is actually used for the explanation — the
+    # review role — by that role's own provider rules (CX-78/CX-80).  Asking the
+    # whole EngineConfig would report the main translation's problems, and
+    # accepting `key or base` would let a key-missing OpenAI reviewer through.
+    provider, key, model, base = review_role.manual_review_runtime(config, core)
+    problem = _review_role_problem(config, provider, key, model, base)
+    if problem:
+        raise AdapterError(problem)
+    if ai_explain.privacy_mode_blocks("review_explain", provider=provider, base_url=base):
+        return {"ok": False, "error": i18n.tr("隐私模式已开启"), "cached": False}
+    state = core.load_job_state(job_id) or {}
+    packet = ai_explain.build_packet(
+        item,
+        state=state,
+        surrounding=None,          # a single item only: never other segments (#525 item 3)
+        # ``state["glossary"]`` is a list of entries; ``glossary_frozen`` is the
+        # dict form.  The earlier ``.get("entries")`` never matched, so the
+        # model never saw the glossary at all (CX-78 non-blocking item 1).
+        glossary=(state.get("glossary") if isinstance(
+            state.get("glossary"), list) else None),
+        tm=None,
+        entities=None,
+        prior_decisions=None,
+    )
+    identity = ai_explain.cache_key(job_id, packet,
+                                    connection=f"{provider}|{model}|{base or ''}")
+    if force and cache is not None:
+        # "Retry" means ask again: a cached answer would make the button a no-op.
+        cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
+    return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
+                              provider=provider, api_key=key, model=model,
+                              base_url=base or "")
+
+
 def _rough_tokens(text: str) -> int:
     """Local token guess: ~1 token per CJK character, ~1 per 4 other characters."""
     cjk = sum(1 for ch in text

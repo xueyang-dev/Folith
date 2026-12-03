@@ -303,6 +303,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
         self.home = HomeView(self)
         self.workbench = WorkbenchView(self)
+        # #525: the panel asks an injected explainer (it never calls a model
+        # itself).  The cache is per window and dropped when the task changes.
+        from folith.qt import ai_explain as _ai_explain
+        self._explain_cache = _ai_explain.ExplanationCache()
+        self.workbench.review_panel.set_explainer(self._explain_review_item)
         self.workbench.set_academic_mode(self.academic_mode())
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.home)
@@ -1659,6 +1664,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         state, signature, rows, runtime, drafts_signature = payload
         if job_id != self._current_job_id:
             self.workbench.setup_panel.reset_style_profile()
+            # #525 item 4: a different task is a different cache universe.
+            cache = getattr(self, "_explain_cache", None)
+            if cache is not None:
+                cache.clear()
         self._current_job_id = job_id
         self._cached_state = state
         self._cached_signature = signature
@@ -3653,6 +3662,21 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._run_with_busy(i18n.tr('审校'), i18n.tr('正在审校所选 {v0} 段…', v0=len(valid)),
                             adapter.review_segments, job_id, valid, self.config,
                             on_done=self._review_done, progress_text=_review_progress_text)
+
+    def _explain_review_item(self, item: dict, *, force: bool = False) -> dict:
+        """Read-only explanation for one review item (#525).  Runs on a worker thread.
+
+        Returns the panel's result dict; never raises (a failure is a state the
+        panel shows).  Only the whitelisted packet leaves the process.
+        """
+        job_id = self._current_job_id
+        if not job_id:
+            return {"ok": False, "error": i18n.tr("还没有打开任务。")}
+        try:
+            return adapter.explain_review_item(
+                job_id, item, self.config, cache=self._explain_cache, force=force)
+        except Exception as exc:  # noqa: BLE001 - surfaced in the panel
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     def review_all(self) -> None:
         state = self._cached_state
