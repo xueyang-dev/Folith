@@ -736,7 +736,10 @@ def list_job_summaries(output_dir: Optional[Path] = None) -> List[Dict[str, Any]
         # Fallback to state.json if summary.json missing (DO NOT WRITE TO DISK)
         state_path = d / "state.json"
         if state_path.is_file():
-            state = load_job_state_view(job_id, output_dir=out, include_layout=False)
+            try:
+                state = load_job_state_view(job_id, output_dir=out, include_layout=False)
+            except cold_state.ColdStateError:
+                state = None
             if state is not None:
                 summary = build_job_summary(job_id, state)
                 summaries.append(summary)
@@ -774,7 +777,10 @@ def read_runtime_view(
         if summary and summary.get("runtime_status"):
             status = summary.get("runtime_status")
         else:
-            state = load_job_state_view(job_id, output_dir=output_dir, include_layout=False)
+            try:
+                state = load_job_state_view(job_id, output_dir=output_dir, include_layout=False)
+            except cold_state.ColdStateError:
+                state = None
             if state:
                 status = "idle" if core._runtime_business_complete(state) else "idle_incomplete"
             else:

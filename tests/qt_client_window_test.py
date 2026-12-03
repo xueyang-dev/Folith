@@ -4567,7 +4567,7 @@ def test_open_job_reads_and_projects_off_the_gui_thread(client, monkeypatch):
     job, _ = _two_jobs(client)
     gui = threading.get_ident()
     calls = []
-    for name in ('load_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'):
+    for name in ('load_workbench_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'):
         original = getattr(adapter, name)
         def record(*args, _name=name, _original=original, **kwargs):
             calls.append((_name, threading.get_ident()))
@@ -4575,7 +4575,7 @@ def test_open_job_reads_and_projects_off_the_gui_thread(client, monkeypatch):
         monkeypatch.setattr(adapter, name, record)
     open_job_and_wait(window, job)
     assert {name for name, _ in calls} == {
-        'load_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'}
+        'load_workbench_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'}
     assert all(thread != gui for _, thread in calls), calls
     assert not window._loading_overlay.isVisible()
 

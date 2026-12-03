@@ -2167,7 +2167,13 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # would be applied on top of rows the refresh already replaced.
             self._drop_delta_state()
             with timing.phase("load_state"):
-                state = adapter.load_workbench_state(job_id)
+                from folith.storage.cold_state import ColdStateError
+                try:
+                    state = adapter.load_workbench_state(job_id)
+                except ColdStateError as exc:
+                    self._notice(str(exc), error=True)
+                    self.show_home()
+                    return
             if not state:
                 self._notice(i18n.tr('任务状态不可读，已返回任务列表。'), error=True)
                 self.show_home()

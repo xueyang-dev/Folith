@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from folith.storage import job_repository, json_codec
+from folith.storage import cold_state, job_repository, json_codec
 
 #: Runtime status given to a task directory whose state cannot be parsed.
 UNREADABLE_STATUS = "unreadable"
@@ -188,7 +188,10 @@ def _cached_summary(job_id: str, entry: Path) -> Optional[Dict[str, Any]]:
 
 
 def _rebuilt_summary(job_id: str) -> Optional[Dict[str, Any]]:
-    state = job_repository.load_job_state_view(job_id, include_layout=False)
+    try:
+        state = job_repository.load_job_state_view(job_id, include_layout=False)
+    except cold_state.ColdStateError:
+        return None
     if not state:
         return None
     summary = job_repository.build_job_summary(job_id, state)

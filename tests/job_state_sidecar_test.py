@@ -171,6 +171,29 @@ def test_damaged_layout_is_reported_without_overwriting_files(damage):
     assert path.with_name(cold_state.PREVIOUS_STATE).read_bytes() == legacy
 
 
+def test_damaged_sidecar_marks_only_that_job_unreadable_in_library():
+    from folith.application import read_models
+
+    _, original = visual_pdf_state()
+    healthy = "healthy-sibling-01"
+    core.save_job_state(healthy, core.new_job_state("healthy.docx"))
+    core.save_job_state(JOB, deepcopy(original))
+    job_dir = core.job_dir(JOB)
+    (job_dir / "summary.json").unlink(missing_ok=True)
+    for sidecar in job_dir.glob("state-cold-*.json"):
+        sidecar.unlink()
+    job_repository.invalidate_cache()
+
+    rows = {row.job_id: row for row in read_models.list_jobs()}
+    assert healthy in rows and rows[healthy].status != read_models.UNREADABLE_STATUS
+    assert JOB in rows and rows[JOB].status == read_models.UNREADABLE_STATUS
+    assert read_models.get_job(JOB).status == read_models.UNREADABLE_STATUS
+    assert [s["job_id"] for s in job_repository.list_job_summaries()] == [healthy]
+    assert job_repository.read_runtime_view(JOB)["status"] == "idle"
+    with pytest.raises(cold_state.ColdStateError, match="边车缺失或校验失败"):
+        core.load_job_state(JOB)
+
+
 def test_a_directory_sync_failure_keeps_the_applied_journal(monkeypatch):
     _, original = visual_pdf_state()
     core.save_job_state(JOB, original)
