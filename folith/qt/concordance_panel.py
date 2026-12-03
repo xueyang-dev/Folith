@@ -402,7 +402,7 @@ class ConcordancePanel(QWidget):
 
         insert = QPushButton(i18n.tr('插入译文'))
         style_module.set_button(insert, "secondary")
-        insert.setToolTip(i18n.tr('插入译文到编辑框光标处'))
+        insert.setToolTip(i18n.tr('插入译文到当前编辑框光标处'))
         insert.clicked.connect(
             lambda _checked=False, t=item.target: self.insertRequested.emit(t))
         actions.addWidget(insert)
