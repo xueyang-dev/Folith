@@ -140,7 +140,9 @@ def _client(timeout: float) -> httpx.Client:
 
 
 def _offline_reason(service_name: str, port: int, exc: Exception) -> tuple[str, str]:
-    if isinstance(exc, httpx.TimeoutException):
+    # A connect timeout never established a connection, just like a refusal.
+    # Keep "timeout" for a service that accepted the connection but did not respond.
+    if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
         return (
             "timeout",
             f"连接超时：端口 {port} 无响应，请确认 {service_name} 已启动。",

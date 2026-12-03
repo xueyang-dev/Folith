@@ -13,13 +13,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEventLoop, QSettings, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, QRect, QSettings, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QDesktopServices  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication, QLabel, QPushButton, QStyle, QStyleOptionComboBox,
+)
 
 import core  # noqa: E402
 from folith import llm_transport, local_models  # noqa: E402
-from folith.qt import adapter, dialogs, i18n, preferences  # noqa: E402
+from folith.qt import adapter, dialogs, i18n, preferences, style  # noqa: E402
+from folith.qt.local_models_panel import LocalModelsPanel  # noqa: E402
 from folith.qt.setup_panel import TaskSetupPanel  # noqa: E402
 from folith.qt.workers import TaskRunner  # noqa: E402
 
@@ -172,3 +175,49 @@ def test_setup_panel_displays_local_zero_cost_when_local_model_active(app, isola
         assert "本地（0 费用）" in standard_estimate
     finally:
         panel.close()
+
+
+@pytest.mark.parametrize("language", ("zh-CN", "en", "ar"))
+def test_settings_show_full_effort_choices_and_connection_summary(
+        app, isolated_env, monkeypatch, language):
+    i18n.set_language(language)
+    previous_direction = app.layoutDirection()
+    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar"
+                           else Qt.LayoutDirection.LeftToRight)
+    style.apply_theme(app, style.current_theme())
+    monkeypatch.setattr(LocalModelsPanel, "ensure_detected", lambda _self: None)
+
+    profile = {
+        "id": "local", "name": "Ollama (11500)", "provider": "Local Gateway",
+        "model": "llama3.2:3b", "models": ["llama3.2:3b", "qwen3:8b"], "api_key": "",
+        "base_url": "http://127.0.0.1:11500/v1",
+    }
+    config = adapter.EngineConfig(
+        connections=[profile], connection_roles={"translation": "local"})
+    dialog = dialogs.EngineDialog(config, TaskRunner())
+    try:
+        dialog.show_page("models")
+        dialog.resize(700, 620)
+        dialog.show()
+        app.processEvents()
+        library = dialog.connection_library
+        viewport = dialog.pages["models"].viewport()
+        for box in library.level_selectors.values():
+            option = QStyleOptionComboBox()
+            box.initStyleOption(option)
+            field = box.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                               QStyle.SubControl.SC_ComboBoxEditField, box)
+            assert field.width() >= box.fontMetrics().horizontalAdvance(box.currentText())
+            left = box.mapTo(viewport, QPoint()).x()
+            assert 0 <= left and left + box.width() <= viewport.width()
+
+        summary = next(label for label in library.list_group.findChildren(QLabel)
+                       if profile["model"] in label.text())
+        assert summary.wordWrap()
+        contents = summary.contentsRect()
+        painted = summary.fontMetrics().boundingRect(
+            QRect(0, 0, contents.width(), 1000), Qt.TextFlag.TextWordWrap, summary.text())
+        assert painted.width() <= contents.width() and painted.height() <= contents.height()
+    finally:
+        dialog.close()
+        app.setLayoutDirection(previous_direction)

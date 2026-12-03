@@ -2,13 +2,31 @@
 from __future__ import annotations
 
 import uuid
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea,
-                               QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QStyle, QStyleOptionComboBox,
+                               QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
 from . import theme as theme_module
 from folith.model_connections import effective_config
+
+
+class _EffortComboBox(style.ComboBox):
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        size = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.rect = QRect(0, 0, size.width(), size.height())
+        field = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option,
+            QStyle.SubControl.SC_ComboBoxEditField, self)
+        # Measure the actual text area after the styled arrow, frame and padding.
+        metrics = self.fontMetrics()
+        text_width = max((metrics.horizontalAdvance(self.itemText(i))
+                          for i in range(self.count())), default=0)
+        size.setWidth(max(size.width(), size.width() - field.width() + text_width + 2))
+        return size
 
 
 class ConnectionLibrary(QWidget):
@@ -29,7 +47,6 @@ class ConnectionLibrary(QWidget):
 
     def __init__(self, dialog):
         super().__init__()
-        from .dialogs import _setting_row
         self.dialog = dialog
         self.profiles = [dict(p) for p in dialog.config.connections]
         self.roles = dict(dialog.config.connection_roles)
@@ -80,10 +97,8 @@ class ConnectionLibrary(QWidget):
             level_box = self.make_level_selector(role)
             if role != "vision":
                 self.selectors[role] = box
-                self.role_group.add_row(
-                    self._role_row_with_warning(role, i18n.tr(label), box, model_box, level_box))
-            else:
-                self.role_group.add_row(_setting_row(i18n.tr(label), box, model_box, level_box))
+            self.role_group.add_row(
+                self._role_row(role, i18n.tr(label), box, model_box, level_box))
             if role == "vision":
                 # #48 / #258：所选视觉模型的能力提示——OCR 专用、仅文本或未知，如实显示。
                 # 能力警告可能不止一行（别的语言更长），所以折行显示，不省略。
@@ -125,8 +140,8 @@ class ConnectionLibrary(QWidget):
             row.addWidget(control)
         return holder
 
-    def _role_row_with_warning(self, role, title, *controls):
-        """用途行（翻译 / 审校）：选择器在上，模型不匹配该角色时下面跟一行警告（#258）。
+    def _role_row(self, role, title, *controls):
+        """用途选择器按可用宽度折行，能力警告仍跟随对应的用途。
 
         警告放在同一行内（而不是另起 FormGroup 行），隐藏时不占高度、也不留多余的发丝线。
         """
@@ -137,19 +152,16 @@ class ConnectionLibrary(QWidget):
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme_module.SPACE["xxs"])
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        line = QHBoxLayout()
+        line = components.FlowRow(spacing=theme_module.SPACE["md"], fill=False)
         column.addLayout(line)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(theme_module.SPACE["md"])
         for control in controls:
-            line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-        line.addStretch(1)
-        warning = components.StatusLabel("", "attention", wrap=True)
-        warning.dot.hide()
-        warning.setVisible(False)
-        column.addWidget(warning)
-        self.capability_warnings[role] = warning
+            line.addWidget(control)
+        if role != "vision":
+            warning = components.StatusLabel("", "attention", wrap=True)
+            warning.dot.hide()
+            warning.setVisible(False)
+            column.addWidget(warning)
+            self.capability_warnings[role] = warning
         row = components.FormRow(title, value=holder)
         row.title_label.setFixedWidth(SETTING_LABEL_WIDTH)
         row.title_label.setWordWrap(True)
@@ -578,7 +590,7 @@ class ConnectionLibrary(QWidget):
             area.verticalScrollBar().setValue(0)
 
     def _connection_row(self, p):
-        """一行：圆点 · 名称 · 提供商 · 默认模型（+模型数）· 状态 · ⋯ 操作菜单。
+        """连接行：圆点 · 名称 · 可折行的模型摘要 · 状态 · ⋯ 操作菜单。
 
         #517：编辑 / 删除收进「⋯」，一行就够；折叠长列表后「用途」不必滚就能看见。
         """
@@ -615,7 +627,10 @@ class ConnectionLibrary(QWidget):
                         effort_settings.choices(p["provider"], p["model"])[1:]]
         if level_labels:
             detail += " · " + i18n.tr('思考：{v0}', v0=" / ".join(level_labels))
-        meta = style.ElideLabel(detail, mode=Qt.TextElideMode.ElideRight)
+        meta = QLabel(detail)
+        meta.setTextFormat(Qt.TextFormat.PlainText)
+        meta.setWordWrap(True)
+        meta.setToolTip(detail)
         style.set_text_role(meta, "meta")
         row.addWidget(meta, 1, Qt.AlignmentFlag.AlignVCenter)
         state = components.StatusLabel(i18n.tr(self.STATE_TEXT.get(status["state"], "")), tone)
@@ -659,8 +674,9 @@ class ConnectionLibrary(QWidget):
         self.update_model_selector(role)
 
     def make_level_selector(self, role):
-        box = style.ComboBox()
+        box = _EffortComboBox()
         box.setMinimumContentsLength(10)
+        box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToContents)
         box.setAccessibleName(i18n.tr('{v0}的思考强度', v0=i18n.tr(connection_status.ROLE_LABELS[role])))
         box.currentIndexChanged.connect(lambda _i, r=role: self._set_level(r, box))
         self.level_selectors[role] = box

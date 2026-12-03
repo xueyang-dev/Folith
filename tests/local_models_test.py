@@ -7,6 +7,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
 import core
@@ -212,6 +213,19 @@ def test_detect_all_bypasses_system_proxy_and_reports_offline_and_timeout(
     timed_out = local_models.detect_ollama(port=port, timeout=0.15)
     assert timed_out.running is False
     assert timed_out.reason_key == "timeout"
+
+
+@pytest.mark.parametrize("detect", [local_models.detect_ollama, local_models.detect_lm_studio])
+def test_connection_timeout_reports_the_service_is_unreachable(detect, monkeypatch):
+    def connect_timeout(request):
+        raise httpx.ConnectTimeout("loopback did not connect", request=request)
+
+    monkeypatch.setattr(local_models, "_client", lambda _timeout: httpx.Client(
+        transport=httpx.MockTransport(connect_timeout)))
+    result = detect(port=11500)
+    assert not result.running
+    assert result.reason_key == "unreachable"
+    assert "11500 无法连接" in result.reason
 
 
 def test_one_click_assignment_reuses_connection_and_runs_keyless(
