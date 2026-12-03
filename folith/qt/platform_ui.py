@@ -82,6 +82,8 @@ _CUSTOM = {
     "save_next": "Ctrl+Return",
     "source": "Ctrl+Alt+P",
     "outline": "Ctrl+Alt+O",
+    # 语料检索（#149）：CAT 工具里 F3 就是「查这个词以前怎么翻的」。
+    "concordance": "F3",
     "escape": "Esc",
     "previous_segment": "Up",
     "next_segment": "Down",

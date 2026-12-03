@@ -1043,6 +1043,36 @@ def stage_batch_replacement(job_id: str, query: str, replacement: str, *,
             "selected": len(drafts)}
 
 
+def search_concordance(job_id: str | None, query: str, *,
+                       direction: str = "source",
+                       project_id: str | None = None,
+                       sort_by: str = "relevance",
+                       case_sensitive: bool = False,
+                       limit: int = 500,
+                       tm: dict | None = None,
+                       state: dict | None = None) -> list[dict]:
+    """双语语料检索（#149）：读项目 TM + 当前任务，纯本地、零模型调用。
+
+    只读：不写 TM、不改任务正文。``state``/``tm`` 可显式传入（测试与后台线程
+    用同一份快照），否则按 ``job_id`` 读当前状态。返回可直接给界面用的字典列表。
+    """
+    from folith import concordance as _concordance
+
+    if state is None and job_id:
+        state = load_state(job_id)
+    items = _concordance.search_concordance(
+        query,
+        direction=direction,
+        project_id=project_id,
+        state=state,
+        tm=tm,
+        sort_by=sort_by,
+        case_sensitive=case_sensitive,
+        limit=limit,
+    )
+    return [item.as_dict() for item in items]
+
+
 def preview_term_revision(state: dict, source_term: str, old_target: str,
                           new_target: str, *,
                           forbidden: Sequence[str] = ()) -> dict:
