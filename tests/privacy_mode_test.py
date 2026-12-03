@@ -330,3 +330,33 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     manifest_b = core.create_delivery_snapshot(job_b, state_b)
     assert manifest_b["fully_local"] is False
     assert manifest_b["privacy_mode"] != "fully local"
+
+
+def test_guarded_httpx_get_is_transparent_when_privacy_mode_is_off(isolated_privacy, monkeypatch):
+    import httpx
+
+    seen = []
+
+    def fake_get(url, **kwargs):
+        seen.append((url, kwargs))
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"data": []})
+
+    monkeypatch.setattr(core.httpx, "get", fake_get)
+    privacy_mode.set_enabled(False)
+    resp = privacy_mode.guarded_httpx_get(
+        "https://relay.example.com/v1/models",
+        purpose="model_catalog",
+        headers={"Accept": "application/json"},
+        timeout=20.0,
+    )
+    assert resp.status_code == 200
+    assert seen == [("https://relay.example.com/v1/models",
+                     {"headers": {"Accept": "application/json"}, "timeout": 20.0})]
+
+    privacy_mode.set_enabled(True)
+    with pytest.raises(privacy_mode.PrivacyModeBlockedError):
+        privacy_mode.guarded_httpx_get(
+            "https://relay.example.com/v1/models",
+            purpose="model_catalog",
+        )
+    assert len(seen) == 1

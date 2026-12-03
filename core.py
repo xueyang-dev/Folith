@@ -2843,7 +2843,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
     """Perform one provider request on a pooled transport client."""
     if cfg["kind"] == "gemini":
         from folith import privacy_mode as _privacy_mode
-        _gemini_url = "https://generativelanguage.googleapis.com"
+        _gemini_url = _privacy_mode.GEMINI_API_BASE_URL
         _privacy_mode.guard_url(_gemini_url, purpose=_current_llm_operation_id() or "llm")
         def _build_gemini_client():
             try:

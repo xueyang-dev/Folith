@@ -26,11 +26,12 @@ from pathlib import Path
 import threading
 from typing import Any, Mapping
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 PRIVACY_CONFIG_FILE = "privacy_mode.json"
+GEMINI_API_BASE_URL = urlunsplit(("https", "generativelanguage.googleapis.com", "", "", ""))
 
 #: Purposes that always target external hosts unless an explicit loopback URL is given.
 ALWAYS_EXTERNAL_PURPOSES = frozenset({
@@ -197,7 +198,7 @@ def _resolve_provider_url(provider: str, base_url: str = "") -> str:
     import core
     cfg = core.PROVIDERS.get(provider) or {}
     if cfg.get("kind") == "gemini":
-        return "https://generativelanguage.googleapis.com"
+        return GEMINI_API_BASE_URL
     try:
         return core.resolve_openai_base_url(provider, None) or ""
     except ValueError:
@@ -291,7 +292,13 @@ def guarded_httpx_client(*, purpose: str = "network",
 
 
 def guarded_httpx_get(url: str, *, purpose: str = "network", **kwargs) -> httpx.Response:
-    """Shared guarded ``httpx.get`` egress."""
+    """Shared guarded ``httpx.get`` egress.
+
+    When Privacy Mode is disabled, delegates directly to ``httpx.get`` so
+    transport behavior and caller monkeypatches remain identical to ``main``.
+    """
+    if not is_enabled():
+        return httpx.get(url, **kwargs)
     guard_url(url, purpose=purpose)
     timeout = kwargs.pop("timeout", 20.0)
     trust_env = kwargs.pop("trust_env", True)
