@@ -30,11 +30,11 @@ def env(tmp_path, monkeypatch):
     repo.invalidate_cache()
 
 
-def _job(job_id: str, filename: str, pairs) -> str:
+def _job(job_id: str, filename: str, pairs, **extra) -> str:
     state = core.new_job_state(filename)
     state.update(p1_done=True, p2_done=True, source_lang="English",
                  target_lang="简体中文", pairs=pairs,
-                 paras=[pair["source"] for pair in pairs])
+                 paras=[pair["source"] for pair in pairs], **extra)
     core.save_job_state(job_id, state)
     return job_id
 
@@ -180,3 +180,28 @@ def test_xliff_exchange_entry_is_translated(qt_app):
             workspace.deleteLater()
     finally:
         i18n.set_language(saved)
+
+
+def test_export_flags_segments_with_open_review_findings(env, monkeypatch):
+    """CX-79: unresolved review findings must survive as needs-review units."""
+    import folith.delivery as delivery
+
+    monkeypatch.setattr(
+        delivery, "unresolved_findings",
+        lambda state: [{"segment_id": 1, "severity": "actionable"}])
+    job_id = _job("findings", "book.docx", [_pair(0, "第一句。"), _pair(1, "第二句。")])
+    destination = env / "findings.xlf"
+    xliff_io.export_any_file(job_id, str(destination))
+    xml = destination.read_text(encoding="utf-8")
+    assert 'state="needs-review-translation"' in xml
+    assert 'state="translated"' in xml
+
+
+def test_export_rejects_xml_control_characters_outside_source_and_target(env):
+    job_id = _job("bad-reason", "book.txt",
+                  [_pair(0, "第一句。")],
+                  excluded_segments=[{"excluded_id": "x1", "index": 0,
+                                      "source": "S", "target": "",
+                                      "reason": "bad\x00reason"}])
+    with pytest.raises(ValueError):
+        xliff_io.export_any_file(job_id, str(env / "bad-reason.xlf"))

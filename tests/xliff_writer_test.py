@@ -227,6 +227,29 @@ def test_excluded_segment_anchors_keep_the_original_order():
     assert ids == ["seg-one", "seg-x000002", "seg-two"]
 
 
+def test_multiple_excluded_segments_keep_the_source_order():
+    """CX-79 blocker 2: two real exclusions used to swap when inserted."""
+    job = _job(
+        filename="order.txt", source_type="txt",
+        pairs=[{"uid": "p0", "source": "S0", "target": "零"},
+               {"uid": "p2", "source": "S2", "target": "二"},
+               {"uid": "p4", "source": "S4", "target": "四"}],
+        excluded_segments=[
+            {"excluded_id": "x000000", "index": 1,
+             "source": "S1", "target": "", "before_source": "S0",
+             "after_source": "S2", "reason": "first"},
+            {"excluded_id": "x000001", "index": 3,
+             "source": "S3", "target": "", "before_source": "S2",
+             "after_source": "S4", "reason": "second"},
+        ])
+    units = _units(xliff_writer.build_xliff(job))
+    assert [unit.find("x:source", NS).text for unit in units] == [
+        "S0", "S1", "S2", "S3", "S4"]
+    assert [unit.attrib["id"] for unit in units] == [
+        "seg-p0", "seg-x000000", "seg-p2", "seg-x000001", "seg-p4"]
+    _assert_valid(xliff_writer.build_xliff(job))
+
+
 def test_escaping_and_canonical_language_attributes():
     file_el = ET.fromstring(xliff_writer.build_xliff(_job())).find("x:file", NS)
     assert file_el.attrib["source-language"] == "en"

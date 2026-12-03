@@ -2265,6 +2265,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.workbench.apply(job_id, state, rows, runtime, snapshots,
                                  refresh_delivery=force or terminal_change, prepared=prepared,
                                  models=models)
+        # #526/CX-79: a task opened before it had any segments must get its XLIFF
+        # entry enabled on the same-session refresh, not only after reopening.
+        self.workbench.delivery.set_any_xliff_availability(
+            len(state.get("pairs") or []))
         self._sync_menu_state()
         # 内容变了，布局的最小尺寸也可能跟着变（标题、阶段条、检查器动作条）。
         # 每次刷新同步一次，窗口的 minimumSize() 才不会比真实下限小 1–8px——

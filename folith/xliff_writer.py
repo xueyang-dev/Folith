@@ -180,25 +180,32 @@ def _excluded_units(job: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             if isinstance(record, Mapping) and str(record.get("source") or "").strip()]
 
 
-def _exclusion_anchor(job: Mapping[str, Any], record: Mapping[str, Any],
-                      unit_count: int) -> int:
-    """Insert an excluded record where the task's own anchors put it."""
-    pairs = list(job.get("pairs") or [])
-    sources = [str(pair.get("source") or "") for pair in pairs]
+def _exclusion_anchor(units: list[tuple[str, Mapping[str, Any], int, bool]],
+                      record: Mapping[str, Any]) -> int:
+    """Insert an excluded record where the task's own anchors put it.
+
+    The anchors are resolved against the **current** unit list, not against the
+    original ``pairs``: inserting the first excluded record shifts every later
+    index by one, which used to place the second excluded segment before its
+    predecessor (CX-79 blocker 2).
+    """
+    def source_of(index: int) -> str:
+        return str(units[index][1].get("source") or "")
+
     before = str(record.get("before_source") or "")
     after = str(record.get("after_source") or "")
     if before:
-        for index in range(len(sources) - 1, -1, -1):
-            if sources[index] == before:
+        for index in range(len(units) - 1, -1, -1):
+            if source_of(index) == before:
                 return index + 1
     if after:
-        for index, source in enumerate(sources):
-            if source == after:
+        for index in range(len(units)):
+            if source_of(index) == after:
                 return index
     position = record.get("index")
     if isinstance(position, int) and not isinstance(position, bool):
-        return max(0, min(int(position), unit_count))
-    return unit_count
+        return max(0, min(int(position), len(units)))
+    return len(units)
 
 
 def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) -> str:
@@ -212,6 +219,7 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
         original = Path(source_path).name if source_path else ""
     if not original:
         raise ValueError("任务缺少源文件名，无法生成 XLIFF original")
+    _check_xml10(original)
     source_language = _language(job.get("source_lang") or job.get("source_language"))
     target_language = _language(job.get("target_lang"))
     datatype = _datatype(job.get("source_type"), original)
@@ -263,7 +271,7 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
     units: list[tuple[str, Mapping[str, Any] | None, int, bool]] = [
         (uid, pair, index, True) for uid, pair, index in rows]
     for record in _excluded_units(job):
-        anchor = _exclusion_anchor(job, record, len(units))
+        anchor = _exclusion_anchor(units, record)
         uid_base = _safe_id(f"seg-{record.get('excluded_id') or 'excluded'}",
                             "seg-excluded")
         uid = uid_base
@@ -295,6 +303,7 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
             target_el.set("state", STATE_NEW)
             reason = str(item.get("reason") or "").strip()
             note = f"excluded: {reason}" if reason else "excluded: not translated"
+            _check_xml10(note)
             ET.SubElement(unit, f"{{{NS}}}note").text = note
             continue
         state = segment_state(item, findings, index)
@@ -339,7 +348,15 @@ def export_task(job_id: str, destination: str, *, output_dir: Any = None) -> dic
         raise ValueError(f"找不到任务 {job_id}")
     if not state.get("pairs"):
         raise ValueError("任务还没有段落，无法导出 XLIFF 1.2。")
-    xml = build_xliff(state)
+    # Unresolved review findings must survive into the exported file as
+    # ``needs-review-translation`` instead of looking translated (CX-79).
+    from folith import delivery as _delivery
+
+    open_findings = sorted({
+        int(finding["segment_id"]) for finding in _delivery.unresolved_findings(state)
+        if isinstance(finding.get("segment_id"), int)
+        and not isinstance(finding.get("segment_id"), bool)})
+    xml = build_xliff(state, open_findings=open_findings)
     payload = xml.encode("utf-8")
     output.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp",
