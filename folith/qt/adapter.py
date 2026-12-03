@@ -634,7 +634,104 @@ def available_actions(job_id: str, state: dict | None = None) -> tuple[str, ...]
 
 
 def load_state(job_id: str) -> dict:
-    return core.load_job_state(job_id) or {}
+    state = core.load_job_state(job_id) or {}
+    if ((state.get("source_update_transaction") or {}).get("status") == "applying"
+            and not core._direct_execution_active(job_id)
+            and not core.is_job_worker_alive(job_id)):
+        try:
+            state = core.recover_source_update(job_id)
+        except RuntimeError as exc:
+            # Another process may still own the worker lock.
+            if "后台处理" not in str(exc):
+                raise
+    return state
+
+
+def prepare_source_update(job_id: str, path: str) -> dict:
+    """Read and align a new revision without changing the task."""
+    import hashlib
+    from pathlib import Path
+    from folith.source_update import create_source_update_plan
+
+    state = load_state(job_id)
+    if core.load_translation_drafts(job_id):
+        raise AdapterError("任务有未提交的草稿，请先保存或放弃所有草稿。")
+    if not state.get("p2_done") or not state.get("pairs"):
+        raise AdapterError("请先完成当前任务的翻译，再更新源文。")
+    new_path = Path(path)
+    old_suffix = Path(str(state.get("filename") or "")).suffix.lower()
+    if old_suffix not in {".txt", ".md", ".docx", ".epub"} or new_path.suffix.lower() != old_suffix:
+        raise AdapterError("请选择与当前任务相同格式的 TXT、Markdown、DOCX 或 EPUB 文件。")
+    data = new_path.read_bytes()
+    previous_source = core.load_source(job_id)
+    if not previous_source:
+        raise AdapterError("当前任务缺少源文件，无法创建安全快照。")
+    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(new_path.name, data)
+    if report.get("status") == "failed" or not paragraphs:
+        raise AdapterError(str(report.get("error") or "新源文件没有可翻译内容。"))
+    segments, segmentation = core.segment_source_paragraphs(paragraphs, state=state)
+    anchors = []
+    if old_suffix == ".docx":
+        from folith.docx_roundtrip import extract_roundtrip_units
+        units, _ = extract_roundtrip_units(data)
+        if [u.source_plain for u in units] != segments:
+            raise AdapterError("此 DOCX 的结构与任务分段不能安全对齐，请使用段落分段或重新导入。")
+        anchors = [u.source_anchor for u in units]
+    plan = create_source_update_plan(state, segments, anchors_v2=anchors or None, job_id=job_id)
+    return {"job_id": job_id, "filename": new_path.name, "bytes": data, "plan": plan,
+            "context": {"sha256": hashlib.sha256(data).hexdigest(),
+                        "previous_sha256": hashlib.sha256(previous_source).hexdigest(),
+                        "paragraphs": list(paragraphs), "segments": list(segments),
+                        "segmentation": segmentation, "report": report, "anchors": anchors}}
+
+
+def execute_source_update(job_id: str, payload: dict) -> dict:
+    if payload.get("job_id") != job_id:
+        raise AdapterError("变更计划不属于当前任务。")
+    return core.apply_source_update_plan(job_id, payload["plan"],
+        new_source_bytes=payload["bytes"], new_source_filename=payload["filename"],
+        source_context=payload["context"])
+
+
+@core._exclusive_job_execution(0)
+def translate_source_update(job_id: str, config: EngineConfig) -> dict:
+    """Generate and adopt only unprotected pending segments through candidates."""
+    problem = config.connection_problem()
+    if problem:
+        raise AdapterError(problem)
+    state = core.load_job_state(job_id) or {}
+    pairs = state.get("pairs") or []
+    indexes = [i for i, pair in enumerate(pairs) if pair.get("retranslation_required")
+               and not (pair.get("locked") or pair.get("reviewed") or
+                        pair.get("human_accepted") or pair.get("human_edited"))]
+    protected = sum(1 for pair in pairs if pair.get("retranslation_required")) - len(indexes)
+    if not indexes:
+        return {"changed": 0, "protected": protected}
+    previous = {str(item.get("candidate_id")) for item in state.get("translation_candidates") or []}
+    state, _ = core.retranslate_segments(
+        job_id, indexes, config.provider, config.api_key, config.model,
+        str(state.get("target_lang") or config.target_lang),
+        style_rules=config.style_rules or DEFAULT_STYLE_RULES,
+        glossary=state.get("glossary") or [], translator_base_url=config.translator_base_url())
+    from folith.translation_candidates import CANDIDATES_KEY
+    candidates = [str(item.get("candidate_id")) for item in state.get(CANDIDATES_KEY) or []
+                  if str(item.get("candidate_id")) not in previous
+                  and item.get("segment_index") in indexes and item.get("status") == "pending"]
+    adopted = core.adopt_translation_candidates(job_id, candidates, allow_protected=False)
+    resolved = len(adopted.get("committed") or [])
+    return {"changed": resolved, "protected": protected,
+            "skipped": len(indexes) - resolved}
+
+
+def unlock_source_update_segment(job_id: str, index: int) -> None:
+    def unlock(state):
+        pairs = state.get("pairs") or []
+        if not 0 <= index < len(pairs) or not pairs[index].get("retranslation_required"):
+            raise AdapterError("当前段落没有待处理的源文变更。")
+        if not pairs[index].get("locked"):
+            raise AdapterError("当前段落没有锁定。")
+        pairs[index]["locked"] = False
+    core.mutate_job_state(job_id, unlock)
 
 
 
@@ -1041,36 +1138,6 @@ def stage_batch_replacement(job_id: str, query: str, replacement: str, *,
     created = list(result.get("created") or [])
     return {"created": created, "rejected": list(result.get("rejected") or []),
             "selected": len(drafts)}
-
-
-def search_concordance(job_id: str | None, query: str, *,
-                       direction: str = "source",
-                       project_id: str | None = None,
-                       sort_by: str = "relevance",
-                       case_sensitive: bool = False,
-                       limit: int = 500,
-                       tm: dict | None = None,
-                       state: dict | None = None) -> list[dict]:
-    """双语语料检索（#149）：读项目 TM + 当前任务，纯本地、零模型调用。
-
-    只读：不写 TM、不改任务正文。``state``/``tm`` 可显式传入（测试与后台线程
-    用同一份快照），否则按 ``job_id`` 读当前状态。返回可直接给界面用的字典列表。
-    """
-    from folith import concordance as _concordance
-
-    if state is None and job_id:
-        state = load_state(job_id)
-    items = _concordance.search_concordance(
-        query,
-        direction=direction,
-        project_id=project_id,
-        state=state,
-        tm=tm,
-        sort_by=sort_by,
-        case_sensitive=case_sensitive,
-        limit=limit,
-    )
-    return [item.as_dict() for item in items]
 
 
 def preview_term_revision(state: dict, source_term: str, old_target: str,
@@ -4718,29 +4785,30 @@ def deliver(job_id: str, config: EngineConfig, *, note: str = "",
             "renderer_notes": renderer_notes}
 
 
-def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
-    """翻译完成后还能补生成、但这份任务还没选的交付文件（「交付」页的补生成）。
-
-    只列翻译与资产两组：它们都由已保存的译文渲染，不需要重新翻译。研究类产物
-    依赖整次运行，不在这里出现；"标记术语与翻译难点"跟随任务的标注开关，也不列。
-    """
-    state = state if state is not None else load_state(job_id)
-    configured = (state or {}).get("delivery_config")
-    if not state or not state.get("p2_done") or not isinstance(configured, dict) \
-            or not configured:
-        return []
-    current = core.normalize_delivery_config(configured)
+def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
+    """Saved choices and formats that can be added using the existing translation."""
+    configured = state.get("delivery_config")
+    if not state.get("p2_done") or not isinstance(configured, dict) or not configured:
+        return None
+    current = core.normalize_delivery_config(
+        configured, enable_report=state.get("report_enabled", False),
+        enable_annotate=state.get("enable_annotate", False))
+    filename = state.get("filename", "")
+    source = core.load_source(job_id)
+    is_pdf = core.original_layout_pdf_applicable(filename, source)
+    is_docx = core.original_format_docx_applicable(filename, source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        core.original_layout_pdf_applicable(state.get("filename", ""),
-                                            core.load_source(job_id)),
-        core.original_format_docx_applicable(state.get("filename", ""),
-                                             core.load_source(job_id)))
-    return [{"key": str(item["key"]), "title": str(item["title"]),
-             "format": str(item.get("format") or ""),
-             "detail": str(item.get("detail") or "")}
-            for item in items
-            if not item.get("nested") and not current.get(str(item["key"]))]
+        is_pdf, is_docx)
+    offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
+               for item in items if not item.get("nested") and not current.get(item["key"])]
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+
+
+def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
+    """Files that can be added without changing what was already selected."""
+    view = delivery_supplement_view(job_id, state if state is not None else load_state(job_id) or {})
+    return view["offered"] if view else []
 
 
 def add_delivery_outputs(job_id: str, keys: list[str], config: EngineConfig) -> dict:
@@ -5172,6 +5240,12 @@ def job_is_active(job_id: str) -> bool:
         return bool(core.job_is_active(job_id))
     except Exception:
         return False
+
+
+def job_name_for_delete(job_id: str) -> str:
+    """Resolve a confirmation label using the same summary as the task library."""
+    summary = _read_models.get_job(job_id)
+    return (summary.filename if summary else "") or job_id
 
 
 def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
@@ -6346,6 +6420,21 @@ def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
             for key, config in _task_setup.STRATEGY_PRESETS.items()}
 
 
+def delivery_output_choices() -> dict:
+    """Shared catalogue for the two desktop output selectors."""
+    return {
+        "delivery_presets": [
+            {"key": key, "label": str(value["label"]),
+             "description": str(value["description"])}
+            for key, value in _task_setup.DELIVERY_PRESETS.items()],
+        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
+        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
+        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        "delivery_preset_configs": {
+            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
+    }
+
+
 def setup_choices() -> dict:
     """译前准备面板需要的目录（预设 / 交付项 / OCR / 项目 / 目标语言）。"""
     return {
@@ -6361,16 +6450,8 @@ def setup_choices() -> dict:
              "label": _task_setup.BATCH_PROFILE_LABELS.get(key, key),
              "hint": str(value.get("hint") or "")}
             for key, value in _task_setup.BATCH_PROFILES.items()],
-        "delivery_presets": [
-            {"key": key, "label": str(value["label"]),
-             "description": str(value["description"])}
-            for key, value in _task_setup.DELIVERY_PRESETS.items()],
-        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
-        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
-        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        **delivery_output_choices(),
         "research_strategy_presets": sorted(_task_setup.RESEARCH_STRATEGY_PRESETS),
-        "delivery_preset_configs": {
-            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
         "default_delivery": _task_setup.default_delivery_config(),
         "stemming_unit_options": [("按句", "sentence"), ("按段", "paragraph")],
         "ocr_languages": ocr_language_choices(),
