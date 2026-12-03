@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout,
     QWidget,
@@ -99,7 +99,19 @@ class NameConflictWidget(QWidget):
         self.preview_hint.setWordWrap(True)
         self.preview_view = QTextBrowser()
         self.preview_view.setObjectName("repairPreview")
-        self.preview_view.setFixedHeight(90)
+        # The page scrolls as a whole (#766): the preview shows every changed
+        # segment instead of a 180px pane with its own scrollbar, and its height
+        # no longer contributes to the window's minimum.
+        self.preview_view.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # CX-84: the height has to follow the *current* width, not the width that
+        # happened to be there when the preview arrived — a narrower window wraps
+        # the same text into more lines and the tail was cut with no scrollbar.
+        self._preview_fit_timer = QTimer(self)
+        self._preview_fit_timer.setSingleShot(True)
+        self._preview_fit_timer.timeout.connect(self._fit_preview)
+        self.preview_view.document().documentLayout().documentSizeChanged.connect(
+            self._schedule_preview_fit)
         self.confirm_button = QPushButton(i18n.tr('确认'))
         style_module.set_button(self.confirm_button, "primary", small=True)
         self.confirm_button.clicked.connect(self._confirm)
@@ -291,14 +303,39 @@ class NameConflictWidget(QWidget):
                     v0=len(self._preview)) if self._preview else "")
         self.preview_hint.setVisible(bool(self.preview_hint.text()))
         self.preview_view.setVisible(bool(self._preview))
-        if self._preview:
-            # 预览框按内容高度（最多 180），不留一大块空白。
-            document = self.preview_view.document()
-            document.setTextWidth(max(120, self.preview_view.viewport().width()))
-            self.preview_view.setFixedHeight(
-                max(48, min(180, int(document.size().height())
-                                  + 2 * self.preview_view.frameWidth() + 6)))
+        self._fit_preview()
         self._sync_confirm()
+
+    def _preview_document_height(self) -> int:
+        """The height this preview needs at its current viewport width."""
+        document = self.preview_view.document()
+        document.setTextWidth(max(120, self.preview_view.viewport().width()))
+        return max(48, int(document.size().height())
+                   + 2 * self.preview_view.frameWidth() + 10)
+
+    def _schedule_preview_fit(self, *_args) -> None:
+        if not self._preview_fit_timer.isActive():
+            self._preview_fit_timer.start(0)
+
+    def _fit_preview(self) -> None:
+        """Re-measure after a width or document change (CX-84).
+
+        The preview used to lock its height once, at the width of the moment the
+        diff arrived, with its own scrollbar switched off (#766).  Narrowing the
+        window re-wraps the same text into more lines — 548px of content became
+        852px in the audit — and the widget cropped the tail with no way to
+        scroll to it.  The whole page scrolls, so the preview can simply be as
+        tall as its content at whatever width it currently has.
+        """
+        if not self._preview or not self.preview_view.isVisible():
+            return
+        height = self._preview_document_height()
+        if abs(height - self.preview_view.height()) > 1:
+            self.preview_view.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._schedule_preview_fit()
 
     def _sync_confirm(self) -> None:
         kind = self.selected_option().get("kind")

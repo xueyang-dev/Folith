@@ -104,14 +104,23 @@ def test_term_occurrence_link_navigates_only_to_projected_segments(states, app):
     panel.close()
 
 
-def test_reading_height_adapts_and_long_text_scrolls(states, app):
+def test_reading_height_adapts_and_the_page_scrolls(states, app):
+    """#766: the body sizes to its content and the *page* scrolls.
+
+    It used to cap itself at 420px and scroll inside its own viewport; that cap
+    is what pushed the page (and the window) minimum up, so long bodies are now
+    carried by the detail column's scroll area instead.
+    """
     panel = ReviewPanel(); panel.resize(1440, 900)
     panel.apply(visual.projection(states['empty_target'])); panel.show(); QTest.qWait(50)
     short_height = panel.item_body.height()
     assert short_height < 300
     panel.apply(visual.projection(states['long'])); QTest.qWait(50)
-    assert short_height < panel.item_body.height() <= 420
-    assert panel.item_body.verticalScrollBar().maximum() > 0
+    assert short_height < panel.item_body.height(), "长正文仍按内容长高"
+    assert panel.item_body.verticalScrollBar().maximum() == 0, \
+        "正文框自己滚动会和整页滚动打架"
+    assert panel.content_scroll.verticalScrollBar().maximum() > 0, "整页要能滚"
+    assert panel.minimumSizeHint().height() <= 700
     panel.close()
 
 
