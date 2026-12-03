@@ -628,6 +628,7 @@ class ConnectionLibrary(QWidget):
         if level_labels:
             detail += " · " + i18n.tr('思考：{v0}', v0=" / ".join(level_labels))
         meta = QLabel(detail)
+        meta.setObjectName("connectionSummary")
         meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setWordWrap(True)
         meta.setToolTip(detail)

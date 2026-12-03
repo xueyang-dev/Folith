@@ -180,6 +180,7 @@ def test_setup_panel_displays_local_zero_cost_when_local_model_active(app, isola
 @pytest.mark.parametrize("language", ("zh-CN", "en", "ar"))
 def test_settings_show_full_effort_choices_and_connection_summary(
         app, isolated_env, monkeypatch, language):
+    monkeypatch.setattr(i18n, "_PLACEHOLDER_ORDER_CACHE", {})
     i18n.set_language(language)
     previous_direction = app.layoutDirection()
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar"
@@ -211,8 +212,8 @@ def test_settings_show_full_effort_choices_and_connection_summary(
             left = box.mapTo(viewport, QPoint()).x()
             assert 0 <= left and left + box.width() <= viewport.width()
 
-        summary = next(label for label in library.list_group.findChildren(QLabel)
-                       if profile["model"] in label.text())
+        summary = library.list_group.findChild(QLabel, "connectionSummary")
+        assert profile["model"] in summary.text()
         assert summary.wordWrap()
         contents = summary.contentsRect()
         painted = summary.fontMetrics().boundingRect(

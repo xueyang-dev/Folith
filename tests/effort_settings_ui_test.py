@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
-from PySide6.QtWidgets import QApplication, QComboBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel  # noqa: E402
 
 from folith.engine import effort_settings  # noqa: E402
 from folith.qt import adapter, dialogs  # noqa: E402
@@ -200,9 +200,9 @@ def test_connection_row_summary_names_the_default_levels(app, monkeypatch):
     dlg = _dialog(monkeypatch)
     try:
         lib = dlg.connection_library
-        labels = [w.toolTip() for w in lib.list_group.findChildren(object)
-                  if hasattr(w, "fullText")]
-        all_text = " ".join(labels)
+        labels = lib.list_group.findChildren(QLabel, "connectionSummary")
+        all_text = " ".join(label.text() for label in labels)
+        assert all(label.toolTip() == label.text() for label in labels)
         # 网关摘要含 Low/Medium/High，DeepSeek 摘要含 Off/On；未知模型不写档位。
         assert "Low / Medium / High" in all_text or "思考：" in all_text
     finally:
