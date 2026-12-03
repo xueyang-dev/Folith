@@ -68,6 +68,7 @@ class DocumentOverview(QWidget):
     """左栏：预览 + 文件名 + 元信息 + 注意事项。"""
 
     WIDTH = 260
+    COVER_W, COVER_H = 200, 260
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,7 +77,7 @@ class DocumentOverview(QWidget):
         self._filename = ""
         self._source_lang = ""
 
-        self.paper = components.DocThumb(200, 260)
+        self.paper = components.DocThumb(self.COVER_W, self.COVER_H)
         self.name_label = QLabel("")
         self.name_label.setObjectName("overviewTitle")
         self.name_label.setWordWrap(True)
