@@ -3469,6 +3469,58 @@ def test_translation_generation_keeps_waiting_and_stalled_voiced(client):
     assert tone == "stalled" and "没有进展" in line, (tone, line)
 
 
+def test_incremental_delta_updates_the_footer_to_the_new_stage(client):
+    """CX-89 阻断 1：批次增量入口 apply_delta() 之后底栏要跟着新运行态走。"""
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    from folith.qt import adapter
+    gen = _rt("translation_generation", 110, 200, "正在翻译第 111 批")
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [],
+                   prepared={"runtime": gen})
+    app.processEvents()
+    assert "翻译进行中" in workbench.word_total_label.text()
+    qa = _rt("translation_qa", 110, 200, "正在检查第 111 批译文")
+    assert workbench.apply_delta("fixture", [rows[0]], [0],
+                                 counts=workbench._word_count, runtime=qa,
+                                 domains={"stage"})
+    app.processEvents()
+    footer = workbench.word_total_label.text()
+    assert "译后检查进行中" in footer, footer
+    assert "55%" in footer, footer
+    assert workbench.stage_bar.steps["review"].is_active()
+
+
+def test_waiting_and_stalled_keep_the_reason_visible_and_accessible(client):
+    """CX-89 阻断 2：等待 / 停滞的简短原因要在卡片的可见行和可访问描述里。"""
+    from datetime import datetime, timedelta, timezone
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    from folith.qt import adapter
+    gen = _rt("translation_generation", 110, 200, "正在翻译第 111 批")
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [],
+                   prepared={"runtime": gen})
+    app.processEvents()
+
+    now = datetime.now(timezone.utc)
+    base = dict(gen["runtime"])
+    waiting = dict(base, last_progress_at=(now - timedelta(seconds=20)).isoformat(),
+                   model_wait_started_at=(now - timedelta(seconds=12)).isoformat())
+    workbench.apply_runtime(dict(gen, runtime=waiting))
+    app.processEvents()
+    assert workbench.run_status.track.tone() == "waiting"
+    visible = workbench.run_status.line.text()
+    assert "等待模型响应" in visible, visible
+    assert "等待模型响应" in workbench.run_status.accessibleDescription()
+
+    stalled_rec = dict(base, last_progress_at=(now - timedelta(seconds=300)).isoformat())
+    workbench.apply_runtime(dict(gen, runtime=stalled_rec))
+    app.processEvents()
+    assert workbench.run_status.track.tone() == "stalled"
+    visible = workbench.run_status.line.text()
+    assert "没有进展" in visible, visible
+    assert "没有进展" in workbench.run_status.accessibleDescription()
+
+
 def test_review_step_reflects_the_gate_not_only_the_flags(client):
     """审校一步不能只看 reviewed 标记：门禁说没就绪时必须说出来。
 

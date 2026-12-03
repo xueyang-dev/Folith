@@ -4110,6 +4110,10 @@ class WorkbenchView(QWidget):
         if runtime is not None:
             self._last_runtime = dict(runtime)
             self._render_runtime()
+            # CX-89 阻断 1：批次增量入口也要在新运行态写入**之后**刷新底栏——上面
+            # 的 ``_sync_word_count(counts)`` 用的是旧运行态，之后才换 _last_runtime，
+            # 不补这一句底栏就会停在上一阶段，直到下次整投影刷新。
+            self._sync_stage_footer()
         domain_set = set(domains or ())
         if "stage" in domain_set or counters:
             self._render_stage()
@@ -6238,10 +6242,17 @@ class WorkbenchView(QWidget):
             if reviewer_label and reviewer_label != conn_label:
                 extra += "；" + i18n.tr('审校') + " " + reviewer_label
             line = line + " · " + i18n.tr('连接') + " " + extra
-        # B-134 / CX-85：顶栏卡片放不下完整事件句；画的是阶段标题（不与百分比
-        # 冗余），完整进展（如「正在检查第 111 批译文」）放 tooltip，避免在关键
-        # 状态词处被截成「正在检查第 111 …」。
-        if running and stage_title:
+        # B-134 / CX-85 / CX-89：顶栏卡片放不下完整事件句。
+        # * waiting / stalled：**可见行和可访问描述保留简短原因**（「正在等待模型
+        #   响应 · 12 秒」「已有 5 分钟没有进展…」）——这正是用户要知道的告警，
+        #   不能被阶段名覆盖；完整上下文放 tooltip。
+        # * 普通 running / retrying：阶段标题足够，画标题（不与百分比冗余），完整
+        #   进展（如「正在检查第 111 批译文」）放 tooltip，避免状态词被截断。
+        if tone in ("waiting", "stalled"):
+            self.run_status.set_state(tone=tone, line=line)
+            self.run_status.line.setToolTip(line)
+            self.run_status.setToolTip(line)
+        elif running and stage_title:
             line_full = line
             self.run_status.set_state(tone=tone, line=stage_title)
             if line_full and line_full != stage_title:
