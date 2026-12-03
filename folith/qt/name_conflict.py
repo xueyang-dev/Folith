@@ -99,7 +99,11 @@ class NameConflictWidget(QWidget):
         self.preview_hint.setWordWrap(True)
         self.preview_view = QTextBrowser()
         self.preview_view.setObjectName("repairPreview")
-        self.preview_view.setFixedHeight(90)
+        # The page scrolls as a whole (#766): the preview shows every changed
+        # segment instead of a 180px pane with its own scrollbar, and its height
+        # no longer contributes to the window's minimum.
+        self.preview_view.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.confirm_button = QPushButton(i18n.tr('确认'))
         style_module.set_button(self.confirm_button, "primary", small=True)
         self.confirm_button.clicked.connect(self._confirm)
@@ -292,12 +296,13 @@ class NameConflictWidget(QWidget):
         self.preview_hint.setVisible(bool(self.preview_hint.text()))
         self.preview_view.setVisible(bool(self._preview))
         if self._preview:
-            # 预览框按内容高度（最多 180），不留一大块空白。
+            # 预览框按内容高度，最后一行不再被底边拦腰裁切（#766）：整页滚动，
+            # 这里既不需要 180px 的上限，也不需要它自己的滚动条。
             document = self.preview_view.document()
             document.setTextWidth(max(120, self.preview_view.viewport().width()))
             self.preview_view.setFixedHeight(
-                max(48, min(180, int(document.size().height())
-                                  + 2 * self.preview_view.frameWidth() + 6)))
+                max(48, int(document.size().height())
+                        + 2 * self.preview_view.frameWidth() + 10))
         self._sync_confirm()
 
     def _sync_confirm(self) -> None:
