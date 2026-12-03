@@ -2587,14 +2587,20 @@ class WorkbenchView(QWidget):
         self.start_button = _icon_button(QPushButton(i18n.tr('开始翻译')), "play", "text-on-accent")
         style_module.set_button(self.start_button, "primary")
         self.pause_button = _icon_button(QPushButton(i18n.tr('暂停')), "pause")
-        self.cancel_button = _icon_button(QPushButton(i18n.tr('取消任务')), "stop", "danger")
-        style_module.set_button(self.cancel_button, "danger")
-        self.retry_button = _icon_button(QPushButton(i18n.tr('重试当前步骤')), "refresh")
         for button, signal in ((self.start_button, self.startRequested),
-                               (self.pause_button, self.pauseRequested),
-                               (self.cancel_button, self.cancelRequested),
-                               (self.retry_button, self.retryRequested)):
+                               (self.pause_button, self.pauseRequested)):
             button.clicked.connect(signal.emit)
+        # #763: 破坏性的「取消任务」不再和「暂停」同形并排（误触风险），低频的
+        # 「重试当前步骤」一起收进顶栏的「更多」菜单；快捷键仍在「任务」菜单里。
+        self.cancel_action = QAction(icons.icon("stop", 16, "danger"),
+                                     i18n.tr('取消任务'), self)
+        self.cancel_action.setToolTip(
+            i18n.tr('停止当前任务；已完成的进度会保留，可以稍后继续'))
+        self.cancel_action.triggered.connect(self.cancelRequested.emit)
+        self.retry_action = QAction(icons.icon("refresh", 16, "text-secondary"),
+                                    i18n.tr('重试当前步骤'), self)
+        self.retry_action.setToolTip(i18n.tr('重新执行失败的步骤'))
+        self.retry_action.triggered.connect(self.retryRequested.emit)
 
         # 审校动作：`review_selected_button` 跟当前选区绑定，留在筛选条；
         # "审校全部段落"不再是头部常驻按钮，而是审校阶段由步骤条推荐的下一步。
@@ -2657,8 +2663,7 @@ class WorkbenchView(QWidget):
         run_controls = components.FlowRow(self.header_actions_bar,
                                           spacing=theme_module.SPACE["sm"], fill=False)
         run_controls.setContentsMargins(0, 0, 0, 0)
-        for button in (self.start_button, self.pause_button,
-                       self.cancel_button, self.retry_button, self.stage_action_button):
+        for button in (self.start_button, self.pause_button, self.stage_action_button):
             run_controls.addWidget(button)
 
         # ---- Golden Gate 统一工具栏（一行，贴住窗口顶边，底部一条发丝线） ----------
@@ -2698,6 +2703,27 @@ class WorkbenchView(QWidget):
         header_layout.addWidget(self.run_status, 1, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.check_tab, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.header_actions_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.header_more_button = QToolButton()
+        self.header_more_button.setText(i18n.tr('更多'))
+        # "更多 ⌄": the chevron is the affordance that this is a menu, not a
+        # plain label (the text alone read like a link in the UI review).
+        self.header_more_button.setIcon(
+            icons.icon("chevron-down", 16, "text-secondary"))
+        self.header_more_button.setIconSize(QSize(14, 14))
+        self.header_more_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.header_more_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.header_more_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_more_button.setAccessibleName(i18n.tr('更多'))
+        self.header_more_button.setToolTip(i18n.tr('更多任务操作'))
+        style_module.set_button(self.header_more_button, "plain", small=True)
+        self.header_more_menu = QMenu(self.header_more_button)
+        self.header_more_menu.addAction(self.cancel_action)
+        self.header_more_menu.addAction(self.retry_action)
+        self.header_more_button.setMenu(self.header_more_menu)
+        self.header_more_button.setVisible(False)
+        header_layout.addWidget(self.header_more_button, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.details_tab, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # ---- 翻译标签页 ----------------------------------------------------
@@ -6078,9 +6104,11 @@ class WorkbenchView(QWidget):
             if notice:
                 self.run_status.set_state(tone="idle", line=notice[1],
                                           line_tone="failed" if notice[2] else None)
-            for button in (self.start_button, self.pause_button, self.cancel_button,
-                           self.retry_button):
+            for button in (self.start_button, self.pause_button):
                 button.setVisible(False)
+            # #763: 取消 / 重试已经不在顶栏按钮行，而是「更多」菜单项。
+            self.cancel_action.setVisible(False)
+            self.retry_action.setVisible(False)
             self._sync_header_actions()
             return
 
@@ -6157,8 +6185,11 @@ class WorkbenchView(QWidget):
         self.pause_button.setVisible(raw_status in PAUSABLE_STATUSES or pausing)
         self.pause_button.setEnabled(not pausing)
         self.pause_button.setText(i18n.tr('正在暂停…') if pausing else i18n.tr('暂停'))
-        self.cancel_button.setVisible(running or "cancel" in actions)
-        self.retry_button.setVisible("retry" in actions and not self._state.get("xliff"))
+        self.cancel_action.setVisible(running or "cancel" in actions)
+        self.cancel_action.setEnabled(running or "cancel" in actions)
+        retry_visible = "retry" in actions and not self._state.get("xliff")
+        self.retry_action.setVisible(retry_visible)
+        self.retry_action.setEnabled(retry_visible)
         if notice:
             self.run_status.set_state(tone=tone, line=notice[1],
                                       line_tone="failed" if notice[2] else None)
@@ -6206,9 +6237,10 @@ class WorkbenchView(QWidget):
         self.run_status.setVisible(True)
         self.run_status.set_state(tone="running", line=line)
         # 操作占着任务的执行锁：开始、暂停、取消、重试此刻都不可用。
-        for button in (self.start_button, self.pause_button, self.cancel_button,
-                       self.retry_button):
+        for button in (self.start_button, self.pause_button):
             button.setVisible(False)
+        self.cancel_action.setVisible(False)
+        self.retry_action.setVisible(False)
         self._sync_header_actions()
         return True
 
@@ -6227,11 +6259,17 @@ class WorkbenchView(QWidget):
         return notice
 
     def _sync_header_actions(self) -> None:
-        """运行控制整组收掉：没有可执行动作时不留一条空槽位。"""
-        controls = (self.start_button, self.pause_button,
-                    self.cancel_button, self.retry_button, self.stage_action_button)
+        """运行控制整组收掉：没有可执行动作时不留一条空槽位。
+
+        #763：「取消任务 / 重试当前步骤」只在「更多」菜单里出现；菜单本身也只在
+        至少有一项可用时出现，顶栏不会留一个空按钮。
+        """
+        controls = (self.start_button, self.pause_button, self.stage_action_button)
         self.header_actions_bar.setVisible(
             any(not button.isHidden() for button in controls))
+        more_actions = (self.cancel_action, self.retry_action)
+        self.header_more_button.setVisible(
+            any(action.isVisible() for action in more_actions))
 
     def _render_delivery(self, *, force: bool = False) -> None:
         """刷新交付面板：有节流，但**绝不显示上一个任务的内容**。

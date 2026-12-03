@@ -98,7 +98,7 @@ def test_dialect_import_is_read_only_and_exports_the_original(client, app, tmp_p
     # Every dialect row is read-only, so whole-job translation stays off.
     assert all(pair.get("readonly") for pair in state["pairs"])
     assert client.workbench.start_button.isHidden()
-    assert client.workbench.retry_button.isHidden()
+    assert not client.workbench.retry_action.isVisible()
 
     # The delivery panel offers the unchanged export and no dialect write-back.
     panel = client.workbench.delivery
