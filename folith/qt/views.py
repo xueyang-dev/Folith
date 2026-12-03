@@ -2728,7 +2728,7 @@ class WorkbenchView(QWidget):
 
         # ---- 翻译标签页 ----------------------------------------------------
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText(i18n.tr('搜索原文或译文，或输入段号…'))
+        self.search_edit.setPlaceholderText(i18n.tr('搜索原文、译文或段号…'))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._filters_changed)
 
@@ -2823,7 +2823,9 @@ class WorkbenchView(QWidget):
         self.outline_button = QToolButton()
         self.outline_button.setObjectName("toolbarButton")
         self.outline_button.setCheckable(True)
-        self.outline_button.setText(i18n.tr('结构'))
+        # #765: the segment panel already has 段落结构; naming this one
+        # 结构 made two identical buttons on the same screen.
+        self.outline_button.setText(i18n.tr('文档结构'))
         self.outline_button.setIcon(icons.icon("list", 16, "text-secondary"))
         self.outline_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.outline_button.setToolTip(i18n.tr(
@@ -3126,7 +3128,9 @@ class WorkbenchView(QWidget):
                             (self.exclude_button, self.exclude_button.toolTip())):
             label = {self.copy_source_button: i18n.tr('复制原文'),
                      self.restore_button: i18n.tr('恢复原译'),
-                     self.structure_button: i18n.tr('结构'),
+                     # #765: the toolbar's structural button now reads 文档结构;
+                     # this one must say what it structures.
+                     self.structure_button: i18n.tr('段落结构'),
                      self.view_source_button: i18n.tr('原位置'),
                      self.exclude_button: i18n.tr('排除')}[button]
             full = {self.copy_source_button: i18n.tr('复制原文到译文'),
@@ -3194,7 +3198,13 @@ class WorkbenchView(QWidget):
         # F12：常驻动作只留三四个。「排除」是不可逆操作里最重的一个，原来又常驻、
         # 又用危险色、窄窗时独占一整行；收进「更多」菜单（确认框仍然会拦一次）。
         self.segment_more_button = QToolButton()
+        # #765: it used to be unstyled blue text next to three outlined capsules.
+        self.segment_more_button.setObjectName("segmentMore")
         self.segment_more_button.setText(i18n.tr('更多'))
+        self.segment_more_button.setIcon(icons.icon("chevron-down", 14, "text-secondary"))
+        self.segment_more_button.setIconSize(QSize(14, 14))
+        self.segment_more_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.segment_more_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.segment_more_button.setPopupMode(
@@ -3225,13 +3235,22 @@ class WorkbenchView(QWidget):
         inspector_layout.addWidget(style_module.SectionLabel(i18n.tr('AI 操作')))
         add_button_row(inspector_layout, self.review_button, self.review_selected_button,
                        self.analyze_button, self.retranslate_button)
+        # #765: the input owns a full row.  Sharing one FlowRow with the two
+        # buttons left it ~150 px wide, so the placeholder and any real
+        # instruction were both cut off.
         self.assist_row = QWidget()
-        assist = components.FlowRow(self.assist_row)
+        assist = QVBoxLayout(self.assist_row)
+        assist.setContentsMargins(0, 0, 0, 0)
+        assist.setSpacing(theme_module.SPACE["xs"])
+        assist.addWidget(self.assist_input)
+        assist_actions = QHBoxLayout()
+        assist_actions.setContentsMargins(0, 0, 0, 0)
+        assist.addLayout(assist_actions)          # attach before filling
+        assist_actions.addStretch(1)               # right-aligned
+        assist_actions.addWidget(self.assist_retranslate)
+        assist_actions.addWidget(self.assist_ask)
         self.assist_input.setMinimumWidth(160)
         self.assist_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        assist.addWidget(self.assist_input)
-        assist.addWidget(self.assist_retranslate)
-        assist.addWidget(self.assist_ask)
         inspector_layout.addWidget(self.assist_row)
         # The two result boxes share one zero-spacing holder: empty, they take no room.
         results = QWidget()

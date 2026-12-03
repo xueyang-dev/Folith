@@ -957,13 +957,16 @@ QPushButton#segment:checked {{
    整排按钮读起来像"已禁用"（F7，2026-11-04 审查）。
    禁用态**去掉填充**：可点的是"浮起的一小块面"，不可点的只剩灰字，
    轻重顺序与可点性一致（审查 F7 的另一半：禁用按钮不该比可用按钮重）。 */
+/* #765: secondary toolbar buttons are ghost buttons — no standing border, the
+   底色 only appears on hover / press / open / active.  A row of identical
+   outlined capsules gave every control the same weight. */
 QToolButton#toolbarButton {{
-    background: {t['control-bg']}; border: 1px solid {t['border-hairline']};
+    background: transparent; border: 1px solid transparent;
     border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
     min-height: {box('sm', pad_y=sp['xxs']) + 2}px;
     color: {t['text-secondary']}; font-weight: 500;
 }}
-QToolButton#toolbarButton:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; }}
+QToolButton#toolbarButton:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; border-color: transparent; }}
 QToolButton#toolbarButton:pressed, QToolButton#toolbarButton:open {{ background: {t['bg-selected']}; }}
 QToolButton#toolbarButton:focus {{ border-color: {t['focus-ring']}; }}
 QToolButton#toolbarButton:disabled {{
@@ -973,6 +976,17 @@ QToolButton#toolbarButton[active="true"] {{
     background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600;
 }}
 QToolButton#toolbarButton::menu-indicator {{ image: none; width: 0px; }}
+/* #765: 段落操作末端的「更多」must look like the buttons beside it, not bare text. */
+/* #765: 更多 sits in the same row as the outlined secondary buttons, so it
+   takes the same outlined capsule instead of bare blue text. */
+QToolButton#segmentMore {{
+    background: {t['control-bg']}; border: 1px solid {t['border-hairline']};
+    border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
+    color: {t['text-secondary']}; font-weight: 500;
+}}
+QToolButton#segmentMore:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; }}
+QToolButton#segmentMore:pressed, QToolButton#segmentMore:open {{ background: {t['bg-selected']}; }}
+QToolButton#segmentMore::menu-indicator {{ image: none; width: 0px; }}
 QToolButton#toolbarButton:checked {{ background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600; }}
 
 /* ================= 翻译模式选项（译前准备 Level 1） =================
