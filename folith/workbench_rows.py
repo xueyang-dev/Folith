@@ -100,6 +100,9 @@ class WorkbenchRow:
     reviewed: bool
     human_edited: bool
     excluded: bool
+    #: Imported/locked TU rows are read-only: the editor refuses them and the
+    #: grid marks them, but the field is never used as a second lock state.
+    readonly: bool = False
     has_draft: bool = False
     draft_text: str = ""
     #: The draft was written against an older target (``baseline`` differs):
@@ -160,6 +163,7 @@ def row_from_pair(index: int, pair: Mapping[str, Any],
         reviewed=bool(pair.get("reviewed")),
         human_edited=bool(pair.get("human_edited")),
         excluded=bool(pair.get("excluded")),
+        readonly=bool(pair.get("readonly")),
         has_draft=bool(draft),
         draft_text=str((draft or {}).get("text") or ""),
         stale_draft=bool(draft) and bool(baseline) and baseline != target,

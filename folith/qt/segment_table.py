@@ -57,8 +57,10 @@ class SegmentTableModel(QAbstractTableModel):
             return i18n.tr_dynamic(row.status) if column == 0 else None
         if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
             if column == 0:
-                marker = ("⚠" if row.stale_draft else "●") if row.has_draft else (
-                    "✓ " if row.human_edited and row.index not in self._pending_saved else "")
+                marker = ("🔒 " if row.readonly else
+                          ("⚠" if row.stale_draft else "●") if row.has_draft else (
+                              "✓ " if row.human_edited
+                              and row.index not in self._pending_saved else ""))
                 note = "✎" if row.segment_uid in self._notes else ""
                 return f"{marker}{row.index + 1}{note}"
             if column == 1:
@@ -68,7 +70,9 @@ class SegmentTableModel(QAbstractTableModel):
         if role == _Role.ForegroundRole:
             if column == 0:
                 key = "text-secondary"
-                if not row.excluded:
+                if row.readonly:
+                    key = "text-muted"
+                elif not row.excluded:
                     if row.human_edited:
                         key = "accent"
                     elif row.reviewed:

@@ -2531,6 +2531,9 @@ class WorkbenchView(QWidget):
         from .workers import TaskRunner
         self._terms_runner = TaskRunner(self, max_threads=1)
         self._term_count_runner = TaskRunner(self, max_threads=1)
+        self._tm_runner = TaskRunner(self, max_threads=1)
+        self._tm_request_key = None
+        self._tm_pending = None
         self._term_count_pending = False
         self._terms_generation = 0
         self._terms_dialog = None
@@ -3051,6 +3054,8 @@ class WorkbenchView(QWidget):
         self.note_box = segment_assist.NoteBox()
         self.note_box.saveRequested.connect(self._save_note)
         self._notes: dict[str, dict] = {}
+        self.tm_box = segment_assist.TMCandidateBox()
+        self.tm_box.insertRequested.connect(self._insert_tm_candidate)
         self.candidate_box = segment_assist.CandidateBox()
         self.candidate_box.adoptRequested.connect(self.candidateAdoptRequested.emit)
         self.candidate_box.discardRequested.connect(self.candidateDiscardRequested.emit)
@@ -3229,9 +3234,9 @@ class WorkbenchView(QWidget):
                                                  QSizePolicy.Policy.Expanding)
         self.segment_extra_section.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.segment_extra_section.setAccessibleName(" / ".join(
-            i18n.tr(label) for label in ('需要注意', '术语', '前后文', '批注')))
+            i18n.tr(label) for label in ('需要注意', '术语', '翻译记忆', '前后文', '批注')))
         self.segment_extra_section.setAccessibleDescription(
-            i18n.tr('滚动查看本段的注意事项、术语、前后文和批注。'))
+            i18n.tr('滚动查看本段的注意事项、术语、翻译记忆、前后文和批注。'))
         references = QWidget()
         references.setObjectName("segmentReferencesBody")
         references.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -3248,6 +3253,7 @@ class WorkbenchView(QWidget):
         extra.addWidget(self.term_heading)
         extra.addWidget(self.term_list)
         extra.addWidget(self.term_add_button)
+        extra.addWidget(self.tm_box)
         # 前后文：平时网格里相邻的行就是前后文（整段显示之后这一节是重复的）；
         # 只有筛选 / 搜索让相邻行不再相邻时才出现。
         self.context_heading = style_module.SectionLabel(i18n.tr('原文中的前后文'))
@@ -3774,6 +3780,13 @@ class WorkbenchView(QWidget):
         next_shortcut.setShortcut(platform_ui.shortcut("save_next"))
         next_shortcut.triggered.connect(self._commit_and_next)
         self.addAction(next_shortcut)
+
+        self.tm_insert_action = QAction(i18n.tr('插入 TM 建议'), self)
+        self.tm_insert_action.setShortcut(platform_ui.shortcut("tm_insert"))
+        self.tm_insert_action.setToolTip(
+            i18n.tr('插入 TM 建议（{v0}）', v0=platform_ui.shortcut_text("tm_insert")))
+        self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
+        self.addAction(self.tm_insert_action)
 
     # ================= 数据 =================
     def load(self, job_id: str, config: adapter.EngineConfig,
@@ -6536,6 +6549,8 @@ class WorkbenchView(QWidget):
             self.attention_label.setVisible(False)
             self.attention_list.setVisible(False)
             self.term_list.set_terms([])
+            self.tm_box.reset()
+            self._tm_request_key = None
             self.candidate_box.reset()
             self.context_view.set_context({})
             self.submit_button.setEnabled(False)
@@ -6649,6 +6664,7 @@ class WorkbenchView(QWidget):
         self._sync_context_visibility()
         self._decorate_current_row()
         self._refresh_candidates(row.index)
+        self._refresh_tm_candidates(row.index)
         if self._assist_index != row.index:
             self._assist_index = row.index
             self.note_box.set_note(self._notes.get(row.segment_uid))
@@ -7216,12 +7232,90 @@ class WorkbenchView(QWidget):
         if 0 <= target < len(self._rows):
             self._select_only(target)
 
-    def _insert_into_target(self, text: str) -> None:
-        """把术语译名插到译文光标处（只改编辑框，保存仍由用户决定）。"""
+    def insert_editor_text(self, text: str, *, replace: bool = False) -> None:
+        """Insert into the target editor without touching the saved state."""
         if not text or self._active_position < 0:
             return
+        if adapter.segment_is_readonly(self._state, self._current_index):
+            return
+        if replace:
+            self.target_edit.selectAll()
         self.target_edit.insertPlainText(text)
         self.target_edit.setFocus()
+
+    def _insert_into_target(self, text: str) -> None:
+        """把术语译名插到译文光标处（只改编辑框，保存仍由用户决定）。"""
+        self.insert_editor_text(text, replace=False)
+
+    def _insert_tm_candidate(self, text: str) -> None:
+        """把 TM 候选替换进编辑框；保存仍由用户决定，⌘Z 可撤销。"""
+        self.insert_editor_text(text, replace=True)
+
+    def _insert_top_tm_candidate(self) -> None:
+        """Insert the highest-scoring TM candidate for the current segment."""
+        top = self.tm_box.top_candidate_target()
+        if top:
+            self._insert_tm_candidate(top)
+
+    def _refresh_tm_candidates(self, index: int) -> None:
+        """Fetch this segment's TM cards off the GUI thread (one request at a time)."""
+        if not self.job_id or index < 0:
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        pairs = self._state.get("pairs") or []
+        if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        pair = pairs[index]
+        source = str(pair.get("source") or "")
+        language = adapter.core.state_target_lang(self._state)
+        if not source.strip() or not language:
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        previous = (str(pairs[index - 1].get("source") or "")
+                    if index > 0 and isinstance(pairs[index - 1], dict) else None)
+        following = (str(pairs[index + 1].get("source") or "")
+                     if index + 1 < len(pairs) and isinstance(pairs[index + 1], dict) else None)
+        project = adapter.core.tm_project_id(self._state)
+        reviewed = (self._state.get("review_stats") or {}).get("reviewed_segments")
+        key = (self.job_id, pair.get("segment_uid"), index, source, previous,
+               following, project, language, reviewed)
+        if key == self._tm_request_key:
+            return
+        self._tm_request_key = key
+        self._tm_pending = (key, source, previous, following, project, language)
+        self.tm_box.reset()
+        self._start_tm_request()
+
+    def _start_tm_request(self) -> None:
+        if self._tm_runner.busy or self._tm_pending is None:
+            return
+        key, source, previous, following, project, language = self._tm_pending
+        self._tm_pending = None
+
+        def read():
+            from folith.engine.tm_store import tm_candidates
+
+            return tm_candidates(
+                adapter.core.load_tm(project), source, language,
+                previous_source=previous, next_source=following, limit=5)
+
+        def finish(items=None, error=False):
+            if key == self._tm_request_key:
+                self.tm_box.set_candidates(
+                    list(items or []), error=error,
+                    truncated=bool(getattr(items, "scan_truncated", False)))
+            self._start_tm_request()
+
+        self._tm_runner.submit(
+            read, on_done=finish,
+            on_error=lambda *_args: finish([], True), label="tm_candidates")
 
     def _request_term_add(self) -> None:
         """加入术语库：原文取原文里选中的词，译文取编辑框里选中的词（可留空再填）。"""

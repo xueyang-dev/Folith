@@ -794,6 +794,11 @@ QFrame#termChip {{
 QFrame#termChip:hover, QFrame#termChip:focus {{ border-color: {t['accent-border']}; }}
 QFrame#termChip[active="true"] {{ border-color: {t['accent']}; background: {t['accent-soft-hover']}; }}
 QFrame#termChip QLabel {{ background: transparent; }}
+QFrame#tmCandidateCard {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['sm']}px;
+}}
+QLabel#candidateText {{ color: {t['text-primary']}; }}
 QLabel#termSource {{ color: {t['text-primary']}; }}
 QLabel#termArrow {{ color: {t['text-muted']}; }}
 QLabel#termTarget {{ color: {t['text-primary']}; font-weight: 600; }}

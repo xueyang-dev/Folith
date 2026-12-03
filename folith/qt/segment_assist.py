@@ -672,6 +672,125 @@ class CandidateBox(QWidget):
         self.setVisible(False)
 
 
+class TMCandidateBox(QWidget):
+    """本段的翻译记忆候选卡片：分数、匹配类型、来源、上下文冲突与一键插入。
+
+    只读提示，不写正文真值：插入只改编辑框草稿，保存仍走现有编辑/保存路径。
+    """
+
+    insertRequested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[dict] = []
+        self._key = None
+        self.label = style_module.SectionLabel(i18n.tr('翻译记忆'))
+        self.empty_label = _wrapped(i18n.tr('暂无匹配的翻译记忆'), "hint")
+        self.error_label = _wrapped(i18n.tr('翻译记忆暂不可用'), "hint")
+        self.error_label.setVisible(False)
+        self.truncated_label = _wrapped(i18n.tr('部分检索：候选可能不完整'), "hint")
+        self.truncated_label.setVisible(False)
+        self._cards_layout = QVBoxLayout()
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._cards_layout.setSpacing(theme_module.SPACE["xs"])
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme_module.SPACE["xs"])
+        layout.addWidget(self.label)
+        layout.addWidget(self.empty_label)
+        layout.addWidget(self.error_label)
+        layout.addWidget(self.truncated_label)
+        layout.addLayout(self._cards_layout)
+
+    def _card_key(self, items: list[dict], truncated: bool) -> str:
+        return repr(([
+            (item.get("score"), item.get("kind"), item.get("target"),
+             item.get("context_conflict"), item.get("provenance"))
+            for item in items or ()
+        ], truncated))
+
+    def set_candidates(self, items: list[dict], *, error: bool = False,
+                       truncated: bool = False) -> None:
+        """Replace the cards; identical content is not rebuilt (no flicker)."""
+        items = list(items or [])
+        key = self._card_key(items, truncated)
+        if not error and key == self._key:
+            return
+        self._key = key
+        _clear(self._cards_layout)
+        self._items = items
+        self.error_label.setVisible(error)
+        self.empty_label.setVisible(not error and not items)
+        self.truncated_label.setVisible(not error and bool(truncated))
+        if error or not items:
+            return
+        for candidate in items:
+            self._add_card(candidate)
+
+    def _add_card(self, candidate: dict) -> None:
+        card = QFrame()
+        card.setObjectName("tmCandidateCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        body = QVBoxLayout(card)
+        body.setContentsMargins(theme_module.SPACE["sm"], theme_module.SPACE["xs"],
+                                theme_module.SPACE["sm"], theme_module.SPACE["xs"])
+        body.setSpacing(theme_module.SPACE["xs"])
+        head = QHBoxLayout()
+        body.addLayout(head)
+        head.setSpacing(theme_module.SPACE["xs"])
+        score = int(candidate.get("score") or 0)
+        head.addWidget(style_module.Chip(
+            f"{score}%", "ok" if score >= 100 else "warn" if score >= 85 else "info"))
+        kind = {"exact": '精确匹配', "normalized": '排版归一',
+                "fuzzy": '模糊匹配'}.get(str(candidate.get("kind") or ""))
+        if kind:
+            kind_label = QLabel(i18n.tr(kind))
+            kind_label.setObjectName("hint")
+            head.addWidget(kind_label)
+        raw_provenance = str(candidate.get("provenance") or "")
+        provenance = (i18n.tr("导入") if raw_provenance in
+                      ("tmx_import", "imported", "tmx", "xliff") else
+                      raw_provenance or i18n.tr("项目 TM"))
+        prov_label = QLabel("· " + provenance)
+        prov_label.setObjectName("hint")
+        head.addWidget(prov_label)
+        head.addStretch(1)
+        target_text = str(candidate.get("target") or "")
+        insert_button = QToolButton()
+        insert_button.setObjectName("termInsert")
+        insert_button.setText(i18n.tr('插入'))
+        shortcut_text = platform_ui.shortcut_text("tm_insert")
+        insert_button.setToolTip(
+            i18n.tr('插入此建议到译文编辑框（{v0}）', v0=shortcut_text))
+        insert_button.clicked.connect(
+            lambda _checked=False, text=target_text: self.insertRequested.emit(text))
+        head.addWidget(insert_button)
+        if candidate.get("context_conflict"):
+            warning = QHBoxLayout()
+            body.addLayout(warning)
+            warning.setSpacing(theme_module.SPACE["xs"])
+            warning.addWidget(icons.IconLabel("alert", 14, "warning"), 0,
+                              Qt.AlignmentFlag.AlignTop)
+            warning_label = _wrapped(i18n.tr('上下文不符，请人工确认'), "hint")
+            warning.addWidget(warning_label, 1)
+        body.addWidget(_wrapped(target_text, "candidateText"))
+        self._cards_layout.addWidget(card)
+
+    def top_candidate_target(self) -> str:
+        return str(self._items[0].get("target") or "") if self._items else ""
+
+    def candidates(self) -> list[dict]:
+        return list(self._items)
+
+    def reset(self) -> None:
+        self._key = None
+        self._items = []
+        _clear(self._cards_layout)
+        self.empty_label.setVisible(True)
+        self.error_label.setVisible(False)
+        self.truncated_label.setVisible(False)
+
+
 class NoteBox(QWidget):
     """段落批注：留给自己或审校的一句话。不是译文，不进交付，不影响审校。"""
 
@@ -715,4 +834,4 @@ class NoteBox(QWidget):
 
 
 __all__ = ["AskAgentBox", "AttentionList", "CandidateBox", "ContextView",
-           "NoteBox", "TermList"]
+           "NoteBox", "TMCandidateBox", "TermList"]
