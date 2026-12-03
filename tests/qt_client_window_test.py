@@ -3506,23 +3506,14 @@ def test_opening_a_job_does_not_clear_then_rebuild_the_grid(client):
     state["p1_done"] = state["p2_done"] = True
     core.save_job_state(job_id, state)
 
-    table = window.workbench.segment_list
+    model = window.workbench.segment_list.model()
     counts: list[int] = []
-    original = table.setRowCount
+    model.modelReset.connect(lambda: counts.append(model.rowCount()))
+    model.rowsInserted.connect(lambda *_: counts.append(model.rowCount()))
+    open_job_and_wait(window, job_id)
+    app.processEvents()
 
-    def spy(count: int) -> None:
-        counts.append(int(count))
-        original(count)
-
-    table.setRowCount = spy                      # type: ignore[assignment]
-    try:
-        open_job_and_wait(window, job_id)
-        app.processEvents()
-    finally:
-        table.setRowCount = original             # type: ignore[assignment]
-
-    assert 0 not in counts, f"不得先清空行（可访问性树两次变更）：{counts}"
-    assert counts == [3], f"行数应只设一次且为最终值：{counts}"
+    assert counts == [3], f"行数应只公布一次且为最终值：{counts}"
     assert window.workbench.visible_segment_count() == 3
 
 
@@ -4200,7 +4191,6 @@ def test_opening_a_task_computes_the_delivery_preview_once(client, monkeypatch):
 def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypatch):
     """FND-3：状态没变的每秒轮询不重建行数据、不重画网格；真有变化（草稿）仍立刻体现。"""
     window, adapter, app = client["window"], client["adapter"], client["app"]
-    from folith.qt import views as views_module
 
     job_a, _job_b = _two_jobs(client)
     open_job_and_wait(window, job_a)
@@ -4211,15 +4201,14 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     real_rows = adapter.segment_rows
     monkeypatch.setattr(adapter, "segment_rows",
                         lambda *a, **k: row_builds.append("rows") or real_rows(*a, **k))
-    paints: list[int] = []
-    real_paint = views_module.style_module.qcolor
-    monkeypatch.setattr(views_module.style_module, "qcolor",
-                        lambda *a, **k: paints.append(1) or real_paint(*a, **k))
+    changes: list[tuple[int, int]] = []
+    bench.segment_list.model().dataChanged.connect(
+        lambda first, last, _roles: changes.append((first.row(), last.row())))
 
     for _ in range(3):
         window.refresh_workbench()  # 与 1 秒轮询同一条路径（非强制）
     assert row_builds == [], "状态与草稿都没变时不应重建段落行"
-    assert paints == [], f"没有变化的行不应重画：{len(paints)} 次"
+    assert changes == [], f"没有变化的行不应通知重画：{changes}"
 
     # 草稿文件变了 → 行数据重算，只有那一行重画，且角标立刻出现。
     uid = bench._rows[1].segment_uid
@@ -4227,14 +4216,14 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     window.refresh_workbench()
     assert row_builds == ["rows"], row_builds
     assert bench.segment_row_text(1, 2) == "未提交的修改"
-    assert bench.segment_list.item(1, 0).text().startswith(("●", "⚠"))
-    assert 0 < len(paints) <= 4, len(paints)  # 一行 = 数字列 + 译文列两次取色
+    assert bench.segment_row_text(1, 0).startswith(("●", "⚠"))
+    assert changes == [(1, 1)]
 
     # 主题变了 → 整张网格按新主题重画。
-    paints.clear()
-    monkeypatch.setattr(views_module, "current_theme", lambda: "dark-probe")
-    window.refresh_workbench()
-    assert len(paints) >= len(bench._rows), len(paints)
+    changes.clear()
+    bench.refresh_appearance()
+    assert changes == [(0, len(bench._rows) - 1)]
+    assert row_builds == ["rows"]
 
 
 def test_start_is_inline_defers_io_and_restores_buttons_on_failure(client, monkeypatch):
@@ -4492,19 +4481,18 @@ def test_small_tasks_also_show_read_feedback_then_clear_the_overlay(client, monk
     assert not _overlay_visible(window)
 
 
-def test_large_grid_paints_in_batches_and_drops_old_work_on_switch(client):
+def test_large_grid_exposes_all_model_rows_and_replaces_them_on_switch(client):
     window, adapter, app = client['window'], client['adapter'], client['app']
     job_id = _seed_job_for_keyboard(adapter, client['core'], client['tmp'], 'batched.docx',
                                     [f'Paragraph {i}.' for i in range(600)])
     open_job_and_wait(window, job_id)
     view = window.workbench
-    assert view.segment_list.rowCount() == len(view._rows)
-    assert view.segment_list.item(0, 1).text() == view._rows[0].source
-    assert view._paint_timer.isActive()
-    assert view.segment_list.item(599, 1) is None
+    assert view.segment_list.model().rowCount() == len(view._rows)
+    assert view.segment_row_text(0, 1) == view._rows[0].source
+    assert view.segment_row_text(599, 1) == view._rows[599].source
     assert view.select_segment(599)
     assert view.current_index() == 599
-    assert view.segment_list.item(599, 1).text() == view._rows[599].source
+    assert view.segment_row_text(599, 1) == view._rows[599].source
     view.select_segments([0, 599])
     assert view.selected_indexes() == [0, 599]
     view.segment_list.selectAll()
@@ -4512,18 +4500,17 @@ def test_large_grid_paints_in_batches_and_drops_old_work_on_switch(client):
     view.segment_list.clearSelection()
     ticks = []
     QTimer.singleShot(0, lambda: ticks.append('responsive'))
-    assert _pump(app, 5, lambda: bool(ticks) and not view._paint_timer.isActive())
-    assert view.segment_list.item(599, 1).text() == view._rows[599].source
+    assert _pump(app, 5, lambda: bool(ticks) and not view._height_timer.isActive())
+    assert view.segment_row_text(599, 1) == view._rows[599].source
 
-    # Refresh/switch while population is pending must not paint the previous
-    # document's cells or index beyond the new model's dimensions.
-    view._queue_segment_paint()
+    # Switch while a viewport measurement is queued.
+    view._schedule_row_heights(reset=True)
     small = _seed_job_for_keyboard(adapter, client['core'], client['tmp'], 'switched.docx', ['New task.'])
     open_job_and_wait(window, small)
     app.processEvents()
-    assert not view._paint_timer.isActive()
-    assert view.segment_list.rowCount() == 1
-    assert view.segment_list.item(0, 1).text() == 'New task.'
+    assert not view._height_timer.isActive()
+    assert view.segment_list.model().rowCount() == 1
+    assert view.segment_row_text(0, 1) == 'New task.'
 
 
 def test_open_job_writes_one_timing_line_per_phase(client):

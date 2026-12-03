@@ -49,7 +49,7 @@ def reading_font_restored():
 def reading_rule(theme_name: str = "light") -> str:
     """QSS 里阅读区那条规则的规则体。"""
     bodies = re.findall(
-        r"QTableWidget#segmentGrid, QPlainTextEdit#inlineSource, "
+        r"QTableView#segmentGrid, QPlainTextEdit#inlineSource, "
         r"QPlainTextEdit#targetEdit\s*\{([^}]*)\}", style.build_qss(theme_name))
     assert bodies, "the reading rule is missing"
     return bodies[0]

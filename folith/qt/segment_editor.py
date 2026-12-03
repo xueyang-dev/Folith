@@ -17,10 +17,11 @@ from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import QBrush, QFontMetrics, QKeySequence, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QPlainTextEdit, QStyleOptionViewItem,
-    QTableWidget, QVBoxLayout, QWidget,
+    QTableView, QVBoxLayout, QWidget,
 )
 
 import math
+from bisect import bisect_left
 from functools import lru_cache
 
 from . import i18n, platform_ui
@@ -203,7 +204,7 @@ class _TargetEdit(QPlainTextEdit):
 class InlineSegmentEditor(QWidget):
     """浮在表格视口上的编辑框 + 按需出现的保存条。"""
 
-    def __init__(self, table: QTableWidget) -> None:
+    def __init__(self, table: QTableView) -> None:
         super().__init__(table.viewport())
         self.setObjectName("inlineEditor")
         self._table = table
@@ -344,14 +345,18 @@ class WorkbenchRowDelegate(style_module.RowDelegate):
     def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt 命名
         super().paint(painter, option, index)
         found = self.focus
-        if found is None or index.column() not in (1, 2) or index.row() not in found.positions:
+        column, row = index.column(), index.row()
+        if found is None or column not in (1, 2):
             return
-        if index.row() == self.active_row and index.column() == 1:
+        position = bisect_left(found.positions, row)
+        if position == len(found.positions) or found.positions[position] != row:
+            return
+        if row == self.active_row and column == 1:
             return  # 原文由浮层显示，浮层自己标注（见 WorkbenchView._decorate_current_row）
         from . import term_highlight
 
         text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        needles = ((found.focus.source, *found.focus.aliases) if index.column() == 1
+        needles = ((found.focus.source, *found.focus.aliases) if column == 1
                    else (found.focus.target,))
         ranges = [span for needle in needles for span in term_highlight.spans(needle, text)]
         if not ranges:
@@ -360,7 +365,7 @@ class WorkbenchRowDelegate(style_module.RowDelegate):
         self.initStyleOption(styled, index)
         widget = option.widget if option.widget is not None else self.parent()
         rects = term_highlight.text_rects(styled, text, ranges, widget)
-        tone = "warning" if index.row() in found.inconsistent else "accent"
+        tone = "warning" if row in found.inconsistent else "accent"
         term_highlight.paint_marks(painter, rects, tone)
 
     def initStyleOption(self, option, index) -> None:  # noqa: N802 - Qt 命名
@@ -459,7 +464,7 @@ def source_height(table: QAbstractItemView, text: str, width: int) -> int:
     return reading_height(text, table.font(), max(40, width - 2 * CELL_PAD - 10)) + 2 * CELL_PAD + 12
 
 
-def install_repositioning(table: QTableWidget, callback) -> None:
+def install_repositioning(table: QTableView, callback) -> None:
     """表格滚动、列宽变化、视口改变大小时重新摆放编辑框。"""
     table.verticalScrollBar().valueChanged.connect(lambda _value: callback())
     table.horizontalScrollBar().valueChanged.connect(lambda _value: callback())

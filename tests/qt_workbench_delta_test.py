@@ -18,7 +18,6 @@ import time
 import uuid
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 import sys
@@ -91,26 +90,23 @@ class _Counters:
     def __init__(self, workbench) -> None:
         self.repainted = 0
         self.height_requests: list = []
-        paint, heights = workbench._paint_row, workbench._schedule_row_heights
+        heights = workbench._schedule_row_heights
 
-        def counting_paint(position, row):
-            changed = paint(position, row)
-            self.repainted += bool(changed)
-            return changed
+        def changed(first, last, _roles):
+            self.repainted += last.row() - first.row() + 1
 
         def counting_heights(*args, **kwargs):
             self.height_requests.append(kwargs.get("positions", "ALL"))
             return heights(*args, **kwargs)
 
-        workbench._paint_row = counting_paint
+        workbench.segment_list.model().dataChanged.connect(changed)
         workbench._schedule_row_heights = counting_heights
 
 
 def _settle(client, workbench) -> None:
     app = client["app"]
-    assert _pump(app, 20, lambda: workbench.segment_list.rowCount() == SEGMENTS
-                 and not workbench._height_timer.isActive()
-                 and not workbench._paint_timer.isActive())
+    assert _pump(app, 20, lambda: workbench.segment_list.model().rowCount() == SEGMENTS
+                 and not workbench._height_timer.isActive())
     _pump(app, 0.3)
 
 
@@ -243,7 +239,7 @@ def test_a_batch_that_arrives_before_the_first_render_still_fills_the_grid(clien
 
     # Exactly the state the first feed sees: the model has rows, the grid has not
     # been rendered yet.
-    workbench.segment_list.setRowCount(0)
+    workbench._segment_model.replace_rows("", [], {}, {})
     assert len(workbench._rows) > 0, "the fixture must have rows in the model"
 
     indexes = list(range(400, 404))
@@ -251,45 +247,17 @@ def test_a_batch_that_arrives_before_the_first_render_still_fills_the_grid(clien
                    pairs=_changed_pairs(state, indexes))
     window._poll_workbench()
 
-    assert _pump(app, 60, lambda: workbench.segment_list.rowCount() > 0
+    assert _pump(app, 60, lambda: workbench.segment_list.model().rowCount() > 0
                  and not window._state_load_in_flight), (
         "the grid stayed empty after a delta that arrived before the first render: "
-        f"rowCount={workbench.segment_list.rowCount()} rows={len(workbench._rows)}")
-    assert workbench.segment_list.rowCount() == len(workbench._rows)
+        f"rowCount={workbench.segment_list.model().rowCount()} rows={len(workbench._rows)}")
+    assert workbench.segment_list.model().rowCount() == len(workbench._rows)
     # Nothing is dropped: the fallback resets the delta cursor and rebuilds the
     # model from the full state plus the journal suffix, so the batch comes back
     # on the next tick instead of being skipped by an already-advanced cursor.
     assert _pump(app, 60, lambda: workbench.segment_row_text(400, 2) == "新提交400"), (
         "the batch was lost by the fallback: the grid filled from the snapshot but "
         f"row 400 is {workbench.segment_row_text(400, 2)!r}")
-
-
-def test_painting_a_row_the_grid_does_not_have_is_not_swallowed(client):
-    """Under test the out-of-range paint is a hard failure, not a silent skip.
-
-    Production logs and returns False instead (see the next test); the test
-    environment must hear about it, because "the grid did not have the row" is
-    always a bug in the caller.
-    """
-    _open(client)
-    window = client["window"]
-    workbench = window.workbench
-    workbench.segment_list.setRowCount(0)
-    workbench._painted.clear()          # the cells are gone; the cache is not
-    with pytest.raises(RuntimeError, match="no cell at position 0"):
-        workbench._paint_row(0, workbench._rows[0])
-
-
-def test_painting_a_missing_row_in_production_reports_instead_of_raising(
-        client, monkeypatch):
-    _open(client)
-    window = client["window"]
-    workbench = window.workbench
-    workbench.segment_list.setRowCount(0)
-    workbench._painted.clear()
-    # Outside a test run the same condition must not take the update down.
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    assert workbench._paint_row(0, workbench._rows[0]) is False
 
 
 def test_only_the_batch_rows_are_repainted_and_no_heights_for_untouched_rows(client):
@@ -470,9 +438,10 @@ def test_per_batch_delta_touches_only_the_batch(client, capsys):
             # Event-driven with a generous safety bound; the paint pass may
             # still be chunking on a large book, which the delta path tolerates
             # (it repaints its own rows).
-            assert _pump(app, 300, lambda: workbench.segment_list.rowCount() == segments), (
+            assert _pump(app, 300, lambda view=workbench, count=segments:
+                         view.segment_list.model().rowCount() == count), (
                 f"grid did not reach {segments} rows: "
-                f"{workbench.segment_list.rowCount()}")
+                f"{workbench.segment_list.model().rowCount()}")
             # Start from a settled workbench: a slow projection or background
             # read left over from opening must not overlap the measurement.
             # Event-driven wait with a generous safety bound (not a settle

@@ -176,10 +176,9 @@ class _StubScrollBar:
 
 class _StubWorkbench:
     def __init__(self, rows: int = 10):
-        # ``rowCount`` is the QTableWidget's own count, which can lag ``_rows``
-        # right after open; the driver must not select before it catches up.
         self.segment_list = SimpleNamespace(
-            verticalScrollBar=lambda: _StubScrollBar(), rowCount=lambda: rows)
+            verticalScrollBar=lambda: _StubScrollBar(),
+            model=lambda: SimpleNamespace(rowCount=lambda: rows))
         self.calls = []
         self.activity_popover = SimpleNamespace(
             close=lambda: self.calls.append(("popup-close",)))
@@ -1072,16 +1071,12 @@ def test_frozen_mode_refuses_seconds_instead_of_ignoring_it():
 
 
 def test_the_driver_does_not_edit_before_the_table_has_rows():
-    """Right after open the row list is filled before QTableWidget is resized.
-
-    Selecting then paints a row whose items do not exist yet and the product
-    raises ``'NoneType' object has no attribute 'text'`` (views.py:6097).  That is
-    not the editing scenario, so no edit is attempted and no failure is recorded.
-    """
+    """A populated workbench row list alone is insufficient to sample an edit."""
     clock = [0.0]
     window = _StubWindow()
     window.workbench.segment_list = SimpleNamespace(
-        verticalScrollBar=lambda: _StubScrollBar(), rowCount=lambda: 0)
+        verticalScrollBar=lambda: _StubScrollBar(),
+        model=lambda: SimpleNamespace(rowCount=lambda: 0))
     driver, result = _make_driver(clock, window=window,
                                   adapter=_ProgressingAdapter(), seconds=10.0)
     driver.begin()
@@ -1100,7 +1095,8 @@ def test_the_driver_does_not_edit_before_the_table_has_rows():
 
     # Once the table catches up, the very next slot performs the edit.
     window.workbench.segment_list = SimpleNamespace(
-        verticalScrollBar=lambda: _StubScrollBar(), rowCount=lambda: 10)
+        verticalScrollBar=lambda: _StubScrollBar(),
+        model=lambda: SimpleNamespace(rowCount=lambda: 10))
     clock[0] += 2.1
     driver.tick()
     assert driver.edited == 1

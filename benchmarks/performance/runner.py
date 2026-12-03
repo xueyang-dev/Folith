@@ -397,10 +397,10 @@ class BenchSession:
 
     def action_select_segment(self) -> None:
         table = self.window.workbench.segment_list
-        count = table.rowCount()
+        count = table.model().rowCount()
         if count <= 0:
             return
-        table.selectRow(min(count - 1, table.currentRow() + 1))
+        table.selectRow(min(count - 1, table.currentIndex().row() + 1))
 
     def action_edit_segment(self) -> None:
         """Type into the inline editor; the autosave path picks it up."""
