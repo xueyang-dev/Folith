@@ -261,3 +261,34 @@ def test_the_reading_browser_no_longer_has_its_own_scrollbar():
         assert body.height() >= body.document().size().height()
     finally:
         window.close()
+
+
+def test_the_change_preview_is_re_measured_after_the_window_shrinks():
+    """CX-84 blocker: the diff was locked to the width it arrived at.
+
+    At 1440×900 the same eight-segment preview needs ~548px; at 980×720 the text
+    re-wraps to ~852px.  The height used to stay at the old value with its inner
+    scrollbar switched off, so 286px of the preview was unreachable.
+    """
+    app, window, _stack, panel = _open_conflict_item(app=None)
+    try:
+        window.resize(1440, 900)
+        _settle(app)
+        panel.conflict.set_preview(PREVIEW)
+        _settle(app)
+        view = panel.conflict.preview_view
+        wide_height = view.height()
+        assert view.height() >= view.document().size().height()
+
+        window.resize(980, 720)
+        _settle(app, rounds=10)
+        content = view.document().size().height()
+        assert view.height() >= content, (
+            f"缩窗后预览高 {view.height()}px < 内容 {content:.0f}px，尾部会被裁掉")
+        assert view.verticalScrollBar().maximum() == 0, \
+            "预览自己绝不能有看不见的滚动范围"
+        # The whole page carries the extra height instead.
+        assert panel.content_scroll.verticalScrollBar().maximum() > 0
+        assert view.height() >= wide_height, "窄窗里同样的文字只会更高，不会更矮"
+    finally:
+        window.close()

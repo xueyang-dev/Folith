@@ -92,7 +92,9 @@ def _panel(items, *, entities=None, triage_on=False, width=1280, height=900):
         "queue_items": list(items),
         "entities": list(entities or []),
         "qa_triage_enabled": bool(triage_on),
-        "group_counts": {"must": 0, "suggested": len(items), "reference": 0, "auto": 0},
+        # No explicit group_counts: let the panel derive the buckets from the
+        # items, exactly as it does for a real projection (the counts decide
+        # which groups open on the first paint).
         "filter_counts": {"all": len(items), "suggested": len(items)},
         "readiness": {"label": "", "detail": ""},
     })
@@ -251,5 +253,52 @@ def test_an_empty_queue_hides_the_legend():
     panel = _panel([])
     try:
         assert panel.shortcut_hint.isVisible() is False
+    finally:
+        panel.close()
+
+
+def test_the_legend_follows_an_automatic_selection_move():
+    """CX-84: collapsing a group can move the selection without user input.
+
+    `_rebuild_list` blocks the list's signals while it restores the selection, so
+    `_current_changed` never ran and the legend kept describing the previous
+    item: pick the conflict entry (only `N`), collapse 建议, land on a finding —
+    the footer still showed just `N`.
+    """
+    conflict = _conflict_item()                     # 建议 group
+    finding = _finding_item(filter_group="pending")  # 必须处理 group
+    panel = _panel([conflict, finding], entities=ENTITIES)
+    try:
+        # Both groups visible: expand the one the conflict lives in.
+        if not panel._expanded.get("suggested"):
+            panel._toggle_group("suggested")
+            QApplication.processEvents()
+        _select(panel, conflict)
+        assert _visible_actions(panel) == ["review_next"]
+
+        # Collapse that group: the panel falls back to the other group's item.
+        panel._toggle_group(panel._group_of(conflict))
+        QApplication.processEvents()
+
+        assert panel.selected_item().get("id") == finding.get("id"), \
+            "折叠后选中项应自动换成别的分组里的条目"
+        assert _visible_actions(panel) == [action for action, _label
+                                           in platform_ui.REVIEW_ACTIONS], \
+            "自动换项后图例必须跟着换，不能停在上一项"
+    finally:
+        panel.close()
+
+
+def test_the_legend_empties_out_when_the_collapse_leaves_nothing_selected():
+    """The mirror case: no selection left means no legend to describe it."""
+    conflict = _conflict_item()
+    panel = _panel([conflict], entities=ENTITIES)
+    try:
+        _select(panel, conflict)
+        assert panel.shortcut_hint.isVisible()
+        panel._toggle_group("suggested")
+        QApplication.processEvents()
+        assert panel.selected_item() == {}
+        assert not panel.shortcut_hint.isVisible(), "队列空了还挂着上一项的图例"
     finally:
         panel.close()

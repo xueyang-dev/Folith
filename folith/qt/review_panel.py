@@ -1047,6 +1047,10 @@ class ReviewPanel(QWidget):
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
         self._render_detail()
+        # #767/CX-84: signals are blocked above, so `_current_changed` never runs
+        # and the legend kept describing the *previous* item after a collapsed
+        # group moved the selection (conflict → finding still showed only `N`).
+        self._sync_shortcut_hint()
 
     def _add_group_header(self, key: str, count: int) -> None:
         entry = QListWidgetItem()
