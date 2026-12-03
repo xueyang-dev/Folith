@@ -6,9 +6,9 @@
       "widget": "header"
     },
     {
-      "queue_id": "finding:f-block-289",
-      "text": "第 3 段 · “%s”\n必须处理 · 占位符未被保留",
-      "widget": ""
+      "text": "第 3 段 · “%s”\n占位符未被保留",
+      "widget": "",
+      "queue_id": "finding:f-block-289"
     },
     {
       "queue_id": "",
