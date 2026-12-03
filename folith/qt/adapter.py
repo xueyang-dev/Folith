@@ -1381,10 +1381,12 @@ def _segment_candidates(state: dict, index: int) -> list[dict]:
     pairs = state.get("pairs") or []
     if not (0 <= index < len(pairs)):
         return []
-    uid = core.segment_uid(pairs[index])
+    pair = pairs[index]
+    uid = core.segment_uid(pair)
     if not uid:
         return []
-    return _candidates.view_for_segment(state, uid)
+    return [_candidates.public_view(record, pair=pair) for record in
+            _candidates.records_for_uid(state, uid, pending_only=True)]
 
 
 def segment_candidates(job_id: str, index: int,
@@ -1530,7 +1532,18 @@ def _term_in(term: str, text: str) -> bool:
     return term_matches(str(term or ''), str(text or ''))
 
 
-def segment_terms(state: dict, index: int) -> list[dict]:
+def segment_glossary(state: dict):
+    """Share the compiled matcher across selections in one glossary revision."""
+    from folith.terminology import compiled_glossary
+
+    entries = [entry for entry in _glossary_entries(state) if entry.get("status") != "rejected"]
+    matcher = compiled_glossary(
+        entries, extra_sources=(str(term) for entry in entries
+                                for term in (entry.get("forbidden") or ()) if term))
+    return entries, matcher
+
+
+def segment_terms(state: dict, index: int, *, glossary=None) -> list[dict]:
     """本段相关的术语：附在这一段上的 + 原文里出现的（翻译之后新加的术语也算）。
 
     每条：``source`` / ``target``（首选译名）/ ``forbidden_hits``（译文里出现的
@@ -1545,12 +1558,12 @@ def segment_terms(state: dict, index: int) -> list[dict]:
     attached = {str(item) for item in pair.get("glossary_entry_ids") or []}
     rows: list[tuple[int, int, dict]] = []
     from folith.terminology import entry_matches, source_forms
-    for entry in _glossary_entries(state):
-        if str(entry.get("status") or "") == "rejected":
-            continue
+    entries, matcher = glossary if glossary is not None else segment_glossary(state)
+    for entry in entries:
         term = str(entry.get("source") or "")
         hit = str(entry.get("id") or "") in attached
-        if not (hit or entry_matches(entry, source)):
+        matches_source = entry_matches(entry, source, matcher)
+        if not (hit or matches_source):
             continue
         preferred = str(entry.get("preferred") or entry.get("target") or "")
         forbidden = [str(item) for item in entry.get("forbidden") or [] if str(item or "")]
@@ -1560,11 +1573,11 @@ def segment_terms(state: dict, index: int) -> list[dict]:
             "source_aliases": source_forms(entry)[1:],
             "status": str(entry.get("status") or ""),
             "forbidden": forbidden,
-            "forbidden_hits": [item for item in forbidden if _term_in(item, target)],
+            "forbidden_hits": [item for item in forbidden if matcher.matches(item, target)],
             # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
             "missing_preferred": bool(target.strip() and preferred and preferred != "—"
-                                      and entry_matches(entry, source)
-                                      and not _term_in(preferred, target)),
+                                      and matches_source
+                                      and not matcher.matches(preferred, target)),
         }))
     rows.sort(key=lambda item: (item[0], item[1]))
     return [row for _rank, _position, row in rows[:SEGMENT_TERM_LIMIT]]
@@ -1604,7 +1617,8 @@ def segment_context(state: dict, index: int) -> dict:
     return {"previous": neighbour(-1), "next": neighbour(1)}
 
 
-def segment_decisions(state: dict, index: int) -> list[dict]:
+def segment_decisions(state: dict, index: int, *,
+                      findings=None, source_quality_blocked: bool | None = None) -> list[dict]:
     """本段的翻译决策痕迹（最多 3 条，本地规则，不调用模型）。
 
     与 Streamlit 检查器同一套（:mod:`folith.translation_decisions`）：是中性观察，
@@ -1616,15 +1630,18 @@ def segment_decisions(state: dict, index: int) -> list[dict]:
     if not 0 <= index < len(pairs):
         return []
     pair = pairs[index] or {}
-    findings = [item for item in state.get("findings") or []
-                if isinstance(item, dict) and item.get("segment_index") == index
-                and not item.get("resolved")]
-    blocked = any(isinstance(item, dict) and item.get("segment_index") == index
-                  for item in ((state.get("source_quality_gate") or {}).get("flags") or []))
+    if findings is None:
+        findings = [item for item in state.get("findings") or []
+                    if isinstance(item, dict) and item.get("segment_index") == index]
+    findings = [item for item in findings if not item.get("resolved")]
+    if source_quality_blocked is None:
+        source_quality_blocked = any(
+            isinstance(item, dict) and item.get("segment_index") == index
+            for item in ((state.get("source_quality_gate") or {}).get("flags") or []))
     try:
         heuristic = _decisions.detect_translation_decisions(
             pair.get("source"), pair.get("target"), index,
-            qa_findings=findings, source_quality_blocked=blocked)
+            qa_findings=findings, source_quality_blocked=source_quality_blocked)
         cached = _decisions.cached_analysis(pair, pair.get("source"), pair.get("target"))
         merged = _decisions.merge_decisions(
             heuristic, (cached or {}).get("decisions") or [], findings)

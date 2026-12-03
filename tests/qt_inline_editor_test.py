@@ -520,3 +520,37 @@ def test_loading_another_segment_starts_a_fresh_undo_history(bench):
     _pump(app)
     # Nothing from segment 0 may come back after moving to segment 2.
     assert edit.toPlainText() == "译文2"
+
+
+def test_selection_uses_indexes_and_only_dispatches_once(bench, monkeypatch):
+    from folith.qt import adapter
+
+    view, _ = bench
+    seen = []
+    load_row = view._load_selected_row
+
+    def load(position):
+        seen.append(position)
+        load_row(position)
+
+    class IndexedOnly(list):
+        def __iter__(self):
+            raise AssertionError("selection walked the document")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("selection rebuilt the full segment projection")
+
+    monkeypatch.setattr(view, "_load_selected_row", load)
+    monkeypatch.setattr(view, "_all_rows", IndexedOnly(view._all_rows))
+    monkeypatch.setattr(view, "_rows", IndexedOnly(view._rows))
+    for name in ("excluded_segments", "findings", "review_queue", "segment_glossary"):
+        monkeypatch.setattr(adapter, name, unexpected)
+
+    assert view.select_segment(1)
+    view._row_selected(1)  # render restore or a repeated Qt notification
+    assert view.select_segment(1)
+    assert view.select_segment(2)
+    assert view.select_segment(1)
+    assert seen == [1, 2, 1]
+    assert view.current_index() == 1
+    assert view.target_edit.toPlainText() == "译文1"
