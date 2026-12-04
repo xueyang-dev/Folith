@@ -123,14 +123,33 @@ class SegmentTableModel(QAbstractTableModel):
                 return self._brush[key]
         return None
 
-    def set_findings(self, findings_by_segment: dict) -> None:
-        """Attach the QA findings projection, indexed by segment index."""
-        self._findings = dict(findings_by_segment or {})
-        self._refresh_descriptions()
+    def set_findings(self, findings_by_segment: dict) -> list[int]:
+        """Attach the QA findings projection; return the row positions that changed.
 
-    def _refresh_descriptions(self) -> None:
-        self._descriptions = {row.index: self.row_description(row)
-                              for row in self._rows}
+        CX-98: callers must pass only *unresolved* findings (the review queue's
+        rule), and a poll that resolves one finding must repaint just that row.
+        """
+        new = dict(findings_by_segment or {})
+        old = self._findings
+        if old == new:
+            return []
+        self._findings = new
+        affected = {key for key in old.keys() | new.keys()
+                    if old.get(key) != new.get(key)}
+        self._refresh_descriptions(only=affected)
+        return [position for position, row in enumerate(self._rows)
+                if row.index in affected]
+
+    def _refresh_descriptions(self, *, only: set | None = None) -> None:
+        # CX-98 item 1: descriptions are built *after* the rows are in place, and
+        # an incremental update refreshes only the rows it touched.
+        if only is None:
+            self._descriptions = {row.index: self.row_description(row)
+                                  for row in self._rows}
+            return
+        for row in self._rows:
+            if row.index in only:
+                self._descriptions[row.index] = self.row_description(row)
 
     def has_qa_warning(self, row: WorkbenchRow) -> bool:
         """True when the review has an actionable finding for this segment.

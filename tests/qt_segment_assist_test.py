@@ -792,3 +792,44 @@ def test_the_hint_is_anchored_inside_the_grid_and_hides_off_the_translate_page()
         view.close()
         from folith.qt import i18n
         i18n.set_language(previous)
+
+
+def test_a_poll_that_resolves_or_adds_a_finding_repaints_only_those_rows():
+    """CX-98: after a poll, a closed warning must lose its ⚠ and a new one appear."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    rows = [WorkbenchRow(index=i, segment_uid=f"u{i}", source="a", target="b",
+                         status="待审校", reviewed=False, human_edited=False,
+                         excluded=False) for i in range(8)]
+    view, previous = _loaded_bench(rows)
+    try:
+        model = view.segment_list.model()
+        state = {"job_id": "j", "target_lang": "简体中文",
+                 "pairs": [{"index": i + 1, "source": "a", "target": "b"}
+                           for i in range(8)],
+                 "findings": [{"segment_index": 1, "kind": "term", "resolved": False},
+                              {"segment_index": 3, "kind": "term", "resolved": True}]}
+        view.apply_projection("j", state, {}, [])
+        # an unresolved finding on 1 marks it; a resolved one on 3 does not
+        assert model.data(model.index(1, 0),
+                          Qt.ItemDataRole.DisplayRole).startswith("⚠")
+        assert not model.data(model.index(3, 0),
+                              Qt.ItemDataRole.DisplayRole).startswith("⚠")
+
+        # the poll resolves 1 and opens a new one on 5
+        polled = {"job_id": "j", "target_lang": "简体中文",
+                  "pairs": state["pairs"],
+                  "findings": [{"segment_index": 1, "kind": "term", "resolved": True},
+                               {"segment_index": 5, "kind": "term", "resolved": False}]}
+        view.apply_projection("j", polled, {}, [])
+        assert not model.data(model.index(1, 0),
+                              Qt.ItemDataRole.DisplayRole).startswith("⚠"), (
+            "a resolved finding must not keep its marker")
+        assert model.data(model.index(5, 0),
+                          Qt.ItemDataRole.DisplayRole).startswith("⚠"), (
+            "a finding that appeared during polling must show")
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
