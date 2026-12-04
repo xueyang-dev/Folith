@@ -32,6 +32,7 @@ NON_ACTION_BUTTONS = {
     "accentOption",  # 设置 · 通用的主题色点（取代主题色卡 themeCard）
     "optionCard",    # 可点选的选项卡片：视觉与识别的读取方式、默认翻译方式（阶段 1 画布）
     "reviewGroupHeader",  # 审校队列的分组披露头（可折叠，非动作按钮）
+    "segmentOffscreenHint",  # #764 表格上方的回跳提示（提示条，不是动作按钮）
 }
 #: 固定尺寸的圆形/胶囊（圆点、单选环、滑块、角标、圆形按钮、阶段胶囊、搜索框、
 #: 筛选芯片）写的是半高，不属于圆角阶梯。

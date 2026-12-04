@@ -73,10 +73,11 @@ class SegmentTableModel(QAbstractTableModel):
                     marker = "⚠ "
                 elif row.has_draft:
                     marker = "●"
-                elif (row.human_edited
-                      and row.index not in self._pending_saved):
-                    marker = "★ "
-                elif row.reviewed:
+                elif row.reviewed or (row.human_edited
+                                      and row.index not in self._pending_saved):
+                    # ✓ means "already dealt with": reviewed, or hand-edited and
+                    # its save acknowledged.  A pending save keeps the row blank
+                    # until the write lands (test_save_acknowledgement_...).
                     marker = "✓ "
                 else:
                     marker = ""
