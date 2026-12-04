@@ -828,9 +828,14 @@ class NoteBox(QWidget):
         stamp = str(note.get("updated_at") or "")[:16].replace("T", " ")
         self.meta.setText(i18n.tr('更新于 {v0}', v0=stamp) if stamp else "")
         self.save_button.setEnabled(False)
+        self.save_button.setVisible(bool(self._saved))
 
     def _changed(self) -> None:
-        self.save_button.setEnabled(self.edit.toPlainText().strip() != self._saved.strip())
+        dirty = self.edit.toPlainText().strip() != self._saved.strip()
+        self.save_button.setEnabled(dirty)
+        # #765: with no note and no edit there is nothing to save, and a disabled
+        # button's grey text was barely readable — hide it until it can do work.
+        self.save_button.setVisible(dirty or bool(self._saved))
 
 
 __all__ = ["AskAgentBox", "AttentionList", "CandidateBox", "ContextView",

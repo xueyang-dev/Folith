@@ -102,16 +102,32 @@ def test_muted_stays_lighter_than_secondary(name):
 
 
 @pytest.mark.parametrize("name", theme.THEME_ORDER)
-def test_tool_buttons_use_the_control_surface_not_the_sunken_track(name):
-    """F7：工具按钮是"浮起的一小块面"（control-bg + border-hairline），不是沉底槽。"""
+def test_tool_buttons_are_ghost_until_hover(name):
+    """#765 的新契约：工具栏次级按钮静息透明，hover / pressed / checked 才显底色。
+
+    F7 反对的是"沉底槽"；幽灵按钮既不是浮起面也不是沉底槽，所以这里守护的是
+    #765 的三个态：静息透明、hover 用 bg-hover、checked 用 accent-soft。对比度
+    门槛本身没有被放宽——文字色仍在 SURFACES 上按原阈值校验。
+    """
     qss = style.build_qss(name)
     tokens = theme.tokens(name)
     bodies = re.findall(r"QToolButton#toolbarButton\s*\{([^}]*)\}", qss)
     assert bodies, "toolbarButton has no rule"
     body = bodies[0]
-    assert tokens["control-bg"] in body, body
-    assert tokens["border-hairline"] in body, body
+    assert "background: transparent" in body, body
+    assert tokens["control-bg"] not in body, body
     assert tokens["bg-surface-sunken"] not in body, body
+    assert tokens["border-hairline"] not in body, body
+    # hover and checked must still say which surface they use
+    hover = re.search(r"QToolButton#toolbarButton:hover\s*\{([^}]*)\}", qss)
+    assert hover and tokens["bg-hover"] in hover.group(1), hover
+    checked = re.search(r"QToolButton#toolbarButton:checked\s*\{([^}]*)\}", qss)
+    assert checked and tokens["accent-soft"] in checked.group(1), checked
+    # the inspector's 更多 sits among outlined buttons and keeps that look
+    more = re.search(r"QToolButton#segmentMore\s*\{([^}]*)\}", qss)
+    assert more, "segmentMore has no rule"
+    assert tokens["control-bg"] in more.group(1), more.group(1)
+    assert tokens["border-hairline"] in more.group(1), more.group(1)
 
 
 @pytest.mark.parametrize("name", theme.THEME_ORDER)
