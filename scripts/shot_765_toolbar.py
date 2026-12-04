@@ -72,6 +72,8 @@ def build(lang: str, width: int) -> WorkbenchView:
     config = adapter.EngineConfig(target_lang="简体中文")
     view.load(state["job_id"], config, state, rows, [])
     view.apply(state["job_id"], state, rows, {}, [])
+    # CX-95: drive the real outline callback so 「文档结构」 becomes visible.
+    view.update_outline({"pending": False, "outline": state["outline"]}, {})
     view.segment_list.selectRow(1)          # show a selected segment + its note
     view.show()
     app.processEvents()
@@ -91,14 +93,16 @@ def main() -> None:
             view.grab().save(str(path))
             made.append(str(path))
             view.close()
-    style.apply_theme(app, "light")
-    for lang in ("zh-CN", "ar", "en"):
-        for width in (980, 1440):
-            view = build(lang, width)
-            path = out / f"workbench-{lang}-{width}px.png"
-            view.grab().save(str(path))
-            made.append(str(path))
-            view.close()
+    for theme in ("light", "dark"):
+        style.apply_theme(app, theme)
+        for lang in ("zh-CN", "ar", "en"):
+            for width in (980, 1440):
+                view = build(lang, width)
+                suffix = "" if theme == "light" else "-dark"
+                path = out / f"workbench-{lang}-{width}px{suffix}.png"
+                view.grab().save(str(path))
+                made.append(str(path))
+                view.close()
     for path in made:
         print(path)
 

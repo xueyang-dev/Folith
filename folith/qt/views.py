@@ -2935,6 +2935,9 @@ class WorkbenchView(QWidget):
         self.segment_list.verticalHeader().setVisible(False)
         self.segment_list.verticalHeader().setDefaultSectionSize(26)
         self.segment_list.horizontalHeader().setHighlightSections(False)
+        # #764: the 原文 / 译文 headers follow the reading edge — left in LTR,
+        # right in RTL.  The segment-number column keeps its own centred look.
+        self._apply_header_alignment()
         self.segment_list.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Fixed)
         self.segment_list.setColumnWidth(0, 64)
@@ -2946,6 +2949,18 @@ class WorkbenchView(QWidget):
         self.inline_editor = segment_editor.InlineSegmentEditor(self.segment_list)
         self._active_position = -1
         segment_editor.install_repositioning(self.segment_list, self._on_grid_geometry)
+        # #764: when the selected segment scrolls out of view, say where it is and
+        # offer one click back.  A single label + one O(1) visualRect check per
+        # scroll tick — no per-row widget, so the 10k-row table keeps its speed.
+        # CX-96: parented to the grid's viewport, not the whole workbench, so it
+        # lands inside the table and cannot overlap the step bar.
+        self.offscreen_hint = QPushButton(self.segment_list.viewport())
+        self.offscreen_hint.setObjectName("segmentOffscreenHint")
+        self.offscreen_hint.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.offscreen_hint.setVisible(False)
+        self.offscreen_hint.clicked.connect(self._scroll_to_current_segment)
+        self.segment_list.verticalScrollBar().valueChanged.connect(
+            self._update_offscreen_hint)
         selection = self.segment_list.selectionModel()
         selection.selectionChanged.connect(self._selection_changed)
         selection.currentRowChanged.connect(self._segment_current_changed)
@@ -3879,6 +3894,57 @@ class WorkbenchView(QWidget):
         self.target_edit.addAction(self.tm_insert_action)
 
     # ================= 数据 =================
+    def _update_offscreen_hint(self, *_args) -> None:
+        """Show the "back to the selected segment" hint when it scrolls away."""
+        position = self.segment_list.currentIndex().row()
+        if position < 0 or not self._rows:
+            self.offscreen_hint.setVisible(False)
+            return
+        rect = self.segment_list.visualRect(
+            self.segment_list.model().index(position, 0))
+        visible = self.segment_list.viewport().rect().intersects(rect)
+        if visible:
+            self.offscreen_hint.setVisible(False)
+            return
+        number = self._rows[position].index + 1
+        self.offscreen_hint.setText(
+            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
+        self.offscreen_hint.setAccessibleName(
+            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
+        self.offscreen_hint.adjustSize()
+        margin = theme_module.SPACE["sm"]
+        viewport = self.segment_list.viewport()
+        # viewport-local coordinates now that the parent *is* the viewport
+        self.offscreen_hint.move(
+            max(margin, (viewport.width() - self.offscreen_hint.width()) // 2),
+            margin)
+        self.offscreen_hint.raise_()
+        self.offscreen_hint.setVisible(True)
+
+    def _scroll_to_current_segment(self) -> None:
+        position = self.segment_list.currentIndex().row()
+        if position >= 0:
+            self.segment_list.scrollTo(
+                self.segment_list.model().index(position, 0),
+                QAbstractItemView.ScrollHint.EnsureVisible)
+        self.offscreen_hint.setVisible(False)
+
+    def _apply_header_alignment(self) -> None:
+        """#764: header captions align to the content's starting edge."""
+        from PySide6.QtCore import Qt as _Qt
+        rtl = self.isRightToLeft()
+        # CX-96: a bare AlignRight is *relative* to the widget direction, so in RTL
+        # it flipped back to the visual left.  AlignAbsolute pins the visual edge.
+        alignment = ((_Qt.AlignmentFlag.AlignRight if rtl
+                      else _Qt.AlignmentFlag.AlignLeft)
+                     | _Qt.AlignmentFlag.AlignAbsolute
+                     | _Qt.AlignmentFlag.AlignVCenter)
+        self.segment_list.horizontalHeader().setDefaultAlignment(alignment)
+        model = self.segment_list.horizontalHeader().model()
+        if model is not None:
+            model.headerDataChanged.emit(_Qt.Orientation.Horizontal, 0,
+                                         max(0, len(self.COLUMNS) - 1))
+
     def load(self, job_id: str, config: adapter.EngineConfig,
              state: dict, rows: list[adapter.SegmentRow],
              snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
@@ -3996,6 +4062,7 @@ class WorkbenchView(QWidget):
         self._state = state
         self._selection_version += 1
         self._findings_by_segment = self._index_segment_records(state.get("findings"))
+
         self._source_flags_by_segment = self._index_segment_records(
             (state.get("source_quality_gate") or {}).get("flags"))
         self._segment_glossary = adapter.segment_glossary(state)
@@ -5240,6 +5307,14 @@ class WorkbenchView(QWidget):
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
         self._sync_stage_action()
+        # CX-96: the hint belongs to the translate table only; the review page has
+        # its own scroll position and must not inherit it.
+        hint = getattr(self, "offscreen_hint", None)
+        if hint is not None:
+            if self.current_page_id() == "translate":
+                self._update_offscreen_hint()
+            else:
+                hint.setVisible(False)
 
     def _sync_stage_action(self) -> None:
         """头部的"下一步"主按钮。交付页自己有「冻结交付」/「去处理」，
@@ -6022,6 +6097,9 @@ class WorkbenchView(QWidget):
         self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
         self._sync_segment_placeholder()
         old_count = self._segment_model.rowCount()
+        # W-80: a screen reader entering the table used to hear only 「表格」.
+        self.segment_list.setAccessibleName(
+            i18n.tr("段落表格，共 {v0} 段", v0=len(self._rows)))
         self._syncing_segment_selection = True
         try:
             moved, changed = self._segment_model.replace_rows(

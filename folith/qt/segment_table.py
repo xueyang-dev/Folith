@@ -22,6 +22,9 @@ class SegmentTableModel(QAbstractTableModel):
         self._rows: list[WorkbenchRow] = []
         self._notes: dict = {}
         self._pending_saved: dict = {}
+        # CX-96 item 5: the description is computed once per rebuild, not on every
+        # data() call — the 10k-row scroll cost was the repeated lookups.
+        self._descriptions: dict = {}
         self._update_palette()
 
     def _update_palette(self) -> None:
@@ -40,6 +43,17 @@ class SegmentTableModel(QAbstractTableModel):
         if (orientation == Qt.Orientation.Horizontal and role == _Role.DisplayRole
                 and 0 <= section < len(self._headers)):
             return i18n.tr(self._headers[section])
+        if (orientation == Qt.Orientation.Vertical and 0 <= section < len(self._rows)):
+            row = self._rows[section]
+            # CX-96 / W-80: Qt's row header spoke only the bare number; the UIA
+            # row node now carries 「第 N 段」 and the same state words the visual
+            # marker and the cell description use.
+            if role == _Role.AccessibleTextRole:
+                return i18n.tr("第 {v0} 段", v0=row.index + 1)
+            if role == _Role.AccessibleDescriptionRole:
+                return self._descriptions.get(row.index) or i18n.tr_dynamic(row.status)
+            if role == _Role.ToolTipRole:
+                return self._descriptions.get(row.index) or None
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=_Role.DisplayRole):
@@ -53,14 +67,32 @@ class SegmentTableModel(QAbstractTableModel):
             return row.index
         if role == _Role.UserRole + 1:
             return row.segment_uid
+        if role == _Role.AccessibleTextRole and column == 0:
+            # W-80: a screen reader announces 「第 N 段」 for the row header, and the
+            # full source/target text comes from the other two cells.
+            return i18n.tr("第 {v0} 段", v0=row.index + 1)
         if role in (_Role.ToolTipRole, _Role.AccessibleDescriptionRole):
-            return i18n.tr_dynamic(row.status) if column == 0 else None
+            if column != 0:
+                return None
+            # W-80: one short description, the same data the visual marker uses.
+            return self.row_description(row) or i18n.tr_dynamic(row.status)
         if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
             if column == 0:
-                marker = ("🔒 " if row.readonly else
-                          ("⚠" if row.stale_draft else "●") if row.has_draft else (
-                              "✓ " if row.human_edited
-                              and row.index not in self._pending_saved else ""))
+                # #764: four states, each with its own glyph — colour is never the
+                # only carrier.  🔒 locked, ⚠ QA-warning/stale draft, ★ hand-edited,
+                # ✓ reviewed, ● draft pending.
+                if row.readonly:
+                    marker = "🔒 "
+                elif row.has_draft:
+                    marker = "●"
+                elif row.reviewed or (row.human_edited
+                                      and row.index not in self._pending_saved):
+                    # ✓ means "already dealt with": reviewed, or hand-edited and
+                    # its save acknowledged.  A pending save keeps the row blank
+                    # until the write lands (test_save_acknowledgement_...).
+                    marker = "✓ "
+                else:
+                    marker = ""
                 note = "✎" if row.segment_uid in self._notes else ""
                 return f"{marker}{row.index + 1}{note}"
             if column == 1:
@@ -87,6 +119,37 @@ class SegmentTableModel(QAbstractTableModel):
                 return self._brush[key]
         return None
 
+    def _refresh_descriptions(self, *, only: set | None = None) -> None:
+        """(Re)build the per-row descriptions from the rows currently installed.
+
+        CX-99: this must run *after* the rows are in place — computing it before a
+        rebuild left the header description reading 「待审校」 — and an incremental
+        update refreshes only the rows it touched.
+        """
+        if only is None:
+            self._descriptions = {row.index: self.row_description(row)
+                                  for row in self._rows}
+            return
+        for row in self._rows:
+            if row.index in only:
+                self._descriptions[row.index] = self.row_description(row)
+
+    def row_description(self, row: WorkbenchRow) -> str:
+        """Short state words for one row: 已审校 / 有批注 / 草稿已过期.
+
+        W-80 wants the accessible description and the visual marker to read the
+        same data; this is that single source.
+        """
+        parts: list[str] = []
+        if row.reviewed:
+            parts.append(i18n.tr("已审校"))
+        if row.segment_uid in self._notes:
+            parts.append(i18n.tr("有批注"))
+        if row.stale_draft:
+            # an outdated draft is its own state, never dressed up as a QA finding
+            parts.append(i18n.tr("草稿已过期"))
+        return " · ".join(parts)
+
     def replace_rows(self, job_id: str, rows: list[WorkbenchRow],
                      notes: dict, pending_saved: dict) -> tuple[bool, list[int]]:
         """Report a reset and the data changes in the surviving rows."""
@@ -101,6 +164,9 @@ class SegmentTableModel(QAbstractTableModel):
         if not same_prefix:
             self.beginResetModel()
             self._rows = list(rows)
+            # CX-99: descriptions are derived from the *installed* rows; building
+            # them before the swap left every header reading 「待审校」.
+            self._refresh_descriptions()
             self.endResetModel()
             return True, []
         changed = [i for i, (old, new) in enumerate(zip(previous, rows))
@@ -111,12 +177,15 @@ class SegmentTableModel(QAbstractTableModel):
             self.endInsertRows()
         else:
             self._rows = list(rows)
+        self._refresh_descriptions(only=set(changed))
         self.notify_rows(changed)
         return False, changed
 
     def update_rows(self, rows: list[WorkbenchRow], positions: list[int]) -> None:
         for position in positions:
             self._rows[position] = rows[position]
+        self._refresh_descriptions(only={self._rows[p].index for p in positions
+                                         if 0 <= p < len(self._rows)})
         self.notify_rows(positions)
 
     def notify_rows(self, positions: list[int]) -> None:

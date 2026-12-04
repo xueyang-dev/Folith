@@ -1013,6 +1013,16 @@ QToolButton#toolbarButton[active="true"] {{
     background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600;
 }}
 QToolButton#toolbarButton::menu-indicator {{ image: none; width: 0px; }}
+/* #764：选中段滚出可视区时的回跳提示。浮在表格上方的一条轻提示，不是常驻栏。 */
+QPushButton#segmentOffscreenHint {{
+    background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
+    border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
+    color: {t['accent']}; font-weight: 600;
+}}
+QPushButton#segmentOffscreenHint:hover {{
+    background: {t['accent-soft-hover']}; border-color: {t['accent']};
+}}
+
 /* #765: 段落操作末端的「更多」must look like the buttons beside it, not bare text. */
 /* #765: 更多 sits in the same row as the outlined secondary buttons, so it
    takes the same outlined capsule instead of bare blue text. */

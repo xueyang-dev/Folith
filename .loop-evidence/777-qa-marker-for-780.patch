@@ -1,0 +1,286 @@
+diff --git a/folith/qt/segment_table.py b/folith/qt/segment_table.py
+index 4164e54a..e5bbdc47 100644
+--- a/folith/qt/segment_table.py
++++ b/folith/qt/segment_table.py
+@@ -22,6 +22,11 @@ class SegmentTableModel(QAbstractTableModel):
+         self._rows: list[WorkbenchRow] = []
+         self._notes: dict = {}
+         self._pending_saved: dict = {}
++        # #764/CX-96: real QA findings, indexed by segment, from the view layer.
++        self._findings: dict = {}
++        # CX-96 item 5: the description is computed once per rebuild, not on every
++        # data() call — the 10k-row scroll cost was the repeated lookups.
++        self._descriptions: dict = {}
+         self._update_palette()
+ 
+     def _update_palette(self) -> None:
+@@ -40,6 +45,17 @@ class SegmentTableModel(QAbstractTableModel):
+         if (orientation == Qt.Orientation.Horizontal and role == _Role.DisplayRole
+                 and 0 <= section < len(self._headers)):
+             return i18n.tr(self._headers[section])
++        if (orientation == Qt.Orientation.Vertical and 0 <= section < len(self._rows)):
++            row = self._rows[section]
++            # CX-96 / W-80: Qt's row header spoke only the bare number; the UIA
++            # row node now carries 「第 N 段」 and the same state words the visual
++            # marker and the cell description use.
++            if role == _Role.AccessibleTextRole:
++                return i18n.tr("第 {v0} 段", v0=row.index + 1)
++            if role == _Role.AccessibleDescriptionRole:
++                return self._descriptions.get(row.index) or i18n.tr_dynamic(row.status)
++            if role == _Role.ToolTipRole:
++                return self._descriptions.get(row.index) or None
+         return super().headerData(section, orientation, role)
+ 
+     def data(self, index, role=_Role.DisplayRole):
+@@ -53,14 +69,34 @@ class SegmentTableModel(QAbstractTableModel):
+             return row.index
+         if role == _Role.UserRole + 1:
+             return row.segment_uid
++        if role == _Role.AccessibleTextRole and column == 0:
++            # W-80: a screen reader announces 「第 N 段」 for the row header, and the
++            # full source/target text comes from the other two cells.
++            return i18n.tr("第 {v0} 段", v0=row.index + 1)
+         if role in (_Role.ToolTipRole, _Role.AccessibleDescriptionRole):
+-            return i18n.tr_dynamic(row.status) if column == 0 else None
++            if column != 0:
++                return None
++            # W-80: one short description, the same data the visual marker uses.
++            return self.row_description(row) or i18n.tr_dynamic(row.status)
+         if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
+             if column == 0:
+-                marker = ("🔒 " if row.readonly else
+-                          ("⚠" if row.stale_draft else "●") if row.has_draft else (
+-                              "✓ " if row.human_edited
+-                              and row.index not in self._pending_saved else ""))
++                # #764: four states, each with its own glyph — colour is never the
++                # only carrier.  🔒 locked, ⚠ QA-warning/stale draft, ★ hand-edited,
++                # ✓ reviewed, ● draft pending.
++                if row.readonly:
++                    marker = "🔒 "
++                elif self.has_qa_warning(row):
++                    marker = "⚠ "
++                elif row.has_draft:
++                    marker = "●"
++                elif row.reviewed or (row.human_edited
++                                      and row.index not in self._pending_saved):
++                    # ✓ means "already dealt with": reviewed, or hand-edited and
++                    # its save acknowledged.  A pending save keeps the row blank
++                    # until the write lands (test_save_acknowledgement_...).
++                    marker = "✓ "
++                else:
++                    marker = ""
+                 note = "✎" if row.segment_uid in self._notes else ""
+                 return f"{marker}{row.index + 1}{note}"
+             if column == 1:
+@@ -87,6 +123,61 @@ class SegmentTableModel(QAbstractTableModel):
+                 return self._brush[key]
+         return None
+ 
++    def set_findings(self, findings_by_segment: dict) -> list[int]:
++        """Attach the QA findings projection; return the row positions that changed.
++
++        CX-98: callers must pass only *unresolved* findings (the review queue's
++        rule), and a poll that resolves one finding must repaint just that row.
++        """
++        new = dict(findings_by_segment or {})
++        old = self._findings
++        if old == new:
++            return []
++        self._findings = new
++        affected = {key for key in old.keys() | new.keys()
++                    if old.get(key) != new.get(key)}
++        self._refresh_descriptions(only=affected)
++        return [position for position, row in enumerate(self._rows)
++                if row.index in affected]
++
++    def _refresh_descriptions(self, *, only: set | None = None) -> None:
++        # CX-98 item 1: descriptions are built *after* the rows are in place, and
++        # an incremental update refreshes only the rows it touched.
++        if only is None:
++            self._descriptions = {row.index: self.row_description(row)
++                                  for row in self._rows}
++            return
++        for row in self._rows:
++            if row.index in only:
++                self._descriptions[row.index] = self.row_description(row)
++
++    def has_qa_warning(self, row: WorkbenchRow) -> bool:
++        """True when the review has an actionable finding for this segment.
++
++        CX-96: this used to read ``row.stale_draft``, so a segment with a real
++        finding was unmarked while a segment that merely had an outdated draft
++        was announced as a QA warning.
++        """
++        return bool(self._findings.get(row.index))
++
++    def row_description(self, row: WorkbenchRow) -> str:
++        """Short state words for one row: 已审校 / 有 QA 告警 / 有批注 / 草稿过期.
++
++        W-80 wants the accessible description and the visual marker to read the
++        same data; this is that single source.
++        """
++        parts: list[str] = []
++        if row.reviewed:
++            parts.append(i18n.tr("已审校"))
++        if self.has_qa_warning(row):
++            parts.append(i18n.tr("有 QA 告警"))
++        if row.segment_uid in self._notes:
++            parts.append(i18n.tr("有批注"))
++        if row.stale_draft:
++            # an outdated draft is its own state, never dressed up as a QA finding
++            parts.append(i18n.tr("草稿已过期"))
++        return " · ".join(parts)
++
+     def replace_rows(self, job_id: str, rows: list[WorkbenchRow],
+                      notes: dict, pending_saved: dict) -> tuple[bool, list[int]]:
+         """Report a reset and the data changes in the surviving rows."""
+@@ -98,6 +189,7 @@ class SegmentTableModel(QAbstractTableModel):
+         self._job_id = job_id
+         self._notes = notes
+         self._pending_saved = pending_saved
++        self._refresh_descriptions()
+         if not same_prefix:
+             self.beginResetModel()
+             self._rows = list(rows)
+diff --git a/folith/qt/views.py b/folith/qt/views.py
+index f6e8e040..a2a5f9b5 100644
+--- a/folith/qt/views.py
++++ b/folith/qt/views.py
+@@ -2926,6 +2926,9 @@ class WorkbenchView(QWidget):
+         self.segment_list.verticalHeader().setVisible(False)
+         self.segment_list.verticalHeader().setDefaultSectionSize(26)
+         self.segment_list.horizontalHeader().setHighlightSections(False)
++        # #764: the 原文 / 译文 headers follow the reading edge — left in LTR,
++        # right in RTL.  The segment-number column keeps its own centred look.
++        self._apply_header_alignment()
+         self.segment_list.horizontalHeader().setSectionResizeMode(
+             0, QHeaderView.ResizeMode.Fixed)
+         self.segment_list.setColumnWidth(0, 64)
+@@ -2937,6 +2940,18 @@ class WorkbenchView(QWidget):
+         self.inline_editor = segment_editor.InlineSegmentEditor(self.segment_list)
+         self._active_position = -1
+         segment_editor.install_repositioning(self.segment_list, self._on_grid_geometry)
++        # #764: when the selected segment scrolls out of view, say where it is and
++        # offer one click back.  A single label + one O(1) visualRect check per
++        # scroll tick — no per-row widget, so the 10k-row table keeps its speed.
++        # CX-96: parented to the grid's viewport, not the whole workbench, so it
++        # lands inside the table and cannot overlap the step bar.
++        self.offscreen_hint = QPushButton(self.segment_list.viewport())
++        self.offscreen_hint.setObjectName("segmentOffscreenHint")
++        self.offscreen_hint.setCursor(Qt.CursorShape.PointingHandCursor)
++        self.offscreen_hint.setVisible(False)
++        self.offscreen_hint.clicked.connect(self._scroll_to_current_segment)
++        self.segment_list.verticalScrollBar().valueChanged.connect(
++            self._update_offscreen_hint)
+         selection = self.segment_list.selectionModel()
+         selection.selectionChanged.connect(self._selection_changed)
+         selection.currentRowChanged.connect(self._segment_current_changed)
+@@ -3869,6 +3884,57 @@ class WorkbenchView(QWidget):
+         self.target_edit.addAction(self.tm_insert_action)
+ 
+     # ================= 数据 =================
++    def _update_offscreen_hint(self, *_args) -> None:
++        """Show the "back to the selected segment" hint when it scrolls away."""
++        position = self.segment_list.currentIndex().row()
++        if position < 0 or not self._rows:
++            self.offscreen_hint.setVisible(False)
++            return
++        rect = self.segment_list.visualRect(
++            self.segment_list.model().index(position, 0))
++        visible = self.segment_list.viewport().rect().intersects(rect)
++        if visible:
++            self.offscreen_hint.setVisible(False)
++            return
++        number = self._rows[position].index + 1
++        self.offscreen_hint.setText(
++            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
++        self.offscreen_hint.setAccessibleName(
++            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
++        self.offscreen_hint.adjustSize()
++        margin = theme_module.SPACE["sm"]
++        viewport = self.segment_list.viewport()
++        # viewport-local coordinates now that the parent *is* the viewport
++        self.offscreen_hint.move(
++            max(margin, (viewport.width() - self.offscreen_hint.width()) // 2),
++            margin)
++        self.offscreen_hint.raise_()
++        self.offscreen_hint.setVisible(True)
++
++    def _scroll_to_current_segment(self) -> None:
++        position = self.segment_list.currentIndex().row()
++        if position >= 0:
++            self.segment_list.scrollTo(
++                self.segment_list.model().index(position, 0),
++                QAbstractItemView.ScrollHint.EnsureVisible)
++        self.offscreen_hint.setVisible(False)
++
++    def _apply_header_alignment(self) -> None:
++        """#764: header captions align to the content's starting edge."""
++        from PySide6.QtCore import Qt as _Qt
++        rtl = self.isRightToLeft()
++        # CX-96: a bare AlignRight is *relative* to the widget direction, so in RTL
++        # it flipped back to the visual left.  AlignAbsolute pins the visual edge.
++        alignment = ((_Qt.AlignmentFlag.AlignRight if rtl
++                      else _Qt.AlignmentFlag.AlignLeft)
++                     | _Qt.AlignmentFlag.AlignAbsolute
++                     | _Qt.AlignmentFlag.AlignVCenter)
++        self.segment_list.horizontalHeader().setDefaultAlignment(alignment)
++        model = self.segment_list.horizontalHeader().model()
++        if model is not None:
++            model.headerDataChanged.emit(_Qt.Orientation.Horizontal, 0,
++                                         max(0, len(self.COLUMNS) - 1))
++
+     def load(self, job_id: str, config: adapter.EngineConfig,
+              state: dict, rows: list[adapter.SegmentRow],
+              snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
+@@ -3986,6 +4052,11 @@ class WorkbenchView(QWidget):
+         self._state = state
+         self._selection_version += 1
+         self._findings_by_segment = self._index_segment_records(state.get("findings"))
++        # CX-98: the ⚠ marker answers "is there something to fix here?", so it
++        # counts only unresolved findings — the review queue's rule (adapter.py).
++        self._table_findings = self._index_segment_records(
++            [item for item in state.get("findings") or ()
++             if isinstance(item, dict) and not item.get("resolved")])
+         self._source_flags_by_segment = self._index_segment_records(
+             (state.get("source_quality_gate") or {}).get("flags"))
+         self._segment_glossary = adapter.segment_glossary(state)
+@@ -4219,6 +4290,12 @@ class WorkbenchView(QWidget):
+         """
+         self.job_id = job_id
+         self._replace_state(state)
++        # CX-98: the review queues were refreshed here but the grid model never
++        # heard, so a resolved finding kept its ⚠ and a new one stayed invisible.
++        positions = self._segment_model.set_findings(
++            getattr(self, "_table_findings", {}))
++        if positions:
++            self._segment_model.notify_rows(positions)
+         self.row_delegate.source_language = str(state.get("source_lang") or "")
+         self.row_delegate.target_language = str(state.get("target_lang") or "")
+         self._last_runtime = runtime or {}
+@@ -5230,6 +5307,14 @@ class WorkbenchView(QWidget):
+     def _sync_stage_page(self) -> None:
+         self.stage_bar.set_active_page(self.current_page_id())
+         self._sync_stage_action()
++        # CX-96: the hint belongs to the translate table only; the review page has
++        # its own scroll position and must not inherit it.
++        hint = getattr(self, "offscreen_hint", None)
++        if hint is not None:
++            if self.current_page_id() == "translate":
++                self._update_offscreen_hint()
++            else:
++                hint.setVisible(False)
+ 
+     def _sync_stage_action(self) -> None:
+         """头部的"下一步"主按钮。交付页自己有「冻结交付」/「去处理」，
+@@ -6003,6 +6088,10 @@ class WorkbenchView(QWidget):
+         self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
+         self._sync_segment_placeholder()
+         old_count = self._segment_model.rowCount()
++        # W-80: a screen reader entering the table used to hear only 「表格」.
++        self.segment_list.setAccessibleName(
++            i18n.tr("段落表格，共 {v0} 段", v0=len(self._rows)))
++        self._segment_model.set_findings(getattr(self, "_table_findings", {}))
+         self._syncing_segment_selection = True
+         try:
+             moved, changed = self._segment_model.replace_rows(
