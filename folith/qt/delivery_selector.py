@@ -337,6 +337,10 @@ class DeliverySelector(QWidget):
                     cell.reason.setAccessibleName(accessible)
                     cell.reason.setAccessibleDescription(accessible)
                     cell.reason.setToolTip(structural)
+                # A one-line label must still get its full line height in the grid;
+                # without this the row can be 3–4 px short of the text (long locales).
+                line = cell.reason.fontMetrics().lineSpacing() + 2
+                cell.reason.setMinimumHeight(line if structural else 0)
                 continue
             reason = structural or reasons.get(key, "")
             with QSignalBlocker(check):

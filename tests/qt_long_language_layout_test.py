@@ -98,11 +98,13 @@ def test_supplement_chips_and_reasons_fit(app, language):
         })
         pane.supplement_header.toggled.emit(True)
         app.processEvents()
-        for chip in pane.delivery_selector.buttons.values():
+        selector = pane.delivery_selector
+        for chip in selector.buttons.values():
             if chip.isVisible():
                 assert chip.width() >= chip.sizeHint().width(), (language, chip.text())
-        for row in pane.delivery_selector.rows.values():
-            reason = row.reason
+        # #759: unavailable cells show a compact reason label; it must not be cut.
+        for cell in selector.cells.values():
+            reason = cell.reason
             if reason.isVisible():
                 assert reason.height() >= reason.heightForWidth(reason.width()), language
     finally:

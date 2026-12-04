@@ -99,7 +99,13 @@ def test_setup_panel_warns_when_the_connection_is_missing():
     QApplication.instance() or QApplication([])
     from folith.qt.setup_panel import TaskSetupPanel
 
+    from folith.application import task_setup
+
     panel = TaskSetupPanel()
+    # #759: the start button also needs a delivery selection; give the panel the
+    # new-task default so this test stays about the connection gate only.
+    panel.load({"filename": "sample.docx", "is_docx": True,
+                "delivery": task_setup.default_new_task_delivery()})
     panel.set_connection_problem("尚未选择模型提供商")
     assert "尚未选择模型提供商" in panel.connection_note.text()
     assert not panel.connection_button.isHidden()
