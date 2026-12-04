@@ -594,3 +594,119 @@ def test_placeholders_fit_at_1280_in_every_language(lang):
         view.close()
     finally:
         i18n.set_language(previous)
+
+
+# --- B-135 / #764: row status, header alignment, offscreen hint, W-80 a11y --
+
+def _loaded_bench(rows=None, *, lang="zh-CN", width=1280):
+    from PySide6.QtWidgets import QApplication
+    from folith.qt import adapter, i18n
+    from folith.qt.views import WorkbenchView
+    from folith.workbench_rows import WorkbenchRow
+
+    app = QApplication.instance() or QApplication([])
+    previous = i18n._state["code"]            # noqa: SLF001
+    i18n.set_language(lang)
+    rows = rows or [
+        WorkbenchRow(index=i, segment_uid=f"u{i}", source=f"source {i}",
+                     target=f"target {i}", status="待审校", reviewed=False,
+                     human_edited=False, excluded=False)
+        for i in range(40)
+    ]
+    state = {"job_id": "j", "target_lang": "简体中文",
+             "pairs": [{"index": r.index + 1, "source": r.source,
+                        "target": r.target} for r in rows]}
+    view = WorkbenchView(None)
+    view.resize(width, 800)
+    view.load("j", adapter.EngineConfig(target_lang="简体中文"), state, rows, [])
+    view.apply("j", state, rows, {}, [])
+    view.show()
+    app.processEvents()
+    return view, previous
+
+
+def test_the_grid_announces_its_segment_count():
+    """W-80: entering the table used to say only 「表格」."""
+    view, previous = _loaded_bench()
+    try:
+        name = view.segment_list.accessibleName()
+        assert "40" in name and "段" in name, name
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_a_row_is_named_by_its_number_and_described_by_its_state():
+    """W-80: Name 「第 N 段」, description carries the state words."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    rows = [
+        WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
+                     status="已审校", reviewed=True, human_edited=False,
+                     excluded=False),
+        WorkbenchRow(index=1, segment_uid="u1", source="c", target="d",
+                     status="待审校", reviewed=False, human_edited=False,
+                     excluded=False, stale_draft=True),
+    ]
+    view, previous = _loaded_bench(rows)
+    try:
+        model = view.segment_list.model()
+        first = model.index(0, 0)
+        assert model.data(first, Qt.ItemDataRole.AccessibleTextRole) == "第 1 段"
+        assert "已审校" in model.data(first, Qt.ItemDataRole.AccessibleDescriptionRole)
+        second = model.index(1, 0)
+        assert "QA" in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
+        # the source/target cells carry their full text for a screen reader
+        assert model.data(model.index(0, 1), Qt.ItemDataRole.AccessibleTextRole) == "a"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_headers_follow_the_reading_edge():
+    """#764: LTR headers align left, RTL headers align right."""
+    from PySide6.QtCore import Qt
+    from folith.qt import i18n
+
+    view, previous = _loaded_bench(lang="zh-CN")
+    try:
+        align = view.segment_list.horizontalHeader().defaultAlignment()
+        assert align & Qt.AlignmentFlag.AlignLeft
+        view.close()
+    finally:
+        i18n.set_language(previous)
+
+    view, previous = _loaded_bench(lang="ar")
+    try:
+        view.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        view._apply_header_alignment()
+        align = view.segment_list.horizontalHeader().defaultAlignment()
+        assert align & Qt.AlignmentFlag.AlignRight
+    finally:
+        view.close()
+        i18n.set_language(previous)
+
+
+def test_the_offscreen_hint_appears_and_scrolls_back():
+    """#764: scrolling the selected segment away shows one hint, and it returns."""
+    view, previous = _loaded_bench()
+    try:
+        view.segment_list.selectRow(0)
+        view._update_offscreen_hint()
+        assert view.offscreen_hint.isHidden(), "a visible selection needs no hint"
+
+        view.segment_list.scrollToBottom()
+        view._update_offscreen_hint()
+        assert not view.offscreen_hint.isHidden(), "the selection scrolled away"
+        assert "第 1 段" in view.offscreen_hint.text()
+
+        view._scroll_to_current_segment()
+        view._update_offscreen_hint()
+        assert view.offscreen_hint.isHidden(), "back in view -> hide again"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)

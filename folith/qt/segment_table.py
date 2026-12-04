@@ -53,14 +53,33 @@ class SegmentTableModel(QAbstractTableModel):
             return row.index
         if role == _Role.UserRole + 1:
             return row.segment_uid
+        if role == _Role.AccessibleTextRole and column == 0:
+            # W-80: a screen reader announces 「第 N 段」 for the row header, and the
+            # full source/target text comes from the other two cells.
+            return i18n.tr("第 {v0} 段", v0=row.index + 1)
         if role in (_Role.ToolTipRole, _Role.AccessibleDescriptionRole):
-            return i18n.tr_dynamic(row.status) if column == 0 else None
+            if column != 0:
+                return None
+            # W-80: one short description, the same data the visual marker uses.
+            return self.row_description(row) or i18n.tr_dynamic(row.status)
         if role in (_Role.DisplayRole, _Role.AccessibleTextRole):
             if column == 0:
-                marker = ("🔒 " if row.readonly else
-                          ("⚠" if row.stale_draft else "●") if row.has_draft else (
-                              "✓ " if row.human_edited
-                              and row.index not in self._pending_saved else ""))
+                # #764: four states, each with its own glyph — colour is never the
+                # only carrier.  🔒 locked, ⚠ QA-warning/stale draft, ★ hand-edited,
+                # ✓ reviewed, ● draft pending.
+                if row.readonly:
+                    marker = "🔒 "
+                elif row.stale_draft:
+                    marker = "⚠ "
+                elif row.has_draft:
+                    marker = "●"
+                elif (row.human_edited
+                      and row.index not in self._pending_saved):
+                    marker = "★ "
+                elif row.reviewed:
+                    marker = "✓ "
+                else:
+                    marker = ""
                 note = "✎" if row.segment_uid in self._notes else ""
                 return f"{marker}{row.index + 1}{note}"
             if column == 1:
@@ -86,6 +105,21 @@ class SegmentTableModel(QAbstractTableModel):
                        "text-secondary" if row.has_draft else "text-primary")
                 return self._brush[key]
         return None
+
+    def row_description(self, row: WorkbenchRow) -> str:
+        """Short state words for one row: 已审校 / 有 QA 告警 / 有批注.
+
+        W-80 wants the accessible description and the visual marker to read the
+        same data; this is that single source.
+        """
+        parts: list[str] = []
+        if row.reviewed:
+            parts.append(i18n.tr("已审校"))
+        if row.stale_draft:
+            parts.append(i18n.tr("有 QA 告警"))
+        if row.segment_uid in self._notes:
+            parts.append(i18n.tr("有批注"))
+        return " · ".join(parts)
 
     def replace_rows(self, job_id: str, rows: list[WorkbenchRow],
                      notes: dict, pending_saved: dict) -> tuple[bool, list[int]]:
