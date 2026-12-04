@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QWidget,
 )
 
+from . import components
 from . import i18n
 from . import icons
 from . import stage as stage_model
@@ -81,7 +82,12 @@ class StepButton(QAbstractButton):
                if self.step_id == stage_model.PREPARE and state == stage_model.DONE
                else f"{full_label} {hint}".strip())
         self.setToolTip(tip)
+        # W-84: the self-drawn stage bar is invisible to UIA except through the
+        # accessible name; it must carry the complete step name (the compact
+        # label may be a number only).  The status hint stays appended — the
+        # existing contract test and screen readers both rely on it.
         self.setAccessibleName(f"{full_label} {hint}".strip())
+        self.setAccessibleDescription(hint)
         self.updateGeometry()
         self.update()
 
@@ -396,6 +402,7 @@ class StageBar(QWidget):
         self.more_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.more_menu = QMenu(self.more_button)
         self.more_button.setMenu(self.more_menu)
+        components.enable_menu_enter(self.more_button)
         row.addWidget(self.more_button)
         row.addStretch(1)
         self.more_button.setVisible(False)

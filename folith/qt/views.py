@@ -2757,6 +2757,9 @@ class WorkbenchView(QWidget):
         self.header_more_menu.addAction(self.cancel_action)
         self.header_more_menu.addAction(self.retry_action)
         self.header_more_button.setMenu(self.header_more_menu)
+        # W-84: Space opened this menu but Enter did not; open on both keys with
+        # one shared implementation (macOS and Windows get the same contract).
+        components.enable_menu_enter(self.header_more_button)
         self.header_more_button.setVisible(False)
         header_layout.addWidget(self.header_more_button, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.details_tab, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -3267,6 +3270,7 @@ class WorkbenchView(QWidget):
         self.exclude_button.setParent(self)
         self.exclude_button.setVisible(False)
         self.segment_more_button.setMenu(more_menu)
+        components.enable_menu_enter(self.segment_more_button)
         self.segment_more_button.setToolTip(i18n.tr('更多段落操作'))
         add_button_row(ops, self.copy_source_button, self.restore_button,
                        self.structure_button, self.view_source_button,
@@ -5249,7 +5253,16 @@ class WorkbenchView(QWidget):
             on_its_page = True
         self.stage_action_button.setVisible(bool(action) and not on_its_page)
         if action:
-            self.stage_action_button.setText(str(action.get("label") or ""))
+            label = str(action.get("label") or "")
+            self.stage_action_button.setText(label)
+            # W-84: at 980 px the label elides ("Freeze and deliver" loses its
+            # tail).  The full name must stay available to screen readers even
+            # while the painted text is shortened; ElideButton keeps the full
+            # text in its tooltip on its own.
+            self.stage_action_button.setAccessibleName(label)
+            # Keep the full label in the tooltip even when the layout happens to
+            # fit it: UIA reads the tooltip as well as the painted text.
+            self.stage_action_button.setToolTip(label)
         self._sync_header_actions()
 
     def _sync_more_pages(self) -> None:
