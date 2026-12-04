@@ -35,11 +35,15 @@ class StepButton(QAbstractButton):
 
     HEIGHT = 28
     MARKER = 12
+    #: Horizontal padding on each side of the label. 8 (not 13) keeps short
+    #: English/Arabic step names recognizable at 980–1440 px without shrinking
+    #: the font; the full name remains in the tooltip/accessible name.
+    PAD = 4
     #: 窄窗里标签可以省略到的最小宽度（左侧内边距 + 一个省略号 + 右侧内边距）。
     #: 胶囊里的四步都按这个下限参与最小宽度计算：980 逻辑 px 的窗口要把工具栏
     #: 一起收窄，步骤标签先省略、完整文字留在提示与无障碍名称里，而不是让整页
     #: 拒绝缩到目标宽度。
-    MIN_LABEL = 28
+    MIN_LABEL = 70
 
     def __init__(self, step_id: str, number: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -59,21 +63,25 @@ class StepButton(QAbstractButton):
         self.setFixedHeight(self.HEIGHT)
 
     # ---- 数据 ---------------------------------------------------------------
-    def set_step(self, label: str, state: str, hint: str) -> None:
-        if (label, state, hint) == (self._label, self._state, self._hint):
+    def set_step(self, label: str, state: str, hint: str, *,
+                 full_label: str | None = None) -> None:
+        full_label = full_label or label
+        if (label, state, hint, full_label) == (self._label, self._state,
+                                                self._hint, getattr(self, "_full_label", label)):
             return
         self._label, self._state, self._hint = label, state, hint
+        self._full_label = full_label
         # 「准备」一旦完成就不再是一个可去的地方：设置已写进任务，翻译页就是它的延续。
         inert = (state == stage_model.LOCKED
                  or (self.step_id == stage_model.PREPARE and state == stage_model.DONE))
         self.setEnabled(not inert)
         self.setCursor(Qt.CursorShape.ArrowCursor if inert
                        else Qt.CursorShape.PointingHandCursor)
-        tip = i18n.tr('译前设置已保存到本任务') \
-            if self.step_id == stage_model.PREPARE and state == stage_model.DONE \
-            else f"{label} {hint}".strip()
+        tip = (f"{full_label} · {i18n.tr('译前设置已保存到本任务')}"
+               if self.step_id == stage_model.PREPARE and state == stage_model.DONE
+               else f"{full_label} {hint}".strip())
         self.setToolTip(tip)
-        self.setAccessibleName(f"{label} {hint}".strip())
+        self.setAccessibleName(f"{full_label} {hint}".strip())
         self.updateGeometry()
         self.update()
 
@@ -91,6 +99,18 @@ class StepButton(QAbstractButton):
 
     def is_active(self) -> bool:
         return self._active
+
+    def visible_label(self) -> str:
+        """The label paintEvent can show at the current width (unelided when it fits)."""
+        label_font, _hint_font = self._fonts()
+        cursor = float(self.PAD)
+        if self._has_marker():
+            cursor += self.MARKER + 5
+        limit = max(0, int(self.width() - cursor - self.PAD))
+        if limit <= 0:
+            return ""
+        return QFontMetrics(label_font).elidedText(
+            self._label, Qt.TextElideMode.ElideRight, limit)
 
     # ---- 尺寸 ---------------------------------------------------------------
     def _fonts(self) -> tuple[QFont, QFont]:
@@ -125,14 +145,16 @@ class StepButton(QAbstractButton):
         # width. The label may elide too: paintEvent keeps it inside the capsule
         # and the full text stays in the tooltip and accessible name, so a
         # 980-logical-px window can still show all four steps.
-        width = 13 + self.MIN_LABEL + 13
+        width = self.PAD + self.MIN_LABEL + self.PAD
         if self._has_marker():
             width += self.MARKER + 5
         return QSize(width, self.HEIGHT)
 
     def _size_hint(self, *, show_hint: bool) -> QSize:
         label_font, hint_font = self._fonts()
-        width = 13 + QFontMetrics(label_font).horizontalAdvance(self._label) + 13
+        label_width = max(self.MIN_LABEL,
+                          QFontMetrics(label_font).horizontalAdvance(self._label) + 8)
+        width = self.PAD + label_width + self.PAD
         if self._has_marker():
             width += self.MARKER + 5
         if show_hint:
@@ -188,14 +210,14 @@ class StepButton(QAbstractButton):
         show_hint = self.hint_visible_at(self.width())
         hint_width = (QFontMetrics(hint_font).horizontalAdvance(self._hint) + 2) if show_hint else 0
         height = self.height()
-        cursor = 13.0
+        cursor = float(self.PAD)
         if self._has_marker():
             marker_x = (self.width() - cursor - self.MARKER) if rtl else cursor
             marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
             cursor += self.MARKER + 5
         # 标签宽度按实际分配的宽度省略；它 + 内边距 + （可选的提示）就是内容宽度。
         label_font_metrics = QFontMetrics(label_font)
-        label_limit = max(0, int(self.width() - cursor - 13))
+        label_limit = max(0, int(self.width() - cursor - self.PAD))
         label_text = (label_font_metrics.elidedText(self._label, Qt.TextElideMode.ElideRight,
                                                     label_limit)
                       if label_limit > 0 else "")
@@ -377,10 +399,13 @@ class StageBar(QWidget):
             item = steps.get(step_id)
             button = self.steps[step_id]
             if item is None:
-                button.set_step(i18n.tr(stage_model.STEP_LABELS[step_id]),
-                                stage_model.LOCKED, "")
+                button.set_step(i18n.tr(stage_model.STEP_SHORT_LABELS[step_id]),
+                                stage_model.LOCKED, "",
+                                full_label=i18n.tr(stage_model.STEP_LABELS[step_id]))
             else:
-                button.set_step(item["label"], item["state"], item.get("hint", ""))
+                button.set_step(item.get("short_label") or item["label"],
+                                item["state"], item.get("hint", ""),
+                                full_label=item["label"])
             if index > 0:
                 self._connectors[index - 1].set_done(previous_done)
             # 跳过的一步不挡路：后面那段连线照样算通。

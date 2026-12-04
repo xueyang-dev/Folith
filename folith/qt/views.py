@@ -2292,6 +2292,11 @@ def _active_run_minutes(job_id: str, raw: dict) -> int | None:
     return max(1, int(round(seconds / 60)))
 
 
+def start_button_label(state: dict | None) -> str:
+    """Localized label for the workbench's start/resume button."""
+    return i18n.tr("继续翻译" if (state or {}).get("p1_done") else "开始翻译")
+
+
 def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
                     total: int, unit: str, now: float | None = None,
                     job_id: str = "", stage_title: str = "") -> tuple[str, str]:
@@ -2311,6 +2316,7 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     step bar highlight and the footer percentage all come from the same source.
     """
     now = time.time() if now is None else now
+    note = i18n.tr_dynamic(str(note or ""))
     status = str(runtime.get("status") or "")
     # The view's ``runtime`` is the raw runtime record (timestamps, stage, operation).
     raw = runtime.get("runtime") if isinstance(runtime.get("runtime"), dict) else runtime
@@ -6299,8 +6305,7 @@ class WorkbenchView(QWidget):
         #   在"暂无运行信号"时反而看不到取消入口。
         actions = set(runtime.get("available_actions") or [])
         self.start_button.setVisible("resume" in actions and not self._state.get("xliff"))
-        self.start_button.setText(
-            "继续翻译" if self._state.get("p1_done") else "开始翻译")
+        self.start_button.setText(start_button_label(self._state))
         # 暂停只在"管线确实在跑"时出现，但不能只认 `running`：每次请求模型时状态会
         # 在 running ⇄ waiting_external 之间来回切换，按钮于是一闪一闪、时有时无。
         # 等待模型响应时请求暂停同样有效（当前请求结束后暂停）。已请求暂停时按钮

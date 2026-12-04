@@ -20,6 +20,11 @@ STEP_IDS = (PREPARE, TRANSLATE, REVIEW, DELIVER)
 #: 步骤标签（中文原文即目录键）。
 STEP_LABELS = {PREPARE: "准备", TRANSLATE: "翻译", REVIEW: "审校", DELIVER: "交付"}
 
+#: 步骤条里的短名。980–1440 逻辑 px 的顶栏放不下四段完整长语言标签；
+#: 短名在目录里翻译，完整名仍留在 tooltip 与无障碍名称里。
+STEP_SHORT_LABELS = {PREPARE: "准备步骤", TRANSLATE: "翻译步骤",
+                     REVIEW: "审校步骤", DELIVER: "交付步骤"}
+
 #: 步骤状态。`done` 已完成；`current` 轮到它；`attention` 轮到它且有东西卡住；
 #: `todo` 还没轮到；`locked` 暂时不可进入（任务还没开始）；`skipped` 这个任务不走
 #: 这一步（没启用独立审校）——放行后面的步骤，但不打"完成"的勾：没做过的事不算做完。
@@ -39,7 +44,12 @@ def _count(value: Any) -> int:
 
 
 def _step(step_id: str, state: str, hint: str = "") -> dict:
-    return {"id": step_id, "label": i18n.tr(STEP_LABELS[step_id]),
+    full = i18n.tr(STEP_LABELS[step_id])
+    short_key = STEP_SHORT_LABELS[step_id]
+    short = i18n.tr(short_key)
+    if short == short_key:          # zh-CN (source language) or an untranslated catalog
+        short = full
+    return {"id": step_id, "label": full, "short_label": short,
             "state": state, "hint": hint}
 
 

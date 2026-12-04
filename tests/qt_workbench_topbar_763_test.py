@@ -79,6 +79,40 @@ def client(tmp_path, monkeypatch, qt_app):
         repo.invalidate_cache()
 
 
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "ar"])
+@pytest.mark.parametrize("width", [980, 1280, 1440])
+def test_stage_names_are_readable_at_every_width(client, lang, width):
+    """Step names stay word-like at 980–1440; no ``Pre…``/``ال…`` fragments."""
+    from folith.qt import i18n, stage
+
+    window, app = client["window"], client["app"]
+    saved = i18n.language()
+    try:
+        _open_stalled_task(client)
+        window.workbench.show_page("translate")
+        i18n.set_language(lang)
+        window.setFixedWidth(width)
+        app.processEvents()
+        bar = window.workbench.stage_bar
+        bar.set_stages(stage.stage_view(
+            started=True, runtime={"status": "running"},
+            state={"p2_done": True, "pairs": [{}, {}]}, review={}, delivery={}))
+        bar.set_active_page("translate")
+        app.processEvents()
+        for step_id, button in bar.steps.items():
+            visible = button.visible_label()
+            assert visible, (lang, width, step_id)
+            assert "…" not in visible, (lang, width, step_id, visible)
+            assert visible == button._label, (lang, width, step_id, visible, button._label)
+            # The full, untruncated name is still available to assistive tech.
+            assert button._full_label in button.toolTip()
+            assert button._full_label in button.accessibleName()
+    finally:
+        window.setMinimumWidth(0)
+        window.setMaximumWidth(16777215)
+        i18n.set_language(saved)
+
+
 def _wait(app, predicate, timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
