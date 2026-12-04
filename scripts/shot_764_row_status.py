@@ -44,18 +44,8 @@ def build(lang: str, width: int):
     state = {"job_id": f"job-{lang}", "target_lang": "简体中文",
              "filename": "Demonstration Book.docx",
              "pairs": [{"index": r.index + 1, "source": r.source,
-                        "target": r.target} for r in bench_rows],
-             # CX-98: a real finding uses the projection's own severity words
-             # (blocking / actionable), and notes live in the job's note store —
-             # not in the task state, which the grid never reads.
-             "findings": [
-                 {"segment_index": 1, "kind": "term", "severity": "actionable",
-                  "reason": "术语与术语表不一致", "resolved": False},
-                 {"segment_index": 5, "kind": "style", "severity": "blocking",
-                  "reason": "语气与全文不一致", "resolved": False},
-                 {"segment_index": 7, "kind": "term", "severity": "actionable",
-                  "reason": "已经处理过的告警", "resolved": True},
-             ]}
+                        "target": r.target} for r in bench_rows]}
+
     view = WorkbenchView(None)
     view.resize(width, 820)
     view.load(state["job_id"], adapter.EngineConfig(target_lang="简体中文"),
@@ -67,11 +57,17 @@ def build(lang: str, width: int):
     # the note store is read on a grid rebuild; force it so the ✎ shows up
     view._notes = adapter.segment_notes(state["job_id"])
     view._render_segments()
-    view.segment_list.selectRow(24)
     view.show()
     app.processEvents()
-    # after show(), jump to the top: the selected row is now off-screen
-    view.segment_list.scrollToTop()
+    # select *after* show: before layout the selection did not stick (row == -1)
+    view.segment_list.setCurrentIndex(view.segment_list.model().index(24, 0))
+    view.segment_list.selectionModel().select(
+        view.segment_list.model().index(24, 0),
+        view.segment_list.selectionModel().SelectionFlag.Select
+        | view.segment_list.selectionModel().SelectionFlag.Rows)
+    app.processEvents()
+    # jump back to the top so the selection sits outside the viewport
+    view.segment_list.verticalScrollBar().setValue(0)
     app.processEvents()
     view._update_offscreen_hint()
     app.processEvents()

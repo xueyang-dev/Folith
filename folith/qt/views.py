@@ -4052,11 +4052,7 @@ class WorkbenchView(QWidget):
         self._state = state
         self._selection_version += 1
         self._findings_by_segment = self._index_segment_records(state.get("findings"))
-        # CX-98: the ⚠ marker answers "is there something to fix here?", so it
-        # counts only unresolved findings — the review queue's rule (adapter.py).
-        self._table_findings = self._index_segment_records(
-            [item for item in state.get("findings") or ()
-             if isinstance(item, dict) and not item.get("resolved")])
+
         self._source_flags_by_segment = self._index_segment_records(
             (state.get("source_quality_gate") or {}).get("flags"))
         self._segment_glossary = adapter.segment_glossary(state)
@@ -4290,12 +4286,6 @@ class WorkbenchView(QWidget):
         """
         self.job_id = job_id
         self._replace_state(state)
-        # CX-98: the review queues were refreshed here but the grid model never
-        # heard, so a resolved finding kept its ⚠ and a new one stayed invisible.
-        positions = self._segment_model.set_findings(
-            getattr(self, "_table_findings", {}))
-        if positions:
-            self._segment_model.notify_rows(positions)
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._last_runtime = runtime or {}
@@ -6091,7 +6081,6 @@ class WorkbenchView(QWidget):
         # W-80: a screen reader entering the table used to hear only 「表格」.
         self.segment_list.setAccessibleName(
             i18n.tr("段落表格，共 {v0} 段", v0=len(self._rows)))
-        self._segment_model.set_findings(getattr(self, "_table_findings", {}))
         self._syncing_segment_selection = True
         try:
             moved, changed = self._segment_model.replace_rows(

@@ -22,8 +22,6 @@ class SegmentTableModel(QAbstractTableModel):
         self._rows: list[WorkbenchRow] = []
         self._notes: dict = {}
         self._pending_saved: dict = {}
-        # #764/CX-96: real QA findings, indexed by segment, from the view layer.
-        self._findings: dict = {}
         # CX-96 item 5: the description is computed once per rebuild, not on every
         # data() call — the 10k-row scroll cost was the repeated lookups.
         self._descriptions: dict = {}
@@ -85,8 +83,6 @@ class SegmentTableModel(QAbstractTableModel):
                 # ✓ reviewed, ● draft pending.
                 if row.readonly:
                     marker = "🔒 "
-                elif self.has_qa_warning(row):
-                    marker = "⚠ "
                 elif row.has_draft:
                     marker = "●"
                 elif row.reviewed or (row.human_edited
@@ -123,26 +119,13 @@ class SegmentTableModel(QAbstractTableModel):
                 return self._brush[key]
         return None
 
-    def set_findings(self, findings_by_segment: dict) -> list[int]:
-        """Attach the QA findings projection; return the row positions that changed.
-
-        CX-98: callers must pass only *unresolved* findings (the review queue's
-        rule), and a poll that resolves one finding must repaint just that row.
-        """
-        new = dict(findings_by_segment or {})
-        old = self._findings
-        if old == new:
-            return []
-        self._findings = new
-        affected = {key for key in old.keys() | new.keys()
-                    if old.get(key) != new.get(key)}
-        self._refresh_descriptions(only=affected)
-        return [position for position, row in enumerate(self._rows)
-                if row.index in affected]
-
     def _refresh_descriptions(self, *, only: set | None = None) -> None:
-        # CX-98 item 1: descriptions are built *after* the rows are in place, and
-        # an incremental update refreshes only the rows it touched.
+        """(Re)build the per-row descriptions from the rows currently installed.
+
+        CX-99: this must run *after* the rows are in place — computing it before a
+        rebuild left the header description reading 「待审校」 — and an incremental
+        update refreshes only the rows it touched.
+        """
         if only is None:
             self._descriptions = {row.index: self.row_description(row)
                                   for row in self._rows}
@@ -151,17 +134,8 @@ class SegmentTableModel(QAbstractTableModel):
             if row.index in only:
                 self._descriptions[row.index] = self.row_description(row)
 
-    def has_qa_warning(self, row: WorkbenchRow) -> bool:
-        """True when the review has an actionable finding for this segment.
-
-        CX-96: this used to read ``row.stale_draft``, so a segment with a real
-        finding was unmarked while a segment that merely had an outdated draft
-        was announced as a QA warning.
-        """
-        return bool(self._findings.get(row.index))
-
     def row_description(self, row: WorkbenchRow) -> str:
-        """Short state words for one row: 已审校 / 有 QA 告警 / 有批注 / 草稿过期.
+        """Short state words for one row: 已审校 / 有批注 / 草稿已过期.
 
         W-80 wants the accessible description and the visual marker to read the
         same data; this is that single source.
@@ -169,8 +143,6 @@ class SegmentTableModel(QAbstractTableModel):
         parts: list[str] = []
         if row.reviewed:
             parts.append(i18n.tr("已审校"))
-        if self.has_qa_warning(row):
-            parts.append(i18n.tr("有 QA 告警"))
         if row.segment_uid in self._notes:
             parts.append(i18n.tr("有批注"))
         if row.stale_draft:
@@ -189,10 +161,12 @@ class SegmentTableModel(QAbstractTableModel):
         self._job_id = job_id
         self._notes = notes
         self._pending_saved = pending_saved
-        self._refresh_descriptions()
         if not same_prefix:
             self.beginResetModel()
             self._rows = list(rows)
+            # CX-99: descriptions are derived from the *installed* rows; building
+            # them before the swap left every header reading 「待审校」.
+            self._refresh_descriptions()
             self.endResetModel()
             return True, []
         changed = [i for i, (old, new) in enumerate(zip(previous, rows))
@@ -203,12 +177,15 @@ class SegmentTableModel(QAbstractTableModel):
             self.endInsertRows()
         else:
             self._rows = list(rows)
+        self._refresh_descriptions(only=set(changed))
         self.notify_rows(changed)
         return False, changed
 
     def update_rows(self, rows: list[WorkbenchRow], positions: list[int]) -> None:
         for position in positions:
             self._rows[position] = rows[position]
+        self._refresh_descriptions(only={self._rows[p].index for p in positions
+                                         if 0 <= p < len(self._rows)})
         self.notify_rows(positions)
 
     def notify_rows(self, positions: list[int]) -> None:

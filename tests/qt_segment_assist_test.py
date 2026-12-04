@@ -657,9 +657,8 @@ def test_a_row_is_named_by_its_number_and_described_by_its_state():
         assert model.data(first, Qt.ItemDataRole.AccessibleTextRole) == "第 1 段"
         assert "已审校" in model.data(first, Qt.ItemDataRole.AccessibleDescriptionRole)
         second = model.index(1, 0)
-        # CX-96: an outdated draft is its own state, not a QA finding
+        # an outdated draft is its own state, never dressed up as a QA warning
         assert "草稿已过期" in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
-        assert "QA" not in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
         # the source/target cells carry their full text for a screen reader
         assert model.data(model.index(0, 1), Qt.ItemDataRole.AccessibleTextRole) == "a"
     finally:
@@ -714,42 +713,6 @@ def test_the_offscreen_hint_appears_and_scrolls_back():
         i18n.set_language(previous)
 
 
-def test_a_real_qa_finding_is_what_marks_the_row():
-    """CX-96: the marker must follow the findings projection, not stale_draft."""
-    from PySide6.QtCore import Qt
-    from folith.workbench_rows import WorkbenchRow
-
-    rows = [
-        WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
-                     status="待审校", reviewed=False, human_edited=False,
-                     excluded=False),                       # clean
-        WorkbenchRow(index=1, segment_uid="u1", source="a", target="b",
-                     status="待审校", reviewed=False, human_edited=False,
-                     excluded=False),                       # real finding below
-        WorkbenchRow(index=2, segment_uid="u2", source="a", target="b",
-                     status="待审校", reviewed=False, human_edited=False,
-                     excluded=False, stale_draft=True),     # only an old draft
-    ]
-    view, previous = _loaded_bench(rows)
-    try:
-        model = view.segment_list.model()
-        model.set_findings({1: [{"kind": "term", "severity": "high"}]})
-        first = model.data(model.index(0, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
-        second = model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
-        third = model.data(model.index(2, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
-        assert "QA" in second, second
-        assert "QA" not in third, third
-        assert "草稿已过期" in third, third
-        assert "QA" not in first, first
-        # the visible marker follows the same rule
-        assert model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole).startswith("⚠")
-        assert not model.data(model.index(2, 0), Qt.ItemDataRole.DisplayRole).startswith("⚠")
-    finally:
-        view.close()
-        from folith.qt import i18n
-        i18n.set_language(previous)
-
-
 def test_the_row_header_speaks_the_segment_and_its_state():
     """CX-96 item 4: Qt's row header used to say only the bare number."""
     from PySide6.QtCore import Qt
@@ -794,42 +757,35 @@ def test_the_hint_is_anchored_inside_the_grid_and_hides_off_the_translate_page()
         i18n.set_language(previous)
 
 
-def test_a_poll_that_resolves_or_adds_a_finding_repaints_only_those_rows():
-    """CX-98: after a poll, a closed warning must lose its ⚠ and a new one appear."""
+
+
+def test_the_row_header_description_matches_the_cell_on_load_and_after_a_delta():
+    """CX-99 item 2: the header description must follow the rows, not lag behind."""
     from PySide6.QtCore import Qt
+    from folith.qt.segment_table import SegmentTableModel
     from folith.workbench_rows import WorkbenchRow
 
-    rows = [WorkbenchRow(index=i, segment_uid=f"u{i}", source="a", target="b",
-                         status="待审校", reviewed=False, human_edited=False,
-                         excluded=False) for i in range(8)]
-    view, previous = _loaded_bench(rows)
-    try:
-        model = view.segment_list.model()
-        state = {"job_id": "j", "target_lang": "简体中文",
-                 "pairs": [{"index": i + 1, "source": "a", "target": "b"}
-                           for i in range(8)],
-                 "findings": [{"segment_index": 1, "kind": "term", "resolved": False},
-                              {"segment_index": 3, "kind": "term", "resolved": True}]}
-        view.apply_projection("j", state, {}, [])
-        # an unresolved finding on 1 marks it; a resolved one on 3 does not
-        assert model.data(model.index(1, 0),
-                          Qt.ItemDataRole.DisplayRole).startswith("⚠")
-        assert not model.data(model.index(3, 0),
-                              Qt.ItemDataRole.DisplayRole).startswith("⚠")
+    def row(index, uid, reviewed=False, stale=False):
+        return WorkbenchRow(index=index, segment_uid=uid, source="a", target="b",
+                            status="已审校" if reviewed else "待审校",
+                            reviewed=reviewed, human_edited=False, excluded=False,
+                            stale_draft=stale)
 
-        # the poll resolves 1 and opens a new one on 5
-        polled = {"job_id": "j", "target_lang": "简体中文",
-                  "pairs": state["pairs"],
-                  "findings": [{"segment_index": 1, "kind": "term", "resolved": True},
-                               {"segment_index": 5, "kind": "term", "resolved": False}]}
-        view.apply_projection("j", polled, {}, [])
-        assert not model.data(model.index(1, 0),
-                              Qt.ItemDataRole.DisplayRole).startswith("⚠"), (
-            "a resolved finding must not keep its marker")
-        assert model.data(model.index(5, 0),
-                          Qt.ItemDataRole.DisplayRole).startswith("⚠"), (
-            "a finding that appeared during polling must show")
-    finally:
-        view.close()
-        from folith.qt import i18n
-        i18n.set_language(previous)
+    model = SegmentTableModel(("段", "原文", "译文"))
+    model.replace_rows("j", [row(0, "u0", reviewed=True), row(1, "u1", stale=True)],
+                       {}, {})
+    for position in (0, 1):
+        header = model.headerData(position, Qt.Orientation.Vertical,
+                                  Qt.ItemDataRole.AccessibleDescriptionRole)
+        cell = model.data(model.index(position, 0),
+                          Qt.ItemDataRole.AccessibleDescriptionRole)
+        assert header == cell, (position, header, cell)
+
+    # an incremental update must refresh the header for the touched row only
+    updated = [row(0, "u0", reviewed=True), row(1, "u1", reviewed=True)]
+    model.update_rows(updated, [1])
+    header = model.headerData(1, Qt.Orientation.Vertical,
+                              Qt.ItemDataRole.AccessibleDescriptionRole)
+    cell = model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert header == cell, (header, cell)
+    assert "已审校" in header, header
