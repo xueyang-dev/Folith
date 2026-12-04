@@ -52,6 +52,9 @@ def data_env(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    # CX-93: a pending task now seeds its delivery selection from client
+    # preferences, so the fixture must not read the developer's real QSettings.
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
     monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
     return data_dir
 

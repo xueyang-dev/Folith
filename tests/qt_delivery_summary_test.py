@@ -209,9 +209,18 @@ def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
         assert cell.check is None or not cell.check.isVisible(), cell_key
         assert cell.reason.text(), cell_key
         assert cell.reason.accessibleName(), cell_key
-    # Source-dependent cells: the checkbox exists but is disabled with a reason.
-    assert selector.buttons["deliver_original_pdf"].isEnabled() == (source == "pdf")
-    assert selector.buttons["deliver_original_docx"].isEnabled() == (source == "docx")
+    # CX-93: source-dependent cells this source cannot produce hide the checkbox
+    # and show the same "不可用" mark as permanently unsupported cells.
+    for key, wanted in (("deliver_original_pdf", source == "pdf"),
+                        ("deliver_original_docx", source == "docx")):
+        box = selector.buttons[key]
+        assert box.isHidden() != wanted, key
+        if wanted:
+            assert box.isEnabled()
+    unavailable_cell = selector.cells[(
+        "original", "PDF" if source != "pdf" else "DOCX")]
+    assert unavailable_cell.reason.text() == "不可用"
+    assert not unavailable_cell.reason.isHidden()
     assert not selector.buttons["enable_annotate"].isEnabled()
     selector.buttons["deliver_bilingual_docx"].click()
     selector.buttons["enable_annotate"].click()

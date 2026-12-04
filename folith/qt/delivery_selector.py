@@ -115,8 +115,10 @@ class DeliverySelector(QWidget):
 
     changed = Signal()
 
-    def __init__(self, summary_row: DeliverySummaryRow, parent=None) -> None:
+    def __init__(self, summary_row: DeliverySummaryRow, parent=None, *,
+                 show_summary: bool = True) -> None:
         super().__init__(parent)
+        self._show_summary = bool(show_summary)
         self.summary_row = summary_row
         self.summary_row.chevron.hide()
         self.summary_row.preset.hide()
@@ -210,8 +212,11 @@ class DeliverySelector(QWidget):
         self.groups["research_items"] = research
         self._research_holder = research
 
-        # ---- 唯一的摘要（底部，紧挨开始按钮） ------------------------------
-        layout.addWidget(self.summary_row)
+        # ---- 摘要（交付页补生成弹窗需要；准备页只保留底部固定栏那条） ----
+        if self._show_summary:
+            layout.addWidget(self.summary_row)
+        else:
+            self.summary_row.setVisible(False)
         self.refresh()
 
     # ---------------------------------------------------------------- choices
@@ -343,18 +348,33 @@ class DeliverySelector(QWidget):
                 cell.reason.setMinimumHeight(line if structural else 0)
                 continue
             reason = structural or reasons.get(key, "")
+            accessible = i18n.tr('{v0}（{v1}）', v0=i18n.tr(cell._title), v1=fmt)
+            if structural:
+                # #759/CX-93: a cell this *source* cannot produce is not a grey
+                # checkbox — no checkbox, "不可用", full reason on hover.
+                with QSignalBlocker(check):
+                    check.setChecked(False)
+                check.setVisible(False)
+                cell.reason.setText(i18n.tr('不可用'))
+                cell.reason.setVisible(True)
+                cell.reason.setAccessibleName(f"{accessible} · {structural}")
+                cell.reason.setAccessibleDescription(f"{accessible} · {structural}")
+                cell.reason.setToolTip(structural)
+                line = cell.reason.fontMetrics().lineSpacing() + 2
+                cell.reason.setMinimumHeight(line)
+                continue
             with QSignalBlocker(check):
                 check.setChecked(bool(self._config.get(key)))
-            check.setEnabled(bool(key) and not reason)
             check.setVisible(bool(key))
             if not key:
                 check.hide()
-            accessible = i18n.tr('{v0}（{v1}）', v0=i18n.tr(cell._title), v1=fmt)
             check.setAccessibleName(accessible)
             if reason:
+                check.setEnabled(False)
                 check.setToolTip(reason)
                 check.setAccessibleDescription(f"{accessible} · {reason}")
             else:
+                check.setEnabled(True)
                 item = self._items.get(key, {})
                 check.setToolTip(i18n.tr(str(item.get("detail") or "")))
                 check.setAccessibleDescription(accessible)
@@ -396,6 +416,19 @@ class DeliverySelector(QWidget):
             summary += " · " + " · ".join(f"{kind} ×{count}" for kind, count in counts.items())
         return summary
 
+    def usable_keys(self) -> set[str]:
+        """Keys the current source can actually offer (memory writes only these)."""
+        usable = set(self.buttons)
+        for (content, fmt), key in _CELL_KEYS.items():
+            if _structural_reason(content, fmt, is_pdf=self._is_pdf,
+                                  is_docx=self._is_docx):
+                usable.discard(key)
+        for key in self._unavailable:
+            usable.discard(key)
+        for key in self._locked:
+            usable.discard(key)
+        return usable
+
     def has_selection(self) -> bool:
         hidden = self._research_holder.isHidden()
         return any(bool(value) and not (hidden and key in self._research_keys)
@@ -426,7 +459,17 @@ def apply_remembered_selection(config: Mapping[str, Any]) -> dict:
     return result
 
 
-def remember_selection(config: Mapping[str, Any]) -> None:
-    """Remember the outputs picked now, for the next new task."""
-    preferences.set_delivery_selection(
-        [key for key, value in (config or {}).items() if value])
+def remember_selection(config: Mapping[str, Any], *,
+                       usable_keys: set[str] | None = None) -> None:
+    """Remember the outputs picked now, for the next new task.
+
+    ``usable_keys`` (the selector's current source support) keeps the promise of
+    #759: a cell that is unavailable *for this source* is not checked now, but
+    the preference recorded earlier for it is kept, so the next task that can
+    use it brings it back (CX-93 blocker 1).
+    """
+    keys = {str(key) for key, value in (config or {}).items() if value}
+    if usable_keys is not None:
+        previous = set(remembered_selection() or ())
+        keys |= {key for key in previous if key not in usable_keys}
+    preferences.set_delivery_selection(sorted(keys))

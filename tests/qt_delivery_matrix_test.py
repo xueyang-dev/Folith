@@ -95,14 +95,16 @@ def test_unavailable_cells_name_their_reason_in_text_and_accessibility(qapp):
     panel = _panel(qapp, filename="scan.pdf", is_pdf=True, is_docx=False)
     try:
         selector = panel.delivery_selector
-        # Original-format DOCX is impossible for a PDF source: reason, no checkbox.
+        # CX-93: a source-type unavailable cell has *no* checkbox — just the
+        # "不可用" mark with the full reason on hover/accessibility.
         cell = selector.cells[("original", "DOCX")]
-        assert cell.check is not None and not cell.check.isEnabled()
-        assert "DOCX" in cell.check.accessibleDescription()
-        assert cell.check.accessibleDescription().strip()
+        assert cell.check is not None and cell.check.isHidden()
+        assert cell.reason.text() == "不可用"
+        assert not cell.reason.isHidden()
+        assert "DOCX" in cell.reason.accessibleDescription()
         # Original-format PDF is available for a PDF source.
         assert selector.buttons["deliver_original_pdf"].isEnabled()
-        assert not selector.buttons["deliver_original_docx"].isEnabled()
+        assert selector.buttons["deliver_original_docx"].isHidden()
     finally:
         panel.deleteLater()
 
@@ -195,5 +197,43 @@ def test_an_old_task_config_round_trips_unchanged(qapp):
         assert config["deliver_plain_docx"] and config["deliver_bilingual_docx"]
         assert config["deliver_pdf"] and config["deliver_terms_xlsx"]
         assert config["deliver_tmx"] and not config["deliver_epub"]
+    finally:
+        panel.deleteLater()
+
+
+def test_remembered_unavailable_cell_survives_starts_on_other_sources(temp_settings):
+    """CX-93 blocker 1: a start must not erase the preference it cannot use today.
+
+    DOCX task remembers plain DOCX + original-format DOCX → EPUB task starts
+    (original DOCX unavailable, so it is not checked) → the next DOCX task must
+    bring original-format DOCX back.
+    """
+    from folith.application import task_setup
+    from folith.qt import adapter, preferences
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    try:
+        panel.load({"filename": "book1.docx", "is_docx": True, "pending": True,
+                    "delivery": task_setup.delivery_config_for_outputs(
+                        "deliver_plain_docx", "deliver_original_docx")})
+        panel._start_clicked()
+        assert set(preferences.delivery_selection() or []) == {
+            "deliver_plain_docx", "deliver_original_docx"}
+
+        # EPUB source: original-format DOCX is unavailable, so it must not be
+        # checked — but starting this task must keep the recorded preference.
+        panel.load({"filename": "book2.epub", "is_docx": False, "pending": True,
+                    "delivery": task_setup.default_new_task_delivery()})
+        assert panel.delivery_selector.config()["deliver_original_docx"] is False
+        panel._start_clicked()
+        assert "deliver_original_docx" in (preferences.delivery_selection() or [])
+
+        # Back to a DOCX task: the remembered cell is offered again.
+        panel.load({"filename": "book3.docx", "is_docx": True, "pending": True,
+                    "delivery": task_setup.default_new_task_delivery()})
+        assert panel.delivery_selector.config()["deliver_original_docx"] is True
+        assert panel.delivery_selector.config()["deliver_plain_docx"] is True
     finally:
         panel.deleteLater()

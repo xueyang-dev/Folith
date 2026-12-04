@@ -1215,7 +1215,10 @@ class TaskSetupPanel(QWidget):
         body.setSpacing(theme_module.SPACE["sm"])
 
         self.delivery_summary_row = DeliverySummaryRow()
-        self.delivery_selector = DeliverySelector(self.delivery_summary_row)
+        # #759: the setup page keeps exactly one summary line — the bottom
+        # fixed bar next to the start button; the in-card row is not shown there.
+        self.delivery_selector = DeliverySelector(self.delivery_summary_row,
+                                                  show_summary=False)
         self.delivery_selector.changed.connect(self._on_delivery_changed)
         body.addWidget(self.delivery_selector)
         self._delivery_boxes = self.delivery_selector.buttons
@@ -1904,7 +1907,8 @@ class TaskSetupPanel(QWidget):
             self.start_button.setToolTip(i18n.tr('至少选择一个交付文件'))
 
     def _start_clicked(self) -> None:
-        remember_selection(self.delivery_selector.config())
+        remember_selection(self.delivery_selector.config(),
+                           usable_keys=self.delivery_selector.usable_keys())
         self.startRequested.emit(self.payload())
 
     def _report_box_checked(self) -> bool:
