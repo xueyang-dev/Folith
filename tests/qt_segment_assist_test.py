@@ -556,3 +556,39 @@ def test_the_save_note_button_hides_when_there_is_nothing_to_save():
     box.edit.setPlainText("")
     assert box.save_button.isHidden(), "back to clean hides it again"
     box.close()
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "ar"])
+def test_placeholders_fit_at_1280_in_every_language(lang):
+    """#765 / CX-92 blocker 3: no placeholder may be elided at 1280 px."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt import i18n
+    from folith.qt.views import WorkbenchView
+    from folith.qt import adapter
+    from folith.workbench_rows import WorkbenchRow
+
+    QApplication.instance() or QApplication([])
+    previous = i18n.set_language(lang)
+    try:
+        view = WorkbenchView(None)
+        view.resize(1280, 900)
+        state = {"job_id": "j", "target_lang": "简体中文",
+                 "pairs": [{"index": 1, "source": "a", "target": "b"}]}
+        rows = [WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
+                             status="reviewed", reviewed=True, human_edited=False,
+                             excluded=False)]
+        config = adapter.EngineConfig(target_lang="简体中文")
+        view.load("j", config, state, rows, [])
+        view.apply("j", state, rows, {}, [])
+        view.show()
+        QApplication.processEvents()
+        for name, widget in (("search", view.search_edit),
+                             ("assist", view.assist_input)):
+            text = widget.placeholderText()
+            needed = widget.fontMetrics().horizontalAdvance(text)
+            available = widget.width() - 16
+            assert available >= needed, (
+                f"{lang}/{name}: {needed}px needed, {available}px available: {text!r}")
+        view.close()
+    finally:
+        i18n.set_language(previous)

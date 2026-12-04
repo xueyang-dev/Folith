@@ -961,7 +961,7 @@ QPushButton#segment:checked {{
    底色 only appears on hover / press / open / active.  A row of identical
    outlined capsules gave every control the same weight. */
 QToolButton#toolbarButton {{
-    background: {t['control-bg']}; border: 1px solid transparent;
+    background: transparent; border: 1px solid transparent;
     border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
     min-height: {box('sm', pad_y=sp['xxs']) + 2}px;
     color: {t['text-secondary']}; font-weight: 500;

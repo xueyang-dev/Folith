@@ -2729,6 +2729,10 @@ class WorkbenchView(QWidget):
         # ---- 翻译标签页 ----------------------------------------------------
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(i18n.tr('搜索原文、译文或段号…'))
+        # #765: the placeholder is short enough to fit 1280 px in every
+        # language; the full wording stays reachable.
+        self.search_edit.setToolTip(i18n.tr('搜索原文或译文，或输入段号'))
+        self.search_edit.setAccessibleName(i18n.tr('搜索原文、译文或段号'))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._filters_changed)
 
@@ -2778,6 +2782,8 @@ class WorkbenchView(QWidget):
         toolbar.setSpacing(theme_module.SPACE["sm"])
         # 搜索框给一个下限：窄窗时它是被压得最狠的控件，压到 164px 连"搜索原文或
         # 译文"的占位文字都读不全。余量先由右侧的弹性占位让，再由它自己收。
+        # #765: the placeholder is now short enough to fit 184 px in every
+        # language; keeping the field at 200 px leaves the filter chips on one row.
         self.search_edit.setMinimumWidth(200)
         toolbar.addWidget(self.search_edit, 1)
         toolbar.addWidget(self.status_segments)
@@ -2796,7 +2802,7 @@ class WorkbenchView(QWidget):
         self.concordance_button = QToolButton()
         self.concordance_button.setObjectName("toolbarButton")
         self.concordance_button.setCheckable(True)
-        self.concordance_button.setText(i18n.tr('语料检索…'))
+        self.concordance_button.setText(i18n.tr('语料检索'))
         self.concordance_button.setIcon(icons.icon("search", 16, "text-secondary"))
         self.concordance_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -3152,6 +3158,8 @@ class WorkbenchView(QWidget):
         self.assist_input = QLineEdit()
         # 空状态就是说明书：告诉用户可以先选中一句再直接打字（见 eventFilter）。
         self.assist_input.setPlaceholderText(i18n.tr('选中一句，直接输入问题或重译要求…'))
+        self.assist_input.setToolTip(i18n.tr('选中一句后直接输入问题或重译要求'))
+        self.assist_input.setAccessibleName(i18n.tr('AI 指令输入'))
         self.assist_retranslate = QPushButton(i18n.tr('按要求重译'))
         self.assist_ask = QPushButton(i18n.tr('提问'))
         for button in (self.assist_retranslate, self.assist_ask):
@@ -3205,11 +3213,8 @@ class WorkbenchView(QWidget):
         self.segment_more_button.setIconSize(QSize(14, 14))
         self.segment_more_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.segment_more_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.segment_more_button.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup)
-        style_module.set_button(self.segment_more_button, "plain", small=True)
         more_menu = QMenu(self.segment_more_button)
         exclude_action = more_menu.addAction(icons.icon("eye-off", 16, "danger"),
                                              i18n.tr('排除本段…'))
