@@ -501,17 +501,23 @@ def start_job(
     Returns True when the worker started or was already running; raises
     :class:`AdapterError` with the concrete reason otherwise.
     """
+    from folith import privacy_mode
+    from . import i18n
+
     # Imported bilingual pairs cannot be passed through the translation pipeline,
     # which rebuilds batches without preserving their readonly flags or identities.
-    if "xliff" in load_state(job_id):
-        from . import i18n
+    state = load_state(job_id)
+    if "xliff" in state:
         raise AdapterError(i18n.tr("双语文件任务暂不支持启动或续跑整篇翻译。"))
     # Desktop pre-flight: the client refuses to start with an incomplete model
     # connection and says exactly what is missing (a desktop-dialog policy, not
     # part of the shared command).
     if problem := config.connection_problem():
         raise AdapterError(problem)
-    state = load_state(job_id)
+    if not state.get("p2_done"):
+        if blocked := privacy_mode.privacy_mode_blocks(
+                "translation", provider=config.provider, base_url=config.base_url):
+            raise AdapterError(i18n.tr_dynamic(blocked))
     saved_pipeline = state.get("pipeline_config") or {}
     requested = (state.get("ocr_backend_requested") or saved_pipeline.get("ocr_backend")
                  or state.get("ocr_backend") or config.ocr_backend)

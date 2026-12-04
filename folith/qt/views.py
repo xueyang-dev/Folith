@@ -2353,6 +2353,9 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     if status == "stalled":
         return "stalled", note or i18n.tr('暂无运行信号')
     if status in ("paused", "interrupted", "cancelled", "idle_incomplete"):
+        error = raw.get("error")
+        if status == "paused" and isinstance(error, dict) and error.get("type") == "PrivacyModeBlockedError":
+            note = i18n.tr_dynamic(error.get("message") or "") or note
         return "paused", note or i18n.tr('已暂停')
     if not running:
         return "idle", note

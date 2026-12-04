@@ -263,6 +263,98 @@ def test_every_non_local_egress_category_is_blocked_while_loopback_works(
     assert lan_det.running is False
 
 
+@pytest.mark.parametrize("blocked_role", ["translation", "review"])
+def test_non_loopback_model_pauses_real_batch(
+        isolated_privacy, loopback_llm, monkeypatch, blocked_role):
+    from folith.qt import i18n, views
+
+    port, calls = loopback_llm
+    lan_base = "http://192.0.2.20:11501/v1"
+    local_base = f"http://127.0.0.1:{port}/v1"
+    job_id = f"privacy-{blocked_role}"
+    filename = "sample.txt"
+    state = core.new_job_state(filename)
+    state.update({"p1_done": True, "paras": ["A synthetic sentence."],
+                  "source_paras": ["A synthetic sentence."]})
+    core.save_job_state(job_id, state)
+    privacy_mode.set_enabled(True)
+    kwargs = {
+        "provider": "Local Gateway", "model": "test-model", "api_key": "",
+        "translator_base_url": lan_base if blocked_role == "translation" else local_base,
+        "reviewer_provider": "Local Gateway", "reviewer_model": "test-model",
+        "reviewer_base_url": lan_base, "target_lang": "法语", "auto_term": False,
+        "enable_report": False, "enable_understanding": False, "enable_annotate": False,
+        "enable_review": blocked_role == "review", "use_tm": False,
+        "translation_theory": "", "style_rules": "",
+    }
+    # Force formal review rather than relying on the synthetic text's risk score.
+    monkeypatch.setattr(core._review_gate, "should_run_independent_review", lambda _signals: True)
+    assert core.start_job_worker(job_id, filename, b"A synthetic sentence.", kwargs)
+    deadline = time.monotonic() + 8
+    while core.is_job_worker_alive(job_id) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not core.is_job_worker_alive(job_id)
+
+    runtime = adapter.runtime_view(job_id)
+    assert runtime["status"] == "paused"
+    error = runtime["runtime"]["error"]
+    assert error["type"] == "PrivacyModeBlockedError"
+    assert error["message"] == runtime["detail"]
+    assert "本机地址" in runtime["detail"] and "关闭隐私模式" in runtime["detail"]
+    assert "empty_response" not in runtime["detail"]
+    assert bool(calls) == (blocked_role == "review")
+
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("en")
+        tone, line = views.run_status_view(
+            runtime, note=i18n.tr("已暂停"), running=False,
+            completed=0, total=1, unit="")
+        assert tone == "paused"
+        assert line == "Privacy Mode blocked a non-local model request. Use a loopback address or turn off Privacy Mode."
+    finally:
+        i18n.set_language(previous_language)
+
+
+def test_desktop_blocks_lan_translation_before_start(isolated_privacy, monkeypatch):
+    from folith.qt import i18n
+
+    started = []
+    monkeypatch.setattr(adapter._commands, "start_job",
+                        lambda *args, **kwargs: started.append(args) or True)
+    config = adapter.EngineConfig(
+        provider="Local Gateway", model="test-model",
+        base_url="http://192.0.2.20:11501/v1")
+    privacy_mode.set_enabled(True)
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("en")
+        with pytest.raises(adapter.AdapterError, match="Privacy Mode blocked"):
+            adapter.start_job("job", "sample.txt", b"Synthetic", config)
+        assert started == []
+        config.base_url = "http://127.0.0.1:11501/v1"
+        assert adapter.start_job("job", "sample.txt", b"Synthetic", config)
+        assert len(started) == 1
+    finally:
+        i18n.set_language(previous_language)
+
+
+def test_evidence_review_preserves_privacy_block_without_worker_latch(isolated_privacy):
+    from folith.translation_evidence import TranslationEvidenceIndex, review_translation_batch_with_evidence
+
+    privacy_mode.set_enabled(True)
+    reviewer_call = model_roles.make_role_call(
+        core.call_llm, {"provider": "Local Gateway", "model": "test-model",
+                        "base_url": "http://192.0.2.20:11501/v1"})
+    sources, targets = ["Synthetic."], ["Synthétique."]
+    index = TranslationEvidenceIndex(sources, [{"target": targets[0]}], [])
+    with core.llm_call_purpose("审校", operation_id="review"):
+        with pytest.raises(privacy_mode.PrivacyModeBlockedError, match="关闭隐私模式"):
+            review_translation_batch_with_evidence(
+                sources, targets, "", "", "法语", "Local Gateway",
+                "", "test-model", index, call_llm=reviewer_call)
+
+
 def test_task_pauses_gracefully_when_blocked_and_resumes_without_losing_progress(
         isolated_privacy, monkeypatch):
     job_id = "job-privacy-resume"

@@ -87,6 +87,7 @@ from folith import state_migration as _state_migration
 from folith import context as _context
 from folith import knowledge as _knowledge
 from folith import repair as _repair
+from folith import privacy_mode as _privacy_mode
 from folith import translation_evidence as _translation_evidence
 from folith import checkpoint as _checkpoint
 from folith import snapshots as _snapshots
@@ -4733,7 +4734,7 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
             return [_numerals.normalize_digits(clean_xml_chars(item).strip(), target_lang)
                     for item in arr]
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -4769,7 +4770,7 @@ def review_translation_batch(sources, targets, glossary_text, style_rules, targe
                 return [], True
             return arr, False
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -7170,6 +7171,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                 except Exception as exc:
+                    if _privacy_mode.is_privacy_blocked_error(exc):
+                        raise
                     repair_overlays_to_record.append({
                         "batch": bi, "offset": offset, "source": "deterministic",
                         "status": "rejected", "rejection": "repair_error",
@@ -9812,6 +9815,8 @@ def build_job_runtime_view(job_id, state=None):
     elif status == "failed":
         error = runtime.get("error") or {}
         detail = error.get("message") if isinstance(error, dict) else str(error)
+    elif status == "paused" and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError":
+        detail = runtime["error"].get("message") or runtime.get("phase_label") or ""
     else:
         detail = runtime.get("phase_label") or ""
     actions = runtime_actions_for_job(job_id, status)

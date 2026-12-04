@@ -41,6 +41,9 @@ ALWAYS_EXTERNAL_PURPOSES = frozenset({
     "external_link",
 })
 
+_MODEL_BATCH_PURPOSES = frozenset({"translation", "review", "repair", "targeted_final_review"})
+_MODEL_BATCH_BLOCK_REASON = "隐私模式已拦截非本机模型请求。请改用本机地址，或关闭隐私模式。"
+
 PURPOSE_LABELS: dict[str, str] = {
     "translation": "翻译",
     "review": "审校",
@@ -184,23 +187,22 @@ def _purpose_label(purpose: str) -> str:
 
 def block_reason(purpose: str = "network", url: str = "") -> str:
     """One-line user-facing reason when Privacy Mode intercepts a request."""
+    if str(purpose or "").strip().lower() in _MODEL_BATCH_PURPOSES:
+        return _MODEL_BATCH_BLOCK_REASON
     label = _purpose_label(purpose)
     return f"隐私模式已开启，已拦截非本机出站请求（{label}）：仅允许本机地址（127.0.0.1 / ::1 / localhost）。"
 
 
 def _resolve_provider_url(provider: str, base_url: str = "") -> str:
-    text = str(base_url or "").strip()
-    if text:
-        return text
     provider = str(provider or "").strip()
     if not provider:
-        return ""
+        return str(base_url or "").strip()
     import core
     cfg = core.PROVIDERS.get(provider) or {}
     if cfg.get("kind") == "gemini":
         return GEMINI_API_BASE_URL
     try:
-        return core.resolve_openai_base_url(provider, None) or ""
+        return core.resolve_openai_base_url(provider, base_url or None) or ""
     except ValueError:
         return ""
 
@@ -245,14 +247,12 @@ def privacy_mode_blocks(
     if not is_enabled():
         return ""
     key = str(purpose or "network").strip().lower()
-    target = str(url or base_url or "").strip()
-    if not target and provider:
-        target = _resolve_provider_url(provider, base_url)
+    target = str(url or "").strip() or _resolve_provider_url(provider, base_url)
     if key in ALWAYS_EXTERNAL_PURPOSES:
         if target and is_loopback_url(target):
             return ""
         return block_reason(key, target)
-    if not target:
+    if not target and not (provider or base_url):
         target = _configured_url_for_purpose(key)
     if target and is_loopback_url(target):
         return ""

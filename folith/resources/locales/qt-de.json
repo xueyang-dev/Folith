@@ -2861,6 +2861,7 @@
   "隐私模式已开启，已拦截外链访问。": "Datenschutzmodus aktiv; externer Link blockiert.",
   "隐私模式已拦截更新下载。": "Update-Download durch Datenschutzmodus blockiert.",
   "隐私模式已拦截检查更新。": "Update-Prüfung durch Datenschutzmodus blockiert.",
+  "隐私模式已拦截非本机模型请求。请改用本机地址，或关闭隐私模式。": "Der Datenschutzmodus hat eine Anfrage an ein nicht lokales Modell blockiert. Verwenden Sie eine Loopback-Adresse oder deaktivieren Sie den Datenschutzmodus.",
   "零出境隐私模式": "Datenschutzmodus (kein externer Verkehr)",
   "零出境隐私模式已开启：仅允许本机地址（127.0.0.1 / ::1 / localhost），已拦截所有外部出站请求。": "Datenschutzmodus aktiv: Nur Loopback-Adressen (127.0.0.1 / ::1 / localhost) sind erlaubt; alle externen Anfragen werden blockiert.",
   "零出境隐私模式：仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部请求。": "Datenschutzmodus: Nur lokale Modelle (127.0.0.1 / ::1 / localhost) sind erlaubt; alle externen Anfragen werden blockiert.",

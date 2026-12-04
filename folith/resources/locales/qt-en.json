@@ -2860,6 +2860,7 @@
   "隐私模式已开启，已拦截外链访问。": "Privacy mode is enabled; external link blocked.",
   "隐私模式已拦截更新下载。": "Update download blocked by Privacy mode.",
   "隐私模式已拦截检查更新。": "Update check blocked by Privacy mode.",
+  "隐私模式已拦截非本机模型请求。请改用本机地址，或关闭隐私模式。": "Privacy Mode blocked a non-local model request. Use a loopback address or turn off Privacy Mode.",
   "零出境隐私模式": "Zero-egress privacy mode",
   "零出境隐私模式已开启：仅允许本机地址（127.0.0.1 / ::1 / localhost），已拦截所有外部出站请求。": "Zero-egress privacy mode is active: only loopback addresses (127.0.0.1 / ::1 / localhost) are allowed; all external requests are blocked.",
   "零出境隐私模式：仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部请求。": "Zero-egress privacy mode: only local loopback models (127.0.0.1 / ::1 / localhost) are allowed; all external requests are blocked.",

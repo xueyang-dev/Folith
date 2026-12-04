@@ -2861,6 +2861,7 @@
   "隐私模式已开启，已拦截外链访问。": "Le mode privé est activé ; lien externe bloqué.",
   "隐私模式已拦截更新下载。": "Téléchargement de la mise à jour bloqué par le mode privé.",
   "隐私模式已拦截检查更新。": "Vérification des mises à jour bloquée par le mode privé.",
+  "隐私模式已拦截非本机模型请求。请改用本机地址，或关闭隐私模式。": "Le mode de confidentialité a bloqué une requête vers un modèle non local. Utilisez une adresse de bouclage ou désactivez le mode de confidentialité.",
   "零出境隐私模式": "Mode privé zéro sortie",
   "零出境隐私模式已开启：仅允许本机地址（127.0.0.1 / ::1 / localhost），已拦截所有外部出站请求。": "Le mode privé zéro sortie est actif : seules les adresses locales (127.0.0.1 / ::1 / localhost) sont autorisées ; toutes les requêtes externes sont bloquées.",
   "零出境隐私模式：仅允许连接本机模型（127.0.0.1 / ::1 / localhost），拦截所有外部请求。": "Mode privé zéro sortie : seuls les modèles locaux (127.0.0.1 / ::1 / localhost) sont autorisés ; toutes les requêtes externes sont bloquées.",
