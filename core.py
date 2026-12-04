@@ -8366,7 +8366,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         # The TM check matters on its own: the last batch's promotions are only
         # accumulated *after* the cadence decision, so a final cadence flush can
         # leave them pending with `_pending_snapshot_batches` already back to 0.
-        from folith import privacy_mode as _privacy_mode
         _privacy_mode.sync_job_audit_into_state(job_id, state)
         if _pending_snapshot_batches or _pending_tm_entries \
                 or _knowledge_dirty[0] \
