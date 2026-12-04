@@ -103,7 +103,10 @@ def test_stage_names_are_readable_at_every_width(client, lang, width):
             visible = button.visible_label()
             assert visible, (lang, width, step_id)
             assert "…" not in visible, (lang, width, step_id, visible)
-            assert visible == button._label, (lang, width, step_id, visible, button._label)
+            if button._compact and not button.is_active():
+                assert visible == str(button.number), (lang, width, step_id, visible)
+            else:
+                assert visible == button._label, (lang, width, step_id, visible, button._label)
             # The full, untruncated name is still available to assistive tech.
             assert button._full_label in button.toolTip()
             assert button._full_label in button.accessibleName()

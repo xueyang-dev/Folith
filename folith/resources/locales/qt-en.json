@@ -2379,7 +2379,7 @@
   "翻译开始后修改术语，受影响的译文和审校结果需要重新确认。": "Changing terms after translation has started creates a new terminology version, and affected translations and reviews must be confirmed again.",
   "翻译模型": "Translation model",
   "翻译模式": "Translation mode",
-  "翻译步骤": "Tran",
+  "翻译步骤": "Translate",
   "翻译每一段时，Agent 会带上这里的全文概要和所在单元的摘要。": "When translating each segment, the agent includes this synopsis and the summary of the unit it belongs to.",
   "翻译流程": "Translation workflow",
   "翻译源文变更": "Translate source changes",
