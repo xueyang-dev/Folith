@@ -3197,3 +3197,41 @@ class CountBadge(QWidget):
         painter.setPen(theme_module.qcolor(ink))
         painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text)
         painter.end()
+
+
+# ---------------------------------------------------------------------------
+# Menu buttons: Enter / Return must open the menu like Space already does
+# ---------------------------------------------------------------------------
+class _MenuEnterFilter(QObject):
+    """Send Enter/Return to a menu button's ``showMenu()``.
+
+    ``QToolButton`` with ``InstantPopup`` opens its menu on Space (Space is a
+    click for an abstract button) but Enter is not a click unless the button is
+    a default button; a plain ``QPushButton`` with a menu has the same gap.
+    Both platforms share this one filter so the keyboard contract is identical.
+    """
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if event.type() == QEvent.Type.KeyPress and event.key() in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            menu_getter = getattr(watched, "menu", None)
+            menu = menu_getter() if callable(menu_getter) else None
+            if menu is not None:
+                # ``showMenu()`` runs the menu modally (its own event loop).  Use
+                # ``popup()`` so the key handler returns to the application and
+                # keyboard navigation continues inside the menu; it is the same
+                # menu, just not re-entering the event loop from a key event.
+                menu.popup(watched.mapToGlobal(QPoint(0, watched.height())))
+                return True
+        return super().eventFilter(watched, event)
+
+
+def enable_menu_enter(button) -> None:
+    """Make Enter/Return open ``button``'s menu (same behaviour as Space).
+
+    The filter is parented to the button and also kept on the button so the
+    Python object outlives the widget.
+    """
+    filt = _MenuEnterFilter(button)
+    button.installEventFilter(filt)
+    button._menu_enter_filter = filt  # noqa: SLF001 - keep the filter alive

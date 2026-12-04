@@ -480,6 +480,7 @@ class DeliveryFileRow(QFrame):
         self.more_button.setToolTip(i18n.tr('更多操作'))
         self.more_button.setAccessibleName(i18n.tr('{v0} 的更多操作', v0=entry.name))
         self.more_button.setMenu(self._build_menu())
+        components.enable_menu_enter(self.more_button)
         layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         if entry.missing:
