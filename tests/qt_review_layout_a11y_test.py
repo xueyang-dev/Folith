@@ -30,11 +30,9 @@ from folith.qt.review_panel import ReviewPanel  # noqa: E402
 
 LANGS = ("zh-CN", "en", "es", "ru", "ar", "de", "fr")
 
-#: 审校面板最小宽度的上限。900 是 macOS 默认 UI 字体下的余量（最长的是德语/法语）；
-#: Windows 的默认 UI 字体明显更宽，按下限测同一块面板得到 de=1086 / fr=1033 / es=909
-#: / ru=904（Windows CI）。默认窗口 1180 仍然装得下，所以按平台取门槛——否则这条
-#: 守护在 Windows 上永远红，而不是在量宽度。
-WIDTH_LIMIT = 900 if sys.platform != "win32" else 1150
+#: 审校面板最小宽度的上限，所有平台统一 900（最长的是德语/法语）。
+#: Windows PR 作业已配置与 Main Full 相同的 QT_QPA_FONTDIR；不再按平台放宽。
+WIDTH_LIMIT = 900
 
 
 @pytest.fixture(scope="module")

@@ -344,6 +344,10 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
     index = _cand.resolve_segment_index(state, record)
     pairs = state.get("pairs") or []
     pair = pairs[index] if isinstance(index, int) and 0 <= index < len(pairs) else None
+    if isinstance(pair, Mapping) and pair.get("readonly"):
+        code = _cand.CONFLICT_READONLY
+        return {"committed": False, "already_adopted": False, "candidate": view,
+                "conflict": code, "reason": _conflict_reason(code, record)}, False
     conflict = _cand.baseline_conflict(record, pair)
     if conflict is None:
         if pairs[index].get("excluded"):

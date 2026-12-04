@@ -792,6 +792,8 @@ def _pair_status(pair: dict) -> str:
     """
     from . import i18n
 
+    if pair.get("readonly"):
+        return i18n.tr("已锁定")
     if pair.get("excluded"):
         return i18n.tr("已排除")
     if pair.get("human_edited"):
@@ -839,6 +841,7 @@ def segment_rows(job_id: str, state: dict | None = None) -> list[SegmentRow]:
                 reviewed=bool(pair.get("reviewed")),
                 human_edited=bool(pair.get("human_edited")),
                 excluded=bool(pair.get("excluded")),
+                readonly=bool(pair.get("readonly")),
                 has_draft=bool(draft),
                 draft_text=str(draft.get("text") or ""),
                 stale_draft=bool(draft) and bool(baseline)
@@ -1503,6 +1506,35 @@ def segment_candidates(job_id: str, index: int,
     """这一段的待采用候选（工作台右栏用）。"""
     state = state if state is not None else load_state(job_id)
     return _segment_candidates(state, int(index))
+
+
+def segment_tm_candidates(job_id: str, index: int,
+                          state: dict | None = None) -> list[dict]:
+    """This segment's translation-memory suggestions, projected for the cards.
+
+    Delegates to :func:`folith.engine.tm_store.tm_candidates`; the engine
+    already owns exact/normalized/fuzzy scoring, provenance, context conflicts
+    and the scan budget, so this wrapper must not re-score anything.
+    """
+    from folith.engine import tm_store as _tm_store
+
+    state = state if state is not None else load_state(job_id)
+    pairs = state.get("pairs") or []
+    if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
+        return []
+    pair = pairs[index]
+    source = str(pair.get("source") or "")
+    target_lang = core.state_target_lang(state)
+    if not source.strip() or not target_lang:
+        return []
+    previous = (str(pairs[index - 1].get("source") or "")
+                if index > 0 and isinstance(pairs[index - 1], dict) else None)
+    following = (str(pairs[index + 1].get("source") or "")
+                 if index + 1 < len(pairs) and isinstance(pairs[index + 1], dict) else None)
+    tm = core.load_tm(core.tm_project_id(state))
+    return _tm_store.tm_candidates(
+        tm, source, target_lang,
+        previous_source=previous, next_source=following, limit=5)
 
 
 def pending_candidate_count(job_id: str, state: dict | None = None) -> int:

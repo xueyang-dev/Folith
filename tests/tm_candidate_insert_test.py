@@ -1,0 +1,221 @@
+"""C1/C2 of #151: TM candidate insertion and read-only presentation.
+
+The engine's TM scoring is already covered by ``tests/tm_fuzzy_matching_test.py``;
+these tests cover the adapter projection, the card widget, one-step undo, the
+platform-owned shortcut, and the readonly guard on candidate adoption.
+"""
+from __future__ import annotations
+
+import io
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from folith import translation_candidates as candidates  # noqa: E402
+from folith import workbench_rows  # noqa: E402
+from folith.qt import adapter, i18n, platform_ui, views  # noqa: E402
+
+
+def _docx(texts):
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    for text in texts:
+        doc.add_paragraph(text)
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _pump(app, seconds=0.4):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        app.processEvents()
+
+
+@pytest.fixture()
+def bench(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    import core
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    sources = ["First sentence of the book.", "Second sentence of the book."]
+    path = tmp_path / "book.docx"
+    path.write_bytes(_docx(sources))
+    config = adapter.EngineConfig(target_lang="简体中文")
+    job_id = adapter.import_documents([path], config)[0].job_id
+    state = core.load_job_state(job_id)
+    state["paras"] = sources
+    state["pairs"] = [
+        {"source": sources[0], "target": "旧译文", "segment_uid": "s0"},
+        {"source": sources[1], "target": "第二段旧译文", "segment_uid": "s1"},
+    ]
+    state["p1_done"] = state["p2_done"] = True
+    core.save_job_state(job_id, state)
+    project_id = core.tm_project_id(state)
+    tm = {}
+    core.tm_put(tm, sources[0], "TM 候选译文", "简体中文", reviewed=True)
+    core.save_tm(tm, project_id=project_id)
+    view = views.WorkbenchView()
+    view.resize(1300, 800)
+    view.show()
+    view.load(job_id, config, adapter.load_state(job_id),
+              adapter.segment_rows(job_id), [])
+    app.processEvents()
+    yield view, app, job_id
+    view.flush_draft()
+    view.hide()
+    view.deleteLater()
+    app.processEvents()
+
+
+def test_adapter_projects_current_tm_candidates(bench):
+    view, _app, job_id = bench
+    items = adapter.segment_tm_candidates(job_id, 0, view._state)
+    assert items, "the seeded reviewed TM entry must be returned"
+    assert items[0]["target"] == "TM 候选译文"
+    assert items[0]["score"] == 100
+    assert items[0]["kind"] == "exact"
+
+
+def test_cards_render_and_insert_with_one_undo(bench):
+    view, app, _job_id = bench
+    view._select_only(0)
+    _pump(app)
+    assert view.tm_box.candidates(), "TM cards should be populated"
+    assert view.tm_box.top_candidate_target() == "TM 候选译文"
+
+    view._insert_top_tm_candidate()
+    assert view.target_edit.toPlainText() == "TM 候选译文"
+    view.target_edit.undo()
+    assert view.target_edit.toPlainText() == "旧译文", "one undo restores the pre-insert draft"
+
+
+def test_workbench_rows_keep_the_readonly_flag():
+    rows = workbench_rows.rows_from_state({
+        "pairs": [{"source": "s", "target": "t", "readonly": True}],
+        "paras": ["s"],
+    })
+    assert rows[0].readonly is True
+
+
+def test_cards_show_score_kind_conflict_and_truncation(bench):
+    view, _app, _job_id = bench
+    view.tm_box.set_candidates([{
+        "score": 85, "kind": "fuzzy", "target": "近似译文",
+        "context_conflict": True, "provenance": "tmx_import",
+    }], truncated=True)
+    texts = [label.text() for label in view.tm_box.findChildren(type(view.tm_box.empty_label))]
+    assert any("85%" in text for text in texts)
+    assert any(i18n.tr("模糊匹配") in text for text in texts)
+    assert any(i18n.tr("上下文不符，请人工确认") in text for text in texts)
+    assert view.tm_box.truncated_label.isVisibleTo(view)
+
+
+def test_empty_and_unavailable_states(bench):
+    view, _app, _job_id = bench
+    box = view.tm_box
+    box.set_candidates([])
+    assert box.empty_label.isVisibleTo(view)
+    box.set_candidates([], truncated=True)
+    assert box.truncated_label.isVisibleTo(view)
+    box.set_candidates([], error=True)
+    assert box.error_label.isVisibleTo(view)
+    assert not box.empty_label.isVisibleTo(view)
+
+
+def test_tm_shortcut_only_edits_the_visible_editor(bench):
+    view, app, job_id = bench
+    view.activateWindow()
+    view._select_only(0)
+    view.target_edit.setFocus()
+    _pump(app)
+    assert view.target_edit.isVisible()
+
+    QTest.keySequence(view.target_edit, platform_ui.shortcut("tm_insert"))
+    _pump(app, 0.05)
+    assert view.target_edit.toPlainText() == "TM 候选译文"
+    view.target_edit.undo()
+
+    view.target_edit.selectAll()
+    view.target_edit.insertPlainText("手工草稿")
+    assert view.flush_draft()
+    view.show_page("review")
+    view.review_panel.list.setFocus()
+    _pump(app, 0.1)
+    assert not view.target_edit.isVisible()
+
+    QTest.keySequence(view.review_panel.list, platform_ui.shortcut("tm_insert"))
+    _pump(app, 0.05)
+    assert view.target_edit.toPlainText() == "手工草稿"
+    assert not view._dirty
+    assert view.flush_draft()
+
+    import core
+    drafts = core.load_translation_drafts(job_id) or {}
+    assert drafts["s0"]["text"] == "手工草稿"
+    committed = adapter.load_state(job_id)["pairs"][0]["target"]
+    assert committed == "旧译文"
+
+
+def test_shortcut_comes_from_platform_ui(bench):
+    view, _app, _job_id = bench
+    assert view.tm_insert_action.shortcut() == platform_ui.shortcut("tm_insert")
+    hint = platform_ui.shortcut_text("tm_insert")
+    assert hint in view.tm_insert_action.toolTip()
+
+
+def test_readonly_row_is_marked_and_editor_is_read_only(bench):
+    import core
+
+    view, app, job_id = bench
+    state = core.load_job_state(job_id)
+    state["pairs"][0]["readonly"] = True
+    state["pairs"][0]["readonly_reason"] = "locked"
+    core.save_job_state(job_id, state)
+    view.load(job_id, adapter.EngineConfig(target_lang="简体中文"),
+              adapter.load_state(job_id), adapter.segment_rows(job_id), [])
+    view._select_only(0)
+    _pump(app)
+    assert view.target_edit.isReadOnly()
+    marker = view._segment_model.data(view._segment_model.index(0, 0),
+                                      Qt.ItemDataRole.DisplayRole)
+    assert "🔒" in marker
+    assert adapter.segment_rows(job_id)[0].readonly is True
+    assert adapter._pair_status(state["pairs"][0]) == "已锁定"
+
+
+def test_adopting_a_candidate_into_a_readonly_segment_is_refused(tmp_path, monkeypatch):
+    import core
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "readonly-adopt"
+    state = core.new_job_state("readonly.docx")
+    pair = {"source": "Read only source.", "target": "只读译文", "segment_uid": "s0",
+            "readonly": True, "readonly_reason": "locked"}
+    state.update({"p1_done": True, "p2_done": True, "target_lang": "简体中文",
+                  "paras": [pair["source"]], "pairs": [dict(pair)],
+                  "findings": [], "review_stats": {}})
+    core.save_job_state(job_id, state)
+    created = core.commit_candidates(job_id, [{
+        "segment_index": 0, "segment_uid": "s0", "source": pair["source"],
+        "candidate_target": "候选译文", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(pair),
+    }])["created"]
+    assert created
+    result = core.adopt_translation_candidate(job_id, created[0]["candidate_id"])
+    assert result["committed"] is False
+    assert result["conflict"] == candidates.CONFLICT_READONLY
+    after = core.load_job_state(job_id)
+    assert after["pairs"][0]["target"] == "只读译文"
