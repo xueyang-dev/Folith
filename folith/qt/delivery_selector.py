@@ -354,6 +354,9 @@ class DeliverySelector(QWidget):
                 # checkbox — no checkbox, "不可用", full reason on hover.
                 with QSignalBlocker(check):
                     check.setChecked(False)
+                # Disabled as well as hidden: a programmatic setChecked must not
+                # sneak an unsupported product into the payload.
+                check.setEnabled(False)
                 check.setVisible(False)
                 cell.reason.setText(i18n.tr('不可用'))
                 cell.reason.setVisible(True)
