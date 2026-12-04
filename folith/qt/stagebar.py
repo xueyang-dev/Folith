@@ -43,7 +43,7 @@ class StepButton(QAbstractButton):
     #: 胶囊里的四步都按这个下限参与最小宽度计算：980 逻辑 px 的窗口要把工具栏
     #: 一起收窄，步骤标签先省略、完整文字留在提示与无障碍名称里，而不是让整页
     #: 拒绝缩到目标宽度。
-    MIN_LABEL = 70
+    MIN_LABEL = 56
 
     def __init__(self, step_id: str, number: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
