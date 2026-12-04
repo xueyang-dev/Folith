@@ -2486,6 +2486,7 @@
   "译名": "Translation",
   "译名不一致 · {v0}": "Inconsistent name · {v0}",
   "译名不一致 · {v0} 个名字": "Inconsistent names · {v0}",
+  "译后检查进行中": "Post-translation check in progress",
   "译后自动审校": "Automatic review after translation",
   "译审同源时审校只是自查；换一个模型能降低同一模型自我确认的风险，代价是更慢、需要额外的额度。": "When the same model translates and reviews, the review is only a self-check; a different model reduces the risk of self-confirmation, at the cost of speed and extra quota.",
   "译文": "Translation",

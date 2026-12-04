@@ -2487,6 +2487,7 @@
   "译名": "Übersetzung",
   "译名不一致 · {v0}": "Inkonsistente Benennung · {v0}",
   "译名不一致 · {v0} 个名字": "Inkonsistente Benennungen · {v0} Namen",
+  "译后检查进行中": "Nachprüfung läuft",
   "译后自动审校": "Automatische Überprüfung nach der Übersetzung",
   "译审同源时审校只是自查；换一个模型能降低同一模型自我确认的风险，代价是更慢、需要额外的额度。": "Wenn dasselbe Modell übersetzt und überprüft, ist die Überprüfung lediglich eine Selbstkontrolle; ein anderes Modell verringert das Risiko von Selbstbestätigung, ist jedoch langsamer und erfordert zusätzliches Kontingent.",
   "译文": "Übersetzung",

@@ -2487,6 +2487,7 @@
   "译名": "Traducción",
   "译名不一致 · {v0}": "Nombre inconsistente · {v0}",
   "译名不一致 · {v0} 个名字": "Nombres inconsistentes · {v0}",
+  "译后检查进行中": "Comprobación posterior en curso",
   "译后自动审校": "Revisión automática tras la traducción",
   "译审同源时审校只是自查；换一个模型能降低同一模型自我确认的风险，代价是更慢、需要额外的额度。": "Si el mismo modelo traduce y revisa, la revisión es solo una autocomprobación; usar otro modelo reduce el riesgo de autoconsumo, a costa de velocidad y cuota adicional.",
   "译文": "Traducción",
