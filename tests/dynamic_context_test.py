@@ -60,13 +60,15 @@ FIXED_METADATA_KEYS = {
 
 # Byte-for-byte pre-change render of ``_fixed_packet()`` below: the ten fixed
 # sections in order, then the current batch last.
+# 冻结的渲染基线。**#673 重新冻结**：文档级静态段（画像/文体/概要）现在严格
+# 排在每节静态段与每批动态段之前（前缀缓存），术语块从第 3 段移到动态块首位。
 FIXED_GOLDEN_RENDER = (
     "【文档画像】\n领域：语言学\n语域：学术"
     "\n\n【文体与翻译规则】\n保持正式语体。"
-    "\n\n【锁定术语与范围规则（项目人工锁定优先）】\n- sensorium -> 感知域"
+    "\n\n【全文概要】\n全文概要。"
     "\n\n【当前语义单元摘要】\n单元摘要。"
     "\n\n【当前单元翻译提示】\n保持术语一致"
-    "\n\n【全文概要】\n全文概要。"
+    "\n\n【锁定术语与范围规则（项目人工锁定优先）】\n- sensorium -> 感知域"
     "\n\n【专名/实体连续性提示（仅作建议；人工实体选择优先）】"
     "\n- ESA -> 欧洲空间局（organization）"
     "\n\n【前文原文上下文】\n- 前文一。"
@@ -922,8 +924,10 @@ def test_prompt_cost_categories_only_add_the_dynamic_titles():
     fixed_categories = {
         "【文档画像】": "document_context",
         "【全文概要】": "document_context",
+        "【全文翻译提示】": "document_context",
         "【当前语义单元摘要】": "document_context",
         "【当前单元翻译提示】": "document_context",
+        "【当前单元叙事线索】": "document_context",
         "【文体与翻译规则】": "style",
         "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
         "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": "entities",
