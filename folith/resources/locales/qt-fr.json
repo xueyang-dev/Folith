@@ -2433,6 +2433,7 @@
   "英文摘要": "Résumé en anglais",
   "草稿保存失败：{v0}": "Échec de l'enregistrement du brouillon : {v0}",
   "草稿已保存": "Brouillon enregistré",
+  "草稿已过期": "Brouillon obsolète",
   "获取可用模型": "Récupérer les modèles disponibles",
   "获取模型": "Récupérer les modèles",
   "营销文案": "Textes marketing",

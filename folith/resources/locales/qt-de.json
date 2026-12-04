@@ -2433,6 +2433,7 @@
   "英文摘要": "Englisches Abstract",
   "草稿保存失败：{v0}": "Entwurf konnte nicht gespeichert werden: {v0}",
   "草稿已保存": "Entwurf gespeichert",
+  "草稿已过期": "Entwurf ist veraltet",
   "获取可用模型": "Verfügbare Modelle abrufen",
   "获取模型": "Modelle abrufen",
   "营销文案": "Marketingtexte",

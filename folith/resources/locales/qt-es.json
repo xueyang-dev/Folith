@@ -2433,6 +2433,7 @@
   "英文摘要": "Resumen en inglés",
   "草稿保存失败：{v0}": "No se pudo guardar el borrador: {v0}",
   "草稿已保存": "Borrador guardado",
+  "草稿已过期": "Borrador desactualizado",
   "获取可用模型": "Obtener modelos disponibles",
   "获取模型": "Obtener modelos",
   "营销文案": "Textos de marketing",

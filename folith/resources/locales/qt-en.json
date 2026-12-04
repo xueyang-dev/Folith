@@ -2432,6 +2432,7 @@
   "英文摘要": "English abstract",
   "草稿保存失败：{v0}": "Failed to save draft: {v0}",
   "草稿已保存": "Draft saved",
+  "草稿已过期": "Draft is outdated",
   "获取可用模型": "Fetch available models",
   "获取模型": "Fetch models",
   "营销文案": "Marketing copy",
