@@ -140,6 +140,25 @@ def test_card_uses_same_retry_and_stall_clock_as_workbench(app):
     assert tone == 'stalled' and '3 分钟' in line
 
 
+@pytest.mark.parametrize("elapsed", [179.999999, 180.0, 180.000001])
+def test_stall_minutes_are_stable_at_the_boundary(monkeypatch, elapsed):
+    """179.999999 s is still the 3-minute stall, not a flaky 2-minute card."""
+    base = 1_800_000_000.0
+    stamp = datetime.fromtimestamp(base - elapsed, timezone.utc).isoformat()
+    runtime = {"status": "running", "last_progress_at": stamp}
+    tone, line = views.run_status_view(
+        runtime, note="", running=True, completed=0, total=0, unit="", now=base)
+    assert tone == "stalled"
+    assert "3 分钟" in line, line
+
+    # The card and the workbench go through the same function and clock.
+    monkeypatch.setattr(views.time, "time", lambda: base)
+    row = adapter.JobRow('job', 'book.txt', None, 'zh', '正在运行', '50%', 'running',
+                         10, '', True, runtime=runtime)
+    card_tone, card_line = views.library_run_view(row)
+    assert (card_tone, card_line) == (tone, line)
+
+
 def test_log_write_failure_keeps_the_error_available(window, monkeypatch):
     main, core = window['window'], window['core']
     _job(core, 'one')
