@@ -237,3 +237,24 @@ def test_remembered_unavailable_cell_survives_starts_on_other_sources(temp_setti
         assert panel.delivery_selector.config()["deliver_plain_docx"] is True
     finally:
         panel.deleteLater()
+
+
+def test_only_the_bottom_bar_shows_the_file_count(qapp):
+    """#759/CX-94: exactly one visible file-count label on the prepare page."""
+    from PySide6.QtWidgets import QLabel
+
+    from folith.application import task_setup
+
+    panel = _panel(qapp, delivery=task_setup.default_new_task_delivery())
+    try:
+        panel.resize(760, 900)
+        panel.show()
+        qapp.processEvents()
+        counts = [label.text() for label in panel.findChildren(QLabel)
+                  if label.isVisible() and "个文件" in label.text()]
+        assert counts == [panel.delivery_footer_label.text()], counts
+        assert panel.delivery_summary_row.isHidden(), "no in-card summary on setup"
+        assert panel.overview.outputs_label.isHidden(), "left overview has no file count"
+    finally:
+        panel.close()
+        panel.deleteLater()

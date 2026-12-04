@@ -113,3 +113,8 @@ def test_setup_panel_warns_when_the_connection_is_missing():
     panel.set_connection_problem("")
     assert panel.connection_note.isHidden()
     assert panel.start_button.isEnabled()
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: prepare-page loads read client delivery preferences; isolate them."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

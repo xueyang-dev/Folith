@@ -222,3 +222,8 @@ def test_settings_show_full_effort_choices_and_connection_summary(
     finally:
         dialog.close()
         app.setLayoutDirection(previous_direction)
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: prepare-page loads read client delivery preferences; isolate them."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

@@ -1596,3 +1596,10 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
         assert card._title.fullText() == "Стандартный"
     finally:
         card.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: importing a task opens the prepare page, which seeds the delivery
+    selection from client preferences — keep every test off the real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

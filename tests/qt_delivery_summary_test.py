@@ -145,7 +145,10 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
             time.sleep(0.01)
         assert panel.overview.mode_label.text()
         assert panel.overview.estimate_label.text()
-        assert panel.overview.outputs_label.text() == "将生成 4 个文件"
+        # CX-94: the count lives only in the bottom fixed bar.
+        assert panel.overview.outputs_label.isHidden()
+        assert panel.overview.outputs_label.text() == ""
+        assert panel.delivery_footer_label.text() == "将生成 4 个文件"
 
         def bounds(widget, ancestor):
             return QRect(widget.mapTo(ancestor, QPoint()), widget.size())
@@ -242,7 +245,9 @@ def test_matrix_edits_drive_the_single_summary_and_the_payload(qapp):
     selector.buttons["deliver_terms_xlsx"].click()
     assert panel.delivery_summary_row.detail.text() == \
         "将生成 2 个文件 · DOCX ×1 · XLSX ×1"
-    assert panel.overview.outputs_label.text() == "将生成 2 个文件"
+    assert panel.overview.outputs_label.isHidden()
+    assert panel.overview.outputs_label.text() == ""
+    assert panel.delivery_footer_label.text() == "将生成 2 个文件"
     assert panel.delivery_footer_label.text() == "将生成 2 个文件"
     assert panel.payload()["delivery"]["deliver_bilingual_docx"] is True
     assert panel.payload()["delivery"]["deliver_terms_xlsx"] is True

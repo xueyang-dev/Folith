@@ -1890,7 +1890,10 @@ class TaskSetupPanel(QWidget):
         self.delivery_section.set_summary("")
         self.delivery_section.summary_label.setToolTip(detail)
         self.delivery_section.button.setAccessibleName(detail)
-        self.overview.outputs_label.setText(count)
+        # #759/CX-94: the bottom fixed bar is the only place the file count is
+        # shown; the left "before translation" overview keeps its other facts.
+        self.overview.outputs_label.setText("")
+        self.overview.outputs_label.setVisible(False)
         self.delivery_footer_label.setText(count)
         self.delivery_footer_label.setToolTip(detail)
         self._sync_start_enabled()

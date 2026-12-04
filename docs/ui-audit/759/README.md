@@ -29,6 +29,10 @@
 - **本源不可用格**（如 EPUB 源的保留原格式 DOCX/PDF）不再显示灰色勾选框：与永久不可用格一致，显示「不可用」+ 悬停/无障碍完整原因。准备页的卡片底端 `DeliverySummaryRow` 不再显示，摘要只留底部固定栏（紧挨「开始翻译」）；交付页补生成弹窗仍保留自己的摘要。
 - **测试隔离**：`qt_task_setup_test.py` 的 `data_env` 增加了临时 `FOLITH_QT_SETTINGS_DIR`；另外 9 个会加载 pending 准备页的测试文件统一加了 autouse 临时设置 fixture；新增矩阵/记忆测试也全部用临时设置，不读/写宿主机 QSettings。
 
+## CX-94 第 3 轮返修
+- **文件数只在一处**：左侧「运行前摘要」不再写文件数（该标签置空并隐藏），全页唯一可见的文件数在底部固定栏（紧挨「开始翻译」）。回归 `qt_delivery_matrix_test.py::test_only_the_bottom_bar_shows_the_file_count`。
+- **测试隔离补齐**：`tests/qt_task_setup_test.py` 增加整文件 autouse 临时 `FOLITH_QT_SETTINGS_DIR`（含导入用例）；全局扫描会加载 pending 准备页的测试文件后，又给 `qt_local_models_ui_test.py`、`qt_project_memory_test.py`、`qt_style_profile_test.py` 补了同样的隔离。现在没有任何准备页测试会读写宿主机 QSettings。
+
 ## 格式色（唯一来源）
 `folith/qt/style.py` 的 `FORMAT_TONES` / `format_tone()` / `format_badge()`；交付面板的
 文件标签与这里的矩阵列头、资产芯片共用同一张表。DOCX 蓝（accent）、PDF 红（danger）、
