@@ -36,8 +36,8 @@ if BUILD_INFO.exists():
     APP_VERSION = _record.get("app_version", APP_VERSION)
     BUILD_ID = _record.get("build_id", BUILD_ID)
 
-# The declared support boundary, measured before bundling (never guessed).
-MIN_OS = os.environ.get("FOLITH_QT_MIN_OS", "15.8.1")
+# The build passes its measured boundary. A direct spec build uses the release minimum.
+MIN_OS = os.environ.get("FOLITH_QT_MIN_OS", "15.8.2")
 
 # --------------------------------------------------------- Windows identity
 # The macOS BUNDLE() section (icon + Info.plist) is a no-op on Windows, so a
