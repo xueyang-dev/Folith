@@ -67,16 +67,14 @@ def test_setup_uses_a_compact_overview(qapp):
     assert panel.scroll.verticalScrollBar().maximum() == 0, "common case fits without scrolling"
 
 
-def test_unknown_delivery_preset_is_labelled_custom(qapp):
-    """C-27: a preset key not in the choices must not be called 标准交付."""
+def test_the_delivery_section_has_no_preset_control(qapp):
+    """#759: presets are gone; the section is the matrix plus one summary line."""
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
-    panel._choices["delivery_presets"] = [{"key": "standard", "label": "标准交付"}]
-    # The active key has no matching entry -> truth is "custom", not the default preset.
-    panel.delivery_seg.value = lambda: "unknown-key"
-    panel._sync_delivery_summary()
-    assert panel.delivery_summary_row.preset.text() == "自定义"
+    panel.load({"filename": "sample.docx", "is_docx": True})
+    assert not hasattr(panel, "delivery_seg")
+    assert not hasattr(panel.delivery_selector, "presets")
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -147,7 +145,10 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
             time.sleep(0.01)
         assert panel.overview.mode_label.text()
         assert panel.overview.estimate_label.text()
-        assert panel.overview.outputs_label.text() == "将生成 3 个文件"
+        # CX-94: the count lives only in the bottom fixed bar.
+        assert panel.overview.outputs_label.isHidden()
+        assert panel.overview.outputs_label.text() == ""
+        assert panel.delivery_footer_label.text() == "将生成 4 个文件"
 
         def bounds(widget, ancestor):
             return QRect(widget.mapTo(ancestor, QPoint()), widget.size())
@@ -188,7 +189,8 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("source", ["pdf", "docx", "txt"])
-def test_setup_deliverable_rows_show_unavailable_reasons(qapp, source):
+def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
+    """#759: a cell the source/backend cannot produce has no checkbox and says why."""
     from folith.application.task_setup import DELIVERY_OUTPUT_KEYS
     from folith.qt import adapter
     from folith.qt.setup_panel import TaskSetupPanel
@@ -200,28 +202,38 @@ def test_setup_deliverable_rows_show_unavailable_reasons(qapp, source):
     panel.delivery_section.button.setChecked(True)
     selector = panel.delivery_selector
 
+    # Every backend output still has a control somewhere (matrix cell or chip).
     assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
-    assert sum(len(row.keys) for row in selector.rows.values()) == len(selector.buttons)
-    assert selector.rows["deliver_plain_docx"].keys == ["deliver_plain_docx", "deliver_pdf"]
-    assert selector.rows["deliver_original_pdf"].keys == [
-        "deliver_original_pdf", "deliver_original_docx"]
-    for row in selector.rows.values():
-        for key in row.keys:
-            chip = selector.buttons[key]
-            if not chip.isEnabled():
-                assert not row.reason.isHidden()
-                assert chip.accessibleDescription() in row.reason.text()
-                assert chip.accessibleDescription().strip()
-    assert selector.buttons["deliver_original_pdf"].isEnabled() == (source == "pdf")
-    assert selector.buttons["deliver_original_docx"].isEnabled() == (source == "docx")
+    # Cells without a backend capability have no checkbox, only a reason.
+    for cell_key in (("bilingual", "PDF"), ("bilingual", "EPUB"),
+                     ("annotate", "PDF"), ("annotate", "EPUB"),
+                     ("original", "EPUB")):
+        cell = selector.cells[cell_key]
+        assert cell.check is None or not cell.check.isVisible(), cell_key
+        assert cell.reason.text(), cell_key
+        assert cell.reason.accessibleName(), cell_key
+    # CX-93: source-dependent cells this source cannot produce hide the checkbox
+    # and show the same "不可用" mark as permanently unsupported cells.
+    for key, wanted in (("deliver_original_pdf", source == "pdf"),
+                        ("deliver_original_docx", source == "docx")):
+        box = selector.buttons[key]
+        assert box.isHidden() != wanted, key
+        if wanted:
+            assert box.isEnabled()
+    unavailable_cell = selector.cells[(
+        "original", "PDF" if source != "pdf" else "DOCX")]
+    assert unavailable_cell.reason.text() == "不可用"
+    assert not unavailable_cell.reason.isHidden()
     assert not selector.buttons["enable_annotate"].isEnabled()
     selector.buttons["deliver_bilingual_docx"].click()
     selector.buttons["enable_annotate"].click()
+    assert panel.payload()["delivery"]["enable_annotate"] is True
     selector.buttons["deliver_bilingual_docx"].click()
-    assert not panel.payload()["delivery"]["enable_annotate"]
+    assert panel.payload()["delivery"]["enable_annotate"] is False
 
 
-def test_manual_chip_edit_stays_custom_even_if_it_matches_another_preset(qapp):
+def test_matrix_edits_drive_the_single_summary_and_the_payload(qapp):
+    """#759: ticking matrix cells updates the one summary and the saved config."""
     from folith.qt import adapter
     from folith.qt.setup_panel import TaskSetupPanel
 
@@ -229,15 +241,14 @@ def test_manual_chip_edit_stays_custom_even_if_it_matches_another_preset(qapp):
     panel.set_choices(adapter.setup_choices())
     panel.load({"filename": "scan.pdf", "is_pdf": True})
     selector = panel.delivery_selector
-    selector.presets.button("compact").click()
-    assert "精简交付" in panel.delivery_section.summary_label.fullText()
     selector.buttons["deliver_bilingual_docx"].click()
     selector.buttons["deliver_terms_xlsx"].click()
-    assert selector.presets.value() == "custom"
-    assert panel.delivery_summary_row.detail.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1"
-    assert panel.overview.outputs_label.text() == "将生成 3 个文件"
-    assert panel.payload()["delivery"] == adapter.delivery_output_choices()["delivery_preset_configs"]["standard"]
-    selector.presets.button("standard").click()
-    assert selector.presets.value() == "standard"
-    assert "标准交付" in panel.delivery_section.summary_label.fullText()
-    assert panel.delivery_summary_row.detail.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1"
+    assert panel.delivery_summary_row.detail.text() == \
+        "将生成 2 个文件 · DOCX ×1 · XLSX ×1"
+    assert panel.overview.outputs_label.isHidden()
+    assert panel.overview.outputs_label.text() == ""
+    assert panel.delivery_footer_label.text() == "将生成 2 个文件"
+    assert panel.delivery_footer_label.text() == "将生成 2 个文件"
+    assert panel.payload()["delivery"]["deliver_bilingual_docx"] is True
+    assert panel.payload()["delivery"]["deliver_terms_xlsx"] is True
+    assert panel.payload()["delivery"]["deliver_epub"] is False

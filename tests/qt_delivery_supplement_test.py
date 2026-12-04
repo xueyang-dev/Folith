@@ -157,13 +157,15 @@ def test_delivery_page_sends_chip_selection_through_the_supplement_flow(env):
     selector = pane.delivery_selector
     already_delivered = selector.buttons["deliver_bilingual_docx"]
     assert already_delivered.isChecked() and not already_delivered.isEnabled()
-    assert selector.rows["deliver_bilingual_docx"].reason.text()
-    selector.presets.button("complete").click()
-    assert selector.presets.value() == "complete"
+    delivered_cell = selector.cells[("bilingual", "DOCX")]
+    assert delivered_cell.check is not None and not delivered_cell.check.isEnabled()
+    assert delivered_cell.check.accessibleDescription()
+    # #759: the offer is a matrix, so pick the extra outputs directly.
+    selector.buttons["deliver_tmx"].click()
+    selector.buttons["deliver_pdf"].click()
     assert selector.buttons["deliver_tmx"].isChecked()
     assert selector.buttons["deliver_pdf"].isChecked()
     selector.buttons["deliver_epub"].click()
-    assert selector.presets.value() == "custom"
     assert "EPUB ×1" in selector.summary_row.detail.text()
     pane.set_supplements(job, view)
     assert selector.buttons["deliver_epub"].isChecked()

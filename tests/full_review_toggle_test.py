@@ -297,3 +297,9 @@ def test_a_task_that_never_saw_the_switch_resolves_to_off(panel):
         SettingsSources(explicit={}, job_state=state)))
     assert contract.review_mode == ""
     assert contract.to_pipeline_kwargs()["review_mode"] is None
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

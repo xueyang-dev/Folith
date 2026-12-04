@@ -43,7 +43,8 @@ from . import adapter
 from . import components
 from . import i18n
 from . import icons
-from .delivery_selector import DeliverySelector, source_reasons
+from .delivery_selector import (DeliverySelector, apply_remembered_selection,
+                                remember_selection, source_reasons)
 from .delivery_summary import DeliverySummaryRow
 from .setup_overview import CompactOverview
 from .source_outline_panel import SourceOutlineSection
@@ -1164,8 +1165,8 @@ class TaskSetupPanel(QWidget):
         self.connection_note.setVisible(bool(problem))
         self.connection_button.setVisible(bool(problem))
         # 做不了的事不该是一个可点的蓝色主按钮：旁边已经说了原因和去哪里配置。
-        self.start_button.setEnabled(not problem)
-        self.start_button.setToolTip(self.connection_note.text())
+        self._connection_problem = str(problem or "")
+        self._sync_start_enabled()
 
     def document_profile(self) -> dict:
         """当前该显示/编辑的画像：用户保存过的优先，否则是智能画像的建议。"""
@@ -1214,10 +1215,12 @@ class TaskSetupPanel(QWidget):
         body.setSpacing(theme_module.SPACE["sm"])
 
         self.delivery_summary_row = DeliverySummaryRow()
-        self.delivery_selector = DeliverySelector(self.delivery_summary_row)
+        # #759: the setup page keeps exactly one summary line — the bottom
+        # fixed bar next to the start button; the in-card row is not shown there.
+        self.delivery_selector = DeliverySelector(self.delivery_summary_row,
+                                                  show_summary=False)
         self.delivery_selector.changed.connect(self._on_delivery_changed)
         body.addWidget(self.delivery_selector)
-        self.delivery_seg = self.delivery_selector.presets
         self._delivery_boxes = self.delivery_selector.buttons
         self.translation_group = self.delivery_selector.groups["translation_items"]
         self.asset_group = self.delivery_selector.groups["asset_items"]
@@ -1266,8 +1269,13 @@ class TaskSetupPanel(QWidget):
         self.start_button.setIcon(icons.icon(
             "play", 16, "text-on-accent"))
         self.start_button.setIconSize(QSize(16, 16))
-        self.start_button.clicked.connect(
-            lambda: self.startRequested.emit(self.payload()))
+        self.start_button.clicked.connect(self._start_clicked)
+        # #759: the one place the file summary appears — in the bottom action bar,
+        # right next to the start button.
+        self.delivery_footer_label = QLabel("")
+        self.delivery_footer_label.setObjectName("hint")
+        self.delivery_footer_label.setWordWrap(True)
+        self._connection_problem = ""
         self.footer_note = QLabel(i18n.tr('开始后可继续编辑译文；要生成的文件可在「交付」页查看。'))
         self.footer_note.setObjectName("hint")
         self.footer_note.setWordWrap(True)
@@ -1290,6 +1298,7 @@ class TaskSetupPanel(QWidget):
         row.addWidget(self.connection_note, 1)
         row.addWidget(self.connection_button)
         row.addStretch(1)
+        row.addWidget(self.delivery_footer_label)
         row.addWidget(self.start_button)
         return self.footer_bar
 
@@ -1493,11 +1502,21 @@ class TaskSetupPanel(QWidget):
             # A poll can refresh availability while retaining this task's pending edits.
             is_pdf = bool(self._view.get("is_pdf"))
             self._is_pdf = is_pdf
+            is_docx = bool(self._view.get("is_docx"))
             edited = "delivery" in self._dirty
+            if edited:
+                delivery_config = self.delivery_selector.config()
+            elif self._view.get("pending"):
+                # #759: a brand-new task starts from the outputs the user picked
+                # last time (client preference), not from a preset.
+                delivery_config = apply_remembered_selection(
+                    self._view.get("delivery") or {})
+            else:
+                delivery_config = dict(self._view.get("delivery") or {})
             self.delivery_selector.load(
-                self.delivery_selector.config() if edited else self._view.get("delivery") or {},
-                unavailable=source_reasons(is_pdf=is_pdf, is_docx=bool(self._view.get("is_docx"))),
-                preset=self.delivery_seg.value() if edited else None)
+                delivery_config,
+                unavailable=source_reasons(is_pdf=is_pdf, is_docx=is_docx),
+                source={"is_pdf": is_pdf, "is_docx": is_docx})
             self._set_combo_data(self.theory_box, self._view.get("translation_theory"))
 
             if is_pdf:
@@ -1865,13 +1884,35 @@ class TaskSetupPanel(QWidget):
     def _sync_delivery_summary(self) -> None:
         self.delivery_selector.refresh()
         count = self.delivery_selector.file_summary(formats=False)
-        detail = self.delivery_summary_row.detail.text()
-        preset = self.delivery_summary_row.preset.text()
+        detail = self.delivery_selector.file_summary()
         self.delivery_summary.setText(detail)
-        self.delivery_section.set_summary(f"{preset} · {count}")
+        # #759: exactly one summary line — the bottom action bar owns it.
+        self.delivery_section.set_summary("")
         self.delivery_section.summary_label.setToolTip(detail)
-        self.delivery_section.button.setAccessibleName(self.delivery_summary_row.accessibleName())
-        self.overview.outputs_label.setText(count)
+        self.delivery_section.button.setAccessibleName(detail)
+        # #759/CX-94: the bottom fixed bar is the only place the file count is
+        # shown; the left "before translation" overview keeps its other facts.
+        self.overview.outputs_label.setText("")
+        self.overview.outputs_label.setVisible(False)
+        self.delivery_footer_label.setText(count)
+        self.delivery_footer_label.setToolTip(detail)
+        self._sync_start_enabled()
+
+    def _sync_start_enabled(self) -> None:
+        """#759: no delivery file chosen means the start action cannot run."""
+        has_files = self.delivery_selector.has_selection()
+        self.start_button.setEnabled(not self._connection_problem and has_files)
+        if self._connection_problem:
+            self.start_button.setToolTip(self.connection_note.text())
+        elif has_files:
+            self.start_button.setToolTip("")
+        else:
+            self.start_button.setToolTip(i18n.tr('至少选择一个交付文件'))
+
+    def _start_clicked(self) -> None:
+        remember_selection(self.delivery_selector.config(),
+                           usable_keys=self.delivery_selector.usable_keys())
+        self.startRequested.emit(self.payload())
 
     def _report_box_checked(self) -> bool:
         return bool(self.delivery_selector.config().get("enable_report"))

@@ -6190,7 +6190,7 @@ def task_setup_view(config: EngineConfig, job_id: str,
         preset = config.default_translation_mode if config.default_translation_mode in (
             "快速", "标准", "学术增强") else "标准"
         strategy = dict(_task_setup.STRATEGY_PRESETS[preset])
-        delivery = dict(_task_setup.DELIVERY_PRESET_CONFIGS["standard"])
+        delivery = dict(_task_setup.default_new_task_delivery())
     else:
         strategy = {
             "auto_term": bool(_pick(state, "auto_term", config.auto_term)),
@@ -6218,6 +6218,9 @@ def task_setup_view(config: EngineConfig, job_id: str,
         "job_id": job_id,
         "filename": filename,
         "started": started,
+        # #759: the panel needs to know a task is brand new so a remembered
+        # delivery selection can seed it (a started task keeps its saved config).
+        "pending": pending,
         "is_pdf": filename.lower().endswith(".pdf"),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),

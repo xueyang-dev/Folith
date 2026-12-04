@@ -52,6 +52,9 @@ def data_env(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    # CX-93: a pending task now seeds its delivery selection from client
+    # preferences, so the fixture must not read the developer's real QSettings.
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
     monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
     return data_dir
 
@@ -213,13 +216,16 @@ def test_setup_choices_exposes_everything_the_panel_needs(data_env, qt_app):
     assert choices["research_strategy_presets"], "研究级策略名单缺失"
 
 
-def test_a_fresh_task_opens_on_the_standard_preset(data_env, qt_app):
-    """新任务的开面必须是 标准 + 标准交付（与 Streamlit 向导一致）。"""
+def test_a_fresh_task_opens_on_the_new_default_delivery(data_env, qt_app):
+    """#759: a brand-new task has no preset; it starts from the new 4-file default
+    (plain DOCX + bilingual DOCX + EPUB + terms XLSX) unless one was remembered."""
     job_id = _new_task(data_env)
     view = adapter.task_setup_view(adapter.EngineConfig(), job_id)
     assert view["started"] is False
+    assert view["pending"] is True
     assert view["strategy_preset"] == "标准"
-    assert view["delivery_preset"] == "standard"
+    assert view["delivery"] == task_setup.default_new_task_delivery()
+    assert view["delivery"]["deliver_epub"] is True
     assert view["strategy"] == dict(task_setup.STRATEGY_PRESETS["标准"])
 
 
@@ -273,7 +279,11 @@ def test_panel_loads_the_view_and_marks_adjustments(data_env, qt_app):
     panel.load(adapter.task_setup_view(config, job_id))
 
     assert panel.mode_selector.value() == "标准"
-    assert panel.delivery_seg.value() == "standard"
+    # #759: no preset control; the matrix simply reflects the default selection.
+    assert not hasattr(panel, "delivery_seg")
+    default = panel.delivery_selector.config()
+    assert default["deliver_plain_docx"] and default["deliver_bilingual_docx"]
+    assert default["deliver_epub"] and default["deliver_terms_xlsx"]
     assert panel.seg_mode_seg.value() == "sentence"
     assert "标准" in panel.strategy_note.text()
     assert panel.restore_button.isVisible() is False, "默认配置下不该出现恢复入口"
@@ -373,7 +383,8 @@ def test_opening_another_task_rebuilds_every_control(data_env, qt_app):
             assert panel._delivery_boxes[stale].isChecked() is False, \
                 f"{stale} 留着上一个任务的勾选"
         # 摘要与状态行说的也必须是 B 的事实，而不是 A 的残留。
-        assert panel.delivery_seg.value() == "custom"
+        assert set(panel.delivery_selector.selected_keys()) == {
+            "deliver_plain_docx", "deliver_tmx"}
         assert "DOCX" in panel.delivery_summary.text()
         assert "PDF" not in panel.delivery_summary.text()
         assert "快速" in panel.strategy_note.text()
@@ -594,8 +605,6 @@ def test_restoring_the_mode_keeps_the_delivery_choices(data_env, qt_app):
         qt_app.processEvents()
 
         assert panel.payload()["delivery"] == before
-        assert panel.delivery_seg.value() == "custom", \
-            "交付方案应当仍是自定义（勾选与标准交付不再一致）"
     finally:
         panel.close()
 
@@ -615,7 +624,6 @@ def test_changing_the_mode_keeps_the_delivery_choices(data_env, qt_app):
         # 一个明确的交付决定：PDF 不在标准交付里，勾上它就是"用户改过"的铁证。
         panel._delivery_boxes["deliver_pdf"].setChecked(True)
         qt_app.processEvents()
-        assert panel.delivery_seg.value() == "custom"
         chosen = dict(panel.payload()["delivery"])
 
         for key in task_setup.STRATEGY_PRESET_KEYS:
@@ -625,8 +633,6 @@ def test_changing_the_mode_keeps_the_delivery_choices(data_env, qt_app):
             assert panel.mode_selector.value() == key
             assert panel.payload()["delivery"] == chosen, \
                 f"换到「{key}」抹掉了用户选的交付产物"
-            assert panel.delivery_seg.value() == "custom", \
-                f"换到「{key}」把交付方案改回了预设"
     finally:
         panel.close()
 
@@ -640,13 +646,15 @@ def test_delivery_changes_do_not_touch_the_translation_settings(data_env, qt_app
         qt_app.processEvents()
         strategy_before = dict(panel.payload()["strategy"])
 
-        panel.delivery_seg.button("complete").click()
+        panel._delivery_boxes["deliver_pdf"].setChecked(True)
+        panel._delivery_boxes["deliver_tmx"].setChecked(True)
         qt_app.processEvents()
 
         assert panel.mode_selector.value() == "标准"
         assert panel.payload()["strategy"] == strategy_before, \
-            "换交付方案改动了翻译设置"
+            "换交付项改动了翻译设置"
         assert panel.payload()["delivery"]["deliver_tmx"] is True
+        assert panel.payload()["delivery"]["deliver_pdf"] is True
     finally:
         panel.close()
 
@@ -659,7 +667,7 @@ def test_re_clicking_the_selected_mode_does_not_wipe_delivery(data_env, qt_app):
     try:
         panel._delivery_boxes["deliver_pdf"].setChecked(True)
         qt_app.processEvents()
-        assert panel.delivery_seg.value() == "custom"
+        assert panel.delivery_selector.config()["deliver_pdf"] is True
 
         seen: list[str] = []
         panel.mode_selector.changed.connect(seen.append)
@@ -667,7 +675,7 @@ def test_re_clicking_the_selected_mode_does_not_wipe_delivery(data_env, qt_app):
                          Qt.MouseButton.LeftButton)
         qt_app.processEvents()
         assert seen == []
-        assert panel.delivery_seg.value() == "custom"
+        assert panel.delivery_selector.config()["deliver_pdf"] is True
     finally:
         panel.close()
 
@@ -1330,22 +1338,27 @@ def test_the_document_section_folds_from_the_keyboard(data_env, qt_app):
 
 
 def test_the_delivery_summary_tracks_the_selection(data_env, qt_app):
-    """「交付方案」下面那一行说的必须是**事实**（与 Web 端的文件汇总同一口径）。"""
+    """#759: exactly one summary line, and it always states the real file set."""
     panel = _panel(data_env, qt_app)
     try:
-        # 起手是标准交付：纯译文 DOCX + 双语 DOCX + 术语表 XLSX。
-        assert panel.delivery_summary.text() == "将生成 3 个文件 · DOCX ×2 · XLSX ×1", \
+        # New-task default: plain DOCX + bilingual DOCX + EPUB + terms XLSX.
+        assert panel.delivery_summary.text() == \
+            "将生成 4 个文件 · DOCX ×2 · EPUB ×1 · XLSX ×1", \
             panel.delivery_summary.text()
+        assert panel.delivery_footer_label.text() == "将生成 4 个文件"
 
-        panel.delivery_seg.button("compact").click()
+        panel._delivery_boxes["deliver_epub"].setChecked(False)
+        panel._delivery_boxes["deliver_bilingual_docx"].setChecked(False)
         qt_app.processEvents()
-        assert panel.delivery_summary.text() == "将生成 1 个文件 · DOCX ×1", \
+        assert panel.delivery_summary.text() == "将生成 2 个文件 · DOCX ×1 · XLSX ×1", \
             panel.delivery_summary.text()
 
         for box in panel._delivery_boxes.values():
             box.setChecked(False)
         qt_app.processEvents()
-        assert panel.delivery_summary.text() == "尚未选择交付文件"
+        assert panel.delivery_summary.text() == "至少选择一个交付文件"
+        assert not panel.start_button.isEnabled(), "no delivery file means no start"
+        assert "至少选择一个交付文件" in panel.delivery_footer_label.text()
     finally:
         panel.close()
 
@@ -1381,9 +1394,11 @@ def test_every_catalog_label_reaches_tr_while_values_stay_internal(
     panel.load(adapter.task_setup_view(adapter.EngineConfig(), job_id))
 
     for expected in ("快速", "标准", "精细",            # 模式（键是 快速/标准/学术增强）
-                     "精简交付", "标准交付", "完整交付", "自定义",
                      "稳妥", "均衡", "高吞吐",          # 请求调度档
-                     "纯译文", "术语表", "翻译实践报告",  # 产物标题
+                     # #759 matrix + assets: labels are i18n'd static strings.
+                     "内容", "纯译文", "标记术语与翻译难点", "保留原格式",
+                     "术语表", "标准术语库", "翻译记忆", "结构化数据",
+                     "翻译实践报告",                      # 研究产物标题
                      "视觉理解（VLM，默认）", "自动判断"):  # OCR 目录
         assert expected in seen, f"「{expected}」没有经过 i18n.tr()"
 
@@ -1426,10 +1441,12 @@ def test_a_translated_display_name_is_never_used_as_a_value(
     from folith.qt.setup_panel import TaskSetupPanel
 
     fake = {"快速": "Quick", "标准": "Standard", "精细": "Fine",
-            "精简交付": "Compact", "标准交付": "Standard bundle",
-            "完整交付": "Complete", "自定义": "Custom",
             "稳妥": "Steady", "均衡": "Balanced", "高吞吐": "Throughput",
-            "纯译文": "Translation only", "术语表": "Glossary",
+            "内容": "Content", "纯译文": "Translation only",
+            "标记术语与翻译难点": "Terms and notes",
+            "保留原格式": "Keep source format",
+            "术语表": "Glossary", "标准术语库": "Termbase",
+            "翻译记忆": "Translation memory", "结构化数据": "Structured data",
             "视觉理解（VLM，默认）": "Vision (VLM, default)",
             "自动判断": "Auto detect"}
     monkeypatch.setattr(i18n, "_catalog",
@@ -1447,7 +1464,9 @@ def test_a_translated_display_name_is_never_used_as_a_value(
             # 显示名确实换成了译文……
             assert panel.mode_selector.button("学术增强")._title.text() == "Fine"
             assert panel.batch_seg.button("快速").text() == "Throughput"
-            assert panel.delivery_seg.button("complete").text() == "Complete"
+            # #759: matrix row labels follow the interface language…
+            assert panel.delivery_selector._asset_chips["deliver_terms_xlsx"] \
+                .layout().itemAt(1).widget().text() == "Glossary"
             assert panel.ocr_backend_box.itemText(0) == "Vision (VLM, default)"
 
             # ……而取值一个都没动。
@@ -1577,3 +1596,10 @@ def test_a_long_mode_title_elides_instead_of_being_cut(qt_app):
         assert card._title.fullText() == "Стандартный"
     finally:
         card.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: importing a task opens the prepare page, which seeds the delivery
+    selection from client preferences — keep every test off the real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

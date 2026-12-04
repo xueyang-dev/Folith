@@ -35,6 +35,37 @@ CHIP_TONES = {
     "pdf": ("danger-soft", "danger"),
 }
 
+#: 格式标签的语义色调：**唯一来源**（交付面板的文件标签与准备页的矩阵/芯片共用）。
+#: QSS 里按 ``formatBadge[format="<tone>"]`` 取底色，另见 ``delivery_summary``。
+FORMAT_TONES: dict[str, str] = {
+    "DOCX": "accent",     # 蓝
+    "PDF": "danger",      # 红
+    "EPUB": "info",       # 冷色（现调色板没有青色 token，见 #759 的说明）
+    "XLSX": "success",    # 绿
+    "TBX": "info",        # 紫（info 的紫罗兰）
+    "TMX": "accent",      # 蓝
+    "JSON": "warning",    # 橙
+    "JSONL": "warning",   # 橙
+    "CSV": "success", "ZIP": "muted", "MD": "muted",
+}
+
+
+def format_tone(name: str) -> str:
+    """格式名 -> 语义色调；未知格式用 muted。"""
+    return FORMAT_TONES.get(str(name or "").strip().upper(), "muted")
+
+
+def format_badge(text: str = "", parent=None) -> "QLabel":
+    """格式标签（DOCX / PDF / EPUB / XLSX…）：唯一的外观来源，颜色按格式取。"""
+    from PySide6.QtWidgets import QLabel
+
+    label = QLabel(str(text or "").upper(), parent)
+    label.setObjectName("formatBadge")
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setProperty("format", format_tone(text))
+    return label
+
+
 #: 原外观页主题预览色卡的几何（px，色卡已不用，QSS 仍引用）。QSS 与它
 #: 共用这一份真值：2×pad + 色块 + 间隙 + 主题名行高 + 2×2px 边框 = 卡片高度，
 #: 内容不再被裁掉。改这里时 QSS 里的 #themeCard 会自动跟上（同一常量）。
@@ -357,6 +388,7 @@ QLabel#formatBadge[format="success"] {{ background: {t['success-soft']}; color: 
 QLabel#formatBadge[format="warning"] {{ background: {t['warning-soft']}; color: {t['warning']}; }}
 QLabel#formatBadge[format="info"] {{ background: {t['info-soft']}; color: {t['info']}; }}
 QLabel#formatBadge[format="muted"] {{ background: {t['bg-surface-sunken']}; color: {t['text-secondary']}; }}
+QLabel#formatBadge[format="danger"] {{ background: {t['danger-soft']}; color: {t['danger']}; }}
 /* 文件行：只有悬停才浮一点底色；行与行之间是一条发丝线，不是独立卡片。 */
 QFrame#deliveryFileRow {{ background: transparent; border: none;
     border-radius: {r['sm']}px; }}

@@ -123,3 +123,9 @@ def test_panel_row_follows_the_report_box_and_state(qapp, job, tmp_path):
     panel.load(adapter.task_setup_view(config, job))
     assert "refs.bib" in panel.literature_value.text()
     assert not panel.literature_remove_button.isHidden()
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

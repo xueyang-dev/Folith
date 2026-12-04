@@ -371,3 +371,9 @@ def test_the_estimates_can_be_asked_for_the_sentence_model():
     for preset in PRESETS:
         assert sentence[preset]["calls"] > paragraph[preset]["calls"], preset
         assert sentence[preset]["input_tokens"] > paragraph[preset]["input_tokens"], preset
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

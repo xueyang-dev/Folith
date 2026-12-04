@@ -871,3 +871,9 @@ def test_details_card_is_always_flush_right(app):
     assert popover._neck[1] == pytest.approx(popover._popup_size.width() - 9, abs=1)
     popover.close()
     host.close()
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
