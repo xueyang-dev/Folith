@@ -2181,6 +2181,16 @@ _RUN_STAGE_LABELS = {
 _STALL_AFTER_S = 120
 
 
+def _stalled_minutes(elapsed: float) -> int:
+    """Minutes shown for a stall, stable at the exact 3-minute boundary.
+
+    ``int(elapsed // 60)`` turned 179.999999 s into "2 分钟" while 180.0 s
+    became "3 分钟".  Rounding keeps 179.999999 / 180.0 / 180.000001 all at
+    "3 分钟" and matches the ``round`` already used for completed runs.
+    """
+    return max(2, int(round(max(0.0, elapsed) / 60)))
+
+
 def _parse_iso(value) -> float | None:
     from datetime import datetime
 
@@ -2344,8 +2354,8 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     if "retry" in operation:
         return "retrying", _titled(latest or note)
     if last_progress and now - last_progress > _STALL_AFTER_S:
-        minutes = int((now - last_progress) // 60)
-        stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=max(2, minutes))
+        minutes = _stalled_minutes(now - last_progress)
+        stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=minutes)
         # 停滞提示可以与最新事件并列，但不被它盖住。
         return "stalled", " · ".join(p for p in (stalled, latest) if p)
     if waiting_since and (not last_progress or waiting_since >= last_progress):
