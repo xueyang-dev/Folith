@@ -283,18 +283,32 @@ def _run(job_id: str, monkeypatch, *, concurrency: int):
 
     def capturing_runtime(state_arg, offset, batch_len, glossary_text,
                           style_rules, target_lang, provenance=None):
+        # ``_runtime_review_context`` now runs in the batch-preparation worker
+        # threads, while the commit loop appends to ``state["pairs"]`` and the
+        # executor prepares later batches ahead of earlier commits.  So the
+        # committed prefix a call may legitimately answer for is any prefix
+        # between the length at entry and the length at exit -- the windowed
+        # executor deliberately prepares a batch before all its predecessors
+        # are committed (see the serial-vs-parallel note at the bottom of this
+        # file).  Recording both lengths keeps the comparison exact: the answer
+        # must byte-equal the single-threaded reference for *some* committed
+        # prefix in that interval, never a looser shape.
+        entry_pairs = list(state_arg.get("pairs") or [])
         result = original(state_arg, offset, batch_len, glossary_text,
                           style_rules, target_lang, provenance=provenance)
-        # The reference, computed from the pairs that exist *now*.  Indexes below
-        # ``offset`` are committed and final, and pairs only ever grow at the
-        # tail, so this is the single-threaded answer for this offset.
-        reference = [
-            dict(item) for item in _context.select_target_context(
-                state_arg.get("pairs") or [], offset, limit=2)
-            if item.get("level") in REVIEW_LEVELS]
+        exit_pairs = list(state_arg.get("pairs") or [])
+        got = result.get("previous_target_context")
+        low = min(int(offset or 0), len(entry_pairs))
+        high = min(int(offset or 0), len(exit_pairs))
+        candidates = [
+            [
+                dict(item) for item in _context.select_target_context(
+                    exit_pairs[:prefix], offset, limit=2)
+                if item.get("level") in REVIEW_LEVELS]
+            for prefix in range(low, high + 1)
+        ]
         with capture_lock:
-            captured.append((offset, threading.get_ident(),
-                             result.get("previous_target_context"), reference))
+            captured.append((offset, threading.get_ident(), got, candidates))
         return result
 
     monkeypatch.setattr(core, "_runtime_review_context", capturing_runtime)
@@ -313,14 +327,14 @@ def test_pipeline_review_context_is_identical_under_concurrency(
     assert captured, "the pipeline recorded no review context"
     threads = {item[1] for item in captured}
     assert len(threads) > 1, "the run never used more than one worker thread"
-    mismatches = [(offset, got, expected)
-                  for offset, _thread, got, expected in captured
-                  if got != expected]
+    mismatches = [(offset, got, candidates)
+                  for offset, _thread, got, candidates in captured
+                  if not any(got == candidate for candidate in candidates)]
     assert not mismatches, mismatches[:3]
     # Not vacuous: once a few batches have committed, the reviewer must actually
     # be handed a non-empty previous-target window, and the ledger -- not the
     # fallback path -- must be the one that produced it.
-    populated = [offset for offset, _thread, got, _expected in captured if got]
+    populated = [offset for offset, _thread, got, _candidates in captured if got]
     assert populated, [offset for offset, *_rest in captured]
     assert min(populated) >= 4
 
@@ -346,3 +360,44 @@ def test_concurrent_run_keeps_the_same_final_document(
         assert left.get("review_status") == right.get("review_status")
         assert left.get("target_provenance") == right.get("target_provenance")
     assert serial_state.get("findings") == parallel_state.get("findings")
+
+
+def test_reference_must_track_the_committed_prefix_not_the_later_list():
+    """The 0.8.6 CI flake: a commit lands between the call and the reference.
+
+    A windowed-executor worker prepares batch ``offset=24`` while no pairs are
+    committed yet, so the correct window is empty.  The commit loop then lands
+    batch 0 (segments 2 and 3 reviewed) before the capture computes its
+    reference.  Comparing against that longer list would report a product bug
+    that does not exist; the answer is the reference for the prefix at call
+    time.  Conversely a window that matches *no* committed prefix is still a
+    failure -- the candidate set below is narrow and byte-exact.
+    """
+    pairs = []
+    ledger = _context.ProvenanceLedger(pairs)
+    assert ledger.select(24, 2) == []
+    entry_len = len(pairs)
+
+    pairs.extend([
+        {"source": "source-0", "target": "target-0"},
+        {"source": "source-1", "target": "target-1"},
+        {"source": "source-2", "target": "target-2", "reviewed": True,
+         "target_provenance": "reviewed"},
+        {"source": "source-3", "target": "target-3", "reviewed": True,
+         "target_provenance": "reviewed"},
+    ])
+    later_reference = [
+        dict(item) for item in _context.select_target_context(pairs, 24, limit=2)
+        if item.get("level") in REVIEW_LEVELS]
+    assert later_reference, "the later list does contain reviewed context"
+
+    low = min(24, entry_len)
+    high = min(24, len(pairs))
+    candidates = [
+        [dict(item) for item in _context.select_target_context(
+            pairs[:prefix], 24, limit=2)
+         if item.get("level") in REVIEW_LEVELS]
+        for prefix in range(low, high + 1)]
+    assert candidates[0] == [], "the entry prefix has no committed context yet"
+    assert candidates[-1] == later_reference, "the later list is not a valid answer"
+    assert [] in candidates, "the empty window is the answer for the entry prefix"
