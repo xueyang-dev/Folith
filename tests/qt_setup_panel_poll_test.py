@@ -253,3 +253,9 @@ def test_opening_job_always_loads_saved_values(client):
         pytest.skip("当前 delivery_boxes 里没有 deliver_pdf 开关")
     assert pdf_box.isChecked(), \
         "打开任务后面板应回填已保存的 deliver_pdf=True"
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

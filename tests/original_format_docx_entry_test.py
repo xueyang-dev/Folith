@@ -220,3 +220,9 @@ def test_qt_switch_is_disabled_and_explained_for_other_sources(data_env, qt_app)
     assert "DOCX" in (cell.reason.toolTip() or cell.reason.accessibleDescription())
     box.setChecked(True)          # even if forced, the payload never carries it
     assert panel.payload()["delivery"][KEY] is False
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

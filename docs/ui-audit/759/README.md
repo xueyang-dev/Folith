@@ -27,7 +27,7 @@
 ## CX-93 第 2 轮返修
 - **记忆不丢**：开始翻译写回 `delivery/last_selection` 时只更新**本源可用**的格子；本源不可用的格子（如 EPUB 任务的原格式 DOCX）保留上次记录，下次 DOCX 任务仍带出。三步回归在 `qt_delivery_matrix_test.py`。
 - **本源不可用格**（如 EPUB 源的保留原格式 DOCX/PDF）不再显示灰色勾选框：与永久不可用格一致，显示「不可用」+ 悬停/无障碍完整原因。准备页的卡片底端 `DeliverySummaryRow` 不再显示，摘要只留底部固定栏（紧挨「开始翻译」）；交付页补生成弹窗仍保留自己的摘要。
-- **测试隔离**：`qt_task_setup_test.py` 的 `data_env` 增加了临时 `FOLITH_QT_SETTINGS_DIR`；新增矩阵/记忆测试也全部用临时设置，不读/写宿主机 QSettings。
+- **测试隔离**：`qt_task_setup_test.py` 的 `data_env` 增加了临时 `FOLITH_QT_SETTINGS_DIR`；另外 9 个会加载 pending 准备页的测试文件统一加了 autouse 临时设置 fixture；新增矩阵/记忆测试也全部用临时设置，不读/写宿主机 QSettings。
 
 ## 格式色（唯一来源）
 `folith/qt/style.py` 的 `FORMAT_TONES` / `format_tone()` / `format_badge()`；交付面板的
