@@ -176,7 +176,9 @@ def test_every_workbench_tool_button_has_a_designed_style(app):
     「字数统计…」就是这样）。Qt 自己的内部按钮（输入框清除、页签滚动）除外。"""
     from PySide6.QtWidgets import QLineEdit, QTabBar, QToolButton
 
-    styled = {"roundButton", "toolbarButton", "issueToggle"}
+    # `segmentMore` 是 #765 新增的 objectName，样式在 QSS 的 QToolButton#segmentMore
+    # 里（control-bg + border-hairline），和另外三个一样算"有设计"。
+    styled = {"roundButton", "toolbarButton", "issueToggle", "segmentMore"}
     bench = views.WorkbenchView()
     bench.resize(1400, 900)
     bench.show()

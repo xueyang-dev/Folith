@@ -2695,7 +2695,7 @@
   "选一份文档，或者先用示例完整走一遍流程。": "Pick a document, or walk through the whole flow with a sample first.",
   "选一种基础风格，再按需微调。卡片里用同一句原文示范各风格的效果。": "Pick a base style, then fine-tune. Each card shows the same source sentence in that style.",
   "选中一句后直接输入问题或重译要求": "Select a sentence, then type a question or a retranslation request",
-  "选中一句，直接输入问题或重译要求…": "Type a question or retranslation request…",
+  "选中一句，直接输入问题或重译要求…": "Type a question…",
   "选择 {v0}": "Select {v0}",
   "选择一条候选查看上下文与出现位置。": "Select a candidate to see its context and positions.",
   "选择上面一项，在这里看那部分原文（本地读取，未调用模型）。": "Select an item above to read that part of the source (read locally, no model calls).",

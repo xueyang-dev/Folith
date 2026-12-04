@@ -568,7 +568,9 @@ def test_placeholders_fit_at_1280_in_every_language(lang):
     from folith.workbench_rows import WorkbenchRow
 
     QApplication.instance() or QApplication([])
-    previous = i18n.set_language(lang)
+    # set_language returns the NEW code, not the previous one
+    previous = i18n._state["code"]   # noqa: SLF001 - tests may read it
+    i18n.set_language(lang)
     try:
         view = WorkbenchView(None)
         view.resize(1280, 900)

@@ -2696,7 +2696,7 @@
   "选一份文档，或者先用示例完整走一遍流程。": "Elige un documento o recorre todo el proceso con un ejemplo.",
   "选一种基础风格，再按需微调。卡片里用同一句原文示范各风格的效果。": "Elige un estilo base y ajústalo. Cada tarjeta muestra la misma frase de origen en ese estilo.",
   "选中一句后直接输入问题或重译要求": "Selecciona una frase y escribe una pregunta o una petición de retraducción",
-  "选中一句，直接输入问题或重译要求…": "Escribe una pregunta o una petición de retraducción…",
+  "选中一句，直接输入问题或重译要求…": "Escribe una pregunta…",
   "选择 {v0}": "Seleccionar {v0}",
   "选择一条候选查看上下文与出现位置。": "Seleccione un candidato para ver su contexto y posiciones.",
   "选择上面一项，在这里看那部分原文（本地读取，未调用模型）。": "Elige un elemento arriba para ver esa parte del original (lectura local, sin llamadas al modelo).",

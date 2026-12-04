@@ -2696,7 +2696,7 @@
   "选一份文档，或者先用示例完整走一遍流程。": "Choisissez un document ou suivez d'abord tout le processus avec un exemple.",
   "选一种基础风格，再按需微调。卡片里用同一句原文示范各风格的效果。": "Choisissez un style de base, puis affinez-le. Chaque carte présente la même phrase source dans ce style.",
   "选中一句后直接输入问题或重译要求": "Sélectionnez une phrase, puis saisissez une question ou une demande de retraduction",
-  "选中一句，直接输入问题或重译要求…": "Saisir une question ou une demande de retraduction…",
+  "选中一句，直接输入问题或重译要求…": "Saisir une question…",
   "选择 {v0}": "Sélectionner {v0}",
   "选择一条候选查看上下文与出现位置。": "Sélectionnez un terme candidat pour voir son contexte et ses occurrences.",
   "选择上面一项，在这里看那部分原文（本地读取，未调用模型）。": "Sélectionnez un élément ci-dessus pour lire cette partie de la source ici (lecture locale, aucun appel de modèle).",
