@@ -244,7 +244,8 @@ def test_ui_shortcut_and_tooltip_consistency(app):
     workbench = WorkbenchView()
     assert workbench.concordance_button is not None
     assert expected_text in workbench.concordance_button.toolTip()
-    assert workbench.concordance_button.text() == "语料检索…"
+    # #765：省略号只留给会打开对话框的动作；语料检索展开的是左栏面板。
+    assert workbench.concordance_button.text() == "语料检索"
     assert workbench._concordance_shortcut.shortcut() == expected_shortcut
     workbench.deleteLater()
 
