@@ -2943,7 +2943,9 @@ class WorkbenchView(QWidget):
         # #764: when the selected segment scrolls out of view, say where it is and
         # offer one click back.  A single label + one O(1) visualRect check per
         # scroll tick — no per-row widget, so the 10k-row table keeps its speed.
-        self.offscreen_hint = QPushButton(self)
+        # CX-96: parented to the grid's viewport, not the whole workbench, so it
+        # lands inside the table and cannot overlap the step bar.
+        self.offscreen_hint = QPushButton(self.segment_list.viewport())
         self.offscreen_hint.setObjectName("segmentOffscreenHint")
         self.offscreen_hint.setCursor(Qt.CursorShape.PointingHandCursor)
         self.offscreen_hint.setVisible(False)
@@ -3901,10 +3903,11 @@ class WorkbenchView(QWidget):
             i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
         self.offscreen_hint.adjustSize()
         margin = theme_module.SPACE["sm"]
+        viewport = self.segment_list.viewport()
+        # viewport-local coordinates now that the parent *is* the viewport
         self.offscreen_hint.move(
-            max(margin, (self.segment_list.viewport().width()
-                         - self.offscreen_hint.width()) // 2),
-            self.segment_list.viewport().geometry().top() + margin)
+            max(margin, (viewport.width() - self.offscreen_hint.width()) // 2),
+            margin)
         self.offscreen_hint.raise_()
         self.offscreen_hint.setVisible(True)
 
@@ -3920,8 +3923,11 @@ class WorkbenchView(QWidget):
         """#764: header captions align to the content's starting edge."""
         from PySide6.QtCore import Qt as _Qt
         rtl = self.isRightToLeft()
+        # CX-96: a bare AlignRight is *relative* to the widget direction, so in RTL
+        # it flipped back to the visual left.  AlignAbsolute pins the visual edge.
         alignment = ((_Qt.AlignmentFlag.AlignRight if rtl
                       else _Qt.AlignmentFlag.AlignLeft)
+                     | _Qt.AlignmentFlag.AlignAbsolute
                      | _Qt.AlignmentFlag.AlignVCenter)
         self.segment_list.horizontalHeader().setDefaultAlignment(alignment)
         model = self.segment_list.horizontalHeader().model()
@@ -5290,6 +5296,14 @@ class WorkbenchView(QWidget):
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
         self._sync_stage_action()
+        # CX-96: the hint belongs to the translate table only; the review page has
+        # its own scroll position and must not inherit it.
+        hint = getattr(self, "offscreen_hint", None)
+        if hint is not None:
+            if self.current_page_id() == "translate":
+                self._update_offscreen_hint()
+            else:
+                hint.setVisible(False)
 
     def _sync_stage_action(self) -> None:
         """头部的"下一步"主按钮。交付页自己有「冻结交付」/「去处理」，
@@ -6066,6 +6080,7 @@ class WorkbenchView(QWidget):
         # W-80: a screen reader entering the table used to hear only 「表格」.
         self.segment_list.setAccessibleName(
             i18n.tr("段落表格，共 {v0} 段", v0=len(self._rows)))
+        self._segment_model.set_findings(self._findings_by_segment)
         self._syncing_segment_selection = True
         try:
             moved, changed = self._segment_model.replace_rows(

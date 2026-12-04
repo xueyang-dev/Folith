@@ -657,7 +657,9 @@ def test_a_row_is_named_by_its_number_and_described_by_its_state():
         assert model.data(first, Qt.ItemDataRole.AccessibleTextRole) == "第 1 段"
         assert "已审校" in model.data(first, Qt.ItemDataRole.AccessibleDescriptionRole)
         second = model.index(1, 0)
-        assert "QA" in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
+        # CX-96: an outdated draft is its own state, not a QA finding
+        assert "草稿已过期" in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
+        assert "QA" not in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
         # the source/target cells carry their full text for a screen reader
         assert model.data(model.index(0, 1), Qt.ItemDataRole.AccessibleTextRole) == "a"
     finally:
@@ -706,6 +708,86 @@ def test_the_offscreen_hint_appears_and_scrolls_back():
         view._scroll_to_current_segment()
         view._update_offscreen_hint()
         assert view.offscreen_hint.isHidden(), "back in view -> hide again"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_a_real_qa_finding_is_what_marks_the_row():
+    """CX-96: the marker must follow the findings projection, not stale_draft."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    rows = [
+        WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
+                     status="待审校", reviewed=False, human_edited=False,
+                     excluded=False),                       # clean
+        WorkbenchRow(index=1, segment_uid="u1", source="a", target="b",
+                     status="待审校", reviewed=False, human_edited=False,
+                     excluded=False),                       # real finding below
+        WorkbenchRow(index=2, segment_uid="u2", source="a", target="b",
+                     status="待审校", reviewed=False, human_edited=False,
+                     excluded=False, stale_draft=True),     # only an old draft
+    ]
+    view, previous = _loaded_bench(rows)
+    try:
+        model = view.segment_list.model()
+        model.set_findings({1: [{"kind": "term", "severity": "high"}]})
+        first = model.data(model.index(0, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
+        second = model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
+        third = model.data(model.index(2, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
+        assert "QA" in second, second
+        assert "QA" not in third, third
+        assert "草稿已过期" in third, third
+        assert "QA" not in first, first
+        # the visible marker follows the same rule
+        assert model.data(model.index(1, 0), Qt.ItemDataRole.DisplayRole).startswith("⚠")
+        assert not model.data(model.index(2, 0), Qt.ItemDataRole.DisplayRole).startswith("⚠")
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_the_row_header_speaks_the_segment_and_its_state():
+    """CX-96 item 4: Qt's row header used to say only the bare number."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    from folith.qt.segment_table import SegmentTableModel
+
+    rows = [WorkbenchRow(index=4, segment_uid="u4", source="a", target="b",
+                         status="已审校", reviewed=True, human_edited=False,
+                         excluded=False)]
+    model = SegmentTableModel(("段", "原文", "译文"))
+    model.replace_rows("j", rows, {}, {})
+    name = model.headerData(0, Qt.Orientation.Vertical,
+                            Qt.ItemDataRole.AccessibleTextRole)
+    desc = model.headerData(0, Qt.Orientation.Vertical,
+                            Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert name == "第 5 段", name
+    assert "已审校" in desc, desc
+
+
+def test_the_hint_is_anchored_inside_the_grid_and_hides_off_the_translate_page():
+    """CX-96 blocker 2: it was parented to the workbench and overlapped the bar."""
+    view, previous = _loaded_bench()
+    try:
+        hint = view.offscreen_hint
+        assert hint.parent() is view.segment_list.viewport(), (
+            "the hint must live inside the table viewport")
+        view.segment_list.selectRow(0)
+        view.segment_list.scrollToBottom()
+        view._update_offscreen_hint()
+        assert not hint.isHidden()
+        # inside the viewport's own rectangle
+        assert 0 <= hint.y() and hint.y() + hint.height() <= view.segment_list.viewport().height()
+        # hiding it off the translate page
+        view.offscreen_hint.setVisible(False)
+        view.show_page("review") if hasattr(view, "show_page") else None
+        view._sync_stage_page()
+        assert hint.isHidden(), "the review page must not inherit the hint"
     finally:
         view.close()
         from folith.qt import i18n

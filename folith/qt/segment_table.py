@@ -22,6 +22,11 @@ class SegmentTableModel(QAbstractTableModel):
         self._rows: list[WorkbenchRow] = []
         self._notes: dict = {}
         self._pending_saved: dict = {}
+        # #764/CX-96: real QA findings, indexed by segment, from the view layer.
+        self._findings: dict = {}
+        # CX-96 item 5: the description is computed once per rebuild, not on every
+        # data() call — the 10k-row scroll cost was the repeated lookups.
+        self._descriptions: dict = {}
         self._update_palette()
 
     def _update_palette(self) -> None:
@@ -40,6 +45,17 @@ class SegmentTableModel(QAbstractTableModel):
         if (orientation == Qt.Orientation.Horizontal and role == _Role.DisplayRole
                 and 0 <= section < len(self._headers)):
             return i18n.tr(self._headers[section])
+        if (orientation == Qt.Orientation.Vertical and 0 <= section < len(self._rows)):
+            row = self._rows[section]
+            # CX-96 / W-80: Qt's row header spoke only the bare number; the UIA
+            # row node now carries 「第 N 段」 and the same state words the visual
+            # marker and the cell description use.
+            if role == _Role.AccessibleTextRole:
+                return i18n.tr("第 {v0} 段", v0=row.index + 1)
+            if role == _Role.AccessibleDescriptionRole:
+                return self._descriptions.get(row.index) or i18n.tr_dynamic(row.status)
+            if role == _Role.ToolTipRole:
+                return self._descriptions.get(row.index) or None
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=_Role.DisplayRole):
@@ -69,7 +85,7 @@ class SegmentTableModel(QAbstractTableModel):
                 # ✓ reviewed, ● draft pending.
                 if row.readonly:
                     marker = "🔒 "
-                elif row.stale_draft:
+                elif self.has_qa_warning(row):
                     marker = "⚠ "
                 elif row.has_draft:
                     marker = "●"
@@ -107,8 +123,26 @@ class SegmentTableModel(QAbstractTableModel):
                 return self._brush[key]
         return None
 
+    def set_findings(self, findings_by_segment: dict) -> None:
+        """Attach the QA findings projection, indexed by segment index."""
+        self._findings = dict(findings_by_segment or {})
+        self._refresh_descriptions()
+
+    def _refresh_descriptions(self) -> None:
+        self._descriptions = {row.index: self.row_description(row)
+                              for row in self._rows}
+
+    def has_qa_warning(self, row: WorkbenchRow) -> bool:
+        """True when the review has an actionable finding for this segment.
+
+        CX-96: this used to read ``row.stale_draft``, so a segment with a real
+        finding was unmarked while a segment that merely had an outdated draft
+        was announced as a QA warning.
+        """
+        return bool(self._findings.get(row.index))
+
     def row_description(self, row: WorkbenchRow) -> str:
-        """Short state words for one row: 已审校 / 有 QA 告警 / 有批注.
+        """Short state words for one row: 已审校 / 有 QA 告警 / 有批注 / 草稿过期.
 
         W-80 wants the accessible description and the visual marker to read the
         same data; this is that single source.
@@ -116,10 +150,13 @@ class SegmentTableModel(QAbstractTableModel):
         parts: list[str] = []
         if row.reviewed:
             parts.append(i18n.tr("已审校"))
-        if row.stale_draft:
+        if self.has_qa_warning(row):
             parts.append(i18n.tr("有 QA 告警"))
         if row.segment_uid in self._notes:
             parts.append(i18n.tr("有批注"))
+        if row.stale_draft:
+            # an outdated draft is its own state, never dressed up as a QA finding
+            parts.append(i18n.tr("草稿已过期"))
         return " · ".join(parts)
 
     def replace_rows(self, job_id: str, rows: list[WorkbenchRow],
@@ -133,6 +170,7 @@ class SegmentTableModel(QAbstractTableModel):
         self._job_id = job_id
         self._notes = notes
         self._pending_saved = pending_saved
+        self._refresh_descriptions()
         if not same_prefix:
             self.beginResetModel()
             self._rows = list(rows)

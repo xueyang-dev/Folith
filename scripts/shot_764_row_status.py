@@ -45,7 +45,11 @@ def build(lang: str, width: int):
              "filename": "Demonstration Book.docx",
              "pairs": [{"index": r.index + 1, "source": r.source,
                         "target": r.target} for r in bench_rows],
-             "notes": [{"segment_index": 3, "text": "核对出版社名。"}]}
+             # a real QA finding on segment 2 and a saved note on segment 4, so the
+             # screenshot shows the actionable path, not just an outdated draft
+             "findings": [{"segment_index": 2, "kind": "term", "severity": "high",
+                           "reason": "术语与术语表不一致"}],
+             "notes": [{"segment_index": 4, "text": "核对出版社名。"}]}
     view = WorkbenchView(None)
     view.resize(width, 820)
     view.load(state["job_id"], adapter.EngineConfig(target_lang="简体中文"),
@@ -75,14 +79,16 @@ def main() -> None:
             view.grab().save(str(path))
             made.append(str(path))
             view.close()
-    style.apply_theme(app, "light")
-    for lang in ("zh-CN", "ar", "en"):
-        for width in (980, 1440):
-            view = build(lang, width)
-            path = out / f"row-status-{lang}-{width}px.png"
-            view.grab().save(str(path))
-            made.append(str(path))
-            view.close()
+    for theme in ("light", "dark"):
+        style.apply_theme(app, theme)
+        for lang in ("zh-CN", "ar", "en"):
+            for width in (980, 1440):
+                view = build(lang, width)
+                suffix = "" if theme == "light" else "-dark"
+                path = out / f"row-status-{lang}-{width}px{suffix}.png"
+                view.grab().save(str(path))
+                made.append(str(path))
+                view.close()
     for path in made:
         print(path)
 
