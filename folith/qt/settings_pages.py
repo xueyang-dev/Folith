@@ -496,9 +496,13 @@ class AboutPage(QWidget):
         footer.setContentsMargins(theme_module.SPACE["md"], 0,
                                   theme_module.SPACE["md"], 0)
         footer.setSpacing(theme_module.SPACE["xxs"])
-        author = QLabel(i18n.tr('由 {v0} 维护', v0="xueyang-dev"))
+        # #783: the sentence is the i18n template; only the name is a link, and the
+        # link colour comes from the token palette (the default blue ignores themes).
+        author = QLabel()
         author.setTextFormat(Qt.TextFormat.RichText)
-        author.setText(f'<a href="{support.AUTHOR_URL}">xueyang-dev</a>')
+        author.setText(i18n.tr('由 {v0} 维护', v0=(
+            f'<a href="{support.AUTHOR_URL}" style="color:{style_module.html_color("accent")}; '
+            f'text-decoration:underline">xueyang-dev</a>')))
         author.setOpenExternalLinks(False)
         author.linkActivated.connect(lambda _u: _open_url(support.AUTHOR_URL))
         style_module.set_text_role(author, "meta")
@@ -509,7 +513,10 @@ class AboutPage(QWidget):
         footer.addWidget(dot, 0)
         self.license_link = QLabel()
         self.license_link.setTextFormat(Qt.TextFormat.RichText)
-        self.license_link.setText(f'<a href="{support.LICENSE_URL}">{i18n.tr("MIT 开源许可")}</a>')
+        self.license_link.setText(
+            f'<a href="{support.LICENSE_URL}" '
+            f'style="color:{style_module.html_color("accent")}; text-decoration:underline">'
+            f'{i18n.tr("MIT 开源许可")}</a>')
         self.license_link.setOpenExternalLinks(False)
         self.license_link.linkActivated.connect(lambda _u: _open_url(support.LICENSE_URL))
         self.license_link.setAccessibleName(i18n.tr('MIT 开源许可'))
