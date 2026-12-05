@@ -1303,9 +1303,9 @@ INSTRUCTION_TITLE = "【本次重译要求（用户指定，优先于风格规�
 #: （CX-97 阻断 1）。
 MANDATORY_BUDGET_TITLES = (GLOSSARY_TITLE,)
 
-#: 每批权威术语的保底预算：够放下本批锁定的那几条术语（整份术语表本来就被
-#: `_clean(..., 2200)` 截过），同时不把静态段挤没。
-GLOSSARY_BUDGET_FLOOR = 1200
+#: 术语正文的总上限（`_clean(..., 2200)` 同值）。锁定的条目在这段上限内必须整块
+#: 发给模型：少一条，模型就只能猜那一条的译名。
+GLOSSARY_CHARS_LIMIT = 2200
 
 CONTINUITY_BUDGET_FLOORS = {
     "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": 320,
@@ -1443,7 +1443,8 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             max_chars=OPEN_THREADS_MAX_CHARS)),
         # -- per-batch (dynamic) --------------------------------------------
         # Locked terminology is authoritative, so it leads the dynamic block.
-        (GLOSSARY_TITLE, _clean(packet.get("locked_glossary"), 2200)),
+        (GLOSSARY_TITLE, _clean(packet.get("locked_glossary"),
+                                GLOSSARY_CHARS_LIMIT)),
         ("【专名/实体连续性提示（仅作建议；人工实体选择优先）】",
          _render_entity_hints(packet.get("entity_hints") or [])),
         ("【前文原文上下文】", "\n".join(
@@ -1521,11 +1522,18 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     mandatory: Dict[int, int] = {}
     continuity: Dict[int, int] = {}
     for index, (title, body) in enumerate(prepared):
-        natural = len(title) + 1 + len(body) + 2
         if title in MANDATORY_BUDGET_TITLES:
-            mandatory[index] = min(natural, GLOSSARY_BUDGET_FLOOR + 4)
+            # Reserve the *whole* glossary allowance, not the glossary we happen
+            # to have: every selected term has to reach the model (CX-102 — a
+            # 1,200-char slice dropped locked terms 16–24), and a constant
+            # reservation keeps the bytes before it identical across batches of
+            # one section (#657), which a size-dependent reservation breaks.
+            mandatory[index] = GLOSSARY_CHARS_LIMIT + 4
         elif CONTINUITY_BUDGET_FLOORS.get(title):
-            continuity[index] = min(natural, CONTINUITY_BUDGET_FLOORS[title] + 4)
+            # The documented floor, not `min(natural, floor)`: a reservation that
+            # changes with this batch's neighbour length would move the static
+            # sections' clipping point and break the shared prefix (#657).
+            continuity[index] = CONTINUITY_BUDGET_FLOORS[title] + 4
     mandatory_total = sum(mandatory.values())
     if mandatory_total > context_budget and mandatory_total:
         scale = context_budget / mandatory_total
@@ -1540,11 +1548,42 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     reserved: Dict[int, int] = {**continuity, **mandatory}
     reserved_total = mandatory_total + continuity_total
 
+    # Everything from the first protected section onwards is reserved up front,
+    # as a *constant*: a reservation that shrinks when this batch happens to have
+    # fewer neighbours would move the static sections' clipping point, and the
+    # bytes before the glossary are exactly what one section's batches share
+    # (#657).  `tail_reserve` is therefore the documented budget of the whole
+    # dynamic tail, not the tail this packet happens to have.
+    tail_reserve = GLOSSARY_CHARS_LIMIT + 4 + sum(
+        floor + 4 for floor in CONTINUITY_BUDGET_FLOORS.values())
+    first_protected = min(reserved) if reserved else len(prepared)
+    static_budget = max(0, context_budget - tail_reserve)
+
     rendered_sections: List[str] = []
     used = 0
     truncated = False
     section_chars: Dict[str, int] = {}
     for index, (title, body) in enumerate(prepared):
+        if index < first_protected:
+            # Static/section-level block: fixed budget line, independent of what
+            # this batch's dynamic tail contains.
+            allowance = static_budget - used - 2
+            if allowance <= len(title) + 2:
+                truncated = True
+                continue
+            rendered = f"{title}\n{body}"
+            if len(rendered) + 2 > allowance:
+                keep = allowance - len(title) - 1 - 1 - 2
+                clipped_body = body[:max(0, keep)].rstrip() if keep > 0 else ""
+                if not clipped_body:
+                    truncated = True
+                    continue
+                rendered = f"{title}\n{clipped_body}…"
+                truncated = True
+            rendered_sections.append(rendered)
+            section_chars[title] = len(rendered)
+            used += len(rendered) + 2
+            continue
         later_floors = sum(value for key, value in reserved.items() if key > index)
         # `used` already counts each rendered section's separator, so the joined
         # prefix is `used - 2` chars; `- 2` here is this section's separator.

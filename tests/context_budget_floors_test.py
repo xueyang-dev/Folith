@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import core  # noqa: E402
 from folith import context  # noqa: E402
 
 STATIC_TITLES = ("【文档画像】", "【文体与翻译规则】", "【全文概要】", "【全文翻译提示】")
@@ -33,8 +34,14 @@ DYNAMIC_TITLES = ("【锁定术语与范围规则（项目人工锁定优先）�
                   "【前文原文上下文】", "【前文已接受译文连续性】", "【后文原文上下文】")
 
 
-def _rich_packet(budget: int) -> dict:
-    """A deliberately over-budget book: rich profile + large glossary + long synopsis."""
+def _rich_packet(budget: int, *, glossary_lines: int = 200,
+                 glossary_text: str = "") -> dict:
+    """A deliberately over-budget book: rich profile + large glossary + long synopsis.
+
+    ``glossary_lines`` lets the ordering/caching tests use a small glossary: the
+    glossary allowance is reserved whole (CX-102), so a 2,200-char one leaves no
+    room for the section-level sections on purpose.
+    """
     return context.compile_context_packet(
         document_profile={
             "domain": "历史档案", "genre": "学术专著", "audience": "研究者",
@@ -49,7 +56,8 @@ def _rich_packet(budget: int) -> dict:
             "translation_notes": ["术语按术语表", "人名首次出现括注原文"],
             "open_threads": ["北岸档案的来源仍未交代", "洪水后的扩建时间"],
         },
-        glossary_text="【术语】\n" + "- 术语条目 -> 译名\n" * 200,
+        glossary_text=(glossary_text
+                       or "【术语】\n" + "- 术语条目 -> 译名\n" * glossary_lines),
         previous_source=["前文原文甲" * 20, "前文原文乙" * 20],
         previous_target=[{"segment_index": 7, "level": "reviewed",
                           "source": "前文原文乙" * 20,
@@ -65,7 +73,7 @@ def _rich_packet(budget: int) -> dict:
 
 def test_tight_budget_never_drops_local_continuity():
     """富画像 + 大术语表 + 长概要把预算挤满时，局部连续性别被静默丢掉。"""
-    for budget in (7200, 4000, 2400):
+    for budget in (7200, 5200, 4000):
         rendered, stats = context.render_context_packet_with_stats(
             _rich_packet(budget))
         assert stats["context_truncated"] is True, budget
@@ -79,8 +87,10 @@ def test_tight_budget_never_drops_local_continuity():
 
 def test_document_static_sections_precede_per_batch_sections():
     """文档级静态段 → 本节静态段 → 每批动态段；前缀缓存与预算都依赖这个顺序。"""
+    # 12,000 是生产预算的上限（`min(12000, effective_max_chars * 3)`）；这里要
+    # 所有标题都在场才能断言顺序，所以用上限而不是默认的 7,200。
     rendered, _stats = context.render_context_packet_with_stats(
-        _rich_packet(7200))
+        _rich_packet(12000, glossary_lines=4))
     positions = [rendered.find(title) for title in
                  STATIC_TITLES + SECTION_TITLES + DYNAMIC_TITLES]
     assert all(position >= 0 for position in positions), positions
@@ -92,7 +102,7 @@ def test_document_static_sections_precede_per_batch_sections():
 
 def test_prefix_is_stable_across_batches_of_the_same_section():
     """同一节里只有动态段不同时，动态段之前的前缀逐字节相同（#657 前缀缓存）。"""
-    first = _rich_packet(7200)
+    first = _rich_packet(7200, glossary_lines=4)
     second = dict(first)
     second["current_batch"] = ["另一批段一", "另一批段二"]
     second["previous_source_context"] = ["另一段前文"]
@@ -106,7 +116,9 @@ def test_prefix_is_stable_across_batches_of_the_same_section():
 
 def test_open_threads_and_translation_notes_are_rendered_compactly():
     """两个已落盘却从未进过 prompt 的连续性字段（#673）。"""
-    packet = _rich_packet(7200)
+    # 12,000（生产上限）才放得下整段静态上下文；这条用例测的是两段新字段渲染，
+    # 不是预算压力。
+    packet = _rich_packet(12000, glossary_lines=4)
     rendered = context.render_context_packet(packet)
     assert "【当前单元叙事线索】" in rendered
     assert "北岸档案的来源仍未交代" in rendered
@@ -231,3 +243,103 @@ def test_opposite_instructions_stay_whole_and_distinct_under_truncation():
         assert first != second, f"budget {budget}: 两条相反的指令变成了同一份 prompt"
         assert first_stats["context_prefix_chars"] <= budget
         assert second_stats["context_prefix_chars"] <= budget
+
+
+#: CX-102：一条待译段里点名 25 个档案，每个都有已锁定的译名。
+#: 名称长度按 CX 的复现取（术语块约 1,850 字符，仍低于 2,200 上限）。
+ARCHIVE_NAMES = [
+    "Aurelia archive of the northern coastal survey, volume 01",
+    "Borealis archive of the river survey commission, volume 02",
+    "Cassiopeia archive of the flood relief records, volume 03",
+    "Delphinus archive of the salt marsh inventory, volume 04",
+    "Eridanus archive of the harbour ledger series, volume 05",
+    "Fornax archive of the lighthouse register, volume 06",
+    "Grus archive of the boundary commission, volume 07",
+    "Hercules archive of the quarry accounts, volume 08",
+    "Indus archive of the shipping manifests, volume 09",
+    "Juno archive of the coastal defence plans, volume 10",
+    "Kepler archive of the astronomical plates, volume 11",
+    "Lacerta archive of the vineyard census, volume 12",
+    "Mensa archive of the topographic survey, volume 13",
+    "Norma archive of the railway concessions, volume 14",
+    "Orion archive of the customs receipts, volume 15",
+    "Pavo archive of the telegraph records, volume 16",
+    "Quercus archive of the forestry inventory, volume 17",
+    "Reticulum archive of the tide gauge readings, volume 18",
+    "Scorpius archive of the mining claims, volume 19",
+    "Taurus archive of the pasture leases, volume 20",
+    "Ursa archive of the reservoir plans, volume 21",
+    "Virgo archive of the parish registers, volume 22",
+    "Wolf archive of the estate surveys, volume 23",
+    "Xenon archive of the harbour dues, volume 24",
+    "Yildun archive of the coastal maps, volume 25",
+]
+
+
+def _locked_archives() -> list:
+    from folith import models
+
+    return [models.normalize_glossary_entry({
+        "source": name,
+        "target": f"档案 {index:02d} 号藏卷",
+        "preferred": f"档案 {index:02d} 号藏卷",
+        "status": "locked",
+        "scope": "document",
+    }) for index, name in enumerate(ARCHIVE_NAMES, 1)]
+
+
+def _production_glossary_text(segment: str) -> tuple:
+    """Run the production selection → block path for one segment."""
+    from folith.terminology import glossary_block, select_glossary_for_segments
+
+    entries = _locked_archives()
+    selected, _ids = select_glossary_for_segments([segment], entries, {}, {})
+    return glossary_block(selected), selected
+
+
+def test_every_selected_locked_term_reaches_the_request():
+    """CX-102 阻断：25 个锁定译名在富上下文里只能发 16 个。
+
+    生产路径是「按段选术语 → 渲染术语块（上限 2,200）→ 装进上下文包」，
+    批次系统提示不带术语，模型只从用户消息看到它们——少一条就少一条。
+    """
+    segment = "The survey cites " + ", ".join(ARCHIVE_NAMES) + "."
+    glossary_text, selected = _production_glossary_text(segment)
+    assert len(selected) == len(ARCHIVE_NAMES), "生产选择器应当选中全部 25 条"
+    assert len(glossary_text) <= context.GLOSSARY_CHARS_LIMIT
+
+    for budget in (5200, 7200):
+        packet = _rich_packet(budget, glossary_text=glossary_text)
+        rendered, stats = context.render_context_packet_with_stats(packet)
+        missing = [index for index, _name in enumerate(ARCHIVE_NAMES, 1)
+                   if f"档案 {index:02d} 号藏卷" not in rendered]
+        assert not missing, f"budget {budget}: 缺锁定译名 {missing}"
+        assert stats["context_prefix_chars"] <= budget
+
+
+def test_the_batch_request_itself_carries_every_locked_term():
+    """同一条，走真实批次入口：系统提示不带术语，用户消息必须带全 25 条。"""
+    import json
+
+    segment = "The survey cites " + ", ".join(ARCHIVE_NAMES) + "."
+    glossary_text, selected = _production_glossary_text(segment)
+    assert len(selected) == len(ARCHIVE_NAMES)
+
+    captured = {}
+
+    def stub(provider, key, model, system, user, temperature=0.1, **extra):
+        captured["system"] = system
+        captured["user"] = user
+        return json.dumps([segment], ensure_ascii=False)
+
+    for budget in (5200, 7200):
+        packet = _rich_packet(budget, glossary_text=glossary_text)
+        # 批次入口按包里的预算渲染：与真实管线同一条路径。
+        core.translate_batch(
+            [segment], [], [], "", "", "简体中文", "DeepSeek", "k", "model",
+            context_packet=packet, call_llm_fn=stub)
+        missing = [index for index, _name in enumerate(ARCHIVE_NAMES, 1)
+                   if f"档案 {index:02d} 号藏卷" not in captured["user"]]
+        assert not missing, f"budget {budget}: 请求里缺锁定译名 {missing}"
+        # 术语只从用户消息进模型：系统提示里没有它们。
+        assert "档案 01 号藏卷" not in captured["system"]
