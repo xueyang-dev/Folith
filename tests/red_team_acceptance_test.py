@@ -808,7 +808,7 @@ def test_external_evidence_attack_and_prompt_scan():
             if isinstance(node, ast.Constant) and isinstance(node.value, str) \
                     and node.value.startswith(("http://", "https://")):
                 transport_url_lines.add((function_path, first_line + node.lineno - 1))
-    # P5 support navigation and the manually requested release check are UI /
+    # P5 support navigation (incl. #783 site/licence) and the release check are UI /
     # transport configuration, not model-authored citation evidence. Allow only
     # these assignments (plus the optional local-OCR install guide); prompts
     # elsewhere in the file remain scanned.
@@ -819,7 +819,7 @@ def test_external_evidence_attack_and_prompt_scan():
         if isinstance(node, ast.Assign) and any(
                 isinstance(target, ast.Name) and target.id in {
                     "PROJECT_URL", "AUTHOR_URL", "ISSUES_URL", "RELEASES_API",
-                    "TESSERACT_INSTALL_URL"}
+                    "TESSERACT_INSTALL_URL", "WEBSITE_URL", "LICENSE_URL"}
                 for target in node.targets):
             if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 transport_url_lines.add((support_path, node.value.lineno))
