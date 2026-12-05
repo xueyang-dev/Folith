@@ -422,6 +422,8 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     # Case A: Entire task runs and finishes under Privacy Mode with only loopback calls -> fully local!
     job_a = "job-fully-local"
     state_a = core.new_job_state("local_book.txt")
+    privacy_mode.set_enabled(True)
+    privacy_mode.on_pipeline_start(job_a, state_a)
     state_a["target_lang"] = "简体中文"
     state_a["paras"] = ["Hello"]
     state_a["source_paras"] = ["Hello"]
@@ -429,8 +431,6 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     state_a["p1_done"] = True
     state_a["p2_done"] = True
     state_a["delivery_status"] = "ready"
-    privacy_mode.set_enabled(True)
-    privacy_mode.on_pipeline_start(job_a, state_a)
     privacy_mode.record_job_call_locality(job_a, url="http://127.0.0.1:11434/v1")
     privacy_mode.on_pipeline_complete(job_a, state_a)
     core.save_job_state(job_a, state_a)
@@ -450,6 +450,8 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     # Case B: Task ran with privacy mode OFF at start, even if turned ON before completion -> NOT fully local!
     job_b = "job-mixed-mode"
     state_b = core.new_job_state("mixed_book.txt")
+    privacy_mode.set_enabled(False)
+    privacy_mode.on_pipeline_start(job_b, state_b)
     state_b["target_lang"] = "简体中文"
     state_b["paras"] = ["Hello"]
     state_b["source_paras"] = ["Hello"]
@@ -457,8 +459,6 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     state_b["p1_done"] = True
     state_b["p2_done"] = True
     state_b["delivery_status"] = "ready"
-    privacy_mode.set_enabled(False)
-    privacy_mode.on_pipeline_start(job_b, state_b)
     privacy_mode.record_job_call_locality(job_b, url="http://127.0.0.1:11434/v1")
     # Later turn privacy mode ON before finish: must STILL NOT claim fully local!
     privacy_mode.set_enabled(True)
@@ -469,6 +469,34 @@ def test_fully_local_task_record_and_delivery_manifest_semantics(isolated_privac
     manifest_b = core.create_delivery_snapshot(job_b, state_b)
     assert manifest_b["fully_local"] is False
     assert manifest_b["privacy_mode"] != "fully local"
+
+
+def test_complete_privacy_audit_requires_positive_evidence(isolated_privacy):
+    privacy_mode.set_enabled(True)
+    state = core.new_job_state("no-model-requests.txt")
+    privacy_mode.on_pipeline_start("no-model-requests", state)
+    record = privacy_mode.on_pipeline_complete("no-model-requests", state)
+    assert record["local_call_count"] == 0
+    assert record["fully_local"] is False
+    # Even an old result claiming fully_local must satisfy the current rule.
+    state["privacy_audit"]["fully_local"] = True
+    assert privacy_mode.evaluate_job_fully_local(state) is False
+
+
+def test_unfinished_audit_after_process_loss_cannot_certify_resume(isolated_privacy):
+    privacy_mode.set_enabled(True)
+    state = core.new_job_state("interrupted.txt")
+    privacy_mode.on_pipeline_start("interrupted", state)
+    privacy_mode.record_job_call_locality("interrupted", url="http://127.0.0.1/v1")
+    privacy_mode.sync_job_audit_into_state("interrupted", state)
+    # A child crash leaves the last checkpoint but loses the live counters.
+    privacy_mode.end_pipeline_audit("interrupted")
+    privacy_mode.on_pipeline_start("interrupted", state)
+    privacy_mode.record_job_call_locality("interrupted", url="http://127.0.0.1/v1")
+    record = privacy_mode.on_pipeline_complete("interrupted", state)
+    assert record["local_call_count"] == 2
+    assert record["privacy_mode_only"] is True
+    assert record["fully_local"] is False
 
 
 def test_guarded_httpx_get_is_transparent_when_privacy_mode_is_off(isolated_privacy, monkeypatch):

@@ -2810,7 +2810,7 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         client_type = httpx.Client if proxy_bypass else _lazy("DefaultHttpxClient")
         client_kwargs = {"timeout": _llm_transport.OPENAI_TIMEOUT,
                          "event_hooks": _privacy_mode.merge_httpx_hooks(
-                             {"request": [_trace_http_request],
+                             {"request": [_trace_http_request, _privacy_mode.record_model_request],
                               "response": [_trace_http_response]},
                              purpose="llm")}
         if proxy_bypass:
@@ -2851,7 +2851,9 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                 return _lazy("genai").Client(
                     api_key=api_key,
                     http_options=_lazy("genai").types.HttpOptions(
-                        timeout=_llm_transport.GEMINI_TIMEOUT_MS))
+                        timeout=_llm_transport.GEMINI_TIMEOUT_MS,
+                        client_args={"event_hooks": _privacy_mode.merge_httpx_hooks(
+                            {"request": [_privacy_mode.record_model_request]}, purpose="llm")}))
             except (AttributeError, TypeError):
                 return _lazy("genai").Client(api_key=api_key)
 
@@ -2871,7 +2873,6 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                     contents=user_prompt,
                     config=_lazy("genai").types.GenerateContentConfig(**config_kwargs),
                 ), _request_cancel_check(runtime_job_id))
-            _privacy_mode.record_job_call_locality(runtime_job_id, url=_gemini_url)
             out_text = (res.text or "").strip()
             usage = getattr(res, "usage_metadata", None)
             run = trace.get_active_run(runtime_job_id)
@@ -2940,7 +2941,6 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
         res = _request_control.call_cancellable(
             lambda: client.chat.completions.create(**request),
             _request_cancel_check(runtime_job_id))
-        _privacy_mode.record_job_call_locality(runtime_job_id, url=resolved_base)
         out_text = (res.choices[0].message.content or "").strip()
         usage = getattr(res, "usage", None)
         pt_details = getattr(usage, "prompt_tokens_details", None) if usage else None
@@ -8366,7 +8366,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         # The TM check matters on its own: the last batch's promotions are only
         # accumulated *after* the cadence decision, so a final cadence flush can
         # leave them pending with `_pending_snapshot_batches` already back to 0.
-        _privacy_mode.sync_job_audit_into_state(job_id, state)
         if _pending_snapshot_batches or _pending_tm_entries \
                 or _knowledge_dirty[0] \
                 or (_journal_enabled
@@ -10946,6 +10945,7 @@ def save_job_state(job_id, state):
     try:
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
+        _privacy_mode.sync_job_audit_into_state(job_id, state)
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
@@ -14869,6 +14869,21 @@ def run_job_pipeline(*args, **kwargs):
         _SCAN_STREAMS.reset(token)
         for stream in streams:
             stream.close()
+        # Early checkpoints and exceptions also release the live audit. Persist
+        # their last counters without hiding the original pipeline failure.
+        interrupted = sys.exc_info()[1] is not None
+        job_id = _runtime_job_id()
+        if (audit := _privacy_mode.end_pipeline_audit(
+                job_id, interrupted=interrupted)) is not None:
+            try:
+                state = load_job_state(job_id)
+                if state is not None:
+                    state["privacy_audit"] = audit
+                    state["privacy_mode_record"] = _privacy_mode.delivery_privacy_record(state)
+                    save_job_state(job_id, state)
+            except Exception:
+                if not interrupted:
+                    raise
 
 
 # ================= 回溯一致性建议（#99） =================

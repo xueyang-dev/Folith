@@ -20,12 +20,14 @@ This module owns:
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import ipaddress
 import json
 from pathlib import Path
 import threading
 from typing import Any, Mapping
 import urllib.request
+from uuid import uuid4
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -78,7 +80,8 @@ class PrivacyModeBlockedError(WorkflowStopped):
 
 _STATE_LOCK = threading.RLock()
 _OVERRIDE: bool | None = None
-_CACHE: dict[str, Any] = {"path": None, "mtime_ns": None, "enabled": False}
+_CACHE: dict[str, Any] = {"key": None, "mode": (False, "")}
+_MODEL_REQUEST_JOB: ContextVar[str | None] = ContextVar("privacy_model_request_job", default=None)
 
 # Per-job live audit accumulator flushed into state.json on checkpoints/completion.
 _JOB_AUDIT_LOCK = threading.RLock()
@@ -90,30 +93,38 @@ def _config_path() -> Path:
     return Path(core.OUTPUT_DIR) / PRIVACY_CONFIG_FILE
 
 
+def _persisted_mode(path: Path) -> tuple[bool, str]:
+    """Read the current toggle and the latest disable marker under _STATE_LOCK."""
+    try:
+        stat = path.stat()
+        key = (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return False, ""
+    if _CACHE["key"] == key:
+        return _CACHE["mode"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mode = (bool(data.get("enabled")), str(data.get("disable_id") or "")) \
+            if isinstance(data, dict) else (False, "")
+    except (OSError, ValueError):
+        return False, ""
+    _CACHE.update(key=key, mode=mode)
+    return mode
+
+
+def _mode_snapshot() -> tuple[bool, str]:
+    with _STATE_LOCK:
+        enabled, disable_id = _persisted_mode(_config_path())
+        return (enabled if _OVERRIDE is None else _OVERRIDE), disable_id
+
+
 def is_enabled() -> bool:
     """Return True when Zero-egress Privacy Mode is currently enabled."""
-    with _STATE_LOCK:
-        if _OVERRIDE is not None:
-            return bool(_OVERRIDE)
-        path = _config_path()
-        try:
-            stat = path.stat()
-        except OSError:
-            _CACHE.update(path=str(path), mtime_ns=None, enabled=False)
-            return False
-        if _CACHE["path"] == str(path) and _CACHE["mtime_ns"] == stat.st_mtime_ns:
-            return bool(_CACHE["enabled"])
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            enabled = bool(isinstance(data, dict) and data.get("enabled"))
-        except (OSError, ValueError):
-            enabled = False
-        _CACHE.update(path=str(path), mtime_ns=stat.st_mtime_ns, enabled=enabled)
-        return enabled
+    return _mode_snapshot()[0]
 
 
 def set_enabled(enabled: bool, *, persist: bool = True) -> bool:
-    """Enable or disable Privacy Mode, persisting to ``OUTPUT_DIR/privacy_mode.json``."""
+    """Persist the toggle and keep each disable visible across process boundaries."""
     flag = bool(enabled)
     with _STATE_LOCK:
         if not persist:
@@ -121,16 +132,15 @@ def set_enabled(enabled: bool, *, persist: bool = True) -> bool:
             _OVERRIDE = flag
             return flag
         path = _config_path()
+        _, disable_id = _persisted_mode(path)
+        if not flag:
+            disable_id = uuid4().hex
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"enabled": flag}, ensure_ascii=False, indent=2) + "\n",
+        tmp.write_text(json.dumps({"enabled": flag, "disable_id": disable_id}) + "\n",
                        encoding="utf-8")
         tmp.replace(path)
-        try:
-            mtime_ns = path.stat().st_mtime_ns
-        except OSError:
-            mtime_ns = None
-        _CACHE.update(path=str(path), mtime_ns=mtime_ns, enabled=flag)
+        _CACHE.update(key=None)
         return flag
 
 
@@ -340,146 +350,134 @@ def is_privacy_blocked_error(exc: BaseException | None) -> PrivacyModeBlockedErr
 # Per-task locality audit & delivery manifest `fully local` evaluation
 # ---------------------------------------------------------------------------
 
-def _default_audit(*, started_in_privacy: bool) -> dict[str, Any]:
+@contextmanager
+def model_request_job(job_id: str | None):
+    """Bind OCR page workers to their task for the lifetime of a model request."""
+    token = _MODEL_REQUEST_JOB.set(job_id)
+    try:
+        yield
+    finally:
+        _MODEL_REQUEST_JOB.reset(token)
+
+
+def record_model_request(request: httpx.Request) -> None:
+    """Count each guarded HTTP dispatch, including SDK retries."""
+    from core import _runtime_job_id
+
+    record_job_call_locality(_MODEL_REQUEST_JOB.get() or _runtime_job_id(),
+                             url=str(request.url))
+
+
+def _default_audit(*, enabled: bool, disable_id: str) -> dict[str, Any]:
     return {
-        "privacy_mode_started": bool(started_in_privacy),
-        "privacy_mode_only": bool(started_in_privacy),
+        "privacy_mode_started": enabled,
+        "privacy_mode_only": enabled,
+        "disable_id": disable_id,
         "all_calls_local": True,
         "local_call_count": 0,
         "non_local_call_count": 0,
         "fully_local": False,
+        "coverage_complete": True,
+        "in_progress": True,
     }
 
 
-def _normalize_audit(raw: Any, *, started_in_privacy: bool) -> dict[str, Any]:
-    if not isinstance(raw, Mapping):
-        return _default_audit(started_in_privacy=started_in_privacy)
-    return {
-        "privacy_mode_started": bool(raw.get("privacy_mode_started")),
-        "privacy_mode_only": bool(raw.get("privacy_mode_only")),
-        "all_calls_local": bool(raw.get("all_calls_local", True)),
-        "local_call_count": int(raw.get("local_call_count") or 0),
-        "non_local_call_count": int(raw.get("non_local_call_count") or 0),
-        "fully_local": bool(raw.get("fully_local")),
-    }
+def _observe_mode(audit: dict[str, Any], mode: tuple[bool, str]) -> None:
+    enabled, disable_id = mode
+    if not enabled or audit.get("disable_id") != disable_id:
+        audit["privacy_mode_only"] = False
+        audit["fully_local"] = False
 
 
 def on_pipeline_start(job_id: str, state: dict[str, Any]) -> dict[str, Any]:
-    """Initialize or update task privacy audit at the start/resume of a pipeline run.
+    """Start or resume auditing a task under the current persisted mode."""
+    mode = _mode_snapshot()
+    with _JOB_AUDIT_LOCK:
+        live = _JOB_AUDITS.get(str(job_id))
+        prior = live or state.get("privacy_audit")
+        if isinstance(prior, Mapping):
+            audit = dict(prior)
+            _observe_mode(audit, mode)
+            if prior.get("in_progress") and live is None:
+                # A dead process may have dispatched more calls after its last checkpoint.
+                audit["coverage_complete"] = False
+        else:
+            audit = _default_audit(enabled=mode[0], disable_id=mode[1])
+            if state.get("pipeline_config") or state.get("pairs"):
+                # An earlier pipeline with no audit cannot establish locality.
+                audit["coverage_complete"] = False
+        audit.update(in_progress=True, fully_local=False)
+        _JOB_AUDITS[str(job_id)] = audit
+        state["privacy_audit"] = dict(audit)
+        return state["privacy_audit"]
 
-    If a task ever starts or resumes while Privacy Mode is OFF, ``privacy_mode_only``
-    becomes permanently ``False`` for that task so it will never be labeled
-    ``fully local`` later.
-    """
-    enabled = is_enabled()
-    existing = state.get("privacy_audit")
-    if not isinstance(existing, Mapping):
-        audit = _default_audit(started_in_privacy=enabled)
-    else:
-        audit = _normalize_audit(existing, started_in_privacy=enabled)
-        if not enabled:
-            audit["privacy_mode_only"] = False
-            audit["fully_local"] = False
-    state["privacy_audit"] = audit
-    if job_id:
-        with _JOB_AUDIT_LOCK:
-            _JOB_AUDITS[str(job_id)] = dict(audit)
+
+def record_job_call_locality(job_id: str | None, *, url: str) -> None:
+    """Classify an issued request by address independently of the mode toggle."""
+    if not job_id:
+        return
+    mode = _mode_snapshot()
+    local = is_loopback_url(url)
+    with _JOB_AUDIT_LOCK:
+        audit = _JOB_AUDITS.get(str(job_id))
+        if audit is None:
+            return
+        _observe_mode(audit, mode)
+        count_key = "local_call_count" if local else "non_local_call_count"
+        audit[count_key] = int(audit.get(count_key) or 0) + 1
+        if not local:
+            audit["all_calls_local"] = False
+
+
+def sync_job_audit_into_state(job_id: str, state: dict[str, Any]) -> None:
+    """Include the current counters in the pipeline's normal checkpoints."""
+    with _JOB_AUDIT_LOCK:
+        audit = _JOB_AUDITS.get(str(job_id))
+        if audit is not None:
+            state["privacy_audit"] = dict(audit)
+
+
+def _has_local_evidence(audit: Mapping[str, Any]) -> bool:
+    return (
+        isinstance(audit.get("disable_id"), str)
+        and bool(audit.get("coverage_complete"))
+        and bool(audit.get("privacy_mode_started"))
+        and bool(audit.get("privacy_mode_only"))
+        and bool(audit.get("all_calls_local"))
+        and int(audit.get("local_call_count") or 0) > 0
+        and int(audit.get("non_local_call_count") or 0) == 0
+    )
+
+
+def end_pipeline_audit(job_id: str, *, interrupted: bool = False) -> dict[str, Any] | None:
+    """Detach the counters from an exiting pipeline, before saving its final state."""
+    with _JOB_AUDIT_LOCK:
+        audit = _JOB_AUDITS.pop(str(job_id), None)
+    if audit is not None:
+        _observe_mode(audit, _mode_snapshot())
+        audit["in_progress"] = False
+        if interrupted:
+            # A cancelled SDK request may still be running on its helper thread.
+            audit["coverage_complete"] = False
     return audit
 
 
-def record_job_call_locality(
-    job_id: str | None,
-    *,
-    url: str,
-    privacy_enabled: bool | None = None,
-    state: dict[str, Any] | None = None,
-) -> None:
-    """Record whether one model/vision call inside a task stayed strictly local under Privacy Mode."""
-    enabled = is_enabled() if privacy_enabled is None else bool(privacy_enabled)
-    local_ok = is_loopback_url(url)
-
-    def _apply(audit: dict[str, Any]) -> None:
-        if enabled and local_ok:
-            audit["local_call_count"] = int(audit.get("local_call_count") or 0) + 1
-        else:
-            audit["non_local_call_count"] = int(audit.get("non_local_call_count") or 0) + 1
-            if not local_ok:
-                audit["all_calls_local"] = False
-            if not enabled:
-                audit["privacy_mode_only"] = False
-            audit["fully_local"] = False
-
-    if isinstance(state, dict):
-        audit = _normalize_audit(state.get("privacy_audit"), started_in_privacy=enabled)
-        _apply(audit)
+def on_pipeline_complete(job_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    """Finalize the audit after the pipeline has finished making requests."""
+    audit = end_pipeline_audit(job_id)
+    if audit is not None:
+        audit["fully_local"] = _has_local_evidence(audit)
         state["privacy_audit"] = audit
-    if job_id:
-        key = str(job_id)
-        with _JOB_AUDIT_LOCK:
-            audit = _JOB_AUDITS.get(key)
-            if audit is None:
-                audit = _default_audit(started_in_privacy=enabled)
-                _JOB_AUDITS[key] = audit
-            _apply(audit)
-
-
-def sync_job_audit_into_state(job_id: str | None, state: dict[str, Any]) -> dict[str, Any]:
-    """Merge live per-job call counts into ``state['privacy_audit']`` without losing taint."""
-    current = _normalize_audit(state.get("privacy_audit"), started_in_privacy=False)
-    live = None
-    if job_id:
-        with _JOB_AUDIT_LOCK:
-            live = dict(_JOB_AUDITS.get(str(job_id)) or {})
-    if live:
-        current["privacy_mode_started"] = bool(
-            current["privacy_mode_started"] and live.get("privacy_mode_started", True))
-        current["privacy_mode_only"] = bool(
-            current["privacy_mode_only"] and live.get("privacy_mode_only", False))
-        current["all_calls_local"] = bool(
-            current["all_calls_local"] and live.get("all_calls_local", True))
-        current["local_call_count"] = max(
-            int(current["local_call_count"]), int(live.get("local_call_count") or 0))
-        current["non_local_call_count"] = max(
-            int(current["non_local_call_count"]), int(live.get("non_local_call_count") or 0))
-    state["privacy_audit"] = current
-    return current
-
-
-def on_pipeline_complete(job_id: str | None, state: dict[str, Any]) -> dict[str, Any]:
-    """Finalize ``privacy_audit`` and ``privacy_mode_record`` when a task finishes."""
-    audit = sync_job_audit_into_state(job_id, state)
-    if not is_enabled():
-        audit["privacy_mode_only"] = False
-    fully_local = (
-        bool(audit["privacy_mode_started"])
-        and bool(audit["privacy_mode_only"])
-        and bool(audit["all_calls_local"])
-        and int(audit["non_local_call_count"]) == 0
-    )
-    audit["fully_local"] = fully_local
-    state["privacy_audit"] = audit
     record = delivery_privacy_record(state)
     state["privacy_mode_record"] = record
-    if job_id:
-        with _JOB_AUDIT_LOCK:
-            _JOB_AUDITS.pop(str(job_id), None)
     return record
 
 
 def evaluate_job_fully_local(state: Mapping[str, Any] | None) -> bool:
-    """True ONLY when the task completed entirely under Privacy Mode with zero external calls."""
-    if not isinstance(state, Mapping):
-        return False
-    audit = state.get("privacy_audit")
-    if not isinstance(audit, Mapping):
-        return False
-    return (
-        bool(audit.get("fully_local"))
-        and bool(audit.get("privacy_mode_started"))
-        and bool(audit.get("privacy_mode_only"))
-        and bool(audit.get("all_calls_local"))
-        and int(audit.get("non_local_call_count") or 0) == 0
-    )
+    """Require a completed, continuously protected run with positive evidence."""
+    audit = (state or {}).get("privacy_audit") if isinstance(state, Mapping) else None
+    return (isinstance(audit, Mapping)
+            and bool(audit.get("fully_local")) and _has_local_evidence(audit))
 
 
 def delivery_privacy_record(state: Mapping[str, Any] | None) -> dict[str, Any]:

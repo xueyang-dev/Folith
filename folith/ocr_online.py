@@ -519,6 +519,8 @@ class OnlineOCRBackend(OCRBackend):
         # is folded into the task usage ledger.  Page reads run on worker threads,
         # so the run is found by job id instead of the text path's thread context.
         self._trace_job_id = str(trace_job_id) if trace_job_id else None
+        from core import _runtime_job_id
+        self._privacy_job_id = _runtime_job_id()
         self._usage_ledger = usage_ledger if isinstance(usage_ledger, dict) else None
         self._state = "available"
         self._import_error = ""
@@ -656,14 +658,9 @@ class OnlineOCRBackend(OCRBackend):
         body = self._request_body(system_prompt, user_content)
         client = self._get_client()
         started = time.perf_counter()
-        response = request_control.call_cancellable(
-            lambda: client.chat.completions.create(**body), self._cancel_check)
-        try:
-            import core as _core
-            privacy_mode.record_job_call_locality(
-                _core._runtime_job_id(), url=self.config.base_url)
-        except Exception:  # noqa: BLE001
-            pass
+        with privacy_mode.model_request_job(self._trace_job_id or self._privacy_job_id):
+            response = request_control.call_cancellable(
+                lambda: client.chat.completions.create(**body), self._cancel_check)
         elapsed = time.perf_counter() - started
         choices = getattr(response, "choices", None) or []
         if not choices:
@@ -1214,6 +1211,7 @@ def _default_client_factory(config: OnlineOCRConfig):
             kwargs["api_key"] = "local-gateway"
         bypass = privacy_mode.guarded_httpx_client(
             purpose="vision",
+            event_hooks={"request": [privacy_mode.record_model_request]},
             trust_env=not (bypass_proxy or config.provider == "Local Gateway"),
             timeout=timeout,
             follow_redirects=False,
