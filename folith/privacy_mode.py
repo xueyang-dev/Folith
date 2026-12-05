@@ -32,6 +32,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from folith import store_lock
+from folith.storage import atomic_file
+
 PRIVACY_CONFIG_FILE = "privacy_mode.json"
 GEMINI_API_BASE_URL = urlunsplit(("https", "generativelanguage.googleapis.com", "", "", ""))
 
@@ -93,29 +96,38 @@ def _config_path() -> Path:
     return Path(core.OUTPUT_DIR) / PRIVACY_CONFIG_FILE
 
 
-def _persisted_mode(path: Path) -> tuple[bool, str]:
-    """Read the current toggle and the latest disable marker under _STATE_LOCK."""
+def _persisted_mode(path: Path, *, fresh: bool = False) -> tuple[bool, str]:
+    """Read the mode under _STATE_LOCK, bypassing the stat cache at completion."""
+    key = None
+    if not fresh:
+        try:
+            stat = atomic_file.stat_shared(path)
+            key = (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return False, ""
+        if _CACHE["key"] == key:
+            return _CACHE["mode"]
     try:
-        stat = path.stat()
-        key = (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        return False, ""
-    if _CACHE["key"] == key:
-        return _CACHE["mode"]
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(atomic_file.read_shared_text(path))
         mode = (bool(data.get("enabled")), str(data.get("disable_id") or "")) \
             if isinstance(data, dict) else (False, "")
     except (OSError, ValueError):
         return False, ""
-    _CACHE.update(key=key, mode=mode)
+    if key is not None:
+        _CACHE.update(key=key, mode=mode)
     return mode
 
 
-def _mode_snapshot() -> tuple[bool, str]:
+def _mode_snapshot(*, fresh: bool = False) -> tuple[bool, str]:
     with _STATE_LOCK:
-        enabled, disable_id = _persisted_mode(_config_path())
+        enabled, disable_id = _persisted_mode(_config_path(), fresh=fresh)
         return (enabled if _OVERRIDE is None else _OVERRIDE), disable_id
+
+
+def _privacy_change_lock(path: Path):
+    # Only mode writes and publication of an eligible completion take this
+    # lock. Request guards and per-attempt counters never take it.
+    return store_lock.mutation_lock(path.with_suffix(".lock"), purpose="隐私模式状态")
 
 
 def is_enabled() -> bool:
@@ -126,22 +138,22 @@ def is_enabled() -> bool:
 def set_enabled(enabled: bool, *, persist: bool = True) -> bool:
     """Persist the toggle and keep each disable visible across process boundaries."""
     flag = bool(enabled)
-    with _STATE_LOCK:
-        if not persist:
-            global _OVERRIDE
+    if not persist:
+        global _OVERRIDE
+        with _STATE_LOCK:
             _OVERRIDE = flag
-            return flag
-        path = _config_path()
-        _, disable_id = _persisted_mode(path)
+        return flag
+    path = _config_path()
+    with _privacy_change_lock(path), _STATE_LOCK:
+        _, disable_id = _persisted_mode(path, fresh=True)
         if not flag:
             disable_id = uuid4().hex
-        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"enabled": flag, "disable_id": disable_id}) + "\n",
                        encoding="utf-8")
-        tmp.replace(path)
+        atomic_file.replace_file(tmp, path)
         _CACHE.update(key=None)
-        return flag
+    return flag
 
 
 @contextmanager
@@ -454,7 +466,7 @@ def end_pipeline_audit(job_id: str, *, interrupted: bool = False) -> dict[str, A
     with _JOB_AUDIT_LOCK:
         audit = _JOB_AUDITS.pop(str(job_id), None)
     if audit is not None:
-        _observe_mode(audit, _mode_snapshot())
+        _observe_mode(audit, _mode_snapshot(fresh=True))
         audit["in_progress"] = False
         if interrupted:
             # A cancelled SDK request may still be running on its helper thread.
@@ -471,6 +483,29 @@ def on_pipeline_complete(job_id: str, state: dict[str, Any]) -> dict[str, Any]:
     record = delivery_privacy_record(state)
     state["privacy_mode_record"] = record
     return record
+
+
+@contextmanager
+def confirm_worker_completion(state: dict[str, Any]):
+    """Keep an eligible audit current through publication of worker completion.
+
+    The pipeline collects its final counters before the worker flushes runtime
+    status. A GUI toggle in that window must still count against the task.
+    """
+    audit = state.get("privacy_audit")
+    if not isinstance(audit, dict) or not audit.get("privacy_mode_only"):
+        yield False
+        return
+
+    with _privacy_change_lock(_config_path()):
+        _observe_mode(audit, _mode_snapshot(fresh=True))
+        if audit["privacy_mode_only"]:
+            yield False
+            return
+    # A later re-enable cannot recover eligibility. Release the mode lock
+    # before asking the caller to rewrite the potentially large job snapshot.
+    state["privacy_mode_record"] = delivery_privacy_record(state)
+    yield True
 
 
 def evaluate_job_fully_local(state: Mapping[str, Any] | None) -> bool:

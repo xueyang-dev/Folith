@@ -1063,8 +1063,6 @@ class EngineDialog(QDialog):
     def _on_privacy_mode_toggled(self, enabled: bool) -> None:
         if getattr(self, "_loading", False):
             return
-        from folith import privacy_mode
-        privacy_mode.set_enabled(bool(enabled))
         self.privacyModeChanged.emit(bool(enabled))
         self.preferencesChanged.emit()
 

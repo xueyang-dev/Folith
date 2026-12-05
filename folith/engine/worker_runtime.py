@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from folith.engine.redaction import redact_error_text  # CX-06 §3: worker error text is redacted before it reaches the user
 
@@ -182,15 +183,24 @@ def _run_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=None
         elif core._runtime_business_complete(result_state):
             if not segment_operation:
                 core.trace.finish_run(job_id=job_id, status="completed")
-            core._write_terminal_runtime_state(
-                job_id, what="job_completed",
-                status="completed", phase="completed", phase_label="已完成",
-                event="任务已完成",
-                event_name="job_completed", progress=True,
-                event_visibility="user", event_category="lifecycle",
-                heartbeat=True, overall_progress=1.0,
-                worker={"owner_pid": None, "worker_id": None,
-                        "lease_expires_at": None})
+            from folith import privacy_mode
+            confirmation = (privacy_mode.confirm_worker_completion(result_state)
+                            if not segment_operation else nullcontext(False))
+            with confirmation as audit_changed:
+                if audit_changed:
+                    core.save_job_state(job_id, result_state)
+                    if isinstance(result, dict):
+                        result["privacy_audit"] = result_state["privacy_audit"]
+                        result["privacy_mode_record"] = result_state["privacy_mode_record"]
+                core._write_terminal_runtime_state(
+                    job_id, what="job_completed",
+                    status="completed", phase="completed", phase_label="已完成",
+                    event="任务已完成",
+                    event_name="job_completed", progress=True,
+                    event_visibility="user", event_category="lifecycle",
+                    heartbeat=True, overall_progress=1.0,
+                    worker={"owner_pid": None, "worker_id": None,
+                            "lease_expires_at": None})
         else:
             if not segment_operation:
                 core.trace.finish_run(job_id=job_id, status="checkpointed")

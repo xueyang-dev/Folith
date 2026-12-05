@@ -14802,10 +14802,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 
     from folith.readiness import record_readiness_milestone
     record_readiness_milestone(job_id, state, "enhanced_delivery_ready")
-    from folith import privacy_mode as _privacy_mode
-    _privacy_mode.on_pipeline_complete(job_id, state)
     state["stage"] = _state_migration.derive_stage(state)
     state["performance"] = persist_performance()
+    _privacy_mode.on_pipeline_complete(job_id, state)
     save_job_state(job_id, state)
     active_run.record_point("milestone", phase="automatic_pipeline_complete")
     trace.finish_run(job_id=job_id, status="completed")
