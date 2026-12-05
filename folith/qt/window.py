@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
-from . import i18n, platform_ui, preferences
+from . import i18n, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
 from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
@@ -68,7 +68,6 @@ EDIT_SAVE_IDLE_MS = 400
 #: keep their own slower cadence on the incremental path: they are O(document),
 #: the per-batch delta is O(batch).  Delivery already has its own 5 s floor.
 DELTA_PROJECTION_SECONDS = 5.0
-
 
 class _PhaseLog:
     """Per-phase wall-clock timings written to the app log (cheap, always on).
@@ -217,8 +216,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                  instance_lock: single_instance.AppInstanceLock | None = None,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.config = config
-        self.paths = paths
+        self.config, self.paths = config, paths
         from folith import usage as usage_module
         usage_module.set_daily_log(Path(paths.data_dir) / "usage-daily.json")
         self.instance_lock = instance_lock
@@ -302,6 +300,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.setWindowIcon(icon)
 
         self.home = HomeView(self)
+        # #518/CX-16: wire only after HomeView exists (it owns the pill).
+        update_check.attach(self, self.runner)
         self.workbench = WorkbenchView(self)
         # #525: the panel asks an injected explainer (it never calls a model
         # itself).  The cache is per window and dropped when the task changes.

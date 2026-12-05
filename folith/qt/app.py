@@ -216,6 +216,13 @@ def _selfcheck_lazy_imports(result_path: str | None) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    # #518/CX-16: fired self-tests, smoke runs and soak rounds must not touch
+    # GitHub.  The switch is explicit and also covers the frozen soak driver.
+    if args.selftest:
+        os.environ["FOLITH_SELFTEST"] = "1"
+        os.environ.setdefault("FOLITH_DISABLE_UPDATE_CHECK", "1")
+    elif args.smoke:
+        os.environ.setdefault("FOLITH_DISABLE_UPDATE_CHECK", "1")
     if args.selfcheck_lazy_imports:
         return _selfcheck_lazy_imports(args.result)
     if args.engine_host:

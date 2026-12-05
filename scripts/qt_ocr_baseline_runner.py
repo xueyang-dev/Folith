@@ -99,6 +99,8 @@ def app_environment(stripped_path: str, **extra: str) -> dict[str, str]:
     """
     env = dict(os.environ)
     env["PATH"] = stripped_path
+    # #518: the frozen self-test must never spend a soak round on GitHub.
+    env["FOLITH_DISABLE_UPDATE_CHECK"] = "1"
     # The frozen windowed build otherwise decodes/encodes stdio with the system
     # ANSI code page (GBK here); Arabic/Chinese diagnostics then raise an
     # encoding error in a worker and PyInstaller shows a blocking error dialog.
