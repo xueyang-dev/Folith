@@ -554,7 +554,8 @@ class AboutPage(QWidget):
         QApplication.clipboard().setText(support.version_copy_text(self._view))
         self.copy_version_button.setIcon(icons.icon("check", 14, "success"))
         self.copy_version_button.setToolTip(i18n.tr('已复制'))
-        QTimer.singleShot(1500, self._restore_copy)
+        # context object: the callback dies with the page, not with the process
+        QTimer.singleShot(1500, self, self._restore_copy)
 
     def _restore_copy(self) -> None:
         self.copy_version_button.setIcon(icons.icon("copy", 14, "text-secondary"))
