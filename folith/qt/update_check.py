@@ -24,6 +24,10 @@ def disabled() -> bool:
     value = os.environ.get(DISABLE_ENV, "").strip().lower()
     if value in {"1", "true", "yes", "on"}:
         return True
+    # Any non-interactive/scripted entry (soak preflight, desktop probes, smoke
+    # runs) has nobody to read the pill: never queue a public request there.
+    if os.environ.get("FOLITH_QT_NONINTERACTIVE"):
+        return True
     return bool(os.environ.get("FOLITH_SELFTEST")) or "PYTEST_CURRENT_TEST" in os.environ
 
 
@@ -39,6 +43,11 @@ def start(window: Any, runner: Any, *, notice=None) -> None:
     HomeView construction made a warm-cache launch fail).
     """
     if disabled():
+        return
+    # CX-101: Privacy Mode is decided before any cached notice is displayed —
+    # a warm cache must not surface a pill that the mode says must stay local.
+    from folith import privacy_mode
+    if privacy_mode.privacy_mode_blocks("update_check"):
         return
     seen = notice or _notice(window)
     version = str(support.about_view().get("version") or "")

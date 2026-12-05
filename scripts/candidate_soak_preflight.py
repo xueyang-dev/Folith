@@ -158,7 +158,9 @@ def main(argv=None) -> int:
     runner = load_runner(Path(args.runner))
     env = dict(__import__("os").environ)
     env.update({"FOLITH_QT_NONINTERACTIVE": "1", "FOLITH_EXIT_FORCE_PROMPT": "0",
-                "FOLITH_ENGINE_PROCESS": env_engine})
+                "FOLITH_ENGINE_PROCESS": env_engine,
+                # CX-101: a soak round has no user to read an update pill.
+                "FOLITH_DISABLE_UPDATE_CHECK": "1"})
     process = subprocess.Popen([args.app, "--data-dir", str(data), "--log-dir", str(out / "logs")],
                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                text=True)

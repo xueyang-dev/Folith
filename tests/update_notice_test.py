@@ -275,3 +275,38 @@ def test_warm_cache_launch_constructs_the_real_window(tmp_path, monkeypatch,
         window.close()
         window.deleteLater()
         QApplication.processEvents()
+
+
+def test_noninteractive_entries_never_request_or_show_a_pill(tmp_path, monkeypatch):
+    """CX-101: soak preflight / desktop probes run with FOLITH_QT_NONINTERACTIVE."""
+    from folith.qt import update_check
+
+    monkeypatch.delenv(update_check.DISABLE_ENV, raising=False)
+    monkeypatch.delenv("FOLITH_SELFTEST", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("FOLITH_QT_NONINTERACTIVE", "1")
+    assert update_check.disabled() is True
+
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_check.start(window, runner)
+    assert runner.labels == []
+    assert window.home.update_pill.isHidden()
+    assert not (tmp_path / "updates" / "update-notice.json").exists()
+
+
+def test_privacy_mode_hides_a_warm_cache_pill_and_keeps_the_cache(tmp_path, update_enabled,
+                                                                 monkeypatch):
+    """CX-101: privacy must be decided before a cached notice is displayed."""
+    import time as _time
+
+    _write_cache(tmp_path, state="newer", latest="9.9.9", age=10, now=_time.time())
+    before = (tmp_path / "update-notice.json").read_text()
+    monkeypatch.setattr("folith.privacy_mode.privacy_mode_blocks",
+                        lambda *_a, **_k: "隐私模式已拦截非本机请求。")
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_enabled.start(window, runner)
+    assert runner.labels == [], "privacy must stop before the background work is queued"
+    assert window.home.update_pill.isHidden()
+    assert (tmp_path / "update-notice.json").read_text() == before

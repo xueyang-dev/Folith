@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
+    os.environ.setdefault("FOLITH_DISABLE_UPDATE_CHECK", "1")
     os.environ["FOLITH_EXIT_FORCE_PROMPT"] = "0"
     os.environ["FOLITH_DESKTOP_DATA_DIR"] = str(data_dir)
     os.environ["FOLITH_DESKTOP_LOG_DIR"] = str(out_dir / "logs")
