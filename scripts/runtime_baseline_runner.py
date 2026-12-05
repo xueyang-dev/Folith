@@ -2500,6 +2500,29 @@ def _process_listing(app_path: str) -> list[tuple[int, str]]:
     """``[(pid, command)]`` for every process whose command line mentions the app."""
     import subprocess
 
+    target = str(app_path).replace("'", "''")
+    if sys.platform == "win32":
+        # Windows has no pgrep/ps; ask CIM for the same (pid, command) pairs.
+        # Quoting the pattern keeps a path with spaces or quotes from becoming
+        # a PowerShell expression.
+        query = ("Get-CimInstance Win32_Process | Where-Object { "
+                 "$_.CommandLine -like '*" + target + "*' } | "
+                 "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+        try:
+            found = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        rows: list[tuple[int, str]] = []
+        for line in found.stdout.splitlines():
+            parts = line.strip().split("\t", 1)
+            if len(parts) == 2:
+                try:
+                    rows.append((int(parts[0]), parts[1]))
+                except ValueError:
+                    continue
+        return rows
     try:
         found = subprocess.run(["pgrep", "-f", str(app_path)],
                                capture_output=True, text=True, timeout=5)
@@ -3140,6 +3163,211 @@ def _teardown(app, window) -> None:
     app.processEvents()
 
 
+def _rss_of_pid(pid: int) -> float | None:
+    """RSS of an arbitrary process in MB, or ``None`` when the OS refuses it.
+
+    H-8: the frozen S4 loop samples the *frozen app's* main process (the same
+    process ``frozen_app_main_pid`` finds), not the watchdog and not the driver.
+    A refused read stays null; it is never replaced by a guessed zero.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            pages = int(Path(f"/proc/{int(pid)}/statm").read_text(
+                encoding="utf-8").split()[1])
+            return pages * (os.sysconf("SC_PAGE_SIZE") / (1024.0 * 1024.0))
+        except (OSError, ValueError, IndexError):
+            return None
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(int(pid))],
+                                 capture_output=True, text=True, timeout=5)
+            return int(out.stdout.strip()) / 1024.0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD),
+                            ("PageFaultCount", wintypes.DWORD),
+                            ("PeakWorkingSetSize", ctypes.c_size_t),
+                            ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t)]
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                             wintypes.DWORD]
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFO
+            if not handle:
+                return None
+            try:
+                psapi.GetProcessMemoryInfo.argtypes = [
+                    wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+                psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+                counters = Counters()
+                counters.cb = ctypes.sizeof(Counters)
+                if psapi.GetProcessMemoryInfo(
+                        handle, ctypes.byref(counters), wintypes.DWORD(counters.cb)):
+                    return round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001 - unsupported platform reports null
+            return None
+    return None
+
+
+def run_frozen_s4(args: argparse.Namespace, fixture: Path, data_dir: Path,
+                  log_dir: Path, base_url: str) -> dict:
+    """H-8: a real frozen S4 — loop the frozen app's own --selftest flow.
+
+    The old frozen arm ignored ``--scenario S4`` and ran one selftest, so the
+    report carried ``endurance: null`` and ``ok: false`` without saying why.
+    This is the same method the 0.8.6-rc1 soak used: each cycle is one real
+    frozen run (import → translate → edit → review → deliver → save → quit →
+    reopen), a side thread samples the app's **main process** RSS every
+    ``--s4-sample-seconds``, and the report carries the same ``endurance`` block
+    and #455 verdict as the source S4 arm.  Alternating data directories keep
+    repeated imports from being de-duplicated into one job.
+
+    The loop ends after ``--s4-seconds`` (default eight hours).  Tests shorten
+    that window and inject a fake frozen binary; no real soak is started here.
+    """
+    duration = max(0.0, float(getattr(args, "s4_seconds", S4_DEFAULT_SECONDS)))
+    interval = max(0.01, float(getattr(args, "s4_sample_seconds", S4_SAMPLE_SECONDS)))
+    cycle_timeout = float(getattr(args, "s4_cycle_timeout", S4_CYCLE_TIMEOUT_S))
+    app = str(Path(args.frozen_app).expanduser())
+    result: dict = {
+        "mode": "frozen_s4_endurance",
+        "steps": [], "failures": [],
+        "tool_split_measured": False,
+        "window_control": {
+            "controlled_by": "the frozen app's own --selftest flow, looped by the runner",
+            "seconds_applied": True,
+            "seconds": duration,
+            "sample_seconds": interval,
+            "reason": "H-8: frozen S4 is a timed endurance loop; --seconds stays "
+                      "reserved for source runs, --s4-seconds sets this window",
+        },
+        "cycles": [],
+        "handle_samples": [],
+    }
+    samples: list[dict] = []
+    state = {"cycle": -1}
+    stop = threading.Event()
+
+    def _sample_loop() -> None:
+        while not stop.wait(interval):
+            pid, _reason = frozen_app_main_pid(app)
+            rss = _rss_of_pid(pid) if pid else None
+            row = {"at": round(time.time(), 3), "cycle": state["cycle"],
+                   "pid": pid, "rss_mb": rss}
+            samples.append(row)
+            result["handle_samples"].append(
+                {"at": row["at"], "rss_mb": rss, "cycle": row["cycle"]})
+
+    sampler = threading.Thread(target=_sample_loop, daemon=True)
+    started = time.monotonic()
+    sampler.start()
+    cycles = crashes = not_responding = 0
+    try:
+        number = 0
+        while time.monotonic() - started < duration:
+            state["cycle"] = number
+            cycle_dir = args.out / f"cycle-{number:04d}"
+            cycle_dir.mkdir(parents=True, exist_ok=True)
+            cycle_fixture = build_epub(cycle_dir / "fixture.epub",
+                                       max(3, int(getattr(args, "paras", 6) or 6)),
+                                       salt=f"cycle-{number}")
+            # Two alternating roots: a repeated import of the same bytes would
+            # be de-duplicated into one job and the loop would stop doing work.
+            cycle_data = data_dir / f"cycle-{number % 2}"
+            cycle_data.mkdir(parents=True, exist_ok=True)
+            env = scenario_environment(base_url, cycle_data, log_dir)
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            report_path = cycle_dir / "selftest.json"
+            command = [app, "--data-dir", str(cycle_data), "--log-dir", str(log_dir),
+                       "--selftest", "--selftest-source", str(cycle_fixture),
+                       "--result", str(report_path)]
+            cycle_started = time.monotonic()
+            timed_out = False
+            returncode = -1
+            stderr = ""
+            try:
+                run = subprocess.run(
+                    command, env=env, cwd=str(cycle_dir), capture_output=True,
+                    text=True, encoding="utf-8", errors="replace",
+                    timeout=cycle_timeout)
+                returncode, stderr = run.returncode, run.stderr
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            report: dict = {}
+            if report_path.is_file():
+                try:
+                    loaded = json.loads(report_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        report = loaded
+                except ValueError:
+                    result["failures"].append(f"cycle {number}: report was not valid JSON")
+            ok = bool(not timed_out and returncode == 0 and report.get("ok"))
+            record = {
+                "cycle": number,
+                "ok": ok,
+                "exit_code": None if timed_out else returncode,
+                "timeout": timed_out,
+                "secs": round(time.monotonic() - cycle_started, 2),
+                "segments": (report.get("run") or {}).get("segments")
+                if isinstance(report.get("run"), dict) else None,
+            }
+            if not ok:
+                record["error"] = ("cycle timed out" if timed_out else
+                                   (report.get("error") or f"exit_code={returncode}"))
+                record["stderr_tail"] = stderr[-600:]
+            result["cycles"].append(record)
+            result["steps"].append({"step": f"cycle-{number:04d}", "ok": ok})
+            if timed_out:
+                not_responding += 1
+            elif ok:
+                cycles += 1
+            else:
+                crashes += 1
+            number += 1
+    finally:
+        stop.set()
+        sampler.join(timeout=interval + 2)
+    result["wall_time_s"] = round(time.monotonic() - started, 2)
+    rss_values = [row["rss_mb"] for row in samples if row["rss_mb"] is not None]
+    # The app is a fresh process each cycle, so a "quiet tail" is the steady
+    # RSS at the end of the run: the last quarter of the app's samples.  Growth
+    # there is the same signal #455 reads from the source arm's idle tail.
+    tail = max(2, len(rss_values) // 4) if len(rss_values) >= 2 else len(rss_values)
+    idle = rss_values[-tail:] if tail else []
+    result["endurance"] = endurance_verdict(
+        cycles=cycles, crashes=crashes, not_responding=not_responding,
+        rss_samples=rss_values, idle_rss_mb=idle)
+    result["endurance"]["rss_source"] = "frozen app main process"
+    result["endurance"]["rss_sample_rows"] = samples
+    result["translation"] = {
+        "settled": cycles > 0,
+        "completed": cycles > 0,
+        "mode": "s4_endurance",
+        "cycles": cycles,
+        "crashes": crashes,
+        "not_responding": not_responding,
+    }
+    result["run_window"] = {
+        "measured": False, "present": False,
+        "reason": "S4 is an endurance loop; the endurance block is the evidence",
+    }
+    return result
+
+
 def run_frozen(args: argparse.Namespace, fixture: Path, data_dir: Path,
                log_dir: Path, base_url: str) -> dict:
     """The real baseline path: the frozen app runs its own scripted flow."""
@@ -3764,8 +3992,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="segment count the G3 budgets are defined on (the "
                              "built fixture decides the real count; pass a seeded "
                              "10,000-segment task for the plan's scale)")
+    parser.add_argument("--s4-seconds", type=float, default=S4_DEFAULT_SECONDS,
+                        help="H-8: duration of the --mode frozen --scenario S4 loop "
+                             "(default eight hours). Source S4 still uses --seconds")
     parser.add_argument("--s4-sample-seconds", type=float, default=S4_SAMPLE_SECONDS,
-                        help="how often S4 samples this process's RSS and handle count")
+                        help="how often S4 samples RSS (source: this process; "
+                             "frozen: the frozen app's main process)")
     parser.add_argument("--s4-cycle-timeout", type=float, default=S4_CYCLE_TIMEOUT_S,
                         help="one S4 cycle may not exceed this; a cycle that does is "
                              "counted as a not-responding episode")
@@ -3886,7 +4118,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.update({key: value for key, value in
                            scenario_environment(base_url, data_dir, log_dir).items()})
         try:
-            if args.mode == "frozen":
+            if args.mode == "frozen" and args.scenario == "S4":
+                # H-8: a frozen S4 must be a real eight-hour loop with an
+                # endurance verdict, never a single selftest with null endurance.
+                result = run_frozen_s4(args, fixtures[0], data_dir, log_dir, base_url)
+            elif args.mode == "frozen":
                 result = run_frozen(args, fixtures[0], data_dir, log_dir, base_url)
             elif args.scenario == "S3":
                 result = run_source_s3(args, fixtures, data_dir, log_dir, base_url)

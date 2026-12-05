@@ -320,3 +320,82 @@ def test_s6_flow_idle_samples_the_same_process_between_flows(tmp_path):
     samples = endurance.get("flow_idle_rss_mb") or []
     assert samples, "S6 must sample idle RSS between flows"
     assert endurance.get("flow_idle_growth_mb") is not None, endurance
+
+
+# ---------------------------------------------------------------------------
+# 4. H-8: --mode frozen --scenario S4 must be a real endurance loop
+# ---------------------------------------------------------------------------
+
+def _fake_frozen_app(path: Path, *, ok: bool = True, exit_code: int = 0) -> Path:
+    """A synthetic frozen binary: writes a selftest report and exits.
+
+    No real application, frozen bundle or /tmp/rc1-frozen soak is involved.
+    """
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "a = sys.argv[1:]\n"
+        "dest = a[a.index('--result') + 1] if '--result' in a else 'selftest.json'\n"
+        "p = Path(dest); p.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"p.write_text(json.dumps({{'ok': {str(ok)}, 'run': {{'p2_done': True, "
+        f"'segments': 3}}, 'job_ids': []}}))\n"
+        f"sys.exit({int(exit_code)})\n",
+        encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_frozen_s4_loops_and_reports_an_endurance_verdict(tmp_path, monkeypatch):
+    """H-8: frozen S4 loops, samples app RSS and carries #455's verdict.
+
+    A one-second window with a synthetic binary stands in for the eight-hour
+    soak; the local /tmp/rc1-frozen run is never started by the test.
+    """
+    mod = _module()
+    app = _fake_frozen_app(tmp_path / "fake-frozen")
+    monkeypatch.setattr(mod, "frozen_app_main_pid",
+                        lambda _app: (os.getpid(), "synthetic app"))
+    rc = mod.main([
+        "--mode", "frozen", "--scenario", "S4", "--frozen-app", str(app),
+        "--out", str(tmp_path / "out"), "--s4-seconds", "1",
+        "--s4-sample-seconds", "0.05", "--s4-cycle-timeout", "5",
+        "--paras", "3", "--offscreen"])
+    assert rc == 0
+    report = json.loads((tmp_path / "out" / "runtime-baseline.json").read_text(
+        encoding="utf-8"))
+    endurance = report["endurance"]
+    assert report["environment"]["mode"] == "frozen_s4_endurance"
+    assert len(report["cycles"]) >= 2, "more than one real cycle ran"
+    assert endurance["cycles"] >= 2 and endurance["crashes"] == 0
+    assert endurance["not_responding"] == 0
+    assert endurance["criteria"]["idle_rss_measured"] is True
+    assert any(row["rss_mb"] is not None
+               for row in endurance["rss_sample_rows"]), "app RSS was sampled"
+    assert endurance["verdict"] == "pass"
+    assert report["ok"] is True
+    assert mod.verify_round(tmp_path / "out")["ok"] is True
+
+
+def test_frozen_s4_counts_a_failed_cycle_as_a_crash(tmp_path, monkeypatch):
+    """A frozen app that fails its own selftest must fail the endurance verdict."""
+    mod = _module()
+    app = _fake_frozen_app(tmp_path / "fake-frozen", ok=False)
+    monkeypatch.setattr(mod, "frozen_app_main_pid",
+                        lambda _app: (os.getpid(), "synthetic app"))
+    mod.main([
+        "--mode", "frozen", "--scenario", "S4", "--frozen-app", str(app),
+        "--out", str(tmp_path / "out"), "--s4-seconds", "0.5",
+        "--s4-sample-seconds", "0.05", "--s4-cycle-timeout", "5",
+        "--paras", "3", "--offscreen"])
+    report = json.loads((tmp_path / "out" / "runtime-baseline.json").read_text(
+        encoding="utf-8"))
+    assert report["endurance"]["crashes"] >= 1
+    assert report["endurance"]["verdict"].startswith("fail:")
+    assert report["ok"] is False
+
+
+def test_frozen_s4_default_window_is_eight_hours():
+    """The default S4 window is eight hours, not the ordinary 90-second default."""
+    mod = _module()
+    assert mod.S4_DEFAULT_SECONDS == 8 * 3600.0
