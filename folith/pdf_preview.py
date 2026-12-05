@@ -225,7 +225,8 @@ def get_segment_source_locations(job_id, segment_index, state=None):
     task state, which made following the selection in the original page stall.
     """
     from folith.document_ir import normalized_bbox
-    state = state if state is not None else (core.load_job_state(job_id) or {})
+    state = (core._job_repo.materialize_layout(job_id, state) if state is not None
+             else (core.load_job_state(job_id) or {}))
     pairs = state.get("pairs") or []
     if segment_index < 0:
         return []

@@ -288,6 +288,114 @@ def test_a_second_delete_batch_is_refused_while_one_is_running(window_env):
         engine.stop()
 
 
+def test_delete_reads_labels_and_refreshes_the_library_off_thread(window_env, monkeypatch):
+    import threading
+
+    window, app = window_env["window"], window_env["app"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    job_id, = _make_stuck_jobs(1)
+    window.refresh_home()
+
+    confirmed = []
+    completed = []
+    gui_thread = threading.current_thread()
+    names_started = threading.Event()
+    allow_names = threading.Event()
+    refresh_started = threading.Event()
+    allow_refresh = threading.Event()
+
+    def no_full_state_on_gui(_job_id):
+        pytest.fail("confirmation must not load the full state on the GUI thread")
+
+    read_summary = adapter._read_models.get_job
+    list_jobs = adapter.list_jobs
+
+    def held_summary(item):
+        assert threading.current_thread() is not gui_thread
+        names_started.set()
+        assert allow_names.wait(10)
+        return read_summary(item)
+
+    def held_refresh():
+        assert threading.current_thread() is not gui_thread
+        refresh_started.set()
+        assert allow_refresh.wait(10)
+        return list_jobs()
+
+    def confirm(_title, message, **kwargs):
+        assert threading.current_thread() is gui_thread
+        assert kwargs["tone"] == "danger"
+        confirmed.append(message)
+        return True
+
+    monkeypatch.setattr(adapter, "load_state", no_full_state_on_gui)
+    monkeypatch.setattr(adapter._read_models, "get_job", held_summary)
+    monkeypatch.setattr(adapter, "list_jobs", held_refresh)
+    monkeypatch.setattr(window, "_confirm", confirm)
+    try:
+        assert window.delete_jobs([job_id], on_finished=lambda: completed.append(True))
+        assert _pump(app, names_started.is_set, timeout=5)
+        assert not confirmed and not completed
+        assert core.job_dir(job_id).is_dir()
+        assert not window.delete_jobs([job_id])
+        allow_names.set()
+
+        assert _pump(app, refresh_started.is_set, timeout=5)
+        assert len(confirmed) == 1 and "stuck-0.docx" in confirmed[0]
+        assert not core.job_dir(job_id).exists()
+        assert window._delete_in_flight and not completed
+        assert not window.delete_jobs([job_id])
+        allow_refresh.set()
+
+        assert _pump(app, lambda: not window._delete_in_flight)
+        assert completed == [True]
+        assert window.home.table.rowCount() == 0
+    finally:
+        allow_names.set()
+        allow_refresh.set()
+        _pump(app, lambda: not window._delete_in_flight)
+
+
+def test_cancelled_delete_completes_without_deleting_or_refreshing(window_env, monkeypatch):
+    window, app = window_env["window"], window_env["app"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    job_id, = _make_stuck_jobs(1)
+    completed = []
+    monkeypatch.setattr(window, "_confirm", lambda *_a, **_kw: False)
+    monkeypatch.setattr(adapter, "delete_job", lambda *_: pytest.fail("cancelled"))
+    monkeypatch.setattr(window, "_refresh_home_async", lambda **_kw: pytest.fail("cancelled"))
+
+    assert window.delete_jobs([job_id], on_finished=lambda: completed.append(True))
+    assert _pump(app, lambda: not window._delete_in_flight)
+    assert completed == [True]
+    assert core.job_dir(job_id).is_dir()
+
+
+def test_delete_completes_when_the_library_cannot_refresh(window_env, monkeypatch):
+    window, app = window_env["window"], window_env["app"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    job_id, = _make_stuck_jobs(1)
+    completed = []
+    status = []
+
+    def fail_listing():
+        raise OSError("simulated task-list read error")
+
+    monkeypatch.setattr(window, "_confirm", lambda *_a, **_kw: True)
+    monkeypatch.setattr(adapter, "list_jobs", fail_listing)
+    monkeypatch.setattr(window.home, "set_status", status.append)
+    assert window.delete_jobs([job_id], on_finished=lambda: completed.append(True))
+    assert _pump(app, lambda: not window._delete_in_flight)
+
+    assert completed == [True]
+    assert not core.job_dir(job_id).exists()
+    assert any("simulated task-list read error" in message for message in status)
+    assert "已删除" in window.last_notice()
+
+
 # ---------------------------------------------------------------------------
 # 3. 删除进行中关窗：交互式明确拒绝（并有提示），不把 rmtree 丢在退出里
 # ---------------------------------------------------------------------------

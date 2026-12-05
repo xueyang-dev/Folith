@@ -224,3 +224,8 @@ def test_profile_row_shows_the_suggestion_until_a_profile_is_saved(panel):
     panel.load({**panel._view, "document_profile": {"domain": "历史", "genre": "传记"}})
     assert panel.profile_label.text() == "文档画像（已保存）：历史 · 传记"
     assert panel.document_profile()["domain"] == "历史"
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: prepare-page loads read client delivery preferences; isolate them."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

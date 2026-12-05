@@ -197,10 +197,10 @@ class EngineConfig:
             return "尚未选择模型提供商"
         if not str(self.model or "").strip():
             return "尚未填写模型名称"
-        if not str(self.api_key or "").strip():
+        if self.provider != "Local Gateway" and not str(self.api_key or "").strip():
             return "尚未填写 API Key"
         if self.reviewer_mode == "separate" and self.connection_roles.get("reviewer"):
-            if not self.reviewer_api_key:
+            if self.reviewer_provider != "Local Gateway" and not self.reviewer_api_key:
                 return "审校模型缺少 API 密钥"
             try:
                 core.resolve_openai_base_url(self.reviewer_provider, self.reviewer_base_url)

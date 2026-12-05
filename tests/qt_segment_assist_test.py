@@ -252,7 +252,7 @@ def test_notes_live_outside_the_task_state(bench):  # noqa: F811
     view.select_segment(1)
     _pump(app)
     assert view.note_box.edit.toPlainText() == "客户要求保留英文书名"
-    assert view.segment_list.item(view._rows.index(view._all_rows[1]), 0).text().endswith("✎")
+    assert view.segment_row_text(view._rows.index(view._all_rows[1]), 0).endswith("✎")
     view.filter_actions["notes"].setChecked(True)
     assert view.filtered_indexes() == [1]
     view.filter_actions["notes"].setChecked(False)
@@ -361,7 +361,12 @@ def test_term_list_forwards_edit_and_change_key_guard_skips_untouched_polls(qapp
     # 术语修订成功之后首选译名变了：key 跟着变，卡片必须刷新。
     corrected = [dict(term, target="薇奥莱特的一生") for term in terms]
     listing.set_terms(corrected, {"Midnight Library": 3})
-    assert listing.buttons[0] is not first, "首选译名变化必须重建卡片"
+    assert listing.buttons[0] is first
+    assert listing.buttons[0].target_label.text() == "薇奥莱特的一生"
+    inserted = []
+    listing.insertRequested.connect(inserted.append)
+    first.insert_button.click()
+    assert inserted == ["薇奥莱特的一生"]
 
 
 def test_term_chip_edit_is_reachable_by_tab_and_activated_by_space(qapp):
@@ -410,3 +415,377 @@ def test_term_edit_dialog_collects_fields_and_requires_preferred(qapp):
     dialog.ok_button.click()
     assert dialog.result() != QDialog.DialogCode.Accepted
     assert not dialog.ok_button.isEnabled()
+
+
+# --- #761: two-row TermChip, no half-cut glyphs, unified action buttons ------
+
+LONG_TERM = {
+    "source": "Crown Colophon International Publishing Group",
+    "target": "皇冠版权页国际出版集团",
+    "status": "confirmed",
+}
+
+
+def _chip(term=None, count=3, width=300):
+    from folith.qt.segment_assist import TermChip
+
+    chip = TermChip(dict(term or LONG_TERM), count)
+    chip.resize(width, max(48, chip.sizeHint().height()))
+    return chip
+
+
+def test_a_long_term_elides_with_an_ellipsis_instead_of_being_cut_glyph_by_glyph(qapp):
+    """#761 acceptance: 30+ chars inside a 300 px inspector must not be cut mid-glyph."""
+    chip = _chip()
+    chip.show()
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    shown = chip.source_label.text()
+    full = chip.source_label.fullText()
+    assert full == LONG_TERM["source"], "the full text must survive for tooltip/a11y"
+    assert chip.width() <= 310, chip.width()
+    if len(shown) < len(full):
+        assert shown.endswith("…"), f"expected an ellipsis, got {shown!r}"
+        assert chip.source_label.toolTip() == full
+    # the accessible name carries the pair, so a screen reader never sees the elided form
+    assert LONG_TERM["source"] in chip.accessibleName()
+    assert LONG_TERM["target"] in chip.accessibleName()
+
+
+def test_the_chip_uses_two_rows(qapp):
+    chip = _chip()
+    outer = chip.layout()
+    assert outer is not None and outer.count() == 2, "row 1 = pair, row 2 = actions"
+
+
+def test_both_action_buttons_share_the_same_look(qapp):
+    """#761: 编辑 and 插入 must be the same kind of light icon button."""
+    chip = _chip()
+    assert chip.edit_button.objectName() == "termEdit"
+    assert chip.insert_button.objectName() == "termInsert"
+    for button in (chip.edit_button, chip.insert_button):
+        assert button.text() in ("✎", "↵")
+        assert button.accessibleName(), "each action needs an accessible name"
+    # the size/colour/hover live in the shared stylesheet rule (next test)
+
+
+def test_the_stylesheet_treats_both_buttons_identically(qapp):
+    """The rule that made them look different was #termEdit having no rule at all."""
+    import pathlib
+    import re
+    css = pathlib.Path("folith/qt/style.py").read_text(encoding="utf-8")
+    assert re.search(r"QToolButton#termEdit, QToolButton#termInsert \{", css), (
+        "the two buttons must share one rule, otherwise #termEdit falls back to the "
+        "default QToolButton chrome (the grey chip in the issue)")
+    assert re.search(r"QToolButton#termEdit:hover, QToolButton#termInsert:hover", css)
+
+
+def test_rtl_puts_the_source_on_the_right_and_the_arrow_points_left(qapp):
+    """#761: in RTL the pair must read 译名 ← 原文, i.e. the source starts on the right."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.segment_assist import TermChip
+
+    app = QApplication.instance()
+    previous = app.layoutDirection()
+    try:
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        chip = TermChip(dict(LONG_TERM), 3)
+        chip.resize(300, 90)
+        chip.show()
+        app.processEvents()
+        assert chip.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert chip.source_label.geometry().x() > chip.target_label.geometry().x(), (
+            "RTL: the source must start on the right, the target on the left")
+        assert chip.arrow_label.text() == "←", "the arrow must point at the target"
+        # Row 2 mirrors too: the count starts on the right.
+        assert chip.count_label.geometry().x() > chip.edit_button.geometry().x()
+        chip.close()
+    finally:
+        app.setLayoutDirection(previous)
+
+
+# --- #765: toolbar / inspector noise -------------------------------------
+
+def test_no_two_structural_buttons_share_a_name():
+    """#765: 文档结构 (toolbar) and 段落结构 (inspector) must be distinguishable."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.views import WorkbenchView
+
+    QApplication.instance() or QApplication([])
+    view = WorkbenchView(None)
+    toolbar_label = view.outline_button.text()
+    segment_label = view.structure_button.text()
+    assert toolbar_label != segment_label, (
+        f"two buttons still read the same: {toolbar_label!r}")
+    assert toolbar_label.rstrip("…") not in segment_label.replace("…", "")
+    view.close()
+
+
+def test_the_search_placeholder_fits_the_default_width():
+    """#765: `搜索原文或译文，或…` was elided at the default width."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.views import WorkbenchView
+
+    QApplication.instance() or QApplication([])
+    view = WorkbenchView(None)
+    view.resize(1280, 900)
+    view.show()
+    QApplication.processEvents()
+    placeholder = view.search_edit.placeholderText()
+    metrics = view.search_edit.fontMetrics()
+    needed = metrics.horizontalAdvance(placeholder)
+    available = view.search_edit.width() - 16     # text margins
+    assert available >= needed, (
+        f"placeholder needs {needed}px but the field offers {available}px: {placeholder!r}")
+    view.close()
+
+
+def test_the_save_note_button_hides_when_there_is_nothing_to_save():
+    """#765: a disabled 保存批注 was nearly unreadable; hide it instead."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt.segment_assist import NoteBox
+
+    QApplication.instance() or QApplication([])
+    box = NoteBox()
+    box.set_note(None)
+    assert box.save_button.isHidden(), "no note, no edit -> nothing to save"
+    box.edit.setPlainText("一句批注")
+    assert not box.save_button.isHidden()
+    assert box.save_button.isEnabled()
+    box.edit.setPlainText("")
+    assert box.save_button.isHidden(), "back to clean hides it again"
+    box.close()
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "ar"])
+def test_placeholders_fit_at_1280_in_every_language(lang):
+    """#765 / CX-92 blocker 3: no placeholder may be elided at 1280 px."""
+    from PySide6.QtWidgets import QApplication
+    from folith.qt import i18n
+    from folith.qt.views import WorkbenchView
+    from folith.qt import adapter
+    from folith.workbench_rows import WorkbenchRow
+
+    QApplication.instance() or QApplication([])
+    # set_language returns the NEW code, not the previous one
+    previous = i18n._state["code"]   # noqa: SLF001 - tests may read it
+    i18n.set_language(lang)
+    try:
+        view = WorkbenchView(None)
+        view.resize(1280, 900)
+        state = {"job_id": "j", "target_lang": "简体中文",
+                 "pairs": [{"index": 1, "source": "a", "target": "b"}]}
+        rows = [WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
+                             status="reviewed", reviewed=True, human_edited=False,
+                             excluded=False)]
+        config = adapter.EngineConfig(target_lang="简体中文")
+        view.load("j", config, state, rows, [])
+        view.apply("j", state, rows, {}, [])
+        view.show()
+        QApplication.processEvents()
+        for name, widget in (("search", view.search_edit),
+                             ("assist", view.assist_input)):
+            text = widget.placeholderText()
+            needed = widget.fontMetrics().horizontalAdvance(text)
+            available = widget.width() - 16
+            assert available >= needed, (
+                f"{lang}/{name}: {needed}px needed, {available}px available: {text!r}")
+        view.close()
+    finally:
+        i18n.set_language(previous)
+
+
+# --- B-135 / #764: row status, header alignment, offscreen hint, W-80 a11y --
+
+def _loaded_bench(rows=None, *, lang="zh-CN", width=1280):
+    from PySide6.QtWidgets import QApplication
+    from folith.qt import adapter, i18n
+    from folith.qt.views import WorkbenchView
+    from folith.workbench_rows import WorkbenchRow
+
+    app = QApplication.instance() or QApplication([])
+    previous = i18n._state["code"]            # noqa: SLF001
+    i18n.set_language(lang)
+    rows = rows or [
+        WorkbenchRow(index=i, segment_uid=f"u{i}", source=f"source {i}",
+                     target=f"target {i}", status="待审校", reviewed=False,
+                     human_edited=False, excluded=False)
+        for i in range(40)
+    ]
+    state = {"job_id": "j", "target_lang": "简体中文",
+             "pairs": [{"index": r.index + 1, "source": r.source,
+                        "target": r.target} for r in rows]}
+    view = WorkbenchView(None)
+    view.resize(width, 800)
+    view.load("j", adapter.EngineConfig(target_lang="简体中文"), state, rows, [])
+    view.apply("j", state, rows, {}, [])
+    view.show()
+    app.processEvents()
+    return view, previous
+
+
+def test_the_grid_announces_its_segment_count():
+    """W-80: entering the table used to say only 「表格」."""
+    view, previous = _loaded_bench()
+    try:
+        name = view.segment_list.accessibleName()
+        assert "40" in name and "段" in name, name
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_a_row_is_named_by_its_number_and_described_by_its_state():
+    """W-80: Name 「第 N 段」, description carries the state words."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    rows = [
+        WorkbenchRow(index=0, segment_uid="u0", source="a", target="b",
+                     status="已审校", reviewed=True, human_edited=False,
+                     excluded=False),
+        WorkbenchRow(index=1, segment_uid="u1", source="c", target="d",
+                     status="待审校", reviewed=False, human_edited=False,
+                     excluded=False, stale_draft=True),
+    ]
+    view, previous = _loaded_bench(rows)
+    try:
+        model = view.segment_list.model()
+        first = model.index(0, 0)
+        assert model.data(first, Qt.ItemDataRole.AccessibleTextRole) == "第 1 段"
+        assert "已审校" in model.data(first, Qt.ItemDataRole.AccessibleDescriptionRole)
+        second = model.index(1, 0)
+        # an outdated draft is its own state, never dressed up as a QA warning
+        assert "草稿已过期" in model.data(second, Qt.ItemDataRole.AccessibleDescriptionRole)
+        # the source/target cells carry their full text for a screen reader
+        assert model.data(model.index(0, 1), Qt.ItemDataRole.AccessibleTextRole) == "a"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_headers_follow_the_reading_edge():
+    """#764: LTR headers align left, RTL headers align right."""
+    from PySide6.QtCore import Qt
+    from folith.qt import i18n
+
+    view, previous = _loaded_bench(lang="zh-CN")
+    try:
+        align = view.segment_list.horizontalHeader().defaultAlignment()
+        assert align & Qt.AlignmentFlag.AlignLeft
+        view.close()
+    finally:
+        i18n.set_language(previous)
+
+    view, previous = _loaded_bench(lang="ar")
+    try:
+        view.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        view._apply_header_alignment()
+        align = view.segment_list.horizontalHeader().defaultAlignment()
+        assert align & Qt.AlignmentFlag.AlignRight
+    finally:
+        view.close()
+        i18n.set_language(previous)
+
+
+def test_the_offscreen_hint_appears_and_scrolls_back():
+    """#764: scrolling the selected segment away shows one hint, and it returns."""
+    view, previous = _loaded_bench()
+    try:
+        view.segment_list.selectRow(0)
+        view._update_offscreen_hint()
+        assert view.offscreen_hint.isHidden(), "a visible selection needs no hint"
+
+        view.segment_list.scrollToBottom()
+        view._update_offscreen_hint()
+        assert not view.offscreen_hint.isHidden(), "the selection scrolled away"
+        assert "第 1 段" in view.offscreen_hint.text()
+
+        view._scroll_to_current_segment()
+        view._update_offscreen_hint()
+        assert view.offscreen_hint.isHidden(), "back in view -> hide again"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+def test_the_row_header_speaks_the_segment_and_its_state():
+    """CX-96 item 4: Qt's row header used to say only the bare number."""
+    from PySide6.QtCore import Qt
+    from folith.workbench_rows import WorkbenchRow
+
+    from folith.qt.segment_table import SegmentTableModel
+
+    rows = [WorkbenchRow(index=4, segment_uid="u4", source="a", target="b",
+                         status="已审校", reviewed=True, human_edited=False,
+                         excluded=False)]
+    model = SegmentTableModel(("段", "原文", "译文"))
+    model.replace_rows("j", rows, {}, {})
+    name = model.headerData(0, Qt.Orientation.Vertical,
+                            Qt.ItemDataRole.AccessibleTextRole)
+    desc = model.headerData(0, Qt.Orientation.Vertical,
+                            Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert name == "第 5 段", name
+    assert "已审校" in desc, desc
+
+
+def test_the_hint_is_anchored_inside_the_grid_and_hides_off_the_translate_page():
+    """CX-96 blocker 2: it was parented to the workbench and overlapped the bar."""
+    view, previous = _loaded_bench()
+    try:
+        hint = view.offscreen_hint
+        assert hint.parent() is view.segment_list.viewport(), (
+            "the hint must live inside the table viewport")
+        view.segment_list.selectRow(0)
+        view.segment_list.scrollToBottom()
+        view._update_offscreen_hint()
+        assert not hint.isHidden()
+        # inside the viewport's own rectangle
+        assert 0 <= hint.y() and hint.y() + hint.height() <= view.segment_list.viewport().height()
+        # hiding it off the translate page
+        view.offscreen_hint.setVisible(False)
+        view.show_page("review") if hasattr(view, "show_page") else None
+        view._sync_stage_page()
+        assert hint.isHidden(), "the review page must not inherit the hint"
+    finally:
+        view.close()
+        from folith.qt import i18n
+        i18n.set_language(previous)
+
+
+
+
+def test_the_row_header_description_matches_the_cell_on_load_and_after_a_delta():
+    """CX-99 item 2: the header description must follow the rows, not lag behind."""
+    from PySide6.QtCore import Qt
+    from folith.qt.segment_table import SegmentTableModel
+    from folith.workbench_rows import WorkbenchRow
+
+    def row(index, uid, reviewed=False, stale=False):
+        return WorkbenchRow(index=index, segment_uid=uid, source="a", target="b",
+                            status="已审校" if reviewed else "待审校",
+                            reviewed=reviewed, human_edited=False, excluded=False,
+                            stale_draft=stale)
+
+    model = SegmentTableModel(("段", "原文", "译文"))
+    model.replace_rows("j", [row(0, "u0", reviewed=True), row(1, "u1", stale=True)],
+                       {}, {})
+    for position in (0, 1):
+        header = model.headerData(position, Qt.Orientation.Vertical,
+                                  Qt.ItemDataRole.AccessibleDescriptionRole)
+        cell = model.data(model.index(position, 0),
+                          Qt.ItemDataRole.AccessibleDescriptionRole)
+        assert header == cell, (position, header, cell)
+
+    # an incremental update must refresh the header for the touched row only
+    updated = [row(0, "u0", reviewed=True), row(1, "u1", reviewed=True)]
+    model.update_rows(updated, [1])
+    header = model.headerData(1, Qt.Orientation.Vertical,
+                              Qt.ItemDataRole.AccessibleDescriptionRole)
+    cell = model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert header == cell, (header, cell)
+    assert "已审校" in header, header

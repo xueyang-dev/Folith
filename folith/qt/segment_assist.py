@@ -213,7 +213,6 @@ class TermChip(QFrame):
     def __init__(self, term: dict, count: int | None, parent: QWidget | None = None,
                  *, editable: bool = True) -> None:
         super().__init__(parent)
-        self.term = dict(term)
         self.setObjectName("termChip")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -221,48 +220,87 @@ class TermChip(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)
         self.setProperty("active", "false")
-        target = str(term.get("target") or "")
-        source = QLabel(str(term.get("source") or ""))
-        source.setObjectName("termSource")
-        arrow = QLabel("→")
-        arrow.setObjectName("termArrow")
-        preferred = QLabel(target or "—")
-        preferred.setObjectName("termTarget")
-        self.count_label = QLabel(i18n.tr('本文 {v0} 处', v0=count) if count else "", self)
+        # #761: two rows.  A single row had to fit source, arrow, target, count and
+        # two buttons; a 30-character term was hard-cut mid-glyph (QSizePolicy
+        # Ignored, no eliding).  Row 1 is the pair, row 2 is the count and the
+        # actions, so the text gets the full width and elides with an ellipsis.
+        self.source_label = style_module.ElideLabel()
+        self.source_label.setObjectName("termSource")
+        self.arrow_label = QLabel("→")
+        self.arrow_label.setObjectName("termArrow")
+        self.target_label = style_module.ElideLabel()
+        self.target_label.setObjectName("termTarget")
+        self.count_label = QLabel(self)
         self.count_label.setObjectName("termCount")
-        self.count_label.setVisible(bool(count))
         self.insert_button = QToolButton()
         self.insert_button.setObjectName("termInsert")
         self.insert_button.setText("↵")
-        self.insert_button.setToolTip(i18n.tr('插入「{v0}」到译文光标处（{v1}点击术语也可以）', v0=target, v1=platform_ui.modifier_text(Qt.KeyboardModifier.AltModifier)))
         self.insert_button.setAccessibleName(i18n.tr('插入译名'))
-        self.insert_button.setEnabled(bool(target) and target != "—")
-        self.insert_button.clicked.connect(lambda: self.insertRequested.emit(target))
+        self.insert_button.clicked.connect(
+            lambda: self.insertRequested.emit(str(self.term.get("target") or "")))
         self.edit_button = QToolButton(self)
         self.edit_button.setObjectName("termEdit")
         self.edit_button.setText("✎")
         self.edit_button.setToolTip(i18n.tr('编辑这条术语：改首选译名、禁用译名或状态'))
         self.edit_button.setAccessibleName(i18n.tr('编辑术语'))
-        self.edit_button.setVisible(bool(editable))
         self.edit_button.clicked.connect(lambda: self.editRequested.emit(self.term))
-        for label in (source, arrow, preferred, self.count_label):
+        for label in (self.source_label, self.arrow_label, self.target_label,
+                      self.count_label):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(theme_module.SPACE["sm"], 3, 3, 3)
-        row.setSpacing(theme_module.SPACE["xs"])
-        row.addWidget(source)
-        row.addWidget(arrow)
-        row.addWidget(preferred)
-        row.addStretch(1)
-        row.addWidget(self.count_label)
-        row.addWidget(self.edit_button)
-        row.addWidget(self.insert_button)
+
+        pair_row = QHBoxLayout()
+        pair_row.setContentsMargins(0, 0, 0, 0)
+        pair_row.setSpacing(theme_module.SPACE["xs"])
+        pair_row.addWidget(self.source_label, 1)
+        pair_row.addWidget(self.arrow_label, 0)
+        pair_row.addWidget(self.target_label, 1)
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(theme_module.SPACE["xs"])
+        action_row.addWidget(self.count_label, 0)
+        action_row.addStretch(1)
+        action_row.addWidget(self.edit_button, 0)
+        action_row.addWidget(self.insert_button, 0)
+        outer = QVBoxLayout()
+        outer.setContentsMargins(theme_module.SPACE["sm"], 4, 4, 4)
+        outer.setSpacing(2)
+        # Attach before filling (scripts/check_qt_layout_order.py): the sub-layouts
+        # exist before anything is added to them.
+        outer.addLayout(pair_row)
+        outer.addLayout(action_row)
+        self.setLayout(outer)
         self.setToolTip(i18n.tr('点击：在全文中定位这个术语；悬停：在本段里标出它'))
-        self.setAccessibleName(f"{term.get('source')} → {target}")
+        self.update_term(term, count, editable=editable)
+
+    def update_term(self, term: dict, count: int | None, *, editable: bool) -> None:
+        self.term = dict(term)
+        source = str(term.get("source") or "")
+        target = str(term.get("target") or "")
+        self.source_label.setText(source)
+        self.target_label.setText(target or "—")
+        self.set_count(count)
+        # #761: in RTL the pair reads right-to-left, so the arrow must point left.
+        self.arrow_label.setText("←" if self.isRightToLeft() else "→")
+        pair = f"{source} → {target or '—'}"
+        self.setAccessibleName(pair)
+        self.source_label.setAccessibleName(source)
+        self.target_label.setAccessibleName(target or '—')
+        self.insert_button.setEnabled(bool(target) and target != "—")
+        self.insert_button.setToolTip(i18n.tr(
+            '插入「{v0}」到译文光标处（{v1}点击术语也可以）', v0=target,
+            v1=platform_ui.modifier_text(Qt.KeyboardModifier.AltModifier)))
+        self.edit_button.setVisible(editable)
+        self.setAccessibleName(f"{source} → {target}")
+
+    def set_count(self, count: int | None) -> None:
+        self.count_label.setText(i18n.tr('本文 {v0} 处', v0=count) if count else "")
+        self.count_label.setVisible(bool(count))
 
     def set_active(self, active: bool) -> None:
-        self.setProperty("active", "true" if active else "false")
-        style_module.repolish(self)
+        value = "true" if active else "false"
+        if self.property("active") != value:
+            self.setProperty("active", value)
+            style_module.repolish(self)
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self.hovered.emit(self.term)
@@ -305,44 +343,53 @@ class TermList(QWidget):
         self.buttons: list[TermChip] = []
         self.terms: list[dict] = []
         self._key = None
-        self._editable = True
+        self._slots: list[tuple[TermChip, QLabel, QLabel]] = []
+        self._empty = _wrapped(i18n.tr('本段没有命中术语。'), "hint")
+        self._layout.addWidget(self._empty)
 
     def set_terms(self, terms: list[dict], counts: dict | None = None,
                   *, editable: bool = True) -> None:
         terms = [dict(term) for term in terms or []]
         counts = counts or {}
-        # 每秒的轮询都会用同样的术语再调一次：内容没变就什么都不做。以前每次都拆掉重建
-        # 所有术语条，整个检查器重新排版、整窗重绘——后台的 Folith 在台前调度和菜单栏里
-        # 一直闪（2026-10-16 试用反馈）。
-        key = repr((terms, sorted((str(k), repr(v)) for k, v in counts.items()
-                                  if any(str(t.get("source") or "") == str(k) for t in terms)),
-                   editable))
+        key = (terms, editable)
         if key == self._key:
+            self.set_counts(counts)
             return
         self._key = key
-        self._editable = editable
-        _clear(self._layout)
-        self.buttons = []
         self.terms = terms
-        if not self.terms:
-            self._layout.addWidget(_wrapped(i18n.tr('本段没有命中术语。'), "hint"))
-            return
-        for term in self.terms:
-            chip = TermChip(term, counts.get(str(term.get("source") or "")),
-                            editable=editable)
-            chip.insertRequested.connect(self.insertRequested.emit)
-            chip.hovered.connect(self.hovered.emit)
-            chip.activated.connect(self.activated.emit)
-            chip.editRequested.connect(self.editRequested.emit)
-            self._layout.addWidget(chip)
-            self.buttons.append(chip)
-            for hit in term.get("forbidden_hits") or []:
-                self._layout.addWidget(
-                    _wrapped(i18n.tr('译文用了禁用译名「{v0}」', v0=hit), "forbiddenTerm"))
-            if term.get("missing_preferred"):
-                self._layout.addWidget(
-                    _wrapped(i18n.tr('译文里没有用首选译名「{v0}」', v0=term.get("target")),
-                             "termMissing"))
+        self._empty.setVisible(not terms)
+        for position, term in enumerate(terms):
+            count = counts.get(str(term.get("source") or ""))
+            if position == len(self._slots):
+                chip = TermChip(term, count, editable=editable)
+                chip.insertRequested.connect(self.insertRequested.emit)
+                chip.hovered.connect(self.hovered.emit)
+                chip.activated.connect(self.activated.emit)
+                chip.editRequested.connect(self.editRequested.emit)
+                forbidden = _wrapped("", "forbiddenTerm")
+                missing = _wrapped("", "termMissing")
+                for widget in (chip, forbidden, missing):
+                    self._layout.addWidget(widget)
+                self._slots.append((chip, forbidden, missing))
+            else:
+                chip, forbidden, missing = self._slots[position]
+                chip.update_term(term, count, editable=editable)
+            chip.show()
+            hits = term.get("forbidden_hits") or []
+            forbidden.setText("\n".join(
+                i18n.tr('译文用了禁用译名「{v0}」', v0=hit) for hit in hits))
+            forbidden.setVisible(bool(hits))
+            missing.setText(i18n.tr('译文里没有用首选译名「{v0}」', v0=term.get("target"))
+                            if term.get("missing_preferred") else "")
+            missing.setVisible(bool(term.get("missing_preferred")))
+        for slot in self._slots[len(terms):]:
+            for widget in slot:
+                widget.hide()
+        self.buttons = [chip for chip, _, _ in self._slots[:len(terms)]]
+
+    def set_counts(self, counts: dict) -> None:
+        for chip in self.buttons:
+            chip.set_count(counts.get(str(chip.term.get("source") or "")))
 
     def set_active(self, source: str) -> None:
         for chip in self.buttons:
@@ -625,6 +672,125 @@ class CandidateBox(QWidget):
         self.setVisible(False)
 
 
+class TMCandidateBox(QWidget):
+    """本段的翻译记忆候选卡片：分数、匹配类型、来源、上下文冲突与一键插入。
+
+    只读提示，不写正文真值：插入只改编辑框草稿，保存仍走现有编辑/保存路径。
+    """
+
+    insertRequested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[dict] = []
+        self._key = None
+        self.label = style_module.SectionLabel(i18n.tr('翻译记忆'))
+        self.empty_label = _wrapped(i18n.tr('暂无匹配的翻译记忆'), "hint")
+        self.error_label = _wrapped(i18n.tr('翻译记忆暂不可用'), "hint")
+        self.error_label.setVisible(False)
+        self.truncated_label = _wrapped(i18n.tr('部分检索：候选可能不完整'), "hint")
+        self.truncated_label.setVisible(False)
+        self._cards_layout = QVBoxLayout()
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._cards_layout.setSpacing(theme_module.SPACE["xs"])
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme_module.SPACE["xs"])
+        layout.addWidget(self.label)
+        layout.addWidget(self.empty_label)
+        layout.addWidget(self.error_label)
+        layout.addWidget(self.truncated_label)
+        layout.addLayout(self._cards_layout)
+
+    def _card_key(self, items: list[dict], truncated: bool) -> str:
+        return repr(([
+            (item.get("score"), item.get("kind"), item.get("target"),
+             item.get("context_conflict"), item.get("provenance"))
+            for item in items or ()
+        ], truncated))
+
+    def set_candidates(self, items: list[dict], *, error: bool = False,
+                       truncated: bool = False) -> None:
+        """Replace the cards; identical content is not rebuilt (no flicker)."""
+        items = list(items or [])
+        key = self._card_key(items, truncated)
+        if not error and key == self._key:
+            return
+        self._key = key
+        _clear(self._cards_layout)
+        self._items = items
+        self.error_label.setVisible(error)
+        self.empty_label.setVisible(not error and not items)
+        self.truncated_label.setVisible(not error and bool(truncated))
+        if error or not items:
+            return
+        for candidate in items:
+            self._add_card(candidate)
+
+    def _add_card(self, candidate: dict) -> None:
+        card = QFrame()
+        card.setObjectName("tmCandidateCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        body = QVBoxLayout(card)
+        body.setContentsMargins(theme_module.SPACE["sm"], theme_module.SPACE["xs"],
+                                theme_module.SPACE["sm"], theme_module.SPACE["xs"])
+        body.setSpacing(theme_module.SPACE["xs"])
+        head = QHBoxLayout()
+        body.addLayout(head)
+        head.setSpacing(theme_module.SPACE["xs"])
+        score = int(candidate.get("score") or 0)
+        head.addWidget(style_module.Chip(
+            f"{score}%", "ok" if score >= 100 else "warn" if score >= 85 else "info"))
+        kind = {"exact": '精确匹配', "normalized": '排版归一',
+                "fuzzy": '模糊匹配'}.get(str(candidate.get("kind") or ""))
+        if kind:
+            kind_label = QLabel(i18n.tr(kind))
+            kind_label.setObjectName("hint")
+            head.addWidget(kind_label)
+        raw_provenance = str(candidate.get("provenance") or "")
+        provenance = (i18n.tr("导入") if raw_provenance in
+                      ("tmx_import", "imported", "tmx", "xliff") else
+                      raw_provenance or i18n.tr("项目 TM"))
+        prov_label = QLabel("· " + provenance)
+        prov_label.setObjectName("hint")
+        head.addWidget(prov_label)
+        head.addStretch(1)
+        target_text = str(candidate.get("target") or "")
+        insert_button = QToolButton()
+        insert_button.setObjectName("termInsert")
+        insert_button.setText(i18n.tr('插入'))
+        shortcut_text = platform_ui.shortcut_text("tm_insert")
+        insert_button.setToolTip(
+            i18n.tr('插入此建议到译文编辑框（{v0}）', v0=shortcut_text))
+        insert_button.clicked.connect(
+            lambda _checked=False, text=target_text: self.insertRequested.emit(text))
+        head.addWidget(insert_button)
+        if candidate.get("context_conflict"):
+            warning = QHBoxLayout()
+            body.addLayout(warning)
+            warning.setSpacing(theme_module.SPACE["xs"])
+            warning.addWidget(icons.IconLabel("alert", 14, "warning"), 0,
+                              Qt.AlignmentFlag.AlignTop)
+            warning_label = _wrapped(i18n.tr('上下文不符，请人工确认'), "hint")
+            warning.addWidget(warning_label, 1)
+        body.addWidget(_wrapped(target_text, "candidateText"))
+        self._cards_layout.addWidget(card)
+
+    def top_candidate_target(self) -> str:
+        return str(self._items[0].get("target") or "") if self._items else ""
+
+    def candidates(self) -> list[dict]:
+        return list(self._items)
+
+    def reset(self) -> None:
+        self._key = None
+        self._items = []
+        _clear(self._cards_layout)
+        self.empty_label.setVisible(True)
+        self.error_label.setVisible(False)
+        self.truncated_label.setVisible(False)
+
+
 class NoteBox(QWidget):
     """段落批注：留给自己或审校的一句话。不是译文，不进交付，不影响审校。"""
 
@@ -662,10 +828,15 @@ class NoteBox(QWidget):
         stamp = str(note.get("updated_at") or "")[:16].replace("T", " ")
         self.meta.setText(i18n.tr('更新于 {v0}', v0=stamp) if stamp else "")
         self.save_button.setEnabled(False)
+        self.save_button.setVisible(bool(self._saved))
 
     def _changed(self) -> None:
-        self.save_button.setEnabled(self.edit.toPlainText().strip() != self._saved.strip())
+        dirty = self.edit.toPlainText().strip() != self._saved.strip()
+        self.save_button.setEnabled(dirty)
+        # #765: with no note and no edit there is nothing to save, and a disabled
+        # button's grey text was barely readable — hide it until it can do work.
+        self.save_button.setVisible(dirty or bool(self._saved))
 
 
 __all__ = ["AskAgentBox", "AttentionList", "CandidateBox", "ContextView",
-           "NoteBox", "TermList"]
+           "NoteBox", "TMCandidateBox", "TermList"]

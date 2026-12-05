@@ -20,6 +20,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 import core
 from folith import entity_registry, knowledge
 
@@ -137,6 +139,18 @@ def test_should_run_reasons_are_explicit():
     assert knowledge.should_run_knowledge_feedback(
         batch_index=5, batch_count=8, interval=4, accepted_count=1,
         force_every_batch=True) == (True, "mandatory")
+
+
+@pytest.mark.parametrize(("source", "known"), [
+    ("小说《三体》获得了雨果奖。", "三体"),
+    ("論文は「東京大学」で発表された。", "東京大学"),
+    ("연구 결과를 서울대학교에서 발표했다.", "서울대학교"),
+    ("نشرت شركة أرامكو تقريرها السنوي.", "شركة أرامكو"),
+])
+def test_non_latin_entities_trigger_off_checkpoint_until_they_are_known(source, known):
+    batch = dict(batch_index=1, batch_count=8, sources=[source], accepted_count=1)
+    assert knowledge.should_run_knowledge_feedback(**batch) == (True, "new_named_entity")
+    assert knowledge.should_run_knowledge_feedback(**batch, known_forms=[known]) == (False, "no_signal")
 
 
 # ---------------------------------------------------------------------------

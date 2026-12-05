@@ -750,7 +750,8 @@ def delivery_snapshot_status(job_id, state=None):
     latest = _snapshots.latest_snapshot(_c.job_dir(job_id))
     if latest is None:
         return {"latest": None, "current": False, "diverged": False, "integrity": False}
-    state = state if state is not None else _c.load_job_state(job_id)
+    state = (_c._job_repo.materialize_layout(job_id, state) if state is not None
+             else _c.load_job_state(job_id))
     matches = _snapshots.state_matches_identity(
         state or {}, latest.get("translation_state_identity"))
     integrity = delivery_snapshot_assets_intact(job_id, latest["snapshot_version"])

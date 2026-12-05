@@ -45,10 +45,22 @@ on:
     # flake or an environment drift is seen before it blocks a release.
     - cron: "10 3 * * *"
   workflow_dispatch:
+    inputs:
+      windows_parallel:
+        description: "Windows 全量用 4 进程并行（G-10 试跑开关；默认串行）"
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
   contents: read
+
+# B-131 (#507) 的 journal 状态机属性测试：PR 档 16 seed × 10 步，只有每晚
+# schedule 才放大到 100 × 30。空值会走测试里的 `_env_count` 默认分支，所以
+# push / workflow_dispatch / workflow_call 都保持 PR 规模（不设非空值）。
+env:
+  FOLITH_STATE_MACHINE_SEEDS: ${{ github.event_name == 'schedule' && '100' || '' }}
+  FOLITH_STATE_MACHINE_STEPS: ${{ github.event_name == 'schedule' && '30' || '' }}
 
 # push 按 ref + event 分组、只保留最新一次；schedule / workflow_call /
 # workflow_dispatch 各自成组且 cancel-in-progress 为 false，彼此不会互相取消。
@@ -60,7 +72,7 @@ jobs:
   linux:
     name: pytest (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90  # 2026-12-05 止损：runner 偏慢时 3.10/3.11 撞 60 min；根治见 H-7（分片），稳定后收回
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +91,22 @@ jobs:
           python -c "import folith.academic_writer, folith.compliance, folith.thesis_constraints"
       - name: Check complete UI catalogs
         run: python scripts/check_ui_locales.py
+      - name: Report the state-machine sample size
+        # One summary is enough; all three Linux jobs run the same sample.
+        if: matrix.python-version == '3.11'
+        run: |
+          SEEDS="${FOLITH_STATE_MACHINE_SEEDS:-16}"
+          STEPS="${FOLITH_STATE_MACHINE_STEPS:-10}"
+          echo "state-machine: seeds=${SEEDS} steps=${STEPS} (event=${{ github.event_name }})"
+          {
+            echo "### B-131 state-machine sample"
+            echo ""
+            echo "- event: ${{ github.event_name }}"
+            echo "- seeds: **${SEEDS}**"
+            echo "- steps: **${STEPS}**"
+            echo ""
+            echo "Nightly schedule: 100 × 30. Every other event keeps the PR size (16 × 10)."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run the complete regression
         # 已知 flake 在 tests/flaky_watch.txt 里（G-8）：门禁跑剩下的部分，
         # 它们由下面的 flaky-watch job 单独跑、照常可见但不挡门。
@@ -137,6 +165,56 @@ jobs:
           path: |
             .regression-logs/
             release-regression-windows.tsv
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  windows-parallel:
+    name: pytest (Windows, 4 processes, trial switch)
+    # G-10：并行版先只作为手动开关存在。只有同一个提交上并行跑出两次全绿，才允许把
+    # 上面的 windows job 切成并行（一行改动）。默认关：main 的行为不变。
+    if: ${{ inputs.windows_parallel }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[test]" PySide6==6.11.2
+      - name: Install the OCR engine and ripgrep used by the test suite
+        run: choco install tesseract ripgrep --no-progress -y
+      - name: Configure fonts for the Qt offscreen backend
+        shell: pwsh
+        run: |
+          $fontDir = Join-Path $env:SystemRoot 'Fonts'
+          "QT_QPA_FONTDIR=$fontDir" >> $env:GITHUB_ENV
+          $env:QT_QPA_FONTDIR = $fontDir
+          python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); assert QFontDatabase.families(), 'Qt offscreen found no fonts'"
+      - name: Run the complete Windows regression in parallel
+        # --isolate-qsettings：每个测试进程一个私有 FOLITH_QT_SETTINGS_DIR
+        # （产品里唯一构造 QSettings 的入口认它）+ HOME/USERPROFILE/APPDATA/TEMP 重定向。
+        # 实测（G-10，同一提交）：串行 64m25s / 72m50s → 并行 32m46s / 44m30s，
+        # 两次都 7160 用例全绿。qt_client_window_test.py 在 4 进程下仍是长尾（一次
+        # 1477s），--file-timeout 2400 兜住；额外加 --split 切片没有再变快
+        # （33m30s / 41m50s），所以这里保持最简单的命令。
+        run: |
+          python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 \
+            --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
+      - name: Upload regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-windows-parallel
+          path: |
+            .regression-logs/
+            release-regression-windows-parallel.tsv
           include-hidden-files: true
           if-no-files-found: ignore
 

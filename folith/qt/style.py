@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
@@ -32,6 +34,37 @@ CHIP_TONES = {
     "violet": ("info-soft", "info"),
     "pdf": ("danger-soft", "danger"),
 }
+
+#: 格式标签的语义色调：**唯一来源**（交付面板的文件标签与准备页的矩阵/芯片共用）。
+#: QSS 里按 ``formatBadge[format="<tone>"]`` 取底色，另见 ``delivery_summary``。
+FORMAT_TONES: dict[str, str] = {
+    "DOCX": "accent",     # 蓝
+    "PDF": "danger",      # 红
+    "EPUB": "info",       # 冷色（现调色板没有青色 token，见 #759 的说明）
+    "XLSX": "success",    # 绿
+    "TBX": "info",        # 紫（info 的紫罗兰）
+    "TMX": "accent",      # 蓝
+    "JSON": "warning",    # 橙
+    "JSONL": "warning",   # 橙
+    "CSV": "success", "ZIP": "muted", "MD": "muted",
+}
+
+
+def format_tone(name: str) -> str:
+    """格式名 -> 语义色调；未知格式用 muted。"""
+    return FORMAT_TONES.get(str(name or "").strip().upper(), "muted")
+
+
+def format_badge(text: str = "", parent=None) -> "QLabel":
+    """格式标签（DOCX / PDF / EPUB / XLSX…）：唯一的外观来源，颜色按格式取。"""
+    from PySide6.QtWidgets import QLabel
+
+    label = QLabel(str(text or "").upper(), parent)
+    label.setObjectName("formatBadge")
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setProperty("format", format_tone(text))
+    return label
+
 
 #: 原外观页主题预览色卡的几何（px，色卡已不用，QSS 仍引用）。QSS 与它
 #: 共用这一份真值：2×pad + 色块 + 间隙 + 主题名行高 + 2×2px 边框 = 卡片高度，
@@ -79,7 +112,7 @@ def _night_surface_rules(t: dict) -> str:
 /* ================= 夜间：去盒子（只换材质，不动结构） ================= */
 /* 表格 / 列表 / 树：不再是"页面里的一张深蓝色卡片"，而是页面本身 +
    表头的一条底线。行背景透明，选区由 accent 低透明度渍表达。 */
-QTableWidget, QListWidget, QTreeWidget {{
+QTableWidget, QListWidget, QTreeWidget, QTableView#segmentGrid {{
     background: transparent;
     border: none;
     border-radius: 0;
@@ -98,17 +131,17 @@ QPushButton:hover {{ background: {t['bg-surface-raised']}; }}
    还抢眼。这里只留 ``selection-background-color`` 那一层：token 是多少就渲染多少
    （``#2e3546``）。自绘的委托不调 ``super().paint()``、自己铺一次，本来就只有一层，
    实测不受这条影响。 */
-QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
+QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selected, QTableView#segmentGrid::item:selected {{
     background: transparent;
 }}
-QTableWidget, QListWidget, QTreeWidget {{
+QTableWidget, QListWidget, QTreeWidget, QTableView#segmentGrid {{
     selection-background-color: {t['bg-selected']};
 }}
 /* 悬停：``::item:hover`` 是**格**级选择器 —— 实测鼠标停在"状态"列上时，只有那一格
    铺了底色，整行其余部分是空的，看起来像一格误亮。macOS 列表的悬停是**行**级的，
    所以夜间交给 :class:`RowDelegate` 自己按行铺（它知道当前悬停的是哪一行），
    这里把格级的那层关掉，避免同一格叠两层。 */
-QTableWidget::item:hover, QListWidget::item:hover, QTreeWidget::item:hover {{
+QTableWidget::item:hover, QListWidget::item:hover, QTreeWidget::item:hover, QTableView#segmentGrid::item:hover {{
     background: transparent;
 }}
 """
@@ -355,6 +388,7 @@ QLabel#formatBadge[format="success"] {{ background: {t['success-soft']}; color: 
 QLabel#formatBadge[format="warning"] {{ background: {t['warning-soft']}; color: {t['warning']}; }}
 QLabel#formatBadge[format="info"] {{ background: {t['info-soft']}; color: {t['info']}; }}
 QLabel#formatBadge[format="muted"] {{ background: {t['bg-surface-sunken']}; color: {t['text-secondary']}; }}
+QLabel#formatBadge[format="danger"] {{ background: {t['danger-soft']}; color: {t['danger']}; }}
 /* 文件行：只有悬停才浮一点底色；行与行之间是一条发丝线，不是独立卡片。 */
 QFrame#deliveryFileRow {{ background: transparent; border: none;
     border-radius: {r['sm']}px; }}
@@ -404,7 +438,7 @@ QFrame#gridCard {{
     background: transparent; border: none;
 }}
 /* 卡片上的表格：表格与表头都透明，只留表头下的一条发丝线（面由卡片给）。 */
-QFrame#gridCard QTableWidget {{ background: transparent; border: none; border-radius: 0; }}
+QFrame#gridCard QTableWidget, QFrame#gridCard QTableView#segmentGrid {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#gridCard QHeaderView::section {{ background: transparent; }}
 /* 卡片内的分区（事实列表、编辑器外壳） */
 QFrame#sunken, QWidget#sunken {{
@@ -709,7 +743,9 @@ QListWidget#reviewQueue {{ background: transparent; border: none;
 QListWidget#reviewQueue::item {{ border-radius: 0; padding: 4px 12px; }}
 QListWidget#reviewQueue::item:selected {{ background: {t['qa-selected']};
     color: {t['text-primary']}; }}
-QListWidget#reviewQueue:focus {{ border: 1px solid {t['qa-focus']}; }}
+/* #767：整列都套一圈粗蓝框，会让人以为"整列被选中"。焦点提示保留，但只在
+   列表本身需要键盘焦点时才用一条浅色内描边，选中行的高亮仍然是主角。 */
+QListWidget#reviewQueue:focus {{ border: 1px solid {t['qa-hover']}; }}
 /* 决策工作台：分组标题是一行轻量的分节标题，不是一排大按钮——扁平、左对齐、
    只在悬停时给极浅底色，让左栏读起来像一份队列而不是一排控件。 */
 QPushButton#reviewGroupHeader {{
@@ -777,7 +813,7 @@ QPlainTextEdit#inlineSource {{
    ``theme.reading_font_stack``）——西文、中文、阿拉伯文都要有字可用。
    行距不在这里：Qt 的 QSS 没有 line-height，块级行距由
    :func:`reading_line_height` / :func:`set_reading_line_height` 交给绘制方。 */
-QTableWidget#segmentGrid, QPlainTextEdit#inlineSource, QPlainTextEdit#targetEdit {{
+QTableView#segmentGrid, QPlainTextEdit#inlineSource, QPlainTextEdit#targetEdit {{
     font-size: {f['reading']}px;{reading_family}
 }}
 QPlainTextEdit#inlineSource:focus {{ border: none; }}
@@ -790,16 +826,27 @@ QFrame#termChip {{
 QFrame#termChip:hover, QFrame#termChip:focus {{ border-color: {t['accent-border']}; }}
 QFrame#termChip[active="true"] {{ border-color: {t['accent']}; background: {t['accent-soft-hover']}; }}
 QFrame#termChip QLabel {{ background: transparent; }}
+QFrame#tmCandidateCard {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['sm']}px;
+}}
+QLabel#candidateText {{ color: {t['text-primary']}; }}
 QLabel#termSource {{ color: {t['text-primary']}; }}
 QLabel#termArrow {{ color: {t['text-muted']}; }}
 QLabel#termTarget {{ color: {t['text-primary']}; font-weight: 600; }}
 QLabel#termCount {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-QToolButton#termInsert {{
+/* #761: 编辑与插入是同一类轻量图标按钮，尺寸、底色、边框、hover 完全一致；
+   以前 #termEdit 没有规则，落回 QToolButton 默认样式，于是留下灰底边框。 */
+QToolButton#termEdit, QToolButton#termInsert {{
     background: transparent; border: none; border-radius: {r['sm']}px;
     color: {t['accent']}; font-weight: 700; min-width: 22px; min-height: 20px; padding: 0;
 }}
-QToolButton#termInsert:hover {{ background: {t['bg-hover']}; }}
-QToolButton#termInsert:disabled {{ color: {t['text-muted']}; }}
+QToolButton#termEdit:hover, QToolButton#termInsert:hover {{
+    background: {t['bg-hover']};
+}}
+QToolButton#termEdit:disabled, QToolButton#termInsert:disabled {{
+    color: {t['text-muted']};
+}}
 QLabel#termMissing {{ color: {t['warning']}; font-size: {f['caption']}px; }}
 /* 全文定位条：「Pixie · 第 3 / 12 处 ↑ ↓ ✕」 */
 QFrame#termFocusBar {{
@@ -947,13 +994,16 @@ QPushButton#segment:checked {{
    整排按钮读起来像"已禁用"（F7，2026-11-04 审查）。
    禁用态**去掉填充**：可点的是"浮起的一小块面"，不可点的只剩灰字，
    轻重顺序与可点性一致（审查 F7 的另一半：禁用按钮不该比可用按钮重）。 */
+/* #765: secondary toolbar buttons are ghost buttons — no standing border, the
+   底色 only appears on hover / press / open / active.  A row of identical
+   outlined capsules gave every control the same weight. */
 QToolButton#toolbarButton {{
-    background: {t['control-bg']}; border: 1px solid {t['border-hairline']};
+    background: transparent; border: 1px solid transparent;
     border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
     min-height: {box('sm', pad_y=sp['xxs']) + 2}px;
     color: {t['text-secondary']}; font-weight: 500;
 }}
-QToolButton#toolbarButton:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; }}
+QToolButton#toolbarButton:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; border-color: transparent; }}
 QToolButton#toolbarButton:pressed, QToolButton#toolbarButton:open {{ background: {t['bg-selected']}; }}
 QToolButton#toolbarButton:focus {{ border-color: {t['focus-ring']}; }}
 QToolButton#toolbarButton:disabled {{
@@ -963,6 +1013,27 @@ QToolButton#toolbarButton[active="true"] {{
     background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600;
 }}
 QToolButton#toolbarButton::menu-indicator {{ image: none; width: 0px; }}
+/* #764：选中段滚出可视区时的回跳提示。浮在表格上方的一条轻提示，不是常驻栏。 */
+QPushButton#segmentOffscreenHint {{
+    background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
+    border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
+    color: {t['accent']}; font-weight: 600;
+}}
+QPushButton#segmentOffscreenHint:hover {{
+    background: {t['accent-soft-hover']}; border-color: {t['accent']};
+}}
+
+/* #765: 段落操作末端的「更多」must look like the buttons beside it, not bare text. */
+/* #765: 更多 sits in the same row as the outlined secondary buttons, so it
+   takes the same outlined capsule instead of bare blue text. */
+QToolButton#segmentMore {{
+    background: {t['control-bg']}; border: 1px solid {t['border-hairline']};
+    border-radius: {r['md']}px; padding: {sp['xxs'] + 2}px {sp['md']}px;
+    color: {t['text-secondary']}; font-weight: 500;
+}}
+QToolButton#segmentMore:hover {{ color: {t['text-primary']}; background: {t['bg-hover']}; }}
+QToolButton#segmentMore:pressed, QToolButton#segmentMore:open {{ background: {t['bg-selected']}; }}
+QToolButton#segmentMore::menu-indicator {{ image: none; width: 0px; }}
 QToolButton#toolbarButton:checked {{ background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600; }}
 
 /* ================= 翻译模式选项（译前准备 Level 1） =================
@@ -1156,7 +1227,7 @@ QGroupBox {{
 QGroupBox::title {{ subcontrol-origin: margin; left: {sp['sm']}px; padding: 0 {sp['xs']}px; color: {t['text-secondary']}; }}
 
 /* ================= 列表 / 表格 ================= */
-QListWidget, QTableWidget, QTreeWidget {{
+QListWidget, QTableWidget, QTreeWidget, QTableView#segmentGrid {{
     background: {t['bg-surface']};
     border: 1px solid {t['border-hairline']};
     border-radius: {r['md']}px;
@@ -1165,13 +1236,13 @@ QListWidget, QTableWidget, QTreeWidget {{
     alternate-background-color: {t['bg-surface-subtle']};
 }}
 QListWidget::item {{ padding: {sp['xs']}px {sp['sm']}px; border-radius: {r['sm']}px; }}
-QListWidget::item:hover, QTableWidget::item:hover {{ background: {t['bg-hover']}; }}
-QListWidget::item:selected, QTableWidget::item:selected {{
+QListWidget::item:hover, QTableWidget::item:hover, QTableView#segmentGrid::item:hover {{ background: {t['bg-hover']}; }}
+QListWidget::item:selected, QTableWidget::item:selected, QTableView#segmentGrid::item:selected {{
     background: {t['bg-selected']};
     color: {t['text-primary']};
 }}
-QTableWidget::item {{ padding: {sp['sm']}px {sp['sm']}px; border: none; }}
-QTableWidget {{ selection-background-color: {t['bg-selected']}; }}
+QTableWidget::item, QTableView#segmentGrid::item {{ padding: {sp['sm']}px {sp['sm']}px; border: none; }}
+QTableWidget, QTableView#segmentGrid {{ selection-background-color: {t['bg-selected']}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
     background: {t['bg-surface-subtle']};
@@ -1340,8 +1411,8 @@ QFrame#sectionHeader {{
 }}
 QFrame#sectionCard QWidget#pageCanvas {{ background: transparent; }}
 QFrame#plainSection, QFrame#plainSection QFrame#sectionHeader {{ background: transparent; border: none; }}
-QFrame#plainSection QTableWidget {{ background: {t['bg-surface']}; border: none; border-radius: {r['md']}px; }}
-QFrame#sectionCard QTableWidget {{
+QFrame#plainSection QTableWidget, QFrame#plainSection QTableView#segmentGrid {{ background: {t['bg-surface']}; border: none; border-radius: {r['md']}px; }}
+QFrame#sectionCard QTableWidget, QFrame#sectionCard QTableView#segmentGrid {{
     border: none; border-radius: 0; background: transparent;
 }}
 
@@ -2849,6 +2920,8 @@ class RowDelegate(QStyledItemDelegate):
         #: 阅读行距（F6）：按 ``reading_line_height`` 排单元格文字。默认关闭——
         #: 只有段落网格需要"书"的排版，其余表格（任务库、术语、交付清单）保持原样。
         self.reading_text = bool(reading_text)
+        self._reading_layouts: OrderedDict = OrderedDict()
+        self._reading_layout_theme = None
         #: 最近一次绘制用的排版与文字区：术语高亮（term_highlight.text_rects）拿它取位置，
         #: 保证荧光笔和字是同一份 layout，不再另建一份去估。
         self.painted_layout = None
@@ -2866,8 +2939,13 @@ class RowDelegate(QStyledItemDelegate):
         """开/关阅读行距排版（F6）。开之前请确认行高测量也按同一口径
         （:func:`reading_text_height`），否则多出来的行会被裁掉。"""
         self.reading_text = bool(enabled)
+        self.clear_reading_layouts()
         if self._view is not None:
             self._view.viewport().update()
+
+    def clear_reading_layouts(self) -> None:
+        self._reading_layouts.clear()
+        self.painted_layout = None
 
     def _remember_hover_row(self, index) -> None:
         self._set_hover_row(index.row())
@@ -2914,8 +2992,23 @@ class RowDelegate(QStyledItemDelegate):
         super().paint(painter, background, self._empty_index())
 
         text_rect = item_text_rect(styled, styled.widget)
-        layout = reading_layout(text, styled.font, text_rect.width(),
-                                reading_line_height(text), styled.direction)
+        appearance = (current_theme(), theme_module.accent())
+        if self._reading_layout_theme != appearance:
+            self.clear_reading_layouts()
+            self._reading_layout_theme = appearance
+        width = text_rect.width()
+        ratio = reading_line_height(text)
+        device = painter.device()
+        key = (text, styled.font.key(), width, ratio, styled.direction,
+               device.logicalDpiX(), device.logicalDpiY())
+        layout = self._reading_layouts.get(key)
+        if layout is None:
+            layout = reading_layout(text, styled.font, width, ratio, styled.direction)
+            self._reading_layouts[key] = layout
+            if len(self._reading_layouts) > 256:
+                self._reading_layouts.popitem(last=False)
+        else:
+            self._reading_layouts.move_to_end(key)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setPen(styled.palette.color(

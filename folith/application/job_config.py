@@ -111,7 +111,8 @@ MAX_SOURCE_BYTES = 512 * 1024 * 1024
 JOB_CONFIG_KWARG_KEYS = frozenset({
     "provider", "api_key", "model", "translator_base_url", "reasoning_effort",
     "target_lang", "auto_term", "translation_theory", "user_glossary",
-    "style_rules", "enable_review", "enable_annotate", "enable_report",
+    "style_rules", "enable_review", "review_mode", "enable_annotate",
+    "enable_report",
     "use_tm", "enable_understanding", "enable_source_cleanup",
     "strict_terminology_governance", "segmentation_mode",
     "translation_concurrency", "batch_size", "max_batch_chars",
@@ -270,6 +271,10 @@ class JobConfig:
     user_glossary: Tuple[Any, ...] = ()
     style_rules: str = ""
     enable_review: bool = True
+    #: #650: the task's review routing.  ``""`` = "say nothing" (the runtime
+    #: keeps the task's recorded mode, which is the product default of routing
+    #: review by risk); ``"always"`` = the user turned on "review every batch".
+    review_mode: str = ""
     enable_annotate: bool = True
     enable_report: bool = False
     use_tm: bool = True
@@ -406,6 +411,12 @@ class JobConfig:
                 raise JobConfigError("user_glossary 必须是术语条目序列。")
         style_rules = _as_text(values.get("style_rules"))
         enable_review = _as_bool(values.get("enable_review"), default=True)
+        # #650: only the explicit opt-in ("always") is forwarded; anything else
+        # leaves the runtime on the task's recorded mode, which is why
+        # ``to_pipeline_kwargs`` sends ``None``.
+        review_mode = _as_text(values.get("review_mode")).strip().lower()
+        if review_mode not in {"always", "risk_selective"}:
+            review_mode = ""
         enable_annotate = _as_bool(values.get("enable_annotate"), default=True)
         enable_report = _as_bool(values.get("enable_report"), default=False)
         if state and (academic.get("artifacts")
@@ -475,6 +486,7 @@ class JobConfig:
             user_glossary=user_glossary,
             style_rules=style_rules,
             enable_review=enable_review,
+            review_mode=review_mode,
             enable_annotate=enable_annotate,
             enable_report=enable_report,
             use_tm=use_tm,
@@ -568,6 +580,9 @@ class JobConfig:
             "user_glossary": list(self.user_glossary),
             "style_rules": self.style_rules,
             "enable_review": bool(self.enable_review),
+            # ``None`` = "keep whatever the task recorded" (the risk-routed
+            # default), so an old task that never saw the toggle is unchanged.
+            "review_mode": (self.review_mode or None),
             "enable_annotate": bool(self.enable_annotate),
             "enable_report": bool(self.enable_report),
             "use_tm": bool(self.use_tm),

@@ -31,7 +31,7 @@ from PySide6.QtCore import QEvent, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QMainWindow, QStackedWidget, QWidget,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow, QStackedWidget, QWidget,
 )
 
 from folith.desktop import paths as desktop_paths
@@ -303,6 +303,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
         self.home = HomeView(self)
         self.workbench = WorkbenchView(self)
+        # #525: the panel asks an injected explainer (it never calls a model
+        # itself).  The cache is per window and dropped when the task changes.
+        from folith.qt import ai_explain as _ai_explain
+        self._explain_cache = _ai_explain.ExplanationCache()
+        self.workbench.review_panel.set_explainer(self._explain_review_item)
         self.workbench.set_academic_mode(self.academic_mode())
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.home)
@@ -380,6 +385,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.home.set_status(i18n.tr("正在载入任务…")); self._refresh_home_async()  # #514
         self.refresh_pending_badge(force=True)
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         if self.data_dir_notice:
             # `enforce_output_dir` 是**替用户把相对路径改回数据目录并成功了**
             # （返回的是"已更正为 …"），属于告知性的信息而不是失败。
@@ -439,6 +445,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.home.moveToProjectRequested.connect(self.move_to_project)
         self.home.settingsRequested.connect(self.open_settings)
         self.home.connectionRequested.connect(self.show_connections)
+        self.home.privacyModeToggled.connect(self.set_privacy_mode)
+        self.home.privacyBadgeClicked.connect(lambda: self.open_settings("general"))
+        self.workbench.privacyBadgeClicked.connect(lambda: self.open_settings("general"))
 
         self.workbench.backRequested.connect(self.show_home)
         self.workbench.startRequested.connect(self.start_or_resume)
@@ -532,6 +541,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.analyzeRequested.connect(self.analyze_segment)
         self.workbench.exportRequested.connect(self.export_copy)
         self.workbench.delivery.bilingualExportRequested.connect(self.export_bilingual_file)
+        self.workbench.delivery.anyXliffExportRequested.connect(self.export_any_xliff)
+        self.workbench.delivery.anyXliffImportRequested.connect(self.import_any_bilingual)
         self.workbench.saveSnapshotRequested.connect(self.save_snapshot)
         self.workbench.editSubmitted.connect(self.submit_edit)
         self.workbench.revealRequested.connect(self.reveal_path)
@@ -548,17 +559,29 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         _outline_loader().ready.connect(self._on_outline_ready)
 
     def _on_outline_ready(self, job_id: str) -> None:
-        """Background parse finished: update the workbench outline for the current task."""
-        if not job_id or job_id != self._current_job_id or self._opening_job_id:
+        """Resolve a parsed outline against the open snapshot on a worker."""
+        if not job_id or job_id != self._current_job_id or self._open_request is not None:
             return
         state = self._cached_state
         if state is None:
             return
-        outline = adapter.task_outline(job_id, state, no_parse=True)
-        if outline.get("pending"):
-            return  # still pending (shouldn't happen, but guard)
-        outline_mapping = adapter.outline_mapping(job_id, state, outline)
-        self.workbench.update_outline(outline, outline_mapping)
+
+        def read():
+            outline = adapter.task_outline(job_id, state, no_parse=True)
+            if outline.get("pending"):
+                return None
+            return outline, adapter.outline_mapping(job_id, state, outline)
+
+        def done(payload):
+            if (job_id != self._current_job_id or self._open_request is not None
+                    or self._closing_accepted or payload is None):
+                return
+            if self._cached_state is not state:
+                self._on_outline_ready(job_id)
+                return
+            self.workbench.update_outline(*payload)
+
+        self.runner.submit(read, on_done=done, label="outline-mapping")
 
     def _build_menus(self) -> None:
         self.menuBar().setNativeMenuBar(platform_ui.is_macos())
@@ -636,6 +659,15 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         edit_action.setShortcut(platform_ui.shortcut("save"))
         edit_action.triggered.connect(self.workbench._submit)
         task_menu.addAction(edit_action)
+        source_update_action = QAction(i18n.tr('更新源文件…'), self)
+        source_update_action.triggered.connect(self.update_source_document)
+        task_menu.addAction(source_update_action)
+        source_translate_action = QAction(i18n.tr('翻译源文变更…'), self)
+        source_translate_action.triggered.connect(self.translate_source_changes)
+        task_menu.addAction(source_translate_action)
+        source_unlock_action = QAction(i18n.tr('解锁更新段落…'), self)
+        source_unlock_action.triggered.connect(self.unlock_source_change)
+        task_menu.addAction(source_unlock_action)
         deliver_action = QAction(i18n.tr('冻结并保存交付…'), self)
         deliver_action.triggered.connect(self.deliver)
         task_menu.addAction(deliver_action)
@@ -668,6 +700,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             "start": start_action, "pause": pause_action,
             "cancel": cancel_action, "reload": reload_action,
             "submit": edit_action, "deliver": deliver_action,
+            "source_update": source_update_action, "source_translate": source_translate_action,
+            "source_unlock": source_unlock_action,
             "diagnostics": diagnostics_action, "tools": tools_action,
             "github": github_action, "issue": issue_action, "shortcuts": shortcuts_action,
             "guide": guide_action, "tips": tips_action,
@@ -902,10 +936,13 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             "tools": True,
             "start": on_workbench and not workbench.start_button.isHidden(),
             "pause": on_workbench and not workbench.pause_button.isHidden(),
-            "cancel": on_workbench and not workbench.cancel_button.isHidden(),
+            "cancel": on_workbench and workbench.cancel_action.isVisible(),
             "reload": on_workbench,
             "submit": on_workbench and workbench.submit_button.isEnabled(),
             "deliver": on_workbench and workbench.deliver_button.isEnabled(),
+            "source_update": on_workbench,
+            "source_translate": on_workbench and bool((workbench._state or {}).get("source_update_pending")),
+            "source_unlock": on_workbench and bool((workbench._state or {}).get("source_update_pending")),
         }
         for key, enabled in states.items():
             action = actions.get(key)
@@ -959,14 +996,15 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     def _confirm(self, title: str, message: str,
                  yes: str | None = None, no: str | None = None, *,
-                 tone: str = "info") -> bool:
+                 tone: str = "info", detail: str = "") -> bool:
         """``tone="danger"``：不可撤销的操作（删除、清空、丢弃、覆盖）——红色确认按钮，
-        回车与默认焦点落在取消上。"""
+        回车与默认焦点落在取消上。``detail`` 放进可展开的正文区，不挤占主提示。"""
         if _automation():
             return True
         return prompts.ConfirmDialog.ask(
             self, title, message,
-            yes=yes or i18n.tr('确定'), no=no or i18n.tr('取消'), tone=tone)
+            yes=yes or i18n.tr('确定'), no=no or i18n.tr('取消'), tone=tone,
+            detail=detail)
 
     def _busy(self, message: str):
         """等待指示器（见 `prompts.BusyDialog`：真实运行里必须留一条出路）。"""
@@ -1152,7 +1190,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # 卡片要等任务库排好版才有位置：下一轮事件循环再飞回去。
             self._later(0, lambda: self._fly_back(returning, origin))
 
-    def _refresh_home_async(self) -> None:
+    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None) -> None:
         self._home_generation = getattr(self, "_home_generation", 0) + 1
         generation = self._home_generation
 
@@ -1160,16 +1198,24 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             return adapter.list_jobs(), adapter.project_options()
 
         def done(result) -> None:
-            if generation != self._home_generation:
-                return  # a newer read was asked for meanwhile
-            rows, projects = result
-            self.home.set_projects(projects)
-            self.home.set_rows(rows)
-            self.home.set_status("")
+            try:
+                if generation != self._home_generation:
+                    return  # a newer read was asked for meanwhile
+                rows, projects = result
+                self.home.set_projects(projects)
+                self.home.set_rows(rows)
+                self.home.set_status("")
+            finally:
+                if on_finished is not None:
+                    on_finished()
 
         def failed(message: str, _detail: str) -> None:
-            if generation == self._home_generation:
-                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+            try:
+                if generation == self._home_generation:
+                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+            finally:
+                if on_finished is not None:
+                    on_finished()
 
         self.runner.submit(read, on_done=done, on_error=failed, label="home-list")
 
@@ -1380,6 +1426,59 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.runner.submit(xliff_io.import_files, paths, project_id=project,
                            on_done=done, on_error=failed, label="import-xliff")
 
+    def export_any_xliff(self) -> None:
+        """#526: export the open task as a fresh XLIFF 1.2 file (any source format).
+
+        Failure messages come from the writer and are one readable line naming
+        the segment and the reason (locked segment, inline tags, empty task).
+        """
+        job_id = self._current_job_id
+        state = self._cached_state or {}
+        if not job_id:
+            return
+        if not state.get("pairs"):
+            self._notice(i18n.tr('还没有可导出的译文段；完成翻译后再导出。'),
+                         job_id=job_id)
+            return
+        name = Path(str(state.get("filename") or "export.txt")).stem + ".xlf"
+        destination = ""
+        if _automation():
+            return
+        destination, _ = QFileDialog.getSaveFileName(
+            self, i18n.tr('导出 XLIFF 1.2'), name,
+            i18n.tr('XLIFF 1.2 (*.xlf *.xliff)'))
+        if not destination:
+            return
+
+        def done(result) -> None:
+            units = int((result or {}).get("units") or 0)
+            self._notice(i18n.tr('已导出 XLIFF 1.2（{v0} 段）。', v0=units), job_id=job_id)
+            self.workbench.delivery.set_any_xliff_availability(units)
+
+        def failed(message: str, detail: str) -> None:
+            # The writer's reason is the first line: it names the segment and why.
+            self._failure(i18n.tr('XLIFF 1.2 导出失败'), i18n.tr_dynamic(message), detail,
+                          job_id=job_id)
+
+        self.runner.submit(xliff_io.export_any_file, job_id, destination,
+                           on_done=done, on_error=failed, label="export-any-xliff")
+
+    def import_any_bilingual(self) -> None:
+        """#526: bilingual import entry next to the export entry."""
+        if self._imports_active:
+            self._notice(i18n.tr('正在导入，请等这一批完成后再导入。'))
+            return
+        if _automation():
+            self._notice(i18n.tr('导入双语文件：自动化运行不打开系统面板，请用 import_paths 直接提供路径。'))
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, i18n.tr('导入双语文件'), str(Path.home()),
+            xliff_io.bilingual_filter())
+        if not paths:
+            self._notice(i18n.tr('已取消导入，没有创建任何任务。'))
+            return
+        self.import_paths(paths)
+
     def export_bilingual_file(self, write_targets: bool = False, destination: str = "") -> None:
         """Choose a destination natively; all file processing runs in TaskRunner."""
         job_id = self._current_job_id
@@ -1521,61 +1620,35 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         config = dataclasses.replace(self.config)
 
         def read(*, on_progress):
-            signature = adapter.state_signature(job_id)
             with timing.phase("load_state"):
-                state = adapter.load_state(job_id)
-            on_progress(1, 5)
+                adapter.migrate_layout_on_open(job_id)
+                signature = adapter.state_signature(job_id)
+                state = adapter.load_workbench_state(job_id)
             if not state:
                 return None
+            on_progress(1, 3)
             drafts_signature = adapter.drafts_signature(job_id)
             with timing.phase("segment_rows"):
                 rows = adapter.segment_rows(job_id, state)
-            on_progress(2, 5)
-            with timing.phase("delivery_snapshots"):
-                snapshots = adapter.delivery_snapshots(job_id)
-            on_progress(3, 5)
-            with timing.phase("delivery_preview"):
-                preview = adapter.delivery_preview(job_id, config, state=state)
-            on_progress(4, 5)
-            with timing.phase("review_queue"):
-                review = adapter.review_queue(job_id, state)
-            # #187/#0.8.0: read the persisted outline off the GUI thread.  A
-            # warm sidecar is used immediately; a cold or invalidated sidecar
-            # returns a ``pending`` payload so the open never blocks on parsing.
-            # The actual parse (if needed) is scheduled separately by the
-            # shared OutlineLoader, which the prep panel and workbench both
-            # consume.  Scope controls stay disabled until the parse is done.
-            with timing.phase("source_outline"):
-                outline = adapter.task_outline(job_id, state, no_parse=True)
-                if not outline.get("pending"):
-                    # Warm sidecar: pre-compute the mapping off the GUI thread.
-                    outline_mapping = adapter.outline_mapping(job_id, state, outline)
-                else:
-                    outline_mapping = {}
-            on_progress(5, 5)
+            on_progress(2, 3)
             runtime = adapter.runtime_view(job_id, state)
-            return state, signature, rows, snapshots, {
-                "delivery": preview, "review": review, "runtime": runtime,
-                "outline": outline, "outline_mapping": outline_mapping,
-                "drafts_signature": drafts_signature}
+            return state, signature, rows, runtime, drafts_signature
 
         def done(payload):
             if self._open_request is not request or self._closing_accepted:
                 return
-            self._open_request = None
             self._opening_job_id = ""
             self.workbench.setEnabled(True)
-            self._sync_menu_state()
             if payload is None:
-                self._hide_loading()
+                self._cancel_open_job()
                 self._failure(i18n.tr('无法打开任务'),
                               i18n.tr('任务 {v0} 的状态文件不可读。', v0=job_id), task=False)
                 self.refresh_home()
                 timing.flush()
                 return
             self._apply_open_job(job_id, payload, flight, timing)
-            if after_open is not None:
-                after_open()
+            self._later(0, lambda: self._hydrate_open_job(
+                job_id, request, payload, config, after_open))
 
         def failed(message, detail):
             if self._open_request is not request or self._closing_accepted:
@@ -1585,30 +1658,30 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._failure(i18n.tr('无法打开任务'), message, detail, task=False)
 
         def progress(completed, total):
-            if self._open_request is request and not self._closing_accepted:
+            if self._open_request is request and self._opening_job_id:
                 self._loading_overlay.set_progress(completed, total)
 
         self.runner.submit(read, on_done=done, on_error=failed,
                            on_progress=progress, label="open-job")
 
     def _apply_open_job(self, job_id, payload, flight, timing) -> None:
-        state, signature, rows, snapshots, prepared = payload
+        state, signature, rows, runtime, drafts_signature = payload
         if job_id != self._current_job_id:
             self.workbench.setup_panel.reset_style_profile()
+            # #525 item 4: a different task is a different cache universe.
+            cache = getattr(self, "_explain_cache", None)
+            if cache is not None:
+                cache.clear()
         self._current_job_id = job_id
         self._cached_state = state
         self._cached_signature = signature
-        self._rows_cache = ((job_id, prepared["drafts_signature"]), state, rows)
+        self._rows_cache = ((job_id, drafts_signature), state, rows)
+        self._cached_models = None
+        self._cached_models_key = None
+        self._drop_delta_state()
         # 上一次的终态不该影响新任务的"终态变化"判断（节流键已含任务标识，
         # 这里只是让状态本身不跨任务残留）。
         self._last_runtime_status = ""
-        # If the outline was cold at open time, schedule the background parse
-        # now that we have the state in hand.  The loader deduplicates: if the
-        # prep panel or another consumer already queued a parse for this
-        # generation, this is a no-op.
-        if (prepared.get("outline") or {}).get("pending"):
-            _outline_loader().request(job_id, state)
-        # Only widget updates remain here; file reads and projections are ready.
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         opening = i18n.tr('正在打开任务…')
         self._last_notice = opening
@@ -1618,28 +1691,25 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             with timing.phase("setup_panel"):
                 self._load_setup(job_id, state)
             with timing.phase("workbench.load"):
-                self.workbench.load(job_id, self.config, state, rows, snapshots,
-                                    prepared=prepared)
+                self.workbench.load(job_id, self.config, state, rows, [],
+                                    prepared={"runtime": runtime},
+                                    defer_projections=True)
                 self.workbench.delivery.set_bilingual_dialect(
                     (state.get("xliff") or {}).get("dialect", ""))
-            self._cached_models = (state, {
-                "rows": rows, "runtime": prepared["runtime"], "snapshots": snapshots,
-                "review": prepared["review"], "delivery": prepared["delivery"]})
-            self._cached_models_key = self._workbench_models_key(job_id, signature)
-            self._delivery_cache.prime(job_id, prepared["delivery"])
+                self.workbench.delivery.set_any_xliff_availability(
+                    len(state.get("pairs") or []))
             self.stack.setCurrentWidget(self.workbench)
             # 页面换过、内容也铺好了：这时重新同步窗口最小尺寸，别让 minimumSize()
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。
             self._sync_minimum_size()
             self._log(f"open job {job_id}")
-            self.setWindowTitle(i18n.tr('Folith — {v0}', v0=state.get('filename') or job_id))
+            # #763: the book name already lives in the workbench top bar; the
+            # native title bar repeats the product identity instead of echoing
+            # the filename (with its extension) right above it.  Same rule on
+            # macOS and Windows: only the title *text* changes, the native
+            # window decorations are untouched.
+            self.setWindowTitle(self._app_title())
             self._sync_menu_state()
-            # `load` has just rendered everything from this state (delivery
-            # included); a forced refresh here re-read and re-rendered it all a
-            # second time (~1.5 s on a book-length task).  An ordinary refresh
-            # only syncs the run state and menus while the signature is unchanged.
-            with timing.phase("refresh_workbench"):
-                self._poll_workbench()
             self._fly(flight, opening=True, overview=self._overview_document())
         finally:
             QApplication.restoreOverrideCursor()
@@ -1649,6 +1719,77 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             if self.last_notice() == opening:
                 self._last_notice = ""
         self.workbench.focus_editor()
+
+    def _hydrate_open_job(self, job_id, request, payload, config, after_open) -> None:
+        state, signature, rows, runtime, _drafts_signature = payload
+
+        def current() -> bool:
+            return (self._open_request is request and self._current_job_id == job_id
+                    and not self._closing_accepted)
+
+        if not current():
+            return
+        timing = _PhaseLog(self._log, "open_job_projections", job_id)
+
+        def read():
+            # Delivery can reconcile a stale persisted gate finding. Read that
+            # verdict before building the other projections, as on the old path.
+            with timing.phase("delivery_preview"):
+                preview = adapter.delivery_preview(job_id, config, state=state)
+            with timing.phase("workbench_models"):
+                models = adapter.workbench_models(job_id, state, rows=rows)
+            models["delivery"] = preview
+            with timing.phase("source_outline"):
+                outline = adapter.task_outline(job_id, state, no_parse=True)
+                mapping = ({} if outline.get("pending")
+                           else adapter.outline_mapping(job_id, state, outline))
+            delta = None
+            if adapter.delta_enabled():
+                with timing.phase("workbench_read_model"):
+                    try:
+                        delta = self._prepare_delta_open(job_id, state)
+                    except Exception as exc:  # noqa: BLE001 - keep legacy polling available
+                        self._log(f"workbench delta disabled for {job_id}: {type(exc).__name__}: {exc}")
+            return models, outline, mapping, delta
+
+        def done(result):
+            timing.flush()
+            if not current():
+                return
+            self._open_request = None
+            if self._cached_state is state and self._cached_signature == signature:
+                models, outline, mapping, delta = result
+                self._cached_models = (state, models)
+                self._cached_models_key = self._workbench_models_key(job_id, signature)
+                self._delivery_cache.prime(job_id, models["delivery"])
+                if delta is not None:
+                    self._install_delta_open(job_id, delta)
+                elif adapter.delta_enabled():
+                    self._delta_legacy_job = job_id
+                self.workbench.apply_projection(
+                    job_id, state, models.get("runtime") or runtime,
+                    models.get("snapshots") or [], models=models, refresh_delivery=True)
+                self.workbench.update_outline(outline, mapping)
+                if outline.get("pending"):
+                    ready = _outline_loader().request(job_id, state)
+                    if ready is not None:
+                        self._on_outline_ready(job_id)
+                self._sync_menu_state()
+            self._poll_workbench()
+            if after_open is not None:
+                after_open()
+
+        def failed(message, detail):
+            timing.flush()
+            if not current():
+                return
+            self._open_request = None
+            self._notice(i18n.tr('任务详情暂未载入，将自动重试。'), error=True, detail=detail or message)
+            self._poll_workbench_full(force=True)
+            if after_open is not None:
+                after_open()
+
+        self.runner.submit(read, on_done=done, on_error=failed, label="open-job-projections")
 
     def delete_jobs_requested(self, job_id: str) -> None:
         """首页的删除请求：把当前选中集合一次性处理（避免逐个弹确认框）。
@@ -1675,62 +1816,43 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.refresh_pending_badge(force=True)
 
         if not self.delete_jobs(job_ids, on_finished=finished):
-            # 没有真正开始（对话框取消 / 上一批还在删）：刷新照旧，别让项目页
-            # 停在旧数字上。
+            # 没接手本次请求，例如上一批还在删。接手后的取消和失败由回调刷新。
             finished()
 
     def delete_jobs(self, job_ids: list[str], *,
                     on_finished: Callable[[], None] | None = None) -> bool:
-        """删除一批任务；返回是否真的把这一批交给了后台。
+        """Queue a deletion request and ask for confirmation after reading task names.
 
-        确认框留在 GUI 线程（它本来就是对的），删除**循环**放进
-        ``self.runner.submit(...)``：每个任务的删除是"先取消 + 有界等待"（M-1
-        收紧到 3.0 + 0.6 s），在 GUI 线程上逐个同步调用时，选 5 个卡住的任务就是
-        ~18 s 界面冻结（E-4e，M-1 报告 §5①）。有界语义一条都没改，只是换了个线程
-        去等；``adapter.delete_job`` 仍是唯一的被调用者。
-
-        ``on_finished``：整批结束（含失败收尾）后、界面已刷新完毕时回调一次，给
-        项目页这类"删完还要复读别的东西"的调用方用。
+        The runner owns reads and deletes. The GUI owns confirmation and rendering.
+        An accepted request calls on_finished after cancellation, failure, or the
+        post-delete refresh. The guard spans all three phases.
         """
         ids = [item for item in job_ids if item]
         if not ids:
             return False
         if self._delete_in_flight:
-            # 明确拒绝，而不是排队：两批同时删同一批目录会撞 rmtree。
             self._notice(i18n.tr('上一批任务还在删除中，请等它完成后再试。'), task=False)
             return False
-        names = []
-        for item in ids:
-            state = adapter.load_state(item)
-            names.append(state.get("filename") or item)
-        if len(ids) == 1:
-            question = i18n.tr(
-                '将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？',
-                v0=names[0])
-        else:
-            preview = "、".join(names[:5]) + ("…" if len(names) > 5 else "")
-            question = i18n.tr(
-                '将永久删除选中的 {v0} 个任务及其输出目录（含交付快照）：\n\n{v1}\n\n这个操作不可撤销。确定删除吗？',
-                v0=len(ids), v1=preview)
-        if not self._confirm(i18n.tr('删除任务'), question, yes=i18n.tr('永久删除'),
-                             no=i18n.tr('取消'), tone="danger"):
-            return False
-        return self._delete_jobs_async(ids, names, on_finished=on_finished)
 
-    def _delete_jobs_async(self, ids: list[str], names: list[str], *,
-                           on_finished: Callable[[], None] | None = None) -> bool:
-        """把逐个删除放进 ``self.runner``，拒绝逐条收集、完成后如实展示。
+        def finish() -> None:
+            self._delete_in_flight = False
+            if on_finished is not None:
+                on_finished()
 
-        worker 线程**只**碰 ``adapter``；控件、提示、选中态都在 ``on_done`` 里，
-        由 ``TaskRunner`` 投回 GUI 线程执行。
-        """
-        by_id = dict(zip(ids, names))
+        def failed(message: str, detail: str) -> None:
+            try:
+                self._failure(i18n.tr('删除任务失败'), message, detail, task=False)
+            finally:
+                finish()
 
-        def work() -> tuple[list[str], list[str]]:
+        def read_names() -> dict[str, str]:
+            return {item: adapter.job_name_for_delete(item) for item in ids}
+
+        def work(names: dict[str, str]) -> tuple[list[str], list[str]]:
             deleted: list[str] = []
             refused: list[str] = []
             for item in ids:
-                name = by_id.get(item, item)
+                name = names[item]
                 try:
                     adapter.delete_job(item)
                 except adapter.AdapterError as exc:
@@ -1742,68 +1864,75 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 deleted.append(item)
             return deleted, refused
 
-        def done(result) -> None:
-            self._delete_in_flight = False
+        def confirm(names: dict[str, str]) -> None:
+            try:
+                if self._confirm_delete_jobs([names[item] for item in ids]):
+                    self.runner.submit(work, names, on_done=lambda result: deleted(names, result),
+                                       on_error=failed, label="delete-jobs")
+                    return
+            except Exception as exc:  # noqa: BLE001 - the accepted request must finish
+                failed(str(exc), "")
+                return
+            finish()
+
+        def deleted(names: dict[str, str], result: tuple[list[str], list[str]]) -> None:
             deleted_ids, refused = result
             for item in deleted_ids:
-                # Drop the in-memory outline cache so a re-import of the same
-                # filename cannot return stale outline data from a deleted task.
                 _outline_loader().invalidate(item)
+                if self._opening_job_id == item:
+                    self._cancel_open_job()
                 if self._current_job_id == item:
                     self._current_job_id = ""
                     self.stack.setCurrentWidget(self.home)
-            self.refresh_home()
-            if refused:
-                self._failure(
-                    i18n.tr('{v0} 个任务未能删除', v0=len(refused)),
-                    "；".join(refused)
-                    + i18n.tr("。运行中的任务需要先取消再删除。"), task=False)
-            deleted = [by_id.get(item, item) for item in deleted_ids]
-            if deleted:
-                self._notice(
-                    i18n.tr("已删除 {v0} 个任务", v0=len(deleted))
-                    + (i18n.tr("：{v0}", v0="、".join(deleted[:3]))
-                       if len(deleted) <= 3 else ""), task=False)
-            if on_finished is not None:
-                on_finished()
+                    self._sync_sidebar()
+                    self.setWindowTitle(self._app_title())
+                    self._sync_menu_state()
 
-        def failed(message: str, detail: str) -> None:
-            # 循环本身炸了（不是逐任务的拒绝）：批次同样结束，界面必须能恢复。
-            self._delete_in_flight = False
-            self._failure(i18n.tr('删除任务失败'), message, detail, task=False)
-            if on_finished is not None:
-                on_finished()
+            def refreshed() -> None:
+                try:
+                    if refused:
+                        self._failure(
+                            i18n.tr('{v0} 个任务未能删除', v0=len(refused)),
+                            "；".join(refused)
+                            + i18n.tr("。运行中的任务需要先取消再删除。"), task=False)
+                    if deleted_ids:
+                        display = [names[item] for item in deleted_ids]
+                        self._notice(
+                            i18n.tr("已删除 {v0} 个任务", v0=len(display))
+                            + (i18n.tr("：{v0}", v0="、".join(display))
+                               if len(display) <= 3 else ""), task=False)
+                finally:
+                    finish()
+
+            try:
+                self._refresh_home_async(on_finished=refreshed)
+            except Exception as exc:  # noqa: BLE001 - refresh submission failed
+                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
+                refreshed()
 
         self._delete_in_flight = True
         try:
-            self.runner.submit(work, on_done=done, on_error=failed, label="delete-jobs")
+            self.runner.submit(read_names, on_done=confirm, on_error=failed, label="delete-job-names")
         except Exception:
             self._delete_in_flight = False
             raise
         return True
 
+    def _confirm_delete_jobs(self, names: list[str]) -> bool:
+        if len(names) == 1:
+            question = i18n.tr(
+                '将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？',
+                v0=names[0])
+        else:
+            preview = "、".join(names[:5]) + ("…" if len(names) > 5 else "")
+            question = i18n.tr(
+                '将永久删除选中的 {v0} 个任务及其输出目录（含交付快照）：\n\n{v1}\n\n这个操作不可撤销。确定删除吗？',
+                v0=len(names), v1=preview)
+        return self._confirm(i18n.tr('删除任务'), question, yes=i18n.tr('永久删除'),
+                             no=i18n.tr('取消'), tone="danger")
+
     def delete_job(self, job_id: str) -> None:
-        """单个删除（保留给菜单/测试等直接调用）。"""
-        state = adapter.load_state(job_id)
-        name = state.get("filename") or job_id
-        if not self._confirm(
-                i18n.tr('删除任务'),
-                i18n.tr('将永久删除任务「{v0}」及其输出目录，包括交付快照。\n\n这个操作不可撤销。确定删除吗？', v0=name),
-                yes=i18n.tr('永久删除'), no=i18n.tr('取消'), tone="danger"):
-            return
-        try:
-            adapter.delete_job(job_id)
-        except adapter.AdapterError as exc:
-            self._failure(i18n.tr('无法删除'), str(exc), task=False)
-            return
-        except Exception as exc:  # noqa: BLE001
-            self._failure(i18n.tr('删除失败'), f"{type(exc).__name__}: {exc}", task=False)
-            return
-        _outline_loader().invalidate(job_id)
-        if self._current_job_id == job_id:
-            self.show_home()
-        self.refresh_home()
-        self._notice(i18n.tr('已删除任务「{v0}」', v0=name), task=False)
+        self.delete_jobs([job_id])
 
     def create_project_from_setup(self) -> None:
         """译前准备里的「新建项目…」：建完之后把它选为本次任务的归属。
@@ -1881,6 +2010,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         # 侧栏的「最近项目」与任务库的项目筛选都读项目列表。
         self.refresh_home()
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         # 准备页的「归入项目」下拉框只在启动时读过一次：新建的项目要在这里补进去。
         if self._setup_choices_loaded:
             self.workbench.set_setup_projects(adapter.project_options())
@@ -2113,7 +2243,13 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # would be applied on top of rows the refresh already replaced.
             self._drop_delta_state()
             with timing.phase("load_state"):
-                state = adapter.load_state(job_id)
+                from folith.storage.cold_state import ColdStateError
+                try:
+                    state = adapter.load_workbench_state(job_id)
+                except ColdStateError as exc:
+                    self._notice(str(exc), error=True)
+                    self.show_home()
+                    return
             if not state:
                 self._notice(i18n.tr('任务状态不可读，已返回任务列表。'), error=True)
                 self.show_home()
@@ -2166,6 +2302,10 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.workbench.apply(job_id, state, rows, runtime, snapshots,
                                  refresh_delivery=force or terminal_change, prepared=prepared,
                                  models=models)
+        # #526/CX-79: a task opened before it had any segments must get its XLIFF
+        # entry enabled on the same-session refresh, not only after reopening.
+        self.workbench.delivery.set_any_xliff_availability(
+            len(state.get("pairs") or []))
         self._sync_menu_state()
         # 内容变了，布局的最小尺寸也可能跟着变（标题、阶段条、检查器动作条）。
         # 每次刷新同步一次，窗口的 minimumSize() 才不会比真实下限小 1–8px——
@@ -2718,6 +2858,87 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             i18n.tr('重译'), i18n.tr('正在重译第 {v0} 段…', v0=index + 1),
             adapter.retranslate_segment, job_id, index, self.config,
             on_done=lambda result: self._retranslate_done(result, index, job_id))
+
+    def update_source_document(self) -> None:
+        job_id = self._current_job_id
+        if not job_id or not self.workbench.flush_draft():
+            return
+        if self.workbench.has_uncommitted_editor_change():
+            self._notice(i18n.tr('请先保存或放弃当前草稿。'), error=True)
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, i18n.tr('选择更新后的源文件'), "", "Documents (*.txt *.md *.docx *.epub)")
+        if not path:
+            return
+
+        def preview(payload):
+            if job_id != self._current_job_id:
+                return
+            plan = payload["plan"]
+            from folith.source_update import Classification, Resolution
+            choices = [i18n.tr('保留原译文'), i18n.tr('准备重译'), i18n.tr('删除旧段并新增')]
+            values = [Resolution.CONFIRM_REUSE, Resolution.CONFIRM_RETRANSLATE,
+                      Resolution.SPLIT_ADD_DELETE]
+            for entry in plan.entries:
+                if entry.classification != Classification.SUSPECTED_CHANGED or entry.resolution:
+                    continue
+                message = i18n.tr('旧原文：{v0}\n新原文：{v1}\n旧译文：{v2}',
+                                  v0=entry.v1_source or "", v1=entry.v2_source or "",
+                                  v2=entry.v1_target or "")
+                choice, accepted = QInputDialog.getItem(
+                    self, i18n.tr('确认源文变更'), message, choices, 0, False)
+                if not accepted:
+                    return
+                plan.resolve(entry.entry_id, values[choices.index(choice)])
+            summary = plan.summary
+            line = i18n.tr(
+                '{v0} 段不变、{v1} 段变更、{v2} 段新增、{v3} 段删除、{v4} 段需人工确认。',
+                v0=summary.get("unchanged_count", 0),
+                v1=summary.get("changed_count", 0),
+                v2=summary.get("added_count", 0),
+                v3=summary.get("deleted_count", 0),
+                v4=summary.get("suspected_count", 0))
+            if not self._confirm(i18n.tr('确认源文更新'), line,
+                                 yes=i18n.tr('应用更新'), tone="danger",
+                                 # 详情区是纯文本视图：去掉 Markdown 的强调标记，
+                                 # 免得用户看到成排的 ** 。
+                                 detail=plan.markdown_preview().replace("**", "")):
+                return
+            self._run_with_busy(i18n.tr('更新源文件'), i18n.tr('正在更新源文件…'),
+                adapter.execute_source_update, job_id, payload, for_job=job_id,
+                on_done=lambda _: self._notice(i18n.tr('源文件已更新；可翻译变更段。'), job_id=job_id))
+
+        self._run_with_busy(i18n.tr('更新源文件'), i18n.tr('正在对齐源文…'),
+                            adapter.prepare_source_update, job_id, path,
+                            for_job=job_id, on_done=preview)
+
+    def translate_source_changes(self) -> None:
+        job_id = self._current_job_id
+        if not job_id:
+            return
+        if not self._confirm(i18n.tr('翻译源文变更'),
+                i18n.tr('将调用当前翻译模型处理未保护的变更段。受保护段会保留原译文并等待人工处理。'),
+                yes=i18n.tr('开始翻译')):
+            return
+        def done(result):
+            self._notice(i18n.tr('已处理 {v0} 段；{v1} 段受保护，{v2} 段未完成。',
+                                 v0=result.get("changed", 0), v1=result.get("protected", 0),
+                                 v2=result.get("skipped", 0)), job_id=job_id)
+        self._run_with_busy(i18n.tr('翻译源文变更'), i18n.tr('正在翻译变更段…'),
+                            adapter.translate_source_update, job_id, self.config,
+                            for_job=job_id, on_done=done)
+
+    def unlock_source_change(self) -> None:
+        job_id = self._current_job_id
+        index = self.workbench.current_index()
+        if not job_id or index < 0:
+            return
+        if not self._confirm(i18n.tr('解锁更新段落'),
+                i18n.tr('解锁当前变更段后，可人工修改译文。原译文仍会保留。'),
+                yes=i18n.tr('确定'), tone="danger"):
+            return
+        self._run_with_busy(i18n.tr('解锁更新段落'), i18n.tr('正在解锁更新段落…'),
+                            adapter.unlock_source_update_segment, job_id, index, for_job=job_id)
 
     def _retranslate_done(self, result, index: int | None = None,
                           job_id: str | None = None) -> None:
@@ -3452,18 +3673,40 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                             adapter.review_segments, job_id, valid, self.config,
                             on_done=self._review_done, progress_text=_review_progress_text)
 
+    def _explain_review_item(self, item: dict, *, force: bool = False) -> dict:
+        """Read-only explanation for one review item (#525).  Runs on a worker thread.
+
+        Returns the panel's result dict; never raises (a failure is a state the
+        panel shows).  Only the whitelisted packet leaves the process.
+        """
+        job_id = self._current_job_id
+        if not job_id:
+            return {"ok": False, "error": i18n.tr("还没有打开任务。")}
+        try:
+            return adapter.explain_review_item(
+                job_id, item, self.config, cache=self._explain_cache, force=force)
+        except Exception as exc:  # noqa: BLE001 - surfaced in the panel
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
     def review_all(self) -> None:
         state = self._cached_state
         indexes = list(range(len(state.get("pairs") or [])))
         if not indexes:
             self._notice(i18n.tr('还没有可审校的段落。'), error=True)
             return
-        estimate = adapter.review_cost_estimate(state, indexes)
+        from folith import local_models
+        local_review = local_models.config_uses_local_model(self.config, "reviewer")
+        estimate = adapter.review_cost_estimate(state, indexes, is_local=local_review)
+        prompt = (
+            i18n.tr('将把全部 {v0} 段（原文与译文）发送给本机审校模型（本地 · 0 费用），预计处理约 {v1} 个 token。\n\n确定继续吗？',
+                    v0=estimate["segments"], v1=f"{estimate['tokens']:,}")
+            if local_review else
+            i18n.tr('将把全部 {v0} 段（原文与译文）发送给审校模型，预计至少消耗约 {v1} 个 token。'
+                    '这是仅按文本长度在本地估算的下限，实际用量取决于模型与提示词。\n\n确定继续吗？',
+                    v0=estimate["segments"], v1=f"{estimate['tokens']:,}")
+        )
         if not self._confirm(
-                i18n.tr('审校全部段落'),
-                i18n.tr('将把全部 {v0} 段（原文与译文）发送给审校模型，预计至少消耗约 {v1} 个 token。'
-                        '这是仅按文本长度在本地估算的下限，实际用量取决于模型与提示词。\n\n确定继续吗？',
-                        v0=estimate["segments"], v1=f"{estimate['tokens']:,}"),
+                i18n.tr('审校全部段落'), prompt,
                 yes=i18n.tr('开始审校'), no=i18n.tr('取消')):
             return
         self._run_with_busy(i18n.tr('审校'), i18n.tr('正在审校全部 {v0} 段…', v0=len(indexes)),
@@ -3748,24 +3991,19 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.runner.submit(adapter.ask_about_segment, job_id, index, question, self.config,
                            on_done=done, on_error=failed, label="ask-agent")
 
-    def supplement_delivery(self, key: str) -> None:
-        """补生成一个当初没选的交付文件（例如电子书），冻结为新的交付版本。"""
+    def supplement_delivery(self, keys: list[str]) -> None:
+        """Add the selected outputs and freeze them together in one version."""
         job_id = self._current_job_id
-        if not job_id or not key:
+        if not job_id or not keys:
             return
-        item = next((entry for entry in adapter.supplementable_outputs(job_id)
-                     if entry["key"] == key), None)
-        if item is None:
-            return
-        title = i18n.tr(item["title"])
 
         def done(result) -> None:
-            self._notice(i18n.tr('已生成{v0}，交付更新为 v{v1}。',
-                                 v0=title, v1=result.get("version")), job_id=job_id)
+            self._notice(i18n.tr('交付已更新为 v{v0}。', v0=result.get("version")),
+                         job_id=job_id)
 
-        self._run_with_busy(i18n.tr('生成{v0}', v0=title),
+        self._run_with_busy(i18n.tr('补生成交付文件'),
                             i18n.tr('正在从已完成的译文生成，并冻结新的交付版本…'),
-                            adapter.add_delivery_outputs, job_id, [key], self.config,
+                            adapter.add_delivery_outputs, job_id, keys, self.config,
                             on_done=done)
 
     def export_copy(self) -> None:
@@ -4050,7 +4288,27 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         dialog._loading = False
         dialog.preferencesChanged.connect(lambda: self._settings_preferences(dialog))
         dialog.connectionApplied.connect(lambda: self._settings_connection(dialog))
+        dialog.privacyModeChanged.connect(self.set_privacy_mode)
         return dialog
+
+    def set_privacy_mode(self, enabled: bool) -> None:
+        """Toggle Zero-egress Privacy Mode and keep sidebar, badge, and settings in sync (#491)."""
+        from folith import privacy_mode
+        privacy_mode.set_enabled(bool(enabled))
+        self.refresh_privacy_mode()
+
+    def refresh_privacy_mode(self) -> None:
+        from folith import privacy_mode
+        enabled = privacy_mode.is_enabled()
+        self.home.privacy_control.set_enabled(enabled)
+        self.home.privacy_badge.setVisible(enabled)
+        self.workbench.privacy_badge.setVisible(enabled)
+        dialog = getattr(self, "_settings_window", None)
+        if dialog is not None:
+            try:
+                dialog.set_privacy_mode(enabled)
+            except RuntimeError:
+                pass
 
     # ================= 新手指南（第 9 条） =================
     def maybe_start_onboarding(self) -> str:
@@ -4158,6 +4416,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._notice(i18n.tr('界面语言已切换为「{v0}」；重启应用后整个窗口生效。',
                                  v0=i18n.language_label(i18n.language())), task=False)
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         if self.stack.currentWidget() is self.workbench:
             self.workbench.config = self.config
 
@@ -4166,11 +4425,14 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.config = dialog.config
         self._save_client_defaults()
         self.refresh_engine_label()
+        self.refresh_privacy_mode()
         self._refresh_home_async()
         self._notice(i18n.tr('模型连接已应用。'), task=False)
         if self.stack.currentWidget() is self.workbench:
+            from folith import local_models
             self.workbench.config = self.config
             self.workbench.setup_panel.set_connection_problem(self.config.connection_problem())
+            self.workbench.setup_panel.set_local_cost(local_models.config_uses_local_model(self.config))
             self.refresh_workbench(force=True)
 
     @staticmethod

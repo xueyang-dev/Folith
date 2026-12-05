@@ -2407,6 +2407,7 @@ def test_main_window_confirm_uses_the_apps_own_dialog(client, monkeypatch):
     assert calls[-1]["tone"] == "info"
     # 不可撤销的操作必须以危险语义弹出（红色按钮，回车落在取消上）。
     window.delete_job("no-such-job")
+    assert _pump(client["app"], 5, lambda: not window._delete_in_flight)
     assert calls[-1]["title"] == "删除任务" and calls[-1]["tone"] == "danger"
     window.clear_project_memory("some-project")
     assert calls[-1]["tone"] == "danger"
@@ -3373,6 +3374,153 @@ def test_progress_follows_the_core_stage_progress(client):
     assert (workbench.progress.value(), workbench.progress.maximum()) == (8, 8)
 
 
+def _progress_fixture(client):
+    from folith.qt import adapter
+
+    workbench = client["window"].workbench
+    state = {"p1_done": True, "p2_done": True,
+             "pairs": [{"source": "A test sentence.", "target": "合成译文。"} for _ in range(3)]}
+    rows = adapter.segment_rows("fixture", state)
+    return workbench, state, rows
+
+
+def _rt(op, completed, total, event, *, unit_total=0, unit_completed=0):
+    return {"status": "running", "operation_id": op,
+            "progress_total": unit_total, "progress_completed": unit_completed,
+            "stage_progress": {"completed": completed, "total": total, "unit": "批次"},
+            "runtime": {"stage": "translation", "operation_id": op, "last_event": event}}
+
+
+def test_a_runtime_tick_moves_the_footer_to_the_current_stage(client):
+    """CX-85 阻断 1：只更新运行态（apply_runtime）也要把底栏阶段切过去。"""
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    gen = _rt("translation_generation", 110, 200, "正在翻译第 111 批")
+    from folith.qt import adapter
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [], prepared={"runtime": gen})
+    app.processEvents()
+    assert "翻译进行中" in workbench.word_total_label.text()
+    qa = _rt("translation_qa", 110, 200, "正在检查第 111 批译文")
+    # 只有运行态 tick（不重建整投影）
+    workbench.apply_runtime(qa)
+    app.processEvents()
+    footer = workbench.word_total_label.text()
+    assert "译后检查进行中" in footer, footer
+    assert "55%" in footer, footer
+    assert "译后检查进行中" in workbench.run_status.line.text()
+    assert workbench.stage_bar.steps["review"].is_active()
+
+
+def test_card_and_footer_share_one_denominator(client):
+    """CX-85 阻断 1：卡与底栏用同一个分母（同时有单位进度和批次进度时）。"""
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    qa = _rt("translation_qa", 110, 200, "正在检查第 111 批译文",
+             unit_total=1000, unit_completed=1000)
+    from folith.qt import adapter
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [], prepared={"runtime": qa})
+    app.processEvents()
+    card_percent = workbench.run_status.percent.text()
+    footer = workbench.word_total_label.text()
+    assert card_percent == "100%", card_percent
+    assert workbench.run_status.track.maximum() == 1000
+    assert "100%" in footer, footer
+    assert "55%" not in footer, footer
+
+
+def test_qa_before_p2_done_lights_review_not_translate(client):
+    """CX-85 阻断 2：批次检查发生在 p2_done 之前，步骤条高亮必须是审校。"""
+    workbench, _state, rows = _progress_fixture(client)
+    app = client["app"]
+    mid = {"p1_done": True, "p2_done": False,
+           "pairs": [{"source": "A test sentence.", "target": ""} for _ in range(3)]}
+    qa = _rt("translation_qa", 110, 200, "正在检查第 111 批译文")
+    from folith.qt import adapter
+    workbench.load("fixture", adapter.EngineConfig(), mid, rows, [], prepared={"runtime": qa})
+    app.processEvents()
+    bar = workbench.stage_bar
+    assert bar.steps["review"].is_active(), "检查中，审校应高亮"
+    assert not bar.steps["translate"].is_active(), "检查中，翻译不该再高亮"
+
+
+def test_translation_generation_keeps_waiting_and_stalled_voiced(client):
+    """CX-85 阻断 3：翻译生成中的等待 / 停滞提示不被普通 running 覆盖。"""
+    from datetime import datetime, timedelta, timezone
+    from folith.qt import views
+
+    now = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)
+    base_runtime = {"stage": "translation", "operation_id": "translation_generation",
+                    "last_event": "正在翻译第 111 批"}
+    def view(runtime_inner):
+        return views.run_status_view(
+            {"status": "running", "operation_id": "translation_generation",
+             "stage_progress": {"completed": 110, "total": 200, "unit": "批次"},
+             "runtime": runtime_inner},
+            note="", running=True, completed=110, total=200, unit="批次",
+            now=now.timestamp())
+    waiting = dict(base_runtime,
+                   last_progress_at=(now - timedelta(seconds=20)).isoformat(),
+                   model_wait_started_at=(now - timedelta(seconds=12)).isoformat())
+    tone, line = view(waiting)
+    assert tone == "waiting" and "等待模型响应" in line, (tone, line)
+    stalled_rec = dict(base_runtime,
+                       last_progress_at=(now - timedelta(seconds=300)).isoformat())
+    tone, line = view(stalled_rec)
+    assert tone == "stalled" and "没有进展" in line, (tone, line)
+
+
+def test_incremental_delta_updates_the_footer_to_the_new_stage(client):
+    """CX-89 阻断 1：批次增量入口 apply_delta() 之后底栏要跟着新运行态走。"""
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    from folith.qt import adapter
+    gen = _rt("translation_generation", 110, 200, "正在翻译第 111 批")
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [],
+                   prepared={"runtime": gen})
+    app.processEvents()
+    assert "翻译进行中" in workbench.word_total_label.text()
+    qa = _rt("translation_qa", 110, 200, "正在检查第 111 批译文")
+    assert workbench.apply_delta("fixture", [rows[0]], [0],
+                                 counts=workbench._word_count, runtime=qa,
+                                 domains={"stage"})
+    app.processEvents()
+    footer = workbench.word_total_label.text()
+    assert "译后检查进行中" in footer, footer
+    assert "55%" in footer, footer
+    assert workbench.stage_bar.steps["review"].is_active()
+
+
+def test_waiting_and_stalled_keep_the_reason_visible_and_accessible(client):
+    """CX-89 阻断 2：等待 / 停滞的简短原因要在卡片的可见行和可访问描述里。"""
+    from datetime import datetime, timedelta, timezone
+    workbench, state, rows = _progress_fixture(client)
+    app = client["app"]
+    from folith.qt import adapter
+    gen = _rt("translation_generation", 110, 200, "正在翻译第 111 批")
+    workbench.load("fixture", adapter.EngineConfig(), state, rows, [],
+                   prepared={"runtime": gen})
+    app.processEvents()
+
+    now = datetime.now(timezone.utc)
+    base = dict(gen["runtime"])
+    waiting = dict(base, last_progress_at=(now - timedelta(seconds=20)).isoformat(),
+                   model_wait_started_at=(now - timedelta(seconds=12)).isoformat())
+    workbench.apply_runtime(dict(gen, runtime=waiting))
+    app.processEvents()
+    assert workbench.run_status.track.tone() == "waiting"
+    visible = workbench.run_status.line.text()
+    assert "等待模型响应" in visible, visible
+    assert "等待模型响应" in workbench.run_status.accessibleDescription()
+
+    stalled_rec = dict(base, last_progress_at=(now - timedelta(seconds=300)).isoformat())
+    workbench.apply_runtime(dict(gen, runtime=stalled_rec))
+    app.processEvents()
+    assert workbench.run_status.track.tone() == "stalled"
+    visible = workbench.run_status.line.text()
+    assert "没有进展" in visible, visible
+    assert "没有进展" in workbench.run_status.accessibleDescription()
+
+
 def test_review_step_reflects_the_gate_not_only_the_flags(client):
     """审校一步不能只看 reviewed 标记：门禁说没就绪时必须说出来。
 
@@ -3424,7 +3572,7 @@ def test_review_step_reflects_the_gate_not_only_the_flags(client):
     assert review_step.hint() == "未启用"
 
 
-def test_blocking_chip_and_filter_agree_on_the_same_rule(client):
+def test_blocking_chip_and_filter_agree_on_the_same_rule(client, monkeypatch):
     """「必须处理 N」芯片与「只看必须处理」筛选必须是同一条规则。
 
     真实缺陷（两处）：
@@ -3472,6 +3620,17 @@ def test_blocking_chip_and_filter_agree_on_the_same_rule(client):
     review_step = workbench.stage_bar.steps["review"]
     assert review_step.hint() == "必须处理 1", review_step.hint()
 
+    blocking_calls = []
+    original = adapter.unresolved_blocking
+
+    def read_blocking(job, current):
+        blocking_calls.append(job)
+        return original(job, current)
+
+    monkeypatch.setattr(adapter, "unresolved_blocking", read_blocking)
+    assert workbench.filtered_indexes() == [0, 1, 2]
+    assert not blocking_calls, "an unfiltered render must skip the delivery fingerprint scan"
+
     workbench.only_issues_box.setChecked(True)
     app.processEvents()
     assert workbench.visible_segment_count() == 1, "筛选必须只留下真正挡交付的那一段"
@@ -3506,23 +3665,14 @@ def test_opening_a_job_does_not_clear_then_rebuild_the_grid(client):
     state["p1_done"] = state["p2_done"] = True
     core.save_job_state(job_id, state)
 
-    table = window.workbench.segment_list
+    model = window.workbench.segment_list.model()
     counts: list[int] = []
-    original = table.setRowCount
+    model.modelReset.connect(lambda: counts.append(model.rowCount()))
+    model.rowsInserted.connect(lambda *_: counts.append(model.rowCount()))
+    open_job_and_wait(window, job_id)
+    app.processEvents()
 
-    def spy(count: int) -> None:
-        counts.append(int(count))
-        original(count)
-
-    table.setRowCount = spy                      # type: ignore[assignment]
-    try:
-        open_job_and_wait(window, job_id)
-        app.processEvents()
-    finally:
-        table.setRowCount = original             # type: ignore[assignment]
-
-    assert 0 not in counts, f"不得先清空行（可访问性树两次变更）：{counts}"
-    assert counts == [3], f"行数应只设一次且为最终值：{counts}"
+    assert counts == [3], f"行数应只公布一次且为最终值：{counts}"
     assert window.workbench.visible_segment_count() == 3
 
 
@@ -3942,7 +4092,7 @@ def test_exit_closes_an_open_settings_window(client, monkeypatch):
 class _HeldRunner:
     """Hold operation callbacks; background maintenance keeps running.
 
-    ``open-job`` and the incremental poll reads (``poll-*``) belong to the
+    Navigation reads and incremental poll reads (``poll-*``) belong to the
     window's own machinery (A1): they must keep running so the workbench
     settles, and they are not "operations" the tests below are counting.  Only
     real user operations are held for inspection.
@@ -3953,7 +4103,8 @@ class _HeldRunner:
         self.navigation_submit = navigation_submit
 
     def submit(self, fn, *args, on_done=None, on_error=None, label="", **kwargs):
-        if label == "open-job" or str(label).startswith("poll"):
+        if label in ("open-job", "open-job-projections", "outline-mapping") \
+                or str(label).startswith("poll"):
             return self.navigation_submit(fn, *args, on_done=on_done, on_error=on_error,
                                           label=label, **kwargs)
         self.calls.append({"fn": fn, "args": args, "kwargs": kwargs,
@@ -4199,7 +4350,6 @@ def test_opening_a_task_computes_the_delivery_preview_once(client, monkeypatch):
 def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypatch):
     """FND-3：状态没变的每秒轮询不重建行数据、不重画网格；真有变化（草稿）仍立刻体现。"""
     window, adapter, app = client["window"], client["adapter"], client["app"]
-    from folith.qt import views as views_module
 
     job_a, _job_b = _two_jobs(client)
     open_job_and_wait(window, job_a)
@@ -4210,15 +4360,14 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     real_rows = adapter.segment_rows
     monkeypatch.setattr(adapter, "segment_rows",
                         lambda *a, **k: row_builds.append("rows") or real_rows(*a, **k))
-    paints: list[int] = []
-    real_paint = views_module.style_module.qcolor
-    monkeypatch.setattr(views_module.style_module, "qcolor",
-                        lambda *a, **k: paints.append(1) or real_paint(*a, **k))
+    changes: list[tuple[int, int]] = []
+    bench.segment_list.model().dataChanged.connect(
+        lambda first, last, _roles: changes.append((first.row(), last.row())))
 
     for _ in range(3):
         window.refresh_workbench()  # 与 1 秒轮询同一条路径（非强制）
     assert row_builds == [], "状态与草稿都没变时不应重建段落行"
-    assert paints == [], f"没有变化的行不应重画：{len(paints)} 次"
+    assert changes == [], f"没有变化的行不应通知重画：{changes}"
 
     # 草稿文件变了 → 行数据重算，只有那一行重画，且角标立刻出现。
     uid = bench._rows[1].segment_uid
@@ -4226,14 +4375,14 @@ def test_idle_poll_repaints_nothing_but_real_changes_still_show(client, monkeypa
     window.refresh_workbench()
     assert row_builds == ["rows"], row_builds
     assert bench.segment_row_text(1, 2) == "未提交的修改"
-    assert bench.segment_list.item(1, 0).text().startswith(("●", "⚠"))
-    assert 0 < len(paints) <= 4, len(paints)  # 一行 = 数字列 + 译文列两次取色
+    assert bench.segment_row_text(1, 0).startswith(("●", "⚠"))
+    assert changes == [(1, 1)]
 
     # 主题变了 → 整张网格按新主题重画。
-    paints.clear()
-    monkeypatch.setattr(views_module, "current_theme", lambda: "dark-probe")
-    window.refresh_workbench()
-    assert len(paints) >= len(bench._rows), len(paints)
+    changes.clear()
+    bench.refresh_appearance()
+    assert changes == [(0, len(bench._rows) - 1)]
+    assert row_builds == ["rows"]
 
 
 def test_start_is_inline_defers_io_and_restores_buttons_on_failure(client, monkeypatch):
@@ -4491,19 +4640,18 @@ def test_small_tasks_also_show_read_feedback_then_clear_the_overlay(client, monk
     assert not _overlay_visible(window)
 
 
-def test_large_grid_paints_in_batches_and_drops_old_work_on_switch(client):
+def test_large_grid_exposes_all_model_rows_and_replaces_them_on_switch(client):
     window, adapter, app = client['window'], client['adapter'], client['app']
     job_id = _seed_job_for_keyboard(adapter, client['core'], client['tmp'], 'batched.docx',
                                     [f'Paragraph {i}.' for i in range(600)])
     open_job_and_wait(window, job_id)
     view = window.workbench
-    assert view.segment_list.rowCount() == len(view._rows)
-    assert view.segment_list.item(0, 1).text() == view._rows[0].source
-    assert view._paint_timer.isActive()
-    assert view.segment_list.item(599, 1) is None
+    assert view.segment_list.model().rowCount() == len(view._rows)
+    assert view.segment_row_text(0, 1) == view._rows[0].source
+    assert view.segment_row_text(599, 1) == view._rows[599].source
     assert view.select_segment(599)
     assert view.current_index() == 599
-    assert view.segment_list.item(599, 1).text() == view._rows[599].source
+    assert view.segment_row_text(599, 1) == view._rows[599].source
     view.select_segments([0, 599])
     assert view.selected_indexes() == [0, 599]
     view.segment_list.selectAll()
@@ -4511,18 +4659,17 @@ def test_large_grid_paints_in_batches_and_drops_old_work_on_switch(client):
     view.segment_list.clearSelection()
     ticks = []
     QTimer.singleShot(0, lambda: ticks.append('responsive'))
-    assert _pump(app, 5, lambda: bool(ticks) and not view._paint_timer.isActive())
-    assert view.segment_list.item(599, 1).text() == view._rows[599].source
+    assert _pump(app, 5, lambda: bool(ticks) and not view._height_timer.isActive())
+    assert view.segment_row_text(599, 1) == view._rows[599].source
 
-    # Refresh/switch while population is pending must not paint the previous
-    # document's cells or index beyond the new model's dimensions.
-    view._queue_segment_paint()
+    # Switch while a viewport measurement is queued.
+    view._schedule_row_heights(reset=True)
     small = _seed_job_for_keyboard(adapter, client['core'], client['tmp'], 'switched.docx', ['New task.'])
     open_job_and_wait(window, small)
     app.processEvents()
-    assert not view._paint_timer.isActive()
-    assert view.segment_list.rowCount() == 1
-    assert view.segment_list.item(0, 1).text() == 'New task.'
+    assert not view._height_timer.isActive()
+    assert view.segment_list.model().rowCount() == 1
+    assert view.segment_row_text(0, 1) == 'New task.'
 
 
 def test_open_job_writes_one_timing_line_per_phase(client):
@@ -4567,7 +4714,7 @@ def test_open_job_reads_and_projects_off_the_gui_thread(client, monkeypatch):
     job, _ = _two_jobs(client)
     gui = threading.get_ident()
     calls = []
-    for name in ('load_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'):
+    for name in ('load_workbench_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'):
         original = getattr(adapter, name)
         def record(*args, _name=name, _original=original, **kwargs):
             calls.append((_name, threading.get_ident()))
@@ -4575,9 +4722,29 @@ def test_open_job_reads_and_projects_off_the_gui_thread(client, monkeypatch):
         monkeypatch.setattr(adapter, name, record)
     open_job_and_wait(window, job)
     assert {name for name, _ in calls} == {
-        'load_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'}
+        'load_workbench_state', 'segment_rows', 'delivery_snapshots', 'delivery_preview', 'review_queue'}
     assert all(thread != gui for _, thread in calls), calls
     assert not window._loading_overlay.isVisible()
+
+
+def test_open_job_migrates_legacy_layout_once_and_keeps_it_off_the_workbench(client):
+    from epub_export_test import visual_pdf_state
+    from folith.storage import cold_state, job_repository
+
+    window, core = client["window"], client["core"]
+    source, state = visual_pdf_state()
+    job_id = "sidecar-window-fixture"
+    core.save_source(job_id, source)
+    path = core.job_state_path(job_id)
+    legacy = job_repository.encode_state_bytes(state)
+    path.write_bytes(legacy)
+
+    open_job_and_wait(window, job_id)
+    assert window._current_job_id == job_id
+    assert "document_ir" not in window._cached_state["extraction_report"]
+    assert path.with_name(cold_state.PREVIOUS_STATE).read_bytes() == legacy
+    assert core.load_job_state(job_id)["extraction_report"] == state["extraction_report"]
+    assert json.loads(path.read_text(encoding="utf-8"))[cold_state.VERSION_KEY] == 2
 
 
 def test_open_job_keeps_events_live_and_drops_result_after_returning_home(client, monkeypatch):
@@ -4585,12 +4752,12 @@ def test_open_job_keeps_events_live_and_drops_result_after_returning_home(client
     window, adapter, app = client['window'], client['adapter'], client['app']
     job, _ = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     finished = []
     try:
         window.open_job(job, after_open=lambda: finished.append(job))
@@ -4614,13 +4781,13 @@ def test_latest_open_request_wins_when_an_earlier_read_finishes_late(client, mon
     window, adapter, app = client['window'], client['adapter'], client['app']
     first, second = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         if job_id == first:
             entered.set()
             assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     completed = []
     try:
         window.open_job(first, after_open=lambda: completed.append(first))
@@ -4632,6 +4799,46 @@ def test_latest_open_request_wins_when_an_earlier_read_finishes_late(client, mon
         assert window._current_job_id == second
         assert completed == [second]
         assert not window._loading_overlay.isVisible()
+    finally:
+        release.set()
+
+
+def test_open_editor_before_projections_and_discard_late_hydration(client, monkeypatch):
+    import threading
+
+    window, adapter, app = client["window"], client["adapter"], client["app"]
+    first, second = _two_jobs(client)
+    entered, release, exited = threading.Event(), threading.Event(), threading.Event()
+    original = adapter.delivery_preview
+
+    def blocked(job_id, *args, **kwargs):
+        if job_id != first:
+            return original(job_id, *args, **kwargs)
+        entered.set()
+        try:
+            assert release.wait(10)
+            return original(job_id, *args, **kwargs)
+        finally:
+            exited.set()
+
+    monkeypatch.setattr(adapter, "delivery_preview", blocked)
+    completed = []
+    try:
+        window.open_job(first, after_open=lambda: completed.append(first))
+        assert _pump(app, 5, entered.is_set)
+        assert window.stack.currentWidget() is window.workbench
+        assert window.workbench.isEnabled()
+        assert window.workbench.select_segment(0)
+        assert not window._loading_overlay.isVisible()
+        assert window.workbench._projections_loading
+        assert not window.workbench.deliver_button.isEnabled()
+        window.open_job(second, after_open=lambda: completed.append(second))
+        assert _pump(app, 10, lambda: completed == [second])
+        release.set()
+        assert _pump(app, 10, lambda: exited.is_set() and not window.runner.busy)
+        assert window.workbench.job_id == second
+        assert not window.workbench._projections_loading
+        assert completed == [second]
     finally:
         release.set()
 
@@ -4653,7 +4860,7 @@ def test_loading_progress_advances_on_completed_read_phases(client, monkeypatch)
         window.open_job(job)
         assert _pump(app, 5, lambda: entered.is_set() and
                      window._loading_overlay._track.value() == 1)
-        assert window._loading_overlay._track.maximum() == 5
+        assert window._loading_overlay._track.maximum() == 3
         release.set()
         assert _pump(app, 10, lambda: not window._opening_job_id)
         assert window.workbench.job_id == job
@@ -4668,7 +4875,7 @@ def test_failed_async_open_clears_loading_and_keeps_previous_task(client, monkey
     open_job_and_wait(window, first)
     def fail(job_id):
         raise OSError('snapshot unreadable')
-    monkeypatch.setattr(adapter, 'load_state', fail)
+    monkeypatch.setattr(adapter, 'load_workbench_state', fail)
     window.open_job(second)
     assert _pump(app, 5, lambda: not window._opening_job_id)
     assert window._current_job_id == first
@@ -4683,14 +4890,14 @@ def test_loading_another_task_disables_old_editor_and_task_shortcuts(client, mon
     first, second = _two_jobs(client)
     open_job_and_wait(window, first)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
 
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
 
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     try:
         window.open_job(second)
         assert _pump(app, 5, entered.is_set)
@@ -4712,12 +4919,12 @@ def test_closing_during_async_open_drops_the_completion_callback(client, monkeyp
     window, adapter, app = client['window'], client['adapter'], client['app']
     job, _ = _two_jobs(client)
     entered, release = threading.Event(), threading.Event()
-    original = adapter.load_state
+    original = adapter.load_workbench_state
     def blocked(job_id):
         entered.set()
         assert release.wait(10)
         return original(job_id)
-    monkeypatch.setattr(adapter, 'load_state', blocked)
+    monkeypatch.setattr(adapter, 'load_workbench_state', blocked)
     completed = []
     try:
         window.open_job(job, after_open=lambda: completed.append(job))

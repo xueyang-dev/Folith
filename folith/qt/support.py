@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -27,6 +28,8 @@ from folith.credential_files import (
 )
 
 from folith.desktop import paths as desktop_paths
+from folith.storage import cold_state, json_codec
+from folith.storage.atomic_file import read_shared_bytes
 
 from . import adapter, platform_ui
 
@@ -648,6 +651,42 @@ def _clean_export_member(name: str, payload: bytes) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def _backup_job_state(path: Path, secrets: list[str]) -> tuple[bytes, tuple[str, bytes] | None]:
+    raw = read_shared_bytes(path)
+    try:
+        snapshot = json_codec.loads(raw, utf8_only=True)
+    except (UnicodeError, ValueError):
+        snapshot = {}
+    ref = cold_state.reference(snapshot) if isinstance(snapshot, dict) else None
+    member = None
+    if ref is not None:
+        try:
+            layout = cold_state.read_bytes(path.parent, ref)
+        except cold_state.ColdStateError:
+            # An active job can publish and retire a newer generation while
+            # the ZIP is being built. Restart this member from its commit.
+            current = read_shared_bytes(path)
+            if current != raw:
+                raw = current
+                snapshot = json_codec.loads(raw, utf8_only=True)
+                ref = cold_state.reference(snapshot)
+                layout = cold_state.read_bytes(path.parent, ref) if ref else None
+            else:
+                raise
+        if layout is not None:
+            cleaned = _scrub_export_credentials(cold_state.filename(ref), layout, secrets)
+            archive_ref = ref if cleaned == layout else cold_state.describe(cleaned)
+            member = cold_state.filename(archive_ref), cleaned
+    cleaned = _scrub_export_credentials(path.name, _clean_export_member(path.name, raw), secrets)
+    if member is not None:
+        # Sanitisation can change covered bytes. The archive gets the correct
+        # reference without publishing either change to the live task.
+        cleaned_state = json_codec.loads(cleaned, utf8_only=True)
+        cleaned_state[cold_state.REFERENCE_KEY] = archive_ref
+        cleaned = json_codec.dumps(cleaned_state)
+    return cleaned, member
+
+
 def export_all_data(destination: str | os.PathLike[str]) -> dict:
     """把数据目录打成 zip（不含 API 密钥与锁文件）。返回 ``{"path", "files", "bytes"}``。"""
     root = data_dir()
@@ -690,70 +729,84 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
         "/".join(key[0][-1:] + key[1:]) for key, _paths in skipped_versions]
     skipped_keys = {key for key, _paths in skipped_versions}
     partial = target.with_name(target.name + ".partial")
-    with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path, relative in candidates:
-            member = Path("Folith-data") / relative
-            # CX-11 §2：任务错误字段在导出副本里替换为占位符（原文件不动）。
-            # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
-            # scope、语义单元、警告、标注错误、概要等所有字段。
-            if _frozen_version_key(relative) in skipped_keys:
-                continue
-            if _is_frozen_snapshot_asset(relative):
-                # CX-37 §2: a frozen delivery asset is covered by its sibling
-                # snapshot_manifest.json (size/sha256/artifact_hashes).  Both
-                # cleanup layers below rewrite bytes, so an asset that happened
-                # to contain a known value would stop matching its digest and the
-                # restored snapshot would fail to export — including the second,
-                # value-based layer, which is why this check sits above it.
-                archive.writestr(member.as_posix(), path.read_bytes())
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(partial.unlink, missing_ok=True)
+        with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path, relative in candidates:
+                member = Path("Folith-data") / relative
+                # CX-11 §2：任务错误字段在导出副本里替换为占位符（原文件不动）。
+                # CX-20：再对所有文本成员按凭据值/形状统一擦除，兜住画像、术语
+                # scope、语义单元、警告、标注错误、概要等所有字段。
+                if _frozen_version_key(relative) in skipped_keys:
+                    continue
+                if _is_frozen_snapshot_asset(relative):
+                    # CX-37 §2: a frozen delivery asset is covered by its sibling
+                    # snapshot_manifest.json (size/sha256/artifact_hashes).  Both
+                    # cleanup layers below rewrite bytes, so an asset that happened
+                    # to contain a known value would stop matching its digest and the
+                    # restored snapshot would fail to export — including the second,
+                    # value-based layer, which is why this check sits above it.
+                    archive.writestr(member.as_posix(), path.read_bytes())
+                    files += 1
+                    continue
+                if len(relative.parts) == 2 and cold_state.is_sidecar(path.name):
+                    continue  # export only the generation referenced by the captured state.json
+                if len(relative.parts) == 2 and path.name == "state.json":
+                    cleaned, layout = _backup_job_state(path, secrets)
+                    if layout is not None:
+                        name, payload = layout
+                        archive.writestr(member.with_name(name).as_posix(), payload)
+                        files += 1
+                else:
+                    name = "state.json" if path.name == cold_state.PREVIOUS_STATE else path.name
+                    cleaned = _clean_export_member(name, path.read_bytes())
+                    cleaned = _scrub_export_credentials(name, cleaned, secrets)
+                archive.writestr(member.as_posix(), cleaned)
                 files += 1
-                continue
-            cleaned = _clean_export_member(path.name, path.read_bytes())
-            cleaned = _scrub_export_credentials(path.name, cleaned, secrets)
-            archive.writestr(member.as_posix(), cleaned)
-            files += 1
-        skipped_text = ("、".join(skipped_labels) if skipped_labels else "无")
-        archive.writestr("Folith-data/README.txt", (
-            "Folith 数据备份（私有备份：包含文档、译文、术语与记忆等数据）。\n"
-            "备份属于私有数据，请勿外传。\n"
-            "\n"
-            "【Folith data backup — private, do not share】\n"
-            "0.8.4 起新写入的连接签名与辅助诊断不再记录 URL 中的凭据；导出会清理任务\n"
-            "状态和运行状态里的连接地址副本。连接配置文件与原始取证文件不打包，恢复后\n"
-            "需在设置里重新填写连接。\n"
-            "Since 0.8.4, newly written connection signatures and auxiliary diagnostics no\n"
-            "longer record credentials embedded in a URL, and the export cleans the address\n"
-            "copies in task/runtime state. Connection config files and raw provider replies\n"
-            "are not packed; re-enter connections after restoring.\n"
-            "\n"
-            "以下内容可能仍含历史值 / Still may contain historical values:\n"
-            "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。纳入本包的\n"
-            "  冻结版本按原样打包（含 0.8.4 新冻结的），其中的正文与证据原样保留。\n"
-            "  0.8.3 frozen delivery snapshots may contain the full connection URL and its\n"
-            "  credentials; a frozen version included here is packed verbatim (0.8.4 ones\n"
-            "  included), keeping its body and evidence as they are.\n"
-            "· 打包前会对每个冻结版本做一次检测：以原文字面出现的较长已知密钥命中时，\n"
-            "  该版本整版不打进本包。检测是尽力而为——短密钥、经 JSON 转义或压缩的内容\n"
-            "  可能检测不到。Before packing, each frozen version is checked for a longer\n"
-            "  known secret appearing literally; a hit drops that version from this backup.\n"
-            "  The check is best-effort: short secrets, JSON-escaped or compressed content\n"
-            "  may go undetected.\n"
-            "· 备份开始后新冻结的版本不在本包内。A version frozen after this backup\n"
-            "  started is not included.\n"
-            "· 0.8.4 之前写入的运行事件、事件标识、阶段标签、画像警告和知识反馈失败记录\n"
-            "  可能仍含请求 ID；新的画像和知识反馈失败不再记录请求 ID。Pre-0.8.4 runtime\n"
-            "  events, event keys, phase labels, profile warnings and knowledge-feedback\n"
-            "  failures may still carry a request id; new profile and knowledge-feedback\n"
-            "  failures no longer record one.\n"
-            "这些旧数据的清理在 0.8.5。That cleanup is scheduled for 0.8.5.\n"
-            "\n"
-            f"未打包 / Not packed: 含当前使用中密钥的冻结交付快照版本 / frozen delivery\n"
-            f"snapshot versions holding a live credential — {skipped_text}\n"
-            "\n"
-            "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
-            "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
-            "（设置的「存储」页会显示当前数据目录的位置）。\n"))
-    partial.replace(target)
+            skipped_text = ("、".join(skipped_labels) if skipped_labels else "无")
+            archive.writestr("Folith-data/README.txt", (
+                "Folith 数据备份（私有备份：包含文档、译文、术语与记忆等数据）。\n"
+                "备份属于私有数据，请勿外传。\n"
+                "\n"
+                "【Folith data backup — private, do not share】\n"
+                "0.8.4 起新写入的连接签名与辅助诊断不再记录 URL 中的凭据；导出会清理任务\n"
+                "状态和运行状态里的连接地址副本。连接配置文件与原始取证文件不打包，恢复后\n"
+                "需在设置里重新填写连接。\n"
+                "Since 0.8.4, newly written connection signatures and auxiliary diagnostics no\n"
+                "longer record credentials embedded in a URL, and the export cleans the address\n"
+                "copies in task/runtime state. Connection config files and raw provider replies\n"
+                "are not packed; re-enter connections after restoring.\n"
+                "\n"
+                "以下内容可能仍含历史值 / Still may contain historical values:\n"
+                "· 0.8.3 冻结的交付快照可能含当时完整的连接网址及其中的凭据。纳入本包的\n"
+                "  冻结版本按原样打包（含 0.8.4 新冻结的），其中的正文与证据原样保留。\n"
+                "  0.8.3 frozen delivery snapshots may contain the full connection URL and its\n"
+                "  credentials; a frozen version included here is packed verbatim (0.8.4 ones\n"
+                "  included), keeping its body and evidence as they are.\n"
+                "· 打包前会对每个冻结版本做一次检测：以原文字面出现的较长已知密钥命中时，\n"
+                "  该版本整版不打进本包。检测是尽力而为——短密钥、经 JSON 转义或压缩的内容\n"
+                "  可能检测不到。Before packing, each frozen version is checked for a longer\n"
+                "  known secret appearing literally; a hit drops that version from this backup.\n"
+                "  The check is best-effort: short secrets, JSON-escaped or compressed content\n"
+                "  may go undetected.\n"
+                "· 备份开始后新冻结的版本不在本包内。A version frozen after this backup\n"
+                "  started is not included.\n"
+                "· 0.8.4 之前写入的运行事件、事件标识、阶段标签、画像警告和知识反馈失败记录\n"
+                "  可能仍含请求 ID；新的画像和知识反馈失败不再记录请求 ID。Pre-0.8.4 runtime\n"
+                "  events, event keys, phase labels, profile warnings and knowledge-feedback\n"
+                "  failures may still carry a request id; new profile and knowledge-feedback\n"
+                "  failures no longer record one.\n"
+                "这些旧数据的清理在 0.8.5。That cleanup is scheduled for 0.8.5.\n"
+                "\n"
+                f"未打包 / Not packed: 含当前使用中密钥的冻结交付快照版本 / frozen delivery\n"
+                f"snapshot versions holding a live credential — {skipped_text}\n"
+                "\n"
+                "旧任务里升级前写下的错误文本与无法解析的末行记录，在包内以脱敏占位替代。\n"
+                "0.8.6 布局任务包含 state-cold-*.json。请用 0.8.6 或更新版本恢复。\n"
+                "Layout jobs include state-cold-*.json and require Folith 0.8.6 or newer.\n"
+                "恢复：退出 Folith，把 Folith-data 里的内容放回新机器的数据目录\n"
+                "（设置的「存储」页会显示当前数据目录的位置）。\n"))
+        partial.replace(target)
     return {"path": str(target), "files": files, "bytes": target.stat().st_size,
             "skipped_snapshot_versions": skipped_labels}
 
@@ -783,12 +836,17 @@ def check_for_update(current: str, *, timeout: float = 8.0, opener=None) -> dict
 
     返回 ``{"state": "newer"|"current"|"failed", "latest", "url", "message"}``。
     """
+    from folith import privacy_mode
     request = urllib.request.Request(RELEASES_API, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Folith/{current or 'dev'}"})
     try:
-        with (opener or urllib.request.urlopen)(request, timeout=timeout) as response:
+        with privacy_mode.guarded_urlopen(
+                request, purpose="update_check", opener=opener, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
+    except privacy_mode.PrivacyModeBlockedError as exc:
+        return {"state": "failed", "latest": "", "url": PROJECT_URL + "/releases",
+                "message": str(exc), "blocked_by_privacy_mode": True}
     except Exception as exc:  # noqa: BLE001 - offline, rate-limited, no releases yet
         return {"state": "failed", "latest": "", "url": PROJECT_URL + "/releases",
                 "message": f"无法检查更新：{type(exc).__name__}"}

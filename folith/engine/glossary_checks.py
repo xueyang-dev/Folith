@@ -14,6 +14,7 @@ from pathlib import Path
 from folith import models as _models
 from folith.engine import migration_report
 from folith.engine._link import core as _c
+from folith.textual import is_english_language
 
 
 # #659: pandas is only needed when an Excel termbase is actually imported.
@@ -786,7 +787,7 @@ def find_residuals(src, tgt, target_lang):
     专有名词或品牌）-> informational。启发式，不替代审校。
     """
     tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
-    if target_lang == "English":
+    if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
         return [(c, "actionable" if len(c) >= 4 else "informational")
                 for c in re.findall(r'[\u4e00-\u9fff]{2,}', tgt_clean)
@@ -1135,22 +1136,46 @@ def _content_len_for_threshold(src_norm: str) -> int:
 # "missing".  Digits inside ASCII identifiers (``Term0``, ``v2``) are still
 # excluded, and those are preserved-token territory, not numbers.
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*(?![A-Za-z0-9_.])")
-_UNIT_TOKEN_RE = re.compile(
-    r"(?<![\w.])(\d+(?:[.,]\d+)*)\s*(km|kg|cm|mm|mi|ft|lb|oz|mph|kph|"
-    r"ms|min|h|s|%|°C|℃)\b", re.IGNORECASE)
 _UNIT_EQUIVALENTS = {
-    "km": {"km", "公里", "千米"}, "kg": {"kg", "公斤", "千克"},
-    "cm": {"cm", "厘米"}, "mm": {"mm", "毫米"}, "m": {"m", "米"},
-    "mi": {"mi", "英里"}, "ft": {"ft", "英尺"}, "lb": {"lb", "磅"},
-    "oz": {"oz", "盎司"}, "mph": {"mph", "英里每小时"},
-    "kph": {"kph", "公里每小时"}, "ms": {"ms", "毫秒"},
-    "min": {"min", "分钟"}, "h": {"h", "小时"}, "s": {"s", "秒"},
-    "%": {"%", "％"}, "°C": {"°C", "℃", "摄氏度"},
+    "km": {"km", "公里", "千米", "kilometer", "kilometers", "kilometre", "kilometres"},
+    "kg": {"kg", "公斤", "千克", "kilogram", "kilograms"},
+    "cm": {"cm", "厘米", "centimeter", "centimeters", "centimetre", "centimetres"},
+    "mm": {"mm", "毫米", "millimeter", "millimeters", "millimetre", "millimetres"},
+    "m": {"m", "米", "公尺", "meter", "meters", "metre", "metres"},
+    "mi": {"mi", "英里", "mile", "miles"},
+    "ft": {"ft", "英尺", "foot", "feet"},
+    "lb": {"lb", "磅", "lbs", "pound", "pounds"},
+    "oz": {"oz", "盎司", "ounce", "ounces"},
+    "mph": {"mph", "英里每小时", "miles per hour"},
+    "kph": {"kph", "公里每小时", "kilometers per hour", "kilometres per hour"},
+    "ms": {"ms", "毫秒", "millisecond", "milliseconds"},
+    "min": {"min", "分钟", "minute", "minutes"},
+    "h": {"h", "小时", "hour", "hours"},
+    "s": {"s", "秒", "second", "seconds"},
+    "%": {"%", "％", "percent", "per cent"},
+    "°C": {"°C", "℃", "摄氏度", "degrees Celsius", "degree Celsius"},
 }
 _TAG_TOKEN_RE = re.compile(r"</?[A-Za-z!][^<>]{0,158}>")
-_UNIT_CANONICAL = {
-    "°C": "°C", "℃": "°C", "％": "%",
-}
+_UNIT_CANONICAL = {variant.casefold(): unit
+                   for unit, variants in _UNIT_EQUIVALENTS.items() for variant in variants}
+
+
+def _quantity_pattern(units):
+    alternatives = sorted(units, key=lambda unit: (-len(unit), unit))
+    # Latin unit words must end at a word boundary, including before CJK
+    # prose ("5 km以内"). CJK spellings and symbols can precede unspaced prose.
+    forms = []
+    for unit in alternatives:
+        form = r"(?-i:m)" if unit == "m" else re.escape(unit)
+        if unit[-1].isascii() and unit[-1].isalpha():
+            form += r"(?:(?!\w)|(?=[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7ff]))"
+        forms.append(form)
+    return re.compile(r"(?<![A-Za-z0-9_.])(\d+(?:[.,]\d+)*)\s*("
+                      + "|".join(forms) + r")(?![²³/]|\^\d)", re.IGNORECASE)
+
+
+_UNIT_TOKEN_RE = _quantity_pattern(_UNIT_EQUIVALENTS.keys() | {"℃", "％"})
+_TARGET_UNIT_TOKEN_RE = _quantity_pattern(_UNIT_CANONICAL)
 
 
 def _multiset(values):
@@ -1212,18 +1237,23 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
-    target_lower = tgt_clean.casefold()
-    for match in _UNIT_TOKEN_RE.finditer(src_clean):
+    source_quantities = list(_UNIT_TOKEN_RE.finditer(src_clean))
+    if not source_quantities:
+        return findings
+    target_quantities = {
+        (_c._numerals.fold_digits(number, target_lang), _UNIT_CANONICAL[unit.casefold()])
+        for number, unit in _TARGET_UNIT_TOKEN_RE.findall(tgt_clean)
+    }
+    target_numbers = {number for number, _unit in target_quantities}
+    target_numbers.update(_c._numerals.fold_digits(number, target_lang)
+                          for number in _NUMBER_TOKEN_RE.findall(tgt_clean))
+    for match in source_quantities:
         number, unit = match.group(1), match.group(2)
-        canonical = _UNIT_CANONICAL.get(unit, unit)
+        canonical = _UNIT_CANONICAL[unit.casefold()]
         folded = _c._numerals.fold_digits(number, target_lang)
-        allowed = _UNIT_EQUIVALENTS.get(canonical, {canonical})
-        number_present = any(
-            _c._numerals.fold_digits(other, target_lang) == folded
-            for other in _NUMBER_TOKEN_RE.findall(tgt_clean))
-        unit_present = any(
-            candidate.casefold() in target_lower for candidate in allowed)
-        if number_present and unit_present:
+        number_present = folded in target_numbers
+        unit_present = (folded, canonical) in target_quantities
+        if unit_present:
             continue
         problems = []
         if not number_present:

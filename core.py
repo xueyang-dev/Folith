@@ -87,6 +87,7 @@ from folith import state_migration as _state_migration
 from folith import context as _context
 from folith import knowledge as _knowledge
 from folith import repair as _repair
+from folith import privacy_mode as _privacy_mode
 from folith import translation_evidence as _translation_evidence
 from folith import checkpoint as _checkpoint
 from folith import snapshots as _snapshots
@@ -105,11 +106,13 @@ from folith import critical_path as _critical_path
 from folith.storage import job_repository as _job_repo
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
+from folith.storage import json_codec as _storage_json
 from folith import translation_target as _translation_target
 from folith import finalization as _finalization
 from folith import rendered_qa as _rendered_qa
 from folith import project as _project
 from folith import translation_memory as _tm_scope
+from folith import concordance as _concordance
 from folith import retrospective as _retrospective
 from folith import finding_groups as _finding_groups
 from folith import review_export as _review_export
@@ -139,6 +142,7 @@ from folith.ocr_cache import (
 )
 from folith.performance import PipelineProfiler
 from folith.textual import has_textual_content, normalize_language, text_direction
+from folith.textual import is_english_language
 from folith.trace import trace, TraceLevel, RunContext
 
 # ================= 常量 =================
@@ -1324,6 +1328,21 @@ from folith.engine.candidates import (  # noqa: F401  (re-export: core keeps its
     stage_concept_revision,
     stage_term_revision,
 )
+from folith.source_update import (  # noqa: F401  (re-export: core keeps its public surface)
+    align_source_paragraphs,
+    align_docx_units,
+    create_source_update_plan,
+    apply_source_update_plan,
+    create_source_update_snapshot,
+    rollback_source_update,
+    recover_source_update,
+    retranslate_incremental,
+    calculate_source_update_savings,
+    SourceUpdatePlan,
+    SourceUpdateEntry,
+    Classification as SourceUpdateClassification,
+    Resolution as SourceUpdateResolution,
+)
 
 
 
@@ -2434,7 +2453,7 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
 
 
 
-def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
+def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
     """Persist paragraph structure and replace only the translation units."""
     source_paragraphs = [str(item or "").strip() for item in cleaned_paragraphs]
     segments, metadata = segment_source_paragraphs(
@@ -2447,7 +2466,10 @@ def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None):
     from folith.document_ir import segment_spans
     document = (state.get("extraction_report") or {}).get("document_ir")
     if document:
-        spans = segment_spans(document, source_paragraphs, segments, metadata)
+        spans = segment_spans(
+            document, source_paragraphs, segments, metadata,
+            output_input_indices=(cleanup_meta or {}).get("output_input_indices"),
+        )
         state["segment_source_spans"] = spans
         from folith.document_ir import segment_marks
         state["segment_source_marks"] = segment_marks(document, spans, segments)
@@ -2775,6 +2797,8 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         kwargs["api_key"] = "local-gateway"
         kwargs["default_headers"] = {"Authorization": Omit()}
     resolved_base = resolve_openai_base_url(provider, base_url)
+    from folith import privacy_mode as _privacy_mode
+    _privacy_mode.guard_url(resolved_base, purpose=_current_llm_operation_id() or "llm")
     if resolved_base:
         kwargs["base_url"] = resolved_base
     proxy_bypass = _llm_transport.proxy_bypass_for(cfg.get("proxy_bypass"), resolved_base)
@@ -2785,8 +2809,10 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         # transport on the proxy-free route; hooks never inspect bodies/headers.
         client_type = httpx.Client if proxy_bypass else _lazy("DefaultHttpxClient")
         client_kwargs = {"timeout": _llm_transport.OPENAI_TIMEOUT,
-                         "event_hooks": {"request": [_trace_http_request],
-                                         "response": [_trace_http_response]}}
+                         "event_hooks": _privacy_mode.merge_httpx_hooks(
+                             {"request": [_trace_http_request, _privacy_mode.record_model_request],
+                              "response": [_trace_http_response]},
+                             purpose="llm")}
         if proxy_bypass:
             client_kwargs["trust_env"] = False
         bypass_client = client_type(**client_kwargs)
@@ -2817,12 +2843,17 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                         runtime_job_id=None, started_at=None, max_attempts=None):
     """Perform one provider request on a pooled transport client."""
     if cfg["kind"] == "gemini":
+        from folith import privacy_mode as _privacy_mode
+        _gemini_url = _privacy_mode.GEMINI_API_BASE_URL
+        _privacy_mode.guard_url(_gemini_url, purpose=_current_llm_operation_id() or "llm")
         def _build_gemini_client():
             try:
                 return _lazy("genai").Client(
                     api_key=api_key,
                     http_options=_lazy("genai").types.HttpOptions(
-                        timeout=_llm_transport.GEMINI_TIMEOUT_MS))
+                        timeout=_llm_transport.GEMINI_TIMEOUT_MS,
+                        client_args={"event_hooks": _privacy_mode.merge_httpx_hooks(
+                            {"request": [_privacy_mode.record_model_request]}, purpose="llm")}))
             except (AttributeError, TypeError):
                 return _lazy("genai").Client(api_key=api_key)
 
@@ -2897,7 +2928,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
             session_id = str(uuid.uuid4())
             _LLM_CTX.opencode_session = session_id
         request["extra_headers"] = {
-            "User-Agent": "Folith/0.8.4",
+            "User-Agent": "Folith/0.8.6",
             "x-opencode-session": str(session_id),
         }
     if provider == "Local Gateway" and not api_key:
@@ -2905,6 +2936,8 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
         from openai import Omit
         request.setdefault("extra_headers", {})["Authorization"] = Omit()
     try:
+        from folith import privacy_mode as _privacy_mode
+        _privacy_mode.guard_url(resolved_base, purpose=_current_llm_operation_id() or "llm")
         res = _request_control.call_cancellable(
             lambda: client.chat.completions.create(**request),
             _request_cancel_check(runtime_job_id))
@@ -3066,12 +3099,15 @@ def fetch_provider_models(provider, api_key, base_url=None):
         directory_url = f"{resolved_base}/models"
         if provider == "SiliconFlow":
             directory_url += "?sub_type=chat"
-        response = httpx.get(
-            directory_url, headers=headers,
+        from folith import privacy_mode as _privacy_mode
+        response = _privacy_mode.guarded_httpx_get(
+            directory_url, purpose="model_catalog", headers=headers,
             timeout=20.0, **transport,
         )
         response.raise_for_status()
         payload = response.json()
+    except _privacy_mode.PrivacyModeBlockedError as exc:
+        return False, [], str(exc), {}
     except httpx.HTTPStatusError as exc:
         if provider == "Local Gateway" and exc.response.status_code in (404, 405):
             return False, [], "模型目录不受支持或 API 地址不兼容；可手动填写模型。", {}
@@ -3164,6 +3200,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     normalized_glossary = normalize_glossary(glossary)
     from folith.terminology import compiled_glossary as _compiled_glossary
     glossary_matcher = _compiled_glossary(normalized_glossary)
+    english_target = is_english_language(target_lang)
     for i, (src, tgt) in enumerate(zip(sources, targets)):
         raw_src, raw_tgt = src, tgt
         src = "" if src is None else str(src)
@@ -3216,7 +3253,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             and re.sub(r"\s+", " ", str(entry.get("source") or "")).strip().casefold()
             == re.sub(r"\s+", " ", src or "").strip().casefold()
             for entry in glossary or [])
-        if target_lang != "English" and source_has_text \
+        if not english_target and source_has_text \
                 and re.sub(r"\s+", " ", src or "").strip().casefold() \
                 == re.sub(r"\s+", " ", tgt or "").strip().casefold() \
                 and not whole_source_preserved \
@@ -4073,6 +4110,8 @@ tm_context_fingerprint = _tm_scope.tm_context_fingerprint
 tm_context_fields = _tm_scope.tm_context_fields
 tm_context_status = _tm_scope.tm_context_status
 TM_CONTEXT_PREV = _tm_scope.TM_CONTEXT_PREV
+ConcordanceItem = _concordance.ConcordanceItem
+search_concordance = _concordance.search_concordance
 TM_CONTEXT_NEXT = _tm_scope.TM_CONTEXT_NEXT
 
 
@@ -4174,7 +4213,7 @@ def load_tm(project_id=None):
     p = tm_path(project_id)
     if p.is_file():
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = _storage_json.loads(p.read_bytes(), utf8_only=True)
         except Exception:
             return _TranslationMemory()
         return _TranslationMemory({k: v for k, v in raw.items()
@@ -4227,7 +4266,7 @@ def save_tm(tm, project_id=None):
         tmp = p.with_suffix(".json.tmp")
         try:
             with _persistence_profiler.phase("tm_json_serialization") as sink:
-                encoded = json.dumps(merged, **_job_repo.COMPACT_JSON).encode("utf-8")
+                encoded = _storage_json.dumps(merged)
                 sink.serialized(len(encoded))
             with _persistence_profiler.phase("tm_file_write") as sink:
                 _write_tm_bytes(tmp, encoded)
@@ -4695,7 +4734,7 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
             return [_numerals.normalize_digits(clean_xml_chars(item).strip(), target_lang)
                     for item in arr]
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -4731,7 +4770,7 @@ def review_translation_batch(sources, targets, glossary_text, style_rules, targe
                 return [], True
             return arr, False
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -6707,12 +6746,18 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
         try:
             from folith.engine import quality_tuning as _qt
+            # #649: short lines widen the window up to the character budget; a
+            # task still on the 0.8.4 policy keeps the historic ±2 so its next
+            # batch renders the same prompt it always would (CX-49 / CX-54).
+            _neighbor_max = 2 if legacy_policy else None
             ctx_prev = _qt.select_neighbor_source_context(
                 paras, offset, offset + len(batch),
-                direction="prev", blocked=blocked_source_indexes)
+                direction="prev", blocked=blocked_source_indexes,
+                max_items=_neighbor_max)
             ctx_next = _qt.select_neighbor_source_context(
                 paras, offset, offset + len(batch),
-                direction="next", blocked=blocked_source_indexes)
+                direction="next", blocked=blocked_source_indexes,
+                max_items=_neighbor_max)
             with commit_lock:
                 pairs_to_query = pairs if effective_pairs is None else effective_pairs
                 recent_targets = (2 if legacy_policy
@@ -7126,6 +7171,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                 except Exception as exc:
+                    if _privacy_mode.is_privacy_blocked_error(exc):
+                        raise
                     repair_overlays_to_record.append({
                         "batch": bi, "offset": offset, "source": "deterministic",
                         "status": "rejected", "rejection": "repair_error",
@@ -9482,7 +9529,7 @@ def get_job_runtime_status(job_id, state=None):
     persisted here; publishing is the job of
     :func:`publish_lost_runtime_state` and of the owners themselves.
     """
-    state = state if isinstance(state, dict) else load_job_state(job_id)
+    state = state if isinstance(state, dict) else _job_repo.load_job_state_view(job_id)
     runtime = load_runtime_state(job_id)
     failure = _workflow_errors.failure(job_id)
     if failure is not None and failure.reason == "disk_full":
@@ -9496,6 +9543,8 @@ def get_job_runtime_status(job_id, state=None):
         # Old clients could publish stalled while this very thread kept running.
         # Reconcile the view immediately; its heartbeat repairs durable state.
         return {**runtime, **_runtime_live_state(runtime)}
+    if status == "paused" and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError":
+        return runtime
     if status in RUNTIME_ACTIVE_STATUSES:
         worker = runtime.get("worker") or {}
         pid = worker.get("owner_pid")
@@ -9703,7 +9752,7 @@ def _active_connection_view(state):
 
 def build_job_runtime_view(job_id, state=None):
     """Canonical user-facing runtime view shared by every product surface."""
-    state = state if isinstance(state, dict) else load_job_state(job_id)
+    state = state if isinstance(state, dict) else _job_repo.load_job_state_view(job_id)
     runtime = get_job_runtime_status(job_id, state)
     status = runtime.get("status") or "idle_incomplete"
     if status == "idle" and not _runtime_business_complete(state):
@@ -9764,6 +9813,8 @@ def build_job_runtime_view(job_id, state=None):
     elif status == "failed":
         error = runtime.get("error") or {}
         detail = error.get("message") if isinstance(error, dict) else str(error)
+    elif status == "paused" and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError":
+        detail = runtime["error"].get("message") or runtime.get("phase_label") or ""
     else:
         detail = runtime.get("phase_label") or ""
     actions = runtime_actions_for_job(job_id, status)
@@ -10894,10 +10945,11 @@ def save_job_state(job_id, state):
     try:
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
+        _privacy_mode.sync_job_audit_into_state(job_id, state)
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
-            _job_repo.save_job_state_atomic(job_id, state)
+            durable = _job_repo.save_job_state_atomic(job_id, state)
         except BaseException as exc:
             if had_revision:
                 state["snapshot_revision"] = revision
@@ -10906,10 +10958,11 @@ def save_job_state(job_id, state):
             if isinstance(exc, OSError):
                 _workflow_errors.raise_if_fatal(exc, job_id)
             raise
-        try:
-            _state_journal.rotate_if_applied(job_id, state)
-        except OSError:
-            pass
+        if durable is not False:
+            try:
+                _state_journal.rotate_if_applied(job_id, state)
+            except OSError:
+                pass
     finally:
         if execution_lock is not None:
             execution_lock.close()
@@ -10967,6 +11020,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
     pair = pairs[index]
     if is_excluded(pair):
         raise ValueError("该段落已被排除，不会进入翻译与交付；请先恢复本段再编辑译文。")
+    if pair.get("locked"):
+        raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)
     new_target = str(target or "").strip()
     if not pair.get("human_edited"):
@@ -10983,6 +11038,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
             "accepted_by_human": pair.get("accepted_by_human"),
         }
     pair["target"] = new_target
+    from folith.source_update.retranslation import mark_segment_resolved
+    mark_segment_resolved(state, pair)
     pair["human_edited"] = True
     pair["reviewed"] = False
     pair["review_status"] = "not_reviewed"
@@ -11991,6 +12048,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model, call_llm_fn=cleanup_call,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=report, max_batch_chars=max_batch_chars,
                 max_batch_items=max_batch_items, parallelism=effective_parallelism,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -12009,7 +12067,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
         state["extraction_report"] = extraction_report
         cleanup_meta = dict(cleanup_meta or {})
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned, mode=segmentation_mode)
+            state, cleaned, mode=segmentation_mode, cleanup_meta=cleanup_meta)
         cleanup_meta.update({
             "forced_rescan": True,
             "previous_pair_count": previous_pairs,
@@ -13672,6 +13730,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                      source_cleanup_request_interval=None,
                      segmentation_mode=None,
                      translation_concurrency=None,
+                     review_mode=None,
                      ocr_language=None, ocr_dpi=None, ocr_psm=None,
                      ocr_quality=None, ocr_mode=None, ocr_backend=None,
                      ocr_paddle_model=None, ocr_online=None,
@@ -13848,6 +13907,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             }
 
     # 文学作品沿用了产品默认（学术）风格时，恢复运行沿用此前的自动切换。
+    from folith import privacy_mode as _privacy_mode
+    _privacy_mode.on_pipeline_start(job_id, state)
     style_rules = _resolve_auto_literary_style(state, style_rules)
     previous_target_lang = str(state.get("target_lang") or "")
     previous_style_rules = str(state.get("style_rules") or "")
@@ -14140,8 +14201,11 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         if legacy_source:
             if on_status:
                 on_status("【阶段一】恢复 LLM 原文纠错与断行整理…")
+            extraction = state.get("extraction_report") or {}
             cleaned, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 legacy_source, provider, api_key, model,
+                native_text_layer=extraction.get("semantic_source") == "native_pdf",
+                confidence_by_index=(extraction.get("ocr") or {}).get("paragraph_confidences"),
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_threshold=effective_cleanup_confidence_threshold,
@@ -14156,7 +14220,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                 ocr_engine_code=(resolved_ocr.engine_code if resolved_ocr else ""),
                 ocr_backend=(((state.get("extraction_report") or {}).get("ocr") or {}).get("actual_engine") or effective_ocr_backend))
             segments, segmentation_meta = _apply_source_segmentation(
-                state, cleaned, mode=effective_segmentation_mode)
+                state, cleaned, mode=effective_segmentation_mode, cleanup_meta=cleanup_meta)
             state["source_paras"] = legacy_source
             state["paras"] = segments
             state["segmentation"] = segmentation_meta
@@ -14341,6 +14405,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             paragraphs, cleanup_meta, cleanup_warnings = cleanup_source_paragraphs(
                 raw_paragraphs, provider, api_key, model,
                 **_cleanup_constraints(extraction_report, len(raw_paragraphs)),
+                native_text_layer=extraction_report.get("semantic_source") in {"native_pdf", "mixed"},
                 on_progress=on_status,
                 parallelism=effective_cleanup_concurrency,
                 confidence_by_index=((extraction_report.get("ocr") or {}).get(
@@ -14377,7 +14442,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             raise ValueError(f"未提取到有效文本：{detail}")
         cleaned_paragraphs = list(paragraphs)
         segments, segmentation_meta = _apply_source_segmentation(
-            state, cleaned_paragraphs, mode=effective_segmentation_mode)
+            state, cleaned_paragraphs, mode=effective_segmentation_mode,
+            cleanup_meta=cleanup_meta)
         state["paras"] = segments
         # 清洗映射（output_input_indices）必须在任何排除/计划应用之前落位：
         # 译前范围计划要经"原始段落 → 清洗段落 → 翻译单元"映射定位，读的就是
@@ -14619,6 +14685,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 
     # ---------------- 阶段二：双语翻译（批次 + 确定性检查 + 独立审校 + 翻译记忆）----------------
     if not state["p2_done"]:
+        if state.get("source_update_pending"):
+            raise ValueError("源文更新仍有待处理段落，请先完成增量翻译或人工确认。")
         if _runtime_cancel_requested(job_id):
             raise RuntimeError("任务已请求取消")
         if on_status:
@@ -14641,6 +14709,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                             translation_concurrency=_batch_cfg.get(
                                 "translation_concurrency", translation_concurrency),
                             profiler=profiler,
+                            review_mode=review_mode,
                             review_overlap=_batch_cfg.get("review_overlap"),
                             max_review_in_flight=_batch_cfg.get("max_review_in_flight"),
                             review_overlap_strategy=_batch_cfg.get("review_overlap_strategy"))
@@ -14735,6 +14804,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     record_readiness_milestone(job_id, state, "enhanced_delivery_ready")
     state["stage"] = _state_migration.derive_stage(state)
     state["performance"] = persist_performance()
+    _privacy_mode.on_pipeline_complete(job_id, state)
     save_job_state(job_id, state)
     active_run.record_point("milestone", phase="automatic_pipeline_complete")
     trace.finish_run(job_id=job_id, status="completed")
@@ -14798,6 +14868,21 @@ def run_job_pipeline(*args, **kwargs):
         _SCAN_STREAMS.reset(token)
         for stream in streams:
             stream.close()
+        # Early checkpoints and exceptions also release the live audit. Persist
+        # their last counters without hiding the original pipeline failure.
+        interrupted = sys.exc_info()[1] is not None
+        job_id = _runtime_job_id()
+        if (audit := _privacy_mode.end_pipeline_audit(
+                job_id, interrupted=interrupted)) is not None:
+            try:
+                state = load_job_state(job_id)
+                if state is not None:
+                    state["privacy_audit"] = audit
+                    state["privacy_mode_record"] = _privacy_mode.delivery_privacy_record(state)
+                    save_job_state(job_id, state)
+            except Exception:
+                if not interrupted:
+                    raise
 
 
 # ================= 回溯一致性建议（#99） =================
@@ -15158,7 +15243,7 @@ def import_xliff_task(filename, file_bytes, *, project_id=None, target_lang=None
         staging = Path(tempfile.mkdtemp(prefix=".folith-xliff-", dir=OUTPUT_DIR.parent))
         try:
             (staging / "source.bin").write_bytes(payload)
-            (staging / "state.json").write_text(_job_repo.encode_state(state), encoding="utf-8")
+            (staging / "state.json").write_bytes(_job_repo.encode_state_bytes(state))
             os.rename(staging, destination)
         finally:
             if staging.exists():

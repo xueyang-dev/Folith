@@ -26,7 +26,7 @@ def _width_bounds(item) -> tuple[int, int]:
     return item.minimumSize().width(), item.maximumSize().width()
 
 
-def _preferred_width(item) -> int:
+def _preferred_width(hint: int, minimum: int, maximum: int) -> int:
     """``sizeHint`` 夹进控件自己的 maximumWidth / minimumWidth 之后的宽度。
 
     ``QLayout`` 的契约是：控件放不下时可以省略、可以折行，但**不能比它自己声明的
@@ -35,8 +35,6 @@ def _preferred_width(item) -> int:
     sizeHint 328、上限 240，于是拿到 328 的槽位、文字被裁成两头都缺一截——省略号
     也没机会出现（``ElideButton`` 要拿到最终宽度才会省略）。
     """
-    minimum, maximum = _width_bounds(item)
-    hint = item.sizeHint().width()
     if maximum >= 0:
         hint = min(hint, maximum)
     # minimumWidth 比 maximumWidth 还大是调用方的矛盾设置：以上限为准，别把行撑破。
@@ -102,9 +100,12 @@ class FlowRow(QLayout):
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
         items = self._visible()
-        width = sum(_preferred_width(item) for item in items) \
-            + self.spacing() * max(0, len(items) - 1)
-        height = max((item.sizeHint().height() for item in items), default=0)
+        width = self.spacing() * max(0, len(items) - 1)
+        height = 0
+        for item in items:
+            hint = item.sizeHint()
+            width += _preferred_width(hint.width(), *_width_bounds(item))
+            height = max(height, hint.height())
         margins = self.contentsMargins()
         return QSize(width + margins.left() + margins.right(), height + margins.top() + margins.bottom())
 
@@ -127,40 +128,39 @@ class FlowRow(QLayout):
         rows: list[list] = []
         row: list = []
         used = 0
+        # Reuse each item's metrics for wrapping, row height and placement.
+        # Qt may invalidate the layout after a widget resizes, so retain the
+        # metrics only for this pass.
         for item in self._visible():
-            width = _preferred_width(item)
+            hint = item.sizeHint()
+            minimum, maximum = _width_bounds(item)
+            width = _preferred_width(hint.width(), minimum, maximum)
             if row and used + space + width > inner.width():
                 rows.append(row)
                 row, used = [], 0
             used += (space if row else 0) + width
-            row.append(item)
+            row.append((item, width, hint.height(), maximum))
         if row:
             rows.append(row)
         y = inner.y()
-        rtl = self.parentWidget() is not None and \
-            self.parentWidget().layoutDirection() == Qt.LayoutDirection.RightToLeft
+        parent = self.parentWidget()
+        rtl = parent is not None and parent.layoutDirection() == Qt.LayoutDirection.RightToLeft
         for items in rows:
-            height = max(item.sizeHint().height() for item in items)
+            height = max(item_height for _, _, item_height, _ in items)
             if apply:
-                widths = [_preferred_width(item) for item in items]
-                extra = max(0, inner.width() - sum(widths) - space * (len(items) - 1))
-                grows = [_expands(item) for item in items]
-                if not self._fill:
-                    grows = [False] * len(items)
-                elif not any(grows):
+                extra = max(0, inner.width() - sum(width for _, width, _, _ in items)
+                            - space * (len(items) - 1))
+                grows = [_expands(item) for item, _, _, _ in items] if self._fill else [False] * len(items)
+                if self._fill and not any(grows):
                     grows = [True] * len(items)
-                share, remainder = divmod(extra, grows.count(True)) if grows.count(True) else (0, 0)
+                grow_count = grows.count(True)
+                share, remainder = divmod(extra, grow_count) if grow_count else (0, 0)
                 x = inner.x()
-                for index, item in enumerate(items):
-                    width = widths[index]
-                    if grows[index]:
+                for (item, width, _, maximum), grow in zip(items, grows):
+                    if grow:
                         width += share + (1 if remainder > 0 else 0)
                         remainder = max(0, remainder - 1)
-                    minimum, maximum = _width_bounds(item)
-                    if minimum <= maximum:
-                        width = max(width, minimum)
-                    width = min(width, maximum)
-                    width = min(width, inner.width())
+                    width = min(width, maximum, inner.width())
                     left = inner.right() - (x - inner.x()) - width + 1 if rtl else x
                     item.setGeometry(QRect(left, y, width, height))
                     x += width + space

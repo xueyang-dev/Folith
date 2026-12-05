@@ -51,8 +51,10 @@ def _release_url(url: str, version: str) -> str:
 
 
 def _read(url: str, *, opener=None, limit: int = 1024 * 1024) -> bytes:
+    from folith import privacy_mode
     request = urllib.request.Request(url, headers={"User-Agent": "Folith-Updater"})
-    with (opener or urllib.request.urlopen)(request, timeout=20) as response:
+    with privacy_mode.guarded_urlopen(
+            request, purpose="update_download", opener=opener, timeout=20) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise UpdateError("Update metadata is too large")
@@ -96,9 +98,11 @@ def download(manifest: dict, directory: Path, *, cancel: threading.Event,
     digest = hashlib.sha256()
     received = 0
     try:
+        from folith import privacy_mode
         request = urllib.request.Request(_release_url(manifest["url"], manifest["version"]),
                                          headers={"User-Agent": "Folith-Updater"})
-        with (opener or urllib.request.urlopen)(request, timeout=20) as response, partial.open("wb") as stream:
+        with privacy_mode.guarded_urlopen(
+                request, purpose="update_download", opener=opener, timeout=20) as response, partial.open("wb") as stream:
             while True:
                 if cancel.is_set():
                     raise DownloadCancelled("Download cancelled")

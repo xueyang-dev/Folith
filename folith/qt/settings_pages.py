@@ -33,9 +33,12 @@ A65_SCOPE_NOTE = "也会清理各项目内的派生缓存；项目翻译记忆�
 
 
 def _open_url(url: str) -> bool:
-    """系统浏览器打开；脚本化运行与测试里不打开任何东西。"""
+    """系统浏览器打开；脚本化运行、测试或隐私模式拦截外链时不打开任何东西。"""
+    from folith import privacy_mode
     from . import bootstrap
 
+    if privacy_mode.privacy_mode_blocks("external_link", url=url):
+        return False
     if bootstrap.automation():
         return False
     return QDesktopServices.openUrl(QUrl(url))
@@ -456,6 +459,7 @@ class AboutPage(QWidget):
 LOCAL_SHORTCUTS = (
     ("save_next", "保存当前段并进入下一个待处理的段"),
     ("source", "展开 / 收起原页或原位置"),
+    ("concordance", "展开 / 收起语料检索"),
     ("escape", "编辑框：把焦点还给段落网格；检查与修复：收起面板"),
     ("previous_segment", "段落网格：上一段"),
     ("next_segment", "段落网格：下一段"),

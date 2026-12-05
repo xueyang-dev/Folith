@@ -91,6 +91,7 @@ CONFLICT_EXCLUDED = "segment_excluded"
 CONFLICT_SOURCE_UNCONFIRMED = "source_unconfirmed"
 CONFLICT_NOT_PENDING = "not_pending"
 CONFLICT_PROTECTED_HUMAN = "protected_human_target"
+CONFLICT_READONLY = "segment_readonly"
 
 CONFLICT_REASONS = {
     CONFLICT_SEGMENT_MISSING: "这一段已经不在任务里（可能被删除或排除）。",
@@ -103,6 +104,7 @@ CONFLICT_REASONS = {
     CONFLICT_NOT_PENDING: "候选已经不是待采用状态。",
     CONFLICT_PROTECTED_HUMAN: "这一段是人工改写或人工确认过的译文：批量采用不会覆盖它，"
                                "需要在段落里单独采用。",
+    CONFLICT_READONLY: "这一段来自导入文件且为只读，不能通过候选改写。",
 }
 
 #: What the current text *is*, as far as the human work on it goes.  A candidate
@@ -529,6 +531,7 @@ __all__ = [
     "CONFLICT_EXCLUDED",
     "CONFLICT_NOT_PENDING",
     "CONFLICT_PROTECTED_HUMAN",
+    "CONFLICT_READONLY",
     "CONFLICT_REASONS",
     "CONFLICT_REVIEW_CHANGED",
     "CONFLICT_SEGMENT_MISSING",

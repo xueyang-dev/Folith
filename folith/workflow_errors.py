@@ -28,6 +28,9 @@ _failures = {}
 def fatal_reason(error):
     if isinstance(error, WorkflowStopped):
         return error.reason
+    from folith import privacy_mode
+    if privacy_mode.is_privacy_blocked_error(error) is not None:
+        return 'privacy_mode_blocked'
     if isinstance(error, OSError) and error.errno == errno.ENOSPC:
         return 'disk_full'
     status = getattr(error, 'status_code', None)

@@ -30,6 +30,7 @@ class DeliverySummaryRow(QFrame):
         self.preset.setObjectName("rowTitle")
         self.detail = QLabel("")
         self.detail.setObjectName("rowValue")
+        self.detail.setWordWrap(True)
         self.detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.chevron = icons.IconLabel("chevron-down", 13, "text-muted", parent=self)
         self.chevron.setVisible(chevron)
@@ -44,6 +45,13 @@ class DeliverySummaryRow(QFrame):
         self.detail.setText(str(detail or ""))
         self.setToolTip(i18n.tr('交付内容：{v0} · {v1}', v0=preset, v1=detail))
         self.setAccessibleName(self.toolTip())
+
+    def set_detail(self, detail: str) -> None:
+        """#759: the redesigned delivery section shows only the file summary."""
+        self.preset.setText("")
+        self.detail.setText(str(detail or ""))
+        self.setToolTip(str(detail or ""))
+        self.setAccessibleName(str(detail or ""))
 
     def expand(self, opened: bool) -> None:
         self.chevron.set_icon("chevron-up" if opened else "chevron-down", "text-muted")

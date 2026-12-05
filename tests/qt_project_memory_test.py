@@ -99,7 +99,13 @@ def test_setup_panel_warns_when_the_connection_is_missing():
     QApplication.instance() or QApplication([])
     from folith.qt.setup_panel import TaskSetupPanel
 
+    from folith.application import task_setup
+
     panel = TaskSetupPanel()
+    # #759: the start button also needs a delivery selection; give the panel the
+    # new-task default so this test stays about the connection gate only.
+    panel.load({"filename": "sample.docx", "is_docx": True,
+                "delivery": task_setup.default_new_task_delivery()})
     panel.set_connection_problem("尚未选择模型提供商")
     assert "尚未选择模型提供商" in panel.connection_note.text()
     assert not panel.connection_button.isHidden()
@@ -107,3 +113,8 @@ def test_setup_panel_warns_when_the_connection_is_missing():
     panel.set_connection_problem("")
     assert panel.connection_note.isHidden()
     assert panel.start_button.isEnabled()
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-94: prepare-page loads read client delivery preferences; isolate them."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/xueyang-dev/Folith/releases/latest"><img src="https://img.shields.io/github/v/release/xueyang-dev/Folith?label=%C3%BAltima%20versi%C3%B3n&color=0052fe" alt="Última versión"></a>
   <img src="https://img.shields.io/badge/Windows-x64-lightgrey.svg" alt="Windows x64">
-  <img src="https://img.shields.io/badge/macOS-15.8.1%2B%20·%20Apple%20Silicon-lightgrey.svg" alt="macOS 15.8.1+ Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-15.8.2%2B%20·%20Apple%20Silicon-lightgrey.svg" alt="macOS 15.8.2+ Apple Silicon">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
 </p>
 
@@ -68,7 +68,7 @@ Tras importar, la página de preparación permite elegir idioma de origen y de d
 </p>
 
 ### Banco de traducción
-Original y traducción lado a lado, segmento a segmento; la barra de pasos superior muestra Preparar → Traducción → Revisión → Entrega. El panel derecho ofrece acciones para el segmento actual: revisar, comentar, retraducir, retraducir según tus indicaciones, hacer una pregunta, añadir a la base terminológica, anotar. En las tareas de PDF puedes abrir la página original: al seleccionar un segmento, se localiza y resalta en ella.
+Original y traducción lado a lado, segmento a segmento; la barra de pasos superior muestra Preparar → Traducción → Revisión → Entrega. El panel derecho ofrece acciones para el segmento actual: revisar, comentar, retraducir, retraducir según tus indicaciones, hacer una pregunta, añadir a la base terminológica, anotar. En las tareas de PDF puedes abrir la página original: al seleccionar un segmento, se localiza y resalta en ella. En fuentes DOCX, EPUB, TXT y Markdown la misma entrada muestra el contexto original (ruta de títulos, capítulo o número de línea y párrafos vecinos) con el bloque coincidente resaltado.
 
 <p align="center">
   <img src="docs/assets/qt-03-workbench.es.png" alt="Banco de traducción de Folith" width="1000">
@@ -100,8 +100,8 @@ Todos los paquetes de escritorio están en la página de la [última versión](h
 
 Descarga `Folith-Qt-<versión>-macos-arm64.dmg`, ábrelo y arrastra Folith a Aplicaciones.
 
-- Requisitos: macOS 15.8.1 o posterior en Apple silicon (serie M). Los Mac con Intel no son compatibles.
-- El paquete no está firmado ni notarizado. La primera vez, haz clic derecho en Folith dentro de Aplicaciones → Abrir y permítelo una sola vez. **No** desactives Gatekeeper de forma global.
+- Requisitos: macOS 15.8.2 o posterior en Apple silicon (serie M). Los Mac con Intel no son compatibles.
+- El paquete no está firmado ni notarizado, así que macOS lo bloquea al principio. Abre Folith una vez y cierra el aviso; después ve a Ajustes del Sistema → Privacidad y seguridad, baja hasta Seguridad, pulsa **Abrir igualmente** (en algunas versiones aparece antes **Abrir**) e introduce la contraseña de inicio de sesión. El botón dura alrededor de una hora. **No** desactives Gatekeeper de forma global.
 - Tesseract (inglés, chino simplificado, árabe) viene incluido, así que no hay que instalar nada más.
 - Verificación (opcional): ejecuta `shasum -a 256 Folith-Qt-<versión>-macos-arm64.dmg` en Terminal y compáralo con `SHA256SUMS.txt`.
 - Tras abrirla, añade una conexión de modelo en Ajustes (ver Inicio rápido más abajo).
@@ -162,7 +162,7 @@ El paquete `foliothread` existe en PyPI (el módulo del código se llama `folith
 - **🔍 Revisión independiente y comprobaciones entre segmentos**: la revisión la hace un modelo aparte, no el traductor evaluándose a sí mismo; los lotes se agrupan por oraciones, así que una oración nunca se parte. Los problemas se clasifican por categoría y gravedad, y solo los bloqueantes detienen la entrega.
 - **🛡️ Traducciones protegidas**: las retraducciones y sugerencias de revisión se muestran como candidatos junto al texto actual y las diferencias, y solo lo sustituyen si las aceptas; el reemplazo por lotes omite por defecto las traducciones editadas o confirmadas a mano. Las decisiones de revisión (problema confirmado, corrección confirmada, conservar la traducción actual) se registran por separado de la edición del texto.
 - **🧾 Auditable y reanudable**: las ediciones manuales se registran fielmente y se revisan de nuevo antes de aceptarse; una decisión de revisión entra en la memoria de traducción del proyecto solo después de guardarse; el estado de la tarea se guarda continuamente, y una tarea interrumpida se reanuda desde el último lote completado.
-- **📍 Página original a la vista**: en las tareas de PDF el banco de trabajo puede mostrar la página original; al seleccionar un segmento se localiza y resalta, así que los escaneados se pueden cotejar línea a línea.
+- **📍 Posición en el original**: en las tareas de PDF el banco de trabajo muestra la página original y resalta el segmento seleccionado, así que los escaneados se pueden cotejar línea a línea; en DOCX, EPUB, TXT y Markdown lo resalta dentro de su contexto en la fuente (sin el formato original).
 - **📦 Entrega trazable**: DOCX solo con traducción, DOCX bilingüe, EPUB, PDF, glosario, TMX, JSONL y un manifiesto `delivery_manifest.json`; una versión congelada no se puede modificar.
 - **🎓 Modo académico** (desactivado por defecto): exporta el proceso de traducción, la comparación de casos y la reflexión como informe de prácticas, para contextos como la evaluación de másteres de traducción (MTI).
 
@@ -213,7 +213,7 @@ Folith es gratuito y de código abierto. Las llamadas a modelos que se hacen al 
 
 ## ⚠️ Limitaciones conocidas
 
-- El paquete de macOS solo es compatible con Apple silicon y macOS 15.8.1 o posterior; no está firmado ni notarizado.
+- El paquete de macOS solo es compatible con Apple silicon y macOS 15.8.2 o posterior; no está firmado ni notarizado.
 - El paquete de Windows no está firmado; no se ha verificado la compatibilidad con Windows 10 x64, Windows en ARM64 ni máquinas virtuales limpias.
 - Algunos elementos de aceptación manual de los paquetes finales (paneles de archivos del sistema, método de entrada chino, suspensión / reactivación, aprobación del primer arranque, un servicio de modelo real, etc.) pueden completarse después de la publicación; lo verificado y lo pendiente de cada versión figura en las [notas de la versión](docs/release-notes-0.8.0.md) (en chino) correspondientes.
 - No se admiten EPUB con DRM.
@@ -232,7 +232,7 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 
 ## ❓ Preguntas frecuentes
 
-**¿macOS bloquea el primer arranque?** La aplicación no está firmada ni notarizada. En Aplicaciones, haz clic derecho en Folith, elige Abrir y vuelve a pulsar Abrir en el cuadro de diálogo. Solo hace falta una vez. No desactives Gatekeeper globalmente.
+**¿macOS bloquea el primer arranque?** La aplicación no está firmada ni notarizada. Ábrela una vez y cierra el aviso; después, en Ajustes del Sistema → Privacidad y seguridad → Seguridad, pulsa Abrir igualmente (en algunas versiones aparece antes Abrir) e introduce la contraseña de inicio de sesión. El botón dura alrededor de una hora. No desactives Gatekeeper globalmente.
 
 **¿Falla Probar y guardar?** Revisa la clave de API, el nombre del modelo y la dirección. Si hay un proxy del sistema o una VPN activa, puede devolver errores como 502; prueba a desactivarla o a excluir el dominio del proveedor. Con una pasarela propia, asegúrate de que sea compatible con la API de OpenAI.
 

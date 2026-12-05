@@ -86,12 +86,13 @@ def test_permanent_errors_propagate_and_preserve_old_file(tmp_path, monkeypatch,
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Actual Windows sharing semantics")
-def test_shared_reader_does_not_block_replace(tmp_path):
+@pytest.mark.parametrize("mode,encoding,old", [("r", "utf-8", "old"), ("rb", None, b"old")])
+def test_shared_reader_does_not_block_replace(tmp_path, mode, encoding, old):
     source, target = tmp_path / "state.tmp", tmp_path / "state.json"
     source.write_bytes(b"new")
     target.write_bytes(b"old")
-    with atomic_file.shared_text_reader(target) as handle:
-        assert handle.read() == "old"
+    with atomic_file._shared_reader(target, mode, encoding) as handle:
+        assert handle.read() == old
         atomic_file.replace_file(source, target)
     assert target.read_bytes() == b"new"
     assert not source.exists()
@@ -124,8 +125,8 @@ def test_real_windows_reader_releases_file_during_replace(tmp_path):
     assert not source.exists()
 
 
-def _fake_reader(outcomes):
-    """A ``shared_text_reader`` stand-in that fails or yields per call."""
+def _fake_reader(outcomes, *, binary=False):
+    """A shared reader stand-in that fails or yields per call."""
     from contextlib import contextmanager
     import io
 
@@ -134,7 +135,7 @@ def _fake_reader(outcomes):
         outcome = outcomes.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
-        yield io.StringIO(outcome)
+        yield io.BytesIO(outcome.encode("utf-8")) if binary else io.StringIO(outcome)
     return reader
 
 
@@ -219,8 +220,8 @@ def test_snapshot_load_retries_instead_of_returning_empty_state(tmp_path, monkey
     path = repo.get_job_state_path("sharing-read")
     path.parent.mkdir(parents=True)
     path.write_text(payload, encoding="utf-8")
-    monkeypatch.setattr(atomic_file, "shared_text_reader",
-                        _fake_reader([_winerror(32), payload]))
+    monkeypatch.setattr(atomic_file, "_shared_reader",
+                        _fake_reader([_winerror(32), payload], binary=True))
     loaded = core.load_job_state("sharing-read")
     assert loaded["pairs"] == state["pairs"]
     assert windows_reader == [0.005]
@@ -253,7 +254,7 @@ def test_snapshot_signature_retries_replacement_gap(tmp_path, monkeypatch, windo
         return original_stat(self, *a, **kw)
 
     monkeypatch.setattr(Path, "stat", racing_stat)
-    monkeypatch.setattr(atomic_file, "shared_text_reader", _fake_reader([payload]))
+    monkeypatch.setattr(atomic_file, "_shared_reader", _fake_reader([payload], binary=True))
     assert core.load_job_state("signature-read")["pairs"] == state["pairs"]
     assert windows_reader == [0.005]
     repo.invalidate_cache()

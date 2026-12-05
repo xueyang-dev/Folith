@@ -191,3 +191,9 @@ def test_entering_preparation_profiles_once_and_only_when_it_can(monkeypatch):
     monkeypatch.setattr(fake.config, "connection_problem", staticmethod(lambda: ""))
     window_module.MainWindow._auto_style_profile(fake, "job3")
     assert calls == [True], "脚本化运行不自动调用模型"
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

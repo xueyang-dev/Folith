@@ -14,12 +14,12 @@ Design rules that come from the Beta acceptance list:
 from __future__ import annotations
 
 import dataclasses
-import os
-import sys
 import time
-from contextlib import contextmanager
+from bisect import bisect_left
+from collections import OrderedDict, defaultdict
 
-from PySide6.QtCore import QEvent, QMargins, QRect, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins, QPoint,
+                            QRect, QRectF, QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -46,6 +46,7 @@ from .outline_panel import OutlinePanel, reason_text as outline_reason_text
 from .pdf_panel import PdfPanel
 from .qa_panel import QAPanel
 from .report_panel import ReportPanel
+from .concordance_panel import ConcordancePanel
 from .review_panel import ReviewPanel
 from .source_panel import SourcePanel
 from .terms_panel import TermsPanel
@@ -58,6 +59,7 @@ from . import style as style_module
 from . import theme as theme_module
 from . import segment_assist
 from . import segment_editor
+from .segment_table import SegmentTableModel
 from .style import Card, Chip
 
 DRAFT_AUTOSAVE_MS = 1500
@@ -141,19 +143,6 @@ def _tone_color(tokens: dict, tone: str) -> str:
 #: 界面标签 -> 核心 `translation_visible_indexes` 认识的取值。
 #: 界面写 "待审校"，核心只认 "待审"；传错标签不会报错，只是**静默不过滤**。
 STATUS_FILTER_VALUES = {"全部": "全部", "待审校": "待审", "已审校": "已审校"}
-
-
-def _segment_tone(row) -> str:
-    """段落状态 -> 语义色调。"""
-    if getattr(row, "excluded", False):
-        return "muted"
-    if getattr(row, "human_edited", False):
-        return "info"
-    if getattr(row, "reviewed", False):
-        return "ok"
-    if getattr(row, "has_draft", False):
-        return "warn"
-    return "muted"
 
 
 #: 状态措辞的唯一出口（2026-11-04 审校 F4）。两张表和判定都搬到了
@@ -341,6 +330,24 @@ def _row_format(row) -> str:
 #: 原来的 1200 太窄：1440 宽的窗口里打开左栏，检查器仍占着约 350px，网格被挤到
 #: 每段 5–7 行，而检查器下半部分是空的。宽于一屏时二选一：看原页就不看检查器。
 INSPECTOR_YIELD_WIDTH = 1500
+
+
+def _card_signature(row: adapter.JobRow) -> tuple:
+    """Fields that change what a task card paints (#654 card-diff key).
+
+    The current theme (light/dark) is part of it: card tint and night dim are baked
+    in at construction, so a theme switch must rebuild the card instead of reusing
+    the old brightness.  ``row.runtime`` feeds the run line, so it is folded in
+    too (rendered as a stable string; the dict itself is not hashable).
+    """
+    return (
+        row.job_id, row.filename, row.project_id, row.segment_count,
+        row.updated_at, row.status_label, row.runtime_status, row.active,
+        row.progress_label, row.progress_percent, row.attention_count,
+        row.attention_tone, row.error, row.snapshot_version, row.diverged,
+        row.target_lang, style_module.night_mode(),
+        repr(sorted((row.runtime or {}).items())),
+    )
 
 
 class _TaskCard(QFrame):
@@ -648,6 +655,10 @@ def sort_job_rows(rows: list[adapter.JobRow], key: str) -> list[adapter.JobRow]:
 
 
 class HomeView(QWidget):
+    #: #654: below this many tasks every card is materialized (normal libraries);
+    #: above it only the rows near the viewport are, and hidden pages release them.
+    CARD_VIRTUALIZE_MIN = 48
+
     """任务库：品牌栏 + 指标芯片 + 状态化任务表 + 空状态。"""
 
     importRequested = Signal()
@@ -659,6 +670,8 @@ class HomeView(QWidget):
     tasksRequested = Signal()
     manageProjectsRequested = Signal()
     moveToProjectRequested = Signal(list)
+    privacyModeToggled = Signal(bool)
+    privacyBadgeClicked = Signal()
     settingsRequested = Signal()
     connectionRequested = Signal()          # 侧栏连接状态芯片：打开逐项状态的浮窗
     #: 文档被拖进来、且至少有一个格式能导入（只带能导入的路径）。
@@ -779,7 +792,11 @@ class HomeView(QWidget):
         sidebar_footer.setObjectName("sidebarFooterGG")
         footer_layout = QVBoxLayout(sidebar_footer)
         footer_layout.setContentsMargins(0, 0, 0, 0)
-        footer_layout.setSpacing(0)
+        footer_layout.setSpacing(theme_module.SPACE["xs"])
+        from .privacy_widgets import PrivacyBadge, SidebarPrivacyControl
+        self.privacy_control = SidebarPrivacyControl()
+        self.privacy_control.toggled.connect(self.privacyModeToggled.emit)
+        footer_layout.addWidget(self.privacy_control)
         footer_row = QHBoxLayout()
         footer_layout.addLayout(footer_row)
         footer_row.setContentsMargins(0, 0, 0, 0)
@@ -850,6 +867,10 @@ class HomeView(QWidget):
         title_box.addLayout(title_row)
         title_row.setSpacing(theme_module.SPACE["lg"])
         title_row.addWidget(title, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.privacy_badge = PrivacyBadge()
+        self.privacy_badge.setVisible(False)
+        self.privacy_badge.clicked.connect(self.privacyBadgeClicked.emit)
+        title_row.addWidget(self.privacy_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.stats_line, 1, Qt.AlignmentFlag.AlignBaseline)
         title_box.addWidget(self.subtitle)
 
@@ -981,9 +1002,24 @@ class HomeView(QWidget):
         self.card_scroll.viewport().setAutoFillBackground(False)
         self.card_scroll.setWidget(self.card_page)
         self.card_scroll.viewport().installEventFilter(self)
+        self.card_scroll.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._schedule_materialize())
         self._cards: dict[str, _TaskCard] = {}
+        # #654: virtualization — the layout only holds one fixed-size container per
+        # task, and real card widgets exist for the rows near the viewport only.
+        # One card per existing task was the last unbounded memory source (#654).
+        self._card_slots: dict[str, dict] = {}
+        self._card_rows: dict[str, adapter.JobRow] = {}
+        self._card_order: list[str] = []
         self._project_names: dict[str, str] = {}
         self._card_columns_applied = 0
+        #: True once the card page was actually shown; before that (tests, first
+        #: layout pass) cards are materialized eagerly so callers can inspect them.
+        self._card_page_shown = False
+        self._materialize_timer = QTimer(self)
+        self._materialize_timer.setSingleShot(True)
+        self._materialize_timer.setInterval(0)
+        self._materialize_timer.timeout.connect(self._materialize_cards)
 
         # ---- 空状态 --------------------------------------------------------
         # 一个任务都没有：整张「任务列表」卡（筛选、视图切换、排序、底部动作）让位给
@@ -1725,11 +1761,17 @@ class HomeView(QWidget):
         # 按卡片的最大宽度排：窗口越宽列越多，而不是每张卡越宽。
         return max(1, min(8, (available + gap) // (_TaskCard.MIN_WIDTH + gap + 20)))
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._card_page_shown = True
+        self._schedule_materialize()
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         """窗口宽度跨过断点时重排卡片：否则列数会和可用宽度脱节。"""
         super().resizeEvent(event)
         self._refresh_continue()
         self._relayout_cards()
+        self._schedule_materialize()
 
     def _relayout_cards(self) -> None:
         """卡片区宽度变了：列数变了就重排，没变就只把现有卡片调到新的等宽。
@@ -1745,16 +1787,27 @@ class HomeView(QWidget):
             self._sync_card_selection()
             return
         width = self._card_width(columns)
+        height = self._card_tile_height(list(self._card_rows.values()), width) \
+            if self._card_rows else 0
+        for slot in self._card_slots.values():
+            container = slot["container"]
+            if container.width() != width or container.height() != height:
+                container.setFixedSize(width, height)
         for card in self._cards.values():
             if card.width() != width:
                 card.set_tile_width(width)
         self._size_drop_holder()
+        self._schedule_materialize()
 
     def _size_drop_holder(self) -> None:
         """虚线格的外框 = 任务卡的外框（卡片换宽度时跟着换）。"""
         sample = next(iter(self._cards.values()), None)
         if sample is not None and self.drop_holder.size() != sample.size():
             self.drop_holder.setFixedSize(sample.size())
+            return
+        slot = next(iter(self._card_slots.values()), None)
+        if slot is not None and self.drop_holder.size() != slot["container"].size():
+            self.drop_holder.setFixedSize(slot["container"].size())
 
     def _project_label(self, project_id: str) -> str:
         if not project_id:
@@ -1762,27 +1815,42 @@ class HomeView(QWidget):
         return self._project_names.get(project_id) or i18n.tr('未命名项目')
 
     def _fill_cards(self, rows: list[adapter.JobRow]) -> None:
-        """按项目分组重建卡片页：分组标题 + 网格任务卡（选中态与表格同步）。"""
+        """按项目分组刷新卡片页：分组标题 + 网格任务卡（选中态与表格同步）。
+
+        #654：卡片页**虚拟化**。布局里每个任务只放一个固定尺寸的空容器（很便宜），
+        真正的 `_TaskCard` 只为视口内行（上下各多留一屏）创建，滚动时回收/复用；
+        卡片对象按 job id 增量复用（摘要没变就不重建、不重连）。这样内存不再随任务
+        数线性增长，而卡片视图的外观、焦点、选中、键盘顺序与原先一致。
+        """
         # 卡片可以拿键盘焦点：重建前先记住焦点在哪张卡上，并把焦点移出卡片页。
-        # 否则下面 setParent(None) 会把"持有焦点的控件"整个摘出窗口，整个窗口随之失焦
-        # （键盘用户的焦点凭空消失，Tab 也没有起点）。
         focused_job = next((job_id for job_id, card in self._cards.items()
                             if card.hasFocus()), "")
         if focused_job or (self.focusWidget() is not None
                            and self.card_page.isAncestorOf(self.focusWidget())):
             self.card_scroll.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        # Keep materialized cards alive across the refresh; unchanged summaries reuse
+        # them, everything else is dropped now (the lazy layer recreates on demand).
+        previous_cards = dict(self._cards)
+        previous_signatures = dict(getattr(self, "_card_signatures", {}))
+        for card in previous_cards.values():
+            card.hide()  # before detaching (see segment_assist._clear)
+            card.setParent(None)
+        self._cards = {}
+        self._card_signatures = {}
+        self._card_slots = {}
+        self._card_rows = {}
+        self._card_order = []
+
         self.drop_holder.hide()
         self.drop_holder.setParent(self)      # 摘出卡片页，下面清空时不会跟着销毁
         while self.card_layout.count():
             item = self.card_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                # 先摘出布局树再排队销毁：只 deleteLater() 的话旧卡片会一直挂到
-                # 事件循环回收那一刻，期间和新卡片叠在一起（看起来像重影）。
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)
                 widget.deleteLater()
-        self._cards = {}
 
         groups: dict[str, list[adapter.JobRow]] = {}
         for row in rows:
@@ -1791,6 +1859,7 @@ class HomeView(QWidget):
         columns = self._card_columns()
         self._card_columns_applied = columns
         card_width = self._card_width(columns)
+        card_height = self._card_tile_height(rows, card_width) if rows else 0
         for project_id, items in groups.items():
             section = QWidget()
             section_layout = QVBoxLayout(section)
@@ -1815,20 +1884,27 @@ class HomeView(QWidget):
             grid.setHorizontalSpacing(theme_module.SPACE["lg"])
             grid.setVerticalSpacing(theme_module.SPACE["lg"])
             for position, row in enumerate(items):
-                card = _TaskCard(row, tone=_status_tone(row), parent=section)
-                card.set_tile_width(card_width)
-                card.clicked.connect(self._select_job_from_card)
-                card.activated.connect(self._open_job_from_card)
-                card.attentionRequested.connect(self.checkRequested.emit)
-                card.navigate.connect(self._navigate_cards)
-                grid.addWidget(card, position // columns, position % columns)
-                self._cards[row.job_id] = card
-                self._request_preview(row.job_id, row.filename, card.paper)
+                signature = _card_signature(row)
+                container = QWidget(section)
+                container.setFixedSize(card_width, card_height)
+                grid.addWidget(container, position // columns, position % columns)
+                self._card_slots[row.job_id] = {"container": container, "row": row}
+                self._card_rows[row.job_id] = row
+                self._card_order.append(row.job_id)
+                self._card_signatures[row.job_id] = signature
+                previous = previous_cards.pop(row.job_id, None)
+                if previous is not None and previous_signatures.get(row.job_id) == signature:
+                    # Unchanged: re-parent the existing card instead of rebuilding it.
+                    self._adopt_card(row.job_id, previous, container, card_width)
+                elif previous is not None:
+                    previous.deleteLater()
             last_grid, last_count = grid, len(items)
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
             grid.setColumnStretch(columns, 1)     # 多出来的宽度留在右侧，卡片保持紧凑
             self.card_layout.addWidget(section)
+        for stale in previous_cards.values():
+            stale.deleteLater()
         if groups:
             # 虚线格排在最后一组的最后一张卡后面（与卡片同一套网格）。
             self.drop_holder.setParent(last_grid.parentWidget())
@@ -1839,8 +1915,125 @@ class HomeView(QWidget):
             self.drop_tile.show()
             self.drop_holder.show()
         self.card_layout.addStretch(1)
+        self._materialize_cards()
         if focused_job in self._cards:
             self._cards[focused_job].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    # -- 卡片虚拟化（#654） -------------------------------------------------
+    def _card_tile_height(self, rows: list[adapter.JobRow], width: int) -> int:
+        """卡片在给定宽度下的统一高度。
+
+        Cards with a progress bar are 10 px taller than cards without one, so a
+        single sample row can clip the progress bar of another card; measure the
+        tallest of the two shapes and use it for every slot in the grid.
+        """
+        plain = next((row for row in rows if _row_percent(row) is None), None)
+        with_bar = next((row for row in rows if _row_percent(row) is not None), None)
+        height = 0
+        for sample in (plain, with_bar):
+            if sample is None:
+                continue
+            probe = _TaskCard(sample, tone=_status_tone(sample))
+            probe.set_tile_width(width)
+            height = max(height, probe.height())
+            probe.deleteLater()
+        if height <= 0 and rows:
+            probe = _TaskCard(rows[0], tone=_status_tone(rows[0]))
+            probe.set_tile_width(width)
+            height = probe.height()
+            probe.deleteLater()
+        return height
+
+    def _schedule_materialize(self) -> None:
+        if self._materialize_timer is not None and not self._materialize_timer.isActive():
+            self._materialize_timer.start()
+
+    def _materialize_cards(self) -> None:
+        """Create cards for rows near the viewport, drop cards far outside it."""
+        if not self._card_slots:
+            return
+        if not self._card_page_shown or len(self._card_slots) <= self.CARD_VIRTUALIZE_MIN:
+            # Normal-size libraries and the first layout pass keep every card: the
+            # bound that matters is only for pages that would otherwise hold one card
+            # per task (the endurance run's thousands of tasks).
+            for job_id in list(self._card_slots):
+                self._materialize_one(job_id)
+            return
+        viewport = self.card_scroll.viewport()
+        if not self.card_scroll.isVisible():
+            # Hidden page (the workbench is showing): release every card; they come
+            # back on show.  This is what keeps an endurance run's memory flat.
+            for job_id in list(self._cards):
+                self._dematerialize(job_id)
+            return
+        origin = self.card_page.mapFrom(viewport, QPoint(0, 0))
+        visible = QRect(origin, viewport.size())
+        margin = max(80, visible.height())          # one extra screen above and below
+        window = visible.adjusted(0, -margin, 0, margin)
+        for job_id, slot in self._card_slots.items():
+            container = slot["container"]
+            top_left = container.mapTo(self.card_page, QPoint(0, 0))
+            rect = QRect(top_left, container.size())
+            if window.intersects(rect):
+                self._materialize_one(job_id)
+            else:
+                self._dematerialize(job_id)
+
+    def _materialize_one(self, job_id: str) -> None:
+        if job_id in self._cards:
+            return
+        slot = self._card_slots.get(job_id)
+        if slot is None:
+            return
+        container = slot["container"]
+        row = slot["row"]
+        card = self._build_card(row, container)
+        card.set_tile_width(container.width())
+        card.setGeometry(0, 0, container.width(), container.height())
+        card.set_selected(job_id in set(self.selected_job_ids()))
+        card.show()
+        self._cards[job_id] = card
+        # Virtualization defers construction, so the cover preview must be asked
+        # for when the card actually appears (otherwise every card stays blank).
+        self._request_preview(job_id, row.filename, card.paper)
+
+    def _adopt_card(self, job_id: str, card: "_TaskCard",
+                    container: QWidget, width: int) -> None:
+        card.setParent(container)
+        card.set_tile_width(width)
+        card.setGeometry(0, 0, container.width(), container.height())
+        card.show()
+        self._cards[job_id] = card
+
+    def _dematerialize(self, job_id: str) -> None:
+        card = self._cards.pop(job_id, None)
+        if card is None:
+            return
+        card.hide()
+        card.setParent(None)
+        card.deleteLater()
+
+    def _ensure_card_visible(self, job_id: str) -> "_TaskCard | None":
+        slot = self._card_slots.get(job_id)
+        if slot is None:
+            return None
+        self._materialize_one(job_id)
+        card = self._cards.get(job_id)
+        if card is not None:
+            self.card_scroll.ensureWidgetVisible(slot["container"])
+        return card
+
+    def _build_card(self, row: adapter.JobRow, parent: QWidget) -> "_TaskCard":
+        """Create one card and wire it directly (no bound-method signal forwarding)."""
+        card = _TaskCard(row, tone=_status_tone(row), parent=parent)
+        card.clicked.connect(self._select_job_from_card)
+        card.activated.connect(self._open_job_from_card)
+        # #654: `connect(self.checkRequested.emit)` stored a bound method per card,
+        # which is retained for the card's lifetime; a signal-to-signal connection
+        # delivers the same signal without the extra object (C-110/Codex finding).
+        card.attentionRequested.connect(self.checkRequested)
+        card.navigate.connect(self._navigate_cards)
+        return card
 
     def _select_job_from_card(self, job_id: str) -> None:
         for row_index in range(self.table.rowCount()):
@@ -1852,17 +2045,20 @@ class HomeView(QWidget):
                 return
 
     def _navigate_cards(self, job_id: str, step: int) -> None:
-        """方向键：左右 = 前/后一张，上下 = 上/下一行（±100 表示"一行"）。"""
-        order = list(self._cards)
+        """方向键：左右 = 前/后一张，上下 = 上/下一行（±100 表示"一行"）。
+
+        #654：键盘顺序覆盖**全部**行（不只是已实体化的卡），目标卡按需实体化。
+        """
+        order = self._card_order or list(self._cards)
         if job_id not in order:
             return
         columns = max(1, self._card_columns_applied or 1)
         delta = step if abs(step) < 100 else (columns if step > 0 else -columns)
         target = order.index(job_id) + delta
         if 0 <= target < len(order):
-            card = self._cards[order[target]]
-            card.setFocus(Qt.FocusReason.OtherFocusReason)
-            self.card_scroll.ensureWidgetVisible(card)
+            card = self._ensure_card_visible(order[target])
+            if card is not None:
+                card.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _open_job_from_card(self, job_id: str) -> None:
         self._select_job_from_card(job_id)
@@ -1995,6 +2191,16 @@ _RUN_STAGE_LABELS = {
 _STALL_AFTER_S = 120
 
 
+def _stalled_minutes(elapsed: float) -> int:
+    """Minutes shown for a stall, stable at the exact 3-minute boundary.
+
+    ``int(elapsed // 60)`` turned 179.999999 s into "2 分钟" while 180.0 s
+    became "3 分钟".  Rounding keeps 179.999999 / 180.0 / 180.000001 all at
+    "3 分钟" and matches the ``round`` already used for completed runs.
+    """
+    return max(2, int(round(max(0.0, elapsed) / 60)))
+
+
 def _parse_iso(value) -> float | None:
     from datetime import datetime
 
@@ -2096,9 +2302,14 @@ def _active_run_minutes(job_id: str, raw: dict) -> int | None:
     return max(1, int(round(seconds / 60)))
 
 
+def start_button_label(state: dict | None) -> str:
+    """Localized label for the workbench's start/resume button."""
+    return i18n.tr("继续翻译" if (state or {}).get("p1_done") else "开始翻译")
+
+
 def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
                     total: int, unit: str, now: float | None = None,
-                    job_id: str = "") -> tuple[str, str]:
+                    job_id: str = "", stage_title: str = "") -> tuple[str, str]:
     """(tone, line) for the run status group: colour and the words that say the same.
 
     Tones: running / waiting (model call in flight) / retrying / stalled / failed /
@@ -2108,8 +2319,14 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     ``job_id`` is optional: with it, a finished run's active work time (#320) is
     preferred over the ``started_at`` → ``finished_at`` difference; when no active
     record exists the old wall-clock wording is kept unchanged.
+
+    ``stage_title`` (B-134): the phase label from :func:`stage.stage_headline`
+    ("翻译进行中" / "译后检查进行中").  While a run is in flight the line starts
+    with it so "翻译" and "译后检查 / 审校" are never conflated — that title, the
+    step bar highlight and the footer percentage all come from the same source.
     """
     now = time.time() if now is None else now
+    note = i18n.tr_dynamic(str(note or ""))
     status = str(runtime.get("status") or "")
     # The view's ``runtime`` is the raw runtime record (timestamps, stage, operation).
     raw = runtime.get("runtime") if isinstance(runtime.get("runtime"), dict) else runtime
@@ -2136,20 +2353,34 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
     if status == "stalled":
         return "stalled", note or i18n.tr('暂无运行信号')
     if status in ("paused", "interrupted", "cancelled", "idle_incomplete"):
+        error = raw.get("error")
+        if status == "paused" and isinstance(error, dict) and error.get("type") == "PrivacyModeBlockedError":
+            note = i18n.tr_dynamic(error.get("message") or "") or note
         return "paused", note or i18n.tr('已暂停')
     if not running:
         return "idle", note
+
+    def _titled(message: str) -> str:
+        """运行中的行：阶段标题在前，具体进展在后（B-134 口径唯一的标题来源）。"""
+        title = stage_title  # already translated by stage_headline
+        body = str(message or "").strip()
+        if title and body and body != title:
+            return f"{title} · {body}"
+        return title or body
+
+    # CX-85 阻断 3：等待 / 停滞必须先判，不能被翻译生成的「有最新事件」提前返回
+    # 覆盖。基线的顺序就是 stalled → waiting → 普通 running。
     if "retry" in operation:
-        return "retrying", latest or note
+        return "retrying", _titled(latest or note)
     if last_progress and now - last_progress > _STALL_AFTER_S:
-        minutes = int((now - last_progress) // 60)
-        stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=max(2, minutes))
-        # 页级重试 / 失败也在这里：停滞提示不能把它们盖住。
+        minutes = _stalled_minutes(now - last_progress)
+        stalled = i18n.tr('已有 {v0} 分钟没有进展，可以暂停后重试', v0=minutes)
+        # 停滞提示可以与最新事件并列，但不被它盖住。
         return "stalled", " · ".join(p for p in (stalled, latest) if p)
     if waiting_since and (not last_progress or waiting_since >= last_progress):
         seconds = int(max(0, now - waiting_since))
-        return "waiting", i18n.tr('正在等待模型响应 · {v0} 秒', v0=seconds)
-    return "running", latest or note
+        return "waiting", _titled(i18n.tr('正在等待模型响应 · {v0} 秒', v0=seconds))
+    return "running", _titled(latest or note)
 
 
 from .status_widgets import (CheckStatusButton, ClickableLabel,
@@ -2219,7 +2450,8 @@ class WorkbenchView(QWidget):
     structureRequested = Signal(str, int)     # 操作名（见 adapter.STRUCTURE_OPERATIONS / "undo"）, 段索引
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()        # 接受剩余风险后交付
-    supplementRequested = Signal(str)          # 补生成：交付开关键（如 deliver_epub）
+    privacyBadgeClicked = Signal()
+    supplementRequested = Signal(list)         # 这次补生成的交付开关键
     exportRequested = Signal()
     saveSnapshotRequested = Signal(int)
     # 交付工作区的文件级/整包动作：版本号随信号一起走，窗口层不必再猜"当前是哪个版本"。
@@ -2284,13 +2516,24 @@ class WorkbenchView(QWidget):
         self.job_id = ""
         self.config: adapter.EngineConfig | None = None
         self._all_rows: list[adapter.SegmentRow] = []
+        self._rows_by_index: dict[int, adapter.SegmentRow] = {}
+        self._rows_by_uid: dict[str, adapter.SegmentRow] = {}
+        self._pos_by_index: dict[int, int] = {}
+        self._pos_by_uid: dict[str, int] = {}
+        self._selection_version = 0
+        self._selected_key: tuple | None = None
+        self._excluded_by_index: dict[int, dict] = {}
+        self._findings_by_segment: dict[int, list[dict]] = {}
+        self._source_flags_by_segment: dict[int, list[dict]] = {}
+        self._review_items_by_segment: dict[int, list[dict]] = {}
+        self._segment_glossary = None
         #: Submitted edits whose background save has not landed yet (index → text).
         self._pending_saved: dict[int, str] = {}
         self._rows: list[adapter.SegmentRow] = []
-        # 每个网格位置上一次画出去的行数据 + 画它时的（主题, 语言）。后台每秒刷新时
-        # 绝大多数行没有变化：只重画变了的行，否则 4800 段的任务每秒要白画 5 万次。
-        self._painted: dict[int, adapter.SegmentRow] = {}
-        self._painted_look: tuple = ()
+        self._syncing_segment_selection = False
+        self._projections_loading = False
+        self._pending_projection_page = ""
+        self._restore_outline_on_load = False
         self._delivery_state: dict | None = None  # state object the preview was built from
         self._grid_source: tuple | None = None  # (rows, state, job_id, look) last rendered
         #: 本视图渲染的权威状态。**普通属性**：赋值本身没有副作用；换状态一律走
@@ -2333,6 +2576,11 @@ class WorkbenchView(QWidget):
         self._terms_key: tuple = ()
         from .workers import TaskRunner
         self._terms_runner = TaskRunner(self, max_threads=1)
+        self._term_count_runner = TaskRunner(self, max_threads=1)
+        self._tm_runner = TaskRunner(self, max_threads=1)
+        self._tm_request_key = None
+        self._tm_pending = None
+        self._term_count_pending = False
         self._terms_generation = 0
         self._terms_dialog = None
         self._followup_key: tuple = ()
@@ -2388,14 +2636,20 @@ class WorkbenchView(QWidget):
         self.start_button = _icon_button(QPushButton(i18n.tr('开始翻译')), "play", "text-on-accent")
         style_module.set_button(self.start_button, "primary")
         self.pause_button = _icon_button(QPushButton(i18n.tr('暂停')), "pause")
-        self.cancel_button = _icon_button(QPushButton(i18n.tr('取消任务')), "stop", "danger")
-        style_module.set_button(self.cancel_button, "danger")
-        self.retry_button = _icon_button(QPushButton(i18n.tr('重试当前步骤')), "refresh")
         for button, signal in ((self.start_button, self.startRequested),
-                               (self.pause_button, self.pauseRequested),
-                               (self.cancel_button, self.cancelRequested),
-                               (self.retry_button, self.retryRequested)):
+                               (self.pause_button, self.pauseRequested)):
             button.clicked.connect(signal.emit)
+        # #763: 破坏性的「取消任务」不再和「暂停」同形并排（误触风险），低频的
+        # 「重试当前步骤」一起收进顶栏的「更多」菜单；快捷键仍在「任务」菜单里。
+        self.cancel_action = QAction(icons.icon("stop", 16, "danger"),
+                                     i18n.tr('取消任务'), self)
+        self.cancel_action.setToolTip(
+            i18n.tr('停止当前任务；已完成的进度会保留，可以稍后继续'))
+        self.cancel_action.triggered.connect(self.cancelRequested.emit)
+        self.retry_action = QAction(icons.icon("refresh", 16, "text-secondary"),
+                                    i18n.tr('重试当前步骤'), self)
+        self.retry_action.setToolTip(i18n.tr('重新执行失败的步骤'))
+        self.retry_action.triggered.connect(self.retryRequested.emit)
 
         # 审校动作：`review_selected_button` 跟当前选区绑定，留在筛选条；
         # "审校全部段落"不再是头部常驻按钮，而是审校阶段由步骤条推荐的下一步。
@@ -2458,8 +2712,7 @@ class WorkbenchView(QWidget):
         run_controls = components.FlowRow(self.header_actions_bar,
                                           spacing=theme_module.SPACE["sm"], fill=False)
         run_controls.setContentsMargins(0, 0, 0, 0)
-        for button in (self.start_button, self.pause_button,
-                       self.cancel_button, self.retry_button, self.stage_action_button):
+        for button in (self.start_button, self.pause_button, self.stage_action_button):
             run_controls.addWidget(button)
 
         # ---- Golden Gate 统一工具栏（一行，贴住窗口顶边，底部一条发丝线） ----------
@@ -2497,13 +2750,46 @@ class WorkbenchView(QWidget):
         # 分配权重后，它与步骤条一起承担压缩，1440 宽下能拿到自己需要的宽度；
         # 真放不下时由 StatusLineLabel 用省略号收尾。
         header_layout.addWidget(self.run_status, 1, Qt.AlignmentFlag.AlignVCenter)
+        from .privacy_widgets import PrivacyBadge
+        self.privacy_badge = PrivacyBadge()
+        self.privacy_badge.setVisible(False)
+        self.privacy_badge.clicked.connect(self.privacyBadgeClicked.emit)
+        header_layout.addWidget(self.privacy_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.check_tab, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.header_actions_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.header_more_button = QToolButton()
+        self.header_more_button.setText(i18n.tr('更多'))
+        # "更多 ⌄": the chevron is the affordance that this is a menu, not a
+        # plain label (the text alone read like a link in the UI review).
+        self.header_more_button.setIcon(
+            icons.icon("chevron-down", 16, "text-secondary"))
+        self.header_more_button.setIconSize(QSize(14, 14))
+        self.header_more_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.header_more_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.header_more_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_more_button.setAccessibleName(i18n.tr('更多'))
+        self.header_more_button.setToolTip(i18n.tr('更多任务操作'))
+        style_module.set_button(self.header_more_button, "plain", small=True)
+        self.header_more_menu = QMenu(self.header_more_button)
+        self.header_more_menu.addAction(self.cancel_action)
+        self.header_more_menu.addAction(self.retry_action)
+        self.header_more_button.setMenu(self.header_more_menu)
+        # W-84: Space opened this menu but Enter did not; open on both keys with
+        # one shared implementation (macOS and Windows get the same contract).
+        components.enable_menu_enter(self.header_more_button)
+        self.header_more_button.setVisible(False)
+        header_layout.addWidget(self.header_more_button, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.details_tab, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # ---- 翻译标签页 ----------------------------------------------------
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText(i18n.tr('搜索原文或译文，或输入段号…'))
+        self.search_edit.setPlaceholderText(i18n.tr('搜索原文、译文或段号…'))
+        # #765: the placeholder is short enough to fit 1280 px in every
+        # language; the full wording stays reachable.
+        self.search_edit.setToolTip(i18n.tr('搜索原文或译文，或输入段号'))
+        self.search_edit.setAccessibleName(i18n.tr('搜索原文、译文或段号'))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._filters_changed)
 
@@ -2553,6 +2839,8 @@ class WorkbenchView(QWidget):
         toolbar.setSpacing(theme_module.SPACE["sm"])
         # 搜索框给一个下限：窄窗时它是被压得最狠的控件，压到 164px 连"搜索原文或
         # 译文"的占位文字都读不全。余量先由右侧的弹性占位让，再由它自己收。
+        # #765: the placeholder is now short enough to fit 184 px in every
+        # language; keeping the field at 200 px leaves the filter chips on one row.
         self.search_edit.setMinimumWidth(200)
         toolbar.addWidget(self.search_edit, 1)
         toolbar.addWidget(self.status_segments)
@@ -2567,6 +2855,21 @@ class WorkbenchView(QWidget):
         self.find_replace_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.find_replace_button.clicked.connect(self._request_find_replace)
         toolbar.addWidget(self.find_replace_button)
+        # 语料检索（#149）：绑定与提示同源 platform_ui，右侧左栏展开。
+        self.concordance_button = QToolButton()
+        self.concordance_button.setObjectName("toolbarButton")
+        self.concordance_button.setCheckable(True)
+        self.concordance_button.setText(i18n.tr('语料检索'))
+        self.concordance_button.setIcon(icons.icon("search", 16, "text-secondary"))
+        self.concordance_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
+        self.concordance_button.setToolTip(
+            i18n.tr('在项目 TM 与任务中检索双语语料（{v0}）',
+                    v0=platform_ui.shortcut_text("concordance")))
+        self.concordance_button.clicked.connect(
+            lambda checked: self.set_concordance_open(checked))
+        toolbar.addWidget(self.concordance_button)
         # 术语：在左侧展开术语表（和 PDF 原页同一个位置、同样宽），不再是整页。
         # 原页不在这里另放按钮：检查器的「原位置」就是它的入口（⌘⌥P 照旧）。
         self.terms_button = QToolButton()
@@ -2583,7 +2886,9 @@ class WorkbenchView(QWidget):
         self.outline_button = QToolButton()
         self.outline_button.setObjectName("toolbarButton")
         self.outline_button.setCheckable(True)
-        self.outline_button.setText(i18n.tr('结构'))
+        # #765: the segment panel already has 段落结构; naming this one
+        # 结构 made two identical buttons on the same screen.
+        self.outline_button.setText(i18n.tr('文档结构'))
         self.outline_button.setIcon(icons.icon("list", 16, "text-secondary"))
         self.outline_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.outline_button.setToolTip(i18n.tr(
@@ -2630,10 +2935,10 @@ class WorkbenchView(QWidget):
         self.toolbar_bar.setContentsMargins(0, 0, 0, 0)
         self.toolbar_bar.setLayout(toolbar)
 
-        self.segment_list = QTableWidget(0, len(self.COLUMNS), self)
+        self.segment_list = QTableView(self)
         self.segment_list.setObjectName("segmentGrid")
-        self.segment_list.setHorizontalHeaderLabels(
-            [i18n.tr(column) for column in self.COLUMNS])
+        self._segment_model = SegmentTableModel(self.COLUMNS, self.segment_list)
+        self.segment_list.setModel(self._segment_model)
         self.segment_list.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
         self.segment_list.setSelectionMode(
@@ -2649,6 +2954,9 @@ class WorkbenchView(QWidget):
         self.segment_list.verticalHeader().setVisible(False)
         self.segment_list.verticalHeader().setDefaultSectionSize(26)
         self.segment_list.horizontalHeader().setHighlightSections(False)
+        # #764: the 原文 / 译文 headers follow the reading edge — left in LTR,
+        # right in RTL.  The segment-number column keeps its own centred look.
+        self._apply_header_alignment()
         self.segment_list.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Fixed)
         self.segment_list.setColumnWidth(0, 64)
@@ -2659,34 +2967,33 @@ class WorkbenchView(QWidget):
         # 译文就地编辑：唯一的编辑框浮在表格上，跟着当前行走（见 segment_editor）。
         self.inline_editor = segment_editor.InlineSegmentEditor(self.segment_list)
         self._active_position = -1
-        segment_editor.install_repositioning(self.segment_list, self._place_inline_editor)
-        self.segment_list.itemSelectionChanged.connect(self._selection_changed)
-        self.segment_list.currentCellChanged.connect(
-            lambda row, *_rest: self._row_selected(row))
-        # 同一行再点一次：Qt 不为重复的同一格发 currentCellChanged（见
-        # _load_selected_row 的"同一段"分支），于是"再点一下原页跟着回去"完全没有反应
-        # （#83 里"再点同一段也不动"）。cellClicked 每次都会发，补这一条即可。
-        self.segment_list.cellClicked.connect(
-            lambda row, _column: self._row_reclicked(row))
-        self._height_cache: dict = {}
+        segment_editor.install_repositioning(self.segment_list, self._on_grid_geometry)
+        # #764: when the selected segment scrolls out of view, say where it is and
+        # offer one click back.  A single label + one O(1) visualRect check per
+        # scroll tick — no per-row widget, so the 10k-row table keeps its speed.
+        # CX-96: parented to the grid's viewport, not the whole workbench, so it
+        # lands inside the table and cannot overlap the step bar.
+        self.offscreen_hint = QPushButton(self.segment_list.viewport())
+        self.offscreen_hint.setObjectName("segmentOffscreenHint")
+        self.offscreen_hint.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.offscreen_hint.setVisible(False)
+        self.offscreen_hint.clicked.connect(self._scroll_to_current_segment)
+        self.segment_list.verticalScrollBar().valueChanged.connect(
+            self._update_offscreen_hint)
+        selection = self.segment_list.selectionModel()
+        selection.selectionChanged.connect(self._selection_changed)
+        selection.currentRowChanged.connect(self._segment_current_changed)
+        # A repeated click must still locate the current segment in the source.
+        self.segment_list.clicked.connect(lambda index: self._row_reclicked(index.row()))
+        self._height_cache: OrderedDict = OrderedDict()
+        self._measured_rows: set[int] = set()
+        self._height_font = ""
         self._heights_pending: list[int] = []
-        # Row-height passes pin one row (row, viewport y, scroll value) for the
-        # whole pass -- the visible active row, else the first visible row --
-        # so the correction is absolute instead of a per-batch relative delta
-        # that can drift, and it can never be skipped for lack of an anchor.
-        self._height_anchor_row: int | None = None
-        self._height_anchor_y = 0
-        self._height_anchor_scroll = 0
+        self._applying_heights = False
         self._height_timer = QTimer(self)
+        self._height_timer.setSingleShot(True)
         self._height_timer.setInterval(0)
         self._height_timer.timeout.connect(self._apply_row_height_chunk)
-        self._paint_timer = QTimer(self)
-        self._paint_timer.setInterval(1)
-        self._paint_timer.timeout.connect(self._paint_segment_chunk)
-        self._paint_pending = iter(())
-        self._repainted: list[int] = []
-        self._paint_schedules_heights = True
-        self.segment_list.verticalScrollBar().valueChanged.connect(self._paint_visible_segments)
         self._height_resize = QTimer(self)
         self._height_resize.setSingleShot(True)
         self._height_resize.setInterval(120)
@@ -2838,7 +3145,8 @@ class WorkbenchView(QWidget):
         self._hover = None
         self._decision_marks: dict = {}    # 决策痕迹的高亮（叠在术语标注之上）
         self._term_focus = None            # term_highlight.Occurrences
-        self._term_counts: dict = {}
+        self._term_counts: dict[str, int] = {}
+        self._term_count_key: tuple = ()
         self.term_add_button = _icon_button(QPushButton(i18n.tr('加入术语库…')), "plus",
                                             "text-secondary")
         self.term_add_button.setToolTip(
@@ -2849,6 +3157,8 @@ class WorkbenchView(QWidget):
         self.note_box = segment_assist.NoteBox()
         self.note_box.saveRequested.connect(self._save_note)
         self._notes: dict[str, dict] = {}
+        self.tm_box = segment_assist.TMCandidateBox()
+        self.tm_box.insertRequested.connect(self._insert_tm_candidate)
         self.candidate_box = segment_assist.CandidateBox()
         self.candidate_box.adoptRequested.connect(self.candidateAdoptRequested.emit)
         self.candidate_box.discardRequested.connect(self.candidateDiscardRequested.emit)
@@ -2898,7 +3208,9 @@ class WorkbenchView(QWidget):
                             (self.exclude_button, self.exclude_button.toolTip())):
             label = {self.copy_source_button: i18n.tr('复制原文'),
                      self.restore_button: i18n.tr('恢复原译'),
-                     self.structure_button: i18n.tr('结构'),
+                     # #765: the toolbar's structural button now reads 文档结构;
+                     # this one must say what it structures.
+                     self.structure_button: i18n.tr('段落结构'),
                      self.view_source_button: i18n.tr('原位置'),
                      self.exclude_button: i18n.tr('排除')}[button]
             full = {self.copy_source_button: i18n.tr('复制原文到译文'),
@@ -2920,6 +3232,8 @@ class WorkbenchView(QWidget):
         self.assist_input = QLineEdit()
         # 空状态就是说明书：告诉用户可以先选中一句再直接打字（见 eventFilter）。
         self.assist_input.setPlaceholderText(i18n.tr('选中一句，直接输入问题或重译要求…'))
+        self.assist_input.setToolTip(i18n.tr('选中一句后直接输入问题或重译要求'))
+        self.assist_input.setAccessibleName(i18n.tr('AI 指令输入'))
         self.assist_retranslate = QPushButton(i18n.tr('按要求重译'))
         self.assist_ask = QPushButton(i18n.tr('提问'))
         for button in (self.assist_retranslate, self.assist_ask):
@@ -2966,12 +3280,15 @@ class WorkbenchView(QWidget):
         # F12：常驻动作只留三四个。「排除」是不可逆操作里最重的一个，原来又常驻、
         # 又用危险色、窄窗时独占一整行；收进「更多」菜单（确认框仍然会拦一次）。
         self.segment_more_button = QToolButton()
+        # #765: it used to be unstyled blue text next to three outlined capsules.
+        self.segment_more_button.setObjectName("segmentMore")
         self.segment_more_button.setText(i18n.tr('更多'))
+        self.segment_more_button.setIcon(icons.icon("chevron-down", 14, "text-secondary"))
+        self.segment_more_button.setIconSize(QSize(14, 14))
         self.segment_more_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextOnly)
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.segment_more_button.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup)
-        style_module.set_button(self.segment_more_button, "plain", small=True)
         more_menu = QMenu(self.segment_more_button)
         exclude_action = more_menu.addAction(icons.icon("eye-off", 16, "danger"),
                                              i18n.tr('排除本段…'))
@@ -2987,6 +3304,7 @@ class WorkbenchView(QWidget):
         self.exclude_button.setParent(self)
         self.exclude_button.setVisible(False)
         self.segment_more_button.setMenu(more_menu)
+        components.enable_menu_enter(self.segment_more_button)
         self.segment_more_button.setToolTip(i18n.tr('更多段落操作'))
         add_button_row(ops, self.copy_source_button, self.restore_button,
                        self.structure_button, self.view_source_button,
@@ -2997,13 +3315,22 @@ class WorkbenchView(QWidget):
         inspector_layout.addWidget(style_module.SectionLabel(i18n.tr('AI 操作')))
         add_button_row(inspector_layout, self.review_button, self.review_selected_button,
                        self.analyze_button, self.retranslate_button)
+        # #765: the input owns a full row.  Sharing one FlowRow with the two
+        # buttons left it ~150 px wide, so the placeholder and any real
+        # instruction were both cut off.
         self.assist_row = QWidget()
-        assist = components.FlowRow(self.assist_row)
+        assist = QVBoxLayout(self.assist_row)
+        assist.setContentsMargins(0, 0, 0, 0)
+        assist.setSpacing(theme_module.SPACE["xs"])
+        assist.addWidget(self.assist_input)
+        assist_actions = QHBoxLayout()
+        assist_actions.setContentsMargins(0, 0, 0, 0)
+        assist.addLayout(assist_actions)          # attach before filling
+        assist_actions.addStretch(1)               # right-aligned
+        assist_actions.addWidget(self.assist_retranslate)
+        assist_actions.addWidget(self.assist_ask)
         self.assist_input.setMinimumWidth(160)
         self.assist_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        assist.addWidget(self.assist_input)
-        assist.addWidget(self.assist_retranslate)
-        assist.addWidget(self.assist_ask)
         inspector_layout.addWidget(self.assist_row)
         # The two result boxes share one zero-spacing holder: empty, they take no room.
         results = QWidget()
@@ -3027,9 +3354,9 @@ class WorkbenchView(QWidget):
                                                  QSizePolicy.Policy.Expanding)
         self.segment_extra_section.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.segment_extra_section.setAccessibleName(" / ".join(
-            i18n.tr(label) for label in ('需要注意', '术语', '前后文', '批注')))
+            i18n.tr(label) for label in ('需要注意', '术语', '翻译记忆', '前后文', '批注')))
         self.segment_extra_section.setAccessibleDescription(
-            i18n.tr('滚动查看本段的注意事项、术语、前后文和批注。'))
+            i18n.tr('滚动查看本段的注意事项、术语、翻译记忆、前后文和批注。'))
         references = QWidget()
         references.setObjectName("segmentReferencesBody")
         references.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -3046,6 +3373,7 @@ class WorkbenchView(QWidget):
         extra.addWidget(self.term_heading)
         extra.addWidget(self.term_list)
         extra.addWidget(self.term_add_button)
+        extra.addWidget(self.tm_box)
         # 前后文：平时网格里相邻的行就是前后文（整段显示之后这一节是重复的）；
         # 只有筛选 / 搜索让相邻行不再相邻时才出现。
         self.context_heading = style_module.SectionLabel(i18n.tr('原文中的前后文'))
@@ -3204,6 +3532,7 @@ class WorkbenchView(QWidget):
         panel.saveFileCopyRequested.connect(self._save_asset_copy)
         panel.copyFilePathRequested.connect(self._copy_asset_path)
         panel.fileInfoRequested.connect(self._show_asset_info)
+        panel.supplementRequested.connect(self.supplementRequested.emit)
 
         # 旧调用点（窗口信号、既有用例）继续可用：这些控件现在由交付工作区持有。
         self.delivery_label = panel.status_label
@@ -3219,31 +3548,6 @@ class WorkbenchView(QWidget):
         self.delivery_product_row = panel.header.identity_column
         self.asset_notice = panel.notice
         self.asset_empty = panel.empty_state
-
-        # 补生成：翻译完成后还能从已保存的译文生成、但当初没选的文件（例如电子书）。
-        # 不用重新翻译；点一下就走同一道交付门禁，冻结一个包含它的新版本。
-        self.supplement_card = Card()
-        supplement_layout = QVBoxLayout(self.supplement_card)
-        supplement_layout.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["lg"],
-                                             theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        supplement_layout.setSpacing(theme_module.SPACE["sm"])
-        supplement_title = QLabel(i18n.tr('补生成交付文件'))
-        supplement_title.setObjectName("cardTitle")
-        self.supplement_hint = QLabel(
-            i18n.tr('不用重新翻译：从已完成的译文生成，交付会更新为新版本，原有文件保持不变。'))
-        self.supplement_hint.setObjectName("hint")
-        self.supplement_hint.setWordWrap(True)
-        # 补生成的按钮同样会折行：俄语/西语的格式名比中文长得多，固定三列会被裁。
-        self.supplement_grid = components.FlowRow(spacing=theme_module.SPACE["sm"], fill=False)
-        supplement_layout.addWidget(supplement_title)
-        supplement_layout.addWidget(self.supplement_hint)
-        supplement_layout.addLayout(self.supplement_grid)
-        self.supplement_buttons: dict[str, QPushButton] = {}
-        self._supplement_keys: tuple = ()
-        # 补生成是次要入口：用低权重的浅面，不与四个交付成果卡抢视线。
-        self.supplement_card.set_elevation("flat")
-        self.supplement_card.set_fill("bg-surface-subtle")
-        self.supplement_card.setVisible(False)
 
         # 已排除段落：它们已不在工作台里，恢复必须从这里进行。
         self.excluded_list = QListWidget()
@@ -3285,7 +3589,6 @@ class WorkbenchView(QWidget):
         delivery_content_layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
         delivery_content_layout.setSpacing(theme_module.SPACE["md"])
         delivery_content_layout.addWidget(panel)
-        delivery_content_layout.addWidget(self.supplement_card)
         delivery_content_layout.addWidget(excluded_card)
         delivery_content_layout.addStretch(1)
         delivery_centre = QHBoxLayout(delivery_content)
@@ -3450,6 +3753,18 @@ class WorkbenchView(QWidget):
         self.outline_panel.closeRequested.connect(lambda: self.set_outline_open(False))
         self.outline_panel.nodeActivated.connect(self._outline_node_activated)
         self.outline_panel.correctionRequested.connect(self._outline_correction)
+        # 语料检索（#149）：与其它左栏面板共用同一个位置与宽度动画。
+        self.concordance_panel = ConcordancePanel()
+        self.concordance_panel.closeRequested.connect(
+            lambda: self.set_concordance_open(False))
+        self.concordance_panel.insertRequested.connect(self._insert_into_target)
+        self.concordance_panel.navigateRequested.connect(
+            lambda _job, segment: self.show_segment_for_edit(segment))
+        self.concordance_side = QWidget()
+        concordance_layout = QVBoxLayout(self.concordance_side)
+        concordance_layout.setContentsMargins(0, theme_module.SPACE["sm"],
+                                              theme_module.SPACE["sm"], 0)
+        concordance_layout.addWidget(self.concordance_panel)
         # 左栏：原页与术语轮流占它（一个位置一个宽度）。`_source_open` 指左栏开着，
         # `_left_mode` 说开的是哪一个。
         self.left_stack = QStackedWidget()
@@ -3457,6 +3772,7 @@ class WorkbenchView(QWidget):
         self.left_stack.addWidget(self.source_panel)
         self.left_stack.addWidget(self.terms_side)
         self.left_stack.addWidget(self.outline_panel)
+        self.left_stack.addWidget(self.concordance_side)
         self.source_clip = components.ClippedWidget(self.left_stack, 400)
         self._source_open = False
         self._left_mode = "source"
@@ -3496,6 +3812,16 @@ class WorkbenchView(QWidget):
         # 让 Qt 改走快捷键分发（与 macOS 上 Command 抑制文本输入的效果一致）。
         self._source_shortcut_actions = (self.source_shortcut, self.outline_shortcut)
         self._install_source_shortcut_guards()
+        # 语料检索（#149）：F3 在编辑框里也要能用——同一个守卫机制，键帽与
+        # tooltip 都取 platform_ui 的唯一定义。
+        self._concordance_shortcut = QAction(i18n.tr('语料检索'), self)
+        self._concordance_shortcut.setShortcut(platform_ui.shortcut("concordance"))
+        self._concordance_shortcut.triggered.connect(
+            self._toggle_or_focus_concordance)
+        self.addAction(self._concordance_shortcut)
+        for field in (self.target_edit, self.inline_editor.source_view,
+                      self.segment_list, self.search_edit):
+            platform_ui.install_shortcut_guard(field, (self._concordance_shortcut,))
         # 检查与修复：从顶栏的盾牌图标下面展开的「凸」字下拉卡片（与运行记录同一种），
         # 不再挤占右栏、也不会自己弹出来挡住操作键（2026-10-16 第三轮试用反馈）。
         # 点外面或 Esc 收起；处理某一条（定位段落、预览）时卡片保持打开。
@@ -3575,10 +3901,72 @@ class WorkbenchView(QWidget):
         next_shortcut.triggered.connect(self._commit_and_next)
         self.addAction(next_shortcut)
 
+        # The TM shortcut lives on the visible editor, not on the workbench
+        # window: switching to Review must not let it edit a hidden draft.
+        self.tm_insert_action = QAction(i18n.tr('插入 TM 建议'), self.target_edit)
+        self.tm_insert_action.setShortcut(platform_ui.shortcut("tm_insert"))
+        self.tm_insert_action.setShortcutContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.tm_insert_action.setToolTip(
+            i18n.tr('插入 TM 建议（{v0}）', v0=platform_ui.shortcut_text("tm_insert")))
+        self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
+        self.target_edit.addAction(self.tm_insert_action)
+
     # ================= 数据 =================
+    def _update_offscreen_hint(self, *_args) -> None:
+        """Show the "back to the selected segment" hint when it scrolls away."""
+        position = self.segment_list.currentIndex().row()
+        if position < 0 or not self._rows:
+            self.offscreen_hint.setVisible(False)
+            return
+        rect = self.segment_list.visualRect(
+            self.segment_list.model().index(position, 0))
+        visible = self.segment_list.viewport().rect().intersects(rect)
+        if visible:
+            self.offscreen_hint.setVisible(False)
+            return
+        number = self._rows[position].index + 1
+        self.offscreen_hint.setText(
+            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
+        self.offscreen_hint.setAccessibleName(
+            i18n.tr("当前查看：第 {v0} 段 · 回到该段", v0=number))
+        self.offscreen_hint.adjustSize()
+        margin = theme_module.SPACE["sm"]
+        viewport = self.segment_list.viewport()
+        # viewport-local coordinates now that the parent *is* the viewport
+        self.offscreen_hint.move(
+            max(margin, (viewport.width() - self.offscreen_hint.width()) // 2),
+            margin)
+        self.offscreen_hint.raise_()
+        self.offscreen_hint.setVisible(True)
+
+    def _scroll_to_current_segment(self) -> None:
+        position = self.segment_list.currentIndex().row()
+        if position >= 0:
+            self.segment_list.scrollTo(
+                self.segment_list.model().index(position, 0),
+                QAbstractItemView.ScrollHint.EnsureVisible)
+        self.offscreen_hint.setVisible(False)
+
+    def _apply_header_alignment(self) -> None:
+        """#764: header captions align to the content's starting edge."""
+        from PySide6.QtCore import Qt as _Qt
+        rtl = self.isRightToLeft()
+        # CX-96: a bare AlignRight is *relative* to the widget direction, so in RTL
+        # it flipped back to the visual left.  AlignAbsolute pins the visual edge.
+        alignment = ((_Qt.AlignmentFlag.AlignRight if rtl
+                      else _Qt.AlignmentFlag.AlignLeft)
+                     | _Qt.AlignmentFlag.AlignAbsolute
+                     | _Qt.AlignmentFlag.AlignVCenter)
+        self.segment_list.horizontalHeader().setDefaultAlignment(alignment)
+        model = self.segment_list.horizontalHeader().model()
+        if model is not None:
+            model.headerDataChanged.emit(_Qt.Orientation.Horizontal, 0,
+                                         max(0, len(self.COLUMNS) - 1))
+
     def load(self, job_id: str, config: adapter.EngineConfig,
              state: dict, rows: list[adapter.SegmentRow],
-             snapshots: list[dict], *, prepared: dict | None = None) -> None:
+             snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
         """Attach a job.  Only call this when switching jobs."""
         for saved_index in self.row_delegate.saved:
             self._motion.stop(f"saved:{saved_index}")
@@ -3587,15 +3975,35 @@ class WorkbenchView(QWidget):
             self.flush_draft()
         # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
         # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
+        self._projections_loading = defer_projections
+        self._pending_projection_page = ""
         self.show_page("translate")
+        if defer_projections:
+            self._restore_outline_on_load = self.settings.value(
+                self.OUTLINE_OPEN_KEY, False, type=bool)
+            self._review_items.clear()
+            self._review_items_by_segment.clear()
+            self._excluded_by_index.clear()
+            self._delivery_preview = {}
+            self._terms_blocked = False
+            self.deliver_button.setEnabled(False)
+            for popover in (self.details_popover, self.activity_popover):
+                popover.hide()
+            if self._left_mode != "source" and self._source_open:
+                self._set_left_panel(self._left_mode, False, remember=False)
+            self.set_followup_drawer_open(False)
         self.job_id = job_id
         self.config = config
         self._replace_state(state)
+        # 语料检索（#149）读的是这份快照；换任务会清掉上一任务的命中，避免
+        # 「定位到段」跳到不对的段落。
+        self.concordance_panel.set_context(
+            state=state, project_id=state.get("project_id"))
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
         self._pending_saved = {}
-        self._all_rows = list(rows)
+        self._selected_key = None
         self.title_label.setText(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
         # "全部行消失 → 重新出现"两次变更；macOS 27 上外部辅助功能客户端
@@ -3638,7 +4046,8 @@ class WorkbenchView(QWidget):
              adapter.outline_structure_signature(state))
             if self._outline_mapping.get("nodes") else None)
         self.apply(job_id, state, rows, (prepared or {}).get("runtime", self._last_runtime), snapshots,
-                   refresh_delivery=True, prepared=prepared)
+                   refresh_delivery=True, prepared=prepared,
+                   defer_projections=defer_projections)
         if self.settings.value(self.OUTLINE_OPEN_KEY, False, type=bool) \
                 and self._outline_available():
             self._set_left_panel("outline", True)
@@ -3670,12 +4079,31 @@ class WorkbenchView(QWidget):
         if state is self._state:
             return                      # same object: nothing derived changed
         self._state = state
+        self._selection_version += 1
+        self._findings_by_segment = self._index_segment_records(state.get("findings"))
+
+        self._source_flags_by_segment = self._index_segment_records(
+            (state.get("source_quality_gate") or {}).get("flags"))
+        self._segment_glossary = adapter.segment_glossary(state)
         revisions = getattr(self, "_domain_revs", None)
         if revisions is not None:
             for name in revisions:
                 revisions[name] += 1
         self._blocking_cached = None
         self._blocking_items_cached = None
+
+    @staticmethod
+    def _index_segment_records(records) -> dict[int, list[dict]]:
+        grouped = defaultdict(list)
+        for record in records or ():
+            if isinstance(record, dict) and isinstance(record.get("segment_index"), int):
+                grouped[record["segment_index"]].append(record)
+        return grouped
+
+    def _reset_all_rows(self, rows: list[adapter.SegmentRow]) -> None:
+        self._all_rows = rows
+        self._rows_by_index = {row.index: row for row in rows}
+        self._rows_by_uid = {row.segment_uid: row for row in rows}
 
     def _domain_version(self, name: str) -> int:
         """Monotonic revision of one projection domain."""
@@ -3693,7 +4121,7 @@ class WorkbenchView(QWidget):
     def apply(self, job_id: str, state: dict, rows: list[adapter.SegmentRow],
               runtime: dict, snapshots: list[dict],
               *, refresh_delivery: bool = False, prepared: dict | None = None,
-              models: dict | None = None) -> None:
+              models: dict | None = None, defer_projections: bool = False) -> None:
         """Refresh everything that is *not* the text the user is typing.
 
         ``models`` carries the derived, read-only projections (word count,
@@ -3705,6 +4133,8 @@ class WorkbenchView(QWidget):
         """
         self.job_id = job_id
         self._replace_state(state)
+        self.concordance_panel.set_context(
+            state=state, project_id=state.get("project_id"))
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._last_runtime = runtime or {}
@@ -3724,8 +4154,14 @@ class WorkbenchView(QWidget):
             self._grid_source is not None and self._grid_source[0] is rows
             and self._grid_source[1] is state and self._grid_source[2] == job_id
             and self._grid_source[3] == grid_key)
+        if not defer_projections:
+            self._projections_loading = False
+            self._render_excluded()
+            self._render_review()
         if not grid_unchanged:
-            self._all_rows = [self._with_pending_save(row) for row in rows]
+            updated_rows = ([self._with_pending_save(row) for row in rows]
+                            if self._pending_saved else list(rows))
+            self._reset_all_rows(updated_rows)
             if job_id != getattr(self, "_notes_job", None) \
                     or not self._notes_loaded_at_state(state):
                 self._notes = adapter.segment_notes(job_id) if job_id else {}
@@ -3736,13 +4172,16 @@ class WorkbenchView(QWidget):
         # 翻译范围入口跟着工作列表走：只要段落已提取（译前或运行中）就可以
         # 选择范围；还没有段落时按钮隐藏，避免点开一个空对话框。
         self.scope_button.setVisible(bool(self._all_rows))
-        self._render_excluded()
+        if defer_projections:
+            self._render_runtime()
+            self._render_stage()
+            return
         self._render_outline()
         # 交付预检先于运行区：头部状态芯片要用它给出的任务状态标签。
         self._render_delivery(force=refresh_delivery)
         self._render_runtime()
-        self._render_segment_detail()
         self._render_review()
+        self._render_segment_detail()
         self._render_terms()
         self._render_followup()
         self._sync_academic_tabs()
@@ -3752,6 +4191,9 @@ class WorkbenchView(QWidget):
         self._render_activity()
         self._render_details()
         self._render_stage()
+        # CX-85 阻断 1：整投影刷新也刷新底栏阶段（与卡片/步骤条同一次运行态）。
+        self._sync_stage_footer()
+        self._finish_projection_navigation()
 
     # ================= 增量应用（A1 / #324 P2） =================
     def apply_delta(self, job_id: str, rows, positions, *, counts=None,
@@ -3782,11 +4224,11 @@ class WorkbenchView(QWidget):
         # the committed batch; painting then addressed cells that did not exist
         # (P1-5e).  Returning False is the documented contract, and the caller
         # reloads the authoritative state, so the batch is not dropped.
-        if self.segment_list.rowCount() != len(self._rows):
+        if self._segment_model.rowCount() != len(self._rows):
             return False
         if positions and not self._apply_row_delta(rows, positions):
             return False
-        if self.segment_list.rowCount() != len(self._rows):
+        if self._segment_model.rowCount() != len(self._rows):
             # The delta appended rows: growing the grid is a whole render, not a
             # paint.  Same fallback, same reason.
             return False
@@ -3801,7 +4243,8 @@ class WorkbenchView(QWidget):
                 # only happens while the user has a filter enabled.
                 self._render_segments()
             else:
-                self._queue_segment_paint(positions=positions)
+                self._segment_model.update_rows(self._rows, positions)
+                self._schedule_row_heights(positions=positions)
                 self._sync_drafts_banner()
                 self._sync_word_count(counts)
                 changed = set(positions)
@@ -3814,6 +4257,10 @@ class WorkbenchView(QWidget):
         if runtime is not None:
             self._last_runtime = dict(runtime)
             self._render_runtime()
+            # CX-89 阻断 1：批次增量入口也要在新运行态写入**之后**刷新底栏——上面
+            # 的 ``_sync_word_count(counts)`` 用的是旧运行态，之后才换 _last_runtime，
+            # 不补这一句底栏就会停在上一阶段，直到下次整投影刷新。
+            self._sync_stage_footer()
         domain_set = set(domains or ())
         if "stage" in domain_set or counters:
             self._render_stage()
@@ -3829,20 +4276,32 @@ class WorkbenchView(QWidget):
         for position, row in zip(positions, rows):
             overlaid = self._with_pending_save(row)
             if position < len(all_rows):
+                before = all_rows[position]
+                self._rows_by_index.pop(before.index, None)
+                self._rows_by_uid.pop(before.segment_uid, None)
                 all_rows[position] = overlaid
             elif position == len(all_rows):
                 all_rows.append(overlaid)
             else:
                 return False            # a gap: the caller must resync
+            self._rows_by_index[overlaid.index] = overlaid
+            self._rows_by_uid[overlaid.segment_uid] = overlaid
             replacements.append(overlaid)
+        if replacements:
+            self._selection_version += 1
         if unfiltered:
             for position, overlaid in zip(positions, replacements):
                 if position < len(visible):
+                    before = visible[position]
+                    self._pos_by_index.pop(before.index, None)
+                    self._pos_by_uid.pop(before.segment_uid, None)
                     visible[position] = overlaid
                 elif position == len(visible):
                     visible.append(overlaid)
                 else:
                     return False
+                self._pos_by_index[overlaid.index] = position
+                self._pos_by_uid[overlaid.segment_uid] = position
         return True
 
     def apply_projection(self, job_id: str, state: dict, runtime: dict, snapshots,
@@ -3862,12 +4321,14 @@ class WorkbenchView(QWidget):
         self._snapshots = snapshots or []
         self._models = dict(models or {})
         self._delivery_owned_by_background = models is not None
+        opening = self._projections_loading
+        self._projections_loading = False
         self._render_excluded()
         self._render_outline()
         self._render_delivery(force=refresh_delivery)
         self._render_runtime()
-        self._render_segment_detail()
         self._render_review()
+        self._render_segment_detail()
         self._render_terms()
         self._render_followup()
         self._sync_academic_tabs()
@@ -3884,6 +4345,18 @@ class WorkbenchView(QWidget):
         # flag this decides -- skipping it left the prepare sheet in front of a
         # running task until some unrelated forced refresh.
         self._sync_segment_placeholder()
+        if opening:
+            self._sync_word_count()
+        else:
+            # CX-85 阻断 1：非首次的整投影刷新也要把底栏阶段改到最新（词数可缓存，
+            # 阶段必须跟着这次运行态走），否则底栏停在上一阶段。
+            self._sync_stage_footer()
+        self._finish_projection_navigation()
+
+    def _finish_projection_navigation(self) -> None:
+        page, self._pending_projection_page = self._pending_projection_page, ""
+        if page:
+            self.show_page(page)
 
     def apply_runtime(self, runtime: dict | None) -> None:
         """One cheap tick: progress/status only (used while no batch arrived)."""
@@ -3893,6 +4366,8 @@ class WorkbenchView(QWidget):
         self._last_runtime = dict(runtime)
         self._render_runtime()
         self._render_stage()
+        # CX-85 阻断 1：运行态 tick 也要刷新底栏阶段，否则底栏会停留在上一个阶段。
+        self._sync_stage_footer()
 
     # ================= 阶段与页面导航 =================
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
@@ -3908,6 +4383,11 @@ class WorkbenchView(QWidget):
         ``followup`` 打开右侧的检查与修复面板，``activity`` 打开运行记录浮窗：
         它们不再是整页，但旧的跳转与菜单仍然用这两个 id。
         """
+        if self._projections_loading:
+            if page_id not in ("translate", "source"):
+                self._pending_projection_page = page_id
+                return
+            self._pending_projection_page = ""
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return
@@ -3955,6 +4435,9 @@ class WorkbenchView(QWidget):
 
     def open_activity(self) -> None:
         """运行记录：从运行状态组（进度条）下面居中展开；它不可见时锚定在顶栏右端。"""
+        if self._projections_loading:
+            self._pending_projection_page = "activity"
+            return
         anchor = self.run_status if self.run_status.isVisible() else self.details_button
         if not anchor.isVisible():
             anchor = self
@@ -3966,6 +4449,9 @@ class WorkbenchView(QWidget):
 
     def open_details(self) -> None:
         """任务详情浮窗：锚定在顶栏的 ⓘ 上。"""
+        if self._projections_loading:
+            self._pending_projection_page = "details"
+            return
         # 卡片开着时再点 ⓘ：Qt 先因"点在外面"把它收起，这次点击就只是收起，不再重开。
         if time.monotonic() - getattr(self, "_details_closed_at", 0.0) < 0.3:
             return
@@ -4000,6 +4486,9 @@ class WorkbenchView(QWidget):
 
     def set_followup_drawer_open(self, open_: bool) -> None:
         """打开 = 从盾牌图标下面展开检查与修复卡片（并切回翻译页）；关闭 = 收起它。"""
+        if open_ and self._projections_loading:
+            self._pending_projection_page = "followup"
+            return
         open_ = bool(open_)
         if open_:
             self.tabs.setCurrentWidget(self._pages["translate"])
@@ -4114,23 +4603,39 @@ class WorkbenchView(QWidget):
         self.context_heading.setVisible(shown)
         self.context_view.setVisible(shown)
 
-    def _document_term_counts(self, terms: list[dict]) -> dict:
-        """每条术语在全文原文里出现在几段（按任务状态缓存）。"""
-        from . import term_highlight
+    def _document_term_counts(self, terms: list[dict]) -> dict[str, int]:
+        """Show cached counts and calculate misses outside the selection path."""
+        key = (self.job_id, self._domain_version("terms"), self._domain_version("rows"))
+        if self._term_count_key != key:
+            self._term_count_key = key
+            self._term_counts.clear()
+        missing = {str(term.get("source") or ""): tuple(term.get("source_aliases") or ())
+                   for term in terms if str(term.get("source") or "") not in self._term_counts}
+        if missing and not self._term_count_pending:
+            # Each authoritative snapshot is replaced, never edited in place.
+            pairs = self._state.get("pairs") or ()
+            _, matcher = self._segment_glossary or adapter.segment_glossary(self._state)
 
-        key = self._domain_version("terms")
-        if self._term_counts.get("__domain__") != key:
-            self._term_counts = {"__domain__": key}
-        counts = {}
-        for term in terms:
-            source = str(term.get("source") or "")
-            if source not in self._term_counts:
-                self._term_counts[source] = sum(
-                    1 for row in self._all_rows if any(
-                        term_highlight.spans(form, row.source)
-                        for form in (source, *(term.get('source_aliases') or []))))
-            counts[source] = self._term_counts[source]
-        return counts
+            def count():
+                texts = [str(pair.get("source") or "") for pair in pairs
+                         if isinstance(pair, dict)]
+                return {source: sum(
+                    any(matcher.matches(form, text) for form in (source, *aliases))
+                    for text in texts) for source, aliases in missing.items()}
+
+            def finished(result):
+                self._term_count_pending = False
+                if self._term_count_key == key:
+                    self._term_counts.update(result)
+                # Only the currently displayed chips may receive late results.
+                if result:
+                    self.term_list.set_counts(self._document_term_counts(self.term_list.terms))
+
+            self._term_count_pending = True
+            self._term_count_runner.submit(count, on_done=finished,
+                                           on_error=lambda *_: finished({}))
+        return {source: self._term_counts[source] for term in terms
+                if (source := str(term.get("source") or "")) in self._term_counts}
 
     def _hover_term(self, term) -> None:
         self._hover = dict(term) if term else None
@@ -4248,6 +4753,10 @@ class WorkbenchView(QWidget):
         bar.setVisible(False)
         self.term_focus_bar = bar
         self.term_markers = term_highlight.ScrollMarkers(self.segment_list.verticalScrollBar())
+        self._term_marker_refresh = QTimer(self)
+        self._term_marker_refresh.setSingleShot(True)
+        self._term_marker_refresh.setInterval(80)
+        self._term_marker_refresh.timeout.connect(self._update_term_markers)
         self.inline_editor.source_view.viewport().setMouseTracking(True)
         self.inline_editor.source_view.viewport().installEventFilter(self)
         self.inline_editor.source_view.installEventFilter(self)
@@ -4321,7 +4830,8 @@ class WorkbenchView(QWidget):
             return
         n = len(found)
         current = self._active_position
-        where = (found.positions.index(current) + 1) if current in found.positions else 0
+        index = bisect_left(found.positions, current)
+        where = index + 1 if index < n and found.positions[index] == current else 0
         parts = [f"{found.focus.source} → {found.focus.target}"]
         parts.append(i18n.tr('第 {v0} / {v1} 处', v0=where, v1=n) if where
                      else i18n.tr('共 {v0} 处', v0=n))
@@ -4353,9 +4863,9 @@ class WorkbenchView(QWidget):
 
     def _keep_active_row_visible(self) -> None:
         position = self._active_position
-        if 0 <= position < self.segment_list.rowCount():
-            self.segment_list.scrollToItem(self.segment_list.item(position, 0),
-                                           QAbstractItemView.ScrollHint.EnsureVisible)
+        if 0 <= position < self._segment_model.rowCount():
+            self.segment_list.scrollTo(self._segment_model.index(position, 0),
+                                       QAbstractItemView.ScrollHint.EnsureVisible)
             self._place_inline_editor()
 
     def clear_term_focus(self) -> None:
@@ -4425,6 +4935,32 @@ class WorkbenchView(QWidget):
         """文档结构在工作台左侧展开 / 收起（#187）。"""
         self._set_left_panel("outline", bool(open_) and self._outline_available())
 
+    def concordance_open(self) -> bool:
+        return self._source_open and self._left_mode == "concordance"
+
+    def set_concordance_open(self, open_: bool) -> None:
+        """语料检索在工作台左侧展开 / 收起（#149）。"""
+        self._set_left_panel("concordance", bool(open_))
+        if open_:
+            self.concordance_panel.focus_search()
+
+    def _toggle_or_focus_concordance(self) -> None:
+        """F3：有选中的词就拿去检索（译文里选中→译文方向），否则打开/聚焦。"""
+        selected = ""
+        target_focused = self.target_edit.hasFocus()
+        if target_focused:
+            selected = self.target_edit.textCursor().selectedText().strip()
+        elif self.inline_editor.source_view.hasFocus():
+            selected = self.inline_editor.source_view.textCursor().selectedText().strip()
+        if not self.concordance_open():
+            self.set_concordance_open(True)
+        if selected:
+            self.concordance_panel.set_query(
+                selected, direction="target" if target_focused else "source")
+            self.concordance_panel.search()
+        else:
+            self.concordance_panel.focus_search()
+
     def _install_source_shortcut_guards(self) -> None:
         """Let Ctrl+Alt+P / Ctrl+Alt+O survive a focused text widget (#276).
 
@@ -4443,9 +4979,14 @@ class WorkbenchView(QWidget):
             return self._source_widget()
         if mode == "outline":
             return self.outline_panel
+        if mode == "concordance":
+            return self.concordance_side
         return self.terms_side
 
-    def _set_left_panel(self, mode: str, open_: bool) -> None:
+    def _set_left_panel(self, mode: str, open_: bool, *, remember: bool = True) -> None:
+        if open_ and self._projections_loading and mode == "terms":
+            self._pending_projection_page = "terms"
+            return
         if not open_ and self._left_mode != mode:
             # 收起一个本来就没开着的面板（左栏开的是另一个）：什么也不动。
             self._sync_left_buttons()
@@ -4456,7 +4997,9 @@ class WorkbenchView(QWidget):
             self._left_mode = mode
             self.left_stack.setCurrentWidget(self._left_widget(mode))
         self._source_open = open_
-        self._save_outline_preference(self._source_open and self._left_mode == "outline")
+        if remember:
+            self._restore_outline_on_load = False
+            self._save_outline_preference(self._source_open and self._left_mode == "outline")
         self._sync_left_buttons()
         if open_ and mode == "terms":
             self._render_terms()
@@ -4474,6 +5017,7 @@ class WorkbenchView(QWidget):
     def _sync_left_buttons(self) -> None:
         self.terms_button.setChecked(self.terms_open())
         self.outline_button.setChecked(self.outline_open())
+        self.concordance_button.setChecked(self.concordance_open())
 
     def _save_outline_preference(self, open_: bool) -> None:
         """Panel open/closed is a client preference, never task data (#187)."""
@@ -4506,6 +5050,8 @@ class WorkbenchView(QWidget):
              adapter.outline_structure_signature(self._state))
             if self._outline_mapping.get("nodes") else None)
         self._render_outline()
+        if self._restore_outline_on_load and self._outline_available():
+            self._set_left_panel("outline", True)
         # Re-enable the workbench scope button if rows are present (#28).
         if self._all_rows:
             self.scope_button.setVisible(True)
@@ -4780,6 +5326,14 @@ class WorkbenchView(QWidget):
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
         self._sync_stage_action()
+        # CX-96: the hint belongs to the translate table only; the review page has
+        # its own scroll position and must not inherit it.
+        hint = getattr(self, "offscreen_hint", None)
+        if hint is not None:
+            if self.current_page_id() == "translate":
+                self._update_offscreen_hint()
+            else:
+                hint.setVisible(False)
 
     def _sync_stage_action(self) -> None:
         """头部的"下一步"主按钮。交付页自己有「冻结交付」/「去处理」，
@@ -4793,7 +5347,16 @@ class WorkbenchView(QWidget):
             on_its_page = True
         self.stage_action_button.setVisible(bool(action) and not on_its_page)
         if action:
-            self.stage_action_button.setText(str(action.get("label") or ""))
+            label = str(action.get("label") or "")
+            self.stage_action_button.setText(label)
+            # W-84: at 980 px the label elides ("Freeze and deliver" loses its
+            # tail).  The full name must stay available to screen readers even
+            # while the painted text is shortened; ElideButton keeps the full
+            # text in its tooltip on its own.
+            self.stage_action_button.setAccessibleName(label)
+            # Keep the full label in the tooltip even when the layout happens to
+            # fit it: UIA reads the tooltip as well as the painted text.
+            self.stage_action_button.setToolTip(label)
         self._sync_header_actions()
 
     def _sync_more_pages(self) -> None:
@@ -4843,10 +5406,11 @@ class WorkbenchView(QWidget):
 
     def _render_stage(self) -> None:
         """用审校投影、交付预检与运行视图重算阶段步骤条与"下一步"。"""
-        blocking = self.blocking_count()
+        loading = self._projections_loading
+        blocking = None if loading else self.blocking_count()
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
-            state=self._state, review=self.review_panel.view(),
+            state=self._state, review={} if loading else self.review_panel.view(),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
             blocking=blocking)
         self.stage_bar.set_stages(view)
@@ -4860,7 +5424,7 @@ class WorkbenchView(QWidget):
         if not started and self.terms_open():
             self.set_terms_open(False)
         self._sync_check_button()
-        self._stage_action = view.get("action")
+        self._stage_action = None if loading else view.get("action")
         self._sync_stage_page()
 
     def _run_stage_action(self) -> None:
@@ -5027,10 +5591,12 @@ class WorkbenchView(QWidget):
         """活动记录按事件日志的签名重读：日志没变就不碰（轮询每秒一次）。"""
         if not self.job_id:
             return
-        signature = f"{self.job_id}|{adapter.activity_signature(self.job_id)}"
+        revision = adapter.activity_signature(self.job_id)
+        signature = f"{self.job_id}|{revision}"
         if signature == self.activity_panel.signature():
             return
-        rows = self._models.get("activity")
+        rows = (self._models.get("activity")
+                if self._models.get("activity_signature") == revision else None)
         if rows is None:
             try:
                 rows = adapter.activity_events(self.job_id)
@@ -5286,6 +5852,8 @@ class WorkbenchView(QWidget):
         except Exception:  # noqa: BLE001 - 审校页坏了不能拖垮翻译页
             view = {}
         self._review_items = list(view.get("queue_items") or [])
+        self._review_items_by_segment = self._index_segment_records(
+            item for item in self._review_items if item.get("kind") == "finding")
         # 原文可能刚被改过（补读 / 重新扫描）：定位要按新的状态来。
         self.review_panel.set_source_state(self._state or {})
         self.terms_panel.set_review_items(self._review_items)
@@ -5386,10 +5954,12 @@ class WorkbenchView(QWidget):
         # 与"必须处理"芯片**同一条规则**（未解决的阻断级检查项）：勾选这个筛选就是
         # 要找到"什么在挡住交付"。此前用的是"任何检查项"（含已解决的），于是芯片说
         # "必须处理 1"、筛选却列出 3 行，用户找不出到底是哪一行。
-        issues = sorted({
-            int(item["segment_index"])
-            for item in adapter.unresolved_blocking(self.job_id, self._state)
-            if item.get("segment_index") is not None})
+        issues = None
+        if self._only_issues:
+            issues = {
+                int(item["segment_index"])
+                for item in adapter.unresolved_blocking(self.job_id, self._state)
+                if item.get("segment_index") is not None}
         visible = list(adapter.core.translation_visible_indexes(
             self._state, self._search,
             STATUS_FILTER_VALUES.get(self._status_filter, "全部"),
@@ -5537,204 +6107,63 @@ class WorkbenchView(QWidget):
         self.no_segments_state.set_text(title, hint)
 
     def _render_segments(self) -> None:
-        """按可见集合更新网格；重建时按稳定段身份恢复选中，不触碰编辑器。"""
-        previous_rows = self._rows
+        """Publish row identities and restore the editor by stable segment UID."""
+        previous_row = (self._rows[self._active_position]
+                        if self._current_index >= 0 and 0 <= self._active_position < len(self._rows)
+                        else None)
         self._rows = self._visible_rows()
+        self._pos_by_index = {row.index: pos for pos, row in enumerate(self._rows)}
+        self._pos_by_uid = {row.segment_uid: pos for pos, row in enumerate(self._rows)}
         self._sync_segment_placeholder()
-        old_count = self.segment_list.rowCount()
-        new_count = len(self._rows)
-        # Rows only appended at the end (a translation run committing a batch):
-        # the existing cells stay, so the grid is not rebuilt and re-selected.
-        append_only = (0 < old_count < new_count
-                       and len(previous_rows) >= old_count
-                       and all(previous_rows[position].segment_uid
-                               == self._rows[position].segment_uid
-                               for position in range(old_count)))
-        if old_count != new_count and append_only:
-            self.segment_list.blockSignals(True)
-            try:
-                self.segment_list.setRowCount(new_count)
-                for position in range(old_count, new_count):
-                    self.segment_list.setItem(position, 0, QTableWidgetItem(""))
-                    self.segment_list.setItem(position, 1, QTableWidgetItem(""))
-                    self.segment_list.setItem(position, 2, QTableWidgetItem(""))
-            finally:
-                self.segment_list.blockSignals(False)
-        elif old_count != new_count:
-            self.segment_list.blockSignals(True)
-            self._painted.clear()  # 下面会换成全新的空单元格，旧缓存不再对应屏幕内容
-            # 行全部重建：展开行要在选回当前段之后重新展开（位置可能变了）。
-            self._active_position = -1
-            self.row_delegate.active_row = -1
-            self.segment_list.setRowCount(new_count)
-            # 重建之后必须立刻把内容画上去：否则要等到下一次后台刷新才显示文字，
-            # 中间会看到一片空白行（打开任务或段落数变化时最明显）。
-            self._queue_segment_paint(schedule_heights=False)
-            self.segment_list.blockSignals(False)
+        old_count = self._segment_model.rowCount()
+        # W-80: a screen reader entering the table used to hear only 「表格」.
+        self.segment_list.setAccessibleName(
+            i18n.tr("段落表格，共 {v0} 段", v0=len(self._rows)))
+        self._syncing_segment_selection = True
+        try:
+            moved, changed = self._segment_model.replace_rows(
+                self.job_id, self._rows, self._notes, self._pending_saved)
+        finally:
+            self._syncing_segment_selection = False
+        if moved:
+            self._measured_rows.clear()
+            self._heights_pending.clear()
+            previous = self._active_position
+            self._active_position = self.row_delegate.active_row = -1
+            self._selected_key = None
+            if 0 <= previous < len(self._rows):
+                self.segment_list.setRowHeight(
+                    previous, self.segment_list.verticalHeader().defaultSectionSize())
             target = self._position_of_loaded_segment()
-            if target is None:
-                target = 0 if self._rows else -1
-            if target >= 0:
-                self.segment_list.selectRow(target)
-                # 选回的是同一格时 Qt 不发 currentCellChanged：展开行要自己补上。
-                self._row_selected(target)
+            if (target is None and previous_row is not None
+                    and old_count == len(self._rows)
+                    and previous_row.segment_uid == str(previous_row.index)):
+                # Legacy snapshots use the index until the first mutation
+                # assigns durable UIDs. Preserve the row if its source agrees.
+                position = self._pos_by_index.get(previous_row.index)
+                if position is not None and self._rows[position].source == previous_row.source:
+                    target = position
+            if self._rows:
+                self._select_only(0 if target is None else target)
             else:
-                self._activate_position(-1)
-            self._sync_drafts_banner()
-            self._sync_word_count()
-            self._schedule_row_heights()
-            self._refresh_term_focus()
-            return
-        self._queue_segment_paint()
-        if self._rows and self._current_index < 0:
-            # Returning from the library can reuse exactly the same row count
-            # and selection. Qt then emits no selection signal after load().
-            target = max(0, min(self.segment_list.currentRow(), len(self._rows) - 1))
-            self.segment_list.selectRow(target)
-            self._row_selected(target)
+                self._place_inline_editor()
+        elif self._rows and self._current_index < 0:
+            target = max(0, min(self.segment_list.currentIndex().row(), len(self._rows) - 1))
+            self._select_only(target)
         self._place_inline_editor()
+        if moved or old_count != len(self._rows):
+            self._schedule_row_heights()
+        elif changed:
+            self._schedule_row_heights(positions=changed)
         self._sync_drafts_banner()
         self._sync_word_count()
         self._refresh_term_focus()
 
     def refresh_appearance(self) -> None:
-        """Update item brushes with QSS, without reloading text or moving the editor.
-
-        Visible rows repaint immediately; large tables keep the existing chunked
-        painting path for the rest. Preserve any unfinished initial row layout;
-        otherwise color-only changes do not need row layout.
-        """
-        pending_layout = self._paint_timer.isActive() and self._paint_schedules_heights
-        self._queue_segment_paint(schedule_heights=pending_layout)
-
-    @contextmanager
-    def _quiet_segment_model(self):
-        """Block the item model's signals for one painting batch (#226).
-
-        Every ``QTableWidgetItem.setText/setForeground/setToolTip/setData`` makes
-        the model emit ``dataChanged``. Rebuilding a translated task therefore
-        fired tens of thousands of notifications, each handled by the view and
-        the Qt accessibility cache, and the process ballooned (a 27 GB footprint
-        on a ~5.8k-segment task). ``segment_list.blockSignals`` only silences the
-        widget's own signals, never the model's, so the model is blocked here for
-        the batch; the caller repaints its range with a single ``dataChanged``
-        afterwards instead of one notification per cell.
-        """
-        model = self.segment_list.model()
-        previous = model.blockSignals(True) if model is not None else False
-        try:
-            yield model
-        finally:
-            if model is not None:
-                model.blockSignals(previous)
-
-    @staticmethod
-    def _notify_painted_range(model, first: int, last: int) -> None:
-        """Emit one ``dataChanged`` for ``[first, last]`` after a blocked batch.
-
-        One range notification is the chunked equivalent of the single
-        ``layoutChanged`` the synchronous fix used: going through the model's
-        ``dataChanged`` (rather than a full ``layoutChanged``) keeps the current
-        selection, scroll position and inline editor intact, so repainting a
-        visible batch can tell the view once instead of once per cell.
-        """
-        if model is None:
-            return
-        first = max(0, first)
-        last = min(last, model.rowCount() - 1)
-        if last < first or model.columnCount() < 1:
-            return
-        model.dataChanged.emit(model.index(first, 0),
-                               model.index(last, model.columnCount() - 1))
-
-    def _queue_segment_paint(self, *, schedule_heights: bool = True,
-                             positions: list[int] | None = None) -> None:
-        """先把屏幕内的行画上，其余的行在 4 ms 的片段里补。
-
-        ``schedule_heights`` 为 False 时只画不排行高（调用方随后会整表排一次）。
-        同一个行集合、同一组列宽下，只有内容变了的行才可能换行高；这些行在画完
-        之后一起排队，不用整表重算。
-
-        ``positions`` 给出"只重画这些行"（A1 增量批）：一次批提交只碰它提交的段，
-        所以这里不能像整份重建那样扫全表。正在进行的整表补画不会被取消——它的
-        缓存比较会让已画过的行自动跳过。
-        """
-        if positions is not None:
-            self._paint_schedules_heights = schedule_heights
-            self._repainted = []
-            valid = [position for position in positions
-                     if 0 <= position < len(self._rows)]
-            if not valid:
-                self._flush_painted_heights()
-                return
-            first, last = min(valid), max(valid)
-            with self._quiet_segment_model() as model:
-                for position in valid:
-                    if self._paint_row(position, self._rows[position]):
-                        self._repainted.append(position)
-            self._notify_painted_range(model, first, last + 1)
-            self._flush_painted_heights()
-            return
-        # Keep the final model dimensions stable for Qt accessibility. Only cell
-        # contents are filled in batches; selection always uses the full row set.
-        self._paint_timer.stop()
-        self._flush_painted_heights()
-        self._repainted = []
-        self._paint_schedules_heights = schedule_heights
-        if len(self._rows) < 300:
-            with self._quiet_segment_model() as model:
-                for position, row in enumerate(self._rows):
-                    if self._paint_row(position, row):
-                        self._repainted.append(position)
-            self._notify_painted_range(model, 0, len(self._rows) - 1)
-            self._paint_pending = iter(())
-            self._flush_painted_heights()
-            return
-        self._paint_visible_segments()
-        self._paint_pending = iter(range(len(self._rows)))
-        self._paint_timer.start()
-
-    def _paint_visible_segments(self, *_args) -> None:
-        table = self.segment_list
-        first = max(0, table.rowAt(0))
-        last = table.rowAt(table.viewport().height() - 1)
-        last = first + 40 if last < 0 else last + 1
-        first = min(first, len(self._rows))
-        last = min(last, len(self._rows))
-        if last <= first:
-            self._flush_painted_heights()
-            return
-        with self._quiet_segment_model() as model:
-            for position in range(first, last):
-                if self._paint_row(position, self._rows[position]):
-                    self._repainted.append(position)
-        self._notify_painted_range(model, first, last - 1)
-        self._flush_painted_heights()
-
-    def _paint_segment_chunk(self) -> None:
-        started = time.perf_counter()
-        with self._quiet_segment_model():
-            while time.perf_counter() - started < 0.004:
-                position = next(self._paint_pending, None)
-                if position is None:
-                    self._paint_timer.stop()
-                    break
-                if self._paint_row(position, self._rows[position]):
-                    self._repainted.append(position)
-        # The rows in this slice are off-screen (the visible batch was already
-        # painted and notified), so they are filled silently: the model stays
-        # quiet for the whole pass and the grid reads each row's item when it
-        # later scrolls into view (or a scroll re-notifies the visible range).
-        # This keeps a whole rebuild at O(1) notifications, not one per cell.
-        # A new commit can replace the pending paint pass before it finishes.
-        # Preserve height changes from each completed slice, not only its tail.
-        self._flush_painted_heights()
-
-    def _flush_painted_heights(self) -> None:
-        if not self._paint_schedules_heights or not self._repainted:
-            return
-        positions, self._repainted = self._repainted, []
-        self._schedule_row_heights(positions=positions)
+        """Refresh lazy roles and layout without reloading the inline editor."""
+        self._segment_model.refresh_appearance()
+        self.row_delegate.clear_reading_layouts()
+        self._schedule_row_heights(reset=True)
 
     def _sync_word_count(self, count=None) -> None:
         """整份文档的字数与进度（按原文计）。状态没换就不重算。
@@ -5744,6 +6173,10 @@ class WorkbenchView(QWidget):
         """
         from folith import word_count
 
+        if self._projections_loading:
+            self._word_count = None
+            self.word_bar.hide()
+            return
         key = (self.job_id, self._domain_version("counts"), len(self._all_rows))
         if count is not None:
             self._word_count = count
@@ -5754,17 +6187,36 @@ class WorkbenchView(QWidget):
             if count is None:
                 count = word_count.document_count(self._all_rows)
             self._word_count = count
-        count = self._word_count
-        if count is None or not count.total.segments:
-            self.word_total_label.setText("")
-            self.word_bar.setVisible(False)
+        # CX-85 阻断 1：词数可缓存，但**阶段前缀每次都刷新**——运行态 tick 与
+        # 整投影刷新都要把底栏阶段改到最新，不能被词数缓存短路掉。
+        self._sync_stage_footer(self._word_count)
+        self._sync_selection_count()
+
+    def _sync_stage_footer(self, count=None) -> None:
+        """底栏阶段前缀 + 词数：阶段与百分比来自运行期唯一投影（``_running_progress``）。
+
+        CX-85 阻断 1：以前这段只在词数刷新时算，运行态 tick（``apply_runtime``）
+        不碰底栏，于是卡片/步骤条切到「译后检查」时底栏还停在「翻译进行中」。
+        现在 ``_render_runtime``（每次运行态刷新都会走）也调用本函数，且分母/阶段
+        与卡片完全一致。
+        """
+        if count is None:
+            count = self._word_count
+        progress = self._running_progress()
+        prefix = ""
+        if progress["running"] and progress["percent"] is not None:
+            prefix = i18n.tr('{v0} · {v1}%', v0=progress["title"],
+                             v1=progress["percent"]) + " · "
+        if not count or not getattr(count, "total", None) or not count.total.segments:
+            # 没有词数：底栏仍把当前阶段说清楚（运行期有意义），否则收起。
+            self.word_total_label.setText(prefix.rstrip(" ·"))
+            self.word_bar.setVisible(bool(prefix))
             return
         self.word_bar.setVisible(True)
-        self.word_total_label.setText(i18n.tr(
+        self.word_total_label.setText(prefix + i18n.tr(
             '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
             v0=f"{count.total.words:,}", v1=count.percent(count.translated),
             v2=count.percent(count.reviewed)))
-        self._sync_selection_count()
 
     def _sync_selection_count(self) -> None:
         """当前段（或所选多段）的词数：原文 → 译文。"""
@@ -5775,13 +6227,8 @@ class WorkbenchView(QWidget):
         indexes = set(self.selected_indexes())
         if len(indexes) <= 1 and self._current_index >= 0:
             indexes = {self._current_index}
-        # Row.index is its position in _all_rows (both the pairs and the paras
-        # branch build it that way), so a selection lookup is O(selected), not a
-        # whole-book scan.  The scan showed up as the residual per-batch growth
-        # (1k 0.76 ms -> 10k 2.0 ms) whenever the committed batch touched the
-        # current row.
-        rows = [self._all_rows[position] for position in sorted(indexes)
-                if 0 <= position < len(self._all_rows)]
+        rows = [self._rows_by_index[index] for index in sorted(indexes)
+                if index in self._rows_by_index]
         if not rows:
             self.word_selection_label.setText("")
             return
@@ -5830,79 +6277,41 @@ class WorkbenchView(QWidget):
     def _discard_all_drafts(self) -> None:
         self.discardAllDraftsRequested.emit()
 
-    def _paint_row(self, position: int, row: adapter.SegmentRow) -> bool:
-        """Paint one row; True when it was (re)painted, False when the cache hit."""
-        look = (current_theme(), theme_module.accent(), i18n.language())
-        if look != self._painted_look:
-            # 主题、强调色或语言变了：颜色与提示都要重画，缓存整体作废。
-            self._painted.clear()
-            self._painted_look = look
-        if self._painted.get(position) == row:
-            return False
-        tokens = theme_module.tokens(current_theme())
-        tone = _segment_tone(row)
-        number = self.segment_list.item(position, 0)
-        source = self.segment_list.item(position, 1)
-        target = self.segment_list.item(position, 2)
-        if number is None or source is None or target is None:
-            for column in range(3):
-                if self.segment_list.item(position, column) is None:
-                    self.segment_list.setItem(position, column, QTableWidgetItem(""))
-            number = self.segment_list.item(position, 0)
-            source = self.segment_list.item(position, 1)
-            target = self.segment_list.item(position, 2)
-        if number is None or source is None or target is None:
-            # Beyond ``rowCount()`` ``setItem`` is a silent no-op, so the repair
-            # above cannot help: the grid simply has no such row.  Raising from
-            # here used to abort a whole incremental update (P1-5e), so the paint
-            # reports and skips instead -- but under test the same condition is a
-            # bug and must fail loudly.
-            message = (f"segment grid has no cell at position {position} "
-                       f"(rowCount={self.segment_list.rowCount()}, "
-                       f"rows={len(self._rows)})")
-            if os.environ.get("PYTEST_CURRENT_TEST"):
-                raise RuntimeError(message)
-            try:
-                from folith import trace as _trace_module
-                _trace_module.trace.record_point(
-                    "segment_paint_missing_cell", position=int(position),
-                    row_count=int(self.segment_list.rowCount()),
-                    rows=len(self._rows))
-            except Exception:  # noqa: BLE001 - logging must never break painting
-                pass
-            return False
-        self._painted[position] = dataclasses.replace(row)
-        if row.segment_uid in self._notes:
-            # 批注变了也要重画：缓存按行数据比较，批注不在行数据里。
-            self._painted.pop(position, None)
-        marker = ("⚠" if row.stale_draft else "●") if row.has_draft else (
-            "✓ " if row.human_edited and row.index not in self._pending_saved else "")
-        noted = "✎" if row.segment_uid in self._notes else ""
-        number_text = f"{marker}{row.index + 1}{noted}"
-        if number.text() != number_text:
-            number.setText(number_text)
-        number.setForeground(style_module.qcolor(_tone_color(tokens, tone)))
-        number.setToolTip(i18n.tr_dynamic(row.status))
-        # 展开行显示整段原文（委托负责换行）；其余行一行一段。
-        source_text = str(row.source or "")
-        if source.text() != source_text:
-            source.setText(source_text)
-        target_text = str((row.draft_text if row.has_draft else row.target) or "")
-        untranslated = not target_text.strip()
-        if untranslated:
-            # 真正没有译文的段用占位说明，和已译文字一眼区分（第 5 条第 7 点）。
-            target_text = i18n.tr('（未翻译）')
-        if target.text() != target_text:
-            target.setText(target_text)
-        target.setForeground(style_module.qcolor(
-            tokens["text-muted"] if untranslated
-            else tokens["text-secondary"] if row.has_draft else tokens["text-primary"]))
-        for column in range(3):
-            item = self.segment_list.item(position, column)
-            if item is not None:
-                item.setData(Qt.ItemDataRole.UserRole, row.index)
-                item.setData(Qt.ItemDataRole.UserRole + 1, row.segment_uid)
-        return True
+    def _running_progress(self) -> dict:
+        """B-134 / CX-85：运行期进度的**唯一投影**——步骤条、进度卡、底栏共用。
+
+        返回 ``{"running": bool, "stage": id, "title": str, "percent": int|None,
+        "completed": int, "total": int, "unit": str}``。分母的选择只在这里做一次：
+        有单位进度（学术写作的 ``progress_completed/total``）就用它；否则用
+        ``stage_progress`` 的批次。阶段与百分比来自 ``stage.stage_headline``，
+        所以三处永远不会各算一套。运行态每 tick 与整投影刷新都走它。
+        """
+        runtime = self._last_runtime or {}
+        running = str(runtime.get("status") or "") in RUNNING_STATUSES
+        stage_progress = runtime.get("stage_progress") or {}
+        headline = stage_model.stage_headline(
+            runtime=runtime, state=self._state or {}, stage_progress=stage_progress)
+        unit_total = int(runtime.get("progress_total") or 0)
+        unit_completed = int(runtime.get("progress_completed") or 0)
+        stage_total = int(stage_progress.get("total") or 0)
+        stage_completed = int(stage_progress.get("completed") or 0)
+        # 分母单一来源：单位进度优先（与既有契约一致），否则批次。
+        if unit_total:
+            total, completed, unit = unit_total, unit_completed, \
+                str(stage_progress.get("unit") or "")
+        else:
+            total, completed = stage_total, stage_completed
+            unit = str(stage_progress.get("unit") or "")
+        # 百分比从**选定的分母**算一次，卡片与底栏都用它（CX-85：两处分母必须一致）。
+        percent = None
+        if total:
+            percent = int(round(100 * min(completed, total) / total))
+        elif headline.get("stage") == "translate" and bool((self._state or {}).get("p2_done")):
+            percent = 100
+        return {"running": running, "stage": headline.get("stage"),
+                "title": str(headline.get("label_key") or ""),
+                "percent": percent,
+                "completed": completed, "total": total, "unit": unit}
 
     def _render_runtime(self) -> None:
         runtime = self._last_runtime or {}
@@ -5945,22 +6354,20 @@ class WorkbenchView(QWidget):
             if notice:
                 self.run_status.set_state(tone="idle", line=notice[1],
                                           line_tone="failed" if notice[2] else None)
-            for button in (self.start_button, self.pause_button, self.cancel_button,
-                           self.retry_button):
+            for button in (self.start_button, self.pause_button):
                 button.setVisible(False)
+            # #763: 取消 / 重试已经不在顶栏按钮行，而是「更多」菜单项。
+            self.cancel_action.setVisible(False)
+            self.retry_action.setVisible(False)
             self._sync_header_actions()
             return
 
-        # 进度条用核心自己的进度与它的单位（翻译阶段是"批次"），不另算一套。
-        # `progress_completed/total` 只在学术写作阶段才有值；此前只读它，于是普通
-        # 翻译运行期间进度条整段是空的、最后一下跳到满——不可信。
-        stage_progress = runtime.get("stage_progress") or {}
+        # B-134 / CX-85：进度条、标题、百分比、底栏都从**同一个投影**取值
+        # （``_running_progress`` + ``stage.stage_headline``），三处不会再各算一套。
         self.progress.set_stage((self.job_id, (runtime.get("runtime") or {}).get("stage")))
-        completed = int(runtime.get("progress_completed") or 0)
-        total = int(runtime.get("progress_total") or 0)
-        if not total:
-            total = int(stage_progress.get("total") or 0)
-            completed = int(stage_progress.get("completed") or 0)
+        progress = self._running_progress()
+        stage_title = progress["title"]
+        completed, total, unit = progress["completed"], progress["total"], progress["unit"]
         if total:
             self.progress.setRange(0, total)
             self.progress.setValue(min(completed, total))
@@ -5973,8 +6380,9 @@ class WorkbenchView(QWidget):
             self.progress.setValue(0)
         tone, line = run_status_view(runtime, note=note, running=running,
                                      completed=completed, total=total,
-                                     unit=str(stage_progress.get("unit") or ""),
-                                     job_id=str(getattr(self, "job_id", "") or ""))
+                                     unit=unit,
+                                     job_id=str(getattr(self, "job_id", "") or ""),
+                                     stage_title=stage_title)
         # F2：这一次运行跑完了，不等于这个任务做完了。只要交付门禁还挂着未解决的
         # 阻断项，页头就不能说「已完成」——它与交付页、审校步骤条必须同一个数。
         blocking = self.blocking_items()
@@ -6001,7 +6409,24 @@ class WorkbenchView(QWidget):
             if reviewer_label and reviewer_label != conn_label:
                 extra += "；" + i18n.tr('审校') + " " + reviewer_label
             line = line + " · " + i18n.tr('连接') + " " + extra
-        self.run_status.set_state(tone=tone, line=line)
+        # B-134 / CX-85 / CX-89：顶栏卡片放不下完整事件句。
+        # * waiting / stalled：**可见行和可访问描述保留简短原因**（「正在等待模型
+        #   响应 · 12 秒」「已有 5 分钟没有进展…」）——这正是用户要知道的告警，
+        #   不能被阶段名覆盖；完整上下文放 tooltip。
+        # * 普通 running / retrying：阶段标题足够，画标题（不与百分比冗余），完整
+        #   进展（如「正在检查第 111 批译文」）放 tooltip，避免状态词被截断。
+        if tone in ("waiting", "stalled"):
+            self.run_status.set_state(tone=tone, line=line)
+            self.run_status.line.setToolTip(line)
+            self.run_status.setToolTip(line)
+        elif running and stage_title:
+            line_full = line
+            self.run_status.set_state(tone=tone, line=stage_title)
+            if line_full and line_full != stage_title:
+                self.run_status.line.setToolTip(line_full)
+            self.run_status.setToolTip(line_full or stage_title)
+        else:
+            self.run_status.set_state(tone=tone, line=line)
         # 任务开始后运行状态一直在：跑完了只剩「已完成 · N 分钟」一行（没有进度条），
         # 它也是运行记录唯一的入口（「更多」菜单撤掉了）。
         notice = self._live_task_notice(runtime)
@@ -6014,8 +6439,7 @@ class WorkbenchView(QWidget):
         #   在"暂无运行信号"时反而看不到取消入口。
         actions = set(runtime.get("available_actions") or [])
         self.start_button.setVisible("resume" in actions and not self._state.get("xliff"))
-        self.start_button.setText(
-            "继续翻译" if self._state.get("p1_done") else "开始翻译")
+        self.start_button.setText(start_button_label(self._state))
         # 暂停只在"管线确实在跑"时出现，但不能只认 `running`：每次请求模型时状态会
         # 在 running ⇄ waiting_external 之间来回切换，按钮于是一闪一闪、时有时无。
         # 等待模型响应时请求暂停同样有效（当前请求结束后暂停）。已请求暂停时按钮
@@ -6024,8 +6448,11 @@ class WorkbenchView(QWidget):
         self.pause_button.setVisible(raw_status in PAUSABLE_STATUSES or pausing)
         self.pause_button.setEnabled(not pausing)
         self.pause_button.setText(i18n.tr('正在暂停…') if pausing else i18n.tr('暂停'))
-        self.cancel_button.setVisible(running or "cancel" in actions)
-        self.retry_button.setVisible("retry" in actions and not self._state.get("xliff"))
+        self.cancel_action.setVisible(running or "cancel" in actions)
+        self.cancel_action.setEnabled(running or "cancel" in actions)
+        retry_visible = "retry" in actions and not self._state.get("xliff")
+        self.retry_action.setVisible(retry_visible)
+        self.retry_action.setEnabled(retry_visible)
         if notice:
             self.run_status.set_state(tone=tone, line=notice[1],
                                       line_tone="failed" if notice[2] else None)
@@ -6073,9 +6500,10 @@ class WorkbenchView(QWidget):
         self.run_status.setVisible(True)
         self.run_status.set_state(tone="running", line=line)
         # 操作占着任务的执行锁：开始、暂停、取消、重试此刻都不可用。
-        for button in (self.start_button, self.pause_button, self.cancel_button,
-                       self.retry_button):
+        for button in (self.start_button, self.pause_button):
             button.setVisible(False)
+        self.cancel_action.setVisible(False)
+        self.retry_action.setVisible(False)
         self._sync_header_actions()
         return True
 
@@ -6094,11 +6522,17 @@ class WorkbenchView(QWidget):
         return notice
 
     def _sync_header_actions(self) -> None:
-        """运行控制整组收掉：没有可执行动作时不留一条空槽位。"""
-        controls = (self.start_button, self.pause_button,
-                    self.cancel_button, self.retry_button, self.stage_action_button)
+        """运行控制整组收掉：没有可执行动作时不留一条空槽位。
+
+        #763：「取消任务 / 重试当前步骤」只在「更多」菜单里出现；菜单本身也只在
+        至少有一项可用时出现，顶栏不会留一个空按钮。
+        """
+        controls = (self.start_button, self.pause_button, self.stage_action_button)
         self.header_actions_bar.setVisible(
             any(not button.isHidden() for button in controls))
+        more_actions = (self.cancel_action, self.retry_action)
+        self.header_more_button.setVisible(
+            any(action.isVisible() for action in more_actions))
 
     def _render_delivery(self, *, force: bool = False) -> None:
         """刷新交付面板：有节流，但**绝不显示上一个任务的内容**。
@@ -6235,8 +6669,9 @@ class WorkbenchView(QWidget):
         # 补生成只在"交付已是当前版本"或"现在就能冻结"时出现：其余时候点了也会被
         # 门禁拒绝，不如不给这个入口。
         offer = bool(snapshot.get("current") or preview.get("can_deliver"))
-        self._fill_supplements(adapter.supplementable_outputs(self.job_id, self._state)
-                               if offer and self.job_id else [])
+        panel.set_supplements(self.job_id,
+                              adapter.delivery_supplement_view(self.job_id, self._state)
+                              if offer and self.job_id else None)
 
     def _snapshot_asset_resolver(self, version):
         """快照资产名 -> 磁盘路径（找不到版本时不猜路径，让行显式报"文件缺失"）。"""
@@ -6276,35 +6711,6 @@ class WorkbenchView(QWidget):
         if isinstance(index, int) and index >= 0:
             self._locate_segment(index)
 
-    def _fill_supplements(self, items: list[dict]) -> None:
-        """按"还能补生成的文件"重建按钮（每秒刷新：清单没变就不动控件）。"""
-        keys = tuple(item["key"] for item in items)
-        if keys == self._supplement_keys:
-            return
-        self._supplement_keys = keys
-        while self.supplement_grid.count():
-            widget = self.supplement_grid.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()  # before detaching (see segment_assist._clear)
-                widget.setParent(None)
-                widget.deleteLater()
-        self.supplement_buttons = {}
-        from .setup_panel import _FORMAT_ICONS
-
-        for index, item in enumerate(items):
-            fmt = str(item.get("format") or "")
-            title = i18n.tr(str(item.get("title") or item["key"]))
-            button = style_module.ElideButton(i18n.tr('生成{v0}', v0=title)
-                                             + (f"（{fmt}）" if fmt else ""))
-            button.setIcon(icons.icon(_FORMAT_ICONS.get(fmt.upper(), "file-text"), 16))
-            button.setIconSize(QSize(16, 16))
-            button.setToolTip(i18n.tr(str(item.get("detail") or "")))
-            button.clicked.connect(
-                lambda _checked=False, k=item["key"]: self.supplementRequested.emit(k))
-            self.supplement_buttons[item["key"]] = button
-            self.supplement_grid.addWidget(button)
-        self.supplement_card.setVisible(bool(items))
-
     def _fill_delivery_assets(self, latest: dict | None, *, snapshot: dict | None = None) -> None:
         """把一份 manifest 交给交付工作区（旧调用点与用例继续走这里）。
 
@@ -6323,6 +6729,8 @@ class WorkbenchView(QWidget):
     def _render_excluded(self) -> None:
         records = adapter.excluded_segments(self.job_id, self._state) \
             if self.job_id else []
+        self._excluded_by_index = {index: items[0] for index, items in
+                                   self._index_segment_records(records).items()}
         # 内容没变就**不动列表**：后台每 1 秒刷新一次，clear()+重建会让
         # ① 用户在这一栏里的选择被清掉（"恢复本段"随即失效），
         # ② 可访问性树的子元素每秒换一批身份——macOS 27 上外部 AX 扫描遍历时
@@ -6422,12 +6830,15 @@ class WorkbenchView(QWidget):
         self.includeRequested.emit(str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _render_segment_detail(self) -> None:
-        if not (0 <= self._current_index < len(self._all_rows)) or not self._rows:
+        row = self._rows_by_index.get(self._current_index)
+        if row is None or not self._rows:
             self.segment_status.set_status(i18n.tr('尚未选择段落'), "idle")
             self.attention_list.set_items([], [])
             self.attention_label.setVisible(False)
             self.attention_list.setVisible(False)
             self.term_list.set_terms([])
+            self.tm_box.reset()
+            self._tm_request_key = None
             self.candidate_box.reset()
             self.context_view.set_context({})
             self.submit_button.setEnabled(False)
@@ -6448,12 +6859,7 @@ class WorkbenchView(QWidget):
             self.undo_structure_action.setEnabled(bool(undo.get("available")))
             self.structure_button.setEnabled(bool(undo.get("available")))
             return
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
-        if row is None:
-            return
-        position = next((index for index, item in enumerate(self._rows)
-                         if item.index == row.index), -1)
+        position = self._pos_by_index.get(row.index, -1)
         readonly = adapter.segment_is_readonly(self._state, row.index)
         editable = not row.excluded and not readonly
         self.target_edit.setReadOnly(readonly)
@@ -6497,22 +6903,15 @@ class WorkbenchView(QWidget):
         elif from_tm and not row.human_edited:
             self.segment_status.setText(self.segment_status.text() + " · "
                                         + i18n.tr('来自翻译记忆'))
-        reason = ""
-        for record in adapter.excluded_segments(self.job_id, self._state):
-            if record.get("segment_index") == row.index:
-                reason = str(record.get("reason") or "")
-                break
+        record = self._excluded_by_index.get(row.index) or {}
+        reason = str(record.get("reason") or "")
         self.fact_excluded.setText(i18n.tr("已排除") if row.excluded else i18n.tr("未排除"))
         if reason:
             self.fact_excluded.setText(i18n.tr('已排除（{v0}）', v0=reason))
-        pair = None
-        pairs = self._state.get("pairs") or []
-        if 0 <= row.index < len(pairs):
-            pair = pairs[row.index]
         # `core.translation_terms_for_pair` 的契约是 [(source, target, kind), …]，
         # 不是字典列表：按字典取键会直接抛 AttributeError（真实运行中已出现过）。
-        terms = adapter.core.translation_terms_for_pair(self._state, pair) \
-            if pair else []
+        terms = (adapter.core.translation_terms_for_pair(self._state, pair_now)
+                 if pair_now.get("glossary_entry_ids") else [])
         labels = []
         for item in terms[:6]:
             if isinstance(item, (tuple, list)) and len(item) >= 2:
@@ -6522,16 +6921,15 @@ class WorkbenchView(QWidget):
             else:
                 labels.append(str(item))
         self.fact_terms.setText("、".join(label for label in labels if label) or "—")
-        all_findings = [item for item in adapter.findings(self.job_id, self._state)
-                        if item.get("segment_index") == row.index]
+        all_findings = self._findings_by_segment.get(row.index, [])
         open_count = sum(1 for item in all_findings if not item.get("resolved"))
         resolved_count = len(all_findings) - open_count
         # 可处置的检查项用审校队列里的同一份（带 finding_id / 建议译文 / 能否决定），
         # 这样「保留译文」「采用建议」与审校页走同一条路径。
-        self._render_review()
-        queue = [item for item in self._review_items
-                 if item.get("kind") == "finding" and item.get("segment_index") == row.index]
-        decisions = adapter.segment_decisions(self._state, row.index)
+        queue = self._review_items_by_segment.get(row.index, [])
+        decisions = adapter.segment_decisions(
+            self._state, row.index, findings=all_findings,
+            source_quality_blocked=bool(self._source_flags_by_segment.get(row.index)))
         self.attention_list.set_items(queue, decisions, resolved_count)
         # 「需要注意」只在真的有项时出现：标题下写"没有需要注意的地方"是自相矛盾。
         attention = len(queue) + len(decisions)
@@ -6543,7 +6941,7 @@ class WorkbenchView(QWidget):
         analyzing = self._analyzing_index == row.index
         self.analyze_button.setEnabled(can_analyze and not analyzing)
         self.analyze_button.setText(i18n.tr('点评中…') if analyzing else i18n.tr('点评'))
-        terms = adapter.segment_terms(self._state, row.index)
+        terms = adapter.segment_terms(self._state, row.index, glossary=self._segment_glossary)
         self.terms_panel.set_current_source(row.source)
         self.term_list.set_terms(terms, self._document_term_counts(terms),
                                   editable=self._task_started())
@@ -6554,6 +6952,7 @@ class WorkbenchView(QWidget):
         self._sync_context_visibility()
         self._decorate_current_row()
         self._refresh_candidates(row.index)
+        self._refresh_tm_candidates(row.index)
         if self._assist_index != row.index:
             self._assist_index = row.index
             self.note_box.set_note(self._notes.get(row.segment_uid))
@@ -6562,12 +6961,7 @@ class WorkbenchView(QWidget):
 
     # ================= 选择 / 编辑器 =================
     def _position_of_loaded_segment(self) -> int | None:
-        if not self._loaded_uid:
-            return None
-        for position, row in enumerate(self._rows):
-            if row.segment_uid == self._loaded_uid:
-                return position
-        return None
+        return self._pos_by_uid.get(self._loaded_uid) if self._loaded_uid else None
 
     def _row_reclicked(self, position: int) -> None:
         """点在同一行上也要重新定位（#83）：选中没变，Qt 不会发 currentCellChanged。
@@ -6580,14 +6974,22 @@ class WorkbenchView(QWidget):
         if self.source_open():
             self._pdf_follow.start()
 
-    def _row_selected(self, position: int) -> None:
+    def _row_selected(self, position: int, *, force: bool = False) -> None:
+        if 0 <= position < len(self._rows):
+            row = self._rows[position]
+            key = (self.job_id, row.segment_uid or row.index, self._selection_version, position)
+            if key == self._selected_key and not force:
+                return
+            self._selected_key = key
+        else:
+            self._selected_key = None
         # Restore the target's visible position after the previous editor row
         # regains its natural height AND the new editor loads its actual text.
         # Natural rows already show all text (P3b); animating their text layout
         # would add motion without helping the user locate the selection.
         table = self.segment_list
         anchor = table.visualRect(table.model().index(position, 1)).top() \
-            if 0 <= position < table.rowCount() else -1
+            if 0 <= position < table.model().rowCount() else -1
         try:
             self._load_selected_row(position)
         finally:
@@ -6654,22 +7056,19 @@ class WorkbenchView(QWidget):
 
     # ---- 就地编辑：当前行展开、编辑框跟随 ----------------------------------
     def _activate_position(self, position: int) -> None:
-        """把网格里的第 ``position`` 行设为展开的编辑行（-1 = 收起）。"""
+        """Collapse the old editor row and make room for the new one."""
         previous = self._active_position
-        if previous == position:
-            self._place_inline_editor()
-            return
-        self._active_position = position
-        self.row_delegate.active_row = position
-        if 0 <= previous < self.segment_list.rowCount():
-            self.segment_list.setRowHeight(previous, self._natural_height(previous))
-            self._painted.pop(previous, None)
-            if previous < len(self._rows):
-                self._paint_row(previous, self._rows[previous])
-        if 0 <= position < len(self._rows):
-            self._painted.pop(position, None)
-            self._paint_row(position, self._rows[position])
+        if previous != position:
+            self._active_position = self.row_delegate.active_row = position
+            if 0 <= previous < len(self._rows):
+                self._measured_rows.discard(previous)
+                table = self.segment_list
+                height = (self._natural_height(previous) if previous in self._visible_grid_rows()
+                          else table.verticalHeader().defaultSectionSize())
+                table.setRowHeight(previous, height)
+            self._schedule_row_heights()
         self._place_inline_editor()
+        self.segment_list.viewport().update()
 
     # ---- 自适应行高：每行按原文 / 译文中较长的一方换行后的高度 ------------------
     def _natural_height(self, position: int) -> int:
@@ -6681,9 +7080,11 @@ class WorkbenchView(QWidget):
         source = str(row.source or "")
         target = str((row.draft_text if row.has_draft else row.target) or "") or i18n.tr('（未翻译）')
         widths = (table.columnWidth(1), table.columnWidth(2))
-        key = (source, target, widths)
+        key = (source, target, widths, table.font().key())
         cached = self._height_cache.get(key)
-        if cached is None:
+        if cached is not None:
+            self._height_cache.move_to_end(key)
+        else:
             # 网格行高按字体天然行距量（与网格绘制同口径）。展开那一行的编辑框
             # 自己用阅读行距（F6），高度由 _place_inline_editor 单独算。
             metrics = table.fontMetrics()
@@ -6696,165 +7097,107 @@ class WorkbenchView(QWidget):
                 # 与阅读行距那边同一口径：Linux 字体回退会把整段中文当长词只量一行。
                 # 也只在"只量到一行"时复核，避免给几千行加逐字成本。
                 height = rect.height()
-                if height <= metrics.lineSpacing():
+                if height <= metrics.lineSpacing() and metrics.horizontalAdvance(text) > inner:
                     height = max(height, segment_editor._wrapped_height(
                         text or " ", metrics, inner,
                         segment_editor._font_pixels(table.font())))
                 tallest = max(tallest, height)
             cached = max(segment_editor.ROW_HEIGHT, tallest + 2 * segment_editor.CELL_PAD + 4)
             self._height_cache[key] = cached
+            if len(self._height_cache) > 512:
+                self._height_cache.popitem(last=False)
         return cached
+
+    def _on_grid_geometry(self) -> None:
+        self._place_inline_editor(visible_only=True)
+        self._schedule_row_heights()
+
+    def _visible_grid_rows(self) -> range:
+        table = self.segment_list
+        count = len(self._rows)
+        if not count:
+            return range(0)
+        first = min(count - 1, max(0, table.rowAt(0)))
+        last = table.rowAt(max(0, table.viewport().height() - 1))
+        if last < 0:
+            last = min(count - 1, first + table.viewport().height()
+                       // table.verticalHeader().defaultSectionSize())
+        return range(max(0, first - 8), min(count, last + 9))
 
     def _schedule_row_heights(self, *, reset: bool = False,
                               positions: list[int] | None = None) -> None:
-        """排队重算行高：先算眼前这一屏，再分批（每批 200 行）算其余的。
-
-        一次算完 3 856 行要约 0.3 s，放在主线程一口气做会卡；分批做，每批几毫秒。
-        """
-        if reset:
-            self._height_cache.clear()
-        if positions is not None:
-            # Only these rows changed: queue them ahead of any pass in progress.
-            queued = set(positions)
-            self._heights_pending = positions + [
-                p for p in self._heights_pending if p not in queued]
-            if not self._height_timer.isActive():
-                self._height_anchor_row = None
-                self._height_timer.start()
+        """Measure only the viewport and eight rows of overscan on each side."""
+        if self._applying_heights or not self._rows:
             return
-        table = self.segment_list
-        count = table.rowCount()
-        first = max(0, table.rowAt(0))
-        last = table.rowAt(table.viewport().height() - 1)
-        last = count - 1 if last < 0 else last
-        visible = list(range(first, min(count, last + 40)))
-        rest = [p for p in range(count) if p < first or p >= last + 40]
-        self._heights_pending = visible + rest
-        if not self._height_timer.isActive():
-            # A fresh pass: capture the anchor before the first chunk changes
-            # any height.  A pass already in flight keeps its anchor.
-            self._height_anchor_row = None
+        font = self.segment_list.font().key()
+        if reset or font != self._height_font:
+            self._height_cache.clear()
+            self._measured_rows.clear()
+            self._height_font = font
+        if positions is not None:
+            self._measured_rows.difference_update(positions)
+        visible = self._visible_grid_rows()
+        pending = visible if positions is None else sorted(
+            (set(self._heights_pending) | set(positions)).intersection(visible))
+        self._heights_pending = [position for position in pending
+                                 if position != self._active_position
+                                 and position not in self._measured_rows]
+        if self._heights_pending and not self._height_timer.isActive():
             self._height_timer.start()
 
     def _apply_row_height_chunk(self) -> None:
         table = self.segment_list
-        self._pin_height_anchor()
-        batch, self._heights_pending = self._heights_pending[:200], self._heights_pending[200:]
-        started = time.perf_counter()
-        for offset, position in enumerate(batch):
-            # Wrapping a book after a column transition must leave time for
-            # input and paint events; 200 long paragraphs can take 10–30 ms.
-            if offset and time.perf_counter() - started >= 0.004:
-                self._heights_pending = batch[offset:] + self._heights_pending
-                break
-            if position == self._active_position or position >= table.rowCount():
-                continue
-            height = self._natural_height(position)
-            if table.rowHeight(position) != height:
-                table.setRowHeight(position, height)
-        if not self._heights_pending:
-            self._height_timer.stop()
-            self._update_term_markers()
-        # The editor can be taller than the natural row (it is capped at 60%
-        # of the viewport), so let it settle before measuring the anchor.  It
-        # is repositioned by the scrollbar's valueChanged -> _place_inline_editor
-        # connection after the correction below.
-        self._place_inline_editor()
-        self._restore_height_anchor()
-        if not self._heights_pending:
-            # Pass is over: one final O(1) check, then drop the pin so the next
-            # pass starts from whatever the user is looking at then.
-            self._restore_height_anchor()
-            self._height_anchor_row = None
-
-    def _pin_height_anchor(self) -> None:
-        """Pin the row the pass must not move, before any height changes.
-
-        When the active row is visible it is the anchor: that is the row under
-        the caret, and the rows between the top of the viewport and it are
-        expected to reflow (the old behaviour, and the control case for this
-        fix).  When the active row is outside the viewport there is still a
-        well-defined anchor -- the first visible row -- so the correction is
-        never skipped; that off-screen case used to move the whole screen by
-        the summed height delta of the rows above it (985 px locally, 340 px
-        on CI).
-        """
-        table = self.segment_list
         bar = table.verticalScrollBar()
-        row = self._height_anchor_row
-        if row is not None and (
-                bar.value() == self._height_anchor_scroll
-                and 0 <= row < table.rowCount()):
-            return          # same pass and nobody scrolled since the last chunk
-        row = -1
+        anchor = table.rowAt(0)
         active = self._active_position
-        if 0 <= active < table.rowCount():
-            active_y = table.rowViewportPosition(active)
-            if (active_y < table.viewport().height()
-                    and active_y + table.rowHeight(active) > 0):
-                row = active
-        if row < 0:
-            row = table.rowAt(0)
-        if row < 0 or row >= table.rowCount():
-            # No row intersects the top of the viewport (empty grid, or the
-            # whole job fits without scrolling).  Nothing visible can move, so
-            # there is nothing to compensate: this is a genuinely empty case,
-            # not the old "the active row happened to be off screen" skip.
-            self._height_anchor_row = None
-            return
-        self._height_anchor_row = row
-        self._height_anchor_y = table.rowViewportPosition(row)
-        self._height_anchor_scroll = bar.value()
-
-    def _restore_height_anchor(self) -> None:
-        """Put the pinned row back at its pass-start viewport y.
-
-        The target is absolute (``_height_anchor_y``), not this batch's delta:
-        if one batch's correction is clamped or nudged by the editor layout,
-        the next batch still measures against the original position instead of
-        carrying the error to the end of the pass.  Only the anchor row is read
-        (O(1)); this is not a scan over the queued rows.
-        """
-        row = self._height_anchor_row
-        if row is None:
-            return
-        table = self.segment_list
-        bar = table.verticalScrollBar()
-        for _attempt in range(2):
-            delta = table.rowViewportPosition(row) - self._height_anchor_y
-            if abs(delta) <= 1:
-                break
-            current = bar.value()
-            bar.setValue(current + delta)
-            self._height_anchor_scroll = bar.value()
-            if bar.value() == current:
-                break       # clamped: no offset left in that direction
-        if abs(table.rowViewportPosition(row) - self._height_anchor_y) > 1:
-            # Only a clamped scrollbar at either end of the document lands
-            # here: no offset both restores this row and keeps the content in
-            # range.  Re-pin to where the row actually is so the rest of the
-            # pass is stable from here, and report it in debug mode rather
-            # than skipping silently.
-            wanted = self._height_anchor_y
-            self._height_anchor_y = table.rowViewportPosition(row)
-            self._height_anchor_scroll = bar.value()
-            if os.environ.get("FOLITH_DEBUG_ANCHOR"):
-                print(f"[row-height-anchor] clamped row={row} wanted_y={wanted} "
-                      f"actual_y={self._height_anchor_y} "
-                      f"scroll={bar.value()}/{bar.maximum()}", file=sys.stderr)
+        if 0 <= active < len(self._rows):
+            y = table.rowViewportPosition(active)
+            if y < table.viewport().height() and y + table.rowHeight(active) > 0:
+                anchor = active
+        original_y = table.rowViewportPosition(anchor) if anchor >= 0 else 0
+        pending, self._heights_pending = self._heights_pending, []
+        self._applying_heights = True
+        resized = False
+        try:
+            started = time.perf_counter()
+            for offset, position in enumerate(pending):
+                if offset and time.perf_counter() - started >= .002:
+                    self._heights_pending = pending[offset:]
+                    break
+                if position == active or position >= len(self._rows):
+                    continue
+                height = self._natural_height(position)
+                self._measured_rows.add(position)
+                if table.rowHeight(position) != height:
+                    table.setRowHeight(position, height)
+                    resized = True
+            self._place_inline_editor(visible_only=True)
+            if anchor >= 0:
+                bar.setValue(bar.value() + table.rowViewportPosition(anchor) - original_y)
+        finally:
+            self._applying_heights = False
+        if self._heights_pending:
+            self._height_timer.start()
+        if resized and self._term_focus is not None:
+            self._term_marker_refresh.start()
 
     def _columns_resized(self, index: int, _old: int, _new: int) -> None:
         if index in (1, 2):
             self._height_resize.start()
 
-    def _place_inline_editor(self) -> None:
+    def _place_inline_editor(self, *, visible_only: bool = False) -> None:
         """按当前行的单元格位置摆放编辑框，并让这一行刚好容下原文与译文。"""
         editor = self.inline_editor
         position = self._active_position
-        if not (0 <= position < self.segment_list.rowCount()) or position >= len(self._rows):
+        if not (0 <= position < self._segment_model.rowCount()) or position >= len(self._rows):
             editor.hide_all()
             return
         table = self.segment_list
+        if visible_only:
+            y = table.rowViewportPosition(position)
+            if y >= table.viewport().height() or y + table.rowHeight(position) <= 0:
+                editor.hide_all()
+                return
         source_width = table.columnWidth(1)
         target_width = table.columnWidth(2)
         # 先让译文浮层跟上数据，再按它算高度：反过来行高会按旧文本定死，
@@ -6948,8 +7291,7 @@ class WorkbenchView(QWidget):
 
     def _sync_inline_footer(self) -> None:
         """改过（或有草稿）才出现保存条；没改时编辑框下面什么都没有。"""
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         has_draft = bool(row and row.has_draft)
         stale = bool(row and row.stale_draft)
         visible = bool(self._dirty or has_draft)
@@ -6970,8 +7312,7 @@ class WorkbenchView(QWidget):
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         if self._dirty or (row is not None and row.has_draft):
             self.save_and_next()
         else:
@@ -6984,11 +7325,8 @@ class WorkbenchView(QWidget):
         if not self._dirty or not self._loaded_uid or not self.job_id:
             return True
         text = self.target_edit.toPlainText()
-        committed = ""
-        for row in self._all_rows:
-            if row.segment_uid == self._loaded_uid:
-                committed = row.target
-                break
+        row = self._rows_by_uid.get(self._loaded_uid)
+        committed = row.target if row is not None else ""
         try:
             self.draftSaved.emit(self.job_id, self._loaded_uid, text)
             adapter.save_draft(self.job_id, self._loaded_uid, text, committed,
@@ -7015,12 +7353,22 @@ class WorkbenchView(QWidget):
         pre-save state) until :meth:`settle_saved` drops it.
         """
         self._pending_saved[index] = text
-        self._all_rows = [self._with_pending_save(row) for row in self._all_rows]
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._rows[position] = self._with_pending_save(row)
-                self._painted.pop(position, None)
-                self._paint_row(position, self._rows[position])
+        row = self._rows_by_index.get(index)
+        if row is None:
+            return
+        overlaid = self._with_pending_save(row)
+        self._rows_by_index[index] = overlaid
+        self._rows_by_uid[overlaid.segment_uid] = overlaid
+        if 0 <= index < len(self._all_rows) and self._all_rows[index].index == index:
+            self._all_rows[index] = overlaid
+        else:
+            self._reset_all_rows([overlaid if item.index == index else item
+                                  for item in self._all_rows])
+        position = self._pos_by_index.get(index)
+        if position is not None:
+            self._rows[position] = overlaid
+            self._segment_model.update_rows(self._rows, [position])
+            self._schedule_row_heights(positions=[position])
 
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
@@ -7028,11 +7376,10 @@ class WorkbenchView(QWidget):
 
     def confirm_saved(self, index: int) -> None:
         """Acknowledge persistence in the row, without changing editor text."""
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._painted.pop(position, None)
-                self._paint_row(position, row)
-                break
+        position = self._pos_by_index.get(index)
+        if position is not None:
+            self._segment_model.notify_rows([position])
+
         def tint(value):
             self.row_delegate.saved[index] = value
             self.segment_list.viewport().update()
@@ -7073,8 +7420,8 @@ class WorkbenchView(QWidget):
             return True
         if not self._loaded_uid:
             return False
-        return any(row.segment_uid == self._loaded_uid and row.has_draft
-                   for row in self._all_rows)
+        row = self._rows_by_uid.get(self._loaded_uid)
+        return bool(row and row.has_draft)
 
     def selected_indexes(self) -> list[int]:
         """Segment indexes currently selected in the grid, in grid order."""
@@ -7083,7 +7430,13 @@ class WorkbenchView(QWidget):
         return [self._rows[position].index for position in positions
                 if 0 <= position < len(self._rows)]
 
+    def _segment_current_changed(self, index, _previous) -> None:
+        if not self._syncing_segment_selection:
+            self._row_selected(index.row())
+
     def _selection_changed(self) -> None:
+        if self._syncing_segment_selection:
+            return
         indexes = self.selected_indexes()
         multiple = len(indexes) > 1
         self._sync_selection_count()
@@ -7118,8 +7471,7 @@ class WorkbenchView(QWidget):
             self.view_source_button.setVisible(False)
         elif 0 <= self._current_index:
             self.selection_title.setText(i18n.tr('第 {v0} 段', v0=self._current_index + 1))
-            row = next((item for item in self._all_rows
-                        if item.index == self._current_index), None)
+            row = self._rows_by_index.get(self._current_index)
             if row is not None:
                 editable = not row.excluded and not adapter.segment_is_readonly(self._state, row.index)
                 self._sync_exclude_action(enabled=editable, excluded=bool(row.excluded))
@@ -7134,8 +7486,7 @@ class WorkbenchView(QWidget):
         """把原文放进编辑器（只改未提交内容，不写业务真值）。"""
         if self._current_index < 0 or adapter.segment_is_readonly(self._state, self._current_index):
             return
-        row = next((item for item in self._all_rows
-                    if item.index == self._current_index), None)
+        row = self._rows_by_index.get(self._current_index)
         if row is None:
             return
         self.target_edit.setPlainText(row.source)
@@ -7154,29 +7505,112 @@ class WorkbenchView(QWidget):
         """
         if self._dirty and not force:
             return
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         if position < 0:
             return
         self._loaded_uid = ""
         self._dirty = False
-        self._row_selected(position)
+        self._row_selected(position, force=True)
 
     def _step(self, delta: int) -> None:
         if not self._rows:
             return
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         target = position + delta
         if 0 <= target < len(self._rows):
             self._select_only(target)
 
-    def _insert_into_target(self, text: str) -> None:
-        """把术语译名插到译文光标处（只改编辑框，保存仍由用户决定）。"""
+    def insert_editor_text(self, text: str, *, replace: bool = False) -> None:
+        """Insert into the target editor without touching the saved state.
+
+        Only the editor that is actually visible on the current page may be
+        changed.  The same guard keeps the window-level shortcut from editing
+        the hidden translate draft while the user is on the review page.
+        """
         if not text or self._active_position < 0:
             return
+        if self.current_page_id() != "translate":
+            return
+        if adapter.segment_is_readonly(self._state, self._current_index):
+            return
+        if replace:
+            self.target_edit.selectAll()
         self.target_edit.insertPlainText(text)
         self.target_edit.setFocus()
+
+    def _insert_into_target(self, text: str) -> None:
+        """把术语译名插到译文光标处（只改编辑框，保存仍由用户决定）。"""
+        self.insert_editor_text(text, replace=False)
+
+    def _insert_tm_candidate(self, text: str) -> None:
+        """把 TM 候选替换进编辑框；保存仍由用户决定，⌘Z 可撤销。"""
+        self.insert_editor_text(text, replace=True)
+
+    def _insert_top_tm_candidate(self) -> None:
+        """Insert the highest-scoring TM candidate for the current segment."""
+        top = self.tm_box.top_candidate_target()
+        if top:
+            self._insert_tm_candidate(top)
+
+    def _refresh_tm_candidates(self, index: int) -> None:
+        """Fetch this segment's TM cards off the GUI thread (one request at a time)."""
+        if not self.job_id or index < 0:
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        pairs = self._state.get("pairs") or []
+        if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        pair = pairs[index]
+        source = str(pair.get("source") or "")
+        language = adapter.core.state_target_lang(self._state)
+        if not source.strip() or not language:
+            self._tm_request_key = None
+            self._tm_pending = None
+            self.tm_box.reset()
+            return
+        previous = (str(pairs[index - 1].get("source") or "")
+                    if index > 0 and isinstance(pairs[index - 1], dict) else None)
+        following = (str(pairs[index + 1].get("source") or "")
+                     if index + 1 < len(pairs) and isinstance(pairs[index + 1], dict) else None)
+        project = adapter.core.tm_project_id(self._state)
+        reviewed = (self._state.get("review_stats") or {}).get("reviewed_segments")
+        key = (self.job_id, pair.get("segment_uid"), index, source, previous,
+               following, project, language, reviewed)
+        if key == self._tm_request_key:
+            return
+        self._tm_request_key = key
+        self._tm_pending = (key, source, previous, following, project, language)
+        self.tm_box.reset()
+        self._start_tm_request()
+
+    def _start_tm_request(self) -> None:
+        if self._tm_runner.busy or self._tm_pending is None:
+            return
+        key, source, previous, following, project, language = self._tm_pending
+        self._tm_pending = None
+
+        def read():
+            from folith.engine.tm_store import tm_candidates
+
+            return tm_candidates(
+                adapter.core.load_tm(project), source, language,
+                previous_source=previous, next_source=following, limit=5)
+
+        def finish(items=None, error=False):
+            if key == self._tm_request_key:
+                self.tm_box.set_candidates(
+                    list(items or []), error=error,
+                    truncated=bool(getattr(items, "scan_truncated", False)))
+            self._start_tm_request()
+
+        self._tm_runner.submit(
+            read, on_done=finish,
+            on_error=lambda *_args: finish([], True), label="tm_candidates")
 
     def _request_term_add(self) -> None:
         """加入术语库：原文取原文里选中的词，译文取编辑框里选中的词（可留空再填）。"""
@@ -7246,7 +7680,6 @@ class WorkbenchView(QWidget):
             return
         self._notes = adapter.segment_notes(self.job_id)
         self.note_box.set_note(self._notes.get(self._loaded_uid))
-        self._painted.clear()
         self._render_segments()
 
     def _refresh_candidates(self, index: int, *, fresh: bool = False) -> None:
@@ -7292,9 +7725,16 @@ class WorkbenchView(QWidget):
         扩展多选模式下 ``selectRow`` 会**追加**到现有选区：逐段前进时选区越滚越大，
         右侧操作栏就会误以为用户多选了几段。
         """
-        self.segment_list.setCurrentCell(position, 0)
-        self.segment_list.clearSelection()
-        self.segment_list.selectRow(position)
+        flags = QItemSelectionModel.SelectionFlag
+        index = self._segment_model.index(position, 0)
+        self._syncing_segment_selection = True
+        try:
+            self.segment_list.selectionModel().setCurrentIndex(index, flags.ClearAndSelect | flags.Rows)
+            self.segment_list.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+        finally:
+            self._syncing_segment_selection = False
+        self._row_selected(position)
+        self._selection_changed()
 
     def _submit(self) -> None:
         if self._current_index < 0 or adapter.segment_is_readonly(self._state, self._current_index):
@@ -7319,8 +7759,7 @@ class WorkbenchView(QWidget):
         或仍有未解决的检查项。"""
         if not self._rows:
             return None
-        position = next((index for index, row in enumerate(self._rows)
-                         if row.index == self._current_index), -1)
+        position = self._pos_by_index.get(self._current_index, -1)
         open_issues = {int(item["segment_index"])
                        for item in self._state.get("findings") or []
                        if isinstance(item, dict) and not item.get("resolved")
@@ -7344,27 +7783,24 @@ class WorkbenchView(QWidget):
         return len(self._rows)
 
     def select_segment(self, index: int) -> bool:
-        for position, row in enumerate(self._rows):
-            if row.index == index:
-                self._select_only(position)
-                return True
-        return False
+        position = self._pos_by_index.get(index, -1)
+        if not 0 <= position < len(self._rows) or self._rows[position].index != index:
+            return False
+        self._select_only(position)
+        return True
 
     def select_segments(self, indexes: list[int]) -> None:
-        self.segment_list.clearSelection()
-        wanted = set(indexes)
-        for position, row in enumerate(self._rows):
-            if row.index in wanted:
-                self._paint_row(position, row)
-                for column in range(len(self.COLUMNS)):
-                    item = self.segment_list.item(position, column)
-                    if item is not None:
-                        item.setSelected(True)
-        self._selection_changed()
+        selection = QItemSelection()
+        for index in set(indexes):
+            position = self._pos_by_index.get(index)
+            if position is not None:
+                cell = self._segment_model.index(position, 0)
+                selection.select(cell, cell)
+        flags = QItemSelectionModel.SelectionFlag
+        self.segment_list.selectionModel().select(selection, flags.ClearAndSelect | flags.Rows)
 
     def segment_row_text(self, row: int, column: int = 1) -> str:
-        item = self.segment_list.item(row, column)
-        return item.text() if item is not None else ""
+        return self._segment_model.index(row, column).data() or ""
 
     def set_editor_text_for_test(self, text: str) -> None:
         """Used by automation to simulate typing (never by production code)."""

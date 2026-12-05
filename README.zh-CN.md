@@ -12,7 +12,7 @@
 
 [**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.1+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.1%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
@@ -52,8 +52,8 @@ https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
 
 下载 `Folith-Qt-<版本>-macos-arm64.dmg`，打开后把 Folith 拖进「应用程序」。
 
-- 系统要求：macOS 15.8.1 或更高，Apple 芯片（M 系列）。不支持 Intel Mac。
-- 安装包未签名、未公证：第一次打开时，在「应用程序」里右键点 Folith → 打开，放行一次即可。**不要**全局关闭 Gatekeeper。
+- 系统要求：macOS 15.8.2 或更高，Apple 芯片（M 系列）。不支持 Intel Mac。
+- 安装包未签名、未公证，第一次会被系统拦下：先打开一次 Folith 并关掉提示，再到「系统设置 → 隐私与安全性」，滚动到「安全性」，点「仍要打开」（部分版本要先点「打开」），输入登录密码。该按钮约保留一小时。**不要**全局关闭 Gatekeeper。
 - 已内置 Tesseract（英文、简体中文、阿拉伯文），不需要另装任何依赖。
 - 校验（可选）：在终端运行 `shasum -a 256 Folith-Qt-<版本>-macos-arm64.dmg`，与 `SHA256SUMS.txt` 对比。
 - 打开后在「设置」里添加模型连接，见下面的快速上手。
@@ -125,7 +125,7 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
 </p>
 
 ### 翻译工作台
-原文与译文逐段对照，顶部步骤条显示「准备 → 翻译 → 审校 → 交付」进度。右侧是当前段落的操作：审校、点评、重译、按要求重译、提问、加入术语库、批注。PDF 任务可以展开原页，选中一段就在原页上定位并高亮。
+原文与译文逐段对照，顶部步骤条显示「准备 → 翻译 → 审校 → 交付」进度。右侧是当前段落的操作：审校、点评、重译、按要求重译、提问、加入术语库、批注。PDF 任务可以展开原页，选中一段就在原页上定位并高亮。DOCX、EPUB、TXT、Markdown 源文件用同一入口查看原文上下文（标题路径、章节或行号，加相邻段落），并高亮匹配块。
 
 <p align="center">
   <img src="docs/assets/qt-03-workbench.png" alt="Folith 翻译工作台" width="1000">
@@ -169,7 +169,7 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
 - **🔍 独立审校与跨段检查**：审校由单独的模型完成，不是翻译模型给自己打分；按句分组成批，同一句不会被拆开。问题按类别和严重程度分级，只有阻断性问题会拦住交付。
 - **🛡️ 译文受保护**：重译和审校建议先作为候选显示，对比当前译文与差异，明确采用才替换；批量替换默认跳过人工编辑或人工确认过的译文。审校决定（确认问题、确认已解决、保留当前译文）与改写译文分开记录。
 - **🧾 可审计、可恢复**：人工修改如实记录，改过的段落在采信前重新审校；审校决定保存成功后才进入项目翻译记忆；任务状态随时落盘，中断后从最后完成的批次继续。
-- **📍 原页对照**：PDF 任务可在工作台左侧打开原页，选中一段即在原页定位并高亮，扫描件也能逐句核对。
+- **📍 原位置定位**：PDF 任务可在工作台左侧打开原页，选中一段即在原页定位并高亮，扫描件也能逐句核对；DOCX、EPUB、TXT、Markdown 在原文上下文里高亮（不还原原版式）。
 - **📦 可追溯的交付**：纯译文 DOCX、双语对照 DOCX、EPUB、PDF、术语表、TMX、JSONL，以及 `delivery_manifest.json` 交付清单；冻结后的版本不可修改。
 - **🎓 学术模式**（默认关闭）：把翻译过程、案例对比与反思导出为实践报告，适合翻译硕士（MTI）等评估场景。
 
@@ -221,7 +221,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 ## ⚠️ 已知限制
 
 - 智能 QA 分诊为实验功能，默认关闭。
-- macOS 安装包仅支持 Apple 芯片和 macOS 15.8.1 或更高；未签名、未公证。
+- macOS 安装包仅支持 Apple 芯片和 macOS 15.8.2 或更高；未签名、未公证。
 - Windows 安装包未签名；Windows 10 x64、ARM64 Windows 和干净虚拟机上的兼容性尚未验证。
 - 最终安装包的部分人工验收项（系统文件面板、中文输入法、睡眠 / 唤醒、首次放行、真实模型服务等）可能在发布后才完成，每个版本已验证和待验证的范围以对应的[发布说明](docs/release-notes-0.8.0.md)为准。
 - 不支持有 DRM 的 EPUB。
@@ -240,7 +240,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 
 ## ❓ 常见问题
 
-**第一次打开被系统拦住？** 应用未签名、未公证。在「应用程序」里右键点 Folith，选「打开」，在弹窗中再点一次「打开」。只需一次。不要全局关闭 Gatekeeper。
+**第一次打开被系统拦住？** 应用未签名、未公证。先打开一次并关掉提示，再到「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」（部分版本要先点「打开」），输入登录密码。该按钮约保留一小时。不要全局关闭 Gatekeeper。
 
 **「测试并保存」失败？** 检查 API Key、模型名和接口地址是否正确。如果你开着系统代理或 VPN，代理可能返回 502 之类的错误，可以先关闭代理再试，或把服务商域名加入直连。自定义网关请确认兼容 OpenAI API。
 

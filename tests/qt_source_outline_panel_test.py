@@ -371,3 +371,9 @@ def test_pre_start_scope_via_adapter_returns_outline_tree(data_env, qt_app):
     result = adapter.exclude_scope(job_id, [chapter["nodes"][1]["key"]])
     assert result["planned"] == 1 and result["excluded"] == 0
     assert core.load_job_state(job_id).get("excluded_segments") in (None, [])
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

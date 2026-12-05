@@ -271,3 +271,16 @@ def test_continuation_predicate_edges():
     within = 10.0 * (1 + pdf_ingestion.CONTINUATION_SIZE_TOLERANCE)
     assert predicate(record("The canopy record is"),
                      record("kept here.", size=within))
+
+
+
+def test_native_pdf_reconstructs_cjk_wrap_without_ascii_space():
+    with pdf_ingestion.fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((64, 150), "这是第一行", fontname="china-s", fontsize=12)
+        page.insert_text((64, 165), "中文继续。", fontname="china-s", fontsize=12)
+        data = pdf.tobytes()
+    assert pdf_ingestion.extract_pdf_paragraphs(data) == ["这是第一行中文继续。"]
+    assert pdf_ingestion._join_text("今日は", "カタカナです。") == "今日はカタカナです。"
+    assert pdf_ingestion._join_text("한국어", "문장입니다.") == "한국어 문장입니다."
+    assert pdf_ingestion._join_text("See", "图一。") == "See 图一。"

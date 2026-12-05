@@ -32,14 +32,23 @@ _TITLE_MINOR_WORDS = frozenset(
     "a an and as at but by for from in into nor of on or over the to via vs with "
     "de del der des die du et la le les van von".split())
 
-#: Neighbour window around a translation batch: exactly two source segments on
-#: each side (#649 scope).  Character budgets only bound how much of those two is
-#: kept when they are very long.
+#: Neighbour window around a translation batch (#649).
+#:
+#: Two segments is the *floor*: under sentence segmentation or dialogue-heavy
+#: prose a ±2 window can be a handful of words ("No." / "Wait."), which drops the
+#: speaker, the referent and the scene tone from the prompt.  Short lines
+#: therefore pull in up to ``MAX_ITEMS`` neighbours until ``TARGET_CHARS`` is
+#: reached; a long paragraph reaches the budget with the first one or two and
+#: stops at ``MIN_ITEMS``, so prompt size stays bounded either way.
+#:
+#: Tasks pinned to the 0.8.4 policy do not widen: their next batch must render
+#: the same prompt it always would (CX-49 / CX-54), so ``core.translate_stage``
+#: passes ``max_items=2`` for them.
 PREV_CONTEXT_MIN_ITEMS = 2
-PREV_CONTEXT_MAX_ITEMS = 2
+PREV_CONTEXT_MAX_ITEMS = 6
 PREV_CONTEXT_TARGET_CHARS = 700
 NEXT_CONTEXT_MIN_ITEMS = 2
-NEXT_CONTEXT_MAX_ITEMS = 2
+NEXT_CONTEXT_MAX_ITEMS = 4
 NEXT_CONTEXT_TARGET_CHARS = 350
 RECENT_TARGET_CONTEXT_COUNT = 3
 

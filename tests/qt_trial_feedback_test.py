@@ -666,7 +666,8 @@ def test_term_and_context_lists_are_not_rebuilt_with_the_same_content(app):
     terms.set_terms([{"source": "a", "target": "b"}], {"a": 2})
     assert terms.buttons[0] is chip
     terms.set_terms([{"source": "a", "target": "c"}], {"a": 2})
-    assert terms.buttons[0] is not chip
+    assert terms.buttons[0] is chip
+    assert chip.target_label.text() == "c"
 
     context = segment_assist.ContextView()
     value = {"previous": {"index": 1, "source": "s", "target": "t"}}
@@ -870,3 +871,9 @@ def test_details_card_is_always_flush_right(app):
     assert popover._neck[1] == pytest.approx(popover._popup_size.width() - 9, abs=1)
     popover.close()
     host.close()
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

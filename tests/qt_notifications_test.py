@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStatusBar
 
 from qt_shell_previews_test import app, window  # shared isolated real-window fixture
-from folith.qt import adapter, motion, views
+from folith.qt import adapter, i18n, motion, views
 from folith.application import read_models
 
 
@@ -138,6 +138,47 @@ def test_card_uses_same_retry_and_stall_clock_as_workbench(app):
     row.runtime = {'last_progress_at': (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()}
     tone, line = views.library_run_view(row)
     assert tone == 'stalled' and '3 分钟' in line
+
+
+@pytest.mark.parametrize("elapsed", [179.999999, 180.0, 180.000001])
+def test_stall_minutes_are_stable_at_the_boundary(monkeypatch, elapsed):
+    """179.999999 s is still the 3-minute stall, not a flaky 2-minute card."""
+    base = 1_800_000_000.0
+    stamp = datetime.fromtimestamp(base - elapsed, timezone.utc).isoformat()
+    runtime = {"status": "running", "last_progress_at": stamp}
+    tone, line = views.run_status_view(
+        runtime, note="", running=True, completed=0, total=0, unit="", now=base)
+    assert tone == "stalled"
+    assert "3 分钟" in line, line
+
+    # The card and the workbench go through the same function and clock.
+    monkeypatch.setattr(views.time, "time", lambda: base)
+    row = adapter.JobRow('job', 'book.txt', None, 'zh', '正在运行', '50%', 'running',
+                         10, '', True, runtime=runtime)
+    card_tone, card_line = views.library_run_view(row)
+    assert (card_tone, card_line) == (tone, line)
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_runtime_status_and_start_button_are_translated(lang):
+    """en/ar must not leak the core's Chinese runtime detail or button label."""
+    import re
+
+    i18n.set_language(lang)
+    try:
+        detail = "暂时没有新的运行信号，可以重试当前步骤。"
+        tone, line = views.run_status_view(
+            {"status": "stalled"}, note=detail, running=False,
+            completed=0, total=0, unit="")
+        assert tone == "stalled"
+        assert not re.search(r"[\u4e00-\u9fff]", line), line
+        assert "No new run signals yet" in line if lang == "en" else "إشارات تنفيذ" in line
+
+        for started in (False, True):
+            text = views.start_button_label({"p1_done": started})
+            assert text and not re.search(r"[\u4e00-\u9fff]", text), text
+    finally:
+        i18n.set_language("zh-CN")
 
 
 def test_log_write_failure_keeps_the_error_available(window, monkeypatch):

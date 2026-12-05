@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QWidget,
 )
 
+from . import components
 from . import i18n
 from . import icons
 from . import stage as stage_model
@@ -35,6 +36,9 @@ class StepButton(QAbstractButton):
 
     HEIGHT = 28
     MARKER = 12
+    #: Horizontal padding on each side of the label. Never shrink this to gain
+    #: width: 980 px is handled by compact non-active steps instead.
+    PAD = 13
     #: 窄窗里标签可以省略到的最小宽度（左侧内边距 + 一个省略号 + 右侧内边距）。
     #: 胶囊里的四步都按这个下限参与最小宽度计算：980 逻辑 px 的窗口要把工具栏
     #: 一起收窄，步骤标签先省略、完整文字留在提示与无障碍名称里，而不是让整页
@@ -45,6 +49,7 @@ class StepButton(QAbstractButton):
         super().__init__(parent)
         self.step_id = step_id
         self.number = number
+        self._compact = False
         self._label = ""
         self._hint = ""
         self._state = stage_model.TODO
@@ -59,23 +64,39 @@ class StepButton(QAbstractButton):
         self.setFixedHeight(self.HEIGHT)
 
     # ---- 数据 ---------------------------------------------------------------
-    def set_step(self, label: str, state: str, hint: str) -> None:
-        if (label, state, hint) == (self._label, self._state, self._hint):
+    def set_step(self, label: str, state: str, hint: str, *,
+                 full_label: str | None = None) -> None:
+        full_label = full_label or label
+        if (label, state, hint, full_label) == (self._label, self._state,
+                                                self._hint, getattr(self, "_full_label", label)):
             return
         self._label, self._state, self._hint = label, state, hint
+        self._full_label = full_label
         # 「准备」一旦完成就不再是一个可去的地方：设置已写进任务，翻译页就是它的延续。
         inert = (state == stage_model.LOCKED
                  or (self.step_id == stage_model.PREPARE and state == stage_model.DONE))
         self.setEnabled(not inert)
         self.setCursor(Qt.CursorShape.ArrowCursor if inert
                        else Qt.CursorShape.PointingHandCursor)
-        tip = i18n.tr('译前设置已保存到本任务') \
-            if self.step_id == stage_model.PREPARE and state == stage_model.DONE \
-            else f"{label} {hint}".strip()
+        tip = (f"{full_label} · {i18n.tr('译前设置已保存到本任务')}"
+               if self.step_id == stage_model.PREPARE and state == stage_model.DONE
+               else f"{full_label} {hint}".strip())
         self.setToolTip(tip)
-        self.setAccessibleName(f"{label} {hint}".strip())
+        # W-84: the self-drawn stage bar is invisible to UIA except through the
+        # accessible name; it must carry the complete step name (the compact
+        # label may be a number only).  The status hint stays appended — the
+        # existing contract test and screen readers both rely on it.
+        self.setAccessibleName(f"{full_label} {hint}".strip())
+        self.setAccessibleDescription(hint)
         self.updateGeometry()
         self.update()
+
+    def set_compact(self, compact: bool) -> None:
+        """Narrow window: non-active steps show only their number + state marker."""
+        if compact != self._compact:
+            self._compact = compact
+            self.updateGeometry()
+            self.update()
 
     def set_active(self, active: bool) -> None:
         if active != self._active:
@@ -91,6 +112,23 @@ class StepButton(QAbstractButton):
 
     def is_active(self) -> bool:
         return self._active
+
+    def visible_label(self) -> str:
+        """What paintEvent shows: the label, or the step number when compacted."""
+        if self._compact and not self._active:
+            return str(self.number)
+        label_font, _hint_font = self._fonts()
+        cursor = float(self.PAD)
+        if self._has_marker():
+            cursor += self.MARKER + 5
+        limit = max(0, int(self.width() - cursor - self.PAD))
+        if limit <= 0:
+            return ""
+        text = QFontMetrics(label_font).elidedText(
+            self._label, Qt.TextElideMode.ElideRight, limit)
+        # Non-active steps fall back to their number rather than a fragment such
+        # as "Re…"; the full name stays in the tooltip/accessible name.
+        return text if self._active or text == self._label else str(self.number)
 
     # ---- 尺寸 ---------------------------------------------------------------
     def _fonts(self) -> tuple[QFont, QFont]:
@@ -111,6 +149,11 @@ class StepButton(QAbstractButton):
         return self._state in (stage_model.DONE, stage_model.ATTENTION)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        # When the widget has already been squeezed narrower than the with-hint
+        # preferred width, report the without-hint width so the layout stops
+        # reserving room for a hint that will not be drawn (no trailing gutter).
+        if self._shows_hint() and self.width() > 0 and not self.hint_visible_at(self.width()):
+            return self._size_hint(show_hint=False)
         return self._size_hint(show_hint=self._shows_hint())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
@@ -120,19 +163,57 @@ class StepButton(QAbstractButton):
         # width. The label may elide too: paintEvent keeps it inside the capsule
         # and the full text stays in the tooltip and accessible name, so a
         # 980-logical-px window can still show all four steps.
-        width = 13 + self.MIN_LABEL + 13
+        if self._active:
+            label_min = max(self.MIN_LABEL,
+                            QFontMetrics(self._fonts()[0]).horizontalAdvance(self._label) + 8)
+        else:
+            label_min = 18 if self._compact else self.MIN_LABEL
+        width = self.PAD + label_min + self.PAD
         if self._has_marker():
             width += self.MARKER + 5
         return QSize(width, self.HEIGHT)
 
     def _size_hint(self, *, show_hint: bool) -> QSize:
         label_font, hint_font = self._fonts()
-        width = 13 + QFontMetrics(label_font).horizontalAdvance(self._label) + 13
+        label_width = max(self.MIN_LABEL,
+                          QFontMetrics(label_font).horizontalAdvance(self._label) + 8)
+        width = self.PAD + label_width + self.PAD
         if self._has_marker():
             width += self.MARKER + 5
         if show_hint:
             width += 6 + QFontMetrics(hint_font).horizontalAdvance(self._hint)
         return QSize(width, self.HEIGHT)
+
+    def hint_visible_at(self, width: int) -> bool:
+        """这段宽度下是否会给状态提示留位置（尺寸与绘制共用这一个判断）。
+
+        这是 B-134 的根因修复点：以前 ``paintEvent`` 用
+        ``self.width() >= self.sizeHint().width()`` 现算，而 ``sizeHint()`` 本身
+        又把 hint 宽度算了进去——二者互相依赖，宽度只需比含 hint 的 preferred
+        小几像素，绘制就彻底丢掉 hint，但控件仍占着接近含 hint 的宽度，右侧于是
+        空出一大截高亮胶囊。
+
+        现在尺寸与绘制用**同一个**判定：提示只在「放得下带提示的完整标签」时才
+        画（即分配宽度 ≥ 含提示的 sizeHint）。``_fit_width`` 据此在 same
+        reason 上把控件收紧到无提示宽度，``paintEvent`` 也据此决定画不画，
+        因此不会出现「不画却占着宽」的空底。判定是纯函数，便于单测。
+        """
+        if not self._shows_hint():
+            return False
+        return int(width) >= self._size_hint(show_hint=True).width()
+
+    def _fit_width(self) -> int:
+        """当前分配宽度下「应该占」的宽度：放不下提示就收紧到无提示宽度。
+
+        ``QHBoxLayout`` 按 ``sizeHint`` 分配空间。含提示的 ``sizeHint`` 比实际
+        可用宽度大时，布局可能给一个介于两者之间的宽度；此时若仍画无提示的胶囊，
+        就要让 ``sizeHint`` 跟着变成无提示宽度，否则布局会继续按「含提示」的
+        宽度预留空间，右侧留白。
+        """
+        width = self.width()
+        if self._shows_hint() and not self.hint_visible_at(width):
+            return self._size_hint(show_hint=False).width()
+        return width
 
     # ---- 绘制 ---------------------------------------------------------------
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
@@ -142,28 +223,48 @@ class StepButton(QAbstractButton):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = rect.height() / 2
         hovered = self.underMouse() and self.isEnabled()
-        if self._active:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["accent-soft"]))
-            painter.drawRoundedRect(rect, radius, radius)
-        elif hovered:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme_module.qcolor(tokens["bg-hover"]))
-            painter.drawRoundedRect(rect, radius, radius)
 
         state = self._state
         # 从右到左的语言（阿拉伯语）里整条步骤条是镜像的：自绘内容也要跟着镜像。
         rtl = self.isRightToLeft()
         label_font, hint_font = self._fonts()
-        # QHBoxLayout may allocate the minimum width before the preferred width
-        # is available. Keep the hint in the accessible name and tooltip rather
-        # than drawing it into the neighbouring step when compact.
-        show_hint = self._shows_hint() and self.width() >= self.sizeHint().width()
+        # 尺寸与绘制用同一个判定（B-134）：放不下提示就不画，也不再按含提示的宽度
+        # 占位。见 :meth:`hint_visible_at` / :meth:`_fit_width`。
+        show_hint = self.hint_visible_at(self.width())
         hint_width = (QFontMetrics(hint_font).horizontalAdvance(self._hint) + 2) if show_hint else 0
         height = self.height()
-        cursor = 13.0
+        cursor = float(self.PAD)
         if self._has_marker():
             marker_x = (self.width() - cursor - self.MARKER) if rtl else cursor
+            marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
+            cursor += self.MARKER + 5
+        # 标签宽度按实际分配的宽度省略；它 + 内边距 + （可选的提示）就是内容宽度。
+        label_font_metrics = QFontMetrics(label_font)
+        label_limit = max(0, int(self.width() - cursor - self.PAD))
+        label_text = self.visible_label()
+        label_width = min(label_limit, label_font_metrics.horizontalAdvance(label_text) + 2)
+
+        # 高亮底框**贴住实际绘制的内容**：从光标（序号/对勾之后）到标签/提示的末尾，
+        # 两侧各留一个内边距——不再整格到控件右缘（那是大片留白的来源）。
+        content_left = cursor
+        content_right = content_left + label_width + (6 + hint_width if show_hint else 0)
+        if rtl:
+            capsule = QRectF(self.width() - content_right - 13,
+                             rect.top(), content_right - content_left + 13, rect.height())
+        else:
+            capsule = QRectF(content_left - 13, rect.top(),
+                             content_right - content_left + 13, rect.height())
+        if self._active:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(tokens["accent-soft"]))
+            painter.drawRoundedRect(capsule, radius, radius)
+        elif hovered:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme_module.qcolor(tokens["bg-hover"]))
+            painter.drawRoundedRect(capsule, radius, radius)
+
+        if self._has_marker():
+            marker_x = (self.width() - 13.0 - self.MARKER) if rtl else 13.0
             marker = QRectF(marker_x, (height - self.MARKER) / 2, self.MARKER, self.MARKER)
             if state == stage_model.DONE:
                 pixmap = icons.pixmap("check", self.MARKER,
@@ -179,7 +280,6 @@ class StepButton(QAbstractButton):
                 bang.setWeight(QFont.Weight.Bold)
                 painter.setFont(bang)
                 painter.drawText(marker, int(Qt.AlignmentFlag.AlignCenter), "!")
-            cursor += self.MARKER + 5
         if state in (stage_model.LOCKED, stage_model.SKIPPED) and not self._active:
             label_color = tokens["text-muted"]
         elif self._active:
@@ -188,14 +288,6 @@ class StepButton(QAbstractButton):
             label_color = tokens["text-secondary"]
         else:
             label_color = tokens["text-primary"]
-        # 窄窗里标签按分配到的宽度省略（"Transl…"），完整文字留在提示与无障碍
-        # 名称里；不把半截字画到隔壁一步上去。右内边距与左内边距同为 13。
-        label_font_metrics = QFontMetrics(label_font)
-        label_limit = max(0, int(self.width() - cursor - 13))
-        label_text = (label_font_metrics.elidedText(self._label, Qt.TextElideMode.ElideRight,
-                                                    label_limit)
-                      if label_limit > 0 else "")
-        label_width = min(label_limit, label_font_metrics.horizontalAdvance(label_text) + 2)
         if rtl:
             label_x = self.width() - cursor - label_width
             hint_x = label_x - 6 - hint_width
@@ -257,6 +349,9 @@ class StageBar(QWidget):
         super().__init__(parent)
         self.setObjectName("stageBar")
         self._active_page = ""
+        #: B-134：阶段模型给出的当前主线步（运行期可能领先于用户所在的页）。
+        self._stage_current = ""
+        self._stage_running = False
         self._more: list[tuple[str, str]] = []
         self._actions: list[tuple[str, str]] = []
         self._badge = 0
@@ -307,27 +402,54 @@ class StageBar(QWidget):
         self.more_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.more_menu = QMenu(self.more_button)
         self.more_button.setMenu(self.more_menu)
+        components.enable_menu_enter(self.more_button)
         row.addWidget(self.more_button)
         row.addStretch(1)
         self.more_button.setVisible(False)
 
     # ---- 数据 ---------------------------------------------------------------
+    def _sync_compact(self) -> None:
+        """At narrow widths keep the current name; other steps show their number."""
+        if not self.isVisible():
+            return
+        compact = self.width() < 320
+        for button in self.steps.values():
+            active = button.is_active()
+            button.set_compact(compact and not active)
+            button.setMinimumWidth(0)
+            if (compact and active) or not compact:
+                button.setMinimumWidth(button._size_hint(show_hint=False).width())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._sync_compact()
+
     def set_stages(self, view: dict) -> None:
         steps = {item["id"]: item for item in view.get("steps") or []}
+        # B-134：记住阶段模型给出的当前步。运行期它与「当前页」可能不同（正在译后
+        # 检查时用户仍停在翻译页），步骤条高亮要跟**阶段**走，见 ``_sync_active``。
+        self._stage_current = str(view.get("current") or "")
+        #: B-134：只有「这次运行正在进行」时，阶段当前步才压过用户所在的页
+        #: （正在译后检查时用户仍停在翻译页）。跑完后浏览页面不抢高亮。
+        self._stage_running = bool(view.get("running"))
         previous_done = False
         for index, step_id in enumerate(stage_model.STEP_IDS):
             item = steps.get(step_id)
             button = self.steps[step_id]
             if item is None:
-                button.set_step(i18n.tr(stage_model.STEP_LABELS[step_id]),
-                                stage_model.LOCKED, "")
+                button.set_step(i18n.tr(stage_model.STEP_SHORT_LABELS[step_id]),
+                                stage_model.LOCKED, "",
+                                full_label=i18n.tr(stage_model.STEP_LABELS[step_id]))
             else:
-                button.set_step(item["label"], item["state"], item.get("hint", ""))
+                button.set_step(item.get("short_label") or item["label"],
+                                item["state"], item.get("hint", ""),
+                                full_label=item["label"])
             if index > 0:
                 self._connectors[index - 1].set_done(previous_done)
             # 跳过的一步不挡路：后面那段连线照样算通。
             previous_done = button.state() in (stage_model.DONE, stage_model.SKIPPED)
         self._sync_active()
+        self._sync_compact()
 
     def set_more_pages(self, pages: list[tuple[str, str]], *, badge: int = 0,
                        actions: list[tuple[str, str]] = ()) -> None:
@@ -371,16 +493,27 @@ class StageBar(QWidget):
 
     def _sync_active(self) -> None:
         page = self._active_page
-        # 准备与翻译共用一页：任务还没开始时亮"准备"，开始之后亮"翻译"。
-        for step_id, button in self.steps.items():
-            if STEP_PAGES[step_id] != page:
-                button.set_active(False)
-            elif page == "translate":
+        # B-134：运行期高亮要跟**阶段**走，而不是只跟「用户当前所在的页」。正在
+        # 译后检查 / 审校时阶段当前步是审校，即便用户还停在翻译页——否则会出现
+        # 「底栏已译 100%、步骤条却还亮着翻译」的自相矛盾。只在当前页也属于主线
+        # 步骤时这样做；用户主动切到术语 / 更多等旁路页时不抢它的高亮。
+        if self._stage_running and page in STEP_PAGES.values():
+            target = self._stage_current
+            if target == stage_model.PREPARE:
                 started = self.steps[stage_model.TRANSLATE].state() != stage_model.LOCKED
-                button.set_active(step_id == (stage_model.TRANSLATE if started
-                                              else stage_model.PREPARE))
-            else:
-                button.set_active(True)
+                target = stage_model.TRANSLATE if started else stage_model.PREPARE
+            for step_id, button in self.steps.items():
+                button.set_active(step_id == target)
+        else:
+            for step_id, button in self.steps.items():
+                if STEP_PAGES[step_id] != page:
+                    button.set_active(False)
+                elif page == "translate":
+                    started = self.steps[stage_model.TRANSLATE].state() != stage_model.LOCKED
+                    button.set_active(step_id == (stage_model.TRANSLATE if started
+                                                  else stage_model.PREPARE))
+                else:
+                    button.set_active(True)
         self.more_button.setChecked(page in self.more_page_ids())
         # 正在看"更多"里的某一页时，按钮就写这一页的名字：只亮不写字，用户不知道自己在哪。
         title = next((label for page_id, label in self._more if page_id == page),
@@ -388,3 +521,4 @@ class StageBar(QWidget):
         self.more_button.setText(title + (f" ({self._badge})" if self._badge else ""))
         for action, (page_id, _label) in zip(self.more_menu.actions()[:len(self._more)], self._more):
             action.setChecked(page_id == page)
+        self._sync_compact()

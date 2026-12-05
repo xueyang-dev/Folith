@@ -43,6 +43,16 @@ def text_direction(text, language=None) -> str:
     return "rtl" if rtl > ltr else "ltr"
 
 
+# Han and kana generally do not use spaces between words. Hangul does.
+_UNSPACED_CJK_CHARACTER_RE = re.compile(
+    r"[\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff\uf900-\ufaff"
+    r"\U00020000-\U0002fa1f\U00030000-\U000323af]"
+)
+
+def is_unspaced_cjk_character(character: str) -> bool:
+    return bool(_UNSPACED_CJK_CHARACTER_RE.fullmatch(character))
+
+
 def has_textual_content(text) -> bool:
     """段落是否含正文内容：任何 Unicode 字母（L*）或数字（N*）即算正文。
 
@@ -69,8 +79,7 @@ def normalize_language(value) -> str:
     return unicodedata.normalize("NFKC", str(value)).strip().casefold()
 
 
-def language_tag(value: str) -> str:
-    languages = {"简体中文": "zh-CN", "繁体中文": "zh-TW", "中文": "zh", "英语": "en", "英文": "en",
+_LANGUAGE_TAGS = {"简体中文": "zh-CN", "繁体中文": "zh-TW", "中文": "zh", "英语": "en", "英文": "en",
                  "日语": "ja", "韩语": "ko", "法语": "fr", "德语": "de", "西班牙语": "es", "阿拉伯语": "ar", "俄语": "ru",
                  "English": "en", "日本語": "ja", "한국어": "ko", "Deutsch": "de", "Français": "fr",
                  "Español": "es", "Русский": "ru", "Português": "pt", "Italiano": "it", "العربية": "ar",
@@ -84,8 +93,16 @@ def language_tag(value: str) -> str:
                  "فارسی": "fa", "Persian": "fa", "Farsi": "fa", "波斯语": "fa", "fas": "fa",
                  "ئۇيغۇرچە": "ug", "Uyghur": "ug", "维吾尔语": "ug", "维文": "ug", "uig": "ug",
                  "עברית": "he", "Hebrew": "he", "希伯来语": "he", "heb": "he"}
+_NORMALIZED_LANGUAGE_TAGS = {normalize_language(key): tag for key, tag in _LANGUAGE_TAGS.items()}
+
+
+def language_tag(value: str) -> str:
     value = str(value or "").strip()
-    labels = {normalize_language(key): tag for key, tag in languages.items()}
-    if normalize_language(value) in labels:
-        return labels[normalize_language(value)]
-    return value if re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", value or "") else "und"
+    tag = _NORMALIZED_LANGUAGE_TAGS.get(normalize_language(value))
+    if tag:
+        return tag
+    return value if re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", value) else "und"
+
+
+def is_english_language(value: str) -> bool:
+    return language_tag(value).split("-", 1)[0].casefold() in {"en", "eng"}

@@ -142,3 +142,9 @@ def test_setup_panel_buttons_follow_the_glossary_state(qapp):
     panel.termbaseRemoveRequested.connect(lambda: removed.append(1))
     panel.glossary_add_button.click()
     assert added == [1]
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

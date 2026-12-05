@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
-from PySide6.QtWidgets import QApplication  # noqa: E402, F401
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -53,25 +53,202 @@ def test_setup_panel_owns_a_summary_row(qapp):
 
 
 def test_setup_uses_a_compact_overview(qapp):
+    from folith.qt.components import DocThumb
     from folith.qt.setup_overview import CompactOverview
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
     assert isinstance(panel.overview, CompactOverview)
     assert panel.overview.paper.height() <= 200, "the cover must not eat the viewport"
+    assert panel.overview.findChildren(DocThumb) == [panel.overview.paper]
     panel.resize(1280, 800)
     panel.show()
     qapp.processEvents()
     assert panel.scroll.verticalScrollBar().maximum() == 0, "common case fits without scrolling"
 
 
-def test_unknown_delivery_preset_is_labelled_custom(qapp):
-    """C-27: a preset key not in the choices must not be called 标准交付."""
+def test_the_delivery_section_has_no_preset_control(qapp):
+    """#759: presets are gone; the section is the matrix plus one summary line."""
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
-    panel._choices["delivery_presets"] = [{"key": "standard", "label": "标准交付"}]
-    # The active key has no matching entry -> truth is "custom", not the default preset.
-    panel.delivery_seg.value = lambda: "unknown-key"
-    panel._sync_delivery_summary()
-    assert panel.delivery_summary_row.preset.text() == "自定义"
+    panel.load({"filename": "sample.docx", "is_docx": True})
+    assert not hasattr(panel, "delivery_seg")
+    assert not hasattr(panel.delivery_selector, "presets")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("source_type", ["docx", "scan"])
+def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatch, theme, source_type):
+    import time
+
+    from PySide6.QtCore import QPoint, QRect
+
+    import core
+    from folith.desktop.paths import resolve_paths
+    from folith.qt import adapter, style
+    from folith.qt.selftest import open_job_and_wait
+    from folith.qt.window import MainWindow
+    from tests.qt_workers import drain_job_workers
+
+    data = tmp_path / "jobs"
+    for key in ("FOLITH_OUTPUT_DIR", "FOLITH_DESKTOP_DATA_DIR"):
+        monkeypatch.setenv(key, str(data))
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("FOLITH_SKIP_ONBOARDING", "1")
+    monkeypatch.setattr(core, "OUTPUT_DIR", data)
+    if source_type == "docx":
+        from docx import Document
+
+        source = tmp_path / "Chapter One.docx"
+        doc = Document()
+        doc.add_paragraph("Chapter One. Opening paragraph.")
+        doc.save(source)
+    else:
+        import pymupdf
+
+        source = tmp_path / "44-page scan.pdf"
+        # Raster-only pages have no selectable text layer.
+        pixmap = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 64, 64), False)
+        pixmap.clear_with(220)
+        with pymupdf.open() as doc:
+            image = 0
+            for _ in range(44):
+                page = doc.new_page()
+                image = (page.insert_image(page.rect, xref=image) if image
+                         else page.insert_image(page.rect, pixmap=pixmap))
+            doc.save(source)
+
+    config = adapter.EngineConfig(provider="自定义中转站", model="stub-model",
+                                  api_key="stub-key", target_lang="English")
+    job = adapter.import_documents([source], config)[0].job_id
+    previous_theme = style.current_theme()
+    window = MainWindow(config, resolve_paths(), None)
+    window.settings.setValue(window.THEME_KEY, theme)
+    assert window.apply_theme_preference() == theme
+    window.resize(1280, 800)
+    window.show()
+    try:
+        open_job_and_wait(window, job)
+        workbench = window.workbench
+        panel = workbench.setup_panel
+        assert workbench.setup_page.isVisible()
+        assert not workbench.translation_split.isVisible()
+        for section in (panel.source_section.section, panel.doc_section, panel.delivery_section,
+                        panel.advanced_section):
+            assert not section.button.isChecked()
+
+        deadline = time.monotonic() + 10
+        while not panel.source_size() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert panel.overview.mode_label.text()
+        assert panel.overview.estimate_label.text()
+        # CX-94: the count lives only in the bottom fixed bar.
+        assert panel.overview.outputs_label.isHidden()
+        assert panel.overview.outputs_label.text() == ""
+        assert panel.delivery_footer_label.text() == "将生成 4 个文件"
+
+        def bounds(widget, ancestor):
+            return QRect(widget.mapTo(ancestor, QPoint()), widget.size())
+
+        viewport = panel.scroll.viewport()
+        for width, height in ((1280, 800), (1366, 768)):
+            window.resize(width, height)
+            qapp.processEvents()
+            assert window.size().toTuple() == (width, height)
+            assert panel.body.height() <= viewport.height()
+            assert panel.scroll.verticalScrollBar().maximum() == 0
+            for control in (panel.source_box, panel.target_box, panel.mode_selector,
+                            panel.options_group, panel.delivery_section.button):
+                assert viewport.rect().contains(bounds(control, viewport))
+            assert panel.start_button.isVisible()
+            assert window.rect().contains(bounds(panel.start_button, window))
+
+        window.resize(1000, 600)
+        panel.delivery_section.button.setChecked(True)
+        qapp.processEvents()
+        vertical = panel.scroll.verticalScrollBar()
+        assert vertical.maximum() > 0
+        assert panel.scroll.horizontalScrollBar().maximum() == 0
+        vertical.setValue(vertical.maximum())
+        qapp.processEvents()
+        group = panel.delivery_selector.groups["asset_items"]
+        assert viewport.rect().contains(bounds(group, viewport).bottomRight())
+        assert window.rect().contains(bounds(panel.start_button, window))
+    finally:
+        window.timer.stop()
+        window._closing_accepted = True
+        drain_job_workers(core)
+        window.close()
+        qapp.removeEventFilter(window)
+        window.deleteLater()
+        qapp.processEvents()
+        style.apply_theme(qapp, previous_theme)
+
+
+@pytest.mark.parametrize("source", ["pdf", "docx", "txt"])
+def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
+    """#759: a cell the source/backend cannot produce has no checkbox and says why."""
+    from folith.application.task_setup import DELIVERY_OUTPUT_KEYS
+    from folith.qt import adapter
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    panel.load({"filename": f"sample.{source}", "is_pdf": source == "pdf",
+                "is_docx": source == "docx"})
+    panel.delivery_section.button.setChecked(True)
+    selector = panel.delivery_selector
+
+    # Every backend output still has a control somewhere (matrix cell or chip).
+    assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
+    # Cells without a backend capability have no checkbox, only a reason.
+    for cell_key in (("bilingual", "PDF"), ("bilingual", "EPUB"),
+                     ("annotate", "PDF"), ("annotate", "EPUB"),
+                     ("original", "EPUB")):
+        cell = selector.cells[cell_key]
+        assert cell.check is None or not cell.check.isVisible(), cell_key
+        assert cell.reason.text(), cell_key
+        assert cell.reason.accessibleName(), cell_key
+    # CX-93: source-dependent cells this source cannot produce hide the checkbox
+    # and show the same "不可用" mark as permanently unsupported cells.
+    for key, wanted in (("deliver_original_pdf", source == "pdf"),
+                        ("deliver_original_docx", source == "docx")):
+        box = selector.buttons[key]
+        assert box.isHidden() != wanted, key
+        if wanted:
+            assert box.isEnabled()
+    unavailable_cell = selector.cells[(
+        "original", "PDF" if source != "pdf" else "DOCX")]
+    assert unavailable_cell.reason.text() == "不可用"
+    assert not unavailable_cell.reason.isHidden()
+    assert not selector.buttons["enable_annotate"].isEnabled()
+    selector.buttons["deliver_bilingual_docx"].click()
+    selector.buttons["enable_annotate"].click()
+    assert panel.payload()["delivery"]["enable_annotate"] is True
+    selector.buttons["deliver_bilingual_docx"].click()
+    assert panel.payload()["delivery"]["enable_annotate"] is False
+
+
+def test_matrix_edits_drive_the_single_summary_and_the_payload(qapp):
+    """#759: ticking matrix cells updates the one summary and the saved config."""
+    from folith.qt import adapter
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    panel.load({"filename": "scan.pdf", "is_pdf": True})
+    selector = panel.delivery_selector
+    selector.buttons["deliver_bilingual_docx"].click()
+    selector.buttons["deliver_terms_xlsx"].click()
+    assert panel.delivery_summary_row.detail.text() == \
+        "将生成 2 个文件 · DOCX ×1 · XLSX ×1"
+    assert panel.overview.outputs_label.isHidden()
+    assert panel.overview.outputs_label.text() == ""
+    assert panel.delivery_footer_label.text() == "将生成 2 个文件"
+    assert panel.delivery_footer_label.text() == "将生成 2 个文件"
+    assert panel.payload()["delivery"]["deliver_bilingual_docx"] is True
+    assert panel.payload()["delivery"]["deliver_terms_xlsx"] is True
+    assert panel.payload()["delivery"]["deliver_epub"] is False

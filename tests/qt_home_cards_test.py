@@ -235,3 +235,164 @@ def test_cards_are_keyboard_operable(app, home):
     QTest.keyClick(home._cards[order[0]], Qt.Key.Key_Return)
     assert opened and opened[-1] == order[0]
     home.hide()
+
+
+def test_repeated_refresh_reuses_cards_and_does_not_grow_senders(app):
+    """#654: refreshing the same list must not rebuild cards or accumulate senders."""
+    import gc
+    import types
+
+    home = views.HomeView()
+    try:
+        rows = list(ROWS)
+        home.set_rows(rows)
+        first_cards = dict(home._cards)
+        first_children = len(home.findChildren(object))
+        first_senders = [obj for obj in gc.get_objects()
+                         if isinstance(obj, types.MethodType) and obj.__self__ is home]
+
+        for _ in range(10):
+            home.set_rows(list(rows))
+
+        assert set(home._cards) == set(first_cards)
+        for job_id, card in first_cards.items():
+            assert home._cards[job_id] is card, "an unchanged card must be reused"
+        assert len(home.findChildren(object)) == first_children, \
+            "refreshing the same list must not add widgets"
+        senders = [obj for obj in gc.get_objects()
+                   if isinstance(obj, types.MethodType) and obj.__self__ is home]
+        assert len(senders) <= len(first_senders) + 2, \
+            "repeated refreshes must not retain a new bound method per card"
+    finally:
+        home.deleteLater()
+
+
+def test_a_changed_row_replaces_only_its_card(app):
+    """A summary change rebuilds that card; the others stay untouched."""
+    home = views.HomeView()
+    try:
+        rows = list(ROWS)
+        home.set_rows(rows)
+        before = dict(home._cards)
+        changed = _job("j2", "manual-ch1.docx", "p2", status="已交付", segments=9)
+        home.set_rows([rows[0], changed, rows[2], rows[3]])
+        assert home._cards["j1"] is before["j1"]
+        assert home._cards["j3"] is before["j3"]
+        assert home._cards["j2"] is not before["j2"], "the changed row gets a new card"
+        assert home._cards["j2"].job_id == "j2"
+    finally:
+        home.deleteLater()
+
+
+def _many_rows(count: int, project_id: str = "p1") -> list[adapter.JobRow]:
+    return [_job(f"many-{index}", f"task-{index}.docx", project_id) for index in range(count)]
+
+
+def test_card_page_materializes_only_the_visible_rows(app):
+    """#654: the card page holds cards for the viewport (plus a screen), not all tasks."""
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(120))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert 0 < len(home._cards) < 120, "far-off cards must stay unmaterialized"
+        assert len(home._card_slots) == 120, "every task still gets a placeholder slot"
+
+        # Scrolling to the end materializes the last task (and releases the first ones).
+        bar = home.card_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        app.processEvents()
+        home._materialize_cards()
+        assert "many-119" in home._cards, "the last task is reachable by scrolling"
+
+        # A hidden page releases its cards: that is what keeps the endurance run flat.
+        home.hide()
+        app.processEvents()
+        home._materialize_cards()
+        assert home._cards == {}
+    finally:
+        home.deleteLater()
+
+
+def test_card_page_hidden_releases_cards_and_show_restores_them(app):
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(120))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        materialized = len(home._cards)
+        assert materialized > 0
+        home.hide()
+        app.processEvents()
+        home._materialize_cards()
+        assert home._cards == {}
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert len(home._cards) > 0
+    finally:
+        home.deleteLater()
+
+
+def test_materialized_cards_request_their_cover_preview(app, monkeypatch):
+    """#654/CX-68: deferring construction must not drop the cover preview request."""
+    requested: list[str] = []
+    original = views.HomeView._request_preview
+
+    def spy(self, job_id, filename, paper):  # noqa: ANN001 - test double
+        requested.append(job_id)
+        return original(self, job_id, filename, paper)
+
+    monkeypatch.setattr(views.HomeView, "_request_preview", spy)
+    home = views.HomeView()
+    try:
+        home.resize(1100, 700)
+        home.set_rows(_many_rows(60))
+        home.show()
+        app.processEvents()
+        home._materialize_cards()
+        assert requested, "a materialized card must ask for its cover preview"
+        assert set(home._cards) <= set(requested), "every shown card asked for a preview"
+    finally:
+        home.deleteLater()
+
+
+def test_tile_height_covers_cards_with_a_progress_bar(app):
+    """#654/CX-68: a progress row is taller; the slot height must fit the tallest."""
+    with_progress = _job("progress-1", "progress.docx", "p1", active=True)
+    with_progress.progress_percent = 42
+    without = _job("plain-1", "plain.docx", "p1")
+    home = views.HomeView()
+    try:
+        height_mixed = home._card_tile_height([without, with_progress], 200)
+        height_plain = home._card_tile_height([without], 200)
+        assert height_mixed > height_plain, "progress-bar cards need the taller slot"
+        home.resize(1100, 700)
+        home.set_rows([without, with_progress])
+        slot = home._card_slots["progress-1"]["container"]
+        expected = home._card_tile_height([without, with_progress], slot.width())
+        assert slot.height() == expected
+    finally:
+        home.deleteLater()
+
+
+def test_theme_change_rebuilds_materialized_cards(app):
+    """#654/CX-68: card tint is baked in, so a theme switch must not reuse cards."""
+    home = views.HomeView()
+    try:
+        home.set_rows(list(ROWS))
+        before = dict(home._cards)
+        original = views.current_theme()
+        try:
+            style.set_current_theme("dark" if original != "dark" else "light")
+            home.set_rows(list(ROWS))
+        finally:
+            style.set_current_theme(original)
+        assert home._cards["j1"] is not before["j1"], "a theme change rebuilds the card"
+    finally:
+        style.set_current_theme("light")
+        home.deleteLater()

@@ -6,7 +6,9 @@ unrotated PDF page space; renderers alone convert them to pixels/PDF points.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from difflib import SequenceMatcher
 import math
+import re
 from typing import Any, Protocol
 
 BLOCK_TYPES = frozenset('title heading paragraph list_item table figure caption footnote header footer equation code page_number unknown'.split())
@@ -107,50 +109,117 @@ def new_document(document_id, filename):
             'provenance': {}, 'translation_block_ids': []}
 
 
-def segment_spans(document, paragraphs, segments, metadata):
-    """Project paragraph membership through splitting without matching OCR text.
+def _aligned_slice(matches, start, end):
+    """Find the source range supported by matching characters in a target slice."""
+    first = last = None
+    for source_at, target_at, length in matches:
+        lo, hi = max(start, target_at), min(end, target_at + length)
+        if lo < hi:
+            if first is None:
+                first = source_at + lo - target_at
+            last = source_at + hi - target_at
+        if target_at >= end:
+            break
+    return (first, last) if first is not None else None
 
-    Spans refer to original semantic blocks. A split uses the containing source
-    regions; no exact subregion is claimed. Multiple spans survive merges.
-    """
+
+def _project_cleaned_spans(source_blocks, blocks, paragraph, segments):
+    # Cleanup keeps input items in reading order. Align only those items in
+    # the recorded lineage, so duplicate text elsewhere cannot take an anchor.
+    source_parts = []
+    anchors = []
+    cursor = 0
+    for block in source_blocks:
+        text = block['text']
+        source_parts.append(text)
+        for span in (block.get('source_anchor') or {}).get('source_spans') or []:
+            anchor = blocks.get(span.get('block_id')) or {}
+            anchor_text = anchor.get('text') or ''
+            if anchor_text == text:
+                raw_matches = [(0, 0, len(text))]
+            elif anchor_text:
+                raw_matches = SequenceMatcher(
+                    None, anchor_text, text, autojunk=False).get_matching_blocks()
+            else:
+                raw_matches = None
+            anchors.append((span, cursor, cursor + len(text), raw_matches))
+        cursor += len(text) + 1
+
+    cleaned = re.sub(r'\s+', ' ', paragraph).strip()
+    matches = SequenceMatcher(
+        None, ' '.join(source_parts), cleaned, autojunk=False).get_matching_blocks()
+    result = []
+    cursor = 0
+    for segment in segments:
+        text = re.sub(r'\s+', ' ', segment).strip()
+        start = cleaned.find(text, cursor)
+        if start >= 0:
+            cursor = start + len(text)
+        bounds = _aligned_slice(matches, start, cursor) if start >= 0 else None
+        found = []
+        for span, block_start, block_end, raw_matches in anchors:
+            if bounds:
+                lo, hi = max(bounds[0], block_start), min(bounds[1], block_end)
+                if lo >= hi:
+                    continue
+                raw_slice = (_aligned_slice(raw_matches, lo - block_start, hi - block_start)
+                             if raw_matches else None)
+                if raw_matches and not raw_slice:
+                    continue
+                item = dict(span)
+                if raw_slice:
+                    item['char_start'], item['char_end'] = raw_slice
+                found.append(item)
+            elif len(source_blocks) == 1:
+                # The lineage still proves the containing region when the
+                # edit leaves no character evidence for a narrower range.
+                found.append(dict(span))
+        result.append(found)
+    return result
+
+
+def segment_spans(document, paragraphs, segments, metadata, *, output_input_indices=None):
+    """Project original block spans through cleanup lineage and sentence splits."""
     ids = document.get('translation_block_ids') or []
     blocks = {b['block_id']: b for b in document.get('blocks') or []}
     result = [[] for _ in segments]
     for row in metadata.get('paragraph_ranges') or []:
-        pi = row['paragraph_index']
-        if pi >= len(ids):
+        pi, start, end = row['paragraph_index'], row['start'], row['end']
+        if pi >= len(paragraphs):
             continue
-        block = blocks.get(ids[pi]) or {}
-        # Native cleanup can merge/rewrite paragraphs. Do not assign stale
-        # positional provenance when this boundary no longer matches.
-        if pi >= len(paragraphs) or paragraphs[pi] != block.get('text'):
+        lineage = output_input_indices[pi] if output_input_indices is not None else (pi,)
+        source_blocks = [blocks[ids[index]] for index in lineage
+                         if 0 <= index < len(ids) and ids[index] in blocks]
+        if not source_blocks:
             continue
+        paragraph = paragraphs[pi]
+        block = source_blocks[0]
+        if len(source_blocks) != 1 or paragraph != block.get('text'):
+            if output_input_indices is not None:
+                result[start:end] = _project_cleaned_spans(
+                    source_blocks, blocks, paragraph, segments[start:end])
+            continue
+
+        # Exact-text fast path for untouched paragraphs.
+        source_spans = (block.get('source_anchor') or {}).get('source_spans') or []
         cursor = 0
-        for si in range(row['start'], row['end']):
-            result[si] = [dict(span) for span in (block.get('source_anchor') or {}).get('source_spans') or []]
-            start = block['text'].find(segments[si], cursor)
-            if start >= 0:
-                cursor = start + len(segments[si])
-                # These offsets index semantic block text, never rough OCR.
+        for si in range(start, end):
+            result[si] = [dict(span) for span in source_spans]
+            offset = paragraph.find(segments[si], cursor)
+            if offset >= 0:
+                cursor = offset + len(segments[si])
                 for span in result[si]:
                     if span.get('block_id') == block['block_id']:
-                        span['char_start'], span['char_end'] = start, cursor
-
+                        span['char_start'], span['char_end'] = offset, cursor
     return result
 
 
 def segment_marks(document, spans_by_segment, segments=None):
     """Project block-level footnote marks onto segments — exactly once each.
 
-    Blocks are joined on ``block_id`` rather than on character offsets: native
-    cleanup can merge or rewrite paragraph text, and offsets already degrade to
-    ``None`` in that case, while block identity survives.
-
-    A block's text is sliced into several segments when a paragraph splits, so
-    handing every referencing segment the block's marks duplicated each mark
-    once per sibling.  When ``segments`` is supplied the mark's ``text_offset``
-    selects the single segment whose slice of the block text contains it; marks
-    whose block no segment references stay unassigned rather than being copied.
+    Use character ranges in the original block when available. Older
+    spans may carry only block identity, in which case use segment lengths
+    in reading order. Marks on unreferenced blocks stay unassigned.
     """
     blocks = {b.get('block_id'): b for b in document.get('blocks') or []}
     result = [[] for _ in spans_by_segment or []]
@@ -171,38 +240,42 @@ def segment_marks(document, spans_by_segment, segments=None):
         return result
 
     by_block = {}
+    ranges_by_block = {}
     for index, spans in enumerate(spans_by_segment or []):
         for span in spans or []:
             block_id = span.get('block_id')
             if block_id:
-                by_block.setdefault(block_id, [])
-                if index not in by_block[block_id]:
-                    by_block[block_id].append(index)
+                indexes = by_block.setdefault(block_id, [])
+                if not indexes or indexes[-1] != index:
+                    indexes.append(index)
+                start, end = span.get('char_start'), span.get('char_end')
+                if isinstance(start, int) and isinstance(end, int):
+                    ranges_by_block.setdefault(block_id, []).append((index, start, end))
 
     for block_id, indexes in by_block.items():
         marks = (blocks.get(block_id) or {}).get('marks') or []
         if not marks:
             continue
-        ordered = sorted(indexes)
-        ranges = []
-        cursor = 0
-        for index in ordered:
-            length = len(segments[index] or '') if index < len(segments) else 0
-            ranges.append((cursor, cursor + length))
-            cursor += length
+        ranges = ranges_by_block.get(block_id) or []
+        if not ranges:
+            cursor = 0
+            for index in indexes:
+                length = len(segments[index] or '') if index < len(segments) else 0
+                ranges.append((index, cursor, cursor + length))
+                cursor += length
         for mark in marks:
             offset = mark.get('text_offset')
-            chosen = None
+            chosen = indexes[0]
             if isinstance(offset, int):
-                for index, (start, end) in zip(ordered, ranges):
-                    if start <= offset < end:
-                        chosen = index
+                # A marker is placed after its preceding character. This
+                # assigns a sentence-final marker to that sentence even if
+                # the following sentence begins immediately (e.g. in CJK).
+                for index, start, end in ranges:
+                    if offset <= start:
                         break
-                if chosen is None:
-                    # Past the end (or before the start): clamp inside the block.
-                    chosen = ordered[-1] if offset >= ranges[-1][1] else ordered[0]
-            if chosen is None:
-                chosen = ordered[0]
+                    chosen = index
+                    if offset <= end:
+                        break
             item = dict(mark)
             item['block_id'] = block_id
             result[chosen].append(item)

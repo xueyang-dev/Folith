@@ -106,3 +106,29 @@ def test_merge_rejects_changed_or_incompatible_entries(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='变化'):
         core.merge_glossary_entries(job, entries[0]['id'], entries[1]['id'], expected)
     assert len(core.load_job_state(job)['glossary']) == 2
+
+
+def test_glossary_block_can_omit_the_audit_ids():
+    """#234 的 entry ID 默认保留；定点重译那条路径明确不要 ID（E-8）。"""
+    entry = models.normalize_glossary_entry({
+        "source": "Hello", "target": "你好呀", "preferred": "你好呀",
+        "status": "locked"})
+    preserve = models.normalize_glossary_entry({
+        "source": "Folith", "target": "Folith", "status": "locked",
+        "behavior": "preserve"})
+    provisional = models.normalize_glossary_entry({
+        "source": "world", "target": "世界", "status": "candidate"})
+
+    audited = terminology.glossary_block([entry, preserve, provisional])
+    assert f"（ID: {entry['id']}）" in audited
+    assert f"（ID: {preserve['id']}）" in audited
+    assert f"（ID: {provisional['id']}）" in audited
+
+    plain = terminology.glossary_block([entry, preserve, provisional],
+                                       include_ids=False)
+    assert entry["id"] not in plain
+    assert preserve["id"] not in plain
+    assert "（ID: " not in plain
+    # 条目本身、别名与首选译名都不受影响。
+    assert "- Hello -> 你好呀" in plain
+    assert "Folith" in plain and "世界" in plain

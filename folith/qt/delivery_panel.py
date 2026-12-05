@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import components, i18n, icons, platform_ui
+from . import adapter, components, i18n, icons, platform_ui
 from . import style as style_module
 from . import theme as theme_module
+from .delivery_selector import DeliverySelector, source_reasons
+from .delivery_summary import DeliverySummaryRow
 
 # ================= 内容分类 =================
 
@@ -87,12 +89,8 @@ SUFFIX_ICONS: dict[str, str] = {
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
 }
 
-#: 格式标签的语义色调（QSS 里按 ``format`` 属性取底色，不靠单一蓝色区分）。
-FORMAT_TONES: dict[str, str] = {
-    "DOCX": "accent", "PDF": "warning", "EPUB": "info", "XLSX": "success",
-    "TBX": "success", "TMX": "info", "JSON": "muted", "JSONL": "muted",
-    "ZIP": "muted", "MD": "muted", "CSV": "success",
-}
+#: 格式标签的语义色调来自 ``style.FORMAT_TONES``（#759：只留一个来源）。
+FORMAT_TONES = style_module.FORMAT_TONES
 
 
 def format_label(name: str) -> str:
@@ -387,7 +385,7 @@ class FormatBadge(QLabel):
     def set_format(self, text: str) -> None:
         value = str(text or "FILE").upper()
         self.setText(value)
-        tone = FORMAT_TONES.get(value, "muted")
+        tone = style_module.format_tone(value)
         if self.property("format") != tone:
             self.setProperty("format", tone)
             style_module.repolish(self)
@@ -482,6 +480,7 @@ class DeliveryFileRow(QFrame):
         self.more_button.setToolTip(i18n.tr('更多操作'))
         self.more_button.setAccessibleName(i18n.tr('{v0} 的更多操作', v0=entry.name))
         self.more_button.setMenu(self._build_menu())
+        components.enable_menu_enter(self.more_button)
         layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         if entry.missing:
@@ -808,11 +807,15 @@ class DeliveryWorkspace(QWidget):
     downloadZipRequested = Signal()
     openFolderRequested = Signal()
     savePackageRequested = Signal()
+    supplementRequested = Signal(list)
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()
     fixBlockingRequested = Signal()
     exportCopyRequested = Signal()
     bilingualExportRequested = Signal(bool)
+    #: #526: XLIFF 1.2 exchange for *any* task, not only bilingual-file jobs.
+    anyXliffExportRequested = Signal()
+    anyXliffImportRequested = Signal()
     openFileRequested = Signal(str)
     revealFileRequested = Signal(str)
     saveFileCopyRequested = Signal(str)
@@ -868,6 +871,27 @@ class DeliveryWorkspace(QWidget):
         bilingual_layout.addStretch(1)
         self.bilingual_actions.setVisible(False)
         layout.addWidget(self.bilingual_actions)
+
+        # #526: every task can be handed to a CAT tool as XLIFF 1.2, and the
+        # import entry sits next to it so both directions are one glance apart.
+        self.any_xliff = QWidget(self)
+        any_layout = QHBoxLayout(self.any_xliff)
+        any_layout.setContentsMargins(0, 0, 0, 0)
+        any_layout.setSpacing(theme_module.SPACE["sm"])
+        self.any_xliff_export = style_module.ElideButton(i18n.tr('导出 XLIFF 1.2…'))
+        style_module.set_button(self.any_xliff_export, "secondary")
+        self.any_xliff_export.clicked.connect(self.anyXliffExportRequested.emit)
+        self.any_xliff_import = style_module.ElideButton(i18n.tr('导入双语文件…'))
+        style_module.set_button(self.any_xliff_import, "secondary")
+        self.any_xliff_import.clicked.connect(self.anyXliffImportRequested.emit)
+        any_layout.addWidget(self.any_xliff_export)
+        any_layout.addWidget(self.any_xliff_import)
+        self.any_xliff_reason = QLabel("")
+        self.any_xliff_reason.setProperty("role", "muted")
+        self.any_xliff_reason.setWordWrap(True)
+        any_layout.addWidget(self.any_xliff_reason)
+        any_layout.addStretch(1)
+        layout.addWidget(self.any_xliff)
         layout.addSpacing(theme_module.SPACE["md"])
 
         self.notice = style_module.NoticeStrip("", tone="warn", parent=self)
@@ -894,9 +918,90 @@ class DeliveryWorkspace(QWidget):
             parent=self)
         self.empty_state.setVisible(False)
         layout.addWidget(self.empty_state)
+        self._build_supplements(layout)
         layout.addStretch(1)
         self._column = column
         self._sync_width()
+
+    def _build_supplements(self, layout: QVBoxLayout) -> None:
+        self._supplement_job: str | None = None
+        self._supplement_view: dict | None = None
+        self._supplement_keys: list[str] = []
+
+        self.supplement_card = style_module.Card()
+        self.supplement_card.set_elevation("flat")
+        self.supplement_card.set_fill("bg-surface-subtle")
+        column = QVBoxLayout(self.supplement_card)
+        column.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
+                                  theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        column.setSpacing(theme_module.SPACE["sm"])
+        self.supplement_header = _DisclosureHeader()
+        self.supplement_header.hint_label.setWordWrap(True)
+        column.addWidget(self.supplement_header)
+
+        self.supplement_body = QWidget()
+        body = QVBoxLayout(self.supplement_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        self._research_output_keys: list[str] = []
+        self.delivery_selector = DeliverySelector(DeliverySummaryRow(chevron=False))
+        self.delivery_selector.changed.connect(self._sync_supplement_selection)
+        body.addWidget(self.delivery_selector)
+        self.supplement_button = QPushButton(i18n.tr('生成所选文件'))
+        self.supplement_button.setEnabled(False)
+        self.supplement_button.clicked.connect(
+            lambda: self.supplementRequested.emit(self._supplement_keys))
+        body.addWidget(self.supplement_button, 0, Qt.AlignmentFlag.AlignTrailing)
+        column.addWidget(self.supplement_body)
+        self.supplement_header.toggled.connect(self._open_supplements)
+        self._open_supplements(False)
+        self.supplement_card.hide()
+        layout.addWidget(self.supplement_card)
+
+    def _open_supplements(self, opened: bool) -> None:
+        self.supplement_header.set_open(opened)
+        self.supplement_body.setVisible(opened)
+
+    def set_supplements(self, job_id: str | None, view: dict | None) -> None:
+        if job_id != self._supplement_job:
+            self._supplement_job = job_id
+            self._supplement_view = None
+            self._open_supplements(False)
+        self.supplement_card.setVisible(view is not None)
+        if view is None or view == self._supplement_view:
+            return  # A refresh must leave pending chip selections alone.
+        self._supplement_view = view
+        if not self.delivery_selector.has_choices():
+            choices = adapter.delivery_output_choices()
+            self._research_output_keys = [item["key"] for item in choices["research_items"]]
+            self.delivery_selector.set_choices(choices)
+        config = view["config"]
+        offered = {item["key"] for item in view["offered"]}
+        unavailable = source_reasons(is_pdf=view["is_pdf"], is_docx=view["is_docx"])
+        locked = {}
+        for key in self.delivery_selector.buttons:
+            if key in offered or key in unavailable:
+                continue
+            if config.get(key):
+                locked[key] = i18n.tr('已包含在交付中。')
+            else:
+                unavailable[key] = i18n.tr('此文件需在翻译前选择。')
+        self.delivery_selector.set_research_visible(
+            any(config.get(key) for key in self._research_output_keys))
+        self.delivery_selector.load(config, unavailable=unavailable, locked=locked)
+        self._sync_supplement_selection()
+
+    def _sync_supplement_selection(self) -> None:
+        view = self._supplement_view
+        if view is None:
+            return
+        chosen = self.delivery_selector.config()
+        self._supplement_keys = [item["key"] for item in view["offered"] if chosen.get(item["key"])]
+        self.supplement_button.setEnabled(bool(self._supplement_keys))
+        self.supplement_header.set_content(
+            i18n.tr('补生成交付文件'),
+            i18n.tr('不用重新翻译：从已完成的译文生成，交付会更新为新版本，原有文件保持不变。'),
+            i18n.tr('已选 {count} 个补生成文件', count=len(self._supplement_keys)),
+            "package")
 
     def _sync_width(self) -> None:
         """内容列最宽 1040，窄窗口下左右各留 24——不靠布局的 sizeHint 猜。"""
@@ -906,6 +1011,18 @@ class DeliveryWorkspace(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self._sync_width()
+
+    def set_any_xliff_availability(self, segments: int, reason: str = "") -> None:
+        """Enable/explain the XLIFF 1.2 export for the current task (#526).
+
+        The reason is a single readable line (never a vague "unavailable"): the
+        button is disabled and the line says what is missing.
+        """
+        ready = int(segments or 0) > 0
+        self.any_xliff_export.setEnabled(ready)
+        self.any_xliff_reason.setText(
+            "" if ready else (i18n.tr_dynamic(reason) if reason
+                              else i18n.tr('还没有可导出的译文段；完成翻译后再导出。')))
 
     def set_bilingual_dialect(self, dialect: str) -> None:
         """Only generic XLIFF may offer writing the current targets back."""
@@ -1034,6 +1151,7 @@ class DeliveryWorkspace(QWidget):
         chain.append(self.technical.header)
         for row in self.technical.rows:
             chain.extend((row.open_button, row.more_button))
+        chain.append(self.supplement_header)
         signature = tuple(id(widget) for widget in chain)
         if signature == getattr(self, "_tab_signature", None):
             return  # 控件没变就不重排焦点链（每秒刷新时不制造无谓的链重建）
@@ -1139,7 +1257,6 @@ class _Header(QWidget):
         layout.setSpacing(theme_module.SPACE["md"])
         # #521：与准备页「交付内容」共用同一条摘要组件（方案 + 文件数），
         # 收起状态下也能一眼看到有多少成果；chevron 由交付页自己不需要，关掉。
-        from .delivery_summary import DeliverySummaryRow
         self.summary_row = DeliverySummaryRow(self, chevron=False)
 
         identity = QHBoxLayout()

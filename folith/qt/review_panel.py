@@ -16,12 +16,14 @@
 """
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QPushButton, QSizePolicy, QTextBrowser,
-    QTextEdit, QVBoxLayout, QWidget,
+    QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from . import adapter
@@ -43,6 +45,22 @@ from .style import Card
 #: 默认收起；它是同一个复核页里的一组，不是新页面、不是新窗口，
 #: 也不按操作系统分叉。
 GROUP_ORDER = ("must", "suggested", "reference", "auto")
+#: Which shortcuts actually do something for the selected item (#767).
+#:
+#: The bindings and their visible text come from
+#: :data:`folith.qt.platform_ui.REVIEW_ACTIONS` — the single definition — so this
+#: table only decides *visibility*, never the key or the wording.  A 译名冲突 item
+#: is answered by its own 「确认」 inside the conflict widget; A/O/C/K/E act on a
+#: finding's review decision and do nothing there.
+_HINT_ACTION_SCOPES: dict[str, tuple[str, ...]] = {
+    "review_next": ("finding", "conflict", "audit"),
+    "review_apply": ("finding",),
+    "review_open": ("finding",),
+    "review_confirm": ("finding",),
+    "review_keep": ("finding",),
+    "review_edit": ("finding",),
+}
+
 GROUP_LABELS = {
     "must": "必须处理",
     "suggested": "建议",
@@ -250,7 +268,9 @@ class ReadingTextBrowser(QTextBrowser):
         self._fit_timer = QTimer(self)
         self._fit_timer.setSingleShot(True)
         self._fit_timer.timeout.connect(self._fit_document)
-        self.setMaximumHeight(420)
+        # The page owns the scrolling (#766): this browser never scrolls on its
+        # own, so it shows the whole body and grows inside the outer scroll area.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().documentLayout().documentSizeChanged.connect(self._schedule_fit)
         self.textChanged.connect(self._schedule_fit)
         self._set_reading_width()
@@ -274,8 +294,14 @@ class ReadingTextBrowser(QTextBrowser):
             self._fit_timer.start(0)
 
     def _fit_document(self) -> None:
+        """Match the document height exactly; the outer scroll area does the rest.
+
+        It used to cap itself at 420px and fix its height, which both hid long
+        bodies behind an inner scrollbar and pushed the whole page's
+        ``minimumSizeHint`` up (#766).
+        """
         height = int(self.document().size().height() + 2 * self.frameWidth() + 12)
-        height = max(self.fontMetrics().lineSpacing() * 4, min(420, height))
+        height = max(self.fontMetrics().lineSpacing() * 2, height)
         if self.minimumHeight() != height or self.maximumHeight() != height:
             self.setFixedHeight(height)
 
@@ -301,6 +327,10 @@ class ReviewPanel(QWidget):
     triageRevokeRequested = Signal(str)             # triage record key
     triageToggleRequested = Signal(bool)            # 本任务的自动处理开关
     explainRequested = Signal(dict)                 # #525: 当前条目的只读解读请求
+    #: Internal: worker thread -> GUI thread.  Carries ``(ticket, result)`` so a
+    #: late answer for a previous selection can be dropped (never touch widgets
+    #: from the worker: that is the QPainter lesson from A-129).
+    _explainFinished = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -368,6 +398,11 @@ class ReviewPanel(QWidget):
         self.evidence_toggle.setCheckable(True)
         self.evidence_toggle.setChecked(True)
         self._inspector_collapsed = False
+        # #767: ``None`` = follow the content (a柱 holding only the same segment
+        # count the title already states folds away); True/False = the user has
+        # decided and that decision survives item changes and refreshes.
+        self._evidence_user_choice: bool | None = None
+        self._evidence_rich = False
         self.evidence_toggle.clicked.connect(self._toggle_evidence)
         # 标签复用左栏分组已有的、已翻译的词条，避免引入新 key 后在非中文界面
         # 回落成中文。
@@ -380,8 +415,10 @@ class ReviewPanel(QWidget):
         self.toolbar = QFrame()
         self.toolbar.setObjectName("qaToolbar")
         top = QVBoxLayout(self.toolbar)
-        top.setContentsMargins(16, 10, 16, 10)
-        top.setSpacing(6)
+        # #767: two control rows at 10/6 padding cost ~18px of reading height for
+        # nothing; the strip and the controls are one block, not two sections.
+        top.setContentsMargins(16, 8, 16, 6)
+        top.setSpacing(4)
         top.addWidget(self.overview, 0)
         # Readiness is independent of QA counts. Keep the secondary actions on
         # the same row while allowing the status copy to wrap in long languages.
@@ -550,6 +587,7 @@ class ReviewPanel(QWidget):
         grid.setHorizontalSpacing(theme_module.SPACE["sm"])
         grid.setVerticalSpacing(2)
         hint_row.addLayout(grid)   # attach before filling (qt-layout-order)
+        self._hint_cells: dict[str, QWidget] = {}
         for cell_index, (action, label) in enumerate(platform_ui.REVIEW_ACTIONS):
             cap = components.KeyHint(action, i18n.tr(label))
             cap.setFixedWidth(26)
@@ -562,6 +600,7 @@ class ReviewPanel(QWidget):
             row.addWidget(cap)
             row.addWidget(text, 1)
             grid.addWidget(cell, cell_index // 2, cell_index % 2)
+            self._hint_cells[action] = cell
         self.shortcut_hint.setAccessibleName(i18n.tr('键盘快捷键：{v0}', v0=' · '.join(
             f"{i18n.tr(label)} ({platform_ui.shortcut_text(action)})"
             for action, label in platform_ui.REVIEW_ACTIONS)))
@@ -631,8 +670,13 @@ class ReviewPanel(QWidget):
         workspace.addLayout(work_split, 1)
         work_split.setContentsMargins(20, 16, 20, 16)
         work_split.setSpacing(14)
-        content_column = QVBoxLayout()
-        work_split.addLayout(content_column, 2)
+        # 详情区纵向滚动（#766）：候选项与改动预览可以有任意长，都不再抬高整页
+        # 的最小高度——否则主窗口会被锁在笔记本屏幕之上，「确认」被顶出屏外。
+        # 动作栏在滚动区之外（见下面的 workspace.addWidget(self.action_bar)），
+        # 所以无论内容多长，「确认」都停在可视区底部。
+        content = QWidget()
+        content.setObjectName("qaReviewContent")
+        content_column = QVBoxLayout(content)
         content_column.setContentsMargins(0, 0, 0, 0)
         content_column.setSpacing(10)
         content_column.addWidget(self.item_body, 0)
@@ -641,6 +685,16 @@ class ReviewPanel(QWidget):
         content_column.addWidget(self.source_confirm_box)
         content_column.addWidget(self.source_note_edit)
         content_column.addStretch(1)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setObjectName("qaReviewScroll")
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.content_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.content_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.content_scroll.setWidget(content)
+        work_split.addWidget(self.content_scroll, 2)
         work_split.addWidget(self.pdf, 1)
         workspace.addWidget(self.action_bar)
 
@@ -662,12 +716,50 @@ class ReviewPanel(QWidget):
         # Keep the core module and tests, but hide the入口 until it is complete.
         self.ai_explain_button = button(i18n.tr('AI 解读'), "sparkles")
         self.ai_explain_button.clicked.connect(self._explain_selected)
-        self.ai_explain_button.setVisible(False)
+        # #525: the entry is live again now that the click -> provider -> result
+        # chain exists (the panel still never calls a model itself: it asks the
+        # injected explainer, which the view layer wires to the review connection).
+        self.ai_explain_button.setToolTip(i18n.tr("只解释当前选中的问题，不改动译文"))
         evidence_header_layout.addStretch(1)
         evidence_header_layout.addWidget(self.ai_explain_button)
         self._ai_explain_cache = None
+        self._explainer = None
+        self._explain_ticket = 0
+        self._explain_finished = self._explainFinished
+        self._explain_finished.connect(self._apply_explanation)
         evidence_layout.addWidget(evidence_header)
         evidence_layout.addWidget(self.evidence_body, 1)
+
+        # #525：只读解读结果。默认隐藏，点击后出现；失败时给原因与「重试」，
+        # 成功时可复制。它不写任务状态、不产生任何决定。
+        self.explain_area = QFrame()
+        self.explain_area.setObjectName("qaExplain")
+        explain_layout = QVBoxLayout(self.explain_area)
+        explain_layout.setContentsMargins(12, 8, 12, 8)
+        explain_layout.setSpacing(6)
+        self.explain_status = QLabel("")
+        self.explain_status.setWordWrap(True)
+        explain_layout.addWidget(self.explain_status)
+        self.explain_text = QTextBrowser()
+        self.explain_text.setOpenExternalLinks(False)
+        self.explain_text.setVisible(False)
+        explain_layout.addWidget(self.explain_text, 1)
+        explain_actions = QHBoxLayout()
+        explain_actions.setContentsMargins(0, 0, 0, 0)
+        # Attach before filling: a sub-layout that is added after its widgets
+        # produces parentless (stale) wrappers on some Qt versions.
+        explain_layout.addLayout(explain_actions)
+        self.explain_retry = button(i18n.tr('重试'), "refresh")
+        self.explain_retry.clicked.connect(lambda: self._explain_selected(force=True))
+        self.explain_retry.setVisible(False)
+        self.explain_copy = button(i18n.tr('复制'), "copy")
+        self.explain_copy.clicked.connect(self._copy_explanation)
+        self.explain_copy.setVisible(False)
+        explain_actions.addStretch(1)
+        explain_actions.addWidget(self.explain_copy)
+        explain_actions.addWidget(self.explain_retry)
+        self.explain_area.setVisible(False)
+        evidence_layout.addWidget(self.explain_area)
         evidence_layout.addWidget(self.audit_hint)
         self.evidence_area.setMinimumWidth(180)
         self.evidence_area.setMaximumWidth(320)
@@ -775,6 +867,7 @@ class ReviewPanel(QWidget):
     def apply(self, view: dict, *, busy: bool = False) -> None:
         """用新的视图模型重画队列；保持当前选中项（按稳定标识）。"""
         self._view = view or {}
+        self._reset_explanation()
         if self._view.get("job_id"):
             self.bind_job(str(self._view["job_id"]))
         self._busy = busy
@@ -843,7 +936,30 @@ class ReviewPanel(QWidget):
                     self._expanded = {key: key == "auto" for key in GROUP_ORDER}
         self._rebuild_list()
         self._sync_empty(readiness)
-        self.shortcut_hint.setVisible(bool(self._items))
+        self._sync_shortcut_hint()
+
+    def _item_kind(self, item: dict) -> str:
+        """Which shortcut family applies to this item (#767)."""
+        if not item:
+            return ""
+        if item.get("triage_record_key"):
+            return "audit"
+        return "conflict" if self._entity_for(item) else "finding"
+
+    def _sync_shortcut_hint(self) -> None:
+        """Show only the shortcuts that act on the selected item (#767).
+
+        It used to appear whenever the queue had *anything* in it, so a 译名冲突
+        item still advertised A/O/C/K/E — five keys that do nothing there — and
+        cost two rows of the page for the privilege.
+        """
+        kind = self._item_kind(self.selected_item())
+        shown = 0
+        for action, cell in self._hint_cells.items():
+            visible = kind in _HINT_ACTION_SCOPES.get(action, ())
+            cell.setVisible(visible)
+            shown += int(visible)
+        self.shortcut_hint.setVisible(bool(shown))
 
     def _sync_empty(self, readiness: dict) -> None:
         """队列整个是空的：整页换成一个空状态，最多一个动作。
@@ -886,10 +1002,30 @@ class ReviewPanel(QWidget):
             "must", int(counts.get("must") or 0),
             emphasis="danger" if counts.get("must") else "default")
         self.overview.set_value("suggested", int(counts.get("suggested") or 0))
-        self.overview.set_value(
-            "auto", int(counts.get("auto") or 0) if self._triage_on
-            else i18n.tr('未启用'))
+        # #767: with the feature off, "自动处理（审计） 未启用" said the same thing
+        # as the switch's own 「自动处理（实验）：关」 two rows below.  The cell (and
+        # its hairline separator) folds away instead of repeating it.
+        self._set_overview_cell_visible("auto", self._triage_on)
+        if self._triage_on:
+            self.overview.set_value("auto", int(counts.get("auto") or 0))
         self.overview.set_value("reference", int(counts.get("reference") or 0))
+
+    def _set_overview_cell_visible(self, key: str, visible: bool) -> None:
+        """Hide one stat cell together with the separator in front of it."""
+        cell = self.overview.cell(key)
+        if cell is None:
+            return
+        layout = self.overview.layout()
+        if layout is None:
+            cell.setVisible(visible)
+            return
+        index = layout.indexOf(cell)
+        if index > 0:
+            item = layout.itemAt(index - 1)
+            separator = item.widget() if item is not None else None
+            if separator is not None and separator.objectName() == "statSeparator":
+                separator.setVisible(visible)
+        cell.setVisible(visible)
 
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
@@ -946,8 +1082,15 @@ class ReviewPanel(QWidget):
         else:
             self.list.setCurrentRow(-1)
         self.list.blockSignals(False)
-        self._selected_id = (str(self._visible[row].get("id"))
-                             if 0 <= row < len(self._visible) else "")
+        # The rows were rebuilt with signals blocked, so _current_changed never
+        # ran: if the selection identity actually moved (e.g. the group holding
+        # the current finding was collapsed and another group's first row is now
+        # selected), the explanation must be invalidated here too (#753 CX-80).
+        new_selected = (str(self._visible[row].get("id"))
+                        if 0 <= row < len(self._visible) else "")
+        if new_selected != getattr(self, "_selected_id", ""):
+            self._reset_explanation()
+        self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
             self._expanded["auto"] and self._auto))
         self.empty_label.setText(
@@ -956,6 +1099,10 @@ class ReviewPanel(QWidget):
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
         self._render_detail()
+        # #767/CX-84: signals are blocked above, so `_current_changed` never runs
+        # and the legend kept describing the *previous* item after a collapsed
+        # group moved the selection (conflict → finding still showed only `N`).
+        self._sync_shortcut_hint()
 
     def _add_group_header(self, key: str, count: int) -> None:
         entry = QListWidgetItem()
@@ -994,6 +1141,12 @@ class ReviewPanel(QWidget):
         # 标题已经写了"审校未完成"，第二行就不再重复一遍同一个词。
         tags = [value for value in (decision, label)
                 if value and value not in title]
+        # #767: 在「必须处理 / 建议 / 已处理」这三组里，分组本身就是严重度，
+        # 每条副标题再以「建议检查 · 」开头只是把真正有用的说明挤到右边界截断。
+        # 严重度在详情标题的芯片里仍然写着，不丢信息；审计组的标签是"谁按什么
+        # 依据处理的"，保留。
+        if self._group_of(item) in ("must", "suggested", "reference"):
+            tags = [value for value in tags if value != label]
         if self._triage_on and item.get("handled") and item.get("triage_actor_type"):
             # #289 D13: 人工决定与机器消解从此不同形——显示 actor_type，
             # 不显示 actor 字符串（"qa_triage" 不是人工决定）。
@@ -1143,7 +1296,11 @@ class ReviewPanel(QWidget):
         self.note_edit.clear()
         self.source_note_edit.clear()
         self.source_confirm_box.setChecked(False)
+        # A different finding is a different explanation: drop the old text and
+        # invalidate any in-flight request so a late reply cannot land here.
+        self._reset_explanation()
         self._render_detail()
+        self._sync_shortcut_hint()
 
     def selected_item(self) -> dict:
         return next((item for item in self._visible
@@ -1258,9 +1415,15 @@ class ReviewPanel(QWidget):
                 f"{self._highlight(value, span)}</p>")
         return "".join(blocks)
 
-    def _evidence_html(self, item: dict, sep: str) -> str:
-        """证据检查器的内容：术语参考、已记录决定、分组摘要。空字符串表示没有。"""
+    def _evidence_html(self, item: dict, sep: str) -> tuple[str, bool]:
+        """证据检查器的内容：术语参考、已记录决定、分组摘要。空字符串表示没有。
+
+        第二个返回值是「这栏有实质内容吗」（#767）：只有一行「影响段落：N 段」时，
+        标题里的「（N 处）」已经说过了，那栏就该收起来。
+        """
         parts: list[str] = []
+        rich = False
+        total = 0
         if item.get("entity_source"):
             total = int(item.get("term_segment_total") or 0)
             if total > 0:
@@ -1271,10 +1434,14 @@ class ReviewPanel(QWidget):
         if decision:
             parts.append(f"<p><b>{_escape(i18n.tr('已记录的决定'))}{sep}</b>"
                          f"{_escape(decision)}</p>")
+            rich = True
         group_copy = self._finding_group_copy(item)
         if group_copy:
             parts.append(f"<p>{_escape(group_copy)}</p>")
-        return "".join(parts)
+            rich = True
+        if len(parts) > 1:
+            rich = True
+        return "".join(parts), bool(rich or (parts and not total))
 
     def _focus_group(self, key: str) -> None:
         """点分组筛选片：只展开该组（其余收起），即按组过滤队列。"""
@@ -1293,15 +1460,124 @@ class ReviewPanel(QWidget):
             chip.setVisible(not (key == "auto" and not self._triage_on))
             chip.setChecked(bool(self._expanded.get(key)))
 
-    def _explain_selected(self) -> None:
+    def _reset_explanation(self) -> None:
+        """Forget the current explanation and invalidate anything in flight."""
+        self._explain_ticket = getattr(self, "_explain_ticket", 0) + 1
+        area = getattr(self, "explain_area", None)
+        if area is not None:
+            area.setVisible(False)
+        text = getattr(self, "explain_text", None)
+        if text is not None:
+            text.setPlainText("")
+            text.setVisible(False)
+        for name in ("explain_retry", "explain_copy", "explain_status"):
+            widget = getattr(self, name, None)
+            if widget is not None and name != "explain_status":
+                widget.setVisible(False)
+        if getattr(self, "explain_status", None) is not None:
+            self.explain_status.setText("")
+        button = getattr(self, "ai_explain_button", None)
+        if button is not None:
+            button.setEnabled(True)
+
+    def set_explainer(self, explainer) -> None:
+        """Wire the read-only explainer (#525).
+
+        ``explainer(item) -> dict`` runs on a worker thread and must return
+        ``{"ok": bool, "text": str, "error": str, "cached": bool}``.  The view
+        layer supplies it so this panel keeps owning no job state and no model
+        configuration.
+        """
+        self._explainer = explainer
+
+    def _explain_selected(self, *, force: bool = False) -> None:
         """#525：只在点击时请求只读解读；面板不调用模型、不写状态。"""
         item = self.selected_item()
-        if item:
-            self.explainRequested.emit(dict(item))
+        if not item:
+            return
+        self.explainRequested.emit(dict(item))
+        if self._explainer is None:
+            self._show_explain_message(i18n.tr("当前没有可用的审校连接，先到设置里配置审校模型。"),
+                                       retry=False)
+            return
+        self._explain_ticket += 1
+        ticket = self._explain_ticket
+        payload = dict(item)
+        self._show_explain_loading()
+
+        def work() -> None:
+            try:
+                result = self._explainer(payload, force=force)
+            except Exception as exc:  # noqa: BLE001 - shown as a failure state
+                result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            try:
+                self._explain_finished.emit((ticket, result))
+            except RuntimeError:
+                # The panel was destroyed while the request was in flight; the
+                # answer has nowhere to go and must not crash the worker.
+                pass
+
+        threading.Thread(target=work, name="folith-explain", daemon=True).start()
+
+    def _show_explain_loading(self) -> None:
+        self.explain_area.setVisible(True)
+        self.explain_status.setText(i18n.tr("正在请求解读…"))
+        self.explain_text.setVisible(False)
+        self.explain_text.setPlainText("")
+        self.explain_retry.setVisible(False)
+        self.explain_copy.setVisible(False)
+        self.ai_explain_button.setEnabled(False)
+
+    def _show_explain_message(self, message: str, *, retry: bool) -> None:
+        self.explain_area.setVisible(True)
+        self.explain_status.setText(message)
+        self.explain_text.setVisible(False)
+        self.explain_retry.setVisible(bool(retry))
+        self.explain_copy.setVisible(False)
+        self.ai_explain_button.setEnabled(True)
+
+    def _apply_explanation(self, payload) -> None:
+        """GUI thread only: show the result unless a newer request superseded it."""
+        ticket, result = payload
+        if ticket != self._explain_ticket:
+            return
+        self.ai_explain_button.setEnabled(True)
+        result = result or {}
+        if result.get("ok"):
+            text = str(result.get("text") or "").strip()
+            if not text:
+                self._show_explain_message(i18n.tr("模型没有返回内容，可以重试。"), retry=True)
+                return
+            self.explain_area.setVisible(True)
+            self.explain_status.setText(
+                i18n.tr("已缓存") if result.get("cached")
+                else i18n.tr("解读完成。只读，未改动译文。"))
+            self.explain_text.setPlainText(text)
+            self.explain_text.setVisible(True)
+            self.explain_retry.setVisible(True)
+            self.explain_copy.setVisible(True)
+            return
+        if result.get("blocked_by_privacy_mode"):
+            self._show_explain_message(i18n.tr("隐私模式下，AI 解读只允许连接本机模型。"),
+                                       retry=True)
+            return
+        message = str(result.get("error") or "").strip()
+        self._show_explain_message(
+            i18n.tr("解读失败：{v0}", v0=message) if message
+            else i18n.tr("解读失败，可以重试。"), retry=True)
+
+    def _copy_explanation(self) -> None:
+        text = self.explain_text.toPlainText()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
 
     def _toggle_evidence(self) -> None:
+        # #767: the switch always means "show me the inspector", and once the user
+        # has said so that choice is remembered across items and refreshes.
         if self.width() >= 1000:
-            self._inspector_collapsed = not self._inspector_collapsed
+            self._evidence_user_choice = not self._evidence_should_show()
+            self._inspector_collapsed = not bool(self._evidence_user_choice)
             self._apply_narrow_evidence(getattr(self, "_narrow_evidence", False))
         else:
             self._apply_narrow_evidence(not getattr(self, "_narrow_evidence", False))
@@ -1311,9 +1587,7 @@ class ReviewPanel(QWidget):
         self._narrow_evidence = bool(show_evidence)
         if self.width() >= 1000:
             self.workspace_area.setVisible(True)
-            self.evidence_area.setVisible(not self._inspector_collapsed)
-            self.evidence_toggle.setChecked(not self._inspector_collapsed)
-            self.evidence_toggle.setText(i18n.tr('证据'))
+            self._apply_evidence_visibility()
             return
         self.workspace_area.setVisible(not show_evidence)
         self.evidence_area.setVisible(show_evidence)
@@ -1501,7 +1775,8 @@ class ReviewPanel(QWidget):
         if item.get("term_card"):
             # 术语卡的重点是「哪些段还在用旧译法」，不是某一段的问题描述。
             self.item_body.setHtml(self._term_html(item))
-            self._set_evidence(self._evidence_html(item, _colon()))
+            _evidence, _rich = self._evidence_html(item, _colon())
+            self._set_evidence(_evidence, rich=_rich)
             self.audit_hint.setText("")
             self._sync_source()
             self._sync_buttons()
@@ -1535,7 +1810,8 @@ class ReviewPanel(QWidget):
         self.item_body.setHtml("".join(summary) + self._translation_html(item)
                                + "".join(details))
         # 证据检查器：术语参考 / 已记录决定 / 分组摘要；空则给说明，不留白。
-        self._set_evidence(self._evidence_html(item, sep))
+        _evidence, _rich = self._evidence_html(item, sep)
+        self._set_evidence(_evidence, rich=_rich)
         self.audit_hint.setText("")
         summary_a11y = _localized_finding_copy(item, "summary")
         self.item_body.setAccessibleDescription(
@@ -1549,12 +1825,33 @@ class ReviewPanel(QWidget):
         self._sync_buttons()
         self._sync_source()
 
-    def _set_evidence(self, html: str) -> None:
-        """An empty inspector remains discoverable but gives reading space back."""
+    def _set_evidence(self, html: str, *, rich: bool = True) -> None:
+        """An empty inspector remains discoverable but gives reading space back.
+
+        ``rich`` is False when the only content is the same short segment count
+        the item title already shows: then the rail costs ~25% of the window to
+        repeat one line (#767), so it folds away until the user opens it.
+        """
         populated = bool(html.strip())
         self.evidence_area.setMinimumWidth(280 if populated else 180)
         self.evidence_area.setMaximumWidth(320 if populated else 200)
         self.evidence_body.setHtml(html or f"<p>{_escape(i18n.tr('此项目没有额外证据。'))}</p>")
+        self._evidence_rich = bool(rich and populated)
+        self._apply_evidence_visibility()
+
+    def _evidence_should_show(self) -> bool:
+        """The user's own choice wins; otherwise follow the content."""
+        if self._evidence_user_choice is not None:
+            return bool(self._evidence_user_choice)
+        return bool(self._evidence_rich or (self._pdf_ok and not self._pdf_closed))
+
+    def _apply_evidence_visibility(self) -> None:
+        if not hasattr(self, "evidence_area") or self.width() < 1000:
+            return  # 窄窗由 _apply_narrow_evidence 的互斥逻辑负责
+        show = self._evidence_should_show()
+        self.evidence_area.setVisible(show)
+        self.evidence_toggle.setChecked(show)
+        self.evidence_toggle.setText(i18n.tr('证据'))
 
     # ================= 原页 =================
     def set_pdf_job(self, job_id: str, state: dict | None = None) -> None:

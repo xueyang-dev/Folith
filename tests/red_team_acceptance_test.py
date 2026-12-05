@@ -899,6 +899,13 @@ def test_external_evidence_attack_and_prompt_scan():
         if path == "folith/qt/support.py" and \
                 'X_URL = "https://x.com/xueyang2216"' in line:
             continue
+        # #489: reviewed, user-click-only official docs links for local model runtimes
+        # (Ollama / LM Studio) shown when the local service is not running; never
+        # sent into any model prompt or generated citation.
+        if path == "folith/local_models.py" and any(doc in line for doc in (
+                '"doc_url": "https://ollama.com/download"',
+                '"doc_url": "https://lmstudio.ai/docs"')):
+            continue
         # 界面静态多语言资源不包含任何模型 prompt
         if "folith/resources/locales/" in path:
             continue
@@ -934,7 +941,7 @@ def test_long_document_simulation_and_performance():
     tmp, old = _tmp_output_dir()
     old_llm = core.call_llm
     repo, evidence = core._job_repo, core._translation_evidence
-    old_save, old_read = repo.save_job_state_atomic, repo.read_shared_text
+    old_save, old_read = repo.save_job_state_atomic, repo.read_shared_bytes
     old_reconcile = evidence.reconcile_runtime_review_truth
     work = {}
 
@@ -947,11 +954,11 @@ def test_long_document_simulation_and_performance():
             work["snapshot_reads"] += 1
         return old_read(path)
 
-    def reconcile(state):
+    def reconcile(state, *args, **kwargs):
         work["reconciled_pair_slots"] += len(state.get("pairs") or [])
-        return old_reconcile(state)
+        return old_reconcile(state, *args, **kwargs)
 
-    repo.save_job_state_atomic, repo.read_shared_text = save, read
+    repo.save_job_state_atomic, repo.read_shared_bytes = save, read
     evidence.reconcile_runtime_review_truth = reconcile
     try:
         segs = _synthetic_segments(400)
@@ -1058,7 +1065,7 @@ def test_long_document_simulation_and_performance():
     finally:
         core.OUTPUT_DIR = old
         core.call_llm = old_llm
-        repo.save_job_state_atomic, repo.read_shared_text = old_save, old_read
+        repo.save_job_state_atomic, repo.read_shared_bytes = old_save, old_read
         evidence.reconcile_runtime_review_truth = old_reconcile
         shutil.rmtree(tmp, ignore_errors=True)
 

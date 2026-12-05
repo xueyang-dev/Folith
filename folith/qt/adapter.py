@@ -394,8 +394,11 @@ def pipeline_kwargs(config: EngineConfig, state: dict | None = None) -> dict:
     authority for the effective configuration of a task.
     """
     state = state if isinstance(state, dict) else {}
-    return _resolve_settings(settings_sources(config, state)).to_job_config() \
+    kwargs = _resolve_settings(settings_sources(config, state)).to_job_config() \
         .to_pipeline_kwargs()
+    from folith.model_connections import auxiliary_pipeline_kwargs
+    kwargs.update(auxiliary_pipeline_kwargs(config))
+    return kwargs
 
 
 # --------------------------------------------------------------- launch window
@@ -498,17 +501,23 @@ def start_job(
     Returns True when the worker started or was already running; raises
     :class:`AdapterError` with the concrete reason otherwise.
     """
+    from folith import privacy_mode
+    from . import i18n
+
     # Imported bilingual pairs cannot be passed through the translation pipeline,
     # which rebuilds batches without preserving their readonly flags or identities.
-    if "xliff" in load_state(job_id):
-        from . import i18n
+    state = load_state(job_id)
+    if "xliff" in state:
         raise AdapterError(i18n.tr("双语文件任务暂不支持启动或续跑整篇翻译。"))
     # Desktop pre-flight: the client refuses to start with an incomplete model
     # connection and says exactly what is missing (a desktop-dialog policy, not
     # part of the shared command).
     if problem := config.connection_problem():
         raise AdapterError(problem)
-    state = load_state(job_id)
+    if not state.get("p2_done"):
+        if blocked := privacy_mode.privacy_mode_blocks(
+                "translation", provider=config.provider, base_url=config.base_url):
+            raise AdapterError(i18n.tr_dynamic(blocked))
     saved_pipeline = state.get("pipeline_config") or {}
     requested = (state.get("ocr_backend_requested") or saved_pipeline.get("ocr_backend")
                  or state.get("ocr_backend") or config.ocr_backend)
@@ -634,7 +643,113 @@ def available_actions(job_id: str, state: dict | None = None) -> tuple[str, ...]
 
 
 def load_state(job_id: str) -> dict:
-    return core.load_job_state(job_id) or {}
+    state = core.load_job_state(job_id) or {}
+    if ((state.get("source_update_transaction") or {}).get("status") == "applying"
+            and not core._direct_execution_active(job_id)
+            and not core.is_job_worker_alive(job_id)):
+        try:
+            state = core.recover_source_update(job_id)
+        except RuntimeError as exc:
+            # Another process may still own the worker lock.
+            if "后台处理" not in str(exc):
+                raise
+    return state
+
+
+def prepare_source_update(job_id: str, path: str) -> dict:
+    """Read and align a new revision without changing the task."""
+    import hashlib
+    from pathlib import Path
+    from folith.source_update import create_source_update_plan
+
+    state = load_state(job_id)
+    if core.load_translation_drafts(job_id):
+        raise AdapterError("任务有未提交的草稿，请先保存或放弃所有草稿。")
+    if not state.get("p2_done") or not state.get("pairs"):
+        raise AdapterError("请先完成当前任务的翻译，再更新源文。")
+    new_path = Path(path)
+    old_suffix = Path(str(state.get("filename") or "")).suffix.lower()
+    if old_suffix not in {".txt", ".md", ".docx", ".epub"} or new_path.suffix.lower() != old_suffix:
+        raise AdapterError("请选择与当前任务相同格式的 TXT、Markdown、DOCX 或 EPUB 文件。")
+    data = new_path.read_bytes()
+    previous_source = core.load_source(job_id)
+    if not previous_source:
+        raise AdapterError("当前任务缺少源文件，无法创建安全快照。")
+    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(new_path.name, data)
+    if report.get("status") == "failed" or not paragraphs:
+        raise AdapterError(str(report.get("error") or "新源文件没有可翻译内容。"))
+    segments, segmentation = core.segment_source_paragraphs(paragraphs, state=state)
+    anchors = []
+    if old_suffix == ".docx":
+        from folith.docx_roundtrip import extract_roundtrip_units
+        units, _ = extract_roundtrip_units(data)
+        if [u.source_plain for u in units] != segments:
+            raise AdapterError("此 DOCX 的结构与任务分段不能安全对齐，请使用段落分段或重新导入。")
+        anchors = [u.source_anchor for u in units]
+    plan = create_source_update_plan(state, segments, anchors_v2=anchors or None, job_id=job_id)
+    return {"job_id": job_id, "filename": new_path.name, "bytes": data, "plan": plan,
+            "context": {"sha256": hashlib.sha256(data).hexdigest(),
+                        "previous_sha256": hashlib.sha256(previous_source).hexdigest(),
+                        "paragraphs": list(paragraphs), "segments": list(segments),
+                        "segmentation": segmentation, "report": report, "anchors": anchors}}
+
+
+def execute_source_update(job_id: str, payload: dict) -> dict:
+    if payload.get("job_id") != job_id:
+        raise AdapterError("变更计划不属于当前任务。")
+    return core.apply_source_update_plan(job_id, payload["plan"],
+        new_source_bytes=payload["bytes"], new_source_filename=payload["filename"],
+        source_context=payload["context"])
+
+
+@core._exclusive_job_execution(0)
+def translate_source_update(job_id: str, config: EngineConfig) -> dict:
+    """Generate and adopt only unprotected pending segments through candidates."""
+    problem = config.connection_problem()
+    if problem:
+        raise AdapterError(problem)
+    state = core.load_job_state(job_id) or {}
+    pairs = state.get("pairs") or []
+    indexes = [i for i, pair in enumerate(pairs) if pair.get("retranslation_required")
+               and not (pair.get("locked") or pair.get("reviewed") or
+                        pair.get("human_accepted") or pair.get("human_edited"))]
+    protected = sum(1 for pair in pairs if pair.get("retranslation_required")) - len(indexes)
+    if not indexes:
+        return {"changed": 0, "protected": protected}
+    previous = {str(item.get("candidate_id")) for item in state.get("translation_candidates") or []}
+    state, _ = core.retranslate_segments(
+        job_id, indexes, config.provider, config.api_key, config.model,
+        str(state.get("target_lang") or config.target_lang),
+        style_rules=config.style_rules or DEFAULT_STYLE_RULES,
+        glossary=state.get("glossary") or [], translator_base_url=config.translator_base_url())
+    from folith.translation_candidates import CANDIDATES_KEY
+    candidates = [str(item.get("candidate_id")) for item in state.get(CANDIDATES_KEY) or []
+                  if str(item.get("candidate_id")) not in previous
+                  and item.get("segment_index") in indexes and item.get("status") == "pending"]
+    adopted = core.adopt_translation_candidates(job_id, candidates, allow_protected=False)
+    resolved = len(adopted.get("committed") or [])
+    return {"changed": resolved, "protected": protected,
+            "skipped": len(indexes) - resolved}
+
+
+def unlock_source_update_segment(job_id: str, index: int) -> None:
+    def unlock(state):
+        pairs = state.get("pairs") or []
+        if not 0 <= index < len(pairs) or not pairs[index].get("retranslation_required"):
+            raise AdapterError("当前段落没有待处理的源文变更。")
+        if not pairs[index].get("locked"):
+            raise AdapterError("当前段落没有锁定。")
+        pairs[index]["locked"] = False
+    core.mutate_job_state(job_id, unlock)
+
+
+def load_workbench_state(job_id: str) -> dict:
+    """An isolated UI snapshot, leaving source layout on disk until needed."""
+    return core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+
+
+def migrate_layout_on_open(job_id: str) -> None:
+    core._job_repo.migrate_source_layout(job_id)
 
 
 
@@ -683,6 +798,8 @@ def _pair_status(pair: dict) -> str:
     """
     from . import i18n
 
+    if pair.get("readonly"):
+        return i18n.tr("已锁定")
     if pair.get("excluded"):
         return i18n.tr("已排除")
     if pair.get("human_edited"):
@@ -730,6 +847,7 @@ def segment_rows(job_id: str, state: dict | None = None) -> list[SegmentRow]:
                 reviewed=bool(pair.get("reviewed")),
                 human_edited=bool(pair.get("human_edited")),
                 excluded=bool(pair.get("excluded")),
+                readonly=bool(pair.get("readonly")),
                 has_draft=bool(draft),
                 draft_text=str(draft.get("text") or ""),
                 stale_draft=bool(draft) and bool(baseline)
@@ -1381,10 +1499,12 @@ def _segment_candidates(state: dict, index: int) -> list[dict]:
     pairs = state.get("pairs") or []
     if not (0 <= index < len(pairs)):
         return []
-    uid = core.segment_uid(pairs[index])
+    pair = pairs[index]
+    uid = core.segment_uid(pair)
     if not uid:
         return []
-    return _candidates.view_for_segment(state, uid)
+    return [_candidates.public_view(record, pair=pair) for record in
+            _candidates.records_for_uid(state, uid, pending_only=True)]
 
 
 def segment_candidates(job_id: str, index: int,
@@ -1392,6 +1512,35 @@ def segment_candidates(job_id: str, index: int,
     """这一段的待采用候选（工作台右栏用）。"""
     state = state if state is not None else load_state(job_id)
     return _segment_candidates(state, int(index))
+
+
+def segment_tm_candidates(job_id: str, index: int,
+                          state: dict | None = None) -> list[dict]:
+    """This segment's translation-memory suggestions, projected for the cards.
+
+    Delegates to :func:`folith.engine.tm_store.tm_candidates`; the engine
+    already owns exact/normalized/fuzzy scoring, provenance, context conflicts
+    and the scan budget, so this wrapper must not re-score anything.
+    """
+    from folith.engine import tm_store as _tm_store
+
+    state = state if state is not None else load_state(job_id)
+    pairs = state.get("pairs") or []
+    if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
+        return []
+    pair = pairs[index]
+    source = str(pair.get("source") or "")
+    target_lang = core.state_target_lang(state)
+    if not source.strip() or not target_lang:
+        return []
+    previous = (str(pairs[index - 1].get("source") or "")
+                if index > 0 and isinstance(pairs[index - 1], dict) else None)
+    following = (str(pairs[index + 1].get("source") or "")
+                 if index + 1 < len(pairs) and isinstance(pairs[index + 1], dict) else None)
+    tm = core.load_tm(core.tm_project_id(state))
+    return _tm_store.tm_candidates(
+        tm, source, target_lang,
+        previous_source=previous, next_source=following, limit=5)
 
 
 def pending_candidate_count(job_id: str, state: dict | None = None) -> int:
@@ -1472,6 +1621,70 @@ def review_segments(job_id: str, indexes: Sequence[int], config: EngineConfig,
     return {"state": state, "result": result}
 
 
+def _review_role_problem(config: EngineConfig, provider: str, key: str,
+                         model: str, base: str) -> str:
+    """Why this review runtime cannot be used, or "" when it can.
+
+    Resolved *after* the role is chosen, so an unusable main translation
+    connection cannot reject a working reviewer, and a reviewer that needs a key
+    cannot slip through on the strength of its base URL.  A local endpoint keeps
+    working without one (same rule as the rest of the app).
+    """
+    from folith.llm_transport import is_local_endpoint
+
+    from . import i18n
+
+    if not str(provider or "").strip() or not str(model or "").strip():
+        return i18n.tr("当前没有可用的审校连接，先到设置里配置审校模型。")
+    if config.needs_base_url(provider) and not str(base or "").strip():
+        return i18n.tr("审校连接缺少有效的接口地址。")
+    if not str(key or "").strip() and not is_local_endpoint(base):
+        return i18n.tr("审校模型缺少 API 密钥")
+    return ""
+
+
+def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
+                        cache=None, force: bool = False) -> dict:
+    """Read-only AI explanation of one review item (#525).
+
+    Goes through the **review** connection (#616's rule: the reviewer role, never
+    the translator), sends only the whitelisted packet, and returns a result the
+    panel renders.  Nothing here writes job state: no decision, no resolution.
+    """
+    from folith.qt import ai_explain
+
+    # Validate the connection that is actually used for the explanation — the
+    # review role — by that role's own provider rules (CX-78/CX-80).  Asking the
+    # whole EngineConfig would report the main translation's problems, and
+    # accepting `key or base` would let a key-missing OpenAI reviewer through.
+    provider, key, model, base = review_role.manual_review_runtime(config, core)
+    problem = _review_role_problem(config, provider, key, model, base)
+    if problem:
+        raise AdapterError(problem)
+    state = core.load_job_state(job_id) or {}
+    packet = ai_explain.build_packet(
+        item,
+        state=state,
+        surrounding=None,          # a single item only: never other segments (#525 item 3)
+        # ``state["glossary"]`` is a list of entries; ``glossary_frozen`` is the
+        # dict form.  The earlier ``.get("entries")`` never matched, so the
+        # model never saw the glossary at all (CX-78 non-blocking item 1).
+        glossary=(state.get("glossary") if isinstance(
+            state.get("glossary"), list) else None),
+        tm=None,
+        entities=None,
+        prior_decisions=None,
+    )
+    identity = ai_explain.cache_key(job_id, packet,
+                                    connection=f"{provider}|{model}|{base or ''}")
+    if force and cache is not None:
+        # "Retry" means ask again: a cached answer would make the button a no-op.
+        cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
+    return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
+                              provider=provider, api_key=key, model=model,
+                              base_url=base or "")
+
+
 def _rough_tokens(text: str) -> int:
     """Local token guess: ~1 token per CJK character, ~1 per 4 other characters."""
     cjk = sum(1 for ch in text
@@ -1480,7 +1693,7 @@ def _rough_tokens(text: str) -> int:
     return cjk + (len(text) - cjk + 3) // 4
 
 
-def review_cost_estimate(state: dict, indexes: Sequence[int]) -> dict:
+def review_cost_estimate(state: dict, indexes: Sequence[int], *, is_local: bool = False) -> dict:
     """Rough size of a manual review of ``indexes``; computed locally, no model call.
 
     The reviewer reads source + target of every segment, so the estimate is the
@@ -1497,7 +1710,10 @@ def review_cost_estimate(state: dict, indexes: Sequence[int]) -> dict:
         segments += 1
         tokens += _rough_tokens(str(pair.get("source") or "")) \
             + _rough_tokens(str(pair.get("target") or ""))
-    return {"segments": segments, "tokens": tokens}
+    result = {"segments": segments, "tokens": tokens}
+    if is_local:
+        result.update({"local": True, "cost_usd": 0.0})
+    return result
 
 
 def findings(job_id: str, state: dict | None = None) -> list[dict]:
@@ -1530,7 +1746,18 @@ def _term_in(term: str, text: str) -> bool:
     return term_matches(str(term or ''), str(text or ''))
 
 
-def segment_terms(state: dict, index: int) -> list[dict]:
+def segment_glossary(state: dict):
+    """Share the compiled matcher across selections in one glossary revision."""
+    from folith.terminology import compiled_glossary
+
+    entries = [entry for entry in _glossary_entries(state) if entry.get("status") != "rejected"]
+    matcher = compiled_glossary(
+        entries, extra_sources=(str(term) for entry in entries
+                                for term in (entry.get("forbidden") or ()) if term))
+    return entries, matcher
+
+
+def segment_terms(state: dict, index: int, *, glossary=None) -> list[dict]:
     """本段相关的术语：附在这一段上的 + 原文里出现的（翻译之后新加的术语也算）。
 
     每条：``source`` / ``target``（首选译名）/ ``forbidden_hits``（译文里出现的
@@ -1545,12 +1772,12 @@ def segment_terms(state: dict, index: int) -> list[dict]:
     attached = {str(item) for item in pair.get("glossary_entry_ids") or []}
     rows: list[tuple[int, int, dict]] = []
     from folith.terminology import entry_matches, source_forms
-    for entry in _glossary_entries(state):
-        if str(entry.get("status") or "") == "rejected":
-            continue
+    entries, matcher = glossary if glossary is not None else segment_glossary(state)
+    for entry in entries:
         term = str(entry.get("source") or "")
         hit = str(entry.get("id") or "") in attached
-        if not (hit or entry_matches(entry, source)):
+        matches_source = entry_matches(entry, source, matcher)
+        if not (hit or matches_source):
             continue
         preferred = str(entry.get("preferred") or entry.get("target") or "")
         forbidden = [str(item) for item in entry.get("forbidden") or [] if str(item or "")]
@@ -1560,11 +1787,11 @@ def segment_terms(state: dict, index: int) -> list[dict]:
             "source_aliases": source_forms(entry)[1:],
             "status": str(entry.get("status") or ""),
             "forbidden": forbidden,
-            "forbidden_hits": [item for item in forbidden if _term_in(item, target)],
+            "forbidden_hits": [item for item in forbidden if matcher.matches(item, target)],
             # 原文出现了术语、译文已经有了，却没有用首选译名（可能是同义写法，也可能是漏改）。
             "missing_preferred": bool(target.strip() and preferred and preferred != "—"
-                                      and entry_matches(entry, source)
-                                      and not _term_in(preferred, target)),
+                                      and matches_source
+                                      and not matcher.matches(preferred, target)),
         }))
     rows.sort(key=lambda item: (item[0], item[1]))
     return [row for _rank, _position, row in rows[:SEGMENT_TERM_LIMIT]]
@@ -1604,7 +1831,8 @@ def segment_context(state: dict, index: int) -> dict:
     return {"previous": neighbour(-1), "next": neighbour(1)}
 
 
-def segment_decisions(state: dict, index: int) -> list[dict]:
+def segment_decisions(state: dict, index: int, *,
+                      findings=None, source_quality_blocked: bool | None = None) -> list[dict]:
     """本段的翻译决策痕迹（最多 3 条，本地规则，不调用模型）。
 
     与 Streamlit 检查器同一套（:mod:`folith.translation_decisions`）：是中性观察，
@@ -1616,15 +1844,18 @@ def segment_decisions(state: dict, index: int) -> list[dict]:
     if not 0 <= index < len(pairs):
         return []
     pair = pairs[index] or {}
-    findings = [item for item in state.get("findings") or []
-                if isinstance(item, dict) and item.get("segment_index") == index
-                and not item.get("resolved")]
-    blocked = any(isinstance(item, dict) and item.get("segment_index") == index
-                  for item in ((state.get("source_quality_gate") or {}).get("flags") or []))
+    if findings is None:
+        findings = [item for item in state.get("findings") or []
+                    if isinstance(item, dict) and item.get("segment_index") == index]
+    findings = [item for item in findings if not item.get("resolved")]
+    if source_quality_blocked is None:
+        source_quality_blocked = any(
+            isinstance(item, dict) and item.get("segment_index") == index
+            for item in ((state.get("source_quality_gate") or {}).get("flags") or []))
     try:
         heuristic = _decisions.detect_translation_decisions(
             pair.get("source"), pair.get("target"), index,
-            qa_findings=findings, source_quality_blocked=blocked)
+            qa_findings=findings, source_quality_blocked=source_quality_blocked)
         cached = _decisions.cached_analysis(pair, pair.get("source"), pair.get("target"))
         merged = _decisions.merge_decisions(
             heuristic, (cached or {}).get("decisions") or [], findings)
@@ -2142,7 +2373,12 @@ def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
         text = str(paras[index] or "")
     if not text:
         return {"page": None, "rects": [], "hint": "这一段没有原文，无法定位。"}
-    locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
+    from folith.storage.cold_state import ColdStateError
+
+    try:
+        locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
+    except ColdStateError as exc:
+        return {"page": None, "rects": [], "hint": str(exc)}
     current = next((loc for loc in locations if loc[0] == current_page), None)
     page, rects = current or pdf_preview.get_cached_segment_location(
         job_id, index, text, start_page_hint=current_page)
@@ -2649,7 +2885,8 @@ def activity_events(job_id: str, limit: int = 200) -> list[dict]:
 
 
 def workbench_models(job_id: str, state: dict, *,
-                     count_occurrences: bool = False) -> dict:
+                     count_occurrences: bool = False,
+                     rows: list[SegmentRow] | None = None) -> dict:
     """The derived, read-only projections the workbench renders.
 
     Every one of these walks the whole document: the word count, the follow-up
@@ -2671,8 +2908,8 @@ def workbench_models(job_id: str, state: dict, *,
     """
     from folith import word_count as _word_count
 
-    rows = segment_rows(job_id, state)
-    models: dict = {"rows": rows}
+    rows = segment_rows(job_id, state) if rows is None else rows
+    models: dict = {"rows": rows, "activity_signature": activity_signature(job_id)}
     for name, build in (
             ("word_count", lambda: _word_count.document_count(rows)),
             ("runtime", lambda: runtime_view(job_id, state)),
@@ -4670,29 +4907,30 @@ def deliver(job_id: str, config: EngineConfig, *, note: str = "",
             "renderer_notes": renderer_notes}
 
 
-def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
-    """翻译完成后还能补生成、但这份任务还没选的交付文件（「交付」页的补生成）。
-
-    只列翻译与资产两组：它们都由已保存的译文渲染，不需要重新翻译。研究类产物
-    依赖整次运行，不在这里出现；"标记术语与翻译难点"跟随任务的标注开关，也不列。
-    """
-    state = state if state is not None else load_state(job_id)
-    configured = (state or {}).get("delivery_config")
-    if not state or not state.get("p2_done") or not isinstance(configured, dict) \
-            or not configured:
-        return []
-    current = core.normalize_delivery_config(configured)
+def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
+    """Saved choices and formats that can be added using the existing translation."""
+    configured = state.get("delivery_config")
+    if not state.get("p2_done") or not isinstance(configured, dict) or not configured:
+        return None
+    current = core.normalize_delivery_config(
+        configured, enable_report=state.get("report_enabled", False),
+        enable_annotate=state.get("enable_annotate", False))
+    filename = state.get("filename", "")
+    source = core.load_source(job_id)
+    is_pdf = core.original_layout_pdf_applicable(filename, source)
+    is_docx = core.original_format_docx_applicable(filename, source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        core.original_layout_pdf_applicable(state.get("filename", ""),
-                                            core.load_source(job_id)),
-        core.original_format_docx_applicable(state.get("filename", ""),
-                                             core.load_source(job_id)))
-    return [{"key": str(item["key"]), "title": str(item["title"]),
-             "format": str(item.get("format") or ""),
-             "detail": str(item.get("detail") or "")}
-            for item in items
-            if not item.get("nested") and not current.get(str(item["key"]))]
+        is_pdf, is_docx)
+    offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
+               for item in items if not item.get("nested") and not current.get(item["key"])]
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+
+
+def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
+    """Files that can be added without changing what was already selected."""
+    view = delivery_supplement_view(job_id, state if state is not None else load_state(job_id) or {})
+    return view["offered"] if view else []
 
 
 def add_delivery_outputs(job_id: str, keys: list[str], config: EngineConfig) -> dict:
@@ -5124,6 +5362,12 @@ def job_is_active(job_id: str) -> bool:
         return bool(core.job_is_active(job_id))
     except Exception:
         return False
+
+
+def job_name_for_delete(job_id: str) -> str:
+    """Resolve a confirmation label using the same summary as the task library."""
+    summary = _read_models.get_job(job_id)
+    return (summary.filename if summary else "") or job_id
 
 
 def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
@@ -5830,8 +6074,10 @@ def _cost_report_group(report: dict):
     if len(models) > 1:
         for entry in models:
             rows.append((f"模型 · {entry.get('label')}", _cost_usage_text(entry)))
-    # No price table exists in this repository: tokens and calls only, never USD.
-    rows.append(("金额", "未计算：仓库内没有该服务商的价目表，只报 token 与调用次数。"))
+    if (report.get("pricing") or {}).get("local"):
+        rows.append(("金额", "本地（0 费用）"))
+    else:
+        rows.append(("金额", "未计算：仓库内没有该服务商的价目表，只报 token 与调用次数。"))
     return {"title": "成本",
             "rows": [(label, value) for label, value in rows
                      if value not in (None, "", [])]}
@@ -5894,13 +6140,17 @@ def task_details(config: EngineConfig, job_id: str,
     ])
     reviewer = state.get("reviewer_config") or {}
     translator = state.get("translator_config") or {}
-    engine = group("模型", [
+    from folith import privacy_mode as _privacy_mode
+    engine_rows = [
         ("翻译", " · ".join(str(item) for item in (
             translator.get("provider") or state.get("provider"),
             translator.get("model") or state.get("model")) if item)),
         ("审校", " · ".join(str(item) for item in (
             reviewer.get("provider"), reviewer.get("model")) if item) or "与翻译相同"),
-    ])
+    ]
+    if _privacy_mode.evaluate_job_fully_local(state):
+        engine_rows.append(("隐私模式", "fully local（全程仅本机）"))
+    engine = group("模型", engine_rows)
     ocr = setup.get("ocr") or {}
     cleanup = state.get("source_cleanup") or {}
     gate = state.get("source_quality_gate") or {}
@@ -5947,7 +6197,7 @@ def task_setup_view(config: EngineConfig, job_id: str,
         preset = config.default_translation_mode if config.default_translation_mode in (
             "快速", "标准", "学术增强") else "标准"
         strategy = dict(_task_setup.STRATEGY_PRESETS[preset])
-        delivery = dict(_task_setup.DELIVERY_PRESET_CONFIGS["standard"])
+        delivery = dict(_task_setup.default_new_task_delivery())
     else:
         strategy = {
             "auto_term": bool(_pick(state, "auto_term", config.auto_term)),
@@ -5955,6 +6205,9 @@ def task_setup_view(config: EngineConfig, job_id: str,
             "enable_understanding": bool(_pick(
                 state, "enable_understanding", config.enable_understanding)),
             "enable_review": bool(_pick(state, "enable_review", config.enable_review)),
+            # #650: only an explicitly recorded "always" turns the switch on; an
+            # old task (no recorded mode) opens with it off.
+            "full_review": str(state.get("review_mode") or "").lower() == "always",
             "strict_terminology_governance": bool(_pick(
                 state, "strict_terminology_governance", False)),
             "segmentation_mode": str(_pick(
@@ -5972,6 +6225,9 @@ def task_setup_view(config: EngineConfig, job_id: str,
         "job_id": job_id,
         "filename": filename,
         "started": started,
+        # #759: the panel needs to know a task is brand new so a remembered
+        # delivery selection can seed it (a started task keeps its saved config).
+        "pending": pending,
         "is_pdf": filename.lower().endswith(".pdf"),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),
@@ -6017,6 +6273,12 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
         "use_tm": bool(strategy.get("use_tm")),
         "enable_understanding": bool(strategy.get("enable_understanding")),
         "enable_review": bool(strategy.get("enable_review")),
+        # #650: the switch is a routing decision, so it is saved as one.  With
+        # the review pass off (or the switch off) the task routes by risk, which
+        # is exactly what an unset task did before the switch existed.
+        "review_mode": ("always" if (strategy.get("enable_review")
+                                     and strategy.get("full_review"))
+                        else "risk_selective"),
         "strict_terminology_governance": bool(
             strategy.get("strict_terminology_governance")),
         "segmentation_mode": str(strategy.get("segmentation_mode") or "sentence"),
@@ -6136,7 +6398,10 @@ def _paragraph_estimate(strategy: dict, segments: int, chars: int) -> dict:
         tokens += feedback * _EST_PARAGRAPH_FEEDBACK_TOKENS_PER_CALL
     review = 0.0
     if strategy.get("enable_review"):
-        review = batches * _EST_PARAGRAPH_REVIEW_SHARE
+        # #650: "every batch reviewed" turns the risk-routed share into all of
+        # them, so the estimate the panel shows moves with the toggle.
+        share = 1.0 if strategy.get("full_review") else _EST_PARAGRAPH_REVIEW_SHARE
+        review = batches * share
         tokens += review * _EST_PARAGRAPH_REVIEW_TOKENS_PER_CALL
     concurrency = max(1, int(strategy.get("translation_concurrency") or 4))
     seconds = (translation * _EST_SECONDS["translation"] + review * _EST_SECONDS["review"]
@@ -6173,7 +6438,8 @@ def strategy_estimate(strategy: dict, segments: int, chars: int) -> dict:
         tokens += feedback * _EST_FEEDBACK_TOKENS_PER_CALL
     review = 0.0
     if strategy.get("enable_review"):
-        review = translation * _EST_REVIEW_CALLS_PER_TRANSLATION
+        review = translation * (1.0 if strategy.get("full_review")
+                                else _EST_REVIEW_CALLS_PER_TRANSLATION)
         tokens += chars * _EST_REVIEW_PER_CHAR
     concurrency = max(1, int(strategy.get("translation_concurrency") or 4))
     seconds = (translation * _EST_SECONDS["translation"] + review * _EST_SECONDS["review"]
@@ -6271,7 +6537,8 @@ def source_size(job_id: str) -> dict:
     return _size_after_plan(state, raw_result)
 
 
-def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
+def strategy_estimates(size: dict, batch_strategy: str | None = None, *,
+                       is_local: bool = False) -> dict:
     """三种预设在这份原文上的预估（键为预设的内部键）。
 
     ``batch_strategy`` 是任务已经记录的组批方式（``"sentence"`` / ``"paragraph"``）；
@@ -6280,9 +6547,28 @@ def strategy_estimates(size: dict, batch_strategy: str | None = None) -> dict:
     if not size:
         return {}
     extra = {"batch_strategy": batch_strategy} if batch_strategy else {}
-    return {key: strategy_estimate(dict(config, **extra),
-                                   size.get("segments", 0), size.get("chars", 0))
-            for key, config in _task_setup.STRATEGY_PRESETS.items()}
+    out = {key: strategy_estimate(dict(config, **extra),
+                                  size.get("segments", 0), size.get("chars", 0))
+           for key, config in _task_setup.STRATEGY_PRESETS.items()}
+    if is_local:
+        for item in out.values():
+            item.update({"local": True, "cost_usd": 0.0})
+    return out
+
+
+def delivery_output_choices() -> dict:
+    """Shared catalogue for the two desktop output selectors."""
+    return {
+        "delivery_presets": [
+            {"key": key, "label": str(value["label"]),
+             "description": str(value["description"])}
+            for key, value in _task_setup.DELIVERY_PRESETS.items()],
+        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
+        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
+        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        "delivery_preset_configs": {
+            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
+    }
 
 
 def setup_choices() -> dict:
@@ -6300,16 +6586,8 @@ def setup_choices() -> dict:
              "label": _task_setup.BATCH_PROFILE_LABELS.get(key, key),
              "hint": str(value.get("hint") or "")}
             for key, value in _task_setup.BATCH_PROFILES.items()],
-        "delivery_presets": [
-            {"key": key, "label": str(value["label"]),
-             "description": str(value["description"])}
-            for key, value in _task_setup.DELIVERY_PRESETS.items()],
-        "translation_items": [dict(item) for item in _task_setup.DELIVERY_TRANSLATION_ITEMS],
-        "asset_items": [dict(item) for item in _task_setup.DELIVERY_ASSET_ITEMS],
-        "research_items": [dict(item) for item in _task_setup.DELIVERY_RESEARCH_ITEMS],
+        **delivery_output_choices(),
         "research_strategy_presets": sorted(_task_setup.RESEARCH_STRATEGY_PRESETS),
-        "delivery_preset_configs": {
-            key: dict(value) for key, value in _task_setup.DELIVERY_PRESET_CONFIGS.items()},
         "default_delivery": _task_setup.default_delivery_config(),
         "stemming_unit_options": [("按句", "sentence"), ("按段", "paragraph")],
         "ocr_languages": ocr_language_choices(),

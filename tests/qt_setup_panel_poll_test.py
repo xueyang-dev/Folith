@@ -136,40 +136,21 @@ def test_delivery_box_survives_preloaded_poll(client):
 # 测试 2：用户翻动「完整交付」预设后，轮询不覆盖
 # ---------------------------------------------------------------------------
 
-def test_delivery_preset_survives_preloaded_poll(client):
-    """用户选了「完整交付」预设后，轮询不应把面板的交付状态还原。"""
-    job_id = _import_job(client)
-    panel = _open_setup_panel(client, job_id)
+def test_delivery_edits_survive_preloaded_poll(request):
+    """#759: matrix edits survive a polling refresh (poll never overwrites them)."""
+    env = request.getfixturevalue("client")
+    job_id = _import_job(env)
+    panel = _open_setup_panel(env, job_id)
 
-    choices = panel._choices
-    presets = choices.get("delivery_presets") or []
-    preset_configs = choices.get("delivery_preset_configs") or {}
-
-    # 找一个非"custom"的预设
-    non_custom = [p for p in presets if str(p.get("key") or "") != "custom"]
-    if not non_custom:
-        pytest.skip("没有非 custom 的交付预设可用")
-
-    preset_key = str(non_custom[0]["key"])
-    preset_config = preset_configs.get(preset_key) or {}
-    if not preset_config:
-        pytest.skip(f"预设 '{preset_key}' 没有配置数据")
-
-    # 模拟用户点击预设按钮（通过直接调用 handler，因为 SegmentedControl
-    # 在 offscreen 测试里可能没渲染按钮）
-    panel._on_delivery_preset(preset_key)
-    client["app"].processEvents()
-
+    target = panel._delivery_boxes["deliver_pdf"]
+    target.setChecked(not target.isChecked())
+    env["app"].processEvents()
     assert "delivery" in panel._dirty, \
-        "选择交付预设后 _dirty 应包含 'delivery'"
+        "勾选交付项后 _dirty 应包含 'delivery'"
 
-    # 记录选完预设后的某个交付框状态
     snapshot = {k: box.isChecked() for k, box in panel._delivery_boxes.items()}
+    _simulate_poll(env)
 
-    # 模拟轮询
-    _simulate_poll(client)
-
-    # 验证全部交付框保持
     for k, expected in snapshot.items():
         actual = panel._delivery_boxes[k].isChecked()
         assert actual == expected, (
@@ -272,3 +253,9 @@ def test_opening_job_always_loads_saved_values(client):
         pytest.skip("当前 delivery_boxes 里没有 deliver_pdf 开关")
     assert pdf_box.isChecked(), \
         "打开任务后面板应回填已保存的 deliver_pdf=True"
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_settings(tmp_path, monkeypatch):
+    """CX-93: a pending task seeds delivery from client preferences — keep that
+    out of the developer's real QSettings."""
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))

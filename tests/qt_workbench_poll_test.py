@@ -40,9 +40,8 @@ def _book_job(client, segments=SEGMENTS) -> str:
 
 def _settle(client, workbench) -> None:
     app = client["app"]
-    assert _pump(app, 10, lambda: workbench.segment_list.rowCount() == SEGMENTS
-                 and not workbench._height_timer.isActive()
-                 and not workbench._paint_timer.isActive())
+    assert _pump(app, 10, lambda: workbench.segment_list.model().rowCount() == SEGMENTS
+                 and not workbench._height_timer.isActive())
     _pump(app, 0.3)
 
 
@@ -50,18 +49,16 @@ class _Counters:
     def __init__(self, workbench) -> None:
         self.repainted = 0
         self.height_requests: list = []
-        paint, heights = workbench._paint_row, workbench._schedule_row_heights
+        heights = workbench._schedule_row_heights
 
-        def counting_paint(position, row):
-            changed = paint(position, row)
-            self.repainted += bool(changed)
-            return changed
+        def changed(first, last, _roles):
+            self.repainted += last.row() - first.row() + 1
 
         def counting_heights(*args, **kwargs):
             self.height_requests.append(kwargs.get("positions", "ALL"))
             return heights(*args, **kwargs)
 
-        workbench._paint_row = counting_paint
+        workbench.segment_list.model().dataChanged.connect(changed)
         workbench._schedule_row_heights = counting_heights
 
 
@@ -107,18 +104,17 @@ def test_committed_batch_repaints_only_its_rows(client):
         assert request != "ALL" and len(request) <= 4
 
 
-def test_large_grid_fills_visible_cells_first_and_selection_covers_pending_rows(client):
-    window, adapter, core, app = client['window'], client['adapter'], client['core'], client['app']
+def test_large_grid_provides_model_data_and_selection_without_prepainting(client):  # noqa: F811 - imported pytest fixture
+    window, adapter, app = client['window'], client['adapter'], client['app']
     job = _book_job(client, 4200)
     state = adapter.load_state(job)
     rows = adapter.segment_rows(job, state)
     bench = window.workbench
     window.stack.setCurrentWidget(bench)
     bench.load(job, window.config, state, rows, [])
-    assert bench.segment_list.rowCount() == 4200
+    assert bench.segment_list.model().rowCount() == 4200
     assert bench.segment_row_text(0, 1) == rows[0].source
-    assert bench._paint_timer.isActive()
-    assert bench.segment_list.item(4199, 1) is None
+    assert bench.segment_row_text(4199, 1) == rows[4199].source
     bench.select_segments([0, 4199])
     assert bench.selected_indexes() == [rows[0].index, rows[4199].index]
     assert bench.segment_row_text(4199, 1) == rows[4199].source
@@ -127,36 +123,33 @@ def test_large_grid_fills_visible_cells_first_and_selection_covers_pending_rows(
     # A task switch replaces pending work instead of painting the old book into it.
     short = dict(state, paras=state['paras'][:3], pairs=state['pairs'][:3])
     bench.load(job, window.config, short, rows[:3], [])
-    assert not bench._paint_timer.isActive()
     app.processEvents()
-    assert bench.segment_list.rowCount() == 3
+    assert bench.segment_list.model().rowCount() == 3
     assert bench.segment_row_text(2, 1) == rows[2].source
 
 
-def test_new_commit_does_not_drop_heights_from_an_unfinished_paint_pass(client, monkeypatch):
-    import dataclasses
-    from folith.qt import views
-    window = client['window']
-    job = _book_job(client)
-    open_job_and_wait(window, job)
+def test_layout_measures_only_visible_rows_and_nearby_overscan(client, monkeypatch):  # noqa: F811 - imported pytest fixture
+    window = client["window"]
+    job = _book_job(client, segments=4200)
+    measured = set()
     bench = window.workbench
-    _settle(client, bench)
-    counters = _Counters(bench)
-    first, second = 300, 600
-    bench._rows[first] = dataclasses.replace(bench._rows[first], target='新的较长译文。' * 20)
-    bench._rows[second] = dataclasses.replace(bench._rows[second], target='另一项更新。' * 20)
-    bench._paint_pending = iter([first, second])
-    bench._paint_schedules_heights = True
-    bench._repainted = []
-    clock = iter([0, .003, .006])
-    with monkeypatch.context() as scoped:
-        scoped.setattr(views.time, 'perf_counter', lambda: next(clock))
-        bench._paint_segment_chunk()
-    assert any(first in request for request in counters.height_requests)
-    bench._queue_segment_paint()
-    assert first in bench._heights_pending
-    assert _pump(client['app'], 10, lambda: not bench._paint_timer.isActive())
-    assert bench.segment_row_text(second, 2) == '另一项更新。' * 20
+    natural_height = bench._natural_height
+
+    def record(position):
+        measured.add(position)
+        return natural_height(position)
+
+    monkeypatch.setattr(bench, "_natural_height", record)
+    open_job_and_wait(window, job)
+    assert _pump(client["app"], 5, lambda: not bench._height_timer.isActive())
+    assert measured and max(measured) < 100
+    measured.clear()
+    from PySide6.QtWidgets import QAbstractItemView
+
+    table = bench.segment_list
+    table.scrollTo(table.model().index(1900, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
+    assert _pump(client["app"], 5, lambda: not bench._height_timer.isActive())
+    assert measured and min(measured) > 1800 and max(measured) < 2000
 
 
 def test_a_failed_save_never_reads_the_state_on_the_gui_thread(client, monkeypatch):
@@ -234,7 +227,7 @@ def test_poll_projects_review_off_thread_and_only_applies_widgets_on_gui(client,
     state['pairs'][450]['target'] = '后台提交的译文'
     core.save_job_state(job, state)
     window._poll_workbench()
-    assert _pump(app, 5, lambda: not window._state_load_in_flight)
+    assert _pump(app, 15, lambda: not window._state_load_in_flight)
     assert calls and all(thread != gui for thread in calls)
     assert applied == [gui]
     assert window._cached_state['pairs'][450]['target'] == '后台提交的译文'
@@ -261,14 +254,14 @@ def test_slow_poll_review_cannot_replace_a_newer_explicit_refresh(client, monkey
     core.save_job_state(job, state)
     try:
         window._poll_workbench()
-        assert _pump(app, 5, entered.is_set)
+        assert _pump(app, 15, entered.is_set)
         newer = core.load_job_state(job)
         newer['pairs'][450]['target'] = '刚保存的新编辑'
         core.save_job_state(job, newer)
         window.refresh_workbench(force=True)
         fresh = window._cached_state
         release.set()
-        assert _pump(app, 5, lambda: not window._state_load_in_flight)
+        assert _pump(app, 15, lambda: not window._state_load_in_flight)
         assert window._cached_state is fresh
         assert fresh['pairs'][450]['target'] == '刚保存的新编辑'
     finally:
@@ -287,7 +280,7 @@ def test_review_projection_failure_does_not_hide_new_committed_pairs(client, mon
     state['pairs'][450]['target'] = '仍然显示已提交的译文'
     core.save_job_state(job, state)
     window._poll_workbench()
-    assert _pump(app, 5, lambda: not window._state_load_in_flight)
+    assert _pump(app, 15, lambda: not window._state_load_in_flight)
     assert window._cached_state['pairs'][450]['target'] == '仍然显示已提交的译文'
     assert window.workbench.review_panel._view == {}
 

@@ -167,6 +167,17 @@ jobs:
           cache: pip
       - name: Install test dependencies
         run: python -m pip install ".[test]" PySide6==6.11.2
+      # Same environment as Main Full Regression: without this the offscreen
+      # backend has no font database and the review-panel width assertions see
+      # a wide fallback font. The gate itself is unchanged; this only gives the
+      # test the same fonts the full Windows run uses.
+      - name: Configure fonts for the Qt offscreen backend
+        shell: pwsh
+        run: |
+          $fontDir = Join-Path $env:SystemRoot 'Fonts'
+          "QT_QPA_FONTDIR=$fontDir" >> $env:GITHUB_ENV
+          $env:QT_QPA_FONTDIR = $fontDir
+          python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); assert QFontDatabase.families(), 'Qt offscreen found no fonts'"
       - name: Run the risk tests this change touches
         # 只跑与改动相交的风险测试（ci_changes.py 的 risk_tests）；没有映射时是
         # 一个约 3 分钟的固定冒烟集。17 分钟的全风险集只在 main 的 Windows 全量里跑。

@@ -157,7 +157,7 @@ def test_directory_loss_recovery_keeps_the_snapshot_generation():
 
 def test_repeated_local_saves_do_not_reparse_the_snapshot(monkeypatch):
     state = _seed()
-    original = repo.read_shared_text
+    original = repo.read_shared_bytes
     reads = []
 
     def read(path):
@@ -165,7 +165,7 @@ def test_repeated_local_saves_do_not_reparse_the_snapshot(monkeypatch):
             reads.append(path)
         return original(path)
 
-    monkeypatch.setattr(repo, "read_shared_text", read)
+    monkeypatch.setattr(repo, "read_shared_bytes", read)
     for value in ("A", "B", "C"):
         state["theory"] = value
         core.save_job_state("revision", state)

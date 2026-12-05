@@ -14,6 +14,7 @@ about the machine it ran on.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -40,3 +41,33 @@ def settings() -> QSettings:
     path = base / ORGANIZATION / f"{APPLICATION}.ini"
     path.parent.mkdir(parents=True, exist_ok=True)
     return QSettings(str(path), QSettings.Format.IniFormat)
+
+
+#: Client preference: the delivery outputs picked last time (#759).  It is a
+#: preference, not task data: a new task starts from it, an old task keeps its
+#: own saved ``delivery_config``.
+DELIVERY_SELECTION_KEY = "delivery/last_selection"
+
+
+def delivery_selection() -> list[str] | None:
+    """Keys the user picked last time, or ``None`` when nothing was recorded."""
+    raw = settings().value(DELIVERY_SELECTION_KEY, "")
+    if not raw:
+        return None
+    try:
+        keys = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(keys, list):
+        return None
+    return [str(key) for key in keys if str(key)]
+
+
+def set_delivery_selection(keys) -> None:
+    """Remember this selection for the next new task (empty selection keeps the old)."""
+    values = sorted({str(key) for key in keys or [] if str(key)})
+    if not values:
+        return
+    store = settings()
+    store.setValue(DELIVERY_SELECTION_KEY, json.dumps(values))
+    store.sync()
