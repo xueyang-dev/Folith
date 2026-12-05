@@ -13,12 +13,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QVBoxLayout, QWidget, QProgressBar,
-    QPlainTextEdit, QSizePolicy,
+    QPlainTextEdit, QSizePolicy, QToolButton,
 )
 
 from . import connection_status
@@ -316,13 +316,13 @@ class StoragePage(QWidget):
 
 # =============================================================================
 class AboutPage(QWidget):
-    """关于：身份、链接、报告问题、检查更新、诊断信息。"""
+    """关于：品牌与更新、链接磁贴、诊断信息、开源注脚（#783 重做，替代 #519 核心目标）。"""
 
     diagnosticsRequested = Signal()
 
     def __init__(self, runner, parent: QWidget | None = None, *, updater=None) -> None:
         super().__init__(parent)
-        from .dialogs import _panel, _set_status
+        from .dialogs import _set_status
 
         self.runner = runner
         self._set_status = _set_status
@@ -333,97 +333,232 @@ class AboutPage(QWidget):
             updater = UpdateController(runner, cache_dir=Path(QStandardPaths.writableLocation(
                 QStandardPaths.StandardLocation.CacheLocation)) / "updates", parent=self)
         self.updater = updater
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
-        layout.setSpacing(theme_module.SPACE["sm"])
 
         from . import branding
-        from . import components
-        from .dialogs import _setting_row
+        from .dialogs import _setting_row    # noqa: F401 - kept for other pages' imports
 
-        # 品牌一行：图标 + 字标名称 + 版本（阶段 1 画布）。
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, theme_module.SPACE["lg"], 0, 0)
+        layout.setSpacing(theme_module.SPACE["md"])
+
+        # ---- 1. 顶部品牌与更新卡 -------------------------------------------------
+        hero = QFrame()
+        hero.setObjectName("aboutHero")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["md"],
+                                       theme_module.SPACE["md"], theme_module.SPACE["md"])
+        hero_layout.setSpacing(theme_module.SPACE["sm"])
+        top = QHBoxLayout()
+        hero_layout.addLayout(top)          # attach before filling
+        top.setSpacing(theme_module.SPACE["md"])
+
         logo = QLabel()
-        logo.setPixmap(branding.app_icon().pixmap(QSize(48, 48)))
+        logo.setPixmap(branding.app_icon().pixmap(QSize(56, 56)))
+        logo.setFixedSize(QSize(56, 56))
+        logo.setAccessibleName(i18n.tr('Folith 应用图标'))
+        top.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
+
+        identity = QVBoxLayout()
+        top.addLayout(identity, 1)
+        identity.setSpacing(theme_module.SPACE["xxs"])
+
+        name_row = QHBoxLayout()
+        identity.addLayout(name_row)        # attach before filling
+        name_row.setSpacing(theme_module.SPACE["xs"])
         name = QLabel(branding.wordmark(i18n.language())[0])
         style_module.set_text_role(name, "card-title")
-        version = QLabel(i18n.tr('版本 {v0}', v0=self._view["version"] or "—")
-                         + " · " + i18n.tr('构建 {v0}', v0=self._view["build"] or i18n.tr('未知')))
-        style_module.set_text_role(version, "meta")
-        version.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        brand = QHBoxLayout()
-        layout.addLayout(brand)
-        brand.setContentsMargins(theme_module.SPACE["xs"], 0, 0, 0)
-        brand.setSpacing(theme_module.SPACE["md"])
-        brand.addWidget(logo)
-        identity = QVBoxLayout()
-        brand.addLayout(identity, 1)
-        identity.setSpacing(0)
-        identity.addWidget(name)
-        identity.addWidget(version)
-        layout.addSpacing(theme_module.SPACE["sm"])
+        name_row.addWidget(name, 0)
+        self.update_badge = QLabel("")
+        self.update_badge.setObjectName("aboutUpdateBadge")
+        self.update_badge.setVisible(False)
+        name_row.addWidget(self.update_badge, 0)
+        name_row.addStretch(1)
 
-        self.project_link = _link("github.com/xueyang-dev/Folith")
-        self.project_link.clicked.connect(lambda: _open_url(support.PROJECT_URL))
-        self.author_link = _link("xueyang-dev")
-        self.author_link.clicked.connect(lambda: _open_url(support.AUTHOR_URL))
-        # #519: X 主页要有独立的、可识别的入口（用户明确要求）。
-        self.x_link = _link(i18n.tr('X 主页'), icon="external-link")
-        self.x_link.setToolTip(support.X_URL)
-        self.x_link.clicked.connect(lambda: _open_url(support.X_URL))
-        # 邮箱是信封图标（打开本机邮件客户端），不是外链。
-        self.email_link = _link("xydev@outlook.sa", icon="mail")
-        self.email_link.clicked.connect(lambda: _open_url("mailto:xydev@outlook.sa"))
-        self.issue_link = _link(i18n.tr('在 GitHub 上提交'))
-        self.issue_link.setToolTip(i18n.tr('只预填版本号与{v0}版本，不带任何文档内容或密钥。', v0=platform_ui.system_name()))
-        self.issue_link.clicked.connect(lambda: _open_url(support.issue_url(self._view)))
+        subtitle = QLabel(i18n.tr('面向长文档的本地优先翻译工作台'))
+        style_module.set_text_role(subtitle, "meta")
+        identity.addWidget(subtitle)
 
+        version_row = QHBoxLayout()
+        identity.addLayout(version_row)     # attach before filling
+        version_row.setSpacing(theme_module.SPACE["xxs"])
+        self.version_label = QLabel()
+        style_module.set_text_role(self.version_label, "meta")
+        self.version_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        version_row.addWidget(self.version_label, 0)
+        self.copy_version_button = QToolButton()
+        self.copy_version_button.setObjectName("aboutCopyVersion")
+        self.copy_version_button.setIcon(icons.icon("copy", 14, "text-secondary"))
+        self.copy_version_button.setIconSize(QSize(14, 14))
+        self.copy_version_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_version_button.setToolTip(i18n.tr('复制版本信息'))
+        self.copy_version_button.setAccessibleName(i18n.tr('复制版本信息'))
+        self.copy_version_button.clicked.connect(self._copy_version)
+        version_row.addWidget(self.copy_version_button, 0)
+        version_row.addStretch(1)
+
+        # 右侧更新操作区
+        actions = QHBoxLayout()
+        top.addLayout(actions, 0)
+        actions.setSpacing(theme_module.SPACE["xs"])
+        actions.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.update_button = QPushButton(i18n.tr('检查更新'))
         style_module.set_button(self.update_button, "secondary", small=True)
         self.update_button.setToolTip(i18n.tr('检查新版本；下载和重启安装由你决定。'))
         self.update_button.clicked.connect(self.check_update)
-        self.update_status = QLabel("")
-        self.update_status.setVisible(False)
-        self.download_link = _link(i18n.tr('打开下载页'))
-        self.download_link.setVisible(False)
-        self._download_url = ""
-        self.download_link.clicked.connect(lambda: _open_url(self._download_url))
         self.install_button = QPushButton(i18n.tr('下载更新'))
         style_module.set_button(self.install_button, "primary", small=True)
         self.install_button.clicked.connect(self._update_action)
         self.cancel_update_button = QPushButton(i18n.tr('取消下载'))
         style_module.set_button(self.cancel_update_button, "secondary", small=True)
         self.cancel_update_button.clicked.connect(self.updater.cancel)
+        actions.addWidget(self.install_button, 0)
+        actions.addWidget(self.cancel_update_button, 0)
+        actions.addWidget(self.update_button, 0)
+
+        # 折叠更新抽屉：默认零占位
+        self.update_drawer = QFrame()
+        self.update_drawer.setObjectName("aboutUpdateDrawer")
+        drawer = QVBoxLayout(self.update_drawer)
+        drawer.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        drawer.setSpacing(theme_module.SPACE["xs"])
+        self.update_status = QLabel("")
+        self.update_status.setWordWrap(True)
+        style_module.set_text_role(self.update_status, "meta")
+        drawer.addWidget(self.update_status)
         self.update_progress = QProgressBar()
+        drawer.addWidget(self.update_progress)
+        self.download_link = _link(i18n.tr('打开下载页'))
+        self.download_link.clicked.connect(lambda: _open_url(self._download_url))
+        drawer.addWidget(self.download_link, 0, Qt.AlignmentFlag.AlignLeft)
         self.release_notes = QPlainTextEdit()
         self.release_notes.setReadOnly(True)
-        self.release_notes.setMaximumHeight(150)
+        self.release_notes.setMaximumHeight(120)
         self.release_notes.setAccessibleName(i18n.tr('更新说明'))
-        self.diagnostics_button = QPushButton(i18n.tr('诊断信息…'))
+        drawer.addWidget(self.release_notes)
+        self.update_drawer.setVisible(False)
+        hero_layout.addWidget(self.update_drawer)
+        layout.addWidget(hero)
+
+        # ---- 2. 五枚品牌磁贴 -----------------------------------------------------
+        tiles_title = QLabel(i18n.tr('链接与反馈'))
+        style_module.set_text_role(tiles_title, "label")
+        layout.addWidget(tiles_title)
+        tiles = QHBoxLayout()
+        layout.addLayout(tiles)             # attach before filling
+        tiles.setSpacing(theme_module.SPACE["sm"])
+
+        self.website_link = self._tile(tiles, "globe", i18n.tr('官网'), "folith.de",
+                                       support.WEBSITE_URL)
+        self.project_link = self._tile(tiles, "github", "GitHub", i18n.tr('源码与发行版'),
+                                       support.PROJECT_URL)
+        self.x_link = self._tile(tiles, "x-brand", "X", "@xueyang2216", support.X_URL)
+        self.x_link.setToolTip(support.X_URL)
+        self.email_link = self._tile(tiles, "mail", i18n.tr('邮件'), "xydev@outlook.sa",
+                                     "mailto:xydev@outlook.sa")
+        self.issue_link = self._tile(tiles, "bug", i18n.tr('报告问题'), i18n.tr('在 GitHub 提交'),
+                                     None)
+        self.issue_link.setToolTip(i18n.tr(
+            '只预填版本号与{v0}版本，不带任何文档内容或密钥。', v0=platform_ui.system_name()))
+        self.issue_link.clicked.connect(lambda: _open_url(support.issue_url(self._view)))
+        for tile in (self.website_link, self.project_link, self.x_link,
+                     self.email_link, self.issue_link):
+            tiles.addWidget(tile, 1)
+
+        # ---- 3. 诊断信息卡 -------------------------------------------------------
+        diag = QFrame()
+        diag.setObjectName("aboutDiagnostics")
+        diag_row = QHBoxLayout(diag)
+        diag_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
+                                    theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        diag_row.setSpacing(theme_module.SPACE["md"])
+        diag_text = QVBoxLayout()
+        diag_row.addLayout(diag_text)       # attach before filling
+        diag_text.setSpacing(theme_module.SPACE["xxs"])
+        diag_title = QLabel(i18n.tr('诊断信息'))
+        style_module.set_text_role(diag_title, "label")
+        diag_text.addWidget(diag_title)
+        diag_note = QLabel(i18n.tr('版本、系统与运行事实，不含 API 密钥与文档正文'))
+        style_module.set_text_role(diag_note, "meta")
+        diag_text.addWidget(diag_note)
+        self.diagnostics_button = QPushButton(i18n.tr('查看诊断…'))
         style_module.set_button(self.diagnostics_button, "secondary", small=True)
         self.diagnostics_button.setToolTip(i18n.tr('版本、系统与运行事实，不含 API 密钥与文档正文。'))
         self.diagnostics_button.clicked.connect(self.diagnosticsRequested.emit)
+        self.diagnostics_button.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                              QSizePolicy.Policy.Fixed)
+        diag_row.addWidget(self.diagnostics_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(diag)
 
-        group = components.FormGroup()
-        group.add_row(_setting_row(i18n.tr('项目主页'), self.project_link))
-        group.add_row(_setting_row(i18n.tr('作者'), self.author_link))
-        group.add_row(_setting_row(i18n.tr('X 主页'), self.x_link))
-        group.add_row(_setting_row(i18n.tr('邮箱'), self.email_link))
-        group.add_row(_setting_row(i18n.tr('报告问题'), self.issue_link))
-        group.add_row(_setting_row(i18n.tr('更新'), self.update_button, self.update_status,
-                                   self.download_link))
-        group.add_row(_setting_row(i18n.tr('诊断信息'), self.diagnostics_button))
-        layout.addWidget(group)
-        update_actions = QHBoxLayout()
-        layout.addLayout(update_actions)
-        update_actions.addWidget(self.install_button)
-        update_actions.addWidget(self.cancel_update_button)
-        update_actions.addStretch()
-        layout.addWidget(self.update_progress)
-        layout.addWidget(self.release_notes)
-        self.updater.changed.connect(self._render_update)
-        self._render_update()
+        # ---- 4. 页脚 -------------------------------------------------------------
+        footer = QHBoxLayout()
+        layout.addLayout(footer)            # attach before filling
+        # line the footer up with the hero card's inner edge
+        footer.setContentsMargins(theme_module.SPACE["md"], 0,
+                                  theme_module.SPACE["md"], 0)
+        footer.setSpacing(theme_module.SPACE["xxs"])
+        author = QLabel(i18n.tr('由 {v0} 维护', v0="xueyang-dev"))
+        author.setTextFormat(Qt.TextFormat.RichText)
+        author.setText(f'<a href="{support.AUTHOR_URL}">xueyang-dev</a>')
+        author.setOpenExternalLinks(False)
+        author.linkActivated.connect(lambda _u: _open_url(support.AUTHOR_URL))
+        style_module.set_text_role(author, "meta")
+        author.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        footer.addWidget(author, 0)
+        dot = QLabel("·")
+        style_module.set_text_role(dot, "meta")
+        footer.addWidget(dot, 0)
+        self.license_link = QLabel()
+        self.license_link.setTextFormat(Qt.TextFormat.RichText)
+        self.license_link.setText(f'<a href="{support.LICENSE_URL}">{i18n.tr("MIT 开源许可")}</a>')
+        self.license_link.setOpenExternalLinks(False)
+        self.license_link.linkActivated.connect(lambda _u: _open_url(support.LICENSE_URL))
+        self.license_link.setAccessibleName(i18n.tr('MIT 开源许可'))
+        style_module.set_text_role(self.license_link, "meta")
+        # the license text is short and must never collapse; only the author label
+        # and the promise may elide at 720 px
+        self.license_link.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                        QSizePolicy.Policy.Fixed)
+        footer.addWidget(self.license_link, 0)
+        footer.addStretch(1)
+        promise = QLabel(i18n.tr('本地优先 · 无账号 · 无遥测'))
+        style_module.set_text_role(promise, "meta")
+        promise.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        footer.addWidget(promise, 0)
+        layout.addSpacing(theme_module.SPACE["sm"])
+
+        self.author_link = author
         layout.addStretch(1)
+
+        self.updater.changed.connect(self._render_update)
+        self._download_url = ""
+        self._render_update()
+
+    def _tile(self, parent_layout, icon_name: str, title: str, caption: str,
+              url: str | None) -> QToolButton:
+        """One equal-width brand tile: icon above a title and a caption (#783)."""
+        tile = QToolButton()
+        tile.setObjectName("aboutTile")
+        tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        tile.setText(f"{title}\n{caption}")
+        tile.setIcon(icons.icon(icon_name, 22, "text-secondary"))
+        tile.setIconSize(QSize(22, 22))
+        tile.setCursor(Qt.CursorShape.PointingHandCursor)
+        tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tile.setAccessibleName(f"{title} {caption}")
+        if url:
+            tile.clicked.connect(lambda: _open_url(url))
+        return tile
+
+    def _copy_version(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(support.version_copy_text(self._view))
+        self.copy_version_button.setIcon(icons.icon("check", 14, "success"))
+        self.copy_version_button.setToolTip(i18n.tr('已复制'))
+        QTimer.singleShot(1500, self._restore_copy)
+
+    def _restore_copy(self) -> None:
+        self.copy_version_button.setIcon(icons.icon("copy", 14, "text-secondary"))
+        self.copy_version_button.setToolTip(i18n.tr('复制版本信息'))
 
     def check_update(self) -> None:
         self.updater.check()
@@ -437,6 +572,10 @@ class AboutPage(QWidget):
     def _render_update(self):
         update = self.updater
         busy = update.state in {"checking", "downloading", "cancelling"}
+        version = str(self._view["version"] or "—")
+        build = str(self._view["build"] or i18n.tr('未知'))
+        self.version_label.setText(
+            i18n.tr('版本 {v0}', v0=version) + " · " + i18n.tr('构建 {v0}', v0=build))
         self.update_button.setEnabled(not busy and update.state != "ready")
         self._set_status(self.update_status, update.message,
                          "danger" if "failed" in update.state else "muted")
@@ -452,6 +591,19 @@ class AboutPage(QWidget):
         self.update_progress.setValue(int(update.received * 100 / update.total) if update.total else 0)
         self.release_notes.setPlainText(update.notes)
         self.release_notes.setVisible(bool(update.notes))
+        # 抽屉：只在有内容时展开，静止态零占位
+        newer = bool(update.latest and update.latest != version)
+        drawer = (busy or update.state in {"newer", "download-failed", "cancelled", "ready"}
+                  or bool(update.message) or newer)
+        self.update_drawer.setVisible(drawer)
+        if newer:
+            self.update_badge.setText(i18n.tr('可更新 {v0}', v0=update.latest))
+            self.update_badge.setVisible(True)
+        elif update.state == "latest":
+            self.update_badge.setText(i18n.tr('已是最新'))
+            self.update_badge.setVisible(True)
+        else:
+            self.update_badge.setVisible(False)
 
 
 # =============================================================================

@@ -36,6 +36,9 @@ from . import adapter, platform_ui
 PROJECT_URL = "https://github.com/xueyang-dev/Folith"
 AUTHOR_URL = "https://github.com/xueyang-dev"
 X_URL = "https://x.com/xueyang2216"
+# #783：关于页的官网与许可入口。
+WEBSITE_URL = "https://folith.de"
+LICENSE_URL = "https://github.com/xueyang-dev/Folith/blob/main/LICENSE"
 ISSUES_URL = "https://github.com/xueyang-dev/Folith/issues/new"
 RELEASES_API = "https://api.github.com/repos/xueyang-dev/Folith/releases/latest"
 #: 本机 OCR 是可选附加，不随应用打包；未安装时设置里给出这份官方安装说明。
@@ -812,6 +815,20 @@ def export_all_data(destination: str | os.PathLike[str]) -> dict:
 
 
 # ----- 关于 ---------------------------------------------------------------------
+def version_copy_text(view: dict) -> str:
+    """The one-line version string the About page copies (#783).
+
+    ``Folith <version> (<build>) · <OS>`` — the same three facts the page shows,
+    so a support report can be pasted without retyping them.
+    """
+    view = view or about_view()
+    version = str(view.get("version") or "—")
+    build = str(view.get("build") or "—")
+    # same system label the issue template uses, so both read identically
+    os_name = str(view.get("system_name") or platform_ui.system_name() or "—")
+    return f"Folith {version} ({build}) · {os_name}"
+
+
 def about_view() -> dict:
     identity = adapter.app_identity()
     return {"version": identity.get("app_version") or "",
