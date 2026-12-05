@@ -169,6 +169,19 @@ def test_tm_shortcut_only_edits_the_visible_editor(bench):
     assert committed == "旧译文"
 
 
+def test_propagation_preview_uses_replaceable_and_excluded_counts():
+    from folith.qt import tm_propagation
+
+    i18n.set_language("zh-CN")
+    text = tm_propagation._preview_text({
+        "rows": [{"segment_index": 1}, {"segment_index": 2}],
+        "already_correct": [3], "protected": [4], "excluded": [5],
+    })
+    assert "发现 2 处可替换" in text
+    assert "已排除：1 处" in text
+    assert "已是此译文：1 处" in text
+
+
 def test_propagation_action_is_installed(bench):
     view, _app, _job_id = bench
     action = view.propagation_action
