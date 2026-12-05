@@ -224,17 +224,6 @@ def _log_stem(name: str) -> str:
 FAILURE_EXCERPT_LINES = 200
 
 
-#: 测试进程自己打印的 GitHub Actions 注解（目前只有行数棘轮的 ``::warning``）。
-#: 通过的文件，脚本不展开它的标准输出，所以这些行必须单独转发，否则注解看不见。
-ANNOTATION_PREFIX = "::warning"
-
-
-def annotations(output: str) -> list[str]:
-    """挑出测试进程打印的 ``::warning`` 行，原样转发到 job 日志。"""
-    return [line.rstrip() for line in output.splitlines()
-            if line.startswith(ANNOTATION_PREFIX)]
-
-
 def failure_excerpt(output: str, limit: int = FAILURE_EXCERPT_LINES) -> str:
     """挑出失败文件输出里**说到失败原因**的那一段。
 
@@ -360,9 +349,6 @@ def main() -> int:
             # CI 上能下载到整份，本地也能直接看。
             LOGS.mkdir(parents=True, exist_ok=True)
             (LOGS / f"{_log_stem(name)}.log").write_text(output, encoding="utf-8")
-        # 注解与成败无关：行数棘轮超预算只警告，而这条警告必须出现在 CI 日志里。
-        for annotation in annotations(output):
-            print(annotation, flush=True)
         mark = "ok  " if code == 0 else "FAIL"
         print(f"[{mark}] {kind:<6} {name:<48} {elapsed:>4}s  {line}", flush=True)
 

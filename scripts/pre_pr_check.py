@@ -5,13 +5,16 @@
 B017 交单，退回去改，一小时后同一条还红。写进收件箱的要求靠人记得，命令靠工具执行。
 这个脚本不发明新规则，只把**已经在 CI 里跑的四件事**按顺序跑一遍，最后一次说清：
 
-    1. 写集：相对 base 改了哪些文件，四个巨型文件各自净增/净减多少行（行数现在只警告，
-       打印给监工看，不拦）；
+    1. 写集：相对 base 改了哪些文件，四个巨型文件各自净增/净减多少行（只打印；行数门禁在
+       `tests/line_budget_test.py`，涨一行就红）；
     2. `scripts/check_ruff_baseline.py`（冻结基线，新违例即失败）；
     3. 用 `scripts/ci_changes.py` 选出本单相关测试，再用 `scripts/run_regression.py -k`
        跑一遍（一文件一进程，与 PR 上的 Linux 层同一条命令）；
     4. 新增行里有没有本机绝对路径（`/Users/<name>`、`/home/<name>`、`C:\\Users\\<name>`，
-       复用 `scripts/release_preflight.py` 的模式表）——这类内容不会让任何测试变红。
+       复用 `scripts/release_preflight.py` 的模式表）——这类内容不会让任何测试变红；
+    5. **PR 有没有新增图片或一次性探针脚本**（`*.png` / `*.jpg` / `*.gif`、
+       `scripts/shot_*` / `scripts/qt_probe_*` / `scripts/evidence_*`）：仓库不是证据库，
+       截图贴 PR，本地证据留 `.loop-evidence/`（已忽略）。只查新增，已有文件不追溯。
 
 用法::
 
@@ -39,8 +42,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from release_preflight import HOME_PATH_PATTERNS  # noqa: E402  (同一目录的脚本)
 
-#: 行数棘轮盯着的四个巨型文件：净增行数只打印，不拦（0.8.5 起只警告）。
+#: 行数棘轮盯着的四个巨型文件：净增行数只打印（硬门禁在 tests/line_budget_test.py）。
 BIG_FILES = ("core.py", "folith/qt/views.py", "folith/qt/adapter.py", "folith/qt/window.py")
+
+#: PR 里**不该新增**的东西（H-1）：仓库不是证据库。截图贴到 PR/issue，一次性探针脚本
+#: 留在本地（`.loop-evidence/` 已忽略）。只查新增文件，已有文件不追溯。
+FORBIDDEN_NEW_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif")
+FORBIDDEN_NEW_SCRIPT = re.compile(r"^scripts/(?:shot_|qt_probe_|evidence_)[^/]*\.py$")
 
 #: 单条命令的墙钟上限：自检不该自己变成瓶颈。
 TEST_TIMEOUT_SECONDS = 1800
@@ -208,6 +216,39 @@ def paths_step(files: list[str], base: str) -> Step:
                 "；".join(hits[:3]) + (f"；另有 {len(hits) - 3} 处" if len(hits) > 3 else ""))
 
 
+def added_files(base: str) -> list[str]:
+    """相对 base **新增**的文件（含尚未 git add 的未跟踪文件）。"""
+    point = merge_base(base)
+    tracked = _git("diff", "--name-only", "--diff-filter=A", point).stdout.split()
+    untracked = _git("ls-files", "--others", "--exclude-standard").stdout.split()
+    return sorted({path for path in (*tracked, *untracked) if path})
+
+
+def forbidden_additions(paths: list[str]) -> list[str]:
+    """新增图片 / 一次性探针脚本 → 直接贴给人看的问题清单。"""
+    problems: list[str] = []
+    for path in paths:
+        lowered = path.lower()
+        if lowered.endswith(FORBIDDEN_NEW_SUFFIXES):
+            problems.append(f"{path}（新增图片：截图贴 PR/issue，不要入库）")
+        elif FORBIDDEN_NEW_SCRIPT.match(path):
+            problems.append(f"{path}（新增一次性探针脚本：留在本地证据目录）")
+    return problems
+
+
+def assets_step(base: str, files: list[str] | None = None) -> Step:
+    """门禁：PR 不该新增图片或一次性探针脚本（H-1 第 4 条）。"""
+    begin = time.time()
+    candidates = added_files(base) if files is None else files
+    problems = forbidden_additions(candidates)
+    if not problems:
+        return Step("新增图片/探针脚本", True, time.time() - begin)
+    detail = "；".join(problems[:3])
+    if len(problems) > 3:
+        detail += f"；另有 {len(problems) - 3} 个"
+    return Step("新增图片/探针脚本", False, time.time() - begin, detail)
+
+
 def write_set_step(base: str) -> tuple[Step, list[str], list[str]]:
     """第 1 项：写集清单 + 四个巨型文件的净增行数（只打印，不拦）。"""
     begin = time.time()
@@ -251,10 +292,11 @@ def main(argv: list[str]) -> int:
         if len(files) > 40:
             print(f"  … 另有 {len(files) - 40} 个")
         for line in deltas:
-            print(f"  行数（只警告，不拦）：{line}")
+            print(f"  行数（只打印；硬门禁在 tests/line_budget_test.py）：{line}")
 
     steps.append(ruff_step())
     steps.append(paths_step(files, args.base))
+    steps.append(assets_step(args.base))
     if args.no_tests:
         steps.append(Step("相关测试", True, 0.0, "按 --no-tests 跳过"))
     else:

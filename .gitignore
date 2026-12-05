@@ -133,3 +133,9 @@ benchmark/routing/samples/
 
 # Local scratch for probe/regression runs (TMPDIR, reports, settings).
 .tmp/
+
+# Local evidence and audit material (patches, screenshots, probe reports). Kept in
+# the working tree only: the repo history is not an evidence store, and these
+# directories carry absolute paths and images that must not be published.
+.loop-evidence/
+.audit/
