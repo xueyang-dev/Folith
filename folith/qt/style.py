@@ -1013,6 +1013,34 @@ QToolButton#toolbarButton[active="true"] {{
     background: {t['accent-soft']}; border-color: {t['accent-border']}; color: {t['accent']}; font-weight: 600;
 }}
 QToolButton#toolbarButton::menu-indicator {{ image: none; width: 0px; }}
+/* #783：关于页。品牌卡、品牌磁贴、诊断卡与更新胶囊；颜色全部走语义 token。 */
+QFrame#aboutHero, QFrame#aboutDiagnostics {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['md']}px;
+}}
+QFrame#aboutUpdateDrawer {{ background: transparent; border: none; }}
+QFrame#aboutUpdateDrawer::before {{ image: none; }}
+QToolButton#aboutTile {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['md']}px; padding: {sp['xs']}px {sp['xxs']}px;
+    color: {t['text-secondary']}; font-size: {f['caption']}px;
+}}
+QToolButton#aboutTile:hover {{
+    background: {t['bg-hover']}; border-color: {t['border-strong']};
+    color: {t['text-primary']};
+}}
+QToolButton#aboutTile:pressed {{ background: {t['bg-selected']}; }}
+QToolButton#aboutTile:focus {{ border-color: {t['accent']}; }}
+QToolButton#aboutCopyVersion {{
+    background: transparent; border: 1px solid transparent;
+    border-radius: {r['sm']}px; padding: 1px;
+}}
+QToolButton#aboutCopyVersion:hover {{ background: {t['bg-hover']}; }}
+QLabel#aboutUpdateBadge {{
+    background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
+    border-radius: {r['pill']}px; padding: 1px {sp['xs']}px;
+    color: {t['accent']}; font-size: {f['caption']}px;
+}}
 /* #764：选中段滚出可视区时的回跳提示。浮在表格上方的一条轻提示，不是常驻栏。 */
 QPushButton#segmentOffscreenHint {{
     background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
