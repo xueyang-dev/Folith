@@ -133,3 +133,101 @@ def test_open_threads_and_translation_notes_are_rendered_compactly():
     bare_body = context.render_context_packet(bare)
     assert "【当前单元叙事线索】" not in bare_body
     assert "【全文翻译提示】" not in bare_body
+
+
+def _two_batches(budget: int) -> tuple:
+    """同一节的两批：唯一区别是待译句子，锁定的术语在两边都命中。"""
+    glossary = ("【术语】\n- Aurelia archive -> 奥雷利亚专藏\n"
+                + "- 占位条目 -> 占位译名\n" * 60)
+    common = dict(
+        document_profile={"domain": "历史档案", "genre": "学术专著",
+                          "audience": "研究者", "register": "正式",
+                          "style_constraints": "保持书面语" * 60},
+        document_synopsis={"summary": "全文概要" * 600},
+        section_digest={"summary": "本节摘要" * 320,
+                        "translation_notes": ["术语按术语表"]},
+        glossary_text=glossary,
+        previous_source=["前文原文甲" * 20],
+        previous_target=[{"segment_index": 3, "level": "reviewed",
+                          "source": "前文原文乙", "target": "前文译文乙"}],
+        next_source=["后文原文丙" * 20],
+        style_rules="正式克制" * 200,
+        entity_hints=[{"source_form": "Meridian Institute",
+                       "preferred_target": "梅里迪安研究所"}],
+        context_budget_chars=budget,
+    )
+    first = context.compile_context_packet(
+        current_batch=["Aurelia archive opens today.",
+                       "A visitor walks in.", "The guide speaks."], **common)
+    second = context.compile_context_packet(
+        current_batch=["A catalogue describes the Aurelia archive.",
+                       "A scholar checks it.", "The archive closes."], **common)
+    return first, second
+
+
+
+
+def _instruction_packet(budget: int, instruction: str) -> dict:
+    """The CX-97 shape: full synopsis + section summary + long neighbours.
+
+    Long neighbours and entity hints make the continuity floors unfittable, so
+    the old renderer let a floor overshoot the reserve by hundreds of chars; the
+    final guard then paid for the overrun by cutting the appended instruction —
+    two retranslations with opposite instructions became the same request.
+    """
+    packet = context.compile_context_packet(
+        document_profile={"domain": "历史档案", "genre": "学术专著",
+                          "audience": "研究者", "register": "正式",
+                          "style_constraints": "保持书面语" * 60},
+        document_synopsis={"summary": "全文概要" * 600},
+        section_digest={"summary": "本节摘要" * 320,
+                        "translation_notes": ["术语按术语表"]},
+        glossary_text="【术语】\n- Aurelia archive -> 奥雷利亚专藏\n",
+        previous_source=["前文原文" * 60] * 5,
+        previous_target=[{"segment_index": index, "level": "reviewed",
+                          "source": "前文原文" * 40, "target": "前文译文" * 40}
+                         for index in range(3)],
+        next_source=["后文原文" * 60] * 5,
+        current_batch=["本批段一"],
+        style_rules="正式克制" * 200,
+        entity_hints=[{"source_form": f"Entity {i}", "preferred_target": f"实体 {i}"}
+                      for i in range(6)],
+        context_budget_chars=budget,
+        instruction=instruction,
+    )
+    packet["tm_context"] = [{"similarity": 0.9, "source": "记忆原文" * 50,
+                             "target": "记忆译文" * 50} for _ in range(3)]
+    packet["distant_context"] = [{"source": "远距离原文" * 50} for _ in range(3)]
+    packet["project_knowledge"] = ["知识条目" * 40 for _ in range(3)]
+    return packet
+
+
+def test_locked_terms_survive_a_rich_context():
+    """CX-97 阻断 1：富上下文下，人工锁定的术语不能被整段挤掉。
+
+    段序调整后术语段排在静态段之后；此前只给局部连续性留了保底，5,200 与 7,200
+    两种预算下的请求都可能整段缺少术语段，模型只能猜译名。
+    """
+    for budget in (5200, 7200):
+        for index, packet in enumerate(_two_batches(budget)):
+            rendered, stats = context.render_context_packet_with_stats(packet)
+            assert "奥雷利亚专藏" in rendered, \
+                f"budget {budget} batch {index}: 锁定术语被丢掉"
+            assert context.GLOSSARY_TITLE in rendered, \
+                f"budget {budget} batch {index}: 术语段整段缺失"
+            assert stats["context_prefix_chars"] <= budget
+
+
+def test_opposite_instructions_stay_whole_and_distinct_under_truncation():
+    """CX-97 阻断 2：预算逼到必须截断时，用户要求不能被切成同一份请求。"""
+    tail = "请按下面的要求处理本段的附注与括注：" + "细节说明" * 110
+    for budget in (5200, 7200):
+        first, first_stats = context.render_context_packet_with_stats(
+            _instruction_packet(budget, tail + "删去附注。"))
+        second, second_stats = context.render_context_packet_with_stats(
+            _instruction_packet(budget, tail + "保留附注。"))
+        assert "删去附注。" in first, f"budget {budget}: 用户要求被截断"
+        assert "保留附注。" in second, f"budget {budget}: 用户要求被截断"
+        assert first != second, f"budget {budget}: 两条相反的指令变成了同一份 prompt"
+        assert first_stats["context_prefix_chars"] <= budget
+        assert second_stats["context_prefix_chars"] <= budget

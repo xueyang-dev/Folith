@@ -227,3 +227,71 @@ def test_instruction_survives_a_context_that_fills_the_budget():
         assert instruction in told, f"instruction dropped at budget {budget}"
         assert told != plain, f"instruction did not change the prompt at {budget}"
         assert told_stats["context_prefix_chars"] <= budget, budget
+
+
+def test_opposite_instructions_survive_a_full_budget(tmp_path, monkeypatch):
+    """CX-97 阻断 2：预算吃紧时，两条只差结尾的要求不能变成同一个请求。
+
+    旧实现把 instruction 的预留量当成「可用正文块的下限」再去附省略号与分隔符，
+    前缀因此超预算，最后 `prefix_text[:budget]` 把追加在队尾的用户要求切掉——
+    两次点重译发出的请求逐字节相同，动作都没送出，缓存指纹也撞在一起。
+    """
+    job_id = "retranslation-opposite"
+    glossary = _glossary()
+
+    def rich_state():
+        """长到足以触发截断的富上下文：满额概要 + 本节摘要 + 大术语表。
+
+        重译用的预算取自 `effective_max_chars * 3`（下限 5,200、上限 12,000）；
+        这里把静态段堆到明显超过 7,200，逼出「必须裁掉一些段」的分支——CX-97
+        的复现正是这个分支上把追加在队尾的指令裁掉的。
+        """
+        state = _job_state(glossary=glossary)
+        state["document_synopsis"] = {"summary": "全文概要" * 700}
+        state["section_digests"] = [{
+            "unit_id": "unit-1", "start_segment": 0, "end_segment": 2,
+            "summary": "本节摘要" * 500,
+            "translation_notes": ["年份与编号保持原样。"],
+        }]
+        state["document_profile"] = {
+            "domain": "历史档案",
+            "style_constraints": "保持书面语" * 80,
+            "sections": [{"section_id": "section-1", "topic": "北岸档案",
+                          "start_segment": 0, "end_segment": 2}],
+        }
+        # 术语表与前后文也要够大，否则 7,200 根本用不完、走不到截断分支。
+        filler = [models.normalize_glossary_entry({
+            "source": f"Filler term {index}", "target": f"占位译名 {index}",
+            "status": "locked"})
+            for index in range(60)]
+        state["glossary"] = list(glossary) + filler
+        state["paras"] = [text * 20 for text in PARAS]
+        state["pairs"] = [
+            {**pair, "source": pair["source"] * 20,
+             "target": (pair["target"] * 10) if pair["target"] else ""}
+            for pair in state["pairs"]
+        ]
+        return state
+
+    # 460 字符左右：CX-97 的复现用的就是 461 字符的指令。
+    tail = "请按下面的要求处理本段的附注与括注：" + "细节说明" * 110
+    first = _capture_retranslation(
+        monkeypatch, tmp_path, job_id=job_id, index=1, glossary=glossary,
+        state=rich_state(), instruction=tail + "删去附注。")
+    # 第二次必须用落盘后的状态：`snapshot_revision` 已经变了，拿旧对象再存会被
+    # 状态守卫拒绝（"任务状态已更新"）。
+    second = _capture_retranslation(
+        monkeypatch, tmp_path, job_id=job_id, index=1, glossary=glossary,
+        state=core.load_job_state(job_id), instruction=tail + "保留附注。")
+
+    assert "删去附注。" in first["user"], "用户要求被截断"
+    assert "保留附注。" in second["user"], "用户要求被截断"
+    assert first["user"] != second["user"], "两条相反的指令变成了同一个请求"
+    def fingerprint(request):
+        return translation_cache.prompt_fingerprint(
+            provider="DeepSeek", model="model",
+            system_prompt=request["system"], user_prompt=request["user"],
+            temperature=request["temperature"])
+
+    assert fingerprint(first) != fingerprint(second), \
+        "缓存指纹撞键，第二条会复用第一条的结果"

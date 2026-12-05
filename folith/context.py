@@ -1294,6 +1294,19 @@ PROMPT_COST_CATEGORIES = {
 #: 局部连续性段落的最低预算（#673）。贪心前缀截断原来先丢它们：文档级静态段
 #: （画像/文体/摘要/概要）最多能吃掉 ~11.5k 字符，之后才是专名提示、前后邻句和
 #: 前文译文——长书里最该保住的恰好最先被砍。这些下限在渲染时先预留出来。
+GLOSSARY_TITLE = "【锁定术语与范围规则（项目人工锁定优先）】"
+#: 用户这次重译的要求（定点重译专属）。它是**保底段**，不参与贪心截断。
+INSTRUCTION_TITLE = "【本次重译要求（用户指定，优先于风格规则）】"
+
+#: 本批权威段：人工锁定的术语是「必须按这个译名生成」的硬输入，任何预算下都要
+#: 给它们留出位置。段序调整后它排在静态段之后，富上下文时曾被整段丢光
+#: （CX-97 阻断 1）。
+MANDATORY_BUDGET_TITLES = (GLOSSARY_TITLE,)
+
+#: 每批权威术语的保底预算：够放下本批锁定的那几条术语（整份术语表本来就被
+#: `_clean(..., 2200)` 截过），同时不把静态段挤没。
+GLOSSARY_BUDGET_FLOOR = 1200
+
 CONTINUITY_BUDGET_FLOORS = {
     "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": 320,
     "【前文原文上下文】": 200,
@@ -1308,8 +1321,6 @@ TRANSLATION_NOTES_LIMIT = 5
 TRANSLATION_NOTES_MAX_CHARS = 400
 
 CURRENT_BATCH_TITLE = "【待翻译段落（按序号返回等长数组）】"
-#: 用户这次重译的要求（定点重译专属）。它是**保底段**，不参与贪心截断。
-INSTRUCTION_TITLE = "【本次重译要求（用户指定，优先于风格规则）】"
 GROUPED_BATCH_NOTE = ("同一【第 N 段】内的句子属于原文同一个自然段：请通读整段、按段连贯地翻译，"
                       "但仍按序号逐句返回等长数组，每个序号只放该句的译文。")
 
@@ -1432,8 +1443,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             max_chars=OPEN_THREADS_MAX_CHARS)),
         # -- per-batch (dynamic) --------------------------------------------
         # Locked terminology is authoritative, so it leads the dynamic block.
-        ("【锁定术语与范围规则（项目人工锁定优先）】",
-         _clean(packet.get("locked_glossary"), 2200)),
+        (GLOSSARY_TITLE, _clean(packet.get("locked_glossary"), 2200)),
         ("【专名/实体连续性提示（仅作建议；人工实体选择优先）】",
          _render_entity_hints(packet.get("entity_hints") or [])),
         ("【前文原文上下文】", "\n".join(
@@ -1502,60 +1512,88 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     # push entity hints and the neighbour/accepted context out of the prompt
     # (#673).  A floor is capped by the section's natural size, so a short
     # section never reserves budget it cannot use.
-    reserved: Dict[int, int] = {}
+    # Two classes of reserved budget, in this order of authority:
+    #   * mandatory sections (the batch's human-locked glossary) are the hard
+    #     input "render these names exactly"; they are reserved first and only
+    #     shrunk when the budget cannot hold them at all (CX-97 blocker 1);
+    #   * local-continuity sections (entity hints, neighbour source, accepted
+    #     previous targets) get their documented floor.
+    mandatory: Dict[int, int] = {}
+    continuity: Dict[int, int] = {}
     for index, (title, body) in enumerate(prepared):
-        floor = CONTINUITY_BUDGET_FLOORS.get(title, 0)
-        if not floor:
-            continue
         natural = len(title) + 1 + len(body) + 2
-        reserved[index] = min(natural, floor + 4)
-    reserved_total = sum(reserved.values())
-    if reserved_total > context_budget and reserved_total:
-        # A budget smaller than the floors themselves: keep the ratios rather
-        # than dropping the later sections outright.
-        scale = context_budget / reserved_total
-        reserved = {key: max(0, int(value * scale)) for key, value in reserved.items()}
-        reserved_total = sum(reserved.values())
+        if title in MANDATORY_BUDGET_TITLES:
+            mandatory[index] = min(natural, GLOSSARY_BUDGET_FLOOR + 4)
+        elif CONTINUITY_BUDGET_FLOORS.get(title):
+            continuity[index] = min(natural, CONTINUITY_BUDGET_FLOORS[title] + 4)
+    mandatory_total = sum(mandatory.values())
+    if mandatory_total > context_budget and mandatory_total:
+        scale = context_budget / mandatory_total
+        mandatory = {key: max(0, int(value * scale)) for key, value in mandatory.items()}
+        mandatory_total = sum(mandatory.values())
+    continuity_total = sum(continuity.values())
+    room_for_continuity = max(0, context_budget - mandatory_total)
+    if continuity_total > room_for_continuity and continuity_total:
+        scale = room_for_continuity / continuity_total
+        continuity = {key: max(0, int(value * scale)) for key, value in continuity.items()}
+        continuity_total = sum(continuity.values())
+    reserved: Dict[int, int] = {**continuity, **mandatory}
+    reserved_total = mandatory_total + continuity_total
+
     rendered_sections: List[str] = []
     used = 0
     truncated = False
     section_chars: Dict[str, int] = {}
     for index, (title, body) in enumerate(prepared):
         later_floors = sum(value for key, value in reserved.items() if key > index)
-        allowance = context_budget - used - later_floors - 2  # this section's separator
+        # `used` already counts each rendered section's separator, so the joined
+        # prefix is `used - 2` chars; `- 2` here is this section's separator.
+        allowance = context_budget - used - later_floors - 2
         own_floor = reserved.get(index, 0)
         if own_floor:
             # A protected section always gets at least its reserved floor, even
             # when earlier sections used the slack their own separators left.
             allowance = max(allowance, own_floor)
-        if allowance <= len(title) + 1:
-            truncated = True
-            continue
+        # …but never more than what is actually left: overspending here is what
+        # made the final guard trim the tail (the instruction) instead of the
+        # context (CX-97 blocker 2).
+        allowance = min(allowance, context_budget - used)
         full = f"{title}\n{body}"
-        if len(full) > allowance:
-            body = body[:max(0, allowance - len(title) - 1)].rstrip()
-            if not body:
+        if len(full) + 2 <= allowance:
+            rendered = full
+        else:
+            # title + "\n" + body + "…" + separator must fit in `allowance`.
+            keep = allowance - len(title) - 1 - 1 - 2
+            if keep <= 0:
                 truncated = True
                 continue
-            clipped = f"{title}\n{body}…"
-            rendered_sections.append(clipped)
-            section_chars[title] = len(clipped)
-            used += len(clipped) + 2
+            clipped_body = body[:keep].rstrip()
+            if not clipped_body:
+                truncated = True
+                continue
+            rendered = f"{title}\n{clipped_body}…"
             truncated = True
-            continue
-        rendered_sections.append(full)
-        section_chars[title] = len(full)
-        used += len(full) + 2
+        rendered_sections.append(rendered)
+        section_chars[title] = len(rendered)
+        used += len(rendered) + 2
+
+    context_text = "\n\n".join(rendered_sections)
     if instruction_block:
-        rendered_sections.append(instruction_block)
+        # The instruction is never the section that gets cut: the context above
+        # was rendered against `context_budget = budget - len(block) - 4`, and
+        # this trim is only the last-resort backstop.
+        room = budget - len(instruction_block) - (2 if context_text else 0)
+        if len(context_text) > max(0, room):
+            context_text = context_text[:max(0, room)].rstrip()
+            truncated = True
         section_chars[INSTRUCTION_TITLE] = len(instruction_block)
-    prefix_text = "\n\n".join(rendered_sections)
-    if len(prefix_text) > budget:
-        # Account for the separators inserted by the join.  This final guard
-        # makes the advertised budget a hard bound even when a clipped section
-        # ends exactly at the boundary.
-        prefix_text = prefix_text[:budget]
-        truncated = True
+        prefix_text = (f"{context_text}\n\n{instruction_block}" if context_text
+                       else instruction_block)
+    else:
+        prefix_text = context_text
+        if len(prefix_text) > budget:
+            prefix_text = prefix_text[:budget]
+            truncated = True
     current = packet.get("current_batch") or []
     paragraphs = packet.get("current_paragraphs")
     if paragraphs and len(paragraphs) == len(current) and len(current) > 1:
