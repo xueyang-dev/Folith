@@ -304,3 +304,13 @@ def test_local_cost_estimates_and_cost_report_mark_zero_cost():
     group = adapter._cost_report_group(report)
     rows = dict(group["rows"])
     assert rows["金额"] == "本地（0 费用）"
+
+
+def test_offline_reason_classifies_connect_timeout_as_unreachable():
+    import httpx
+    connect_key, _ = local_models._offline_reason(
+        "LM Studio", 1234, httpx.ConnectTimeout("timed out"))
+    read_key, _ = local_models._offline_reason(
+        "Ollama", 11434, httpx.ReadTimeout("timed out"))
+    assert connect_key == "unreachable"
+    assert read_key == "timeout"

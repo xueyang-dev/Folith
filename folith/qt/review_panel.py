@@ -1557,6 +1557,10 @@ class ReviewPanel(QWidget):
             self.explain_retry.setVisible(True)
             self.explain_copy.setVisible(True)
             return
+        if result.get("blocked_by_privacy_mode"):
+            self._show_explain_message(i18n.tr("隐私模式下，AI 解读只允许连接本机模型。"),
+                                       retry=True)
+            return
         message = str(result.get("error") or "").strip()
         self._show_explain_message(
             i18n.tr("解读失败：{v0}", v0=message) if message

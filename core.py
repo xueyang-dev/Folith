@@ -87,6 +87,7 @@ from folith import state_migration as _state_migration
 from folith import context as _context
 from folith import knowledge as _knowledge
 from folith import repair as _repair
+from folith import privacy_mode as _privacy_mode
 from folith import translation_evidence as _translation_evidence
 from folith import checkpoint as _checkpoint
 from folith import snapshots as _snapshots
@@ -2796,6 +2797,8 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         kwargs["api_key"] = "local-gateway"
         kwargs["default_headers"] = {"Authorization": Omit()}
     resolved_base = resolve_openai_base_url(provider, base_url)
+    from folith import privacy_mode as _privacy_mode
+    _privacy_mode.guard_url(resolved_base, purpose=_current_llm_operation_id() or "llm")
     if resolved_base:
         kwargs["base_url"] = resolved_base
     proxy_bypass = _llm_transport.proxy_bypass_for(cfg.get("proxy_bypass"), resolved_base)
@@ -2806,8 +2809,10 @@ def _acquire_openai_compat_client(cfg, provider, api_key, base_url=None):
         # transport on the proxy-free route; hooks never inspect bodies/headers.
         client_type = httpx.Client if proxy_bypass else _lazy("DefaultHttpxClient")
         client_kwargs = {"timeout": _llm_transport.OPENAI_TIMEOUT,
-                         "event_hooks": {"request": [_trace_http_request],
-                                         "response": [_trace_http_response]}}
+                         "event_hooks": _privacy_mode.merge_httpx_hooks(
+                             {"request": [_trace_http_request, _privacy_mode.record_model_request],
+                              "response": [_trace_http_response]},
+                             purpose="llm")}
         if proxy_bypass:
             client_kwargs["trust_env"] = False
         bypass_client = client_type(**client_kwargs)
@@ -2838,12 +2843,17 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                         runtime_job_id=None, started_at=None, max_attempts=None):
     """Perform one provider request on a pooled transport client."""
     if cfg["kind"] == "gemini":
+        from folith import privacy_mode as _privacy_mode
+        _gemini_url = _privacy_mode.GEMINI_API_BASE_URL
+        _privacy_mode.guard_url(_gemini_url, purpose=_current_llm_operation_id() or "llm")
         def _build_gemini_client():
             try:
                 return _lazy("genai").Client(
                     api_key=api_key,
                     http_options=_lazy("genai").types.HttpOptions(
-                        timeout=_llm_transport.GEMINI_TIMEOUT_MS))
+                        timeout=_llm_transport.GEMINI_TIMEOUT_MS,
+                        client_args={"event_hooks": _privacy_mode.merge_httpx_hooks(
+                            {"request": [_privacy_mode.record_model_request]}, purpose="llm")}))
             except (AttributeError, TypeError):
                 return _lazy("genai").Client(api_key=api_key)
 
@@ -2926,6 +2936,8 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
         from openai import Omit
         request.setdefault("extra_headers", {})["Authorization"] = Omit()
     try:
+        from folith import privacy_mode as _privacy_mode
+        _privacy_mode.guard_url(resolved_base, purpose=_current_llm_operation_id() or "llm")
         res = _request_control.call_cancellable(
             lambda: client.chat.completions.create(**request),
             _request_cancel_check(runtime_job_id))
@@ -3087,12 +3099,15 @@ def fetch_provider_models(provider, api_key, base_url=None):
         directory_url = f"{resolved_base}/models"
         if provider == "SiliconFlow":
             directory_url += "?sub_type=chat"
-        response = httpx.get(
-            directory_url, headers=headers,
+        from folith import privacy_mode as _privacy_mode
+        response = _privacy_mode.guarded_httpx_get(
+            directory_url, purpose="model_catalog", headers=headers,
             timeout=20.0, **transport,
         )
         response.raise_for_status()
         payload = response.json()
+    except _privacy_mode.PrivacyModeBlockedError as exc:
+        return False, [], str(exc), {}
     except httpx.HTTPStatusError as exc:
         if provider == "Local Gateway" and exc.response.status_code in (404, 405):
             return False, [], "模型目录不受支持或 API 地址不兼容；可手动填写模型。", {}
@@ -4719,7 +4734,7 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
             return [_numerals.normalize_digits(clean_xml_chars(item).strip(), target_lang)
                     for item in arr]
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -4755,7 +4770,7 @@ def review_translation_batch(sources, targets, glossary_text, style_rules, targe
                 return [], True
             return arr, False
         except Exception as e:
-            if "任务已请求取消" in str(e):
+            if _privacy_mode.is_privacy_blocked_error(e) or "任务已请求取消" in str(e):
                 raise
             if is_rate_limited(e):
                 controller.note_rate_limited()
@@ -7156,6 +7171,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                 except Exception as exc:
+                    if _privacy_mode.is_privacy_blocked_error(exc):
+                        raise
                     repair_overlays_to_record.append({
                         "batch": bi, "offset": offset, "source": "deterministic",
                         "status": "rejected", "rejection": "repair_error",
@@ -9526,6 +9543,8 @@ def get_job_runtime_status(job_id, state=None):
         # Old clients could publish stalled while this very thread kept running.
         # Reconcile the view immediately; its heartbeat repairs durable state.
         return {**runtime, **_runtime_live_state(runtime)}
+    if status == "paused" and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError":
+        return runtime
     if status in RUNTIME_ACTIVE_STATUSES:
         worker = runtime.get("worker") or {}
         pid = worker.get("owner_pid")
@@ -9794,6 +9813,8 @@ def build_job_runtime_view(job_id, state=None):
     elif status == "failed":
         error = runtime.get("error") or {}
         detail = error.get("message") if isinstance(error, dict) else str(error)
+    elif status == "paused" and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError":
+        detail = runtime["error"].get("message") or runtime.get("phase_label") or ""
     else:
         detail = runtime.get("phase_label") or ""
     actions = runtime_actions_for_job(job_id, status)
@@ -10924,6 +10945,7 @@ def save_job_state(job_id, state):
     try:
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
+        _privacy_mode.sync_job_audit_into_state(job_id, state)
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
@@ -13885,6 +13907,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             }
 
     # 文学作品沿用了产品默认（学术）风格时，恢复运行沿用此前的自动切换。
+    from folith import privacy_mode as _privacy_mode
+    _privacy_mode.on_pipeline_start(job_id, state)
     style_rules = _resolve_auto_literary_style(state, style_rules)
     previous_target_lang = str(state.get("target_lang") or "")
     previous_style_rules = str(state.get("style_rules") or "")
@@ -14780,6 +14804,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     record_readiness_milestone(job_id, state, "enhanced_delivery_ready")
     state["stage"] = _state_migration.derive_stage(state)
     state["performance"] = persist_performance()
+    _privacy_mode.on_pipeline_complete(job_id, state)
     save_job_state(job_id, state)
     active_run.record_point("milestone", phase="automatic_pipeline_complete")
     trace.finish_run(job_id=job_id, status="completed")
@@ -14843,6 +14868,21 @@ def run_job_pipeline(*args, **kwargs):
         _SCAN_STREAMS.reset(token)
         for stream in streams:
             stream.close()
+        # Early checkpoints and exceptions also release the live audit. Persist
+        # their last counters without hiding the original pipeline failure.
+        interrupted = sys.exc_info()[1] is not None
+        job_id = _runtime_job_id()
+        if (audit := _privacy_mode.end_pipeline_audit(
+                job_id, interrupted=interrupted)) is not None:
+            try:
+                state = load_job_state(job_id)
+                if state is not None:
+                    state["privacy_audit"] = audit
+                    state["privacy_mode_record"] = _privacy_mode.delivery_privacy_record(state)
+                    save_job_state(job_id, state)
+            except Exception:
+                if not interrupted:
+                    raise
 
 
 # ================= 回溯一致性建议（#99） =================

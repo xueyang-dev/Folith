@@ -501,17 +501,23 @@ def start_job(
     Returns True when the worker started or was already running; raises
     :class:`AdapterError` with the concrete reason otherwise.
     """
+    from folith import privacy_mode
+    from . import i18n
+
     # Imported bilingual pairs cannot be passed through the translation pipeline,
     # which rebuilds batches without preserving their readonly flags or identities.
-    if "xliff" in load_state(job_id):
-        from . import i18n
+    state = load_state(job_id)
+    if "xliff" in state:
         raise AdapterError(i18n.tr("双语文件任务暂不支持启动或续跑整篇翻译。"))
     # Desktop pre-flight: the client refuses to start with an incomplete model
     # connection and says exactly what is missing (a desktop-dialog policy, not
     # part of the shared command).
     if problem := config.connection_problem():
         raise AdapterError(problem)
-    state = load_state(job_id)
+    if not state.get("p2_done"):
+        if blocked := privacy_mode.privacy_mode_blocks(
+                "translation", provider=config.provider, base_url=config.base_url):
+            raise AdapterError(i18n.tr_dynamic(blocked))
     saved_pipeline = state.get("pipeline_config") or {}
     requested = (state.get("ocr_backend_requested") or saved_pipeline.get("ocr_backend")
                  or state.get("ocr_backend") or config.ocr_backend)
@@ -1645,7 +1651,6 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     the translator), sends only the whitelisted packet, and returns a result the
     panel renders.  Nothing here writes job state: no decision, no resolution.
     """
-    from . import i18n
     from folith.qt import ai_explain
 
     # Validate the connection that is actually used for the explanation — the
@@ -1656,8 +1661,6 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     problem = _review_role_problem(config, provider, key, model, base)
     if problem:
         raise AdapterError(problem)
-    if ai_explain.privacy_mode_blocks("review_explain", provider=provider, base_url=base):
-        return {"ok": False, "error": i18n.tr("隐私模式已开启"), "cached": False}
     state = core.load_job_state(job_id) or {}
     packet = ai_explain.build_packet(
         item,
@@ -6137,13 +6140,17 @@ def task_details(config: EngineConfig, job_id: str,
     ])
     reviewer = state.get("reviewer_config") or {}
     translator = state.get("translator_config") or {}
-    engine = group("模型", [
+    from folith import privacy_mode as _privacy_mode
+    engine_rows = [
         ("翻译", " · ".join(str(item) for item in (
             translator.get("provider") or state.get("provider"),
             translator.get("model") or state.get("model")) if item)),
         ("审校", " · ".join(str(item) for item in (
             reviewer.get("provider"), reviewer.get("model")) if item) or "与翻译相同"),
-    ])
+    ]
+    if _privacy_mode.evaluate_job_fully_local(state):
+        engine_rows.append(("隐私模式", "fully local（全程仅本机）"))
+    engine = group("模型", engine_rows)
     ocr = setup.get("ocr") or {}
     cleanup = state.get("source_cleanup") or {}
     gate = state.get("source_quality_gate") or {}

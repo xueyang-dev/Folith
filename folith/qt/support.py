@@ -836,12 +836,17 @@ def check_for_update(current: str, *, timeout: float = 8.0, opener=None) -> dict
 
     返回 ``{"state": "newer"|"current"|"failed", "latest", "url", "message"}``。
     """
+    from folith import privacy_mode
     request = urllib.request.Request(RELEASES_API, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Folith/{current or 'dev'}"})
     try:
-        with (opener or urllib.request.urlopen)(request, timeout=timeout) as response:
+        with privacy_mode.guarded_urlopen(
+                request, purpose="update_check", opener=opener, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
+    except privacy_mode.PrivacyModeBlockedError as exc:
+        return {"state": "failed", "latest": "", "url": PROJECT_URL + "/releases",
+                "message": str(exc), "blocked_by_privacy_mode": True}
     except Exception as exc:  # noqa: BLE001 - offline, rate-limited, no releases yet
         return {"state": "failed", "latest": "", "url": PROJECT_URL + "/releases",
                 "message": f"无法检查更新：{type(exc).__name__}"}

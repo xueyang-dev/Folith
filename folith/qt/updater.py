@@ -37,6 +37,11 @@ class UpdateController(QObject):
     def check(self):
         if self.state in {"checking", "downloading", "cancelling"}:
             return
+        from folith import privacy_mode
+        blocked = privacy_mode.privacy_mode_blocks("update_check")
+        if blocked:
+            self._set("failed", i18n.tr('隐私模式已拦截检查更新。'), blocked)
+            return
         native_bridge = Path(sys.executable).resolve().parent.parent / "Frameworks/FolithUpdater.dylib"
         if sys.platform == "darwin" and getattr(sys, "frozen", False) and native_bridge.is_file():
             try:
@@ -74,6 +79,11 @@ class UpdateController(QObject):
 
     def download(self):
         if self.state not in {"newer", "download-failed", "cancelled"} or not getattr(self, "manifest", None):
+            return
+        from folith import privacy_mode
+        blocked = privacy_mode.privacy_mode_blocks("update_download")
+        if blocked:
+            self._set("download-failed", i18n.tr('隐私模式已拦截更新下载。'), blocked)
             return
         self._cancel = threading.Event()
         self.received = 0

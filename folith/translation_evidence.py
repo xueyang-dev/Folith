@@ -10,7 +10,7 @@ from typing import (
 )
 
 from . import critical_path as _critical_path
-from . import models, terminology, translation_core
+from . import models, privacy_mode, terminology, translation_core
 from .review_gate import SKIPPED_LOW_RISK as _SKIPPED_LOW_RISK
 
 MAX_REQUESTS_PER_ROUND = 5
@@ -1816,6 +1816,8 @@ def review_translation_batch_with_evidence(
             with _critical_path.phase("reviewer_parse"):
                 payload = _parse_payload(raw_response)
         except Exception as exc:
+            if privacy_mode.is_privacy_blocked_error(exc):
+                raise
             return fail(str(exc))
         if isinstance(payload, list):
             invalid_segments: List[Any] = []

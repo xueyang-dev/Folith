@@ -10,7 +10,7 @@ Understand the whole document. Translate with context. Review with control. Deli
 
 [**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.1+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.1%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
@@ -50,7 +50,7 @@ All desktop packages are on the [latest release](https://github.com/xueyang-dev/
 
 Download `Folith-Qt-<version>-macos-arm64.dmg`, open it and drag Folith into Applications.
 
-- Requirements: macOS 15.8.1 or later on Apple silicon (M-series). Intel Macs are not supported.
+- Requirements: macOS 15.8.2 or later on Apple silicon (M-series). Intel Macs are not supported.
 - The package is unsigned and not notarized, so macOS blocks it at first. Open Folith once and dismiss the warning, then go to System Settings → Privacy & Security, scroll to Security, click **Open Anyway** (some versions show **Open** first) and enter your login password. The button stays for about an hour. **Do not** turn Gatekeeper off globally.
 - Tesseract (English, Simplified Chinese, Arabic) is bundled, so there is nothing else to install.
 - Verify (optional): run `shasum -a 256 Folith-Qt-<version>-macos-arm64.dmg` in Terminal and compare it with `SHA256SUMS.txt`.
@@ -219,7 +219,7 @@ Folith itself is free and open source. The model calls made while translating ar
 ## ⚠️ Known limitations
 
 - Smart QA triage is experimental and off by default.
-- The macOS package supports Apple silicon and macOS 15.8.1 or later only; it is unsigned and not notarized.
+- The macOS package supports Apple silicon and macOS 15.8.2 or later only; it is unsigned and not notarized.
 - The Windows package is unsigned; compatibility with Windows 10 x64, ARM64 Windows and clean virtual machines has not been verified.
 - Some manual acceptance items for the final packages (native file panels, Chinese input method, sleep / wake, first-launch approval, a real model service and so on) may only be completed after publication; what each release has and has not verified is recorded in the [release notes](docs/release-notes-0.8.0.md) (in Chinese) for the release in question.
 - EPUB files with DRM are not supported.

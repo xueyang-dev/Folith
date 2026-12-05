@@ -351,6 +351,130 @@ def test_engine_host_completes_a_task(tmp_path, monkeypatch, gateway):
     assert "folith.desktop.engine_host" in modules
 
 
+@pytest.mark.parametrize("transition", ["always-on", "off", "off-then-on"])
+def test_engine_host_privacy_audit_matches_wire_attempts(tmp_path, monkeypatch, transition):
+    from folith import privacy_mode
+
+    data_dir, log_dir = _isolated_paths(tmp_path, monkeypatch)
+    job_id = "e2privacyaudit00001"
+    _create_job(job_id)
+    privacy_mode.set_enabled(True)
+    first_request = threading.Event()
+    release_first = threading.Event()
+    gateway_log = tmp_path / "privacy-gateway.jsonl"
+    url, server, thread = _start_gateway(gateway_log)
+    handler = server.RequestHandlerClass
+
+    class AuditGateway(handler):
+        def do_POST(self):
+            if not first_request.is_set():
+                first_request.set()
+                if not release_first.wait(timeout=30):
+                    self._send(500, {"error": {"message": "test did not release the gateway"}})
+                    return
+                # SDK retry is a second real request. The audit must count both.
+                self._record({}, "", "injected-retry")
+                self._send(503, {"error": {"message": "try again"}})
+                return
+            super().do_POST()
+
+    server.RequestHandlerClass = AuditGateway
+    host = None
+    try:
+        host = HostProcess(data_dir, log_dir)
+        host.send(protocol.encode_start_request(
+            job_id, _connection(url, api_key="sk-e2-audit"), mode="start"))
+        assert first_request.wait(timeout=60), host.stderr_text()
+        if transition != "always-on":
+            privacy_mode.set_enabled(False)
+            if transition == "off-then-on":
+                privacy_mode.set_enabled(True)
+        release_first.set()
+        assert host.wait(timeout=120) == 0, host.stderr_text()
+        assert core.load_runtime_state(job_id)["status"] == "completed"
+    finally:
+        release_first.set()
+        if host is not None and host.proc.poll() is None:
+            host.close_stdin()
+            host.wait(timeout=30)
+        _stop_gateway(server, thread)
+
+    state = core.load_job_state(job_id)
+    requests = [json.loads(line) for line in gateway_log.read_text(encoding="utf-8").splitlines()]
+    assert len(requests) > 1 and requests[0]["kind"] == "injected-retry"
+    audit = state["privacy_audit"]
+    assert audit["non_local_call_count"] == 0
+    assert audit["local_call_count"] == len(requests)
+    assert audit["privacy_mode_only"] is (transition == "always-on")
+    assert privacy_mode.evaluate_job_fully_local(state) is (transition == "always-on")
+    assert privacy_mode.delivery_privacy_record(state) == state["privacy_mode_record"]
+
+
+@pytest.mark.parametrize("engine_child", [True, False], ids=["engine-child", "in-process"])
+def test_privacy_audit_counts_vision_and_text_calls(tmp_path, monkeypatch, engine_child):
+    import pymupdf
+    from folith import privacy_mode
+    from folith.desktop.engine_host import _pipeline_kwargs
+    from scripts import d0_fake_llm_server
+
+    data_dir, log_dir = _isolated_paths(tmp_path, monkeypatch)
+    job_id = "e2privacyvision0001"
+    _create_job(job_id)
+    filename = "scan.pdf"
+    state = core.load_job_state(job_id)
+    state.update(filename=filename, ocr_backend="online", ocr_mode="force",
+                 enable_review=True, review_mode="always", enable_understanding=True)
+    core.save_job_state(job_id, state)
+    with pymupdf.open() as doc:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8), 0)
+        page = doc.new_page(width=200, height=300)
+        page.insert_image(page.rect, pixmap=pix)
+        core.save_source(job_id, doc.tobytes())
+
+    original = d0_fake_llm_server.build_content
+
+    def respond(body):
+        messages = body["messages"]
+        if isinstance(messages[-1]["content"], list):
+            blocks = [{"t": "paragraph", "s": line} for line in SOURCE_TEXT.splitlines()]
+            return json.dumps({"b": blocks}), "vision"
+        content, kind = original(body)
+        if "【待翻译段落" in str(messages[-1]["content"]):
+            kind = "translation"
+        elif "独立的翻译审校专家" in messages[0]["content"]:
+            kind = "review"
+        else:
+            kind = "auxiliary"
+        return content, kind
+
+    monkeypatch.setattr(d0_fake_llm_server, "build_content", respond)
+    gateway_log = tmp_path / "vision-gateway.jsonl"
+    url, server, thread = _start_gateway(gateway_log)
+    try:
+        core.save_ocr_online_config(
+            provider=PROVIDER, model=MODEL, api_key="sk-e2-vision-audit", base_url=url)
+        privacy_mode.set_enabled(True)
+        connection = _connection(url, api_key="sk-e2-audit")
+        if engine_child:
+            host = HostProcess(data_dir, log_dir)
+            host.send(protocol.encode_start_request(job_id, connection, mode="start"))
+            assert host.wait() == 0, host.stderr_text()
+        else:
+            kwargs, base_url, _ = _pipeline_kwargs(connection, state)
+            assert core.start_job_worker(job_id, filename, None, kwargs, base_url=base_url)
+            assert _wait_until(lambda: not core.is_job_worker_alive(job_id))
+    finally:
+        _stop_gateway(server, thread)
+
+    assert core.load_runtime_state(job_id)["status"] == "completed"
+    requests = [json.loads(line) for line in gateway_log.read_text(encoding="utf-8").splitlines()]
+    assert {"vision", "translation", "review", "auxiliary"} <= {row["kind"] for row in requests}
+    final = core.load_job_state(job_id)
+    assert final["privacy_audit"]["local_call_count"] == len(requests)
+    assert final["privacy_audit"]["non_local_call_count"] == 0
+    assert privacy_mode.evaluate_job_fully_local(final)
+
+
 # ---------------------------------------------------------------------------
 # stdin EOF -> bounded exit, interrupted, lock released
 # ---------------------------------------------------------------------------

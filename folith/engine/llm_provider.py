@@ -711,9 +711,11 @@ def _fetch_gemini_models(api_key):
     models = []
     params = {"pageSize": 1000}
     try:
+        from folith import privacy_mode as _privacy_mode
         while True:
-            response = httpx.get(
+            response = _privacy_mode.guarded_httpx_get(
                 "https://generativelanguage.googleapis.com/v1beta/models",
+                purpose="model_catalog",
                 headers={"x-goog-api-key": api_key.strip(), "Accept": "application/json"},
                 params=params, timeout=20.0)
             response.raise_for_status()
@@ -727,6 +729,8 @@ def _fetch_gemini_models(api_key):
             if not payload.get("nextPageToken"):
                 break
             params["pageToken"] = payload["nextPageToken"]
+    except _privacy_mode.PrivacyModeBlockedError as exc:
+        return False, [], str(exc), {}
     except httpx.HTTPError as exc:
         return False, [], provider_error_message(exc, "获取模型失败"), {}
     except (ValueError, AttributeError, TypeError):

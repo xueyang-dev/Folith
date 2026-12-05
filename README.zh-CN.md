@@ -12,7 +12,7 @@
 
 [**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.1+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.1%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
@@ -52,7 +52,7 @@ https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
 
 下载 `Folith-Qt-<版本>-macos-arm64.dmg`，打开后把 Folith 拖进「应用程序」。
 
-- 系统要求：macOS 15.8.1 或更高，Apple 芯片（M 系列）。不支持 Intel Mac。
+- 系统要求：macOS 15.8.2 或更高，Apple 芯片（M 系列）。不支持 Intel Mac。
 - 安装包未签名、未公证，第一次会被系统拦下：先打开一次 Folith 并关掉提示，再到「系统设置 → 隐私与安全性」，滚动到「安全性」，点「仍要打开」（部分版本要先点「打开」），输入登录密码。该按钮约保留一小时。**不要**全局关闭 Gatekeeper。
 - 已内置 Tesseract（英文、简体中文、阿拉伯文），不需要另装任何依赖。
 - 校验（可选）：在终端运行 `shasum -a 256 Folith-Qt-<版本>-macos-arm64.dmg`，与 `SHA256SUMS.txt` 对比。
@@ -221,7 +221,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 ## ⚠️ 已知限制
 
 - 智能 QA 分诊为实验功能，默认关闭。
-- macOS 安装包仅支持 Apple 芯片和 macOS 15.8.1 或更高；未签名、未公证。
+- macOS 安装包仅支持 Apple 芯片和 macOS 15.8.2 或更高；未签名、未公证。
 - Windows 安装包未签名；Windows 10 x64、ARM64 Windows 和干净虚拟机上的兼容性尚未验证。
 - 最终安装包的部分人工验收项（系统文件面板、中文输入法、睡眠 / 唤醒、首次放行、真实模型服务等）可能在发布后才完成，每个版本已验证和待验证的范围以对应的[发布说明](docs/release-notes-0.8.0.md)为准。
 - 不支持有 DRM 的 EPUB。
