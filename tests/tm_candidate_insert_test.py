@@ -169,6 +169,14 @@ def test_tm_shortcut_only_edits_the_visible_editor(bench):
     assert committed == "旧译文"
 
 
+def test_propagation_action_is_installed(bench):
+    view, _app, _job_id = bench
+    action = view.propagation_action
+    assert action.text() == i18n.tr("应用到相同原文段")
+    assert "相同原文" in action.toolTip()
+    assert action in view.segment_more_button.menu().actions()
+
+
 def test_shortcut_comes_from_platform_ui(bench):
     view, _app, _job_id = bench
     assert view.tm_insert_action.shortcut() == platform_ui.shortcut("tm_insert")

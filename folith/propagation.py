@@ -1,0 +1,175 @@
+"""Repeated-source propagation for #151 (C3), built on the candidate transactions.
+
+The operation is deliberately *not* a second text writer: it computes a preview,
+stages the replaceable segments as ordinary candidates, and adopts those
+candidates through the same core transaction as every other suggestion. Protected
+(human-edited / accepted / reviewed), excluded and imported read-only segments are
+listed but never staged. Zero model calls.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Sequence
+
+from . import translation_candidates as _cand
+
+__all__ = [
+    "preview_source_propagation", "stage_source_propagation",
+    "apply_source_propagation", "REPLACEABLE_ROW", "ALREADY_CORRECT",
+    "PROTECTED", "EXCLUDED",
+]
+
+REPLACEABLE_ROW = "replaceable"
+ALREADY_CORRECT = "already_correct"
+PROTECTED = "protected"
+EXCLUDED = "excluded"
+
+
+def _clean(text: Any) -> str:
+    return str(text or "").strip()
+
+
+def _protection(pair: Mapping[str, Any]) -> List[str]:
+    marks = list(_cand.locked_protection(pair))
+    if pair.get("reviewed") or str(pair.get("review_status") or "") == "reviewed":
+        marks.append("reviewed")
+    if pair.get("readonly"):
+        marks.append("readonly")
+    return marks
+
+
+def preview_source_propagation(
+    source_text: str,
+    target_text: str,
+    pairs: Sequence[Mapping[str, Any]],
+    *,
+    current_index: int | None = None,
+    exclusions: Sequence[int] = (),
+) -> Dict[str, Any]:
+    """Classify identical-source segments without mutating anything."""
+    source = _clean(source_text)
+    target = str(target_text or "")
+    excluded = set(exclusions or ())
+    result: Dict[str, Any] = {
+        "source": source, "target": target, "current_index": current_index,
+        "rows": [], "protected": [], "already_correct": [], "excluded": [],
+        "source_occurrences": 0, "reason": "",
+    }
+    if not source:
+        result["reason"] = "no_source"
+        return result
+    if not target.strip():
+        result["reason"] = "no_target"
+        return result
+
+    for index, pair in enumerate(pairs or []):
+        if not isinstance(pair, Mapping) or _clean(pair.get("source")) != source:
+            continue
+        result["source_occurrences"] += 1
+        if current_index is not None and index == current_index:
+            continue
+        if pair.get("excluded") or index in excluded:
+            result["excluded"].append(index)
+            continue
+        protection = _protection(pair)
+        if protection:
+            result["protected"].append(
+                {"segment_index": index, "protection": protection})
+            continue
+        if _clean(pair.get("target")) == _clean(target):
+            result["already_correct"].append(index)
+            continue
+        result["rows"].append({
+            "segment_index": index,
+            "segment_uid": str(pair.get(_cand.SEGMENT_UID_FIELD) or ""),
+            "source": pair.get("source") or "",
+            "before": str(pair.get("target") or ""),
+            "after": target,
+            "excluded": False,
+        })
+
+    result["rows"].sort(key=lambda row: row["segment_index"])
+    result["protected"].sort(key=lambda item: item["segment_index"])
+    result["already_correct"].sort()
+    result["excluded"].sort()
+    return result
+
+
+def stage_source_propagation(
+    job_id: str, source_text: str, target_text: str, *,
+    current_index: int | None = None,
+    exclusions: Sequence[int] = (),
+    indexes: Sequence[int] | None = None,
+    load_state_fn=None,
+    commit_candidates_fn=None,
+) -> Dict[str, Any]:
+    """Stage the replaceable rows as candidates; the working text is unchanged."""
+    from folith.qt import adapter
+
+    load_state = load_state_fn or adapter.load_state
+    commit = commit_candidates_fn or adapter.core.commit_candidates
+    state = load_state(job_id)
+    pairs = state.get("pairs") or []
+    preview = preview_source_propagation(
+        source_text, target_text, pairs,
+        current_index=current_index, exclusions=exclusions)
+    wanted = set(indexes) if indexes is not None else None
+    drafts = []
+    for row in preview["rows"]:
+        index = row["segment_index"]
+        if wanted is not None and index not in wanted:
+            continue
+        pair = pairs[index]
+        drafts.append({
+            "segment_index": index,
+            "segment_uid": str(pair.get(_cand.SEGMENT_UID_FIELD) or ""),
+            "source": str(pair.get("source") or ""),
+            "candidate_target": target_text,
+            "origin": "propagation",
+            "instruction": (f"传播自第 {current_index + 1} 段"
+                            if current_index is not None else "重复段传播"),
+            "baseline": _cand.pair_signature(pair),
+            "usage": {"unknown": True},
+        })
+    if not drafts:
+        return {"created": [], "rejected": [], "selected": 0, "preview": preview}
+    committed = commit(job_id, drafts, actor="user")
+    return {
+        "created": list(committed.get("created") or []),
+        "rejected": list(committed.get("rejected") or []),
+        "selected": len(drafts),
+        "preview": preview,
+    }
+
+
+def apply_source_propagation(
+    job_id: str, source_text: str, target_text: str, *,
+    current_index: int | None = None,
+    exclusions: Sequence[int] = (),
+    indexes: Sequence[int] | None = None,
+    allow_protected: bool = False,
+    load_state_fn=None,
+    commit_candidates_fn=None,
+    adopt_candidates_fn=None,
+) -> Dict[str, Any]:
+    """Stage then adopt the propagation candidates in the core transaction."""
+    from folith.qt import adapter
+
+    adopt = adopt_candidates_fn or adapter.core.adopt_translation_candidates
+    staged = stage_source_propagation(
+        job_id, source_text, target_text,
+        current_index=current_index, exclusions=exclusions, indexes=indexes,
+        load_state_fn=load_state_fn, commit_candidates_fn=commit_candidates_fn)
+    ids = [str(item.get("candidate_id") or "") for item in staged["created"]]
+    ids = [candidate_id for candidate_id in ids if candidate_id]
+    if not ids:
+        return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
+                "rejected": staged["rejected"], "preview": staged["preview"]}
+    adopted = adopt(job_id, ids, allow_protected=allow_protected)
+    return {
+        "staged": len(ids),
+        "changed": int(adopted.get("changed") or 0),
+        "committed": list(adopted.get("committed") or []),
+        "skipped": list(adopted.get("skipped") or []),
+        "rejected": staged["rejected"],
+        "preview": staged["preview"],
+    }
