@@ -8,6 +8,8 @@ listed but never staged. Zero model calls.
 """
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Sequence
 
 from . import translation_candidates as _cand
@@ -34,6 +36,8 @@ def _protection(pair: Mapping[str, Any]) -> List[str]:
         marks.append("reviewed")
     if pair.get("readonly"):
         marks.append("readonly")
+    if pair.get("locked"):
+        marks.append("locked")
     return marks
 
 
@@ -44,11 +48,18 @@ def preview_source_propagation(
     *,
     current_index: int | None = None,
     exclusions: Sequence[int] = (),
+    draft_indexes: Sequence[int] = (),
 ) -> Dict[str, Any]:
-    """Classify identical-source segments without mutating anything."""
+    """Classify identical-source segments without mutating anything.
+
+    ``draft_indexes`` are target segments with an uncommitted human draft; they
+    are protected rather than replaceable so propagation cannot invalidate the
+    draft's baseline.
+    """
     source = _clean(source_text)
     target = str(target_text or "")
     excluded = set(exclusions or ())
+    drafts = set(draft_indexes or ())
     result: Dict[str, Any] = {
         "source": source, "target": target, "current_index": current_index,
         "rows": [], "protected": [], "already_correct": [], "excluded": [],
@@ -71,6 +82,8 @@ def preview_source_propagation(
             result["excluded"].append(index)
             continue
         protection = _protection(pair)
+        if index in drafts:
+            protection = [*protection, "draft"]
         if protection:
             result["protected"].append(
                 {"segment_index": index, "protection": protection})
@@ -99,6 +112,7 @@ def stage_source_propagation(
     current_index: int | None = None,
     exclusions: Sequence[int] = (),
     indexes: Sequence[int] | None = None,
+    draft_indexes: Sequence[int] = (),
     load_state_fn=None,
     commit_candidates_fn=None,
 ) -> Dict[str, Any]:
@@ -111,7 +125,8 @@ def stage_source_propagation(
     pairs = state.get("pairs") or []
     preview = preview_source_propagation(
         source_text, target_text, pairs,
-        current_index=current_index, exclusions=exclusions)
+        current_index=current_index, exclusions=exclusions,
+        draft_indexes=draft_indexes)
     wanted = set(indexes) if indexes is not None else None
     drafts = []
     for row in preview["rows"]:
@@ -119,6 +134,8 @@ def stage_source_propagation(
         if wanted is not None and index not in wanted:
             continue
         pair = pairs[index]
+        if pair.get("excluded") or _protection(pair):
+            continue
         drafts.append({
             "segment_index": index,
             "segment_uid": str(pair.get(_cand.SEGMENT_UID_FIELD) or ""),
@@ -146,6 +163,7 @@ def apply_source_propagation(
     current_index: int | None = None,
     exclusions: Sequence[int] = (),
     indexes: Sequence[int] | None = None,
+    draft_indexes: Sequence[int] = (),
     allow_protected: bool = False,
     load_state_fn=None,
     commit_candidates_fn=None,
@@ -158,13 +176,16 @@ def apply_source_propagation(
     staged = stage_source_propagation(
         job_id, source_text, target_text,
         current_index=current_index, exclusions=exclusions, indexes=indexes,
+        draft_indexes=draft_indexes,
         load_state_fn=load_state_fn, commit_candidates_fn=commit_candidates_fn)
     ids = [str(item.get("candidate_id") or "") for item in staged["created"]]
     ids = [candidate_id for candidate_id in ids if candidate_id]
     if not ids:
         return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
-                "rejected": staged["rejected"], "preview": staged["preview"]}
+                "rejected": staged["rejected"], "preview": staged["preview"],
+                "transaction_id": ""}
     adopted = adopt(job_id, ids, allow_protected=allow_protected)
+    transaction_id = _record_undo(job_id, staged["preview"])
     return {
         "staged": len(ids),
         "changed": int(adopted.get("changed") or 0),
@@ -172,4 +193,90 @@ def apply_source_propagation(
         "skipped": list(adopted.get("skipped") or []),
         "rejected": staged["rejected"],
         "preview": staged["preview"],
+        "transaction_id": transaction_id,
     }
+
+
+#: Job-state key holding propagation batches for the "undo last propagation" action.
+UNDO_KEY = "propagation_batches"
+
+
+def _record_undo(job_id: str, preview: Mapping[str, Any]) -> str:
+    """Persist the *whole* batch under one transaction id for one-step undo."""
+    import core
+
+    transaction_id = f"propagation-{uuid.uuid4().hex}"
+    rows = [row for row in preview.get("rows") or [] if not row.get("excluded")]
+    if not rows:
+        return ""
+
+    def _store(state):
+        batches = state.setdefault(UNDO_KEY, {})
+        batches[transaction_id] = {
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "rows": [{
+                "segment_index": int(row["segment_index"]),
+                "segment_uid": str(row.get("segment_uid") or ""),
+                "before": str(row.get("before") or ""),
+                "after": str(row.get("after") or ""),
+            } for row in rows],
+        }
+        # Keep the undo log bounded; only the latest batches are user-reachable
+        # through the menu, but retaining a few helps a second undo.
+        for stale in sorted(batches)[:-8]:
+            batches.pop(stale, None)
+        return state
+
+    try:
+        core.mutate_job_state(job_id, _store)
+    except Exception:  # noqa: BLE001 - a missing job must not fail the preview
+        return ""
+    return transaction_id
+
+
+def undo_source_propagation(job_id: str, transaction_id: str,
+                            *, state: Dict[str, Any] | None = None) -> int:
+    """Restore every segment changed by one propagation batch atomically.
+
+    A segment is restored only while it still holds this batch's ``after`` text;
+    a later manual edit is not silently overwritten.
+    """
+    import core
+
+    target = str(transaction_id or "")
+    if not target:
+        return 0
+    restored_count = [0]
+
+    def _undo(job_state):
+        batches = job_state.get(UNDO_KEY) or {}
+        record = batches.get(target)
+        if not isinstance(record, dict):
+            return job_state
+        pairs = job_state.get("pairs") or []
+        by_uid = {str(pair.get("segment_uid") or ""): pair for pair in pairs
+                  if isinstance(pair, Mapping)}
+        restored = 0
+        for row in record.get("rows") or []:
+            pair = by_uid.get(str(row.get("segment_uid") or ""))
+            if pair is None:
+                index = int(row.get("segment_index") or -1)
+                pair = pairs[index] if 0 <= index < len(pairs) else None
+            if not isinstance(pair, dict) or str(pair.get("target") or "") != str(row.get("after") or ""):
+                continue
+            pair["target"] = str(row.get("before") or "")
+            pair["human_edited"] = False
+            pair["reviewed"] = False
+            pair["review_status"] = "not_reviewed"
+            pair["target_provenance"] = "generated"
+            pair["from_tm"] = False
+            for key in ("accepted_target", "human_accepted", "accepted_by_human",
+                        "adopted_candidate_id"):
+                pair.pop(key, None)
+            restored += 1
+        restored_count[0] = restored
+        batches.pop(target, None)
+        return job_state
+
+    core.mutate_job_state(job_id, _undo)
+    return restored_count[0]

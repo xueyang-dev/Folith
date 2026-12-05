@@ -5,6 +5,7 @@ import pytest
 
 from folith.propagation import (
     preview_source_propagation, stage_source_propagation, apply_source_propagation,
+    undo_source_propagation,
 )
 
 
@@ -84,3 +85,71 @@ def test_apply_adopts_staged_candidate_ids():
     assert seen == ["c1"]
     assert result["changed"] == 1
     assert result["staged"] == 1
+
+
+def _real_job(tmp_path, monkeypatch, pairs):
+    import core
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = f"prop-{len(pairs)}-{pairs[0].get('segment_uid', 'x')}"
+    state = core.new_job_state("prop.docx")
+    state.update({"p1_done": True, "p2_done": True, "target_lang": "简体中文",
+                  "paras": [pair["source"] for pair in pairs],
+                  "pairs": [dict(pair) for pair in pairs],
+                  "findings": [], "review_stats": {}})
+    core.save_job_state(job, state)
+    return job
+
+
+def test_locked_segments_are_never_staged_or_clear_existing_candidates(tmp_path, monkeypatch):
+    from folith import translation_candidates as candidates
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "锁定旧译", "segment_uid": "s1",
+              "locked": True}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    created = core.commit_candidates(job, [{
+        "segment_index": 1, "segment_uid": "s1", "source": "Same",
+        "candidate_target": "待处理", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][1]),
+    }])["created"]
+    assert created
+    before = candidates.by_id(core.load_job_state(job), created[0]["candidate_id"])
+    result = apply_source_propagation(job, "Same", "新译", current_index=0)
+    assert result["staged"] == 0
+    after = core.load_job_state(job)
+    assert after["pairs"][1]["target"] == "锁定旧译"
+    record = candidates.by_id(after, created[0]["candidate_id"])
+    assert record["status"] == before["status"] == candidates.STATUS_PENDING
+
+
+def test_batch_undo_restores_all_targets_with_transaction_id(tmp_path, monkeypatch):
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"},
+             {"source": "Same", "target": "旧二", "segment_uid": "s2"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    result = apply_source_propagation(job, "Same", "新译", current_index=0)
+    assert result["changed"] == 2
+    assert result["transaction_id"].startswith("propagation-")
+    state = core.load_job_state(job)
+    assert state["pairs"][1]["target"] == state["pairs"][2]["target"] == "新译"
+    assert state["propagation_batches"][result["transaction_id"]]["rows"]
+    restored = undo_source_propagation(job, result["transaction_id"])
+    assert restored == 2
+    state = core.load_job_state(job)
+    assert [pair["target"] for pair in state["pairs"]] == ["旧", "旧一", "旧二"]
+    assert result["transaction_id"] not in state["propagation_batches"]
+
+
+def test_target_drafts_are_protected_in_preview():
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"}]
+    preview = preview_source_propagation(
+        "Same", "新", pairs, current_index=0, draft_indexes=[1])
+    assert preview["rows"] == []
+    assert preview["protected"] == [{"segment_index": 1,
+                                     "protection": ["draft"]}]
