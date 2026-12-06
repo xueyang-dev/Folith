@@ -138,8 +138,8 @@ def test_batch_undo_restores_all_targets_with_transaction_id(tmp_path, monkeypat
     state = core.load_job_state(job)
     assert state["pairs"][1]["target"] == state["pairs"][2]["target"] == "新译"
     assert state["propagation_batches"][result["transaction_id"]]["rows"]
-    restored = undo_source_propagation(job, result["transaction_id"])
-    assert restored == 2
+    undone = undo_source_propagation(job, result["transaction_id"])
+    assert undone == {"restored": 2, "skipped": []}
     state = core.load_job_state(job)
     assert [pair["target"] for pair in state["pairs"]] == ["旧", "旧一", "旧二"]
     assert result["transaction_id"] not in state["propagation_batches"]
@@ -153,3 +153,50 @@ def test_target_drafts_are_protected_in_preview():
     assert preview["rows"] == []
     assert preview["protected"] == [{"segment_index": 1,
                                      "protection": ["draft"]}]
+
+
+def test_undo_skips_a_segment_edited_after_the_batch(tmp_path, monkeypatch):
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"},
+             {"source": "Same", "target": "旧二", "segment_uid": "s2"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    result = apply_source_propagation(job, "Same", "新译", current_index=0)
+    assert result["changed"] == 2
+    core.save_translation_edit(job, 1, "人工改过")
+    undone = undo_source_propagation(job, result["transaction_id"])
+    assert undone["restored"] == 1
+    assert undone["skipped"] == [{"segment_index": 1, "reason": "edited"}]
+    state = core.load_job_state(job)
+    assert [pair["target"] for pair in state["pairs"]] == ["旧", "人工改过", "旧二"]
+
+
+def test_commit_hook_only_records_actually_changed_candidates(tmp_path, monkeypatch):
+    from folith import translation_candidates as candidates
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    ids = [item["candidate_id"] for item in core.commit_candidates(job, [
+        {"segment_index": 0, "segment_uid": "s0", "source": "Same",
+         "candidate_target": "新", "origin": candidates.ORIGIN_TARGETED,
+         "baseline": candidates.pair_signature(state["pairs"][0])},
+        {"segment_index": 1, "segment_uid": "s1", "source": "Same",
+         "candidate_target": "新", "origin": candidates.ORIGIN_TARGETED,
+         "baseline": candidates.pair_signature(state["pairs"][1])},
+    ])["created"]]
+    # Segment 1 already carries the propagated text, so adoption is a no-op
+    # there; it must not be part of the undo record.
+    core.save_translation_edit(job, 1, "新")
+    recorded = []
+    core.adopt_translation_candidates(
+        job, ids,
+        commit_hook=lambda _state, results, before: recorded.append((results, before)))
+    assert recorded
+    results, _before = recorded[-1]
+    changed = [item["candidate_id"] for item in results
+               if item.get("changed_text")]
+    assert changed == [ids[0]]

@@ -122,6 +122,7 @@ def stage_source_propagation(
     load_state = load_state_fn or adapter.load_state
     commit = commit_candidates_fn or adapter.core.commit_candidates
     state = load_state(job_id)
+    drafts = adapter.core.load_translation_drafts(job_id) or {}
     pairs = state.get("pairs") or []
     preview = preview_source_propagation(
         source_text, target_text, pairs,
@@ -135,6 +136,9 @@ def stage_source_propagation(
             continue
         pair = pairs[index]
         if pair.get("excluded") or _protection(pair):
+            continue
+        uid = str(pair.get(_cand.SEGMENT_UID_FIELD) or "")
+        if uid in drafts or str(index) in drafts:
             continue
         drafts.append({
             "segment_index": index,
@@ -169,7 +173,13 @@ def apply_source_propagation(
     commit_candidates_fn=None,
     adopt_candidates_fn=None,
 ) -> Dict[str, Any]:
-    """Stage then adopt the propagation candidates in the core transaction."""
+    """Stage then adopt the propagation candidates in the core transaction.
+
+    The undo record is attached by ``commit_hook`` inside the *same* serialized
+    adoption mutation, immediately before its one snapshot write.  A worker
+    starting between adoption and bookkeeping therefore cannot leave adopted
+    text without a matching undo record.
+    """
     from folith.qt import adapter
 
     adopt = adopt_candidates_fn or adapter.core.adopt_translation_candidates
@@ -184,8 +194,47 @@ def apply_source_propagation(
         return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
                 "rejected": staged["rejected"], "preview": staged["preview"],
                 "transaction_id": ""}
-    adopted = adopt(job_id, ids, allow_protected=allow_protected)
-    transaction_id = _record_undo(job_id, staged["preview"])
+
+    transaction_id = f"propagation-{uuid.uuid4().hex}"
+    state_box = {"recorded": False}
+
+    def record(state, results, before):
+        rows = []
+        for result in results:
+            if not (result.get("committed") and result.get("changed_text")):
+                continue
+            candidate_id = str(result.get("candidate_id") or "")
+            info = before.get(candidate_id)
+            if not isinstance(info, Mapping):
+                continue
+            pair = None
+            pairs = state.get("pairs") or []
+            index = info.get("segment_index")
+            if isinstance(index, int) and 0 <= index < len(pairs):
+                pair = pairs[index]
+            if not isinstance(pair, Mapping):
+                continue
+            rows.append({
+                "candidate_id": candidate_id,
+                **{key: info.get(key) for key in (
+                    "segment_index", "segment_uid", "target", "reviewed",
+                    "review_status", "target_provenance", "from_tm",
+                    "human_edited")},
+                "after_target": str(pair.get("target") or ""),
+            })
+        if not rows:
+            return
+        batches = state.setdefault(UNDO_KEY, {})
+        batches[transaction_id] = {
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "rows": rows,
+        }
+        for stale in sorted(batches)[:-8]:
+            batches.pop(stale, None)
+        state_box["recorded"] = True
+
+    adopted = adopt(job_id, ids, allow_protected=allow_protected,
+                    commit_hook=record)
     return {
         "staged": len(ids),
         "changed": int(adopted.get("changed") or 0),
@@ -193,7 +242,7 @@ def apply_source_propagation(
         "skipped": list(adopted.get("skipped") or []),
         "rejected": staged["rejected"],
         "preview": staged["preview"],
-        "transaction_id": transaction_id,
+        "transaction_id": transaction_id if state_box["recorded"] else "",
     }
 
 
@@ -201,82 +250,49 @@ def apply_source_propagation(
 UNDO_KEY = "propagation_batches"
 
 
-def _record_undo(job_id: str, preview: Mapping[str, Any]) -> str:
-    """Persist the *whole* batch under one transaction id for one-step undo."""
-    import core
+def undo_source_propagation(job_id: str, transaction_id: str) -> Dict[str, Any]:
+    """Restore only the segments this batch actually adopted.
 
-    transaction_id = f"propagation-{uuid.uuid4().hex}"
-    rows = [row for row in preview.get("rows") or [] if not row.get("excluded")]
-    if not rows:
-        return ""
-
-    def _store(state):
-        batches = state.setdefault(UNDO_KEY, {})
-        batches[transaction_id] = {
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "rows": [{
-                "segment_index": int(row["segment_index"]),
-                "segment_uid": str(row.get("segment_uid") or ""),
-                "before": str(row.get("before") or ""),
-                "after": str(row.get("after") or ""),
-            } for row in rows],
-        }
-        # Keep the undo log bounded; only the latest batches are user-reachable
-        # through the menu, but retaining a few helps a second undo.
-        for stale in sorted(batches)[:-8]:
-            batches.pop(stale, None)
-        return state
-
-    try:
-        core.mutate_job_state(job_id, _store)
-    except Exception:  # noqa: BLE001 - a missing job must not fail the preview
-        return ""
-    return transaction_id
-
-
-def undo_source_propagation(job_id: str, transaction_id: str,
-                            *, state: Dict[str, Any] | None = None) -> int:
-    """Restore every segment changed by one propagation batch atomically.
-
-    A segment is restored only while it still holds this batch's ``after`` text;
-    a later manual edit is not silently overwritten.
+    A row is skipped when the current target no longer carries this batch's
+    ``adopted_candidate_id`` (a later human edit or another write owns it), or
+    when the segment has since been reviewed.  Restores go through
+    ``core.restore_translation_edit`` so the version and downstream invalidation
+    follow the normal translation-change path.
     """
     import core
 
     target = str(transaction_id or "")
     if not target:
-        return 0
-    restored_count = [0]
+        return {"restored": 0, "skipped": []}
+    state = core.load_job_state(job_id) or {}
+    record = (state.get(UNDO_KEY) or {}).get(target)
+    if not isinstance(record, dict):
+        return {"restored": 0, "skipped": []}
+    pairs = state.get("pairs") or []
+    indexes: list[int] = []
+    skipped: list[dict] = []
+    for row in record.get("rows") or []:
+        index = int(row.get("segment_index") or -1)
+        pair = pairs[index] if 0 <= index < len(pairs) else None
+        if not isinstance(pair, Mapping):
+            skipped.append({"segment_index": index, "reason": "missing"})
+            continue
+        if pair.get("human_edited") or pair.get("reviewed"):
+            skipped.append({"segment_index": index, "reason": "edited"})
+            continue
+        if str(pair.get("adopted_candidate_id") or "") != str(row.get("candidate_id") or ""):
+            skipped.append({"segment_index": index, "reason": "replaced"})
+            continue
+        if str(pair.get("target") or "") != str(row.get("after_target") or ""):
+            skipped.append({"segment_index": index, "reason": "edited"})
+            continue
+        indexes.append(index)
+    for index in indexes:
+        core.restore_translation_edit(job_id, index)
 
-    def _undo(job_state):
-        batches = job_state.get(UNDO_KEY) or {}
-        record = batches.get(target)
-        if not isinstance(record, dict):
-            return job_state
-        pairs = job_state.get("pairs") or []
-        by_uid = {str(pair.get("segment_uid") or ""): pair for pair in pairs
-                  if isinstance(pair, Mapping)}
-        restored = 0
-        for row in record.get("rows") or []:
-            pair = by_uid.get(str(row.get("segment_uid") or ""))
-            if pair is None:
-                index = int(row.get("segment_index") or -1)
-                pair = pairs[index] if 0 <= index < len(pairs) else None
-            if not isinstance(pair, dict) or str(pair.get("target") or "") != str(row.get("after") or ""):
-                continue
-            pair["target"] = str(row.get("before") or "")
-            pair["human_edited"] = False
-            pair["reviewed"] = False
-            pair["review_status"] = "not_reviewed"
-            pair["target_provenance"] = "generated"
-            pair["from_tm"] = False
-            for key in ("accepted_target", "human_accepted", "accepted_by_human",
-                        "adopted_candidate_id"):
-                pair.pop(key, None)
-            restored += 1
-        restored_count[0] = restored
-        batches.pop(target, None)
-        return job_state
+    def clear(value):
+        value.get(UNDO_KEY, {}).pop(target, None)
+        return value
 
-    core.mutate_job_state(job_id, _undo)
-    return restored_count[0]
+    core.mutate_job_state(job_id, clear)
+    return {"restored": len(indexes), "skipped": skipped}

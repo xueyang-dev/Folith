@@ -127,7 +127,11 @@ class PropagationController(QObject):
             self.view.apply(job_id, fresh, rows,
                             getattr(self.view, "_last_runtime", {}),
                             getattr(self.view, "_snapshots", []))
-            if payload.get("changed"):
+            if payload.get("changed") and not self._last_transaction:
+                QMessageBox.warning(
+                    self.view, i18n.tr("应用到相同原文段"),
+                    i18n.tr("已写入译文但没有登记撤销记录，请检查任务状态。"))
+            elif payload.get("changed"):
                 self.view.set_task_notice(
                     i18n.tr("已应用到 {v0} 个相同原文段落。", v0=payload["changed"]))
             self._sync_undo()
@@ -158,7 +162,7 @@ class PropagationController(QObject):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
-        changed = propagation.undo_source_propagation(self.view.job_id, transaction)
+        result = propagation.undo_source_propagation(self.view.job_id, transaction)
         fresh = adapter.load_state(self.view.job_id)
         self.view.apply(self.view.job_id, fresh,
                         adapter.segment_rows(self.view.job_id, fresh),
@@ -166,9 +170,14 @@ class PropagationController(QObject):
                         getattr(self.view, "_snapshots", []))
         self._last_transaction = ""
         self._sync_undo()
-        if changed:
+        if result["restored"]:
             self.view.set_task_notice(
-                i18n.tr("已撤销上一次传播的 {v0} 个段落。", v0=changed))
+                i18n.tr("已撤销上一次传播的 {v0} 个段落。", v0=result["restored"]))
+        if result["skipped"]:
+            QMessageBox.information(
+                self.view, i18n.tr("撤销上一次传播"),
+                i18n.tr("已跳过 {v0} 个已被人工修改的段落。",
+                        v0=len(result["skipped"])))
 
 
 def install(view) -> None:
