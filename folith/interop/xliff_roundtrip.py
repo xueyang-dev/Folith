@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import re
+from itertools import zip_longest
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,8 +51,8 @@ TOKEN_RE = re.compile(r"⟦/(\d+)⟧|⟦(\d+)⟧")
 # 1.2 内联元素：g 是容器（译文文本嵌在其中）；bpt/ept 是原生代码对；
 # ph/x/it 是独立代码。
 _INLINE_CONTAINER_12 = {"g"}
-_INLINE_OPEN_ONLY_12 = {"bpt", "ph", "x", "it"}
-_INLINE_CLOSE_ONLY_12 = {"ept"}
+_INLINE_OPEN_ONLY_12 = {"bpt", "bx", "ph", "x", "it"}
+_INLINE_CLOSE_ONLY_12 = {"ept", "ex"}
 # 2.0 内联元素：pc 是容器；ph/cp/sc/sm 开、ec/em 闭（按文档顺序配对）。
 _INLINE_CONTAINER_20 = {"pc"}
 _INLINE_OPEN_ONLY_20 = {"ph", "cp", "sc", "sm"}
@@ -85,11 +87,63 @@ def is_xliff_filename(filename: Any) -> bool:
 
 
 def _local(tag: str) -> str:
+    if not isinstance(tag, str):
+        return "#comment" if tag is LET.Comment else "#pi"
     return tag.rsplit("}", 1)[-1] if tag.startswith("{") else tag
 
 
 def _ns_of(tag: str) -> str:
-    return tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
+    return tag[1:].split("}", 1)[0] if isinstance(tag, str) and tag.startswith("{") else ""
+
+
+def _is_comment(elem: LET._Element) -> bool:
+    return elem.tag is LET.Comment
+
+
+def _is_pi(elem: LET._Element) -> bool:
+    return elem.tag is LET.ProcessingInstruction
+
+
+def _secure_parser() -> LET.XMLParser:
+    """One explicit parser for every XLIFF entry: no DTD, no entities, no network.
+
+    lxml only changed its *defaults* in 5.0 (requirements allow 4.9), so relying
+    on the default would leave an older install resolving internal entities or
+    loading a DTD.  The flags below are the documented explicit form.
+    """
+    return LET.XMLParser(
+        resolve_entities=False,
+        load_dtd=False,
+        no_network=True,
+        huge_tree=False,
+        remove_comments=False,
+        remove_pis=False,
+    )
+
+
+def _parse_document(source_bytes: bytes, where: str = "XLIFF 文件"):
+    """Parse the whole document (root siblings included) with the secure parser."""
+    try:
+        tree = LET.parse(io.BytesIO(source_bytes), parser=_secure_parser())
+    except LET.XMLSyntaxError as exc:
+        line = getattr(exc, "position_lineno", None) or getattr(exc, "lineno", None)
+        location = f"第 {line} 行" if line else "位置未知"
+        raise XliffStructureError(
+            f"{where} XML 解析失败：{exc}（{location}）。文件可能已损坏。") from exc
+    except (ValueError, OSError) as exc:
+        raise XliffStructureError(f"{where} 无法读取：{exc}") from exc
+    doctype = str(getattr(tree.docinfo, "doctype", "") or "")
+    if doctype:
+        raise XliffStructureError(
+            f"{where} 含 DOCTYPE/DTD（{doctype[:120]}）；出于安全原因拒绝解析。")
+    root = tree.getroot()
+    for node in root.iter():
+        if isinstance(node.tag, str):
+            continue
+        if node.tag is LET.Entity:
+            raise XliffStructureError(
+                f"{where} 含 XML 实体引用（{node.text or ''}）；出于安全原因拒绝解析。")
+    return tree
 
 
 def _location(elem: Optional[LET._Element], where: str) -> str:
@@ -110,6 +164,8 @@ class XliffUnit:
     target: str = ""
     source_plain: str = ""
     tags: List[Dict[str, Any]] = field(default_factory=list)
+    target_payloads: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    target_anchors: List[Dict[str, Any]] = field(default_factory=list)
     state: Dict[str, Any] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
     has_target_element: bool = False
@@ -131,6 +187,8 @@ class XliffUnit:
             "target": self.target,
             "source_plain": self.source_plain,
             "tags": self.tags,
+            "target_payloads": {str(k): v for k, v in self.target_payloads.items()},
+            "target_anchors": self.target_anchors,
             "state": self.state,
             "notes": self.notes,
             "has_target_element": self.has_target_element,
@@ -146,6 +204,9 @@ class XliffUnit:
             target=data.get("target", ""),
             source_plain=data.get("source_plain", ""),
             tags=[dict(tag) for tag in data.get("tags") or []],
+            target_payloads={int(k): dict(v)
+                             for k, v in (data.get("target_payloads") or {}).items()},
+            target_anchors=[dict(a) for a in data.get("target_anchors") or []],
             state=dict(data.get("state") or {}),
             notes=list(data.get("notes") or []),
             has_target_element=bool(data.get("has_target_element")),
@@ -168,6 +229,25 @@ def _serialize(elem: LET._Element) -> str:
     return LET.tostring(elem, encoding="unicode", with_tail=False)
 
 
+def _code_key(elem: LET._Element) -> str:
+    """Stable inline-code identity (the standard ``id``, else rid/xid)."""
+    for attr in ("id", "rid", "xid"):
+        value = elem.get(attr)
+        if value:
+            return f"{_local(elem.tag)}:{value}"
+    return ""
+
+
+def _payload_element(xml: str) -> LET._Element:
+    """Parse a serialized payload, including comment/PI payloads."""
+    text = str(xml or "")
+    if text.startswith("<!--") or text.startswith("<?"):
+        wrapper = LET.fromstring(f"<payload>{text}</payload>",
+                                 parser=_secure_parser())
+        return wrapper[0]
+    return LET.fromstring(text, parser=_secure_parser())
+
+
 def _require_safe_text(text: str, elem: LET._Element, where: str) -> None:
     if PLACEHOLDER_OPEN in text:
         raise XliffStructureError(
@@ -176,13 +256,16 @@ def _require_safe_text(text: str, elem: LET._Element, where: str) -> None:
 
 
 def _content_items(elem: LET._Element, ns: str, where: str,
-                   preserved: List[str]) -> Tuple[str, List[Dict[str, Any]]]:
-    """把 source/seg/target 的混合内容映射为「编号占位符文本 + 负载表」。
+                   preserved: List[str]) -> Tuple[str, List[Dict[str, Any]],
+                                                  List[Dict[str, Any]]]:
+    """Map mixed source/target content to (placeholder text, payloads, anchors).
 
-    已知 XLIFF 内联元素与未知命名空间节点都映射为编号占位符（后者原样携带，
-    Preserve + report）；XLIFF 命名空间里无法识别的结构视为不安全，显式拒绝。
-    返回 ``(占位符文本, 负载表)``，负载表条目形如
-    ``{"index": n, "kind": ..., "container": bool, "open": xml|None, "close": xml|None}``。
+    * inline XLIFF elements become numbered placeholders whose payload keeps the
+      serialized element (``bx``/``ex`` are paired by ``rid`` like ``bpt``/``ept``);
+    * a comment/PI directly inside ``<source>``/``<target>`` is kept as an anchor
+      (the rewrite re-inserts it) instead of pretending it is translatable code;
+    * comments nested inside an inline container are carried as a payload
+      placeholder, because rewriting the container rebuilds its children.
     """
     version = "1.2" if ns == NS12 else "2.0"
     containers = _INLINE_CONTAINER_12 if ns == NS12 else _INLINE_CONTAINER_20
@@ -190,33 +273,59 @@ def _content_items(elem: LET._Element, ns: str, where: str,
     close_only = _INLINE_CLOSE_ONLY_12 if ns == NS12 else _INLINE_CLOSE_ONLY_20
 
     tags: List[Dict[str, Any]] = []
-    parts: List[Any] = []  # str 或 ("ept", elem) 哨兵
+    anchors: List[Dict[str, Any]] = []
+    parts: List[Any] = []
     counter = [0]
-    bpt_list: List[Tuple[int, Optional[str]]] = []  # (number, rid)
+    bpt_list: List[Tuple[int, Optional[str]]] = []
     ept_list: List[Tuple[LET._Element, Optional[str]]] = []
-    open_stack: List[int] = []  # 2.0 sc/sm 的开始占位符栈
+    bx_list: List[Tuple[int, Optional[str]]] = []
+    ex_list: List[Tuple[LET._Element, Optional[str]]] = []
+    open_stack: List[int] = []
+
+    def next_number() -> int:
+        counter[0] += 1
+        return counter[0]
 
     def walk(node: LET._Element) -> None:
-        for child in node:
+        for child_index, child in enumerate(node):
+            if _is_comment(child) or _is_pi(child):
+                kind = "comment" if _is_comment(child) else "pi"
+                if node is elem:
+                    # Direct metadata next to the text: preserve by position.
+                    anchors.append({"index": child_index, "kind": kind,
+                                    "xml": _serialize(child)})
+                else:
+                    number = next_number()
+                    tags.append({"index": number, "kind": kind, "container": False,
+                                 "open": _serialize(child), "close": None,
+                                 "code_id": f"{kind}:{_serialize(child)}"})
+                    parts.append(f"⟦{number}⟧")
+                preserved.append(f"{where} 的 XML {kind} 原样保留")
+                tail = child.tail or ""
+                if tail:
+                    _require_safe_text(tail, child, where)
+                    parts.append(tail)
+                continue
             tag_local = _local(child.tag)
             child_ns = _ns_of(child.tag)
             if child_ns and child_ns != ns:
-                number = counter[0] = counter[0] + 1
+                number = next_number()
                 tags.append({"index": number, "kind": f"foreign:{tag_local}",
                              "container": False, "open": _serialize(child),
-                             "close": None})
+                             "close": None, "code_id": ""})
                 parts.append(f"⟦{number}⟧")
                 preserved.append(
                     f"未知命名空间内联节点 <{tag_local}> 原样携带（{where}）")
             elif tag_local in containers:
-                number = counter[0] = counter[0] + 1
+                number = next_number()
                 shell = copy.deepcopy(child)
                 for grandchild in list(shell):
                     shell.remove(grandchild)
                 shell.text = None
                 shell.tail = None
                 tags.append({"index": number, "kind": tag_local, "container": True,
-                             "open": _serialize(shell), "close": None})
+                             "open": _serialize(shell), "close": None,
+                             "code_id": _code_key(child)})
                 parts.append(f"⟦{number}⟧")
                 head_text = child.text or ""
                 if head_text:
@@ -225,20 +334,28 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                 walk(child)
                 parts.append(f"⟦/{number}⟧")
             elif tag_local in open_only:
-                number = counter[0] = counter[0] + 1
+                number = next_number()
                 tags.append({"index": number, "kind": tag_local, "container": False,
-                             "open": _serialize(child), "close": None})
+                             "open": _serialize(child), "close": None,
+                             "code_id": _code_key(child)})
                 parts.append(f"⟦{number}⟧")
+                rid = child.get("rid") or child.get("xid")
                 if tag_local == "bpt":
-                    bpt_list.append((number, child.get("rid") or child.get("xid")))
+                    bpt_list.append((number, rid))
+                elif tag_local == "bx":
+                    bx_list.append((number, rid))
                 elif tag_local in ("sc", "sm"):
                     open_stack.append(number)
-                # 子节点（如 1.2 <sub>）不翻译，整体留在 payload 里。
+                # Nested children (e.g. 1.2 <sub>) stay in the payload verbatim.
             elif tag_local in close_only:
+                rid = child.get("rid") or child.get("xid")
                 if tag_local == "ept":
-                    ept_list.append((child, child.get("rid") or child.get("xid")))
-                    parts.append(("ept", child))
-                else:  # ec / em：与最近的未闭合 sc / sm 配对
+                    ept_list.append((child, rid))
+                    parts.append(("close", "bpt", len(ept_list) - 1))
+                elif tag_local == "ex":
+                    ex_list.append((child, rid))
+                    parts.append(("close", "bx", len(ex_list) - 1))
+                else:  # ec / em: pair with the innermost open sc / sm
                     if not open_stack:
                         raise XliffStructureError(
                             f"XLIFF {version} 内联标签 <{tag_local}> 没有可配对的开始标记"
@@ -263,46 +380,113 @@ def _content_items(elem: LET._Element, ns: str, where: str,
         parts.append(head)
     walk(elem)
 
-    # bpt/ept 配对：先按 rid 精确回填，再按文档顺序补齐；数量不等显式拒绝。
     if open_stack:
         raise XliffStructureError(
             f"XLIFF {version} 内联开始标记没有闭合（{where}）。")
-    matched_numbers: List[int] = []
-    for ept_elem, rid in ept_list:
-        number: Optional[int] = None
-        if rid:
-            for candidate, candidate_rid in bpt_list:
-                if candidate_rid == rid and candidate not in matched_numbers:
-                    number = candidate
-                    break
-        if number is None:
-            used = set(matched_numbers)
-            for candidate, _rid in bpt_list:
-                if candidate not in used:
-                    number = candidate
-                    break
-        if number is None:
+
+    def _pair(open_list: List[Tuple[int, Optional[str]]],
+              close_list: List[Tuple[LET._Element, Optional[str]]],
+              close_name: str) -> List[Tuple[int, LET._Element]]:
+        matched: List[Tuple[int, LET._Element]] = []
+        used: set[int] = set()
+        for close_elem, rid in close_list:
+            number = None
+            if rid:
+                for candidate, candidate_rid in open_list:
+                    if candidate_rid == rid and candidate not in used:
+                        number = candidate
+                        break
+            if number is None:
+                for candidate, _rid in open_list:
+                    if candidate not in used:
+                        number = candidate
+                        break
+            if number is None:
+                raise XliffStructureError(
+                    f"XLIFF {version} 内联标签 <{close_name}> 没有可配对的开始标记"
+                    f"（{_location(close_elem, where)}）。")
+            used.add(number)
+            matched.append((number, close_elem))
+        if len(used) < len(open_list):
             raise XliffStructureError(
-                f"XLIFF {version} 内联标签 <ept> 没有可配对的 <bpt>"
-                f"（{_location(ept_elem, where)}）。")
-        matched_numbers.append(number)
-    if len(matched_numbers) < len(bpt_list):
-        raise XliffStructureError(
-            f"XLIFF {version} 内联标签 <bpt> 多于 <ept>（{where}）。")
-    ept_slot = [0]
+                f"XLIFF {version} 内联开始标记多于 <{close_name}>（{where}）。")
+        return matched
+
+    bpt_matches = _pair(bpt_list, ept_list, "ept")
+    bx_matches = _pair(bx_list, ex_list, "ex")
+    match_tables = {"bpt": bpt_matches, "bx": bx_matches}
 
     def _fill(item: Any) -> str:
-        if isinstance(item, tuple) and item[0] == "ept":
-            index = ept_slot[0]
-            ept_slot[0] += 1
-            number = matched_numbers[index]
-            tags.append({"index": number, "kind": "ept", "container": False,
-                         "open": None, "close": _serialize(ept_list[index][0])})
+        if isinstance(item, tuple) and item[0] == "close":
+            family, ordinal = str(item[1]), int(item[2])
+            number, close_elem = match_tables[family][ordinal]
+            entry = next(t for t in tags if t["index"] == number)
+            entry["close"] = _serialize(close_elem)
             return f"⟦/{number}⟧"
         return str(item)
 
     text = "".join(_fill(item) for item in parts)
-    return text, tags
+    return text, tags, anchors
+
+
+def _bind_target_placeholders(source_tags: List[Dict[str, Any]],
+                              target_text: str,
+                              target_tags: List[Dict[str, Any]]
+                              ) -> Tuple[str, Dict[int, Dict[str, Any]]]:
+    """Bind target placeholders to source codes by stable code identity.
+
+    A CAT tool may write the target codes in a different order (or with its own
+    payloads).  Numbering each side by occurrence would silently swap the code
+    payloads when the text changes; identity (``id``/``rid``) keeps each target
+    payload attached to the code the file assigned it.
+    """
+    by_key: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    used: set[int] = set()
+    for entry in source_tags:
+        key = (str(entry.get("kind") or ""), str(entry.get("code_id") or ""))
+        if key[1]:
+            by_key.setdefault(key, []).append(entry)
+
+    def take(source_entry: Dict[str, Any], target_kind: str) -> Optional[int]:
+        candidates = by_key.get((target_kind, str(source_entry.get("code_id") or ""))) or []
+        for candidate in candidates:
+            if int(candidate["index"]) not in used:
+                used.add(int(candidate["index"]))
+                return int(candidate["index"])
+        return None
+
+    mapping: Dict[int, int] = {}
+    payloads: Dict[int, Dict[str, Any]] = {}
+    for target_entry in target_tags:
+        target_number = int(target_entry["index"])
+        source_number = take(target_entry, str(target_entry.get("kind") or ""))
+        if source_number is None:
+            # Fall back for codes without identity: same kind, document order.
+            for candidate in source_tags:
+                if int(candidate["index"]) in used:
+                    continue
+                if str(candidate.get("kind") or "") == str(target_entry.get("kind") or ""):
+                    source_number = int(candidate["index"])
+                    used.add(source_number)
+                    break
+        if source_number is None:
+            raise XliffStructureError(
+                "译文中包含源文没有的内联代码 "
+                f"<{target_entry.get('kind')}>（id '{target_entry.get('code_id') or '无'}'）；"
+                "无法安全写回。")
+        mapping[target_number] = source_number
+        payloads[source_number] = {"open": target_entry.get("open"),
+                                   "close": target_entry.get("close")}
+
+    def renumber(match: "re.Match[str]") -> str:
+        close_id, open_id = match.group(1), match.group(2)
+        number = int(close_id or open_id)
+        bound = mapping.get(number)
+        if bound is None:
+            return match.group(0)
+        return f"⟦/{bound}⟧" if close_id else f"⟦{bound}⟧"
+
+    return TOKEN_RE.sub(renumber, target_text or ""), payloads
 
 
 # ---------------------------------------------------------------------------
@@ -311,13 +495,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
 
 def extract_xliff_units(source_bytes: bytes) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     """把 XLIFF 1.2 / 2.0 文件解析成翻译项列表与 manifest。"""
-    try:
-        root = LET.fromstring(source_bytes)
-    except LET.XMLSyntaxError as exc:
-        line = getattr(exc, "position_lineno", None) or getattr(exc, "lineno", None)
-        where = f"第 {line} 行" if line else "位置未知"
-        raise XliffStructureError(
-            f"XLIFF XML 解析失败：{exc}（{where}）。文件可能已损坏。") from exc
+    root = _parse_document(source_bytes).getroot()
 
     root_ns = _ns_of(root.tag)
     root_local = _local(root.tag)
@@ -370,7 +548,12 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     units: List[XliffUnit] = []
     preserved = manifest["preserved"]
 
-    files = [child for child in root if _local(child.tag) == "file"]
+    files = []
+    for child in root:
+        if _is_comment(child) or _is_pi(child):
+            preserved.append("文档级注释/处理指令原样保留")
+        elif _local(child.tag) == "file":
+            files.append(child)
     if not files:
         raise XliffStructureError(
             f"XLIFF 1.2 文件里没有 <file> 元素（第 {root.sourceline} 行）。")
@@ -395,6 +578,9 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
         file_translate_no = str(file_elem.get("translate") or "yes").lower() == "no"
         body = None
         for child in file_elem:
+            if _is_comment(child) or _is_pi(child):
+                preserved.append(f"file '{file_key}' 里的注释/处理指令原样保留")
+                continue
             local = _local(child.tag)
             if local == "body":
                 body = child
@@ -417,6 +603,9 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
         def walk_body(container: LET._Element, group_locked: bool,
                       file_key: str = file_key) -> None:
             for child in container:
+                if _is_comment(child) or _is_pi(child):
+                    preserved.append("正文注释/处理指令原样保留")
+                    continue
                 local = _local(child.tag)
                 if local == "group":
                     child_locked = group_locked or \
@@ -446,7 +635,7 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     manifest["counts"]["notes"] = sum(len(u.notes) for u in units)
     manifest["supported"] = [
         "XLIFF 1.2 翻译单元（trans-unit，含 seg-source 按 seg 对位）",
-        "inline 标签：bpt/ept、ph、x、it、g（编号占位符 + 负载保全）",
+        "inline 标签：bpt/ept、bx/ex、ph、x、it、g（编号占位符 + 负载保全）",
         "locked 段（translate=\"no\"）原样保留",
         "注释 note / 上下文组 context-group 原样保留",
     ]
@@ -471,6 +660,9 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
     target_elem = None
     notes: List[str] = []
     for child in tu:
+        if _is_comment(child) or _is_pi(child):
+            preserved.append(f"{where} 的注释/处理指令原样保留")
+            continue
         local = _local(child.tag)
         if local == "source" and source_elem is None:
             source_elem = child
@@ -533,13 +725,18 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
     target_state = str(target_elem.get("state") or "") \
         if target_elem is not None else ""
     for seg_key, source_item in source_items:
-        seg_text, seg_tags = _content_items(
+        seg_text, seg_tags, _source_anchors = _content_items(
             source_item, NS12, f"{where} 的 source", preserved)
         seg_target = ""
+        target_payloads: Dict[int, Dict[str, Any]] = {}
+        target_anchors: List[Dict[str, Any]] = []
         target_item = target_by_key.get(seg_key)
         if target_item is not None:
             target_where = f"{where} 的 target" + (f"/mid '{seg_key}'" if seg_key else "")
-            seg_target, _ = _content_items(target_item, NS12, target_where, preserved)
+            raw_target, target_tags, target_anchors = _content_items(
+                target_item, NS12, target_where, preserved)
+            seg_target, target_payloads = _bind_target_placeholders(
+                seg_tags, raw_target, target_tags)
         instance_id = f"{file_key}::{tu_id}" + (f"#{seg_key}" if seg_key else "")
         units.append(XliffUnit(
             instance_id=instance_id,
@@ -551,6 +748,8 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             target=seg_target,
             source_plain=strip_tokens(seg_text),
             tags=seg_tags,
+            target_payloads=target_payloads,
+            target_anchors=target_anchors,
             state={
                 "translate_no": translate_no,
                 "approved": approved,
@@ -670,11 +869,11 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
         seg_locked = translate_no or \
             str(seg.get("translate") or "yes").lower() == "no"
         raw_state = str(seg.get("state") or "")
-        seg_text, seg_tags = _content_items(
+        seg_text, seg_tags, _anchors_20 = _content_items(
             source_elem, NS20, f"{seg_where} 的 source", preserved)
         seg_target = ""
         if target_elem is not None:
-            seg_target, _ = _content_items(
+            seg_target, _target_tags_20, _ = _content_items(
                 target_elem, NS20, f"{seg_where} 的 target", preserved)
         units.append(XliffUnit(
             instance_id=f"{_file_key_of(container_path)}::{unit_id}#{seg_id}",
@@ -805,14 +1004,20 @@ def validate_target_tags(unit: XliffUnit, target_text: str) -> None:
 
 
 def _render_content(parent: LET._Element, text: str,
-                    tag_table: Dict[int, Dict[str, Any]]) -> None:
-    """把带占位符的译文渲染为 parent 的子节点（payload 深拷贝回填）。"""
+                    tag_table: Dict[int, Dict[str, Any]],
+                    anchors: Optional[List[Dict[str, Any]]] = None) -> None:
+    """把带占位符的译文渲染为 parent 的子节点（payload 深拷贝回填）。
+
+    ``anchors`` are comments/PIs that lived directly beside the original target
+    text; they are re-inserted by (clamped) original position so a text edit
+    never drops them.
+    """
     payload_cache: Dict[str, LET._Element] = {}
 
     def payload(xml: str) -> LET._Element:
         elem = payload_cache.get(xml)
         if elem is None:
-            elem = LET.fromstring(xml)
+            elem = _payload_element(xml)
             payload_cache[xml] = elem
         return copy.deepcopy(elem)
 
@@ -862,6 +1067,11 @@ def _render_content(parent: LET._Element, text: str,
                 append_node(payload(entry["close"]))
         cursor = match.end()
     emit_text(text[cursor:])
+    for anchor in anchors or ():
+        elem = _payload_element(str(anchor.get("xml") or ""))
+        elem.tail = None
+        position = min(int(anchor.get("index") or 0), len(parent))
+        parent.insert(position, elem)
 
 
 def _resolve_state_units(source_bytes: bytes,
@@ -911,10 +1121,12 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         if not unit.locked and unit.target.strip():
             validate_target_tags(unit, unit.target)
 
-    root = LET.fromstring(source_bytes)
+    tree = _parse_document(source_bytes, "XLIFF 源文件")
+    root = tree.getroot()
     xliff_version = manifest["xliff_version"]
     ns = NS12 if xliff_version == "1.2" else NS20
     nodes = _index_units(root, ns)
+    target_mrks = _index_target_mrks(root, ns)
 
     modified = 0
     untouched = 0
@@ -928,18 +1140,21 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         if unit.locked:
             locked_units += 1
             continue
-        desired = (unit.target or "").strip()
-        file_target = str(unit.state.get("file_target") or "").strip()
+        # Whitespace is content under xml:space="preserve": compare exactly, not
+        # after stripping, or an edit that only changes edge spaces is skipped.
+        desired = unit.target or ""
+        file_target = str(unit.state.get("file_target") or "")
         if desired == file_target:
             untouched += 1
         else:
-            _write_unit_target(node, unit, ns, manifest)
+            _write_unit_target(node, unit, ns, manifest,
+                               target_mrks=target_mrks)
             modified += 1
         if not unit.reviewed and unit.state.get("promote_reviewed"):
             _promote_reviewed(node, ns)
             promoted += 1
 
-    output = LET.tostring(root, encoding="utf-8", xml_declaration=True)
+    output = LET.tostring(tree, encoding="utf-8", xml_declaration=True)
     report = {
         "status": "complete",
         "contract": CONTRACT_VERSION,
@@ -972,6 +1187,8 @@ def _rebind_units(source_bytes: bytes,
         promote = unit.state.get("promote_reviewed")
         unit.source = fresh.source
         unit.tags = fresh.tags
+        unit.target_payloads = fresh.target_payloads
+        unit.target_anchors = fresh.target_anchors
         unit.source_anchor = fresh.source_anchor
         unit.state = fresh.state
         unit.state["file_target"] = fresh.target
@@ -1017,9 +1234,18 @@ def _index_units(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
 
 
 def _write_unit_target(node: LET._Element, unit: XliffUnit, ns: str,
-                       manifest: Dict[str, Any]) -> None:
+                       manifest: Dict[str, Any], *,
+                       target_mrks: Optional[Dict[str, LET._Element]] = None) -> None:
     """把 unit.target 写回锚点节点；必要时创建 target 元素。"""
     tag_table = _merge_tag_table(unit.tags)
+    for number, payload in unit.target_payloads.items():
+        merged = tag_table.setdefault(
+            int(number), {"index": int(number), "kind": "", "container": False,
+                          "open": None, "close": None})
+        if payload.get("open") is not None:
+            merged["open"] = payload["open"]
+        if payload.get("close") is not None:
+            merged["close"] = payload["close"]
     prefix = f"{{{ns}}}"
     if unit.source_anchor.get("kind") == "seg":
         # 1.2 seg-source 的 seg：target 是 TU 级 <target> 里的 <mrk mtype="seg" mid>。
@@ -1029,24 +1255,21 @@ def _write_unit_target(node: LET._Element, unit: XliffUnit, ns: str,
             target_elem = LET.SubElement(tu, f"{prefix}target")
             _insert_target_in_order_12(tu, target_elem)
         mid = unit.source_anchor.get("seg")
-        mrk = None
-        for child in target_elem:
-            if _local(child.tag) == "mrk" and str(child.get("mtype") or "") == "seg" \
-                    and str(child.get("mid") or "") == str(mid):
-                mrk = child
-                break
+        mrk = (target_mrks or {}).get(unit.instance_id)
         if mrk is None:
             mrk = LET.SubElement(target_elem, f"{prefix}mrk")
             mrk.set("mtype", "seg")
             mrk.set("mid", str(mid))
-        _render_content(mrk, unit.target, tag_table)
+            if target_mrks is not None:
+                target_mrks[unit.instance_id] = mrk
+        _render_content(mrk, unit.target, tag_table, unit.target_anchors)
         return
     if unit.source_anchor.get("kind") == "segment":
         target_elem = node.find(f"{prefix}target")
         if target_elem is None:
             target_elem = LET.Element(f"{prefix}target")
             node.append(target_elem)
-        _render_content(target_elem, unit.target, tag_table)
+        _render_content(target_elem, unit.target, tag_table, unit.target_anchors)
         return
     # 1.2 整个 trans-unit 对位。
     tu = node
@@ -1054,7 +1277,33 @@ def _write_unit_target(node: LET._Element, unit: XliffUnit, ns: str,
     if target_elem is None:
         target_elem = LET.Element(f"{prefix}target")
         _insert_target_in_order_12(tu, target_elem)
-    _render_content(target_elem, unit.target, tag_table)
+    _render_content(target_elem, unit.target, tag_table, unit.target_anchors)
+
+
+def _index_target_mrks(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
+    """Build the seg/mrk index once per document (one pass, no per-unit scan)."""
+    index: Dict[str, LET._Element] = {}
+    if ns != NS12:
+        return index
+    for file_elem in root:
+        if _local(file_elem.tag) != "file":
+            continue
+        file_key = str(file_elem.get("original") or "").strip()
+        for tu in file_elem.iter(f"{{{NS12}}}trans-unit"):
+            target = tu.find(f"{{{NS12}}}target")
+            if target is None:
+                continue
+            tu_id = tu.get("id") or ""
+            seg_source = tu.find(f"{{{NS12}}}seg-source")
+            if seg_source is None:
+                continue
+            for child in target:
+                if _local(child.tag) != "mrk" or str(child.get("mtype") or "") != "seg":
+                    continue
+                mid = str(child.get("mid") or "").strip()
+                if mid:
+                    index[f"{file_key}::{tu_id}#{mid}"] = child
+    return index
 
 
 def _insert_target_in_order_12(tu: LET._Element, target_elem: LET._Element) -> None:
@@ -1095,14 +1344,18 @@ def build_roundtrip_xliff(state: Dict[str, Any],
 
 def structural_diff(source_bytes: bytes, output_bytes: bytes) -> List[Dict[str, Any]]:
     """确定性 XML 树对比。差异条目：``{"path", "kind", "detail", "inside_target"}``。"""
-    root_a = LET.fromstring(source_bytes)
-    root_b = LET.fromstring(output_bytes)
+    tree_a = _parse_document(source_bytes, "XLIFF 源文件")
+    tree_b = _parse_document(output_bytes, "XLIFF 输出文件")
     diffs: List[Dict[str, Any]] = []
-    _compare_nodes(root_a, root_b, _path_of(root_a), False, diffs)
+    _compare_document_siblings(tree_a, tree_b, diffs)
+    _compare_nodes(tree_a.getroot(), tree_b.getroot(),
+                   _path_of(tree_a.getroot()), False, diffs)
     return diffs
 
 
 def _path_of(elem: LET._Element) -> str:
+    if not isinstance(elem.tag, str):
+        return "#comment" if _is_comment(elem) else "#pi"
     attrs = ("id", "original", "mid", "mtype", "state")
     label = _local(elem.tag)
     for attr in attrs:
@@ -1112,14 +1365,111 @@ def _path_of(elem: LET._Element) -> str:
     return label
 
 
+def _meta_node(elem: LET._Element) -> bool:
+    return not isinstance(elem.tag, str)
+
+
+def _node_key(elem: LET._Element) -> tuple:
+    if _is_comment(elem):
+        return ("#comment", LET.tostring(elem, encoding="unicode", with_tail=False), "")
+    if _is_pi(elem):
+        return ("#pi", LET.tostring(elem, encoding="unicode", with_tail=False), "")
+    for attr in ("id", "mid", "mtype", "rid", "state"):
+        value = elem.get(attr)
+        if value:
+            return (_local(elem.tag), attr, str(value))
+    return (_local(elem.tag), "", "")
+
+
+def _align_children(children_a: List[LET._Element],
+                    children_b: List[LET._Element]
+                    ) -> Tuple[List[Tuple[int, int]], List[int], List[int]]:
+    """Align children by stable identity before falling back to document order.
+
+    Inserting a first ``<target>`` shifts every later child (``note`` etc.); a
+    positional comparison would then report the untouched note as a difference
+    and the new target as another one.  Matching identity first keeps the note
+    aligned and leaves exactly one whitelisted "added target" difference.
+    """
+    keys_a = [_node_key(child) for child in children_a]
+    keys_b = [_node_key(child) for child in children_b]
+    from collections import Counter
+    count_a = Counter(keys_a)
+    count_b = Counter(keys_b)
+    matched: List[Tuple[int, int]] = []
+    used_a: set[int] = set()
+    used_b: set[int] = set()
+    for index, key in enumerate(keys_a):
+        if count_a.get(key) == 1 and count_b.get(key) == 1:
+            other = keys_b.index(key)
+            matched.append((index, other))
+            used_a.add(index)
+            used_b.add(other)
+    for index, key in enumerate(keys_a):
+        if index in used_a:
+            continue
+        for other, other_key in enumerate(keys_b):
+            if other not in used_b and other_key == key:
+                matched.append((index, other))
+                used_a.add(index)
+                used_b.add(other)
+                break
+    matched.sort()
+    return matched, [i for i in range(len(children_a)) if i not in used_a], \
+        [i for i in range(len(children_b)) if i not in used_b]
+
+
+def _compare_document_siblings(tree_a, tree_b,
+                               diffs: List[Dict[str, Any]]) -> None:
+    """Compare comments/PIs outside the root element (prolog and epilog)."""
+    def siblings(tree):
+        root = tree.getroot()
+        out: List[LET._Element] = []
+        node = root.getprevious()
+        while node is not None:
+            out.insert(0, node)
+            node = node.getprevious()
+        node = root.getnext()
+        while node is not None:
+            out.append(node)
+            node = node.getnext()
+        return out
+
+    for index, (left, right) in enumerate(zip_longest(siblings(tree_a),
+                                                      siblings(tree_b))):
+        path = f"document/#{index}"
+        if left is None or right is None:
+            present = left if left is not None else right
+            diffs.append({"path": path,
+                          "kind": "removed" if left is not None else "added",
+                          "detail": _serialize(present), "inside_target": False})
+        elif _serialize(left) != _serialize(right):
+            diffs.append({"path": path, "kind": "document",
+                          "detail": f"{_serialize(left)[:60]} → {_serialize(right)[:60]}",
+                          "inside_target": False})
+
+
 def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
                    path: str, inside_target: bool,
                    diffs: List[Dict[str, Any]]) -> None:
     if a is None and b is None:
         return
+    if _meta_node(a) if a is not None else False:
+        if b is None:
+            diffs.append({"path": path, "kind": "removed",
+                          "detail": _serialize(a), "inside_target": inside_target})
+        elif _serialize(a) != _serialize(b):
+            diffs.append({"path": path, "kind": "document",
+                          "detail": f"{_serialize(a)[:60]} → {_serialize(b)[:60]}",
+                          "inside_target": inside_target})
+        return
+    if _meta_node(b) if b is not None else False:
+        diffs.append({"path": path, "kind": "added",
+                      "detail": _serialize(b), "inside_target": inside_target})
+        return
     if a is None or b is None:
         present = a if a is not None else b
-        inside = inside_target or (a is None and _local(b.tag) in ("target", "mrk"))
+        inside = inside_target or (a is None and _local(present.tag) in ("target", "mrk"))
         diffs.append({
             "path": path, "kind": "removed" if a is not None else "added",
             "detail": f"<{_local(present.tag)}>", "inside_target": inside})
@@ -1133,7 +1483,6 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
     child_inside = inside_target or local in ("target", "mrk")
     for attr in sorted(set(a.attrib) | set(b.attrib)):
         if a.get(attr) != b.get(attr):
-            # 审校提升（1.2 approved / 2.0 state）是契约白名单内的唯一属性变化。
             attr_inside = child_inside or \
                 (attr in ("approved", "state") and local in ("trans-unit", "segment"))
             diffs.append({
@@ -1147,18 +1496,28 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
             "inside_target": child_inside})
     children_a = list(a)
     children_b = list(b)
-    for index in range(max(len(children_a), len(children_b))):
-        child_a = children_a[index] if index < len(children_a) else None
-        child_b = children_b[index] if index < len(children_b) else None
-        child_path = f"{path}/{_path_of(child_a if child_a is not None else child_b)}"
-        if child_a is not None and child_b is not None:
-            if (child_a.tail or "") != (child_b.tail or ""):
-                diffs.append({
-                    "path": f"{child_path}#tail", "kind": "text",
-                    "detail": f"{(child_a.tail or '')[:40]!r} → "
-                              f"{(child_b.tail or '')[:40]!r}",
-                    "inside_target": child_inside})
+    matched, only_a, only_b = _align_children(children_a, children_b)
+    for left_index, right_index in matched:
+        child_a, child_b = children_a[left_index], children_b[right_index]
+        child_path = f"{path}/{_path_of(child_a)}"
+        if (child_a.tail or "") != (child_b.tail or ""):
+            diffs.append({
+                "path": f"{child_path}#tail", "kind": "text",
+                "detail": f"{(child_a.tail or '')[:40]!r} → "
+                          f"{(child_b.tail or '')[:40]!r}",
+                "inside_target": child_inside})
         _compare_nodes(child_a, child_b, child_path, child_inside, diffs)
+    for left_index in only_a:
+        child_a = children_a[left_index]
+        diffs.append({"path": f"{path}/{_path_of(child_a)}#removed",
+                      "kind": "removed", "detail": f"<{_local(child_a.tag)}>",
+                      "inside_target": child_inside})
+    for right_index in only_b:
+        child_b = children_b[right_index]
+        added_inside = child_inside or _local(child_b.tag) in ("target", "mrk")
+        diffs.append({"path": f"{path}/{_path_of(child_b)}#added",
+                      "kind": "added", "detail": f"<{_local(child_b.tag)}>",
+                      "inside_target": added_inside})
 
 
 def verify_roundtrip_xliff(source_bytes: bytes, output_bytes: bytes, *,

@@ -432,3 +432,166 @@ def test_xliff_20_is_refused_until_the_2_0_slice():
     """Slice 1 delivers 1.2; 2.0 must fail loudly instead of being half-written."""
     with pytest.raises(XliffVersionError):
         extract_xliff_units(_xliff20("<unit id=\"u1\"><segment><source>a</source></segment></unit>"))
+
+
+# ---------------------------------------------------------------------------
+# CX-105: bx/ex, XML comments, code identity binding, secure parsing
+# ---------------------------------------------------------------------------
+def test_bx_ex_are_paired_by_rid_and_round_trip():
+    body = (
+        '<trans-unit id="u1">'
+        '<source>A<bx id="1" rid="r1"/>B<ex id="2" rid="r1"/>C</source>'
+        '<target state="translated">甲<bx id="1" rid="r1"/>乙<ex id="2" rid="r1"/>丙</target>'
+        '</trans-unit>')
+    source = _xliff12(body)
+    units, manifest = extract_xliff_units(source)
+    assert "⟦1⟧" in units[0].source and "⟦/1⟧" in units[0].source
+    assert "bx" in manifest["supported"][1] and "ex" in manifest["supported"][1]
+    output, report = write_roundtrip_xliff(source, [u.to_dict() for u in units])
+    assert report["untouched_units"] == 1
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+    modified = units[0].to_dict()
+    modified["target"] = "甲⟦1⟧乙⟦/1⟧丙丙"
+    output, report = write_roundtrip_xliff(source, [modified])
+    assert report["modified_units"] == 1
+    text = output.decode("utf-8")
+    assert '<bx id="1" rid="r1"' in text and '<ex id="2" rid="r1"' in text
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+
+def test_bx_without_matching_ex_is_rejected():
+    source = _xliff12('<trans-unit id="u1"><source>A<bx id="1" rid="r1"/>B</source>'
+                      '</trans-unit>')
+    with pytest.raises(XliffStructureError):
+        extract_xliff_units(source)
+
+
+def test_xml_comments_never_crash_and_survive_a_round_trip():
+    source = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<!-- before the root -->\n'
+        f'<xliff {NS12} version="1.2">\n'
+        '<file original="demo.docx"><body>\n'
+        '<!-- body level comment -->\n'
+        '<trans-unit id="u1">'
+        '<!-- before source -->'
+        '<source>A<!-- inline source comment -->B</source>'
+        '<target state="translated">甲<!-- inline target comment -->乙</target>'
+        '</trans-unit>'
+        '</body></file></xliff>\n'
+        '<!-- after the root -->\n'
+    ).encode("utf-8")
+    units, _manifest = extract_xliff_units(source)
+    output, _report = write_roundtrip_xliff(source, [u.to_dict() for u in units])
+    text = output.decode("utf-8")
+    for marker in ("before the root", "after the root", "body level comment",
+                   "inline source comment"):
+        assert marker in text, marker
+
+    modified = units[0].to_dict()
+    modified["target"] = "甲改乙乙"
+    output, _report = write_roundtrip_xliff(source, [modified])
+    text = output.decode("utf-8")
+    assert "inline target comment" in text
+    assert "before the root" in text and "after the root" in text
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+
+def test_target_code_order_is_bound_by_id_not_occurrence():
+    body = (
+        '<trans-unit id="u1">'
+        '<source>A<x id="1"/>B<x id="2"/>C</source>'
+        '<target state="translated">甲<x id="2">TWO</x>乙<x id="1">ONE</x>丙</target>'
+        '</trans-unit>')
+    source = _xliff12(body)
+    units, _manifest = extract_xliff_units(source)
+    # The target text is renumbered to the source's stable code identity.
+    assert units[0].target.count("⟦2⟧") == 1 and units[0].target.count("⟦1⟧") == 1
+    modified = units[0].to_dict()
+    # Edit one word only; the placeholders keep their target file order (2, 1).
+    modified["target"] = "甲改<x id=\"2\">乙乙<x id=\"1\">丙"
+    modified["target"] = "甲改⟦2⟧乙乙⟦1⟧丙"
+    output, _report = write_roundtrip_xliff(source, [modified])
+    text = output.decode("utf-8")
+    # Each payload stays attached to its own id; the order in the edited text
+    # follows the placeholders, never "first source payload for first target".
+    target_text = text[text.index("<target"):]
+    first = target_text.index('<x id="2"')
+    second = target_text.index('<x id="1"')
+    assert first < second, "the edited text asked for the target's 2-then-1 order"
+    assert "ONE" in text and "TWO" in text
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+
+def test_xml_space_preserve_keeps_whitespace_edits():
+    body = (
+        '<trans-unit id="u1"><source>un</source>'
+        '<target xml:space="preserve" state="translated">un</target></trans-unit>')
+    source = _xliff12(body)
+    units, _manifest = extract_xliff_units(source)
+    modified = units[0].to_dict()
+    modified["target"] = " un "
+    output, report = write_roundtrip_xliff(source, [modified])
+    assert report["modified_units"] == 1, "a whitespace-only edit must not be dropped"
+    assert 'xml:space="preserve"' in output.decode("utf-8")
+    assert "> un </target>" in output.decode("utf-8")
+
+
+@pytest.mark.parametrize("body", [
+    '<!DOCTYPE xliff [<!ENTITY boom "payload">]>\n'
+    f'<xliff {NS12} version="1.2"><file original="d"><body>'
+    '<trans-unit id="u1"><source>&boom;</source></trans-unit>'
+    '</body></file></xliff>',
+    '<!DOCTYPE xliff SYSTEM "http://127.0.0.1:1/evil.dtd">\n'
+    f'<xliff {NS12} version="1.2"><file original="d"><body>'
+    '<trans-unit id="u1"><source>A</source></trans-unit>'
+    '</body></file></xliff>',
+])
+def test_dtd_and_entities_are_rejected(body):
+    """Every entry uses an explicit no-DTD/no-entity parser (lxml 4.9 safe)."""
+    with pytest.raises(XliffStructureError, match="DOCTYPE|实体"):
+        extract_xliff_units(body.encode("utf-8"))
+
+
+def test_first_target_insert_does_not_flag_an_untouched_note():
+    body = ('<trans-unit id="u1"><source>A</source>'
+            '<note>keep this note</note></trans-unit>')
+    source = _xliff12(body)
+    units, _manifest = extract_xliff_units(source)
+    unit = units[0].to_dict()
+    unit["target"] = "甲"
+    output, _report = write_roundtrip_xliff(source, [unit])
+    text = output.decode("utf-8")
+    assert "keep this note" in text and "<target" in text
+    verdict = verify_roundtrip_xliff(source, output)
+    assert verdict["ok"], verdict["unexpected"]
+
+
+def test_large_segmented_tu_writeback_is_not_quadratic():
+    """One mid index per TU: 4,000 mrk edits must not rescan per segment."""
+    import time
+
+    segments = 4000
+    segs = "".join(
+        f'<mrk mtype="seg" mid="m{i}">Source sentence {i}.</mrk>'
+        for i in range(segments))
+    target_segs = "".join(
+        f'<mrk mtype="seg" mid="m{i}">译文 {i}</mrk>'
+        for i in range(segments))
+    body = (f'<trans-unit id="u1"><source>whole</source>'
+            f'<seg-source>{segs}</seg-source>'
+            f'<target state="translated">{target_segs}</target></trans-unit>')
+    source = _xliff12(body)
+    units, _manifest = extract_xliff_units(source)
+    assert len(units) == segments
+    payload = [u.to_dict() for u in units]
+    for index, unit in enumerate(payload):
+        unit["target"] = f"新译文 {index}"
+
+    started = time.perf_counter()
+    output, report = write_roundtrip_xliff(source, payload)
+    elapsed = time.perf_counter() - started
+    assert report["modified_units"] == segments
+    assert output.decode("utf-8").count('mtype="seg"') >= segments
+    assert elapsed < 6.0, f"segmented write-back took {elapsed:.2f}s"
