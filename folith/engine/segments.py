@@ -11,7 +11,7 @@ from datetime import datetime
 from datetime import timezone
 from folith import finalization as _finalization
 from folith import translation_evidence as _translation_evidence
-from folith.engine.locks import _serialized_job_mutation, job_state_mutation_lock
+from folith.engine.locks import _serialized_job_mutation
 from folith.engine.source_quality import _source_quality_dispositions
 from folith.engine._link import core as _c
 from folith.storage.atomic_file import replace_file
@@ -84,43 +84,41 @@ def load_translation_drafts(job_id):
 
 def save_translation_drafts(job_id, drafts):
     """原子写入草稿文件。没有草稿时**删除文件**，不留空壳。"""
-    with job_state_mutation_lock(job_id):
-        d = _c.job_dir(job_id)
-        d.mkdir(parents=True, exist_ok=True)
-        path = d / _c.TRANSLATION_DRAFTS_FILE
-        items = []
-        for segment_id, record in (drafts or {}).items():
-            if not isinstance(record, dict):
-                continue
-            items.append({
-                "segment_id": str(segment_id),
-                "text": str(record.get("text") or ""),
-                "baseline": str(record.get("baseline") or ""),
-                "updated_at": str(record.get("updated_at")
-                                  or datetime.now(timezone.utc).isoformat()),
-            })
-        if not items:
-            path.unlink(missing_ok=True)
-            return
-        items.sort(key=lambda item: item["segment_id"])
-        payload = {
-            "version": _c.TRANSLATION_DRAFTS_VERSION,
-            "job_id": str(job_id),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "drafts": items,
-        }
-        tmp = d / (_c.TRANSLATION_DRAFTS_FILE + ".tmp")
-        try:
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            replace_file(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+    d = _c.job_dir(job_id)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / _c.TRANSLATION_DRAFTS_FILE
+    items = []
+    for segment_id, record in (drafts or {}).items():
+        if not isinstance(record, dict):
+            continue
+        items.append({
+            "segment_id": str(segment_id),
+            "text": str(record.get("text") or ""),
+            "baseline": str(record.get("baseline") or ""),
+            "updated_at": str(record.get("updated_at")
+                              or datetime.now(timezone.utc).isoformat()),
+        })
+    if not items:
+        path.unlink(missing_ok=True)
+        return
+    items.sort(key=lambda item: item["segment_id"])
+    payload = {
+        "version": _c.TRANSLATION_DRAFTS_VERSION,
+        "job_id": str(job_id),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "drafts": items,
+    }
+    tmp = d / (_c.TRANSLATION_DRAFTS_FILE + ".tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        replace_file(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def clear_translation_drafts(job_id):
     """丢弃本任务全部未保存草稿（文件层面）。"""
-    with job_state_mutation_lock(job_id):
-        translation_drafts_path(job_id).unlink(missing_ok=True)
+    translation_drafts_path(job_id).unlink(missing_ok=True)
 
 
 def _recount_reviewed_segments(state):

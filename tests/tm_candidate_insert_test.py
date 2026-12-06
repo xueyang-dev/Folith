@@ -180,7 +180,7 @@ def test_propagation_preview_uses_replaceable_and_excluded_counts():
     assert "发现 2 处可替换" in text
     assert "已排除：1 处" in text
     assert "已是此译文：1 处" in text
-    assert "无法整批撤销" in text
+    assert "只读预览" in text
 
 
 def test_propagation_preview_names_no_uid_exclusion():
@@ -193,14 +193,25 @@ def test_propagation_preview_names_no_uid_exclusion():
     assert "缺少稳定标识" in text
 
 
-def test_propagation_action_is_installed(bench):
-    view, _app, _job_id = bench
+def test_propagation_action_is_installed_and_readonly(bench, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    import core
+
+    view, _app, job_id = bench
+    before = core.load_job_state(job_id)
     action = view.propagation_action
-    assert action.text() == i18n.tr("应用到相同原文段")
-    assert "相同原文" in action.toolTip()
+    assert action.text() == i18n.tr("预览相同原文段")
+    assert "只读预览" in action.toolTip()
     assert action in view.segment_more_button.menu().actions()
     labels = [item.text() for item in view.segment_more_button.menu().actions()]
     assert not any("撤销" in label for label in labels)
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda _p, title, body: seen.append((title, body))))
+    action.trigger()
+    assert seen
+    assert core.load_job_state(job_id) == before
 
 
 def test_shortcut_comes_from_platform_ui(bench):
