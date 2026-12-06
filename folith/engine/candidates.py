@@ -28,6 +28,7 @@ being generated; it is invalidated only when that segment moved underneath it.
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith import translation_candidates as _cand
@@ -81,23 +82,20 @@ def pending_candidate_count(job_id: str, state: Mapping[str, Any] | None = None)
 # ================= 生成结果落库 =================
 
 
-@_serialized_job_mutation
-def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
-                      actor: str = "user") -> Dict[str, Any]:
-    """Persist generated texts as candidates; the working translation is untouched.
-
-    ``drafts`` carries what the model call produced, together with the baseline
-    it was produced from.  Each draft is resolved against the *authoritative*
-    state read inside the lock, so a draft whose segment moved, was excluded or
-    no longer exists is recorded as stale (or rejected) instead of being written
-    over the newer text.  Exactly one snapshot is written for the whole batch.
-    """
-    state = _loaded(job_id)
+def _stage_drafts_in_state(
+    state: Dict[str, Any],
+    job_id: str,
+    drafts: Sequence[Mapping[str, Any]],
+    *,
+    preserve_uids: Sequence[str] = (),
+    preserve_indexes: Sequence[int] = (),
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Stage ``drafts`` onto ``state`` in memory without persisting to disk."""
     created: List[Dict[str, Any]] = []
     rejected: List[Dict[str, Any]] = []
-    drafts = [draft for draft in drafts or [] if isinstance(draft, Mapping)]
-    if not drafts:
-        return {"created": [], "rejected": [], "state": state}
+    clean_drafts = [draft for draft in drafts or [] if isinstance(draft, Mapping)]
+    if not clean_drafts:
+        return created, rejected
 
     # Old tasks gain their stable identities on first candidate write, the same
     # way the first structural edit gives them one.
@@ -105,7 +103,7 @@ def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
     pairs = state.get("pairs") or []
     truth_version = int((state.get("translation_truth") or {}).get("version") or 0)
 
-    for draft in drafts:
+    for draft in clean_drafts:
         text = str(draft.get("candidate_target") or "")
         if not text.strip():
             rejected.append({"reason": "empty_candidate",
@@ -150,9 +148,31 @@ def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
             record["resolved_at"] = _cand.now_iso()
             record["note"] = _cand.CONFLICT_REASONS.get(conflict, "候选已过期")
             record["conflict"] = conflict
-        _cand.add_record(state, record)
+        _cand.add_record(
+            state, record,
+            preserve_uids=preserve_uids,
+            preserve_indexes=preserve_indexes,
+        )
         created.append(_cand.public_view(record, pair=pair))
+    return created, rejected
 
+
+@_serialized_job_mutation
+def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
+                      actor: str = "user") -> Dict[str, Any]:
+    """Persist generated texts as candidates; the working translation is untouched.
+
+    ``drafts`` carries what the model call produced, together with the baseline
+    it was produced from.  Each draft is resolved against the *authoritative*
+    state read inside the lock, so a draft whose segment moved, was excluded or
+    no longer exists is recorded as stale (or rejected) instead of being written
+    over the newer text.  Exactly one snapshot is written for the whole batch.
+    """
+    state = _loaded(job_id)
+    draft_list = [draft for draft in drafts or [] if isinstance(draft, Mapping)]
+    if not draft_list:
+        return {"created": [], "rejected": [], "state": state}
+    created, rejected = _stage_drafts_in_state(state, job_id, draft_list)
     _c.save_job_state(job_id, state)
     return {"created": created, "rejected": rejected, "state": state}
 
@@ -319,7 +339,8 @@ def _conflict_reason(code: str, record: Mapping[str, Any]) -> str:
 
 def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
                actor: str, note: str, allow_protected: bool,
-               record_type: str = "") -> tuple[Dict[str, Any], bool]:
+               record_type: str = "",
+               deferred_staged_offsets: Optional[List[int]] = None) -> tuple[Dict[str, Any], bool]:
     """Adopt one candidate against ``state``; return ``(result, state_changed)``.
 
     Callers own the lock and the save.  Splitting this out is what lets a batch
@@ -459,13 +480,19 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
     # One canonical CURRENT_TRANSLATION mutation: the existing entry point
     # revokes stale review/TM trust, propagates dependency staleness and resets
     # the mutable delivery approval.  Adoption does not invent a second path.
+    truth_kwargs: Dict[str, Any] = {
+        "actor": actor,
+        "action": "translation_candidate_adopted",
+    }
+    if deferred_staged_offsets is not None:
+        truth_kwargs["deferred_staged_offsets"] = deferred_staged_offsets
     _c._mark_translation_truth_changed(
         job_id, state, [index],
         "采用翻译候选改变 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
         # The truth-change log names the document-level change; the candidate's
         # own decision entry below names the suggestion that was chosen.  Two
         # subjects, two actions -- never one record pretending to be both.
-        actor=actor, action="translation_candidate_adopted")
+        **truth_kwargs)
     _c._recheck_delivery_invariants_for_segments(state, [index], actor=actor)
 
     new_revision = int((state.get("translation_truth") or {}).get("version") or revision + 1)
@@ -517,25 +544,18 @@ def adopt_translation_candidate(job_id: str, candidate_id: str, *,
     return result
 
 
-@_serialized_job_mutation
-def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
-                                 actor: str = "user", note: str = "",
-                                 allow_protected: bool = False,
-                                 record_type: str = "") -> Dict[str, Any]:
-    """Adopt several candidates in one transaction, reporting every item.
-
-    Policy (documented here because #92 asks for one stated batch semantic):
-    results are **per item** -- a stale or protected item is skipped with its
-    reason and does not block the others -- while the persisted state is a
-    single atomic snapshot.  A caller therefore never sees "the first three
-    were adopted" on disk without the rest of the batch: either the whole
-    snapshot lands or none of it does, and the returned per-item results always
-    describe what actually landed.
-
-    Duplicate ids in one call are adopted once: a double click is not a second
-    change.
-    """
-    state = _loaded(job_id)
+def _adopt_batch_in_state(
+    state: Dict[str, Any],
+    job_id: str,
+    candidate_ids: Sequence[str],
+    *,
+    actor: str = "user",
+    note: str = "",
+    allow_protected: bool = False,
+    record_type: str = "",
+    deferred_staged_offsets: Optional[List[int]] = None,
+) -> tuple[Dict[str, Any], bool]:
+    """Apply ``adopt_translation_candidates`` in memory; return ``(result, dirty)``."""
     results: List[Dict[str, Any]] = []
     committed: List[str] = []
     skipped: List[Dict[str, Any]] = []
@@ -557,7 +577,8 @@ def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
         result, item_dirty = _adopt_one(state, job_id, candidate_id,
                                         actor=actor, note=note,
                                         allow_protected=allow_protected,
-                                        record_type=record_type)
+                                        record_type=record_type,
+                                        deferred_staged_offsets=deferred_staged_offsets)
         dirty = dirty or item_dirty
         results.append({"candidate_id": candidate_id,
                         "committed": bool(result.get("committed")),
@@ -576,14 +597,114 @@ def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
                             "conflict": result.get("conflict") or "",
                             "reason": result.get("reason") or ""})
 
+    return {
+        "committed": committed,
+        "skipped": skipped,
+        "changed": changed,
+        "results": results,
+        "state": state,
+        "already_adopted": already,
+    }, dirty
+
+
+@_serialized_job_mutation
+def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
+                                 actor: str = "user", note: str = "",
+                                 allow_protected: bool = False,
+                                 record_type: str = "") -> Dict[str, Any]:
+    """Adopt several candidates in one transaction, reporting every item.
+
+    Policy (documented here because #92 asks for one stated batch semantic):
+    results are **per item** -- a stale or protected item is skipped with its
+    reason and does not block the others -- while the persisted state is a
+    single atomic snapshot.  A caller therefore never sees "the first three
+    were adopted" on disk without the rest of the batch: either the whole
+    snapshot lands or none of it does, and the returned per-item results always
+    describe what actually landed.
+
+    Duplicate ids in one call are adopted once: a double click is not a second
+    change.
+    """
+    state = _loaded(job_id)
+    summary, dirty = _adopt_batch_in_state(
+        state, job_id, candidate_ids,
+        actor=actor, note=note, allow_protected=allow_protected,
+        record_type=record_type,
+    )
     if dirty:
         # 注：术语修订候选（ORIGIN_TERM）落地后，实体一致性已随
         # _adopt_one → _recheck_delivery_invariants_for_segments →
         # _record_delivery_validation_findings 里的 _refresh_entity_consistency
         # 重算——冲突已消失的 finding 就地解决，仍然成立的保留（#124/#128）。
         _c.save_job_state(job_id, state)
-    return {"committed": committed, "skipped": skipped, "changed": changed,
-            "results": results, "state": state, "already_adopted": already}
+    return summary
+
+
+def commit_and_adopt_in_state(
+    job_id: str,
+    state: Mapping[str, Any],
+    drafts: Sequence[Mapping[str, Any]],
+    *,
+    actor: str = "user",
+    allow_protected: bool = False,
+    preserve_uids: Sequence[str] = (),
+    preserve_indexes: Sequence[int] = (),
+) -> Dict[str, Any]:
+    """Stage drafts and adopt them against a snapshot copy, writing disk once.
+
+    Caller holds ``job_state_mutation_lock(job_id)``. Because all mutations
+    apply to a deep copy of ``state`` and ``save_job_state`` is called once at
+    the end, an ``OSError`` during save leaves disk untouched (CX-123).
+    """
+    working = copy.deepcopy(dict(state))
+    created, rejected = _stage_drafts_in_state(
+        working, job_id, drafts,
+        preserve_uids=preserve_uids, preserve_indexes=preserve_indexes,
+    )
+    created_ids = [
+        str(item.get("candidate_id") or "")
+        for item in created
+        if str(item.get("candidate_id") or "")
+    ]
+    if not created_ids:
+        return {
+            "staged": 0,
+            "changed": 0,
+            "committed": [],
+            "skipped": [],
+            "rejected": rejected,
+            "state": state,
+        }
+    deferred_offsets: List[int] = []
+    adopted, dirty = _adopt_batch_in_state(
+        working, job_id, created_ids,
+        actor=actor, allow_protected=allow_protected,
+        deferred_staged_offsets=deferred_offsets,
+    )
+    if dirty:
+        _c.save_job_state(job_id, working)
+        if deferred_offsets:
+            from folith.annotation_staging import clear_staged_annotation
+
+            for offset in sorted(set(deferred_offsets)):
+                clear_staged_annotation(job_id, offset)
+    elif not adopted["committed"]:
+        return {
+            "staged": 0,
+            "changed": 0,
+            "committed": [],
+            "skipped": list(adopted["skipped"]),
+            "rejected": rejected,
+            "state": state,
+        }
+    return {
+        "staged": len(created_ids),
+        "changed": int(adopted.get("changed") or 0),
+        "committed": list(adopted.get("committed") or []),
+        "skipped": list(adopted.get("skipped") or []),
+        "rejected": rejected,
+        "state": working,
+    }
 
 
 

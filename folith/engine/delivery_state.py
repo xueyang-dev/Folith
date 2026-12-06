@@ -64,6 +64,7 @@ def _reset_final_qa(state, reason=""):
 def _mark_translation_truth_changed(
     job_id, state, indexes, reason, *, actor="user", action="translation_changed",
     stale_translation_reviews=True, patches=None, preserve_tm=False,
+    deferred_staged_offsets=None,
 ):
     """Record one canonical CURRENT_TRANSLATION mutation and its impact slice.
 
@@ -86,8 +87,11 @@ def _mark_translation_truth_changed(
                     (state.get("annotations") or {}).pop(index, None)
                     (state.get("annotations") or {}).pop(str(index), None)
                 if job_id:
-                    from folith.annotation_staging import clear_staged_annotation
-                    clear_staged_annotation(job_id, offset)
+                    if deferred_staged_offsets is not None:
+                        deferred_staged_offsets.append(offset)
+                    else:
+                        from folith.annotation_staging import clear_staged_annotation
+                        clear_staged_annotation(job_id, offset)
             offset += len(batch)
     truth = dict(state.get("translation_truth") or {})
     truth["authority"] = _finalization.CURRENT_TRANSLATION

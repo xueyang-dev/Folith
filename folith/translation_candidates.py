@@ -294,7 +294,13 @@ def make_record(
     }
 
 
-def add_record(state: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
+def add_record(
+    state: Dict[str, Any],
+    record: Dict[str, Any],
+    *,
+    preserve_uids: Sequence[str] = (),
+    preserve_indexes: Sequence[int] = (),
+) -> Dict[str, Any]:
     """Append one record, superseding older pending candidates of the same segment.
 
     Two pending candidates for one segment would make "adopt" ambiguous: the
@@ -316,23 +322,42 @@ def add_record(state: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
         existing["resolved_at"] = now_iso()
         existing["note"] = "同一段新生成了候选，旧候选不再可采用"
     records.append(record)
-    _prune(records)
+    _prune(records, preserve_uids=preserve_uids, preserve_indexes=preserve_indexes)
     return record
 
 
-def _prune(records: List[Dict[str, Any]]) -> None:
+def _prune(
+    records: List[Dict[str, Any]],
+    *,
+    preserve_uids: Sequence[str] = (),
+    preserve_indexes: Sequence[int] = (),
+) -> None:
     """Drop the oldest resolved records once the list grows past MAX_RECORDS.
 
     Pending records are never pruned: an unhandled suggestion has to survive a
-    restart, which is exactly what "仍然待处理" means.
+    restart, which is exactly what "仍然待处理" means. Callers may also pass
+    ``preserve_uids`` / ``preserve_indexes`` so records belonging to segments
+    explicitly skipped by a batch operation remain untouched.
     """
     if len(records) <= MAX_RECORDS:
         return
+    protected_uids = {str(uid) for uid in (preserve_uids or ()) if uid}
+    protected_indexes = {
+        idx for idx in (preserve_indexes or ()) if isinstance(idx, int)
+    }
     excess = len(records) - MAX_RECORDS
     kept: List[Dict[str, Any]] = []
     for record in records:
-        if excess and isinstance(record, dict) \
-                and str(record.get("status") or "") != STATUS_PENDING:
+        uid = str(record.get("segment_uid") or "") if isinstance(record, dict) else ""
+        protected = (
+            isinstance(record, dict)
+            and (
+                str(record.get("status") or "") == STATUS_PENDING
+                or (uid and uid in protected_uids)
+                or (not uid and record.get("segment_index") in protected_indexes)
+            )
+        )
+        if excess and isinstance(record, dict) and not protected:
             excess -= 1
             continue
         kept.append(record)
