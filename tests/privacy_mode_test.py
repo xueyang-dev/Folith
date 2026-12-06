@@ -527,3 +527,120 @@ def test_guarded_httpx_get_is_transparent_when_privacy_mode_is_off(isolated_priv
             purpose="model_catalog",
         )
     assert len(seen) == 1
+
+
+def test_guarded_urlopen_uses_cached_certifi_ssl_context(isolated_privacy, monkeypatch):
+    import ssl
+    import urllib.request
+    import certifi
+
+    privacy_mode.set_enabled(False)
+    monkeypatch.setattr(privacy_mode, "_URLLIB_SSL_CONTEXT", None)
+
+    created = []
+    real_create = ssl.create_default_context
+
+    def spy_create_default_context(*args, **kwargs):
+        ctx = real_create(*args, **kwargs)
+        created.append((args, kwargs, ctx))
+        return ctx
+
+    monkeypatch.setattr(ssl, "create_default_context", spy_create_default_context)
+
+    captured = []
+
+    def fake_urlopen(req, **kwargs):
+        captured.append((req, kwargs))
+        return "ok"
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    assert privacy_mode.guarded_urlopen("https://api.github.com/repos/xueyang-dev/Folith/releases/latest",
+                                        purpose="update_check", timeout=8.0) == "ok"
+    assert privacy_mode.guarded_urlopen("https://api.github.com/repos/xueyang-dev/Folith/releases/latest",
+                                        purpose="update_check") == "ok"
+
+    assert len(created) == 1
+    assert created[0][1] == {"cafile": certifi.where()}
+    expected_ctx = created[0][2]
+    assert len(captured) == 2
+    assert captured[0][1] == {"timeout": 8.0, "context": expected_ctx}
+    assert captured[1][1] == {"context": expected_ctx}
+
+
+def test_default_ssl_context_falls_back_when_certifi_unavailable(monkeypatch, tmp_path):
+    import ssl
+    import sys
+    import certifi
+
+    calls = []
+    real_create = ssl.create_default_context
+
+    def spy_create_default_context(*args, **kwargs):
+        calls.append(kwargs)
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(ssl, "create_default_context", spy_create_default_context)
+
+    # Case 1: certifi.where() points to a missing file -> fallback without cafile
+    monkeypatch.setattr(privacy_mode, "_URLLIB_SSL_CONTEXT", None)
+    monkeypatch.setattr(certifi, "where", lambda: str(tmp_path / "missing-cacert.pem"))
+    ctx_missing = privacy_mode.default_ssl_context()
+    assert isinstance(ctx_missing, ssl.SSLContext)
+    assert calls[-1] == {}
+
+    # Case 2: certifi.where() raises -> fallback without cafile
+    monkeypatch.setattr(privacy_mode, "_URLLIB_SSL_CONTEXT", None)
+    monkeypatch.setattr(certifi, "where", lambda: (_ for _ in ()).throw(OSError("broken bundle")))
+    ctx_error = privacy_mode.default_ssl_context()
+    assert isinstance(ctx_error, ssl.SSLContext)
+    assert calls[-1] == {}
+
+    # Case 3: importing certifi fails -> fallback without cafile
+    monkeypatch.setattr(privacy_mode, "_URLLIB_SSL_CONTEXT", None)
+    monkeypatch.setitem(sys.modules, "certifi", None)
+    ctx_no_module = privacy_mode.default_ssl_context()
+    assert isinstance(ctx_no_module, ssl.SSLContext)
+    assert calls[-1] == {}
+
+
+def test_guarded_urlopen_blocks_before_connect_and_leaves_custom_opener_untouched(
+        isolated_privacy, monkeypatch):
+    import ssl
+    import urllib.request
+
+    monkeypatch.setattr(privacy_mode, "_URLLIB_SSL_CONTEXT", None)
+    ssl_calls = []
+    urlopen_calls = []
+    monkeypatch.setattr(ssl, "create_default_context",
+                        lambda *a, **k: ssl_calls.append((a, k)))
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda *a, **k: urlopen_calls.append((a, k)))
+
+    # Privacy Mode ON blocks non-loopback targets before building context or connecting.
+    privacy_mode.set_enabled(True)
+    with pytest.raises(privacy_mode.PrivacyModeBlockedError):
+        privacy_mode.guarded_urlopen(
+            "https://api.github.com/repos/xueyang-dev/Folith/releases/latest",
+            purpose="update_check",
+            timeout=8.0,
+        )
+    assert ssl_calls == []
+    assert urlopen_calls == []
+
+    # Custom opener receives no injected context kwarg.
+    privacy_mode.set_enabled(False)
+    opener_calls = []
+
+    def custom_opener(req, **kwargs):
+        opener_calls.append((req, kwargs))
+        return "stub-response"
+
+    assert privacy_mode.guarded_urlopen("https://example.com/a", opener=custom_opener) == "stub-response"
+    assert privacy_mode.guarded_urlopen("https://example.com/b", opener=custom_opener, timeout=5.0) == "stub-response"
+    assert opener_calls == [
+        ("https://example.com/a", {}),
+        ("https://example.com/b", {"timeout": 5.0}),
+    ]
+    assert ssl_calls == []
+    assert urlopen_calls == []
