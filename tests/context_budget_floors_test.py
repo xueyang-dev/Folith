@@ -18,6 +18,8 @@ After #673:
 from __future__ import annotations
 
 import sys
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -288,6 +290,43 @@ def _locked_archives() -> list:
     }) for index, name in enumerate(ARCHIVE_NAMES, 1)]
 
 
+def _glossary_of_length(target: int) -> tuple:
+    """A production glossary block of exactly ``target`` characters.
+
+    The padding goes into the **last source name**, never into a target: a block
+    that is one character too long must lose filler, not a locked translation, so
+    the test can tell "the cap was applied" from "a term was dropped".
+    """
+    from folith import models
+    from folith.terminology import glossary_block, select_glossary_for_segments
+
+    def entries_with(pad: int):
+        body = [models.normalize_glossary_entry({
+            "source": name, "target": f"档案 {index:02d} 号藏卷",
+            "preferred": f"档案 {index:02d} 号藏卷",
+            "status": "locked", "scope": "document"})
+            for index, name in enumerate(ARCHIVE_NAMES, 1)]
+        body[-1] = models.normalize_glossary_entry({
+            "source": ARCHIVE_NAMES[-1] + "x" * pad,
+            "target": "档案 25 号藏卷", "preferred": "档案 25 号藏卷",
+            "status": "locked", "scope": "document"})
+        return body
+
+    def block_for(pad: int) -> tuple:
+        entries = entries_with(pad)
+        segment = "The survey cites " + ", ".join(
+            entry["source"] for entry in entries) + "."
+        selected, _ids = select_glossary_for_segments([segment], entries, {}, {})
+        return glossary_block(selected), segment, len(selected)
+
+    base, _segment, _count = block_for(0)
+    pad = target - len(base)
+    assert pad >= 0, (len(base), target)
+    block, segment, count = block_for(pad)
+    assert len(block) == target and count == len(ARCHIVE_NAMES), (len(block), count)
+    return block, segment
+
+
 def _production_glossary_text(segment: str) -> tuple:
     """Run the production selection → block path for one segment."""
     from folith.terminology import glossary_block, select_glossary_for_segments
@@ -343,3 +382,52 @@ def test_the_batch_request_itself_carries_every_locked_term():
         assert not missing, f"budget {budget}: 请求里缺锁定译名 {missing}"
         # 术语只从用户消息进模型：系统提示里没有它们。
         assert "档案 01 号藏卷" not in captured["system"]
+
+
+LOCKED_TARGETS = [f"档案 {index:02d} 号藏卷" for index in range(1, 26)]
+
+
+def _boundary_packet(budget: int, glossary_text: str) -> dict:
+    """Rich context with all four continuity sections present (CX-106 shape)."""
+    return context.compile_context_packet(
+        document_profile={"domain": "历史档案", "genre": "学术专著",
+                          "audience": "研究者", "register": "正式",
+                          "style_constraints": "保持书面语" * 60},
+        document_synopsis={"summary": "全文概要" * 900},
+        section_digest={"summary": "本节摘要" * 600,
+                        "translation_notes": ["术语按术语表"]},
+        glossary_text=glossary_text,
+        previous_source=["前文原文" * 80] * 3,
+        previous_target=[{"segment_index": index, "level": "reviewed",
+                          "source": "前文原文" * 60, "target": "前文译文" * 60}
+                         for index in range(3)],
+        next_source=["后文原文" * 80] * 3,
+        current_batch=["本批段一"],
+        style_rules="正式克制" * 300,
+        entity_hints=[{"source_form": f"Entity {i}", "preferred_target": f"实体 {i}"}
+                      for i in range(4)],
+        context_budget_chars=budget,
+    )
+
+
+def _rendered_glossary_body(rendered: str) -> str:
+    tail = rendered.split(context.GLOSSARY_TITLE, 1)[1]
+    return tail.split("\n\n【", 1)[0].lstrip("\n")
+
+
+@pytest.mark.parametrize("body_chars", (2199, 2200, 2201))
+def test_the_2200_char_limit_is_a_hard_boundary(body_chars):
+    """CX-106：正文正好 2,200 字符时，第 25 条锁定译名不能被裁掉。
+
+    旧的固定预留只给正文上限加了 4 个字符，而标题本身就有 22 个字符：富上下文把
+    额度用满后，术语段被二次裁剪到 2,180，最后一条锁定译名只剩半行。
+    """
+    glossary_text, _segment = _glossary_of_length(body_chars)
+    for budget in (5200, 7200):
+        rendered, stats = context.render_context_packet_with_stats(
+            _boundary_packet(budget, glossary_text))
+        missing = [target for target in LOCKED_TARGETS if target not in rendered]
+        assert not missing, f"正文 {body_chars}、预算 {budget}：缺 {missing}"
+        body = _rendered_glossary_body(rendered)
+        assert len(body) <= context.GLOSSARY_CHARS_LIMIT, (body_chars, len(body))
+        assert stats["context_prefix_chars"] <= budget

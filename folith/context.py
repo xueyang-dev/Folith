@@ -1307,6 +1307,11 @@ MANDATORY_BUDGET_TITLES = (GLOSSARY_TITLE,)
 #: 发给模型：少一条，模型就只能猜那一条的译名。
 GLOSSARY_CHARS_LIMIT = 2200
 
+#: 术语段要预留的完整开销：标题 + 换行 + 上限正文 + 段间分隔符。
+#: 只加 4 个字符是不够的——标题本身就有 22 个字符，正文正好 2,200 时会被二次裁剪
+#: 到 2,180（CX-106）。
+GLOSSARY_BLOCK_RESERVE = len(GLOSSARY_TITLE) + 1 + GLOSSARY_CHARS_LIMIT + 2
+
 CONTINUITY_BUDGET_FLOORS = {
     "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": 320,
     "【前文原文上下文】": 200,
@@ -1528,7 +1533,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             # 1,200-char slice dropped locked terms 16–24), and a constant
             # reservation keeps the bytes before it identical across batches of
             # one section (#657), which a size-dependent reservation breaks.
-            mandatory[index] = GLOSSARY_CHARS_LIMIT + 4
+            mandatory[index] = GLOSSARY_BLOCK_RESERVE
         elif CONTINUITY_BUDGET_FLOORS.get(title):
             # The documented floor, not `min(natural, floor)`: a reservation that
             # changes with this batch's neighbour length would move the static
@@ -1554,7 +1559,7 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     # bytes before the glossary are exactly what one section's batches share
     # (#657).  `tail_reserve` is therefore the documented budget of the whole
     # dynamic tail, not the tail this packet happens to have.
-    tail_reserve = GLOSSARY_CHARS_LIMIT + 4 + sum(
+    tail_reserve = GLOSSARY_BLOCK_RESERVE + sum(
         floor + 4 for floor in CONTINUITY_BUDGET_FLOORS.values())
     first_protected = min(reserved) if reserved else len(prepared)
     static_budget = max(0, context_budget - tail_reserve)
