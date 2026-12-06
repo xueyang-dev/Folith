@@ -117,3 +117,43 @@ def test_paths_step_scans_untracked_new_files(tmp_path, monkeypatch):
     step = pre_pr_check.paths_step(["docs/new.md"], "origin/main")
     assert step.ok is False
     assert "docs/new.md:1" in step.detail
+
+
+# --- H-1：PR 不该新增图片 / 一次性探针脚本 -------------------------------------
+
+def test_added_images_and_probe_scripts_are_rejected():
+    problems = pre_pr_check.forbidden_additions([
+        "docs/evidence/shot-1.png",
+        "docs/flow.jpg",
+        "docs/anim.jpeg",
+        "docs/clip.gif",
+        "scripts/shot_tables.py",
+        "scripts/qt_probe_relay.py",
+        "scripts/evidence_round2.py",
+    ])
+    assert len(problems) == 7
+    assert any("shot-1.png" in problem and "新增图片" in problem for problem in problems)
+    assert any("shot_tables.py" in problem and "探针脚本" in problem for problem in problems)
+
+
+def test_existing_style_assets_are_not_flagged():
+    """只查新增：品牌 SVG、已有的构建脚本、普通测试都不拦。"""
+    assert pre_pr_check.forbidden_additions([
+        "folith/resources/brand/folith-mark.svg",
+        "scripts/build_qt_dmg.sh",
+        "tests/some_test.py",
+        "docs/evidence/0.8.5-note.md",
+    ]) == []
+
+
+def test_the_assets_step_reports_the_offending_paths(monkeypatch):
+    monkeypatch.setattr(pre_pr_check, "added_files",
+                        lambda base: ["docs/shot-2.png", "scripts/evidence_x.py"])
+    step = pre_pr_check.assets_step("origin/main")
+    assert step.ok is False
+    assert "shot-2.png" in step.detail and "evidence_x.py" in step.detail
+
+
+def test_the_assets_step_passes_with_no_added_assets(monkeypatch):
+    monkeypatch.setattr(pre_pr_check, "added_files", lambda base: ["core.py"])
+    assert pre_pr_check.assets_step("origin/main").ok is True

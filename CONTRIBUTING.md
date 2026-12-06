@@ -38,7 +38,8 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 - 界面文案用 `i18n.tr(...)`，并同步 `folith/resources/locales/` 里的目录。
 - GUI 线程的热路径函数用名字标记（`paintEvent`/`_poll*`/`_paint*`/`apply_delta` 等），里面不许做文件、JSON、状态读取或子进程调用；约定与检查见 [GUI 热路径约定](docs/gui-hot-paths.md)。
 - 用户的本地改动不要覆盖；只提交你自己改的文件。
-- 四个巨型模块（`core.py`、`folith/qt/views.py`、`folith/qt/adapter.py`、`folith/qt/window.py`）有行数上限。`tests/line_budget_test.py` 在 CI 里超预算会打一条 `::warning::`（本地 pytest 是一条 warning），**从 0.8.5 起不再阻断合入**（0.8.5 提速的「精简方案」第 6 条）：复核 diff 时人工看有没有把新逻辑塞进这四个文件。**新逻辑仍放新模块**，确实无法拆分时才在同一个 PR 里抬上限并写明理由。
+- 四个巨型模块（`core.py`、`folith/qt/views.py`、`folith/qt/adapter.py`、`folith/qt/window.py`）有**硬性行数上限**（`tests/line_budget_test.py`，涨一行就红）。水位是 2026-12-05 用户批准时的实测值，**只降不升**：拆走逻辑后把数字往下调；确实无法拆分时才在同一个 PR 里抬上限并写明理由。**新逻辑放新模块。**
+- 仓库不是证据库：**PR 里不要新增图片**（`*.png` / `*.jpg` / `*.gif`）或 `scripts/shot_*`、`scripts/qt_probe_*`、`scripts/evidence_*` 这类一次性脚本——`scripts/pre_pr_check.py` 会直接拦下（已有文件不追溯）。截图贴到 PR 描述或 issue 里，本地证据留在 `.loop-evidence/`（已被忽略）。
 
 ## 文档
 
