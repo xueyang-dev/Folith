@@ -84,6 +84,7 @@ def adopt_identical_source_transaction(
     already matching target, source changed, or missing UID) are skipped *before*
     any candidate is staged, leaving all of their existing candidates untouched.
     """
+    from folith.engine import candidates as _engine_candidates
     from folith.engine.locks import job_state_mutation_lock
     from folith.qt import adapter
 
@@ -96,14 +97,13 @@ def adopt_identical_source_transaction(
 
     load_state = load_state_fn or adapter.load_state
     load_drafts = load_drafts_fn or adapter.core.load_translation_drafts
-    commit = commit_candidates_fn or adapter.core.commit_candidates
-    adopt = adopt_candidates_fn or adapter.core.adopt_translation_candidates
+    use_injected_commit_adopt = (commit_candidates_fn is not None
+                                 or adopt_candidates_fn is not None)
 
     excluded = set(exclusions or ())
     wanted = (set(str(uid) for uid in confirmed_uids)
               if confirmed_uids is not None else None)
-    use_real_lock = (load_state_fn is None and commit_candidates_fn is None
-                     and adopt_candidates_fn is None)
+    use_real_lock = (load_state_fn is None and not use_injected_commit_adopt)
     lock_ctx = job_state_mutation_lock(job_id) if use_real_lock else nullcontext()
 
     with lock_ctx:
@@ -167,28 +167,55 @@ def adopt_identical_source_transaction(
                 "rejected": [],
             }
 
-        staged = commit(job_id, eligible_drafts, actor="user")
-        created_ids = [
-            str(item.get("candidate_id") or "")
-            for item in (staged.get("created") or [])
-            if str(item.get("candidate_id") or "")
-        ]
-        if not created_ids:
+        if use_injected_commit_adopt:
+            commit = commit_candidates_fn or adapter.core.commit_candidates
+            adopt = adopt_candidates_fn or adapter.core.adopt_translation_candidates
+            staged = commit(job_id, eligible_drafts, actor="user")
+            created_ids = [
+                str(item.get("candidate_id") or "")
+                for item in (staged.get("created") or [])
+                if str(item.get("candidate_id") or "")
+            ]
+            if not created_ids:
+                return {
+                    "staged": 0,
+                    "changed": 0,
+                    "committed": [],
+                    "skipped": skipped,
+                    "rejected": list(staged.get("rejected") or []),
+                }
+            adopted = adopt(job_id, created_ids, allow_protected=allow_protected)
             return {
-                "staged": 0,
-                "changed": 0,
-                "committed": [],
-                "skipped": skipped,
+                "staged": len(created_ids),
+                "changed": int(adopted.get("changed") or 0),
+                "committed": list(adopted.get("committed") or []),
+                "skipped": [*skipped, *(adopted.get("skipped") or [])],
                 "rejected": list(staged.get("rejected") or []),
             }
 
-        adopted = adopt(job_id, created_ids, allow_protected=allow_protected)
+        skipped_uids = [
+            str(item.get("segment_uid") or "")
+            for item in skipped
+            if item.get("segment_uid")
+        ]
+        skipped_indexes = [
+            int(item["segment_index"])
+            for item in skipped
+            if isinstance(item.get("segment_index"), int) and item["segment_index"] >= 0
+        ]
+        txn = _engine_candidates.commit_and_adopt_in_state(
+            job_id, state, eligible_drafts,
+            actor="user",
+            allow_protected=allow_protected,
+            preserve_uids=skipped_uids,
+            preserve_indexes=skipped_indexes,
+        )
         return {
-            "staged": len(created_ids),
-            "changed": int(adopted.get("changed") or 0),
-            "committed": list(adopted.get("committed") or []),
-            "skipped": [*skipped, *(adopted.get("skipped") or [])],
-            "rejected": list(staged.get("rejected") or []),
+            "staged": int(txn["staged"]),
+            "changed": int(txn["changed"]),
+            "committed": list(txn["committed"]),
+            "skipped": [*skipped, *(txn["skipped"] or [])],
+            "rejected": list(txn["rejected"] or []),
         }
 
 

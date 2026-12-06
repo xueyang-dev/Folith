@@ -298,3 +298,105 @@ def test_transaction_with_mock_callers_skips_and_adopts_without_disk_lock():
     assert adopted == ["c2"]
     assert result["changed"] == 1
     assert result["skipped"] == [{"segment_index": 1, "segment_uid": "s1", "reason": "protected"}]
+
+
+def test_single_snapshot_save_and_atomic_rollback_on_io_error(tmp_path, monkeypatch):
+    """CX-123 blocker 1: adoption writes disk once; save OSError leaves disk untouched."""
+    import core
+
+    pairs = [
+        {"source": "Same", "target": "源译", "segment_uid": "s0"},
+        {"source": "Same", "target": "旧一", "segment_uid": "s1"},
+        {"source": "Same", "target": "旧二", "segment_uid": "s2"},
+    ]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    core.commit_candidates(job, [{
+        "segment_index": 1, "segment_uid": "s1", "source": "Same",
+        "candidate_target": "先存候选", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][1]),
+    }])
+    before_fail = core.load_job_state(job)
+    real_save = core.save_job_state
+
+    # 1. Inject OSError on save: disk state must remain completely untouched.
+    def fail_save(*_args, **_kwargs):
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(core, "save_job_state", fail_save)
+    with pytest.raises(OSError, match="simulated disk full"):
+        adopt_identical_source_exclusive(
+            job, "Same", "新译", current_index=0, confirmed_uids=["s1", "s2"])
+    assert core.load_job_state(job) == before_fail
+
+    # 2. Normal save: disk is written exactly once with no intermediate snapshot.
+    save_calls = []
+
+    def counting_save(jid, payload):
+        save_calls.append(int((payload.get("translation_truth") or {}).get("version") or 0))
+        return real_save(jid, payload)
+
+    monkeypatch.setattr(core, "save_job_state", counting_save)
+    result = adopt_identical_source_exclusive(
+        job, "Same", "新译", current_index=0, confirmed_uids=["s1", "s2"])
+    assert len(save_calls) == 1
+    assert save_calls == [2]
+    assert result["changed"] == 2
+    after = core.load_job_state(job)
+    assert after["pairs"][1]["target"] == "新译"
+    assert after["pairs"][2]["target"] == "新译"
+
+
+def test_retention_limit_300_preserves_skipped_segment_oldest_stale_and_pending(tmp_path, monkeypatch):
+    """CX-123 blocker 2: at 300-record cap, skipped segment's historical stale + pending both survive."""
+    from folith.qt import adapter
+    import core
+
+    total = candidates.MAX_RECORDS + 5
+    pairs = [
+        {"source": "Same" if i in (0, 1, 2) else f"Other {i}",
+         "target": f"旧{i}", "segment_uid": f"s{i}"}
+        for i in range(total)
+    ]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+
+    # Generate twice for s1 first so s1 holds the earliest resolved (stale) record
+    # plus a pending record inside the 300-record window.
+    core.commit_candidates(job, [{
+        "segment_index": 1, "segment_uid": "s1", "source": "Same",
+        "candidate_target": "早期淘汰建议", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][1]),
+    }])
+    core.commit_candidates(job, [{
+        "segment_index": 1, "segment_uid": "s1", "source": "Same",
+        "candidate_target": "保留待处理建议", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][1]),
+    }])
+    filler = [{
+        "segment_index": i,
+        "segment_uid": f"s{i}",
+        "source": pairs[i]["source"],
+        "candidate_target": f"填充候选{i}",
+        "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][i]),
+    } for i in range(3, 3 + candidates.MAX_RECORDS - 2)]
+    core.commit_candidates(job, filler)
+
+    before_s1 = _candidates_for(core.load_job_state(job), "s1")
+    assert [r["status"] for r in before_s1] == [
+        candidates.STATUS_STALE, candidates.STATUS_PENDING,
+    ]
+    assert len(core.load_job_state(job)[candidates.CANDIDATES_KEY]) == candidates.MAX_RECORDS
+
+    adapter.save_draft(job, "s1", "人工草稿", baseline="旧1")
+    result = adopt_identical_source_exclusive(
+        job, "Same", "新译文", current_index=0, confirmed_uids=["s1", "s2"])
+    assert result["changed"] == 1
+    assert any(item["segment_uid"] == "s1" and item["reason"] == "draft_added"
+               for item in result["skipped"])
+
+    after = core.load_job_state(job)
+    assert after["pairs"][1]["target"] == "旧1"
+    assert after["pairs"][2]["target"] == "新译文"
+    assert _candidates_for(after, "s1") == before_s1
