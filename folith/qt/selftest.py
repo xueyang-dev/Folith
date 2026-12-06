@@ -95,17 +95,28 @@ def make_scanned_pdf(path: Path, lines: list[str]) -> None:
     scanned.close()
 
 
-def build_fixtures(out_dir: Path, kind: str) -> list[Path]:
+def build_fixtures(out_dir: Path, kind: str, *, salt: str = "") -> list[Path]:
+    """Build synthetic fixtures; ``salt`` makes repeated rounds distinct tasks.
+
+    The product de-duplicates identical imports.  A multi-round run must give
+    every round its own bytes, otherwise later rounds reopen the first finished
+    job and only send a review request instead of translating again (#653).
+    """
     fixtures: list[Path] = []
+    marker = f"selftest round {salt}" if salt else ""
     target_dir = out_dir / "fixtures"
     target_dir.mkdir(parents=True, exist_ok=True)
     if kind in ("docx", "both"):
         path = target_dir / "selftest.docx"
-        make_docx(path, list(LONG_PARAGRAPHS))
+        paragraphs = list(LONG_PARAGRAPHS) + ([marker] if marker else [])
+        make_docx(path, paragraphs)
         fixtures.append(path)
     if kind in ("pdf", "both"):
         path = target_dir / "selftest.pdf"
-        make_text_pdf(path, ["Text layer page one.", "Text layer page two."])
+        lines = ["Text layer page one.", "Text layer page two."]
+        if marker:
+            lines.append(marker)
+        make_text_pdf(path, lines)
         fixtures.append(path)
     if kind == "scan":
         path = target_dir / "selftest-scan.pdf"
@@ -115,6 +126,8 @@ def build_fixtures(out_dir: Path, kind: str) -> list[Path]:
     if kind in ("txt", "md"):
         path = target_dir / f"selftest.{kind}"
         text = "\n\n".join(LONG_PARAGRAPHS)
+        if marker:
+            text += "\n\n" + marker
         if kind == "md":
             text = "# Markdown intake\n\n" + text
         path.write_text(text, encoding="utf-8")
@@ -127,7 +140,11 @@ def build_fixtures(out_dir: Path, kind: str) -> list[Path]:
             book.writestr("mimetype", "application/epub+zip")
             book.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
             book.writestr("book.opf", '<package xmlns="http://www.idpf.org/2007/opf"><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
-            book.writestr("chapter.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + ''.join(f'<p>{escape(text)}</p>' for text in LONG_PARAGRAPHS) + '</body></html>')
+            body = '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + ''.join(
+                f'<p>{escape(text)}</p>' for text in LONG_PARAGRAPHS)
+            if marker:
+                body += f'<p>{escape(marker)}</p>'
+            book.writestr("chapter.xhtml", body + '</body></html>')
         fixtures.append(path)
     return fixtures
 
