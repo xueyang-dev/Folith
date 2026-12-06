@@ -38,6 +38,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import lxml.etree as LET
 
+from folith.interop import sdlxliff as _sdl
+
 CONTRACT_VERSION = "xliff-v1"
 
 NS12 = "urn:oasis:names:tc:xliff:document:1.2"
@@ -267,9 +269,14 @@ def _require_safe_text(text: str, elem: LET._Element, where: str) -> None:
             f"（{_location(elem, where)}）。")
 
 
+def _raise_structure(message: str) -> None:
+    raise XliffStructureError(message)
+
+
 def _content_items(elem: LET._Element, ns: str, where: str,
-                   preserved: List[str]) -> Tuple[str, List[Dict[str, Any]],
-                                                  List[Dict[str, Any]]]:
+                   preserved: List[str], *,
+                   allow_sdl_mrk: bool = False) -> Tuple[str, List[Dict[str, Any]],
+                                                         List[Dict[str, Any]]]:
     """Map mixed source/target content to (placeholder text, payloads, anchors).
 
     * inline XLIFF elements become numbered placeholders whose payload keeps the
@@ -329,7 +336,20 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                 continue
             tag_local = _local(child.tag)
             child_ns = _ns_of(child.tag)
-            if child_ns and child_ns != ns:
+            if allow_sdl_mrk and child_ns == ns and tag_local == "mrk" and str(child.get("mtype") or "") != "seg":
+                anchors.append({
+                    "host_id": host_id,
+                    "kind": "sdl_mrk",
+                    "mtype": str(child.get("mtype") or ""),
+                    "xml": _serialize(child),
+                })
+                preserved.append(f"{where} 的 <mrk mtype={child.get('mtype')!r}> 原样保留")
+                head_text = child.text or ""
+                if head_text:
+                    _require_safe_text(head_text, child, where)
+                    parts.append(head_text)
+                walk(child, host_id)
+            elif child_ns and child_ns != ns:
                 number = next_number()
                 entry = {"index": number, "kind": f"foreign:{tag_local}",
                          "container": False, "open": _serialize(child),
@@ -568,6 +588,8 @@ def inspect_xliff_package(source_bytes: bytes) -> Dict[str, Any]:
 
 def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     manifest = _new_manifest("1.2")
+    sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
+    manifest["dialect"] = "sdlxliff" if sdl_mode else "xliff12"
     units: List[XliffUnit] = []
     preserved = manifest["preserved"]
 
@@ -584,6 +606,11 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     original_counts: Dict[str, int] = {}
     for child in root:
         if _local(child.tag) != "file":
+            if _is_comment(child) or _is_pi(child):
+                continue
+            if sdl_mode and _sdl.validate_host_sdl_child("xliff", child, "<xliff>", _raise_structure):
+                preserved.append(f"SDLXLIFF <{_local(child.tag)}> 原样保留")
+                continue
             if _ns_of(child.tag) and _ns_of(child.tag) != NS12:
                 raise XliffStructureError(
                     f"<xliff> 下出现未知命名空间节点 <{_local(child.tag)}>"
@@ -608,6 +635,8 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
             if local == "body":
                 body = child
             elif local == "header":
+                if sdl_mode:
+                    _sdl.validate_header_element(child, f"file '{file_key}'", _raise_structure)
                 preserved.append(f"file '{file_key}' 的 header 元数据原样保留")
             elif _ns_of(child.tag) != NS12:
                 raise XliffStructureError(
@@ -624,7 +653,7 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
                 f"（第 {file_elem.sourceline} 行）。")
 
         def walk_body(container: LET._Element, group_locked: bool,
-                      file_key: str = file_key) -> None:
+                      file_key: str = file_key, host_local: str = "body") -> None:
             for child in container:
                 if _is_comment(child) or _is_pi(child):
                     preserved.append("正文注释/处理指令原样保留")
@@ -633,10 +662,15 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
                 if local == "group":
                     child_locked = group_locked or \
                         str(child.get("translate") or "yes").lower() == "no"
-                    walk_body(child, child_locked)
+                    walk_body(child, child_locked, host_local="group")
                 elif local == "trans-unit":
                     _extract_trans_unit_12(child, file_key, group_locked,
-                                           units, manifest, preserved)
+                                           units, manifest, preserved,
+                                           sdl_mode=sdl_mode)
+                elif sdl_mode and _sdl.validate_host_sdl_child(
+                    host_local, child, f"<{host_local}>（file '{file_key}'）", _raise_structure
+                ):
+                    preserved.append(f"file '{file_key}' 的 <sdl:{local}> 原样保留")
                 elif _ns_of(child.tag) != NS12:
                     raise XliffStructureError(
                         f"<body>（file '{file_key}'）里出现未知命名空间节点 <{local}>"
@@ -667,7 +701,8 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
 
 def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bool,
                            units: List[XliffUnit], manifest: Dict[str, Any],
-                           preserved: List[str]) -> None:
+                           preserved: List[str], *,
+                           sdl_mode: bool = False) -> None:
     tu_id = str(tu.get("id") or "").strip()
     if not tu_id:
         raise XliffStructureError(
@@ -677,6 +712,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
     translate_no = inherited_locked or \
         str(tu.get("translate") or "yes").lower() == "no"
     approved = str(tu.get("approved") or "").lower() == "yes"
+    seg_defs = _sdl.parse_seg_defs(tu) if sdl_mode else {}
 
     source_elem = None
     seg_source_elem = None
@@ -697,6 +733,8 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             notes.append((child.text or "").strip())
         elif local in ("context-group", "alt-trans"):
             preserved.append(f"{where} 的 <{local}> 原样保留")
+        elif sdl_mode and _sdl.validate_host_sdl_child("trans-unit", child, where, _raise_structure):
+            preserved.append(f"{where} 的 <sdl:{local}> 原样保留")
         elif _ns_of(child.tag) != NS12:
             raise XliffStructureError(
                 f"{where} 下出现未知命名空间节点 <{local}>"
@@ -710,41 +748,43 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             f"{where} 缺少 <source>（第 {tu.sourceline} 行）。")
 
     # 源侧内容：seg-source 按 seg 对位，否则整个 source 一个对位项。
+    placeholder_only_tu = False
     if seg_source_elem is not None:
-        segs = [child for child in seg_source_elem
-                if _local(child.tag) == "seg" or
-                (_local(child.tag) == "mrk" and child.get("mtype") == "seg")]
+        segs = _sdl.collect_seg_mrks(
+            seg_source_elem, NS12, recursive_g=sdl_mode, target_mode=False,
+            where=where, raise_structure=_raise_structure,
+        )
         if not segs:
-            raise XliffStructureError(
-                f"{where} 的 <seg-source> 没有 <seg>"
-                f"（第 {seg_source_elem.sourceline} 行）。")
-        source_items: List[Tuple[Optional[str], LET._Element]] = []
-        for seg_ordinal, seg in enumerate(segs, start=1):
-            mid = str(seg.get("mid") or "").strip()
-            source_items.append((mid or f"s{seg_ordinal}", seg))
+            if sdl_mode and _sdl.is_placeholder_only_seg_source(seg_source_elem, NS12):
+                placeholder_only_tu = True
+                source_items = [(None, source_elem if source_elem is not None else seg_source_elem)]
+            else:
+                raise XliffStructureError(
+                    f"{where} 的 <seg-source> 没有 <seg>"
+                    f"（第 {seg_source_elem.sourceline} 行）。")
+        else:
+            source_items = []
+            for seg_ordinal, seg in enumerate(segs, start=1):
+                mid = str(seg.get("mid") or "").strip()
+                source_items.append((mid or f"s{seg_ordinal}", seg))
     else:
         source_items = [(None, source_elem)]
 
-    # 目标侧内容：有 seg-source 时，target 里的 mrk mtype="seg" 按 mid 对位。
+    # 目标侧内容：有 seg-source 且非纯占位 TU 时，target 里的 mrk mtype="seg" 按 mid 对位。
     target_by_key: Dict[Optional[str], LET._Element] = {}
     if target_elem is not None:
-        if seg_source_elem is not None:
-            for mrk in target_elem:
-                if _is_comment(mrk) or _is_pi(mrk):
-                    preserved.append(f"{where} 的 target 注释/处理指令原样保留")
-                    continue
-                if _local(mrk.tag) == "mrk" and \
-                        str(mrk.get("mtype") or "") == "seg":
-                    mid = str(mrk.get("mid") or "").strip()
-                    if not mid:
-                        raise XliffStructureError(
-                            f"{where} 的 <target> 里 mtype=\"seg\" 的 <mrk> 缺少 mid"
-                            f"（第 {mrk.sourceline} 行）。")
-                    target_by_key[mid] = mrk
-                else:
+        if seg_source_elem is not None and not placeholder_only_tu:
+            target_mrk_list = _sdl.collect_seg_mrks(
+                target_elem, NS12, recursive_g=sdl_mode, target_mode=True,
+                where=where, raise_structure=_raise_structure, preserved=preserved,
+            )
+            for mrk in target_mrk_list:
+                mid = str(mrk.get("mid") or "").strip()
+                if not mid:
                     raise XliffStructureError(
-                        f"{where} 的 <target> 里存在无法对位到 seg 的节点 "
-                        f"<{_local(mrk.tag)}>（第 {mrk.sourceline} 行）。")
+                        f"{where} 的 <target> 里 mtype=\"seg\" 的 <mrk> 缺少 mid"
+                        f"（第 {mrk.sourceline} 行）。")
+                target_by_key[mid] = mrk
         else:
             target_by_key[None] = target_elem
 
@@ -752,7 +792,8 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
         if target_elem is not None else ""
     for seg_key, source_item in source_items:
         seg_text, seg_tags, _source_anchors = _content_items(
-            source_item, NS12, f"{where} 的 source", preserved)
+            source_item, NS12, f"{where} 的 source", preserved,
+            allow_sdl_mrk=sdl_mode)
         seg_target = ""
         target_payloads: Dict[int, Dict[str, Any]] = {}
         target_anchors: List[Dict[str, Any]] = []
@@ -760,9 +801,27 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
         if target_item is not None:
             target_where = f"{where} 的 target" + (f"/mid '{seg_key}'" if seg_key else "")
             raw_target, target_tags, target_anchors = _content_items(
-                target_item, NS12, target_where, preserved)
+                target_item, NS12, target_where, preserved,
+                allow_sdl_mrk=sdl_mode)
             seg_target, target_payloads, target_anchors = _bind_target_placeholders(
                 seg_tags, raw_target, target_tags, target_anchors)
+        seg_info = seg_defs.get(seg_key or "") if seg_key else None
+        seg_locked = translate_no or bool(seg_info and seg_info.get("locked"))
+        seg_conf = str(seg_info.get("conf") or "") if seg_info else ""
+        seg_reviewed = approved or target_state in ("final", "signed-off") or bool(
+            seg_info and seg_info.get("reviewed"))
+        unit_state: Dict[str, Any] = {
+            "translate_no": seg_locked,
+            "approved": approved,
+            "target_state": target_state,
+            "reviewed": seg_reviewed,
+        }
+        if sdl_mode:
+            unit_state["sdl_locked"] = bool(seg_info and seg_info.get("locked"))
+            if seg_conf:
+                unit_state["sdl_conf"] = seg_conf
+            if seg_info and seg_info.get("origin"):
+                unit_state["sdl_origin"] = seg_info["origin"]
         instance_id = f"{file_key}::{tu_id}" + (f"#{seg_key}" if seg_key else "")
         units.append(XliffUnit(
             instance_id=instance_id,
@@ -776,12 +835,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             tags=seg_tags,
             target_payloads=target_payloads,
             target_anchors=target_anchors,
-            state={
-                "translate_no": translate_no,
-                "approved": approved,
-                "target_state": target_state,
-                "reviewed": approved or target_state in ("final", "signed-off"),
-            },
+            state=unit_state,
             notes=list(notes),
             has_target_element=target_item is not None,
         ))
@@ -1272,6 +1326,7 @@ def _index_units(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
     """按 Instance ID 建立写回锚点索引。"""
     nodes: Dict[str, LET._Element] = {}
     if ns == NS12:
+        sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
         for file_elem in root:
             if _local(file_elem.tag) != "file":
                 continue
@@ -1282,12 +1337,16 @@ def _index_units(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
                 if seg_source is None:
                     nodes[f"{file_key}::{tu_id}"] = tu
                 else:
-                    segments = [child for child in seg_source if
-                                _local(child.tag) == "seg" or
-                                (_local(child.tag) == "mrk" and child.get("mtype") == "seg")]
-                    for seg_ordinal, seg in enumerate(segments, start=1):
-                        mid = str(seg.get("mid") or "").strip() or f"s{seg_ordinal}"
-                        nodes[f"{file_key}::{tu_id}#{mid}"] = seg
+                    segments = _sdl.collect_seg_mrks(
+                        seg_source, NS12, recursive_g=sdl_mode, target_mode=False,
+                        where=tu_id, raise_structure=_raise_structure,
+                    )
+                    if not segments and sdl_mode and _sdl.is_placeholder_only_seg_source(seg_source, NS12):
+                        nodes[f"{file_key}::{tu_id}"] = tu
+                    else:
+                        for seg_ordinal, seg in enumerate(segments, start=1):
+                            mid = str(seg.get("mid") or "").strip() or f"s{seg_ordinal}"
+                            nodes[f"{file_key}::{tu_id}#{mid}"] = seg
     else:
         for file_elem in root:
             if _local(file_elem.tag) != "file":
@@ -1354,6 +1413,7 @@ def _index_target_mrks(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
     index: Dict[str, LET._Element] = {}
     if ns != NS12:
         return index
+    sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
     for file_elem in root:
         if _local(file_elem.tag) != "file":
             continue
@@ -1366,9 +1426,10 @@ def _index_target_mrks(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
             seg_source = tu.find(f"{{{NS12}}}seg-source")
             if seg_source is None:
                 continue
-            for child in target:
-                if _local(child.tag) != "mrk" or str(child.get("mtype") or "") != "seg":
-                    continue
+            for child in _sdl.collect_seg_mrks(
+                target, NS12, recursive_g=sdl_mode, target_mode=False,
+                where=tu_id, raise_structure=_raise_structure,
+            ):
                 mid = str(child.get("mid") or "").strip()
                 if mid:
                     index[f"{file_key}::{tu_id}#{mid}"] = child
