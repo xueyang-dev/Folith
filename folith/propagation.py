@@ -1,23 +1,26 @@
-"""Repeated-source propagation for #151 (C3), built on the candidate transactions.
+"""Identical-source propagation for #151 (C3), built on candidate transactions.
 
 The operation is deliberately *not* a second text writer: it computes a preview,
-stages the replaceable segments as ordinary candidates, and adopts those
-candidates through the same core transaction as every other suggestion. Protected
-(human-edited / accepted / reviewed), excluded and imported read-only segments are
-listed but never staged. Zero model calls.
+stages the confirmed, still-eligible segments as ordinary candidates, and adopts
+those candidates through the same core transaction as every other suggestion.
+A batch cannot be undone as a whole; each target keeps the normal single-segment
+restore semantics. Zero model calls.
+
+``apply_source_propagation_exclusive`` owns the task's execution lock (the same
+``.worker.lock`` the pipeline worker uses) for the whole check → stage → adopt
+window, so a background run cannot start in the middle and leave side effects
+behind.
 """
 from __future__ import annotations
 
-import uuid
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Sequence
 
 from . import translation_candidates as _cand
 
 __all__ = [
     "preview_source_propagation", "stage_source_propagation",
-    "apply_source_propagation", "REPLACEABLE_ROW", "ALREADY_CORRECT",
-    "PROTECTED", "EXCLUDED",
+    "apply_source_propagation", "apply_source_propagation_exclusive",
+    "REPLACEABLE_ROW", "ALREADY_CORRECT", "PROTECTED", "EXCLUDED",
 ]
 
 REPLACEABLE_ROW = "replaceable"
@@ -50,12 +53,7 @@ def preview_source_propagation(
     exclusions: Sequence[int] = (),
     draft_indexes: Sequence[int] = (),
 ) -> Dict[str, Any]:
-    """Classify identical-source segments without mutating anything.
-
-    ``draft_indexes`` are target segments with an uncommitted human draft; they
-    are protected rather than replaceable so propagation cannot invalidate the
-    draft's baseline.
-    """
+    """Classify identical-source segments without mutating anything."""
     source = _clean(source_text)
     target = str(target_text or "")
     excluded = set(exclusions or ())
@@ -107,44 +105,93 @@ def preview_source_propagation(
     return result
 
 
+def fresh_rows(
+    job_id: str,
+    state: Mapping[str, Any],
+    source: str,
+    target: str,
+    *,
+    current_index: int | None = None,
+    confirmed_uids: Sequence[str] | None = None,
+    load_drafts_fn=None,
+) -> List[Dict[str, Any]]:
+    """Recheck the authoritative state and drafts at the write point.
+
+    Only confirmed stable UIDs that are still eligible are returned. A segment
+    that gained a draft, was locked / human-edited / accepted / reviewed / made
+    read-only / excluded after confirmation is skipped *before* staging, so no
+    candidate is created for it and its existing candidates stay untouched.
+    """
+    from folith.qt import adapter
+
+    load_drafts = load_drafts_fn or adapter.core.load_translation_drafts
+    drafts = load_drafts(job_id) or {}
+    pairs = state.get("pairs") or []
+    wanted = set(str(uid) for uid in confirmed_uids) if confirmed_uids is not None else None
+    rows: List[Dict[str, Any]] = []
+    for index, pair in enumerate(pairs):
+        if not isinstance(pair, Mapping):
+            continue
+        if current_index is not None and index == current_index:
+            continue
+        uid = str(pair.get(_cand.SEGMENT_UID_FIELD) or "")
+        if wanted is not None and uid not in wanted:
+            continue
+        if not uid or _clean(pair.get("source")) != source:
+            continue
+        if uid in drafts or str(index) in drafts:
+            continue
+        if pair.get("excluded") or _protection(pair):
+            continue
+        if _clean(pair.get("target")) == _clean(target):
+            continue
+        rows.append({
+            "segment_index": index,
+            "segment_uid": uid,
+            "source": str(pair.get("source") or ""),
+            "before": str(pair.get("target") or ""),
+            "after": target,
+            "excluded": False,
+        })
+    return rows
+
+
 def stage_source_propagation(
     job_id: str, source_text: str, target_text: str, *,
     current_index: int | None = None,
     exclusions: Sequence[int] = (),
     indexes: Sequence[int] | None = None,
-    draft_indexes: Sequence[int] = (),
+    confirmed_uids: Sequence[str] | None = None,
     load_state_fn=None,
+    load_drafts_fn=None,
     commit_candidates_fn=None,
 ) -> Dict[str, Any]:
-    """Stage the replaceable rows as candidates; the working text is unchanged."""
+    """Stage only confirmed rows that are still eligible; the text is unchanged."""
     from folith.qt import adapter
 
     load_state = load_state_fn or adapter.load_state
     commit = commit_candidates_fn or adapter.core.commit_candidates
     state = load_state(job_id)
-    drafts = adapter.core.load_translation_drafts(job_id) or {}
     pairs = state.get("pairs") or []
     preview = preview_source_propagation(
         source_text, target_text, pairs,
-        current_index=current_index, exclusions=exclusions,
-        draft_indexes=draft_indexes)
+        current_index=current_index, exclusions=exclusions)
+    rows = fresh_rows(
+        job_id, state, _clean(source_text), str(target_text or ""),
+        current_index=current_index, confirmed_uids=confirmed_uids,
+        load_drafts_fn=load_drafts_fn)
     wanted = set(indexes) if indexes is not None else None
     drafts = []
-    for row in preview["rows"]:
+    for row in rows:
         index = row["segment_index"]
         if wanted is not None and index not in wanted:
             continue
         pair = pairs[index]
-        if pair.get("excluded") or _protection(pair):
-            continue
-        uid = str(pair.get(_cand.SEGMENT_UID_FIELD) or "")
-        if uid in drafts or str(index) in drafts:
-            continue
         drafts.append({
             "segment_index": index,
-            "segment_uid": str(pair.get(_cand.SEGMENT_UID_FIELD) or ""),
+            "segment_uid": row["segment_uid"],
             "source": str(pair.get("source") or ""),
-            "candidate_target": target_text,
+            "candidate_target": str(target_text or ""),
             "origin": "propagation",
             "instruction": (f"传播自第 {current_index + 1} 段"
                             if current_index is not None else "重复段传播"),
@@ -167,18 +214,19 @@ def apply_source_propagation(
     current_index: int | None = None,
     exclusions: Sequence[int] = (),
     indexes: Sequence[int] | None = None,
-    draft_indexes: Sequence[int] = (),
+    confirmed_uids: Sequence[str] | None = None,
     allow_protected: bool = False,
     load_state_fn=None,
+    load_drafts_fn=None,
     commit_candidates_fn=None,
     adopt_candidates_fn=None,
 ) -> Dict[str, Any]:
-    """Stage then adopt the propagation candidates in the core transaction.
+    """Stage then adopt the confirmed candidates in the core transaction.
 
-    The undo record is attached by ``commit_hook`` inside the *same* serialized
-    adoption mutation, immediately before its one snapshot write.  A worker
-    starting between adoption and bookkeeping therefore cannot leave adopted
-    text without a matching undo record.
+    There is deliberately no batch undo record: a propagation touches many
+    segments and the existing single-segment restore is the only supported way
+    back. Callers must hold the task's execution lock (see
+    :func:`apply_source_propagation_exclusive`).
     """
     from folith.qt import adapter
 
@@ -186,55 +234,15 @@ def apply_source_propagation(
     staged = stage_source_propagation(
         job_id, source_text, target_text,
         current_index=current_index, exclusions=exclusions, indexes=indexes,
-        draft_indexes=draft_indexes,
-        load_state_fn=load_state_fn, commit_candidates_fn=commit_candidates_fn)
+        confirmed_uids=confirmed_uids,
+        load_state_fn=load_state_fn, load_drafts_fn=load_drafts_fn,
+        commit_candidates_fn=commit_candidates_fn)
     ids = [str(item.get("candidate_id") or "") for item in staged["created"]]
     ids = [candidate_id for candidate_id in ids if candidate_id]
     if not ids:
         return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
-                "rejected": staged["rejected"], "preview": staged["preview"],
-                "transaction_id": ""}
-
-    transaction_id = f"propagation-{uuid.uuid4().hex}"
-    state_box = {"recorded": False}
-
-    def record(state, results, before):
-        rows = []
-        for result in results:
-            if not (result.get("committed") and result.get("changed_text")):
-                continue
-            candidate_id = str(result.get("candidate_id") or "")
-            info = before.get(candidate_id)
-            if not isinstance(info, Mapping):
-                continue
-            pair = None
-            pairs = state.get("pairs") or []
-            index = info.get("segment_index")
-            if isinstance(index, int) and 0 <= index < len(pairs):
-                pair = pairs[index]
-            if not isinstance(pair, Mapping):
-                continue
-            rows.append({
-                "candidate_id": candidate_id,
-                **{key: info.get(key) for key in (
-                    "segment_index", "segment_uid", "target", "reviewed",
-                    "review_status", "target_provenance", "from_tm",
-                    "human_edited")},
-                "after_target": str(pair.get("target") or ""),
-            })
-        if not rows:
-            return
-        batches = state.setdefault(UNDO_KEY, {})
-        batches[transaction_id] = {
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "rows": rows,
-        }
-        for stale in sorted(batches)[:-8]:
-            batches.pop(stale, None)
-        state_box["recorded"] = True
-
-    adopted = adopt(job_id, ids, allow_protected=allow_protected,
-                    commit_hook=record)
+                "rejected": staged["rejected"], "preview": staged["preview"]}
+    adopted = adopt(job_id, ids, allow_protected=allow_protected)
     return {
         "staged": len(ids),
         "changed": int(adopted.get("changed") or 0),
@@ -242,57 +250,21 @@ def apply_source_propagation(
         "skipped": list(adopted.get("skipped") or []),
         "rejected": staged["rejected"],
         "preview": staged["preview"],
-        "transaction_id": transaction_id if state_box["recorded"] else "",
     }
 
 
-#: Job-state key holding propagation batches for the "undo last propagation" action.
-UNDO_KEY = "propagation_batches"
+def apply_source_propagation_exclusive(
+        job_id: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+    """Own the task execution lock across the whole check → stage → adopt.
 
-
-def undo_source_propagation(job_id: str, transaction_id: str) -> Dict[str, Any]:
-    """Restore only the segments this batch actually adopted.
-
-    A row is skipped when the current target no longer carries this batch's
-    ``adopted_candidate_id`` (a later human edit or another write owns it), or
-    when the segment has since been reviewed.  Restores go through
-    ``core.restore_translation_edit`` so the version and downstream invalidation
-    follow the normal translation-change path.
+    Uses the same ``.worker.lock`` as the pipeline worker. If the worker (or a
+    direct stage call) already owns it, the decorator raises ``RuntimeError``
+    before any state read or file side effect, and the UI reports "任务忙".
     """
-    import core
+    from .engine.locks import _exclusive_job_execution
 
-    target = str(transaction_id or "")
-    if not target:
-        return {"restored": 0, "skipped": []}
-    state = core.load_job_state(job_id) or {}
-    record = (state.get(UNDO_KEY) or {}).get(target)
-    if not isinstance(record, dict):
-        return {"restored": 0, "skipped": []}
-    pairs = state.get("pairs") or []
-    indexes: list[int] = []
-    skipped: list[dict] = []
-    for row in record.get("rows") or []:
-        index = int(row.get("segment_index") or -1)
-        pair = pairs[index] if 0 <= index < len(pairs) else None
-        if not isinstance(pair, Mapping):
-            skipped.append({"segment_index": index, "reason": "missing"})
-            continue
-        if pair.get("human_edited") or pair.get("reviewed"):
-            skipped.append({"segment_index": index, "reason": "edited"})
-            continue
-        if str(pair.get("adopted_candidate_id") or "") != str(row.get("candidate_id") or ""):
-            skipped.append({"segment_index": index, "reason": "replaced"})
-            continue
-        if str(pair.get("target") or "") != str(row.get("after_target") or ""):
-            skipped.append({"segment_index": index, "reason": "edited"})
-            continue
-        indexes.append(index)
-    for index in indexes:
-        core.restore_translation_edit(job_id, index)
+    @_exclusive_job_execution(0)
+    def _guarded(job_id: str) -> Dict[str, Any]:
+        return apply_source_propagation(job_id, *args, **kwargs)
 
-    def clear(value):
-        value.get(UNDO_KEY, {}).pop(target, None)
-        return value
-
-    core.mutate_job_state(job_id, clear)
-    return {"restored": len(indexes), "skipped": skipped}
+    return _guarded(job_id)

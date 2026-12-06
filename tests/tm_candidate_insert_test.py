@@ -180,6 +180,7 @@ def test_propagation_preview_uses_replaceable_and_excluded_counts():
     assert "发现 2 处可替换" in text
     assert "已排除：1 处" in text
     assert "已是此译文：1 处" in text
+    assert "无法整批撤销" in text
 
 
 def test_propagation_action_is_installed(bench):
@@ -188,6 +189,8 @@ def test_propagation_action_is_installed(bench):
     assert action.text() == i18n.tr("应用到相同原文段")
     assert "相同原文" in action.toolTip()
     assert action in view.segment_more_button.menu().actions()
+    labels = [item.text() for item in view.segment_more_button.menu().actions()]
+    assert not any("撤销" in label for label in labels)
 
 
 def test_shortcut_comes_from_platform_ui(bench):

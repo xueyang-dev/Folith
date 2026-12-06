@@ -28,7 +28,7 @@ being generated; it is invalidated only when that segment moved underneath it.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith import translation_candidates as _cand
 from folith.engine._link import core as _c
@@ -521,10 +521,7 @@ def adopt_translation_candidate(job_id: str, candidate_id: str, *,
 def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
                                  actor: str = "user", note: str = "",
                                  allow_protected: bool = False,
-                                 record_type: str = "",
-                                 commit_hook: Optional[Callable[
-                                     [Dict[str, Any], List[Dict[str, Any]], Mapping[str, Any]],
-                                     None]] = None) -> Dict[str, Any]:
+                                 record_type: str = "") -> Dict[str, Any]:
     """Adopt several candidates in one transaction, reporting every item.
 
     Policy (documented here because #92 asks for one stated batch semantic):
@@ -546,34 +543,17 @@ def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
     seen: set = set()
     changed = 0
     dirty = False
-    before: Dict[str, Any] = {}
 
     for raw in candidate_ids or []:
         candidate_id = str(raw or "").strip()
         if not candidate_id or candidate_id in seen:
             continue
         seen.add(candidate_id)
-        record = _cand.by_id(state, candidate_id)
-        if record is None:
+        if _cand.by_id(state, candidate_id) is None:
             skipped.append({"candidate_id": candidate_id,
                             "conflict": _cand.CONFLICT_SEGMENT_MISSING,
                             "reason": "找不到候选"})
             continue
-        index = _cand.resolve_segment_index(state, record)
-        pairs = state.get("pairs") or []
-        pair = pairs[index] if isinstance(index, int) and 0 <= index < len(pairs) else None
-        if isinstance(pair, Mapping):
-            before[candidate_id] = {
-                "segment_index": index,
-                "segment_uid": str(pair.get(_cand.SEGMENT_UID_FIELD) or ""),
-                "target": str(pair.get("target") or ""),
-                "reviewed": bool(pair.get("reviewed")),
-                "review_status": str(pair.get("review_status") or ""),
-                "target_provenance": str(pair.get("target_provenance") or ""),
-                "from_tm": bool(pair.get("from_tm")),
-                "human_edited": bool(pair.get("human_edited")),
-                "adopted_candidate_id": str(pair.get("adopted_candidate_id") or ""),
-            }
         result, item_dirty = _adopt_one(state, job_id, candidate_id,
                                         actor=actor, note=note,
                                         allow_protected=allow_protected,
@@ -597,12 +577,6 @@ def adopt_translation_candidates(job_id: str, candidate_ids: Sequence[str], *,
                             "reason": result.get("reason") or ""})
 
     if dirty:
-        # The hook runs inside the same serialized mutation, immediately before
-        # the single snapshot write.  A caller can therefore attach its undo
-        # record to the same commit: either both the adopted text and the undo
-        # entry land, or neither does.
-        if commit_hook is not None:
-            commit_hook(state, results, before)
         # 注：术语修订候选（ORIGIN_TERM）落地后，实体一致性已随
         # _adopt_one → _recheck_delivery_invariants_for_segments →
         # _record_delivery_validation_findings 里的 _refresh_entity_consistency
