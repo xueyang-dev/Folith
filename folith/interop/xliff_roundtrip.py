@@ -1209,6 +1209,19 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     else:
         raise ValueError(f"Unsupported units_or_state type: {type(units_or_state)}")
 
+    if manifest.get("dialect") == "sdlxliff":
+        for unit in units:
+            desired = unit.target or ""
+            file_target = str(unit.state.get("file_target") or "")
+            if desired != file_target or (
+                not unit.reviewed and unit.state.get("promote_reviewed")
+            ):
+                raise XliffStructureError(
+                    f"SDLXLIFF 在当前切片（Slice A）仅支持原样（no-op）往返，"
+                    f"不支持改写单元 '{unit.instance_id}' 或更新其审校状态；"
+                    "请保持译文不变后导出（完整写回将在 Slice B 提供）。"
+                )
+
     # 空译文不参与 Tag QA；如果原文件已有译文，空值代表显式清空。
     # 一旦有译文，占位符必须与源文一一对应。
     for unit in units:

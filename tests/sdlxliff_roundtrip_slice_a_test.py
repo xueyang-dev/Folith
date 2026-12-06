@@ -91,3 +91,36 @@ def test_slice_a_keeps_core_sdlxliff_writeback_readonly_guard(tmp_path, monkeypa
     out = tmp_path / "out.sdlxliff"
     with pytest.raises(ValueError, match="仅支持原字节"):
         core.export_xliff_task(imported["job_id"], out, write_targets=True)
+
+
+def test_public_roundtrip_api_refuses_editing_sdlxliff_in_slice_a():
+    """CX-124: public write_roundtrip_xliff/build_roundtrip_xliff must refuse edited SDLXLIFF."""
+    from folith.interop.xliff_roundtrip import build_roundtrip_xliff
+
+    source_bytes = (FIXTURES / "QuotesSample.docx.sdlxliff").read_bytes()
+    units, manifest = extract_xliff_units(source_bytes)
+    target_unit = next(u for u in units if u.source_anchor.get("seg") == "6")
+    assert not target_unit.locked
+    assert target_unit.state.get("sdl_conf") == "ApprovedTranslation"
+
+    edited = [type(u).from_dict(u.to_dict()) for u in units]
+    edited_unit = next(u for u in edited if u.source_anchor.get("seg") == "6")
+    edited_unit.target = edited_unit.target + " [CX-124]"
+    with pytest.raises(XliffStructureError, match="Slice A"):
+        write_roundtrip_xliff(source_bytes, edited)
+
+    state = {
+        "pairs": [
+            {
+                "xliff_instance_id": u.instance_id,
+                "xliff_source_hash": manifest["source_hash"],
+                "source": u.source,
+                "target": (u.target + " [CX-124]") if u is target_unit else u.target,
+                "reviewed": u.reviewed,
+            }
+            for u in units
+            if u.source_plain.strip()
+        ]
+    }
+    with pytest.raises(XliffStructureError, match="Slice A"):
+        build_roundtrip_xliff(state, source_bytes)
