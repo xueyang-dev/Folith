@@ -267,3 +267,75 @@ def test_preview_excludes_segments_without_stable_uid():
     assert preview["rows"] == []
     assert preview["excluded"] == [1, 2]
     assert preview["excluded_reasons"] == {1: "no_uid", 2: "no_uid"}
+
+
+def test_draft_keyed_by_index_zero_after_staging_is_skipped(tmp_path, monkeypatch):
+    import core
+
+    pairs = [{"source": "Same", "target": "旧零", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+
+    def write_index_zero_draft(_staged):
+        core.save_translation_drafts(job, {"0": {"text": "零号草稿", "baseline": "旧零"}})
+
+    result = apply_source_propagation_exclusive(
+        job, "Same", "新译", current_index=1, after_stage_fn=write_index_zero_draft)
+    assert result["changed"] == 0
+    assert any(item.get("segment_index") == 0 and item.get("reason") == "draft_added"
+               for item in result["skipped"])
+    assert core.load_job_state(job)["pairs"][0]["target"] == "旧零"
+
+
+def test_draft_write_shares_lock_boundary_with_final_check_and_adopt(tmp_path, monkeypatch):
+    from folith.qt import adapter
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    checked_final, release_adopt = threading.Event(), threading.Event()
+    calls = [0]
+
+    def gated_load_drafts(job_id):
+        calls[0] += 1
+        data = core.load_translation_drafts(job_id)
+        if calls[0] == 2:  # inside the final lock boundary before adopt
+            checked_final.set()
+            assert release_adopt.wait(10)
+        return data
+
+    draft_done = threading.Event()
+    draft_errors = []
+
+    def writer():
+        try:
+            assert checked_final.wait(10)
+            adapter.save_draft(job, "s1", "并发草稿", baseline="旧一")
+        except BaseException as exc:  # pragma: no cover - test reports it
+            draft_errors.append(exc)
+        finally:
+            draft_done.set()
+
+    t = threading.Thread(target=writer, daemon=True)
+    t.start()
+    try:
+        def ungate():
+            assert checked_final.wait(10)
+            # While the final check+adopt boundary owns job_state_mutation_lock,
+            # save_draft must block instead of slipping onto disk mid-transaction.
+            assert not draft_done.wait(0.15)
+            release_adopt.set()
+
+        helper = threading.Thread(target=ungate, daemon=True)
+        helper.start()
+        result = apply_source_propagation_exclusive(
+            job, "Same", "新译", current_index=0, load_drafts_fn=gated_load_drafts)
+        helper.join(10)
+    finally:
+        release_adopt.set()
+        t.join(10)
+    assert not draft_errors
+    assert draft_done.is_set()
+    assert result["changed"] == 1
+    assert core.load_job_state(job)["pairs"][1]["target"] == "新译"

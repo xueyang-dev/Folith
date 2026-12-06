@@ -86,9 +86,12 @@ class PropagationController(QObject):
             str(pair.get("source") or ""), target, pairs,
             current_index=index, draft_indexes=draft_indexes)
         if not preview["rows"]:
-            QMessageBox.information(
-                self.view, i18n.tr("应用到相同原文段"),
-                i18n.tr("没有可替换的相同原文段落。"))
+            message = i18n.tr("没有可替换的相同原文段落。")
+            no_uid = sum(1 for reason in (preview.get("excluded_reasons") or {}).values()
+                         if reason == "no_uid")
+            if no_uid:
+                message += "\n" + i18n.tr("其中 {v0} 段缺少稳定标识，未列入更新。", v0=no_uid)
+            QMessageBox.information(self.view, i18n.tr("应用到相同原文段"), message)
             return
         answer = QMessageBox.question(
             self.view, i18n.tr("应用到相同原文段"), _preview_text(preview),

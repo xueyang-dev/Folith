@@ -13,6 +13,7 @@ behind.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, Dict, List, Mapping, Sequence
 
 from . import translation_candidates as _cand
@@ -253,33 +254,38 @@ def apply_source_propagation(
         return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
                 "rejected": staged["rejected"], "preview": staged["preview"]}
 
-    # Draft writes do not take the execution lock, so re-read them at the last
-    # eligibility check *under* the lock. A segment that gained a draft after
-    # staging is skipped; its staged candidate is closed and the pending
-    # candidate it superseded is restored, so no suggestion is silently lost.
+    # Hold the task's state mutation lock across the final draft re-read,
+    # superseded candidate release, and adoption so concurrent draft writes
+    # (which acquire the same lock in save_translation_drafts) cannot slip
+    # between the draft check and the state commit.
+    from folith.engine.locks import job_state_mutation_lock
     from folith.qt import adapter as _adapter
 
-    drafts = _adapter.core.load_translation_drafts(job_id) or {}
-    created = {str(item.get("candidate_id") or ""): item
-               for item in staged["created"]}
-    skipped: List[dict] = []
-    keep = []
-    for candidate_id in ids:
-        item = created.get(candidate_id) or {}
-        uid = str(item.get("segment_uid") or "")
-        index = int(item.get("segment_index") or -1)
-        if uid in drafts or str(index) in drafts:
-            skipped.append({"segment_index": index, "segment_uid": uid,
-                            "reason": "draft_added"})
-            keep.append(candidate_id)
-    if skipped:
-        _release_superseded(job_id, keep, skipped, staged["created"])
-        ids = [candidate_id for candidate_id in ids if candidate_id not in keep]
-    if not ids:
-        return {"staged": len(staged["created"]), "changed": 0, "committed": [],
-                "skipped": skipped, "rejected": staged["rejected"],
-                "preview": staged["preview"]}
-    adopted = adopt(job_id, ids, allow_protected=allow_protected)
+    load_drafts = load_drafts_fn or _adapter.core.load_translation_drafts
+    lock_ctx = job_state_mutation_lock(job_id) if adopt_candidates_fn is None else nullcontext()
+    with lock_ctx:
+        drafts = load_drafts(job_id) or {}
+        created = {str(item.get("candidate_id") or ""): item
+                   for item in staged["created"]}
+        skipped: List[dict] = []
+        keep = []
+        for candidate_id in ids:
+            item = created.get(candidate_id) or {}
+            uid = str(item.get("segment_uid") or "")
+            raw_index = item.get("segment_index")
+            index = int(raw_index) if raw_index is not None else -1
+            if uid in drafts or str(index) in drafts:
+                skipped.append({"segment_index": index, "segment_uid": uid,
+                                "reason": "draft_added"})
+                keep.append(candidate_id)
+        if skipped:
+            _release_superseded(job_id, keep, skipped, staged["created"])
+            ids = [candidate_id for candidate_id in ids if candidate_id not in keep]
+        if not ids:
+            return {"staged": len(staged["created"]), "changed": 0, "committed": [],
+                    "skipped": skipped, "rejected": staged["rejected"],
+                    "preview": staged["preview"]}
+        adopted = adopt(job_id, ids, allow_protected=allow_protected)
     return {
         "staged": len(staged["created"]),
         "changed": int(adopted.get("changed") or 0),
