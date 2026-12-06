@@ -1011,14 +1011,21 @@ def _phase_metrics(scenario: dict, run: dict | None, *,
     return result
 
 
-def scenario_environment(base_url: str, data_dir: Path, log_dir: Path) -> dict:
-    """Environment for the window under test (keeps the caller's PATH/HOME)."""
+def scenario_environment(base_url: str, data_dir: Path, log_dir: Path,
+                         settings_dir: Path | None = None) -> dict:
+    """Environment for the window under test (keeps the caller's PATH/HOME).
+
+    ``settings_dir`` must be given for repeated/frozen runs: without it Qt
+    QSettings falls back to the machine's user preferences (#653/CX-104).
+    """
     env = dict(os.environ)
     env["FOLITH_QT_SELFTEST_BASE_URL"] = base_url
     env["FOLITH_QT_NONINTERACTIVE"] = "1"
     env["FOLITH_EXIT_FORCE_PROMPT"] = "0"
     env["FOLITH_DESKTOP_DATA_DIR"] = str(data_dir)
     env["FOLITH_DESKTOP_LOG_DIR"] = str(log_dir)
+    if settings_dir is not None:
+        env["FOLITH_QT_SETTINGS_DIR"] = str(settings_dir)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return env
@@ -2500,6 +2507,29 @@ def _process_listing(app_path: str) -> list[tuple[int, str]]:
     """``[(pid, command)]`` for every process whose command line mentions the app."""
     import subprocess
 
+    target = str(app_path).replace("'", "''")
+    if sys.platform == "win32":
+        # Windows has no pgrep/ps; ask CIM for the same (pid, command) pairs.
+        # Quoting the pattern keeps a path with spaces or quotes from becoming
+        # a PowerShell expression.
+        query = ("Get-CimInstance Win32_Process | Where-Object { "
+                 "$_.CommandLine -like '*" + target + "*' } | "
+                 "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+        try:
+            found = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        rows: list[tuple[int, str]] = []
+        for line in found.stdout.splitlines():
+            parts = line.strip().split("\t", 1)
+            if len(parts) == 2:
+                try:
+                    rows.append((int(parts[0]), parts[1]))
+                except ValueError:
+                    continue
+        return rows
     try:
         found = subprocess.run(["pgrep", "-f", str(app_path)],
                                capture_output=True, text=True, timeout=5)
@@ -3140,6 +3170,325 @@ def _teardown(app, window) -> None:
     app.processEvents()
 
 
+def _rss_of_pid(pid: int) -> float | None:
+    """RSS of an arbitrary process in MB, or ``None`` when the OS refuses it.
+
+    H-8: the frozen S4 loop samples the *frozen app's* main process (the same
+    process ``frozen_app_main_pid`` finds), not the watchdog and not the driver.
+    A refused read stays null; it is never replaced by a guessed zero.
+    """
+    # The same process can be sampled with the already platform-proven helper
+    # (Windows CI uses this path in the #665 RSS probe).  A failed OpenProcess
+    # on a synthetic/in-process app must not turn a measured run into "no RSS".
+    if int(pid) == os.getpid():
+        return current_rss_mb()
+    if sys.platform.startswith("linux"):
+        try:
+            pages = int(Path(f"/proc/{int(pid)}/statm").read_text(
+                encoding="utf-8").split()[1])
+            return pages * (os.sysconf("SC_PAGE_SIZE") / (1024.0 * 1024.0))
+        except (OSError, ValueError, IndexError):
+            return None
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(int(pid))],
+                                 capture_output=True, text=True, timeout=5)
+            return int(out.stdout.strip()) / 1024.0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD),
+                            ("PageFaultCount", wintypes.DWORD),
+                            ("PeakWorkingSetSize", ctypes.c_size_t),
+                            ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t)]
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                             wintypes.DWORD]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFO
+            if not handle:
+                return None
+            value = None
+            try:
+                psapi.GetProcessMemoryInfo.argtypes = [
+                    wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+                psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+                counters = Counters()
+                counters.cb = ctypes.sizeof(Counters)
+                if psapi.GetProcessMemoryInfo(
+                        handle, ctypes.byref(counters), wintypes.DWORD(counters.cb)):
+                    value = round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
+            finally:
+                # A failed close must not discard an RSS value we already read.
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:  # noqa: BLE001 - best effort cleanup
+                    pass
+            return value
+        except Exception:  # noqa: BLE001 - unsupported platform reports null
+            return None
+    return None
+
+
+#: The writer publishes one immutable ``(cycle, pid)`` tuple in this slot.
+#: The sampler reads the slot ONCE and keeps that pair for the whole RSS query.
+RSS_SNAPSHOT_KEY = "sample"
+
+
+def publish_rss_sample(state: dict, cycle: int, pid: int | None) -> None:
+    """Publish a complete (cycle, PID) pair in one assignment.
+
+    CX-115: two separate fields could be read while the writer replaced them,
+    so an old PID's RSS landed on the next cycle.  A single tuple assignment is
+    atomic under the GIL; readers never see a half-updated pair.
+    """
+    state[RSS_SNAPSHOT_KEY] = (int(cycle), pid)
+
+
+def frozen_rss_row(state: dict, *, at: float | None = None) -> dict:
+    """Read one (cycle, PID) snapshot, then measure that PID's RSS.
+
+    CX-109/CX-115: reading cycle and PID separately lets a writer switch cycles
+    between the two reads.  The snapshot is taken once here and kept even if
+    the writer publishes a new pair while ``_rss_of_pid`` is querying.
+    """
+    cycle, pid = state[RSS_SNAPSHOT_KEY]
+    rss = _rss_of_pid(pid) if pid else None
+    return {"at": round(at if at is not None else time.time(), 3),
+            "cycle": cycle, "pid": pid, "rss_mb": rss}
+
+
+def selftest_round_translated(report: dict) -> bool:
+    """True when a real selftest report proves that translation finished.
+
+    CX-109: the frozen S4 check used ``steps[translated].ok``, which the
+    product never writes.  A real report puts the facts in ``run`` and in the
+    translated step's ``settled`` / ``p1_done`` / ``p2_done`` fields.
+    """
+    run = report.get("run") or {}
+    if all(run.get(key) is True for key in ("p1_done", "p2_done")):
+        return True
+    return any(step.get("step") == "translated"
+               and step.get("settled") is True
+               and step.get("p1_done") is True
+               and step.get("p2_done") is True
+               for step in report.get("steps") or [])
+
+
+def run_frozen_s4(args: argparse.Namespace, fixture: Path, data_dir: Path,
+                  log_dir: Path, base_url: str) -> dict:
+    """H-8 / CX-104: a real frozen S4 loop through the product's rounds entry.
+
+    The old frozen arm ignored ``--scenario S4`` and ran one selftest, so the
+    report carried ``endurance: null`` and ``ok: false`` without saying why.
+    This loop calls the frozen application's own ``--selftest-rounds`` entry
+    once per cycle, pins an isolated Qt settings directory in each child, and
+    samples RSS from the **PID this runner actually launched** — never from a
+    different GUI that happens to share the install path.  A cycle with zero
+    usable RSS samples is a failure, not a silent pass.
+    """
+    duration = max(0.0, float(getattr(args, "s4_seconds", S4_DEFAULT_SECONDS)))
+    interval = max(0.01, float(getattr(args, "s4_sample_seconds", S4_SAMPLE_SECONDS)))
+    cycle_timeout = float(getattr(args, "s4_cycle_timeout", S4_CYCLE_TIMEOUT_S))
+    app = str(Path(args.frozen_app).expanduser())
+    result: dict = {
+        "mode": "frozen_s4_endurance",
+        "steps": [], "failures": [],
+        "tool_split_measured": False,
+        "window_control": {
+            "controlled_by": "the frozen app's --selftest-rounds entry, looped by the runner",
+            "seconds_applied": True,
+            "seconds": duration,
+            "sample_seconds": interval,
+            "reason": "H-8: frozen S4 is a timed endurance loop; --seconds stays "
+                      "reserved for source runs, --s4-seconds sets this window",
+        },
+        "cycles": [],
+        "handle_samples": [],
+    }
+    samples: list[dict] = []
+    state: dict = {RSS_SNAPSHOT_KEY: (-1, None)}
+    stop = threading.Event()
+
+    def _sample_loop() -> None:
+        while not stop.wait(interval):
+            row = frozen_rss_row(state)
+            samples.append(row)
+            result["handle_samples"].append(
+                {"at": row["at"], "rss_mb": row["rss_mb"],
+                 "cycle": row["cycle"], "pid": row["pid"]})
+
+    sampler = threading.Thread(target=_sample_loop, daemon=True)
+    started = time.monotonic()
+    sampler.start()
+    cycles = crashes = not_responding = 0
+    try:
+        number = 0
+        while time.monotonic() - started < duration:
+            publish_rss_sample(state, number, None)
+            cycle_dir = args.out / f"cycle-{number:04d}"
+            cycle_dir.mkdir(parents=True, exist_ok=True)
+            # Two alternating roots: a repeated import of the same bytes would
+            # be de-duplicated into one job and the loop would stop doing work.
+            cycle_data = data_dir / f"cycle-{number % 2}"
+            cycle_data.mkdir(parents=True, exist_ok=True)
+            cycle_settings = cycle_dir / "settings"
+            cycle_settings.mkdir(parents=True, exist_ok=True)
+            env = scenario_environment(base_url, cycle_data, log_dir,
+                                       settings_dir=cycle_settings)
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            summary_path = cycle_dir / "summary.json"
+            # CX-104: the frozen S4 must exercise the SAME repeatable product
+            # entry the nightly uses, not a single --selftest bypass.
+            command = [app, "--selftest-rounds", "1", "--data-dir", str(cycle_data),
+                       "--log-dir", str(log_dir), "--selftest-fixture", "docx",
+                       "--result", str(summary_path)]
+            cycle_started = time.monotonic()
+            timed_out = False
+            returncode = -1
+            stderr = ""
+            proc = None
+            launched_pid: int | None = None
+            publish_rss_sample(state, number, None)
+            try:
+                proc = subprocess.Popen(
+                    command, env=env, cwd=str(cycle_dir), stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    errors="replace")
+                launched_pid = proc.pid
+                publish_rss_sample(state, number, launched_pid)
+                _stdout, stderr = proc.communicate(timeout=cycle_timeout)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if proc is not None:
+                    proc.kill()
+                    proc.communicate()
+            finally:
+                publish_rss_sample(state, number, None)
+            summary: dict = {}
+            if summary_path.is_file():
+                try:
+                    loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        summary = loaded
+                except ValueError:
+                    result["failures"].append(f"cycle {number}: summary was not valid JSON")
+            isolation = summary.get("isolation") or {}
+            settings_dir = str(isolation.get("settings") or
+                               env.get("FOLITH_QT_SETTINGS_DIR") or "")
+            settings_ok = bool(
+                settings_dir and
+                Path(settings_dir).expanduser().resolve() ==
+                cycle_settings.expanduser().resolve()) and \
+                bool(env.get("FOLITH_QT_SETTINGS_DIR"))
+            # The per-round report records which preferences the product saw.
+            round_report: dict = {}
+            round_path = cycle_dir / "round-01" / "report.json"
+            if round_path.is_file():
+                try:
+                    loaded = json.loads(round_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        round_report = loaded
+                except ValueError:
+                    pass
+            settings_seen = str(round_report.get("settings_isolation") or "")
+            settings_ok = settings_ok and settings_seen == settings_dir
+            translated = bool(round_report.get("ok")
+                              and selftest_round_translated(round_report))
+            ok = bool(not timed_out and returncode == 0 and summary.get("ok")
+                      and summary.get("rounds") == 1 and settings_ok and translated)
+            record = {
+                "cycle": number,
+                "pid": launched_pid,
+                "ok": ok,
+                "exit_code": None if timed_out else returncode,
+                "timeout": timed_out,
+                "secs": round(time.monotonic() - cycle_started, 2),
+                "rounds": summary.get("rounds"),
+                "settings_dir": settings_dir,
+                "settings_isolation": settings_seen,
+                "settings_isolated": settings_ok,
+                "translated": translated,
+                "segments": (round_report.get("run") or {}).get("segments")
+                if isinstance(round_report.get("run"), dict) else None,
+            }
+            if not ok:
+                problems = []
+                if timed_out:
+                    problems.append("cycle timed out")
+                if returncode != 0:
+                    problems.append(f"exit_code={returncode}")
+                if not summary.get("ok"):
+                    problems.append("rounds entry reported failure")
+                if not settings_ok:
+                    problems.append("Qt settings not isolated")
+                if not translated:
+                    problems.append("round did not translate")
+                record["error"] = "; ".join(problems)
+                record["stderr_tail"] = stderr[-600:]
+            result["cycles"].append(record)
+            result["steps"].append({"step": f"cycle-{number:04d}", "ok": ok})
+            if timed_out:
+                not_responding += 1
+            elif ok:
+                cycles += 1
+            else:
+                crashes += 1
+            number += 1
+    finally:
+        stop.set()
+        sampler.join(timeout=interval + 2)
+    result["wall_time_s"] = round(time.monotonic() - started, 2)
+    rss_values = [row["rss_mb"] for row in samples if row["rss_mb"] is not None]
+    # The frozen app is a fresh process each cycle, so there is no post-exit
+    # idle window.  We report the steady tail of the samples taken from the
+    # launched PID and say exactly what it is; it is never attributed to a
+    # different GUI (CX-104).
+    tail = max(2, len(rss_values) // 4) if len(rss_values) >= 2 else len(rss_values)
+    idle = rss_values[-tail:] if tail else []
+    endurance = endurance_verdict(
+        cycles=cycles, crashes=crashes, not_responding=not_responding,
+        rss_samples=rss_values, idle_rss_mb=idle)
+    endurance["rss_source"] = "the PID launched by this runner (one frozen process per cycle)"
+    endurance["rss_sample_rows"] = samples
+    endurance["idle_rss_note"] = (
+        "steady tail of the launched app's RSS samples; the frozen loop exits "
+        "after each cycle, so there is no post-exit idle window to measure")
+    endurance["criteria"]["rss_measured"] = bool(rss_values)
+    if not rss_values:
+        result["failures"].append("no RSS samples from the launched frozen process")
+        endurance["ok"] = False
+        endurance["verdict"] = "fail:no_rss_samples"
+    result["endurance"] = endurance
+    result["translation"] = {
+        "settled": cycles > 0,
+        "completed": cycles > 0,
+        "mode": "s4_endurance",
+        "cycles": cycles,
+        "crashes": crashes,
+        "not_responding": not_responding,
+    }
+    result["run_window"] = {
+        "measured": False, "present": False,
+        "reason": "S4 is an endurance loop; the endurance block is the evidence",
+    }
+    return result
+
+
 def run_frozen(args: argparse.Namespace, fixture: Path, data_dir: Path,
                log_dir: Path, base_url: str) -> dict:
     """The real baseline path: the frozen app runs its own scripted flow."""
@@ -3764,8 +4113,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="segment count the G3 budgets are defined on (the "
                              "built fixture decides the real count; pass a seeded "
                              "10,000-segment task for the plan's scale)")
+    parser.add_argument("--s4-seconds", type=float, default=S4_DEFAULT_SECONDS,
+                        help="H-8: duration of the --mode frozen --scenario S4 loop "
+                             "(default eight hours). Source S4 still uses --seconds")
     parser.add_argument("--s4-sample-seconds", type=float, default=S4_SAMPLE_SECONDS,
-                        help="how often S4 samples this process's RSS and handle count")
+                        help="how often S4 samples RSS (source: this process; "
+                             "frozen: the frozen app's main process)")
     parser.add_argument("--s4-cycle-timeout", type=float, default=S4_CYCLE_TIMEOUT_S,
                         help="one S4 cycle may not exceed this; a cycle that does is "
                              "counted as a not-responding episode")
@@ -3886,7 +4239,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.update({key: value for key, value in
                            scenario_environment(base_url, data_dir, log_dir).items()})
         try:
-            if args.mode == "frozen":
+            if args.mode == "frozen" and args.scenario == "S4":
+                # H-8: a frozen S4 must be a real eight-hour loop with an
+                # endurance verdict, never a single selftest with null endurance.
+                result = run_frozen_s4(args, fixtures[0], data_dir, log_dir, base_url)
+            elif args.mode == "frozen":
                 result = run_frozen(args, fixtures[0], data_dir, log_dir, base_url)
             elif args.scenario == "S3":
                 result = run_source_s3(args, fixtures, data_dir, log_dir, base_url)
