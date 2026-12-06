@@ -241,20 +241,6 @@ def _pair_identity(elem: LET._Element) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _tokenize_atoms(text: str) -> List[str]:
-    """Split placeholder text into atomic units (whole ``⟦...⟧`` tokens or single chars)."""
-    atoms: List[str] = []
-    cursor = 0
-    for match in TOKEN_RE.finditer(text or ""):
-        if match.start() > cursor:
-            atoms.extend(text[cursor:match.start()])
-        atoms.append(match.group(0))
-        cursor = match.end()
-    if cursor < len(text or ""):
-        atoms.extend((text or "")[cursor:])
-    return atoms
-
-
 def _code_key(elem: LET._Element) -> str:
     """Stable inline-code identity (the standard ``id``, else rid/xid)."""
     for attr in ("id", "rid", "xid"):
@@ -290,9 +276,9 @@ def _content_items(elem: LET._Element, ns: str, where: str,
       serialized element (``bx``/``ex`` and ``bpt``/``ept`` pair by ``rid``,
       else ``id``, else LIFO nesting order when neither attribute exists);
     * comments/PIs (whether directly under ``<source>``/``<target>`` or nested
-      inside an inline container) are stored as boundary-anchored metadata
-      independent of source/target tag counts, so editing text never moves them
-      and asymmetric comments never fail Tag QA.
+      inside an inline container) are recorded independently of source/target
+      tag counts: untouched units preserve them verbatim, while editing a target
+      that contains comments/PIs is explicitly refused.
     """
     version = "1.2" if ns == NS12 else "2.0"
     containers = _INLINE_CONTAINER_12 if ns == NS12 else _INLINE_CONTAINER_20
@@ -307,36 +293,26 @@ def _content_items(elem: LET._Element, ns: str, where: str,
         "bpt": [], "bx": [],
     }
     open_stack: List[int] = []
-    host_atoms: Dict[int, List[str]] = {0: []}
-    anchor_records: List[Tuple[int, int, str, str]] = []
+    anchors: List[Dict[str, Any]] = []
 
     def next_number() -> int:
         counter[0] += 1
         return counter[0]
 
-    def emit_atoms(host_id: int, text_chunk: str, is_token: bool = False) -> None:
-        if not text_chunk:
-            return
-        bucket = host_atoms.setdefault(host_id, [])
-        if is_token:
-            bucket.append(text_chunk)
-        else:
-            bucket.extend(text_chunk)
-
     def walk(node: LET._Element, host_id: int) -> None:
         for child in node:
             if _is_comment(child) or _is_pi(child):
                 kind = "comment" if _is_comment(child) else "pi"
-                anchor_records.append((
-                    host_id, len(host_atoms.get(host_id, ())),
-                    kind, _serialize(child),
-                ))
+                anchors.append({
+                    "host_id": host_id,
+                    "kind": kind,
+                    "xml": _serialize(child),
+                })
                 preserved.append(f"{where} 的 XML {kind} 原样保留")
                 tail = child.tail or ""
                 if tail:
                     _require_safe_text(tail, child, where)
                     parts.append(tail)
-                    emit_atoms(host_id, tail)
                 continue
             tag_local = _local(child.tag)
             child_ns = _ns_of(child.tag)
@@ -347,9 +323,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                          "close": None, "code_id": "", "pair_key": ""}
                 tags.append(entry)
                 tag_by_index[number] = entry
-                token = f"⟦{number}⟧"
-                parts.append(token)
-                emit_atoms(host_id, token, is_token=True)
+                parts.append(f"⟦{number}⟧")
                 preserved.append(
                     f"未知命名空间内联节点 <{tag_local}> 原样携带（{where}）")
             elif tag_local in containers:
@@ -364,15 +338,11 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                          "code_id": _code_key(child), "pair_key": ""}
                 tags.append(entry)
                 tag_by_index[number] = entry
-                token = f"⟦{number}⟧"
-                parts.append(token)
-                emit_atoms(host_id, token, is_token=True)
-                host_atoms.setdefault(number, [])
+                parts.append(f"⟦{number}⟧")
                 head_text = child.text or ""
                 if head_text:
                     _require_safe_text(head_text, child, where)
                     parts.append(head_text)
-                    emit_atoms(number, head_text)
                 walk(child, number)
                 parts.append(f"⟦/{number}⟧")
             elif tag_local in open_only:
@@ -384,9 +354,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                          "pair_key": f"{pair_key[0]}:{pair_key[1]}" if pair_key else ""}
                 tags.append(entry)
                 tag_by_index[number] = entry
-                token = f"⟦{number}⟧"
-                parts.append(token)
-                emit_atoms(host_id, token, is_token=True)
+                parts.append(f"⟦{number}⟧")
                 if tag_local in ("bpt", "bx"):
                     open_paired[tag_local].append((number, pair_key))
                 elif tag_local in ("sc", "sm"):
@@ -408,9 +376,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                             f"（{_location(child, where)}）。")
                     number, _ = pool.pop(matched_idx)
                     tag_by_index[number]["close"] = _serialize(child)
-                    token = f"⟦/{number}⟧"
-                    parts.append(token)
-                    emit_atoms(host_id, token, is_token=True)
+                    parts.append(f"⟦/{number}⟧")
                 else:  # ec / em: pair with the innermost open sc / sm
                     if not open_stack:
                         raise XliffStructureError(
@@ -418,9 +384,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                             f"（{_location(child, where)}）。")
                     number = open_stack.pop()
                     tag_by_index[number]["close"] = _serialize(child)
-                    token = f"⟦/{number}⟧"
-                    parts.append(token)
-                    emit_atoms(host_id, token, is_token=True)
+                    parts.append(f"⟦/{number}⟧")
             else:
                 raise XliffStructureError(
                     f"XLIFF {version} 内容里出现无法安全映射的节点 <{tag_local}>"
@@ -430,13 +394,11 @@ def _content_items(elem: LET._Element, ns: str, where: str,
             if tail:
                 _require_safe_text(tail, child, where)
                 parts.append(tail)
-                emit_atoms(host_id, tail)
 
     head = elem.text or ""
     if head:
         _require_safe_text(head, elem, where)
         parts.append(head)
-        emit_atoms(0, head)
     walk(elem, 0)
 
     if open_stack:
@@ -447,28 +409,6 @@ def _content_items(elem: LET._Element, ns: str, where: str,
             raise XliffStructureError(
                 f"XLIFF {version} 内联开始标记 <{family}> 多于 <{close_name}>"
                 f"（{where}）。")
-
-    anchors: List[Dict[str, Any]] = []
-    if anchor_records:
-        by_host: Dict[int, List[Tuple[int, str, str]]] = {}
-        for h_id, pos, kind, xml in anchor_records:
-            by_host.setdefault(h_id, []).append((pos, kind, xml))
-        for h_id, recs in by_host.items():
-            atoms = host_atoms.get(h_id, ())
-            for idx, (pos, kind, xml) in enumerate(recs):
-                prev_pos = recs[idx - 1][0] if idx > 0 else 0
-                next_pos = recs[idx + 1][0] if idx + 1 < len(recs) else len(atoms)
-                before_slice = atoms[prev_pos:pos] or atoms[:pos]
-                after_slice = atoms[pos:next_pos] or atoms[pos:]
-                anchors.append({
-                    "host_id": h_id,
-                    "offset": pos,
-                    "kind": kind,
-                    "xml": xml,
-                    "before": "".join(before_slice),
-                    "after": "".join(after_slice),
-                    "at_end": pos == len(atoms),
-                })
 
     return "".join(parts), tags, anchors
 
@@ -550,10 +490,6 @@ def _bind_target_placeholders(source_tags: List[Dict[str, Any]],
         host_id = int(updated.get("host_id") or 0)
         if host_id:
             updated["host_id"] = mapping.get(host_id, host_id)
-        if updated.get("before"):
-            updated["before"] = TOKEN_RE.sub(renumber, str(updated["before"]))
-        if updated.get("after"):
-            updated["after"] = TOKEN_RE.sub(renumber, str(updated["after"]))
         rebound_anchors.append(updated)
 
     return TOKEN_RE.sub(renumber, target_text or ""), payloads, rebound_anchors
@@ -1090,140 +1026,19 @@ def validate_target_tags(unit: XliffUnit, target_text: str) -> None:
                 open_balance[number] -= 1
 
 
-def _find_subseq_matches(haystack: List[str], needle: List[str],
-                         min_pos: int) -> List[int]:
-    """Return all start indexes >= min_pos where ``needle`` matches in ``haystack``."""
-    n = len(needle)
-    if n == 0 or len(haystack) - min_pos < n:
-        return []
-    limit = len(haystack) - n + 1
-    return [idx for idx in range(min_pos, limit) if haystack[idx:idx + n] == needle]
-
-
-def _closest_match(matches: List[int], preferred: int) -> Optional[int]:
-    if not matches:
-        return None
-    return min(matches, key=lambda idx: abs(idx - preferred))
-
-
-def _match_before_end(atoms: List[str], before_atoms: List[str],
-                       min_pos: int, preferred: int) -> Tuple[Optional[int], int]:
-    """Match full ``before_atoms`` (or a trailing placeholder token) -> ``(end_pos, count)``."""
-    if not before_atoms:
-        return None, 0
-    pref_start = max(min_pos, preferred - len(before_atoms))
-    matches = _find_subseq_matches(atoms, before_atoms, min_pos)
-    if matches:
-        return _closest_match(matches, pref_start) + len(before_atoms), len(matches)
-    if before_atoms[-1].startswith(PLACEHOLDER_OPEN):
-        token = [before_atoms[-1]]
-        matches = _find_subseq_matches(atoms, token, min_pos)
-        if matches:
-            return _closest_match(matches, max(min_pos, preferred - 1)) + 1, len(matches)
-    return None, 0
-
-
-def _match_after_start(atoms: List[str], after_atoms: List[str],
-                       min_pos: int, preferred: int) -> Tuple[Optional[int], int]:
-    """Match full ``after_atoms`` (or a leading placeholder token) -> ``(start_pos, count)``."""
-    if not after_atoms:
-        return None, 0
-    matches = _find_subseq_matches(atoms, after_atoms, min_pos)
-    if matches:
-        return _closest_match(matches, preferred), len(matches)
-    if after_atoms[0].startswith(PLACEHOLDER_OPEN):
-        token = [after_atoms[0]]
-        matches = _find_subseq_matches(atoms, token, min_pos)
-        if matches:
-            return _closest_match(matches, preferred), len(matches)
-    return None, 0
-
-
-def _place_anchors(host_items: List[Tuple[str, Any]],
-                   anchors: List[Dict[str, Any]]) -> List[Tuple[str, Any]]:
-    """Splice comment/PI anchors back into a host item list at unambiguous boundaries.
-
-    Preserves open vs close placeholder direction (``⟦n⟧`` vs ``⟦/n⟧``) so
-    comments immediately before closing native codes (``ex``/``ept``) stay in
-    place.  Refuses with :class:`XliffStructureError` when an anchor's position
-    cannot be determined unambiguously after editing rather than shifting it.
-    """
-    atoms = [
-        item[1] if item[0] == "char"
-        else (f"⟦/{item[2]}⟧" if item[0] == "close" else f"⟦{item[2]}⟧")
-        for item in host_items
-    ]
-    placements: List[Tuple[int, str]] = []
-    min_pos = 0
-    for anchor in anchors:
-        before_atoms = _tokenize_atoms(str(anchor.get("before") or ""))
-        after_atoms = _tokenize_atoms(str(anchor.get("after") or ""))
-        offset = int(anchor.get("offset") or 0)
-        at_end = bool(anchor.get("at_end"))
-        pos: Optional[int] = None
-        if before_atoms and after_atoms:
-            joined = _find_subseq_matches(atoms, before_atoms + after_atoms, min_pos)
-            if len(joined) == 1:
-                pos = joined[0] + len(before_atoms)
-        if pos is None:
-            if not before_atoms and offset == 0:
-                pos = min_pos
-            elif not after_atoms and at_end:
-                pos = len(atoms)
-            else:
-                cand_before, count_before = _match_before_end(
-                    atoms, before_atoms, min_pos, offset)
-                cand_after, count_after = _match_after_start(
-                    atoms, after_atoms, min_pos, offset)
-                if cand_before is not None and cand_after is not None:
-                    if cand_before > cand_after:
-                        raise XliffStructureError(
-                            "编辑后译文文本重排，无法无歧义保留 XML 注释/处理指令位置，已拒绝写回。")
-                    if cand_before == cand_after:
-                        pos = cand_after
-                    elif count_before == 1 and count_after > 1:
-                        pos = cand_before
-                    elif count_after == 1 and count_before > 1:
-                        pos = cand_after
-                    elif count_before == 1 and count_after == 1:
-                        pos = (cand_after
-                               if abs(cand_after - offset) <= abs(cand_before - offset)
-                               else cand_before)
-                    else:
-                        raise XliffStructureError(
-                            "编辑后译文出现多处重复片段，无法无歧义保留 XML 注释/处理指令位置，已拒绝写回。")
-                elif cand_after is not None and count_after == 1:
-                    pos = cand_after
-                elif cand_before is not None and count_before == 1:
-                    pos = cand_before
-                else:
-                    raise XliffStructureError(
-                        "编辑后译文无法无歧义保留 XML 注释/处理指令位置（边界已改写或重复），"
-                        "已拒绝写回以防注释移位。")
-        min_pos = pos
-        placements.append((pos, str(anchor.get("xml") or "")))
-
-    result: List[Tuple[str, Any]] = []
-    cursor = 0
-    for pos, xml in placements:
-        if pos > cursor:
-            result.extend(host_items[cursor:pos])
-            cursor = pos
-        result.append(("anchor", xml))
-    if cursor < len(host_items):
-        result.extend(host_items[cursor:])
-    return result
-
-
 def _render_content(parent: LET._Element, text: str,
                     tag_table: Dict[int, Dict[str, Any]],
                     anchors: Optional[List[Dict[str, Any]]] = None) -> None:
     """把带占位符的译文渲染为 parent 的子节点（payload 深拷贝回填）。
 
-    ``anchors`` are comments/PIs from the original target (direct or inside an
-    inline container); each is re-inserted at its text/tag boundary so editing
-    surrounding text preserves both its position and trailing ``tail``.
+    Editing a target that contains XML comments/PIs (``anchors``) is refused at
+    :func:`write_roundtrip_xliff` so comments can never be shifted or dropped.
     """
+    if anchors:
+        raise XliffStructureError(
+            "译文包含 XML 注释/处理指令，暂不支持编辑写回以防注释移位；"
+            "请原样保留该段或在原 CAT 工具中处理。")
+
     payload_cache: Dict[str, LET._Element] = {}
 
     def payload(xml: str) -> LET._Element:
@@ -1255,104 +1070,31 @@ def _render_content(parent: LET._Element, text: str,
         parent.remove(child)
     parent.text = None
 
-    if not anchors:
-        cursor = 0
-        for match in TOKEN_RE.finditer(text or ""):
-            emit_text(text[cursor:match.start()])
-            close_id, open_id = match.group(1), match.group(2)
-            number = int(close_id or open_id)
-            entry = tag_table.get(number)
-            if entry is None:
-                raise XliffTagQAError(f"译文占位符 ⟦{number}⟧ 没有对应的负载表。")
-            if open_id:
-                if entry.get("open"):
-                    append_node(payload(entry["open"]))
-                if entry.get("container"):
-                    host, _ = host_stack[-1]
-                    host_stack.append([host[-1], None])
-            else:
-                if entry.get("container"):
-                    if len(host_stack) < 2:
-                        raise XliffTagQAError(
-                            f"译文占位符 ⟦/{number}⟧ 没有对应的开始占位符。")
-                    closed = host_stack.pop()
-                    host_stack[-1][1] = closed[0]
-                elif entry.get("close"):
-                    append_node(payload(entry["close"]))
-            cursor = match.end()
-        emit_text(text[cursor:])
-        return
-
-    # Parse text into a per-host tree so anchors inside <target> or <g> can be
-    # spliced at their mixed-content boundaries before building DOM nodes.
-    tree_stack: List[Tuple[int, List[Tuple[str, Any]]]] = [(0, [])]
     cursor = 0
     for match in TOKEN_RE.finditer(text or ""):
-        chunk = text[cursor:match.start()]
-        if chunk:
-            tree_stack[-1][1].extend(("char", ch) for ch in chunk)
+        emit_text(text[cursor:match.start()])
         close_id, open_id = match.group(1), match.group(2)
         number = int(close_id or open_id)
         entry = tag_table.get(number)
         if entry is None:
             raise XliffTagQAError(f"译文占位符 ⟦{number}⟧ 没有对应的负载表。")
         if open_id:
-            if entry.get("container"):
-                child_items: List[Tuple[str, Any]] = []
-                tree_stack[-1][1].append(("container", child_items, number))
-                tree_stack.append((number, child_items))
-            elif entry.get("open"):
-                tree_stack[-1][1].append(("open", entry["open"], number))
-        else:
-            if entry.get("container"):
-                if len(tree_stack) < 2:
-                    raise XliffTagQAError(
-                        f"译文占位符 ⟦/{number}⟧ 没有对应的开始占位符。")
-                tree_stack.pop()
-            elif entry.get("close"):
-                tree_stack[-1][1].append(("close", entry["close"], number))
-        cursor = match.end()
-    if cursor < len(text or ""):
-        tree_stack[-1][1].extend(("char", ch) for ch in text[cursor:])
-
-    anchors_by_host: Dict[int, List[Dict[str, Any]]] = {}
-    for anchor in anchors:
-        anchors_by_host.setdefault(int(anchor.get("host_id") or 0), []).append(anchor)
-
-    def emit_items(host_id: int, items: List[Tuple[str, Any]]) -> None:
-        host_anchors = anchors_by_host.get(host_id)
-        if host_anchors:
-            items = _place_anchors(items, host_anchors)
-        text_buf: List[str] = []
-
-        def flush_text() -> None:
-            if text_buf:
-                emit_text("".join(text_buf))
-                text_buf.clear()
-
-        for item in items:
-            kind = item[0]
-            if kind == "char":
-                text_buf.append(item[1])
-            elif kind == "anchor":
-                flush_text()
-                append_node(payload(item[1]))
-            elif kind in ("open", "close"):
-                flush_text()
-                append_node(payload(item[1]))
-            elif kind == "container":
-                flush_text()
-                number = item[2]
-                entry = tag_table[number]
+            if entry.get("open"):
                 append_node(payload(entry["open"]))
+            if entry.get("container"):
                 host, _ = host_stack[-1]
                 host_stack.append([host[-1], None])
-                emit_items(number, item[1])
+        else:
+            if entry.get("container"):
+                if len(host_stack) < 2:
+                    raise XliffTagQAError(
+                        f"译文占位符 ⟦/{number}⟧ 没有对应的开始占位符。")
                 closed = host_stack.pop()
                 host_stack[-1][1] = closed[0]
-        flush_text()
-
-    emit_items(0, tree_stack[0][1])
+            elif entry.get("close"):
+                append_node(payload(entry["close"]))
+        cursor = match.end()
+    emit_text(text[cursor:])
 
 
 def _resolve_state_units(source_bytes: bytes,
@@ -1399,6 +1141,14 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     # 空译文不参与 Tag QA；如果原文件已有译文，空值代表显式清空。
     # 一旦有译文，占位符必须与源文一一对应。
     for unit in units:
+        if unit.locked:
+            continue
+        desired = unit.target or ""
+        file_target = str(unit.state.get("file_target") or "")
+        if desired != file_target and unit.target_anchors:
+            raise XliffStructureError(
+                f"单元 '{unit.instance_id}' 的译文（含嵌套标签）包含 XML 注释/处理指令，"
+                "暂不支持编辑写回以防注释移位；请原样保留该段或在原 CAT 工具中处理。")
         if not unit.locked and unit.target.strip():
             validate_target_tags(unit, unit.target)
 

@@ -486,16 +486,14 @@ def test_xml_comments_never_crash_and_survive_a_round_trip():
     output, _report = write_roundtrip_xliff(source, [u.to_dict() for u in units])
     text = output.decode("utf-8")
     for marker in ("before the root", "after the root", "body level comment",
-                   "inline source comment"):
+                   "inline source comment", "inline target comment"):
         assert marker in text, marker
+    assert structural_diff(source, output) == []
 
     modified = units[0].to_dict()
     modified["target"] = "甲改乙乙"
-    output, _report = write_roundtrip_xliff(source, [modified])
-    text = output.decode("utf-8")
-    assert "inline target comment" in text
-    assert "before the root" in text and "after the root" in text
-    assert verify_roundtrip_xliff(source, output)["ok"]
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(source, [modified])
 
 
 def test_target_code_order_is_bound_by_id_not_occurrence():
@@ -666,41 +664,36 @@ def test_tag_qa_rejects_close_before_open_on_bx_ex_and_bpt_ept():
             write_roundtrip_xliff(source, [bad])
 
 
-def test_comment_boundary_and_tail_preserved_when_editing_surrounding_text():
-    source = _xliff12(
-        '<trans-unit id="u1">'
-        '<source>Before and after</source>'
-        '<target state="translated">Avant<!--keep here-->Après</target>'
-        '</trans-unit>')
-    units, _ = extract_xliff_units(source)
-    assert units[0].target == "AvantAprès"
+def test_editing_target_with_direct_or_edge_comments_is_refused():
+    for target_xml in (
+        "Avant<!--keep here-->Après",
+        "<!--lead-->Bonjour<!--trail-->",
+    ):
+        source = _xliff12(
+            '<trans-unit id="u0"><source>Plain</source><target>普通</target></trans-unit>'
+            f'<trans-unit id="u1"><source>Src</source>'
+            f'<target state="translated">{target_xml}</target></trans-unit>')
+        units, _ = extract_xliff_units(source)
+        noop, _ = write_roundtrip_xliff(source, [u.to_dict() for u in units])
+        assert structural_diff(source, noop) == []
 
-    edited_first = units[0].to_dict()
-    edited_first["target"] = "DevantAprès"
-    out1, _ = write_roundtrip_xliff(source, [edited_first])
-    assert ">Devant<!--keep here-->Après</target>" in out1.decode("utf-8")
+        # Edit u0 only (no comments in u0 target): succeeds and keeps u1 comments intact.
+        plain_only = [u.to_dict() for u in units]
+        plain_only[0]["target"] = "普通已改"
+        out_plain, _ = write_roundtrip_xliff(source, plain_only)
+        assert target_xml in out_plain.decode("utf-8")
+        assert verify_roundtrip_xliff(source, out_plain)["ok"]
 
-    edited_second = units[0].to_dict()
-    edited_second["target"] = "AvantEnsuite"
-    out2, _ = write_roundtrip_xliff(source, [edited_second])
-    assert ">Avant<!--keep here-->Ensuite</target>" in out2.decode("utf-8")
-
-
-def test_edge_comments_survive_full_target_rewrite():
-    source = _xliff12(
-        '<trans-unit id="u1">'
-        '<source>Hello</source>'
-        '<target state="translated"><!--lead-->Bonjour<!--trail--></target>'
-        '</trans-unit>')
-    units, _ = extract_xliff_units(source)
-    edited = units[0].to_dict()
-    edited["target"] = "你好世界"
-    output, _ = write_roundtrip_xliff(source, [edited])
-    assert "><!--lead-->你好世界<!--trail--></target>" in output.decode("utf-8")
+        # Editing commented u1 target is refused even when u0 was also edited.
+        both = [u.to_dict() for u in units]
+        both[0]["target"] = "普通已改"
+        both[1]["target"] = "改写译文"
+        with pytest.raises(XliffStructureError, match="注释"):
+            write_roundtrip_xliff(source, both)
 
 
-def test_asymmetric_comments_inside_g_never_block_noop_or_edit():
-    # Target-only comment inside <g>
+def test_asymmetric_comments_inside_g_preserve_noop_and_refuse_commented_target_edit():
+    # Target-only comment inside <g>: no-op succeeds; editing target is refused.
     target_only = _xliff12(
         '<trans-unit id="u1">'
         '<source><g id="1">Avant Après</g></source>'
@@ -712,11 +705,10 @@ def test_asymmetric_comments_inside_g_never_block_noop_or_edit():
 
     edited = units[0].to_dict()
     edited["target"] = "⟦1⟧DevantAprès⟦/1⟧"
-    out, _ = write_roundtrip_xliff(target_only, [edited])
-    assert '<g id="1">Devant<!--keep here-->Après</g>' in out.decode("utf-8")
-    assert verify_roundtrip_xliff(target_only, out)["ok"]
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(target_only, [edited])
 
-    # Source-only comment inside <g>
+    # Source-only comment inside <g>: both no-op and editing target (no comment in target) succeed.
     source_only = _xliff12(
         '<trans-unit id="u2">'
         '<source><g id="1">Avant<!--src note-->Après</g></source>'
@@ -797,10 +789,10 @@ def test_verify_roundtrip_xliff_is_linear_on_large_segmented_and_flat_docs():
 
 
 # ---------------------------------------------------------------------------
-# CX-120: closing-code boundary direction, ambiguous comment refusal, prolog/epilog
+# CX-122: editing any commented target is explicitly refused; no-op & prolog/epilog kept
 # ---------------------------------------------------------------------------
 
-def test_comment_before_closing_native_code_inside_g_matches_c14n():
+def test_comment_before_closing_native_code_inside_g_noop_ok_edit_refused():
     import lxml.etree as LET
 
     source = _xliff12(
@@ -809,38 +801,36 @@ def test_comment_before_closing_native_code_inside_g_matches_c14n():
         '<target state="translated"><g id="1"><bx id="x" rid="r1"/>Vieux'
         '<!--stays before close--><ex id="y" rid="r1"/> suite</g></target>'
         '</trans-unit>')
-    expected = _xliff12(
-        '<trans-unit id="u1">'
-        '<source><g id="1"><bx id="x" rid="r1"/>Old<ex id="y" rid="r1"/> next</g></source>'
-        '<target state="translated"><g id="1"><bx id="x" rid="r1"/>Une expression'
-        '<!--stays before close--><ex id="y" rid="r1"/> suite</g></target>'
-        '</trans-unit>')
     units, _ = extract_xliff_units(source)
+    noop, _ = write_roundtrip_xliff(source, [u.to_dict() for u in units])
+    assert LET.tostring(LET.fromstring(noop), method="c14n", with_comments=True) == \
+        LET.tostring(LET.fromstring(source), method="c14n", with_comments=True)
+
     edited = units[0].to_dict()
     edited["target"] = "⟦1⟧⟦2⟧Une expression⟦/2⟧ suite⟦/1⟧"
-    output, _ = write_roundtrip_xliff(source, [edited])
-    c14n_actual = LET.tostring(LET.fromstring(output), method="c14n", with_comments=True)
-    c14n_expected = LET.tostring(LET.fromstring(expected), method="c14n", with_comments=True)
-    assert c14n_actual == c14n_expected
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(source, [edited])
 
 
-def test_ambiguous_comment_placement_is_rejected_without_shifting():
+@pytest.mark.parametrize("orig_target,new_target", [
+    ("Alpha<!-- boundary -->Omega", "AlphaNOUVEAUOmega"),
+    ("Alpha<!-- boundary -->Omega", "AlphaOmega puis AlphaOmega"),
+    ("Gauche<!-- boundary -->Droite", "Droite puis Gauche"),
+])
+def test_cx122_all_commented_target_edit_counterexamples_are_refused(orig_target, new_target):
     source = _xliff12(
-        '<trans-unit id="u1">'
-        '<source>Before and after</source>'
-        '<target state="translated">Avant<!--keep here-->Après</target>'
-        '</trans-unit>')
+        '<trans-unit id="u0"><source>Uncommented</source><target>未改</target></trans-unit>'
+        '<trans-unit id="u1"><source>Src</source>'
+        f'<target state="translated">{orig_target}</target></trans-unit>')
     units, _ = extract_xliff_units(source)
+    noop, _ = write_roundtrip_xliff(source, [u.to_dict() for u in units])
+    assert structural_diff(source, noop) == []
 
-    for bad_target in (
-        "Complètement différent",
-        "Devant Après Après",
-        "Après Avant",
-    ):
-        edited = units[0].to_dict()
-        edited["target"] = bad_target
-        with pytest.raises(XliffStructureError):
-            write_roundtrip_xliff(source, [edited])
+    payload = [u.to_dict() for u in units]
+    payload[0]["target"] = "已改"
+    payload[1]["target"] = new_target
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(source, payload)
 
 
 def test_document_prolog_and_epilog_comments_are_compared_separately():
