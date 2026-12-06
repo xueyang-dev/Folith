@@ -131,3 +131,31 @@ def test_roundtrip_refuses_tampering_with_readonly_segment(outputs, tmp_path):
     with pytest.raises(ValueError, match="锁定段"):
         core.export_xliff_task(job_id, out, write_targets=True)
     assert out.read_bytes() == b"existing"
+
+
+def test_roundtrip_refuses_stale_approval_or_state_on_edited_target(outputs, tmp_path):
+    """CX-124: editing a unit that carried approved='yes' / state='final' must refuse export."""
+    raw = '''<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="doc.xml" source-language="en" target-language="zh-CN" datatype="xml">
+    <body>
+      <trans-unit id="u1" approved="yes">
+        <source>Hello <g id="1">world</g></source>
+        <target state="final">你好 <g id="1">世界</g></target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>'''.encode("utf-8")
+    src = tmp_path / "approved.xlf"
+    src.write_bytes(raw)
+    job_id = xliff_io.import_file(str(src))["job_id"]
+    core.save_translation_edit(job_id, 0, "您好 ⟦1⟧世界⟦/1⟧")
+    out = tmp_path / "approved-out.xlf"
+    out.write_bytes(b"keep-existing")
+    with pytest.raises(ValueError, match="状态"):
+        xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert out.read_bytes() == b"keep-existing"
+    # Original-bytes export still succeeds untouched.
+    res = xliff_io.export_file(job_id, str(out), write_targets=False)
+    assert res["changed_count"] == 0
+    assert out.read_bytes() == raw

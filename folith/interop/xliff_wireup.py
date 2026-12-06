@@ -47,12 +47,43 @@ def _use_roundtrip_import(
     return any(marker in payload for marker in _ROUNDTRIP_HINT_MARKERS)
 
 
+def _doc_file_keys(document: Any) -> Dict[int, str]:
+    counts: Dict[str, int] = {}
+    keys: Dict[int, str] = {}
+    for ordinal, item in enumerate(document.files, start=1):
+        original = str(getattr(item, "original", "") or "").strip()
+        if original:
+            counts[original] = counts.get(original, 0) + 1
+            keys[item.index] = (
+                original if counts[original] == 1 else f"{original}#{counts[original]}"
+            )
+        else:
+            keys[item.index] = f"f{ordinal}"
+    return keys
+
+
+def _matching_doc_unit(
+    document: Any,
+    anchor: Dict[str, Any],
+    file_keys: Optional[Dict[int, str]] = None,
+) -> Any:
+    unit_id = str(anchor.get("unit_id") or "")
+    file_key = str(anchor.get("file_key") or "")
+    keys = file_keys if file_keys is not None else _doc_file_keys(document)
+    for candidate in document.units:
+        if candidate.unit_id == unit_id and (
+            not file_key or keys.get(candidate.file_index, "") == file_key
+        ):
+            return candidate
+    return None
+
+
 def _roundtrip_pairs(
     payload: bytes,
     document: Any,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     units, manifest = _rt.extract_xliff_units(payload)
-    units_by_id = {unit.external_id: unit for unit in document.units}
+    file_keys = _doc_file_keys(document)
     pairs: List[Dict[str, Any]] = []
     source_hash = manifest["source_hash"]
     for unit in units:
@@ -60,14 +91,7 @@ def _roundtrip_pairs(
             continue
         anchor = unit.source_anchor
         unit_id = str(anchor.get("unit_id") or "")
-        doc_unit = None
-        for candidate in units_by_id.values():
-            if candidate.unit_id == unit_id and (
-                not anchor.get("file_key")
-                or candidate.file_scope == anchor.get("file_key")
-            ):
-                doc_unit = candidate
-                break
+        doc_unit = _matching_doc_unit(document, anchor, file_keys)
         doc_locked = bool(doc_unit is not None and getattr(doc_unit, "locked", False))
         locked = bool(unit.locked or doc_locked)
         comment_locked = bool(unit.target_anchors)
@@ -199,10 +223,14 @@ def _export_roundtrip(
     document: Any,
     state: Dict[str, Any],
 ) -> Tuple[bytes, int, Dict[str, Any], Dict[str, Any]]:
+    import core as _c
+
     pairs = state.get("pairs")
     expected_pairs, _manifest = _roundtrip_pairs(payload, document)
     if not isinstance(pairs, list) or len(pairs) != len(expected_pairs):
         raise ValueError("段落数量已变，无法安全映射 XLIFF 单元。")
+    file_keys = _doc_file_keys(document)
+    changed_doc_ids: List[str] = []
     for pair, original in zip(pairs, expected_pairs):
         if (
             not isinstance(pair, dict)
@@ -214,6 +242,13 @@ def _export_roundtrip(
             raise ValueError(
                 f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
             )
+        if str(pair.get("target") or "") != str(original.get("target") or ""):
+            doc_unit = _matching_doc_unit(
+                document, original.get("external_segment") or {}, file_keys,
+            )
+            if doc_unit is not None:
+                changed_doc_ids.append(doc_unit.external_id)
+    _c._xliff_refuse_stale_status(document, changed_doc_ids)
     try:
         output_bytes, report = _rt.write_roundtrip_xliff(payload, state)
     except _rt.XliffRoundtripError as exc:
