@@ -297,9 +297,76 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  # #653: nightly repeated runs of the *frozen* package. The shared Qt job
+  # discovers the entry on every runner image; this job builds the candidate and
+  # drives that same entry N times with synthetic fixtures, so leaks that only
+  # show up on a second launch (leftover jobs, locks, delivery directories) are
+  # caught before a release. Manual dispatches get the same stress run.
+  frozen-rounds:
+    needs: select
+    if: >-
+      needs.select.outputs.run == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    name: Frozen rounds (${{ matrix.os }}, 5 rounds)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+      ROUNDS: "5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install runtime, build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-desktop-build.txt PySide6==6.11.2 "pytest>=8,<9"
+      - name: Install the OCR engine
+        if: runner.os == 'macOS'
+        run: brew install tesseract
+      - name: Install the OCR engine and the installer compiler
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: choco install tesseract --no-progress -y
+      - name: Build the macOS candidate
+        if: runner.os == 'macOS'
+        env:
+          FOLITH_BUILD_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: bash scripts/build_qt_desktop.sh
+      - name: Build the Windows x64 candidate
+        if: runner.os == 'Windows'
+        shell: powershell
+        # Nightly stress needs the frozen executable, not an installer: the
+        # portable one-folder build avoids the NSIS/makensis dependency and
+        # produces dist/qt-windows/Folith/Folith.exe for the rounds entry.
+        run: powershell -ExecutionPolicy Bypass -File scripts/build_qt_windows.ps1 -Python python -PortableOnly -Clean
+      - name: Run repeated frozen selftest rounds
+        shell: bash
+        env:
+          FROZEN_APP: ${{ runner.os == 'Windows' && format('{0}/dist/qt-windows/Folith/Folith.exe', github.workspace) || format('{0}/dist/qt-desktop/Folith.app/Contents/MacOS/Folith', github.workspace) }}
+        run: >-
+          python scripts/qt_selftest_rounds_ci.py
+          --frozen-app "$FROZEN_APP" --rounds "$ROUNDS"
+          --out "${{ runner.temp }}/frozen-rounds"
+      - name: Upload frozen round evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-rounds-${{ matrix.os }}
+          path: ${{ runner.temp }}/frozen-rounds
+          include-hidden-files: true
+          if-no-files-found: warn
+
   gate:
     name: Release Validation
-    needs: [select, full-regression, qt-macos, qt-windows]
+    needs: [select, full-regression, qt-macos, qt-windows, frozen-rounds]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -308,6 +375,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           SELECTED: ${{ needs.select.outputs.run }}
+          EVENT: ${{ github.event_name }}
         run: |
           python3 - <<'PY'
           import json, os, sys
@@ -319,7 +387,16 @@ jobs:
           if os.environ["SELECTED"] != "true":
               print("not a release candidate: validation not requested for this pull request")
               sys.exit(0)
-          bad = {k: v["result"] for k, v in needs.items() if v["result"] != "success"}
+          bad = {}
+          for k, v in needs.items():
+              if v["result"] == "success":
+                  continue
+              # The nightly frozen stress is intentionally not part of a PR
+              # run; a skipped job there is expected, not a failure.
+              if (k == "frozen-rounds" and v["result"] == "skipped"
+                      and os.environ["EVENT"] not in ("schedule", "workflow_dispatch")):
+                  continue
+              bad[k] = v["result"]
           if bad:
               print(f"::error::not green: {bad}")
               sys.exit(1)
