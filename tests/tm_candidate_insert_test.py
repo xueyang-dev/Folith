@@ -214,6 +214,33 @@ def test_propagation_action_is_installed_and_readonly(bench, monkeypatch):
     assert core.load_job_state(job_id) == before
 
 
+def test_propagation_preview_does_not_flush_unsaved_draft(bench, monkeypatch):
+    """CX-123: triggering read-only preview with dirty editor text must not write drafts."""
+    from PySide6.QtWidgets import QMessageBox
+    import core
+
+    view, app, job_id = bench
+    view._select_only(0)
+    _pump(app)
+    draft_path = core.translation_drafts_path(job_id)
+    draft_before = draft_path.read_bytes() if draft_path.exists() else None
+    state_before = core.load_job_state(job_id)
+
+    view.target_edit.setPlainText("未落盘编辑预览译文")
+    assert view._dirty is True
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda _p, title, body: seen.append((title, body))))
+    view.propagation_action.trigger()
+
+    assert seen
+    assert view._dirty is True
+    assert view.target_edit.toPlainText() == "未落盘编辑预览译文"
+    assert (draft_path.read_bytes() if draft_path.exists() else None) == draft_before
+    assert core.load_job_state(job_id) == state_before
+
+
 def test_shortcut_comes_from_platform_ui(bench):
     view, _app, _job_id = bench
     assert view.tm_insert_action.shortcut() == platform_ui.shortcut("tm_insert")

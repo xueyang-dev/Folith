@@ -58,7 +58,6 @@ class PropagationController(QObject):
 
         if self.view._current_index < 0:
             return
-        self.view.flush_draft()
         state = adapter.load_state(self.view.job_id)
         pairs = state.get("pairs") or []
         index = self.view._current_index
