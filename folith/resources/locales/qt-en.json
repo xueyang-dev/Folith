@@ -652,6 +652,7 @@
   "双语文件已导出。": "Bilingual file exported.",
   "双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})": "Bilingual files (XLIFF 1.2 / SDLXLIFF / MQXLIFF) ({v0})",
   "反馈": "Feedback",
+  "发现新版本 {v0}": "New version {v0} available",
   "取消": "Cancel",
   "取消下载": "Cancel download",
   "取消任务": "Cancel task",

@@ -216,6 +216,12 @@ def _selfcheck_lazy_imports(result_path: str | None) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    # #518/CX-16 + CX-108: fired self-tests and smoke runs must not touch GitHub.
+    # Forced markers (not setdefault): an inherited FOLITH_DISABLE_UPDATE_CHECK=0
+    # must not re-enable the launch check for a scripted entry.
+    if args.selftest or args.smoke:
+        from . import update_check
+        update_check.scripted_entry("selftest" if args.selftest else "smoke")
     if args.selfcheck_lazy_imports:
         return _selfcheck_lazy_imports(args.result)
     if args.engine_host:

@@ -26,6 +26,8 @@ def main():
         os.environ['FOLITH_UI_LANGUAGE'] = 'zh-CN'
         os.environ.pop('FOLITH_QT_NONINTERACTIVE', None)
         os.environ.pop('FOLITH_EXIT_FORCE_PROMPT', None)
+        from folith.qt import update_check
+        update_check.scripted_entry("source_context_evidence")
         from folith.qt import bootstrap
         paths = bootstrap.prepare_environment(data_dir=work / 'data', log_dir=work / 'logs')
         from folith.qt import adapter, onboarding, preferences, window as window_module

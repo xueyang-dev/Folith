@@ -1,0 +1,172 @@
+"""Background update check wiring for the main window (#518/#622)."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import support, update_notice, update_pill
+
+#: Explicit off switch for scripted runs and soak loops.
+DISABLE_ENV = "FOLITH_DISABLE_UPDATE_CHECK"
+#: Any non-interactive launcher sets this; nobody is there to read a pill.
+NONINTERACTIVE_ENV = "FOLITH_QT_NONINTERACTIVE"
+
+#: Values that explicitly *allow* the check (needed for controlled tests).
+_ALLOW_TOKENS = {"0", "false", "no", "off"}
+#: Values that explicitly disable it; anything unrecognised also disables
+#: (fail-safe: a typo must not silently turn network access on).
+_DISABLE_TOKENS = {"1", "true", "yes", "on"}
+
+
+def requested() -> bool | None:
+    """Parse ``FOLITH_DISABLE_UPDATE_CHECK``.
+
+    * unset / empty  -> ``None`` (default: enabled in an interactive launch);
+    * ``0/false/no/off`` -> ``False`` (explicitly allowed);
+    * anything else   -> ``True`` (disabled; unknown values fail safe).
+    """
+    raw = os.environ.get(DISABLE_ENV)
+    if raw is None or not raw.strip():
+        return None
+    token = raw.strip().lower()
+    if token in _ALLOW_TOKENS:
+        return False
+    return True
+
+
+def scripted_context() -> bool:
+    """True for non-interactive entry points that can build a real window.
+
+    Covers ``--smoke`` / ``--selftest`` invocations of ``qt_client.py`` and the
+    repo scripts under ``scripts/`` (soak drivers, desktop/startup probes,
+    evidence generators).  Those may deliberately clear the non-interactive
+    marker (to drive native dialogs) or inherit ``FOLITH_DISABLE_UPDATE_CHECK=0``,
+    so a central check is the only reliable place.
+    """
+    if os.environ.get("FOLITH_SELFTEST"):
+        return True
+    if os.environ.get(NONINTERACTIVE_ENV):
+        return True
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return True
+    argv = list(getattr(sys, "argv", []) or [])
+    if not argv:
+        return False
+    flags = {str(arg).split("=", 1)[0] for arg in argv[1:]}
+    try:
+        entry = Path(argv[0]).resolve()
+    except (OSError, ValueError):
+        entry = Path(str(argv[0]))
+    if entry.parent.name in {"scripts", "tests"}:
+        return True
+    if entry.name in {"qt_client.py", "qt_client"} and flags & {"--smoke", "--selftest"}:
+        return True
+    return "pytest" in entry.name
+
+
+def disabled() -> bool:
+    """The single gate every entry consults: may this process check for updates?
+
+    An explicit ``0/false`` allows the check only for interactive launches; a
+    scripted context always disables it.  This keeps smoke runs independent of
+    whatever disable value the caller happens to inherit.
+    """
+    if requested() is True:
+        return True
+    if scripted_context():
+        return True
+    return False
+
+
+def scripted_entry(kind: str = "") -> None:
+    """Only switch OFF the launch update check for a scripted entry.
+
+    CX-114: this helper expresses exactly one thing — "do not check for updates
+    at startup".  It must NOT touch ``FOLITH_QT_NONINTERACTIVE``,
+    ``FOLITH_SELFTEST`` or any dialog/automation marker: launchers own those and
+    some evidence scripts deliberately keep real modal interaction (e.g.
+    ``term_workflow_evidence.py`` clears the non-interactive flag to drive
+    dialogs).  Forcing the update-disable flag is enough — ``requested()`` is
+    read first in :func:`disabled`, so an inherited ``=0`` cannot re-enable it.
+    ``kind`` is documentation only.
+    """
+    os.environ[DISABLE_ENV] = "1"
+
+
+def _notice(window: Any) -> update_notice.UpdateNotice:
+    return update_notice.UpdateNotice(Path(window.paths.data_dir) / "updates")
+
+
+def start(window: Any, runner: Any, *, notice=None) -> None:
+    """Kick off one non-blocking launch check; results go to the sidebar pill.
+
+    Must run *after* ``window.home`` exists: both the cache-hit path and the
+    background callback update a widget owned by HomeView (CX-16: showing before
+    HomeView construction made a warm-cache launch fail).
+    """
+    if disabled():
+        return
+    # CX-101: Privacy Mode is decided before any cached notice is displayed —
+    # a warm cache must not surface a pill that the mode says must stay local.
+    from folith import privacy_mode
+    if privacy_mode.privacy_mode_blocks("update_check"):
+        return
+    seen = notice or _notice(window)
+    version = str(support.about_view().get("version") or "")
+    if seen.cached(version):
+        _show(window, seen)
+        return
+    if seen.fresh():
+        return  # fresh "current"/"failed": nothing to show, no request
+
+    def work():
+        return seen.check(version)
+
+    def done(found: bool) -> None:
+        if found:
+            _show(window, seen)
+
+    runner.submit(work, on_done=done, label="update-check")
+
+
+def _show(window: Any, notice) -> None:
+    home = getattr(window, "home", None)
+    if home is None:  # window torn down before the callback arrived
+        return
+    update_pill.show(home, notice.latest, notice.url, notice.notes)
+
+
+def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
+    """Mirror the Settings "check for updates" result into the sidebar pill.
+
+    The About page keeps its own status line; the pill is the same truth in the
+    sidebar (CX-16: ``show_manual_result`` had no production caller).  A newer
+    result is also remembered so the next launch needs no request.
+    """
+    if disabled():
+        return
+    seen = notice or _notice(window)
+
+    def changed() -> None:
+        if str(getattr(controller, "state", "")) != "newer":
+            return
+        latest = str(getattr(controller, "latest", "") or "")
+        if not latest:
+            return
+        seen.remember({"state": "newer", "latest": latest,
+                       "url": str(getattr(controller, "url", "") or ""),
+                       "notes": str(getattr(controller, "notes", "") or "")})
+        seen.latest = latest
+        _show(window, seen)
+
+    controller.changed.connect(changed)
+
+
+def attach(window: Any, runner: Any) -> None:
+    """Wire the launch check plus the manual-check sync (one call from window)."""
+    start(window, runner)
+    controller = getattr(window, "updates", None)
+    if controller is not None:
+        sync_controller(window, controller)

@@ -111,10 +111,14 @@ def resolve_frozen_executable(frozen_app: str) -> Path:
 
 def _default_round(executable: Path, round_dir: Path) -> subprocess.CompletedProcess:
     round_dir.mkdir(parents=True, exist_ok=True)
+    import os
+    env = dict(os.environ)
+    env["FOLITH_DISABLE_UPDATE_CHECK"] = "1"
     return subprocess.run(
         [sys.executable, str(RUNNER), "--out", str(round_dir),
          "--frozen-app", str(executable)],
         cwd=str(ROOT),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
