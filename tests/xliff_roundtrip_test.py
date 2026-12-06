@@ -851,3 +851,32 @@ def test_document_prolog_and_epilog_comments_are_compared_separately():
     verdict = verify_roundtrip_xliff(a, b)
     assert not verdict["ok"]
     assert len(verdict["unexpected"]) == 2
+
+
+def test_clearing_or_editing_target_with_comment_inside_inline_payload_is_refused():
+    """CX-124: comment inside <bpt>/<ept> payload survives no-op and refuses clearing/editing."""
+    raw = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<xliff {NS12} version="1.2"><file original="f"><body>'
+        '<trans-unit id="1">'
+        '<source><bpt id="x">&lt;b&gt;</bpt>Word<ept id="x">&lt;/b&gt;</ept></source>'
+        '<target><bpt id="x">&lt;b&gt;<!--preserve payload note--></bpt>Mot<ept id="x">&lt;/b&gt;</ept></target>'
+        '</trans-unit></body></file></xliff>\n'
+    ).encode("utf-8")
+    units, _ = extract_xliff_units(raw)
+    assert units[0].target_anchors
+
+    noop_out, _ = write_roundtrip_xliff(raw, units)
+    assert b"<!--preserve payload note-->" in noop_out
+    assert verify_roundtrip_xliff(raw, noop_out)["ok"]
+
+    unit_cls = type(units[0])
+    cleared = [unit_cls.from_dict(units[0].to_dict())]
+    cleared[0].target = ""
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(raw, cleared)
+
+    edited = [unit_cls.from_dict(units[0].to_dict())]
+    edited[0].target = "⟦1⟧Autre⟦/1⟧"
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(raw, edited)

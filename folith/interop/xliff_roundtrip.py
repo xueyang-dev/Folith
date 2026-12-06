@@ -299,6 +299,19 @@ def _content_items(elem: LET._Element, ns: str, where: str,
         counter[0] += 1
         return counter[0]
 
+    def _record_nested_meta(container: LET._Element, host: int) -> None:
+        for desc in container.iter():
+            if desc is container:
+                continue
+            if _is_comment(desc) or _is_pi(desc):
+                kind = "comment" if _is_comment(desc) else "pi"
+                anchors.append({
+                    "host_id": host,
+                    "kind": kind,
+                    "xml": _serialize(desc),
+                })
+                preserved.append(f"{where} 内联负载的 XML {kind} 原样保留")
+
     def walk(node: LET._Element, host_id: int) -> None:
         for child in node:
             if _is_comment(child) or _is_pi(child):
@@ -324,6 +337,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                 tags.append(entry)
                 tag_by_index[number] = entry
                 parts.append(f"⟦{number}⟧")
+                _record_nested_meta(child, number)
                 preserved.append(
                     f"未知命名空间内联节点 <{tag_local}> 原样携带（{where}）")
             elif tag_local in containers:
@@ -355,6 +369,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                 tags.append(entry)
                 tag_by_index[number] = entry
                 parts.append(f"⟦{number}⟧")
+                _record_nested_meta(child, number)
                 if tag_local in ("bpt", "bx"):
                     open_paired[tag_local].append((number, pair_key))
                 elif tag_local in ("sc", "sm"):
@@ -376,6 +391,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                             f"（{_location(child, where)}）。")
                     number, _ = pool.pop(matched_idx)
                     tag_by_index[number]["close"] = _serialize(child)
+                    _record_nested_meta(child, number)
                     parts.append(f"⟦/{number}⟧")
                 else:  # ec / em: pair with the innermost open sc / sm
                     if not open_stack:
@@ -384,6 +400,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                             f"（{_location(child, where)}）。")
                     number = open_stack.pop()
                     tag_by_index[number]["close"] = _serialize(child)
+                    _record_nested_meta(child, number)
                     parts.append(f"⟦/{number}⟧")
             else:
                 raise XliffStructureError(
@@ -1159,15 +1176,36 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     nodes = _index_units(root, ns)
     target_mrks = _index_target_mrks(root, ns)
 
-    modified = 0
-    untouched = 0
-    locked_units = 0
-    promoted = 0
+    # Check the actual target XML subtree (including serialized inline payloads)
+    # before applying any mutation so clearing a commented target never drops comments.
     for unit in units:
         node = nodes.get(unit.instance_id)
         if node is None:
             raise XliffRoundtripError(
                 f"源文件里找不到单元 '{unit.instance_id}' 的锚点；源文件与任务不匹配。")
+        if unit.locked:
+            continue
+        desired = unit.target or ""
+        file_target = str(unit.state.get("file_target") or "")
+        if desired != file_target:
+            target_node = (
+                target_mrks.get(unit.instance_id)
+                if unit.source_anchor.get("kind") == "seg"
+                else node.find(f"{{{ns}}}target")
+            )
+            if target_node is not None and any(
+                _is_comment(desc) or _is_pi(desc) for desc in target_node.iter()
+            ):
+                raise XliffStructureError(
+                    f"单元 '{unit.instance_id}' 的译文子树（含内联负载）包含 XML 注释/处理指令，"
+                    "暂不支持编辑或清空写回以防注释丢失；请原样保留该段。")
+
+    modified = 0
+    untouched = 0
+    locked_units = 0
+    promoted = 0
+    for unit in units:
+        node = nodes[unit.instance_id]
         if unit.locked:
             locked_units += 1
             continue
