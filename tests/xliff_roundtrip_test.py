@@ -595,3 +595,202 @@ def test_large_segmented_tu_writeback_is_not_quadratic():
     assert report["modified_units"] == segments
     assert output.decode("utf-8").count('mtype="seg"') >= segments
     assert elapsed < 6.0, f"segmented write-back took {elapsed:.2f}s"
+
+
+# ---------------------------------------------------------------------------
+# CX-110: bx/ex without rid, comment mixed-content boundaries, O(N) diff
+# ---------------------------------------------------------------------------
+
+def test_bx_ex_without_rid_pair_by_id_nested_and_interleaved():
+    nested = _xliff12(
+        '<trans-unit id="u1">'
+        '<source><bx id="i"/>A<bx id="j"/>B<ex id="j"/>C<ex id="i"/></source>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(nested)
+    assert units[0].source == "⟦1⟧A⟦2⟧B⟦/2⟧C⟦/1⟧"
+    unit = units[0].to_dict()
+    unit["target"] = "⟦1⟧甲⟦2⟧乙⟦/2⟧丙⟦/1⟧"
+    output, _ = write_roundtrip_xliff(nested, [unit])
+    text = output.decode("utf-8")
+    assert '<target><bx id="i"/>甲<bx id="j"/>乙<ex id="j"/>丙<ex id="i"/></target>' in text
+    assert verify_roundtrip_xliff(nested, output)["ok"]
+
+    interleaved = _xliff12(
+        '<trans-unit id="u2">'
+        '<source><bx id="i"/>A<bx id="j"/>B<ex id="i"/>C<ex id="j"/></source>'
+        '</trans-unit>')
+    units2, _ = extract_xliff_units(interleaved)
+    assert units2[0].source == "⟦1⟧A⟦2⟧B⟦/1⟧C⟦/2⟧"
+    unit2 = units2[0].to_dict()
+    unit2["target"] = "⟦1⟧甲⟦2⟧乙⟦/1⟧丙⟦/2⟧"
+    output2, _ = write_roundtrip_xliff(interleaved, [unit2])
+    text2 = output2.decode("utf-8")
+    assert '<target><bx id="i"/>甲<bx id="j"/>乙<ex id="i"/>丙<ex id="j"/></target>' in text2
+    assert verify_roundtrip_xliff(interleaved, output2)["ok"]
+
+
+def test_bx_ex_without_rid_or_id_pair_by_nesting_order():
+    source = _xliff12(
+        '<trans-unit id="u1">'
+        '<source><bx ctype="bold"/><bx ctype="italic"/>X<ex/><ex/></source>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+    assert units[0].source == "⟦1⟧⟦2⟧X⟦/2⟧⟦/1⟧"
+    output, _ = write_roundtrip_xliff(source, [units[0].to_dict()])
+    assert structural_diff(source, output) == []
+
+
+@pytest.mark.parametrize("snippet", [
+    '<bx id="1" rid="r1"/>A<ex id="2" rid="r2"/>',
+    '<bx id="1" rid="r1"/>A<ex id="1"/>',
+    '<bx id="1"/>A<ex id="2"/>',
+    '<ex id="1"/>A<bx id="1"/>',
+    '<ex id="1" rid="r1"/>A<bx id="2" rid="r1"/>',
+])
+def test_bx_ex_mismatched_or_inverted_pairs_are_rejected(snippet):
+    source = _xliff12(f'<trans-unit id="u1"><source>{snippet}</source></trans-unit>')
+    with pytest.raises(XliffStructureError):
+        extract_xliff_units(source)
+
+
+def test_tag_qa_rejects_close_before_open_on_bx_ex_and_bpt_ept():
+    for snippet in (
+        '<bx id="1" rid="r1"/>A<ex id="2" rid="r1"/>',
+        '<bpt id="1">&lt;b&gt;</bpt>A<ept id="1">&lt;/b&gt;</ept>',
+    ):
+        source = _xliff12(f'<trans-unit id="u1"><source>{snippet}</source></trans-unit>')
+        units, _ = extract_xliff_units(source)
+        bad = units[0].to_dict()
+        bad["target"] = "⟦/1⟧甲⟦1⟧"
+        with pytest.raises(XliffTagQAError):
+            write_roundtrip_xliff(source, [bad])
+
+
+def test_comment_boundary_and_tail_preserved_when_editing_surrounding_text():
+    source = _xliff12(
+        '<trans-unit id="u1">'
+        '<source>Before and after</source>'
+        '<target state="translated">Avant<!--keep here-->Après</target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+    assert units[0].target == "AvantAprès"
+
+    edited_first = units[0].to_dict()
+    edited_first["target"] = "DevantAprès"
+    out1, _ = write_roundtrip_xliff(source, [edited_first])
+    assert ">Devant<!--keep here-->Après</target>" in out1.decode("utf-8")
+
+    edited_second = units[0].to_dict()
+    edited_second["target"] = "AvantEnsuite"
+    out2, _ = write_roundtrip_xliff(source, [edited_second])
+    assert ">Avant<!--keep here-->Ensuite</target>" in out2.decode("utf-8")
+
+
+def test_edge_comments_survive_full_target_rewrite():
+    source = _xliff12(
+        '<trans-unit id="u1">'
+        '<source>Hello</source>'
+        '<target state="translated"><!--lead-->Bonjour<!--trail--></target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+    edited = units[0].to_dict()
+    edited["target"] = "你好世界"
+    output, _ = write_roundtrip_xliff(source, [edited])
+    assert "><!--lead-->你好世界<!--trail--></target>" in output.decode("utf-8")
+
+
+def test_asymmetric_comments_inside_g_never_block_noop_or_edit():
+    # Target-only comment inside <g>
+    target_only = _xliff12(
+        '<trans-unit id="u1">'
+        '<source><g id="1">Avant Après</g></source>'
+        '<target state="translated"><g id="1">Avant<!--keep here-->Après</g></target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(target_only)
+    noop, _ = write_roundtrip_xliff(target_only, [u.to_dict() for u in units])
+    assert structural_diff(target_only, noop) == []
+
+    edited = units[0].to_dict()
+    edited["target"] = "⟦1⟧DevantAprès⟦/1⟧"
+    out, _ = write_roundtrip_xliff(target_only, [edited])
+    assert '<g id="1">Devant<!--keep here-->Après</g>' in out.decode("utf-8")
+    assert verify_roundtrip_xliff(target_only, out)["ok"]
+
+    # Source-only comment inside <g>
+    source_only = _xliff12(
+        '<trans-unit id="u2">'
+        '<source><g id="1">Avant<!--src note-->Après</g></source>'
+        '<target state="translated"><g id="1">甲乙</g></target>'
+        '</trans-unit>')
+    units2, _ = extract_xliff_units(source_only)
+    noop2, _ = write_roundtrip_xliff(source_only, [u.to_dict() for u in units2])
+    assert structural_diff(source_only, noop2) == []
+
+    edited2 = units2[0].to_dict()
+    edited2["target"] = "⟦1⟧新甲乙⟦/1⟧"
+    out2, _ = write_roundtrip_xliff(source_only, [edited2])
+    assert "<!--src note-->" in out2.decode("utf-8")
+    assert verify_roundtrip_xliff(source_only, out2)["ok"]
+
+
+def test_comment_between_segmented_target_mrks_roundtrips():
+    source = _xliff12(
+        '<trans-unit id="s1">'
+        '<seg-source><mrk mtype="seg" mid="1">One</mrk>'
+        '<mrk mtype="seg" mid="2">Two</mrk></seg-source>'
+        '<target><mrk mtype="seg" mid="1">一</mrk><!--between-->'
+        '<mrk mtype="seg" mid="2">二</mrk></target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+    edited = [u.to_dict() for u in units]
+    edited[0]["target"] = "新甲"
+    output, _ = write_roundtrip_xliff(source, edited)
+    text = output.decode("utf-8")
+    assert "<!--between-->" in text and "新甲" in text
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+
+def test_structural_diff_detects_reordered_trans_units():
+    a = _xliff12(
+        '<trans-unit id="t1"><source>One</source></trans-unit>'
+        '<trans-unit id="t2"><source>Two</source></trans-unit>')
+    b = _xliff12(
+        '<trans-unit id="t2"><source>Two</source></trans-unit>'
+        '<trans-unit id="t1"><source>One</source></trans-unit>')
+    verdict = verify_roundtrip_xliff(a, b)
+    assert not verdict["ok"]
+    assert any(d["kind"] == "order" for d in verdict["unexpected"])
+
+
+def test_verify_roundtrip_xliff_is_linear_on_large_segmented_and_flat_docs():
+    segments = 4000
+    segs = "".join(f'<mrk mtype="seg" mid="m{i}">S{i}</mrk>' for i in range(segments))
+    t_segs = "".join(f'<mrk mtype="seg" mid="m{i}">T{i}</mrk>' for i in range(segments))
+    seg_src = _xliff12(
+        f'<trans-unit id="u1"><source>w</source>'
+        f'<seg-source>{segs}</seg-source>'
+        f'<target state="translated">{t_segs}</target></trans-unit>')
+    units, _ = extract_xliff_units(seg_src)
+    payload = [u.to_dict() for u in units]
+    for idx, item in enumerate(payload):
+        item["target"] = f"N{idx}"
+    output, _ = write_roundtrip_xliff(seg_src, payload)
+    started = time.perf_counter()
+    verdict = verify_roundtrip_xliff(seg_src, output)
+    verify_elapsed = time.perf_counter() - started
+    assert verdict["ok"]
+    assert verify_elapsed < 1.5, f"4k mrk verify took {verify_elapsed:.2f}s"
+
+    flat_rows = "".join(
+        f'<trans-unit id="t{i}"><source>Src {i}</source></trans-unit>'
+        for i in range(10000))
+    flat_src = _xliff12(flat_rows)
+    flat_units, _ = extract_xliff_units(flat_src)
+    flat_payload = [u.to_dict() for u in flat_units]
+    flat_payload[0]["target"] = "译0"
+    flat_out, _ = write_roundtrip_xliff(flat_src, flat_payload)
+    started = time.perf_counter()
+    flat_verdict = verify_roundtrip_xliff(flat_src, flat_out)
+    flat_elapsed = time.perf_counter() - started
+    assert flat_verdict["ok"]
+    assert flat_elapsed < 2.5, f"10k flat verify took {flat_elapsed:.2f}s"
