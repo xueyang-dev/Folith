@@ -133,3 +133,30 @@ def test_readonly_scope_exposes_no_batch_adoption_entrypoints():
     assert not hasattr(propagation, "apply_source_propagation")
     assert not hasattr(propagation, "apply_source_propagation_exclusive")
     assert not hasattr(propagation, "stage_source_propagation")
+
+
+def test_preview_does_not_trigger_source_update_recovery_or_write_state(tmp_path, monkeypatch):
+    """CX-124: previewing an interrupted source-update job must never recover/write state."""
+    import core
+
+    pairs = [
+        {"source": "Same", "target": "译文一", "segment_uid": "s0"},
+        {"source": "Same", "target": "旧译二", "segment_uid": "s1"},
+    ]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    state["source_update_transaction"] = {"status": "applying", "tx_id": "tx-interrupted"}
+    core.save_job_state(job, state)
+    before = core.load_job_state(job)
+    rev_before = before.get("snapshot_revision")
+
+    def fail_recover(*_args, **_kwargs):
+        raise AssertionError("preview must never call recover_source_update")
+
+    monkeypatch.setattr(core, "recover_source_update", fail_recover)
+    preview = preview_job_source_propagation(job, "Same", "新译文", current_index=0)
+    assert len(preview["rows"]) == 1
+    after = core.load_job_state(job)
+    assert after == before
+    assert after.get("source_update_transaction", {}).get("status") == "applying"
+    assert after.get("snapshot_revision") == rev_before

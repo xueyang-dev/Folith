@@ -175,7 +175,7 @@ def preview_job_source_propagation(
     from folith.engine.locks import job_state_mutation_lock
     from folith.qt import adapter
 
-    load_state = load_state_fn or adapter.load_state
+    load_state = load_state_fn or (lambda jid: adapter.core.load_job_state(jid) or {})
     load_drafts = load_drafts_fn or adapter.core.load_translation_drafts
     lock_ctx = job_state_mutation_lock(job_id) if load_state_fn is None else nullcontext()
     with lock_ctx:

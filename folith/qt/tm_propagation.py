@@ -58,7 +58,7 @@ class PropagationController(QObject):
 
         if self.view._current_index < 0:
             return
-        state = adapter.load_state(self.view.job_id)
+        state = adapter.core.load_job_state(self.view.job_id) or {}
         pairs = state.get("pairs") or []
         index = self.view._current_index
         if not (0 <= index < len(pairs)):

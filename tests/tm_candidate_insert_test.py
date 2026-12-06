@@ -241,6 +241,29 @@ def test_propagation_preview_does_not_flush_unsaved_draft(bench, monkeypatch):
     assert core.load_job_state(job_id) == state_before
 
 
+def test_ui_preview_does_not_trigger_source_update_recovery(bench, monkeypatch):
+    """CX-124: workbench preview menu must not run adapter recovery on interrupted job."""
+    from PySide6.QtWidgets import QMessageBox
+    import core
+
+    view, _app, job_id = bench
+    state = core.load_job_state(job_id)
+    state["source_update_transaction"] = {"status": "applying", "tx_id": "tx-ui"}
+    core.save_job_state(job_id, state)
+    state_before = core.load_job_state(job_id)
+
+    def fail_recover(*_args, **_kwargs):
+        raise AssertionError("UI preview must never recover or write state")
+
+    monkeypatch.setattr(core, "recover_source_update", fail_recover)
+    seen = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda _p, title, body: seen.append((title, body))))
+    view.propagation_action.trigger()
+    assert seen
+    assert core.load_job_state(job_id) == state_before
+
+
 def test_shortcut_comes_from_platform_ui(bench):
     view, _app, _job_id = bench
     assert view.tm_insert_action.shortcut() == platform_ui.shortcut("tm_insert")
