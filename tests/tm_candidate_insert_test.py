@@ -169,6 +169,78 @@ def test_tm_shortcut_only_edits_the_visible_editor(bench):
     assert committed == "旧译文"
 
 
+def test_propagation_preview_uses_replaceable_and_excluded_counts():
+    from folith.qt import tm_propagation
+
+    i18n.set_language("zh-CN")
+    text = tm_propagation._preview_text({
+        "rows": [{"segment_index": 1}, {"segment_index": 2}],
+        "already_correct": [3], "protected": [4], "excluded": [5],
+    })
+    assert "发现 2 处可替换" in text
+    assert "已排除：1 处" in text
+    assert "已是此译文：1 处" in text
+    assert "只读预览" in text
+
+
+def test_propagation_preview_names_no_uid_exclusion():
+    from folith.qt import tm_propagation
+
+    i18n.set_language("zh-CN")
+    text = tm_propagation._preview_text({
+        "rows": [], "excluded": [1, 2], "excluded_reasons": {1: "no_uid", 2: "no_uid"},
+    })
+    assert "缺少稳定标识" in text
+
+
+def test_propagation_action_is_installed_and_readonly(bench, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    import core
+
+    view, _app, job_id = bench
+    before = core.load_job_state(job_id)
+    action = view.propagation_action
+    assert action.text() == i18n.tr("预览相同原文段")
+    assert "只读预览" in action.toolTip()
+    assert action in view.segment_more_button.menu().actions()
+    labels = [item.text() for item in view.segment_more_button.menu().actions()]
+    assert not any("撤销" in label for label in labels)
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda _p, title, body: seen.append((title, body))))
+    action.trigger()
+    assert seen
+    assert core.load_job_state(job_id) == before
+
+
+def test_propagation_preview_does_not_flush_unsaved_draft(bench, monkeypatch):
+    """CX-123: triggering read-only preview with dirty editor text must not write drafts."""
+    from PySide6.QtWidgets import QMessageBox
+    import core
+
+    view, app, job_id = bench
+    view._select_only(0)
+    _pump(app)
+    draft_path = core.translation_drafts_path(job_id)
+    draft_before = draft_path.read_bytes() if draft_path.exists() else None
+    state_before = core.load_job_state(job_id)
+
+    view.target_edit.setPlainText("未落盘编辑预览译文")
+    assert view._dirty is True
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda _p, title, body: seen.append((title, body))))
+    view.propagation_action.trigger()
+
+    assert seen
+    assert view._dirty is True
+    assert view.target_edit.toPlainText() == "未落盘编辑预览译文"
+    assert (draft_path.read_bytes() if draft_path.exists() else None) == draft_before
+    assert core.load_job_state(job_id) == state_before
+
+
 def test_shortcut_comes_from_platform_ui(bench):
     view, _app, _job_id = bench
     assert view.tm_insert_action.shortcut() == platform_ui.shortcut("tm_insert")

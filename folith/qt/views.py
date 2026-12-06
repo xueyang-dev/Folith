@@ -56,9 +56,12 @@ from .stagebar import StageBar
 from . import stage as stage_model
 from . import status_voice
 from . import style as style_module
+from .status_text import stalled_minutes as _stalled_minutes
+from .status_text import start_button_label
 from . import theme as theme_module
 from . import segment_assist
 from . import segment_editor
+from . import tm_propagation
 from .segment_table import SegmentTableModel
 from .style import Card, Chip
 
@@ -2191,16 +2194,6 @@ _RUN_STAGE_LABELS = {
 _STALL_AFTER_S = 120
 
 
-def _stalled_minutes(elapsed: float) -> int:
-    """Minutes shown for a stall, stable at the exact 3-minute boundary.
-
-    ``int(elapsed // 60)`` turned 179.999999 s into "2 分钟" while 180.0 s
-    became "3 分钟".  Rounding keeps 179.999999 / 180.0 / 180.000001 all at
-    "3 分钟" and matches the ``round`` already used for completed runs.
-    """
-    return max(2, int(round(max(0.0, elapsed) / 60)))
-
-
 def _parse_iso(value) -> float | None:
     from datetime import datetime
 
@@ -2300,11 +2293,6 @@ def _active_run_minutes(job_id: str, raw: dict) -> int | None:
     if seconds is None:
         return None
     return max(1, int(round(seconds / 60)))
-
-
-def start_button_label(state: dict | None) -> str:
-    """Localized label for the workbench's start/resume button."""
-    return i18n.tr("继续翻译" if (state or {}).get("p1_done") else "开始翻译")
 
 
 def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
@@ -3306,6 +3294,7 @@ class WorkbenchView(QWidget):
         self.segment_more_button.setMenu(more_menu)
         components.enable_menu_enter(self.segment_more_button)
         self.segment_more_button.setToolTip(i18n.tr('更多段落操作'))
+        tm_propagation.install(self)
         add_button_row(ops, self.copy_source_button, self.restore_button,
                        self.structure_button, self.view_source_button,
                        self.segment_more_button)
