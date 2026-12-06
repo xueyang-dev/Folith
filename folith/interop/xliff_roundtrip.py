@@ -1090,67 +1090,67 @@ def validate_target_tags(unit: XliffUnit, target_text: str) -> None:
                 open_balance[number] -= 1
 
 
-def _find_subseq_closest(haystack: List[str], needle: List[str],
-                         min_pos: int, preferred: int) -> Optional[int]:
-    """Return start index >= min_pos of ``needle`` in ``haystack`` closest to ``preferred``."""
+def _find_subseq_matches(haystack: List[str], needle: List[str],
+                         min_pos: int) -> List[int]:
+    """Return all start indexes >= min_pos where ``needle`` matches in ``haystack``."""
     n = len(needle)
     if n == 0 or len(haystack) - min_pos < n:
-        return None
-    best: Optional[int] = None
-    best_dist = 10**9
+        return []
     limit = len(haystack) - n + 1
-    for idx in range(min_pos, limit):
-        if haystack[idx:idx + n] == needle:
-            dist = abs(idx - preferred)
-            if dist < best_dist:
-                best = idx
-                best_dist = dist
-    return best
+    return [idx for idx in range(min_pos, limit) if haystack[idx:idx + n] == needle]
+
+
+def _closest_match(matches: List[int], preferred: int) -> Optional[int]:
+    if not matches:
+        return None
+    return min(matches, key=lambda idx: abs(idx - preferred))
 
 
 def _match_before_end(atoms: List[str], before_atoms: List[str],
-                       min_pos: int, preferred: int) -> Optional[int]:
-    """Match ``before_atoms`` (full or longest token-safe suffix) and return end index."""
+                       min_pos: int, preferred: int) -> Tuple[Optional[int], int]:
+    """Match full ``before_atoms`` (or a trailing placeholder token) -> ``(end_pos, count)``."""
     if not before_atoms:
-        return None
-    idx = _find_subseq_closest(atoms, before_atoms, min_pos,
-                               max(min_pos, preferred - len(before_atoms)))
-    if idx is not None:
-        return idx + len(before_atoms)
-    for start in range(1, len(before_atoms)):
-        suffix = before_atoms[start:]
-        if len(suffix) < 2 and not suffix[0].startswith(PLACEHOLDER_OPEN):
-            continue
-        idx = _find_subseq_closest(atoms, suffix, min_pos,
-                                   max(min_pos, preferred - len(suffix)))
-        if idx is not None:
-            return idx + len(suffix)
-    return None
+        return None, 0
+    pref_start = max(min_pos, preferred - len(before_atoms))
+    matches = _find_subseq_matches(atoms, before_atoms, min_pos)
+    if matches:
+        return _closest_match(matches, pref_start) + len(before_atoms), len(matches)
+    if before_atoms[-1].startswith(PLACEHOLDER_OPEN):
+        token = [before_atoms[-1]]
+        matches = _find_subseq_matches(atoms, token, min_pos)
+        if matches:
+            return _closest_match(matches, max(min_pos, preferred - 1)) + 1, len(matches)
+    return None, 0
 
 
 def _match_after_start(atoms: List[str], after_atoms: List[str],
-                       min_pos: int, preferred: int) -> Optional[int]:
-    """Match ``after_atoms`` (full or longest token-safe prefix) and return start index."""
+                       min_pos: int, preferred: int) -> Tuple[Optional[int], int]:
+    """Match full ``after_atoms`` (or a leading placeholder token) -> ``(start_pos, count)``."""
     if not after_atoms:
-        return None
-    idx = _find_subseq_closest(atoms, after_atoms, min_pos, preferred)
-    if idx is not None:
-        return idx
-    for end in range(len(after_atoms) - 1, 0, -1):
-        prefix = after_atoms[:end]
-        if len(prefix) < 2 and not prefix[0].startswith(PLACEHOLDER_OPEN):
-            continue
-        idx = _find_subseq_closest(atoms, prefix, min_pos, preferred)
-        if idx is not None:
-            return idx
-    return None
+        return None, 0
+    matches = _find_subseq_matches(atoms, after_atoms, min_pos)
+    if matches:
+        return _closest_match(matches, preferred), len(matches)
+    if after_atoms[0].startswith(PLACEHOLDER_OPEN):
+        token = [after_atoms[0]]
+        matches = _find_subseq_matches(atoms, token, min_pos)
+        if matches:
+            return _closest_match(matches, preferred), len(matches)
+    return None, 0
 
 
 def _place_anchors(host_items: List[Tuple[str, Any]],
                    anchors: List[Dict[str, Any]]) -> List[Tuple[str, Any]]:
-    """Splice comment/PI anchors back into a host item list at their mixed-content boundaries."""
+    """Splice comment/PI anchors back into a host item list at unambiguous boundaries.
+
+    Preserves open vs close placeholder direction (``⟦n⟧`` vs ``⟦/n⟧``) so
+    comments immediately before closing native codes (``ex``/``ept``) stay in
+    place.  Refuses with :class:`XliffStructureError` when an anchor's position
+    cannot be determined unambiguously after editing rather than shifting it.
+    """
     atoms = [
-        item[1] if item[0] == "char" else f"⟦{item[2]}⟧"
+        item[1] if item[0] == "char"
+        else (f"⟦/{item[2]}⟧" if item[0] == "close" else f"⟦{item[2]}⟧")
         for item in host_items
     ]
     placements: List[Tuple[int, str]] = []
@@ -1162,28 +1162,44 @@ def _place_anchors(host_items: List[Tuple[str, Any]],
         at_end = bool(anchor.get("at_end"))
         pos: Optional[int] = None
         if before_atoms and after_atoms:
-            joined = _find_subseq_closest(
-                atoms, before_atoms + after_atoms, min_pos,
-                max(min_pos, offset - len(before_atoms)),
-            )
-            if joined is not None:
-                pos = joined + len(before_atoms)
+            joined = _find_subseq_matches(atoms, before_atoms + after_atoms, min_pos)
+            if len(joined) == 1:
+                pos = joined[0] + len(before_atoms)
         if pos is None:
             if not before_atoms and offset == 0:
                 pos = min_pos
             elif not after_atoms and at_end:
                 pos = len(atoms)
             else:
-                cand_before = _match_before_end(atoms, before_atoms, min_pos, offset)
-                cand_after = _match_after_start(atoms, after_atoms, min_pos, offset)
+                cand_before, count_before = _match_before_end(
+                    atoms, before_atoms, min_pos, offset)
+                cand_after, count_after = _match_after_start(
+                    atoms, after_atoms, min_pos, offset)
                 if cand_before is not None and cand_after is not None:
-                    pos = cand_after if abs(cand_after - offset) <= abs(cand_before - offset) else cand_before
-                elif cand_after is not None:
+                    if cand_before > cand_after:
+                        raise XliffStructureError(
+                            "编辑后译文文本重排，无法无歧义保留 XML 注释/处理指令位置，已拒绝写回。")
+                    if cand_before == cand_after:
+                        pos = cand_after
+                    elif count_before == 1 and count_after > 1:
+                        pos = cand_before
+                    elif count_after == 1 and count_before > 1:
+                        pos = cand_after
+                    elif count_before == 1 and count_after == 1:
+                        pos = (cand_after
+                               if abs(cand_after - offset) <= abs(cand_before - offset)
+                               else cand_before)
+                    else:
+                        raise XliffStructureError(
+                            "编辑后译文出现多处重复片段，无法无歧义保留 XML 注释/处理指令位置，已拒绝写回。")
+                elif cand_after is not None and count_after == 1:
                     pos = cand_after
-                elif cand_before is not None:
+                elif cand_before is not None and count_before == 1:
                     pos = cand_before
                 else:
-                    pos = max(min_pos, min(offset, len(atoms)))
+                    raise XliffStructureError(
+                        "编辑后译文无法无歧义保留 XML 注释/处理指令位置（边界已改写或重复），"
+                        "已拒绝写回以防注释移位。")
         min_pos = pos
         placements.append((pos, str(anchor.get("xml") or "")))
 
@@ -1676,8 +1692,8 @@ def _align_children(children_a: List[LET._Element],
 
 def _compare_document_siblings(tree_a, tree_b,
                                diffs: List[Dict[str, Any]]) -> None:
-    """Compare comments/PIs outside the root element (prolog and epilog)."""
-    def siblings(tree):
+    """Compare comments/PIs outside the root element (prolog and epilog separately)."""
+    def split_siblings(tree):
         root = tree.getroot()
         pre: List[LET._Element] = []
         node = root.getprevious()
@@ -1685,24 +1701,30 @@ def _compare_document_siblings(tree_a, tree_b,
             pre.append(node)
             node = node.getprevious()
         pre.reverse()
+        post: List[LET._Element] = []
         node = root.getnext()
         while node is not None:
-            pre.append(node)
+            post.append(node)
             node = node.getnext()
-        return pre
+        return pre, post
 
-    for index, (left, right) in enumerate(zip_longest(siblings(tree_a),
-                                                      siblings(tree_b))):
-        path = f"document/#{index}"
-        if left is None or right is None:
-            present = left if left is not None else right
-            diffs.append({"path": path,
-                          "kind": "removed" if left is not None else "added",
-                          "detail": _serialize(present), "inside_target": False})
-        elif _serialize(left) != _serialize(right):
-            diffs.append({"path": path, "kind": "document",
-                          "detail": f"{_serialize(left)[:60]} → {_serialize(right)[:60]}",
-                          "inside_target": False})
+    pre_a, post_a = split_siblings(tree_a)
+    pre_b, post_b = split_siblings(tree_b)
+    for section, nodes_a, nodes_b in (
+        ("prolog", pre_a, pre_b),
+        ("epilog", post_a, post_b),
+    ):
+        for index, (left, right) in enumerate(zip_longest(nodes_a, nodes_b)):
+            path = f"document/{section}#{index}"
+            if left is None or right is None:
+                present = left if left is not None else right
+                diffs.append({"path": path,
+                              "kind": "removed" if left is not None else "added",
+                              "detail": _serialize(present), "inside_target": False})
+            elif _serialize(left) != _serialize(right):
+                diffs.append({"path": path, "kind": "document",
+                              "detail": f"{_serialize(left)[:60]} → {_serialize(right)[:60]}",
+                              "inside_target": False})
 
 
 def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],

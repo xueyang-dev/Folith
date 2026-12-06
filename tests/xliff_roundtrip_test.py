@@ -794,3 +794,70 @@ def test_verify_roundtrip_xliff_is_linear_on_large_segmented_and_flat_docs():
     flat_elapsed = time.perf_counter() - started
     assert flat_verdict["ok"]
     assert flat_elapsed < 2.5, f"10k flat verify took {flat_elapsed:.2f}s"
+
+
+# ---------------------------------------------------------------------------
+# CX-120: closing-code boundary direction, ambiguous comment refusal, prolog/epilog
+# ---------------------------------------------------------------------------
+
+def test_comment_before_closing_native_code_inside_g_matches_c14n():
+    import lxml.etree as LET
+
+    source = _xliff12(
+        '<trans-unit id="u1">'
+        '<source><g id="1"><bx id="x" rid="r1"/>Old<ex id="y" rid="r1"/> next</g></source>'
+        '<target state="translated"><g id="1"><bx id="x" rid="r1"/>Vieux'
+        '<!--stays before close--><ex id="y" rid="r1"/> suite</g></target>'
+        '</trans-unit>')
+    expected = _xliff12(
+        '<trans-unit id="u1">'
+        '<source><g id="1"><bx id="x" rid="r1"/>Old<ex id="y" rid="r1"/> next</g></source>'
+        '<target state="translated"><g id="1"><bx id="x" rid="r1"/>Une expression'
+        '<!--stays before close--><ex id="y" rid="r1"/> suite</g></target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+    edited = units[0].to_dict()
+    edited["target"] = "⟦1⟧⟦2⟧Une expression⟦/2⟧ suite⟦/1⟧"
+    output, _ = write_roundtrip_xliff(source, [edited])
+    c14n_actual = LET.tostring(LET.fromstring(output), method="c14n", with_comments=True)
+    c14n_expected = LET.tostring(LET.fromstring(expected), method="c14n", with_comments=True)
+    assert c14n_actual == c14n_expected
+
+
+def test_ambiguous_comment_placement_is_rejected_without_shifting():
+    source = _xliff12(
+        '<trans-unit id="u1">'
+        '<source>Before and after</source>'
+        '<target state="translated">Avant<!--keep here-->Après</target>'
+        '</trans-unit>')
+    units, _ = extract_xliff_units(source)
+
+    for bad_target in (
+        "Complètement différent",
+        "Devant Après Après",
+        "Après Avant",
+    ):
+        edited = units[0].to_dict()
+        edited["target"] = bad_target
+        with pytest.raises(XliffStructureError):
+            write_roundtrip_xliff(source, [edited])
+
+
+def test_document_prolog_and_epilog_comments_are_compared_separately():
+    a = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<!--doc-comment-->\n'
+        f'<xliff {NS12} version="1.2">'
+        '<file original="d"><body><trans-unit id="1"><source>A</source></trans-unit></body></file>'
+        '</xliff>\n'
+    ).encode("utf-8")
+    b = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<xliff {NS12} version="1.2">'
+        '<file original="d"><body><trans-unit id="1"><source>A</source></trans-unit></body></file>'
+        '</xliff>\n'
+        '<!--doc-comment-->\n'
+    ).encode("utf-8")
+    verdict = verify_roundtrip_xliff(a, b)
+    assert not verdict["ok"]
+    assert len(verdict["unexpected"]) == 2
