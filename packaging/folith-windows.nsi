@@ -53,7 +53,10 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "${APP_VERSION}.0"
+!ifndef VI_VERSION
+  !define VI_VERSION "${APP_VERSION}.0"
+!endif
+VIProductVersion "${VI_VERSION}"
 VIAddVersionKey /LANG=0 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=0 "FileDescription" "${APP_NAME_CN} Setup"
