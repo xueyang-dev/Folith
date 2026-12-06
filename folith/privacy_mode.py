@@ -23,7 +23,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import ipaddress
 import json
+import os
 from pathlib import Path
+import ssl
 import threading
 from typing import Any, Mapping
 import urllib.request
@@ -85,6 +87,8 @@ _STATE_LOCK = threading.RLock()
 _OVERRIDE: bool | None = None
 _CACHE: dict[str, Any] = {"key": None, "mode": (False, "")}
 _MODEL_REQUEST_JOB: ContextVar[str | None] = ContextVar("privacy_model_request_job", default=None)
+_URLLIB_SSL_LOCK = threading.Lock()
+_URLLIB_SSL_CONTEXT: ssl.SSLContext | None = None
 
 # Per-job live audit accumulator flushed into state.json on checkpoints/completion.
 _JOB_AUDIT_LOCK = threading.RLock()
@@ -332,6 +336,34 @@ def guarded_httpx_get(url: str, *, purpose: str = "network", **kwargs) -> httpx.
         return client.get(url, **kwargs)
 
 
+def _build_urllib_ssl_context() -> ssl.SSLContext:
+    """Build an SSLContext backed by certifi's CA bundle when available."""
+    try:
+        import certifi
+
+        cafile = certifi.where()
+    except Exception:
+        cafile = ""
+    if cafile and os.path.isfile(cafile):
+        try:
+            return ssl.create_default_context(cafile=cafile)
+        except Exception:
+            pass
+    return ssl.create_default_context()
+
+
+def default_ssl_context() -> ssl.SSLContext:
+    """Return the cached default SSLContext for urllib egress (built once)."""
+    global _URLLIB_SSL_CONTEXT
+    ctx = _URLLIB_SSL_CONTEXT
+    if ctx is not None:
+        return ctx
+    with _URLLIB_SSL_LOCK:
+        if _URLLIB_SSL_CONTEXT is None:
+            _URLLIB_SSL_CONTEXT = _build_urllib_ssl_context()
+        return _URLLIB_SSL_CONTEXT
+
+
 def guarded_urlopen(request_or_url: Any, *, purpose: str = "network",
                     opener=None, timeout: float | None = None):
     """Shared guarded ``urllib.request.urlopen`` egress."""
@@ -340,10 +372,14 @@ def guarded_urlopen(request_or_url: Any, *, purpose: str = "network",
     else:
         target_url = str(request_or_url or "")
     guard_url(target_url, purpose=purpose)
-    fn = opener or urllib.request.urlopen
+    if opener is not None:
+        if timeout is None:
+            return opener(request_or_url)
+        return opener(request_or_url, timeout=timeout)
+    ctx = default_ssl_context()
     if timeout is None:
-        return fn(request_or_url)
-    return fn(request_or_url, timeout=timeout)
+        return urllib.request.urlopen(request_or_url, context=ctx)
+    return urllib.request.urlopen(request_or_url, timeout=timeout, context=ctx)
 
 
 def is_privacy_blocked_error(exc: BaseException | None) -> PrivacyModeBlockedError | None:
