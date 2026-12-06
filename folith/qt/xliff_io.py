@@ -29,7 +29,8 @@ def bilingual_filter() -> str:
     return i18n.tr("双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual)
 
 
-def import_file(path: str, *, project_id: str | None = None) -> dict:
+def import_file(path: str, *, project_id: str | None = None,
+                roundtrip: bool | None = None) -> dict:
     source = Path(path).expanduser()
     if source.stat().st_size > adapter.MAX_SOURCE_BYTES:
         raise ValueError("双语文件超过大小限制。")
@@ -37,7 +38,10 @@ def import_file(path: str, *, project_id: str | None = None) -> dict:
         payload = stream.read(adapter.MAX_SOURCE_BYTES + 1)
     if len(payload) > adapter.MAX_SOURCE_BYTES:
         raise ValueError("双语文件超过大小限制。")
-    return adapter.core.import_xliff_task(source.name, payload, project_id=project_id)
+    if roundtrip is None:
+        return adapter.core.import_xliff_task(source.name, payload, project_id=project_id)
+    return adapter.core.import_xliff_task(
+        source.name, payload, project_id=project_id, roundtrip=roundtrip)
 
 
 def import_files(paths: list[str], *, project_id: str | None = None) -> list[dict]:

@@ -1,0 +1,327 @@
+"""Runtime wiring between ``xliff_roundtrip`` (slice 1 of #144) and task IO.
+
+Kept separate from ``core.py`` so adding round-trip import/export/verification
+for ``.xlf`` / ``.xliff`` files reduces ``core.py`` line count instead of
+growing it. Calls back into ``core`` via late-bound lookup so existing test
+monkeypatches on ``core.OUTPUT_DIR``, ``core._atomic_file``, ``core.os`` and
+the task store continue to apply cleanly.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from folith import interop
+from folith.interop import xliff_roundtrip as _rt
+
+_ROUNDTRIP_HINT_MARKERS = (
+    b"<seg-source",
+    b"<bpt",
+    b"<ept",
+    b"<bx",
+    b"<ex",
+    b"<g ",
+    b"<g>",
+)
+
+
+def _use_roundtrip_import(
+    dialect: str,
+    payload: bytes,
+    pairs: List[Dict[str, Any]],
+    *,
+    roundtrip: Optional[bool],
+) -> bool:
+    if dialect != "xliff12":
+        return False
+    if roundtrip is False:
+        return False
+    if roundtrip is True:
+        return True
+    if any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs):
+        return False
+    return any(marker in payload for marker in _ROUNDTRIP_HINT_MARKERS)
+
+
+def _roundtrip_pairs(
+    payload: bytes,
+    document: Any,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    units, manifest = _rt.extract_xliff_units(payload)
+    units_by_id = {unit.external_id: unit for unit in document.units}
+    pairs: List[Dict[str, Any]] = []
+    source_hash = manifest["source_hash"]
+    for unit in units:
+        if not unit.source_plain.strip():
+            continue
+        anchor = unit.source_anchor
+        unit_id = str(anchor.get("unit_id") or "")
+        doc_unit = None
+        for candidate in units_by_id.values():
+            if candidate.unit_id == unit_id and (
+                not anchor.get("file_key")
+                or candidate.file_scope == anchor.get("file_key")
+            ):
+                doc_unit = candidate
+                break
+        doc_locked = bool(doc_unit is not None and getattr(doc_unit, "locked", False))
+        locked = bool(unit.locked or doc_locked)
+        comment_locked = bool(unit.target_anchors)
+        readonly = locked or comment_locked
+        pair: Dict[str, Any] = {
+            "source": unit.source,
+            "target": unit.target,
+            "xliff_instance_id": unit.instance_id,
+            "xliff_source_hash": source_hash,
+            "external_segment": {
+                "external_id": unit.instance_id,
+                "file_key": str(anchor.get("file_key") or ""),
+                "unit_id": unit_id,
+                "seg": anchor.get("seg"),
+                "kind": str(anchor.get("kind") or "trans-unit"),
+            },
+            "reviewed": bool(unit.reviewed),
+            "readonly": readonly,
+        }
+        if locked:
+            pair["readonly_reason"] = "locked"
+        elif comment_locked:
+            pair["readonly_reason"] = "comment_or_pi_in_target"
+        pairs.append(pair)
+    return pairs, manifest
+
+
+def import_xliff_task(
+    filename: str,
+    file_bytes: bytes,
+    *,
+    project_id: Optional[str] = None,
+    target_lang: Optional[str] = None,
+    roundtrip: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Import XLIFF bytes into a task, using ``xliff_roundtrip`` for ``.xlf``/``.xliff``."""
+    import core as _c
+
+    name = Path(str(filename or "")).name
+    if not name or not isinstance(file_bytes, (bytes, bytearray)) or not file_bytes:
+        raise ValueError("XLIFF 文件名或内容为空。")
+    payload = bytes(file_bytes)
+    dialect, document, projection, ledger, pairs = _c._xliff_parse_projection(name, payload)
+    source_lang, target_lang = _c._xliff_languages(document, target_lang)
+    resolved_project, _ = _c.task_project_id_for_new_job(project_id)
+    job_id = _c.resolve_task_id(
+        payload, project_id=resolved_project, target_lang=target_lang,
+        source_lang=source_lang,
+    )
+    digest = hashlib.sha256(payload).hexdigest()
+    report = projection.report.to_json()
+    excluded = list(projection.excluded)
+    xliff_meta: Dict[str, Any] = {
+        "version": 1,
+        "dialect": dialect,
+        "source_sha256": digest,
+        "report": report,
+        "excluded": excluded,
+        "ledger": ledger.to_json(),
+    }
+
+    if _use_roundtrip_import(dialect, payload, pairs, roundtrip=roundtrip):
+        try:
+            pairs, manifest = _roundtrip_pairs(payload, document)
+        except _rt.XliffRoundtripError as exc:
+            raise ValueError(str(exc)) from exc
+        xliff_meta["roundtrip"] = True
+        xliff_meta["engine"] = "xliff_roundtrip"
+        xliff_meta["contract"] = _rt.CONTRACT_VERSION
+        xliff_meta["source_hash"] = manifest["source_hash"]
+
+    with _c.job_state_mutation_lock(job_id):
+        existing = _c.load_job_state(job_id)
+        if existing is not None:
+            metadata = existing.get("xliff") or {}
+            if metadata.get("source_sha256") != digest or metadata.get("dialect") != dialect:
+                raise ValueError("已有任务与此 XLIFF 文件或方言不一致，无法安全复用。")
+            raw = _c.load_source(job_id)
+            if raw is None or hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("任务内原始 XLIFF 文件缺失或已损坏。")
+            return {
+                "job_id": job_id,
+                "filename": existing.get("filename", name),
+                "dialect": dialect,
+                "roundtrip": bool(metadata.get("roundtrip")),
+                "report": metadata.get("report", {}),
+                "excluded": metadata.get("excluded", []),
+                "created": False,
+            }
+        destination = _c.job_dir(job_id)
+        if destination.exists():
+            raise FileExistsError(f"任务目录已存在但状态不可读取：{destination}")
+        state = _c.new_job_state(name)
+        state.update(
+            project_id=resolved_project,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            pairs=pairs,
+            paras=[pair["source"] for pair in pairs],
+            p1_done=True,
+            snapshot_revision=1,
+            xliff=xliff_meta,
+        )
+        _c.assign_missing_segment_uids(state, job_id=job_id)
+        # Stage as a sibling on the same filesystem: readers cannot see state.json
+        # without source.bin. No existing task is ever removed on failure.
+        _c.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".folith-xliff-", dir=_c.OUTPUT_DIR.parent))
+        try:
+            (staging / "source.bin").write_bytes(payload)
+            (staging / "state.json").write_bytes(_c._job_repo.encode_state_bytes(state))
+            _c.os.rename(staging, destination)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+    return {
+        "job_id": job_id,
+        "filename": name,
+        "dialect": dialect,
+        "roundtrip": bool(xliff_meta.get("roundtrip")),
+        "report": report,
+        "excluded": excluded,
+        "created": True,
+    }
+
+
+def _export_roundtrip(
+    payload: bytes,
+    document: Any,
+    state: Dict[str, Any],
+) -> Tuple[bytes, int, Dict[str, Any], Dict[str, Any]]:
+    pairs = state.get("pairs")
+    expected_pairs, _manifest = _roundtrip_pairs(payload, document)
+    if not isinstance(pairs, list) or len(pairs) != len(expected_pairs):
+        raise ValueError("段落数量已变，无法安全映射 XLIFF 单元。")
+    for pair, original in zip(pairs, expected_pairs):
+        if (
+            not isinstance(pair, dict)
+            or pair.get("xliff_instance_id") != original.get("xliff_instance_id")
+            or pair.get("source") != original.get("source")
+        ):
+            raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
+        if original.get("readonly") and pair.get("target") != original.get("target"):
+            raise ValueError(
+                f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
+            )
+    try:
+        output_bytes, report = _rt.write_roundtrip_xliff(payload, state)
+    except _rt.XliffRoundtripError as exc:
+        raise ValueError(str(exc)) from exc
+    verification = _rt.verify_roundtrip_xliff(payload, output_bytes, report=report)
+    if not verification["ok"]:
+        raise ValueError(
+            f"XLIFF 导出保全校验失败：{verification['unexpected'][:1]}"
+        )
+    return output_bytes, int(report.get("modified_units") or 0), report, verification
+
+
+def export_xliff_task(
+    job_id: str,
+    destination: str | os.PathLike[str],
+    *,
+    write_targets: bool = False,
+) -> Dict[str, Any]:
+    """Atomically export original bytes or verified XLIFF target changes."""
+    import core as _c
+
+    job_id = str(job_id or "")
+    if not job_id or Path(job_id).name != job_id or job_id in {".", ".."}:
+        raise ValueError("任务标识无效。")
+    output = Path(destination).expanduser()
+    resolved = output.resolve()
+    root = _c.OUTPUT_DIR.resolve()
+    if resolved == root or root in resolved.parents:
+        raise ValueError("不能导出到 Folith 内部任务目录。")
+    # A hard link to an internal source must not become an overwrite path.
+    if output.exists():
+        for item in _c.OUTPUT_DIR.iterdir() if _c.OUTPUT_DIR.is_dir() else ():
+            original = item / "source.bin"
+            if original.is_file() and os.path.samefile(output, original):
+                raise ValueError("导出目标指向内部原始文件。")
+    verification: Optional[Dict[str, Any]] = None
+    roundtrip_report: Optional[Dict[str, Any]] = None
+    with _c.job_state_mutation_lock(job_id):
+        state = _c.load_job_state(job_id)
+        if state is None:
+            raise ValueError(f"找不到任务 {job_id}")
+        meta = state.get("xliff")
+        if not isinstance(meta, dict) or meta.get("version") != 1:
+            raise ValueError("任务不是可导出的 XLIFF 任务。")
+        payload = _c.load_source(job_id)
+        if payload is None or hashlib.sha256(payload).hexdigest() != meta.get("source_sha256"):
+            raise ValueError("任务内原始 XLIFF 文件缺失或已损坏。")
+        dialect, document, _, _, original_pairs = _c._xliff_parse_projection(
+            state.get("filename", ""), payload)
+        if dialect != meta.get("dialect"):
+            raise ValueError("任务方言与原始文件不一致。")
+        changed = 0
+        result = payload
+        if write_targets:
+            if dialect != "xliff12":
+                raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
+            if meta.get("roundtrip"):
+                result, changed, roundtrip_report, verification = _export_roundtrip(
+                    payload, document, state,
+                )
+            else:
+                pairs = state.get("pairs")
+                if not isinstance(pairs, list) or len(pairs) != len(original_pairs):
+                    raise ValueError("段落数量已变，无法安全映射 XLIFF 单元。")
+                for pair, original in zip(pairs, original_pairs):
+                    if (
+                        not isinstance(pair, dict)
+                        or pair.get("external_segment") != original.get("external_segment")
+                        or pair.get("source") != original.get("source")
+                    ):
+                        raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
+                    if original.get("readonly") and pair.get("target") != original.get("target"):
+                        raise ValueError(
+                            f"锁定段 {original['external_segment']['external_id']} 的译文已变，不能写回。"
+                        )
+                plan = interop.plan_export(document, pairs)
+                plan.raise_for_refusals()
+                _c._xliff_refuse_stale_status(document, plan.changed_ids)
+                result = interop.apply_plan(document, plan)
+                kernel_check = interop.verify_export(document, result)
+                if not kernel_check["ok"]:
+                    raise ValueError(
+                        f"XLIFF 导出保全校验失败：{kernel_check['first_difference'] or kernel_check['unexplained']}"
+                    )
+                verification = _rt.verify_roundtrip_xliff(payload, result)
+                if not verification["ok"]:
+                    raise ValueError(
+                        f"XLIFF 导出保全校验失败：{verification['unexpected'][:1]}"
+                    )
+                changed = len(plan.changed_ids)
+    # A same-directory temporary file plus replace leaves an existing destination
+    # untouched if planning, writing or replacement fails.
+    fd, temporary = tempfile.mkstemp(prefix=".folith-xliff-", suffix=".tmp", dir=output.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(result)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _c._atomic_file.replace_file(Path(temporary), output)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    response: Dict[str, Any] = {
+        "path": str(output),
+        "dialect": dialect,
+        "changed_count": changed,
+    }
+    if verification is not None:
+        response["verification"] = verification
+    if roundtrip_report is not None:
+        response["report"] = roundtrip_report
+    return response

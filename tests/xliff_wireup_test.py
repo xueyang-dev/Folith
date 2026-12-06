@@ -1,0 +1,133 @@
+"""Integration tests for slice 2 of #144: wiring xliff_roundtrip into .xlf/.xliff IO."""
+from __future__ import annotations
+
+import pytest
+
+import core
+from folith.interop.xliff_roundtrip import verify_roundtrip_xliff
+from folith.qt import xliff_io
+
+SYNTHETIC_XLIFF = b'''<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:ext="urn:example:ext">
+  <file original="chapter1.xml" source-language="en" target-language="zh-CN" datatype="xml">
+    <body>
+      <trans-unit id="u1" ext:keep="yes">
+        <source><g id="1">Bold</g> start. <bx id="2" rid="r2"/>Inner<ex id="2" rid="r2"/>.</source>
+        <seg-source><mrk mtype="seg" mid="1"><g id="1">Bold</g> start.</mrk><mrk mtype="seg" mid="2"><bx id="2" rid="r2"/>Inner<ex id="2" rid="r2"/>.</mrk></seg-source>
+        <target><mrk mtype="seg" mid="1"><g id="1">Old1</g></mrk><mrk mtype="seg" mid="2"><bx id="2" rid="r2"/>Old2<ex id="2" rid="r2"/></mrk></target>
+        <note>Translator note</note>
+      </trans-unit>
+      <trans-unit id="u2">
+        <source>Keep <bpt id="1">&lt;b&gt;</bpt>term<ept id="1">&lt;/b&gt;</ept></source>
+        <target>Old <bpt id="1">&lt;b&gt;</bpt>term<ept id="1">&lt;/b&gt;</ept></target>
+      </trans-unit>
+      <trans-unit id="u3" translate="no">
+        <source>Do not edit</source>
+        <target>Do not edit</target>
+      </trans-unit>
+      <trans-unit id="u4">
+        <source>Commented target</source>
+        <target>Alpha<!-- keep -->Omega</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>
+'''
+
+
+@pytest.fixture
+def outputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    return core.OUTPUT_DIR
+
+
+def test_xliff_io_roundtrip_open_edit_export_verify(outputs, tmp_path):
+    src_path = tmp_path / "synthetic.xliff"
+    src_path.write_bytes(SYNTHETIC_XLIFF)
+
+    imported = xliff_io.import_file(str(src_path))
+    assert imported["created"] is True
+    assert imported["dialect"] == "xliff12"
+    assert imported["roundtrip"] is True
+
+    job_id = imported["job_id"]
+    state = core.load_job_state(job_id)
+    pairs = state["pairs"]
+    assert len(pairs) == 5
+    assert pairs[0]["xliff_instance_id"] == "chapter1.xml::u1#1"
+    assert pairs[1]["xliff_instance_id"] == "chapter1.xml::u1#2"
+    assert pairs[2]["xliff_instance_id"] == "chapter1.xml::u2"
+    assert pairs[3]["readonly"] is True
+    assert pairs[4]["readonly"] is True
+    assert pairs[4]["readonly_reason"] == "comment_or_pi_in_target"
+
+    core.save_translation_edit(job_id, 0, "⟦1⟧加粗⟦/1⟧ 开头。")
+    core.save_translation_edit(job_id, 1, "⟦1⟧内部⟦/1⟧。")
+    core.save_translation_edit(job_id, 2, "保留 ⟦1⟧术语⟦/1⟧")
+    updated_state = core.load_job_state(job_id)
+    updated_state["pairs"][2]["reviewed"] = True
+    core.save_job_state(job_id, updated_state)
+
+    out_path = tmp_path / "exported.xliff"
+    exported = xliff_io.export_file(job_id, str(out_path), write_targets=True)
+    assert exported["dialect"] == "xliff12"
+    assert exported["changed_count"] == 3
+    assert exported["verification"]["ok"] is True
+    assert exported["verification"]["unexpected"] == []
+
+    out_bytes = out_path.read_bytes()
+    direct_check = verify_roundtrip_xliff(SYNTHETIC_XLIFF, out_bytes, report=exported["report"])
+    assert direct_check["ok"] is True
+    assert direct_check["unexpected"] == []
+    assert b"Alpha<!-- keep -->Omega" in out_bytes
+    assert b"<bpt" in out_bytes and b"<bx" in out_bytes and b"<ex" in out_bytes
+    assert b'approved="yes"' in out_bytes
+
+    delivered = tmp_path / "delivered.xlf"
+    deliver_res = core.deliver_xliff(job_id, delivered)
+    assert deliver_res["verification"]["ok"] is True
+    assert delivered.read_bytes() == out_bytes
+
+
+def test_explicit_roundtrip_creates_missing_target_and_blocks_bad_tags(outputs, tmp_path):
+    raw = b'''<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="plain.xml" source-language="en" target-language="zh-CN" datatype="plaintext">
+    <body>
+      <trans-unit id="1"><source>Hi <x id="1"/> there</source></trans-unit>
+    </body>
+  </file>
+</xliff>'''
+    src = tmp_path / "plain.xlf"
+    src.write_bytes(raw)
+    imported = xliff_io.import_file(str(src), roundtrip=True)
+    assert imported["roundtrip"] is True
+    job_id = imported["job_id"]
+
+    # Tag QA failure refuses overwrite.
+    core.save_translation_edit(job_id, 0, "没有占位符")
+    out = tmp_path / "out.xlf"
+    out.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="占位符"):
+        xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert out.read_bytes() == b"keep"
+
+    core.save_translation_edit(job_id, 0, "嗨 ⟦1⟧ 那里")
+    res = xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert res["verification"]["ok"] is True
+    assert b"<target>" in out.read_bytes()
+
+
+def test_roundtrip_refuses_tampering_with_readonly_segment(outputs, tmp_path):
+    src = tmp_path / "locked.xliff"
+    src.write_bytes(SYNTHETIC_XLIFF)
+    job_id = xliff_io.import_file(str(src))["job_id"]
+    state = core.load_job_state(job_id)
+    state["pairs"][4]["target"] = "Alpha modified"
+    core.save_job_state(job_id, state)
+
+    out = tmp_path / "out.xliff"
+    out.write_bytes(b"existing")
+    with pytest.raises(ValueError, match="锁定段"):
+        core.export_xliff_task(job_id, out, write_targets=True)
+    assert out.read_bytes() == b"existing"
