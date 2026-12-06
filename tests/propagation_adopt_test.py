@@ -400,3 +400,50 @@ def test_retention_limit_300_preserves_skipped_segment_oldest_stale_and_pending(
     assert after["pairs"][1]["target"] == "旧1"
     assert after["pairs"][2]["target"] == "新译文"
     assert _candidates_for(after, "s1") == before_s1
+
+
+def test_save_failure_preserves_staged_annotation_files_and_clears_after_success(tmp_path, monkeypatch):
+    """CX-124: OSError on single snapshot save must preserve staged annotation file 0.json."""
+    from folith.annotation_staging import STAGING_DIR_NAME, save_staged_annotation
+    import core
+
+    pairs = [
+        {"source": "Same", "target": "源译", "segment_uid": "s0"},
+        {"source": "Same", "target": "旧一", "segment_uid": "s1"},
+    ]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    state["annotations_done"] = True
+    state["annotations_done_offset"] = 2
+    state["annotation_batches"] = {"0": {"status": "done", "segment_count": 2}}
+    core.save_job_state(job, state)
+
+    ok = save_staged_annotation(
+        job, 0, 0, [{"segment_index": 0, "notes": []}], "fp-0",
+    )
+    assert ok is True
+    staged_file = core.job_dir(job) / STAGING_DIR_NAME / "0.json"
+    assert staged_file.is_file()
+    staged_bytes = staged_file.read_bytes()
+    before_state = core.load_job_state(job)
+    real_save = core.save_job_state
+
+    def fail_save(*_args, **_kwargs):
+        raise OSError("disk write failure")
+
+    monkeypatch.setattr(core, "save_job_state", fail_save)
+    with pytest.raises(OSError, match="disk write failure"):
+        adopt_identical_source_exclusive(
+            job, "Same", "新译", current_index=0, confirmed_uids=["s1"])
+
+    assert core.load_job_state(job) == before_state
+    assert staged_file.is_file()
+    assert staged_file.read_bytes() == staged_bytes
+
+    # Once snapshot save succeeds, the invalidated staged annotation is cleaned up.
+    monkeypatch.setattr(core, "save_job_state", real_save)
+    result = adopt_identical_source_exclusive(
+        job, "Same", "新译", current_index=0, confirmed_uids=["s1"])
+    assert result["changed"] == 1
+    assert core.load_job_state(job)["pairs"][1]["target"] == "新译"
+    assert not staged_file.exists()

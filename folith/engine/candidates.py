@@ -339,7 +339,8 @@ def _conflict_reason(code: str, record: Mapping[str, Any]) -> str:
 
 def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
                actor: str, note: str, allow_protected: bool,
-               record_type: str = "") -> tuple[Dict[str, Any], bool]:
+               record_type: str = "",
+               deferred_staged_offsets: Optional[List[int]] = None) -> tuple[Dict[str, Any], bool]:
     """Adopt one candidate against ``state``; return ``(result, state_changed)``.
 
     Callers own the lock and the save.  Splitting this out is what lets a batch
@@ -479,13 +480,19 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
     # One canonical CURRENT_TRANSLATION mutation: the existing entry point
     # revokes stale review/TM trust, propagates dependency staleness and resets
     # the mutable delivery approval.  Adoption does not invent a second path.
+    truth_kwargs: Dict[str, Any] = {
+        "actor": actor,
+        "action": "translation_candidate_adopted",
+    }
+    if deferred_staged_offsets is not None:
+        truth_kwargs["deferred_staged_offsets"] = deferred_staged_offsets
     _c._mark_translation_truth_changed(
         job_id, state, [index],
         "采用翻译候选改变 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
         # The truth-change log names the document-level change; the candidate's
         # own decision entry below names the suggestion that was chosen.  Two
         # subjects, two actions -- never one record pretending to be both.
-        actor=actor, action="translation_candidate_adopted")
+        **truth_kwargs)
     _c._recheck_delivery_invariants_for_segments(state, [index], actor=actor)
 
     new_revision = int((state.get("translation_truth") or {}).get("version") or revision + 1)
@@ -546,6 +553,7 @@ def _adopt_batch_in_state(
     note: str = "",
     allow_protected: bool = False,
     record_type: str = "",
+    deferred_staged_offsets: Optional[List[int]] = None,
 ) -> tuple[Dict[str, Any], bool]:
     """Apply ``adopt_translation_candidates`` in memory; return ``(result, dirty)``."""
     results: List[Dict[str, Any]] = []
@@ -569,7 +577,8 @@ def _adopt_batch_in_state(
         result, item_dirty = _adopt_one(state, job_id, candidate_id,
                                         actor=actor, note=note,
                                         allow_protected=allow_protected,
-                                        record_type=record_type)
+                                        record_type=record_type,
+                                        deferred_staged_offsets=deferred_staged_offsets)
         dirty = dirty or item_dirty
         results.append({"candidate_id": candidate_id,
                         "committed": bool(result.get("committed")),
@@ -666,12 +675,19 @@ def commit_and_adopt_in_state(
             "rejected": rejected,
             "state": state,
         }
+    deferred_offsets: List[int] = []
     adopted, dirty = _adopt_batch_in_state(
         working, job_id, created_ids,
         actor=actor, allow_protected=allow_protected,
+        deferred_staged_offsets=deferred_offsets,
     )
     if dirty:
         _c.save_job_state(job_id, working)
+        if deferred_offsets:
+            from folith.annotation_staging import clear_staged_annotation
+
+            for offset in sorted(set(deferred_offsets)):
+                clear_staged_annotation(job_id, offset)
     elif not adopted["committed"]:
         return {
             "staged": 0,
