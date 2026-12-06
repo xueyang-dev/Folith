@@ -81,15 +81,18 @@ def disabled() -> bool:
 
 
 def scripted_entry(kind: str = "") -> None:
-    """Mark this process as a scripted entry (smoke/startup/selftest/soak/probe).
+    """Only switch OFF the launch update check for a scripted entry.
 
-    Forces both markers so an inherited ``FOLITH_DISABLE_UPDATE_CHECK=0`` cannot
-    re-enable the launch check.  ``kind`` is documentation only.
+    CX-114: this helper expresses exactly one thing — "do not check for updates
+    at startup".  It must NOT touch ``FOLITH_QT_NONINTERACTIVE``,
+    ``FOLITH_SELFTEST`` or any dialog/automation marker: launchers own those and
+    some evidence scripts deliberately keep real modal interaction (e.g.
+    ``term_workflow_evidence.py`` clears the non-interactive flag to drive
+    dialogs).  Forcing the update-disable flag is enough — ``requested()`` is
+    read first in :func:`disabled`, so an inherited ``=0`` cannot re-enable it.
+    ``kind`` is documentation only.
     """
-    os.environ[NONINTERACTIVE_ENV] = "1"
     os.environ[DISABLE_ENV] = "1"
-    if kind == "selftest":
-        os.environ["FOLITH_SELFTEST"] = "1"
 
 
 def _notice(window: Any) -> update_notice.UpdateNotice:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -396,3 +397,67 @@ def test_every_scripted_entry_context_makes_zero_update_requests(
     assert runner.labels == [], entry
     assert window.home.update_pill.isHidden(), entry
     assert not (tmp_path / "updates" / "update-notice.json").exists(), entry
+
+
+# ---------------------------------------------------------------------------
+# CX-114: the update marker must not touch dialog/automation markers
+# ---------------------------------------------------------------------------
+def test_scripted_entry_only_disables_updates_and_leaves_dialog_markers_alone(
+        tmp_path, monkeypatch):
+    """scripted_entry expresses only 'no startup update', nothing else."""
+    from folith.qt import update_check
+
+    for name in (update_check.NONINTERACTIVE_ENV, "FOLITH_SELFTEST",
+                 "FOLITH_EXIT_FORCE_PROMPT", update_check.DISABLE_ENV):
+        monkeypatch.delenv(name, raising=False)
+    # The evidence script deliberately clears these to drive real dialogs.
+    monkeypatch.setenv("FOLITH_UI_LANGUAGE", "zh-CN")
+    update_check.scripted_entry("term_workflow_evidence")
+    assert os.environ.get(update_check.DISABLE_ENV) == "1"
+    assert os.environ.get(update_check.NONINTERACTIVE_ENV) is None
+    assert os.environ.get("FOLITH_SELFTEST") is None
+    assert os.environ.get("FOLITH_EXIT_FORCE_PROMPT") is None
+
+
+def test_term_workflow_evidence_keeps_real_dialogs_and_zero_update_requests(
+        tmp_path, monkeypatch):
+    """CX-114: inherited disable=0 must not re-enable updates nor skip dialogs.
+
+    The real script clears FOLITH_QT_NONINTERACTIVE to drive modal term
+    editing/preview/replace dialogs.  A previous scripted_entry() re-set it to 1,
+    which made window._automation() auto-answer everything and the 8 evidence
+    assertions fail.  Running the entry in-process with a stubbed update
+    transport and the inherited "0" must exit 0 with zero update calls.
+    """
+    import importlib.util
+
+    from folith.qt import update_check
+
+    monkeypatch.setenv(update_check.DISABLE_ENV, "0")
+    for name in (update_check.NONINTERACTIVE_ENV, "FOLITH_SELFTEST",
+                 "FOLITH_EXIT_FORCE_PROMPT"):
+        monkeypatch.delenv(name, raising=False)
+
+    calls = []
+    monkeypatch.setattr("folith.qt.support.check_for_update",
+                        lambda *a, **k: calls.append(1) or {"state": "failed"})
+
+    script = ROOT / "scripts" / "term_workflow_evidence.py"
+    spec = importlib.util.spec_from_file_location("_term_workflow_evidence", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    out = tmp_path / "evidence"
+    work = tmp_path / "work"
+    monkeypatch.setattr(sys, "argv", [str(script), "--offscreen",
+                                     "--out", str(out), "--work", str(work)])
+    try:
+        code = module.main()
+    except SystemExit as exc:  # pragma: no cover - main() returns int
+        code = exc.code or 0
+    assert code == 0, "term workflow evidence must complete with real dialogs"
+    assert calls == [], "no startup update request on a scripted entry"
+    evidence = json.loads((out / "evidence.json").read_text(encoding="utf-8"))
+    assert evidence["verdict"] == "pass"
+    steps = [item for item in evidence["steps"] if isinstance(item, dict)]
+    assert len(steps) >= 8, "the dialog-driven steps must actually run"
