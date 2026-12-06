@@ -124,6 +124,8 @@ def main() -> int:
     os.environ["FOLITH_UI_LANGUAGE"] = "zh-CN"
     os.environ.pop("FOLITH_QT_NONINTERACTIVE", None)
     os.environ.pop("FOLITH_EXIT_FORCE_PROMPT", None)
+    from folith.qt import update_check
+    update_check.scripted_entry("term_workflow_evidence")
 
     from folith.qt import bootstrap
 

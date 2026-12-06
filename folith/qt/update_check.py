@@ -2,33 +2,94 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 from . import support, update_notice, update_pill
 
-#: Explicit off switch for frozen self-tests, soak loops and tests.
+#: Explicit off switch for scripted runs and soak loops.
 DISABLE_ENV = "FOLITH_DISABLE_UPDATE_CHECK"
+#: Any non-interactive launcher sets this; nobody is there to read a pill.
+NONINTERACTIVE_ENV = "FOLITH_QT_NONINTERACTIVE"
+
+#: Values that explicitly *allow* the check (needed for controlled tests).
+_ALLOW_TOKENS = {"0", "false", "no", "off"}
+#: Values that explicitly disable it; anything unrecognised also disables
+#: (fail-safe: a typo must not silently turn network access on).
+_DISABLE_TOKENS = {"1", "true", "yes", "on"}
+
+
+def requested() -> bool | None:
+    """Parse ``FOLITH_DISABLE_UPDATE_CHECK``.
+
+    * unset / empty  -> ``None`` (default: enabled in an interactive launch);
+    * ``0/false/no/off`` -> ``False`` (explicitly allowed);
+    * anything else   -> ``True`` (disabled; unknown values fail safe).
+    """
+    raw = os.environ.get(DISABLE_ENV)
+    if raw is None or not raw.strip():
+        return None
+    token = raw.strip().lower()
+    if token in _ALLOW_TOKENS:
+        return False
+    return True
+
+
+def scripted_context() -> bool:
+    """True for non-interactive entry points that can build a real window.
+
+    Covers ``--smoke`` / ``--selftest`` invocations of ``qt_client.py`` and the
+    repo scripts under ``scripts/`` (soak drivers, desktop/startup probes,
+    evidence generators).  Those may deliberately clear the non-interactive
+    marker (to drive native dialogs) or inherit ``FOLITH_DISABLE_UPDATE_CHECK=0``,
+    so a central check is the only reliable place.
+    """
+    if os.environ.get("FOLITH_SELFTEST"):
+        return True
+    if os.environ.get(NONINTERACTIVE_ENV):
+        return True
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return True
+    argv = list(getattr(sys, "argv", []) or [])
+    if not argv:
+        return False
+    flags = {str(arg).split("=", 1)[0] for arg in argv[1:]}
+    try:
+        entry = Path(argv[0]).resolve()
+    except (OSError, ValueError):
+        entry = Path(str(argv[0]))
+    if entry.parent.name in {"scripts", "tests"}:
+        return True
+    if entry.name in {"qt_client.py", "qt_client"} and flags & {"--smoke", "--selftest"}:
+        return True
+    return "pytest" in entry.name
 
 
 def disabled() -> bool:
-    """True when this process must not touch the network for updates.
+    """The single gate every entry consults: may this process check for updates?
 
-    * ``FOLITH_DISABLE_UPDATE_CHECK=1`` — launchers and soak loops set it;
-    * ``FOLITH_SELFTEST=1`` — the frozen Beta self-test flow;
-    * ``PYTEST_CURRENT_TEST`` — test processes never hit GitHub.
-
-    The startup check is a background convenience, so disabling it is silent:
-    no request, no cache write, no UI.
+    An explicit ``0/false`` allows the check only for interactive launches; a
+    scripted context always disables it.  This keeps smoke runs independent of
+    whatever disable value the caller happens to inherit.
     """
-    value = os.environ.get(DISABLE_ENV, "").strip().lower()
-    if value in {"1", "true", "yes", "on"}:
+    if requested() is True:
         return True
-    # Any non-interactive/scripted entry (soak preflight, desktop probes, smoke
-    # runs) has nobody to read the pill: never queue a public request there.
-    if os.environ.get("FOLITH_QT_NONINTERACTIVE"):
+    if scripted_context():
         return True
-    return bool(os.environ.get("FOLITH_SELFTEST")) or "PYTEST_CURRENT_TEST" in os.environ
+    return False
+
+
+def scripted_entry(kind: str = "") -> None:
+    """Mark this process as a scripted entry (smoke/startup/selftest/soak/probe).
+
+    Forces both markers so an inherited ``FOLITH_DISABLE_UPDATE_CHECK=0`` cannot
+    re-enable the launch check.  ``kind`` is documentation only.
+    """
+    os.environ[NONINTERACTIVE_ENV] = "1"
+    os.environ[DISABLE_ENV] = "1"
+    if kind == "selftest":
+        os.environ["FOLITH_SELFTEST"] = "1"
 
 
 def _notice(window: Any) -> update_notice.UpdateNotice:

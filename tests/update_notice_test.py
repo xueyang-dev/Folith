@@ -310,3 +310,89 @@ def test_privacy_mode_hides_a_warm_cache_pill_and_keeps_the_cache(tmp_path, upda
     assert runner.labels == [], "privacy must stop before the background work is queued"
     assert window.home.update_pill.isHidden()
     assert (tmp_path / "update-notice.json").read_text() == before
+
+
+# ---------------------------------------------------------------------------
+# CX-108: one gate for every scripted entry + explicit disable semantics
+# ---------------------------------------------------------------------------
+def _interactive(monkeypatch):
+    """Pretend an interactive launch: no scripted context, no pytest marker."""
+    from folith.qt import update_check
+
+    monkeypatch.setattr(update_check, "scripted_context", lambda: False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    for name in (update_check.NONINTERACTIVE_ENV, "FOLITH_SELFTEST",
+                 "FOLITH_DISABLE_UPDATE_CHECK"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_disable_value_semantics(monkeypatch):
+    from folith.qt import update_check
+
+    _interactive(monkeypatch)
+    assert update_check.requested() is None
+    assert update_check.disabled() is False, "an interactive launch checks by default"
+    for value in ("0", "false", "no", "off", " FALSE "):
+        monkeypatch.setenv(update_check.DISABLE_ENV, value)
+        assert update_check.requested() is False
+        assert update_check.disabled() is False, value
+    for value in ("1", "true", "yes", "on", "2", "maybe"):
+        monkeypatch.setenv(update_check.DISABLE_ENV, value)
+        assert update_check.requested() is True
+        assert update_check.disabled() is True, value
+    # A scripted marker always wins over an inherited explicit "0".
+    monkeypatch.setenv(update_check.DISABLE_ENV, "0")
+    monkeypatch.setenv(update_check.NONINTERACTIVE_ENV, "1")
+    monkeypatch.setattr(update_check, "scripted_context", lambda: True)
+    assert update_check.disabled() is True
+
+
+def test_scripted_entry_forces_off_even_with_inherited_zero(tmp_path, monkeypatch):
+    from folith.qt import update_check
+
+    monkeypatch.setenv(update_check.DISABLE_ENV, "0")
+    monkeypatch.delenv(update_check.NONINTERACTIVE_ENV, raising=False)
+    update_check.scripted_entry("startup_measure")
+    assert update_check.disabled() is True
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_check.start(window, runner)
+    assert runner.labels == []
+    assert window.home.update_pill.isHidden()
+
+
+@pytest.mark.parametrize("entry,argv", [
+    ("smoke", ["qt_client.py", "--smoke", "--allow-second-instance"]),
+    ("selftest", ["qt_client.py", "--selftest"]),
+    ("startup_measure", ["scripts/measure_startup_window.py"]),
+    ("source_context_evidence", ["scripts/source_context_evidence.py"]),
+    ("term_workflow_evidence", ["scripts/term_workflow_evidence.py"]),
+    ("desktop_probe", ["scripts/qt_desktop_probe.py"]),
+    ("soak_preflight", ["scripts/candidate_soak_preflight.py"]),
+])
+def test_every_scripted_entry_context_makes_zero_update_requests(
+        tmp_path, monkeypatch, entry, argv):
+    """All non-interactive entry points go through the same gate (CX-108)."""
+    import sys
+
+    from folith.qt import update_check
+
+    for name in (update_check.NONINTERACTIVE_ENV, "FOLITH_SELFTEST",
+                 update_check.DISABLE_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    # The failure mode CX-108 found: the launcher inherits an explicit "0".
+    monkeypatch.setenv(update_check.DISABLE_ENV, "0")
+    monkeypatch.setattr(sys, "argv", [str(ROOT / argv[0])] + list(argv[1:]))
+    assert update_check.disabled() is True, entry
+
+    def boom(*_a, **_k):
+        raise AssertionError(f"{entry} must not call the update transport")
+
+    monkeypatch.setattr("folith.qt.support.check_for_update", boom)
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_check.start(window, runner)
+    assert runner.labels == [], entry
+    assert window.home.update_pill.isHidden(), entry
+    assert not (tmp_path / "updates" / "update-notice.json").exists(), entry

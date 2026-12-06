@@ -15,6 +15,9 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 from folith.qt import window as w, adapter
+from folith.qt import update_check
+# CX-108: this is a scripted startup measurement, not an interactive launch.
+update_check.scripted_entry("startup_measure")
 paths = None
 
 events = {"first_show": None, "constructor_done": None, "beats": []}
