@@ -501,6 +501,7 @@
   "其中 {v0} 次失败（已重试或记入失败批次）。": "{v0} of them failed (retried or recorded as failed batches).",
   "其中 {v0} 段基于旧译文，「全部保存」会跳过它们。": "{v0} of them are based on an older translation; Save all skips them.",
   "其中 {v0} 段是人工处理的译文，默认跳过": "{v0} of them were handled by a human and are skipped by default",
+  "其中 {v0} 段缺少稳定标识，未列入更新。": "{v0} segments lack a stable identity and are not included.",
   "其中估算 {v0}": "{v0} estimated",
   "其他": "Other",
   "其他术语一致性问题": "Other terminology consistency issue",

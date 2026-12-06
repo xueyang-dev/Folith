@@ -502,6 +502,7 @@
   "其中 {v0} 次失败（已重试或记入失败批次）。": "Dont {v0} échec(s) (réessayés ou enregistrés comme lots échoués).",
   "其中 {v0} 段基于旧译文，「全部保存」会跳过它们。": "{v0} d'entre eux sont basé(s) sur une ancienne traduction ; « Tout enregistrer » les ignorera.",
   "其中 {v0} 段是人工处理的译文，默认跳过": "Dont {v0} segments traités manuellement, ignorés par défaut",
+  "其中 {v0} 段缺少稳定标识，未列入更新。": "{v0} segments n’ont pas d’identité stable et ne sont pas inclus.",
   "其中估算 {v0}": "Dont {v0} estimés",
   "其他": "Autre",
   "其他术语一致性问题": "Autre problème de cohérence terminologique",

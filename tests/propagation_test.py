@@ -225,3 +225,45 @@ def test_propagation_holds_lock_until_adoption_finishes(tmp_path, monkeypatch):
         thread.join(10)
     assert not thread.is_alive()
     assert not errors
+
+
+def test_draft_written_after_staging_is_skipped_and_old_candidate_survives(tmp_path, monkeypatch):
+    """Race: a draft saved after staging must not be adopted nor stale its candidate."""
+    from folith import translation_candidates as candidates
+    from folith.qt import adapter
+    import core
+
+    pairs = [{"source": "Same", "target": "旧", "segment_uid": "s0"},
+             {"source": "Same", "target": "旧一", "segment_uid": "s1"},
+             {"source": "Same", "target": "旧二", "segment_uid": "s2"}]
+    job = _real_job(tmp_path, monkeypatch, pairs)
+    state = core.load_job_state(job)
+    created = core.commit_candidates(job, [{
+        "segment_index": 1, "segment_uid": "s1", "source": "Same",
+        "candidate_target": "旧建议", "origin": candidates.ORIGIN_TARGETED,
+        "baseline": candidates.pair_signature(state["pairs"][1]),
+    }])["created"]
+    old_id = created[0]["candidate_id"]
+
+    def write_draft(_staged):
+        adapter.save_draft(job, "s1", "人工草稿", baseline="旧一")
+
+    result = apply_source_propagation_exclusive(
+        job, "Same", "新译", current_index=0, after_stage_fn=write_draft)
+    assert result["changed"] == 1
+    assert any(item.get("reason") == "draft_added" for item in result["skipped"])
+    fresh = core.load_job_state(job)
+    assert fresh["pairs"][1]["target"] == "旧一"
+    assert fresh["pairs"][2]["target"] == "新译"
+    assert candidates.by_id(fresh, old_id)["status"] == candidates.STATUS_PENDING
+    assert core.load_translation_drafts(job)["s1"]["text"] == "人工草稿"
+
+
+def test_preview_excludes_segments_without_stable_uid():
+    pairs = [{"source": "Same", "target": "旧"},
+             {"source": "Same", "target": "旧一"},
+             {"source": "Same", "target": "旧二"}]
+    preview = preview_source_propagation("Same", "新", pairs, current_index=0)
+    assert preview["rows"] == []
+    assert preview["excluded"] == [1, 2]
+    assert preview["excluded_reasons"] == {1: "no_uid", 2: "no_uid"}

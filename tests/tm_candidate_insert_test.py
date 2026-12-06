@@ -183,6 +183,16 @@ def test_propagation_preview_uses_replaceable_and_excluded_counts():
     assert "无法整批撤销" in text
 
 
+def test_propagation_preview_names_no_uid_exclusion():
+    from folith.qt import tm_propagation
+
+    i18n.set_language("zh-CN")
+    text = tm_propagation._preview_text({
+        "rows": [], "excluded": [1, 2], "excluded_reasons": {1: "no_uid", 2: "no_uid"},
+    })
+    assert "缺少稳定标识" in text
+
+
 def test_propagation_action_is_installed(bench):
     view, _app, _job_id = bench
     action = view.propagation_action

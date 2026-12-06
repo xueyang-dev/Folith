@@ -26,13 +26,18 @@ _PREVIEW_KEY = (
 
 
 def _preview_text(preview: dict) -> str:
-    return i18n.tr(
+    text = i18n.tr(
         _PREVIEW_KEY,
         v0=len(preview.get("rows") or []),
         v1=len(preview.get("already_correct") or []),
         v2=len(preview.get("protected") or []),
         v3=len(preview.get("excluded") or []),
     )
+    no_uid = sum(1 for reason in (preview.get("excluded_reasons") or {}).values()
+                 if reason == "no_uid")
+    if no_uid:
+        text += "\n" + i18n.tr("其中 {v0} 段缺少稳定标识，未列入更新。", v0=no_uid)
+    return text
 
 
 class PropagationController(QObject):

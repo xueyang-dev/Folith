@@ -61,7 +61,7 @@ def preview_source_propagation(
     result: Dict[str, Any] = {
         "source": source, "target": target, "current_index": current_index,
         "rows": [], "protected": [], "already_correct": [], "excluded": [],
-        "source_occurrences": 0, "reason": "",
+        "excluded_reasons": {}, "source_occurrences": 0, "reason": "",
     }
     if not source:
         result["reason"] = "no_source"
@@ -78,6 +78,13 @@ def preview_source_propagation(
             continue
         if pair.get("excluded") or index in excluded:
             result["excluded"].append(index)
+            continue
+        if not str(pair.get(_cand.SEGMENT_UID_FIELD) or ""):
+            # Old tasks without a stable identity cannot be scoped safely by UID.
+            # List them as excluded (with a reason) in the preview so the
+            # confirmed count matches what the write path will actually do.
+            result["excluded"].append(index)
+            result["excluded_reasons"][index] = "no_uid"
             continue
         protection = _protection(pair)
         if index in drafts:
@@ -220,6 +227,7 @@ def apply_source_propagation(
     load_drafts_fn=None,
     commit_candidates_fn=None,
     adopt_candidates_fn=None,
+    after_stage_fn=None,
 ) -> Dict[str, Any]:
     """Stage then adopt the confirmed candidates in the core transaction.
 
@@ -237,20 +245,81 @@ def apply_source_propagation(
         confirmed_uids=confirmed_uids,
         load_state_fn=load_state_fn, load_drafts_fn=load_drafts_fn,
         commit_candidates_fn=commit_candidates_fn)
+    if after_stage_fn is not None:
+        after_stage_fn(staged)
     ids = [str(item.get("candidate_id") or "") for item in staged["created"]]
     ids = [candidate_id for candidate_id in ids if candidate_id]
     if not ids:
         return {"staged": 0, "changed": 0, "committed": [], "skipped": [],
                 "rejected": staged["rejected"], "preview": staged["preview"]}
+
+    # Draft writes do not take the execution lock, so re-read them at the last
+    # eligibility check *under* the lock. A segment that gained a draft after
+    # staging is skipped; its staged candidate is closed and the pending
+    # candidate it superseded is restored, so no suggestion is silently lost.
+    from folith.qt import adapter as _adapter
+
+    drafts = _adapter.core.load_translation_drafts(job_id) or {}
+    created = {str(item.get("candidate_id") or ""): item
+               for item in staged["created"]}
+    skipped: List[dict] = []
+    keep = []
+    for candidate_id in ids:
+        item = created.get(candidate_id) or {}
+        uid = str(item.get("segment_uid") or "")
+        index = int(item.get("segment_index") or -1)
+        if uid in drafts or str(index) in drafts:
+            skipped.append({"segment_index": index, "segment_uid": uid,
+                            "reason": "draft_added"})
+            keep.append(candidate_id)
+    if skipped:
+        _release_superseded(job_id, keep, skipped, staged["created"])
+        ids = [candidate_id for candidate_id in ids if candidate_id not in keep]
+    if not ids:
+        return {"staged": len(staged["created"]), "changed": 0, "committed": [],
+                "skipped": skipped, "rejected": staged["rejected"],
+                "preview": staged["preview"]}
     adopted = adopt(job_id, ids, allow_protected=allow_protected)
     return {
-        "staged": len(ids),
+        "staged": len(staged["created"]),
         "changed": int(adopted.get("changed") or 0),
         "committed": list(adopted.get("committed") or []),
-        "skipped": list(adopted.get("skipped") or []),
+        "skipped": [*skipped, *(adopted.get("skipped") or [])],
         "rejected": staged["rejected"],
         "preview": staged["preview"],
     }
+
+
+def _release_superseded(job_id: str, staged_ids: Sequence[str],
+                        skipped: Sequence[Mapping[str, Any]],
+                        created: Sequence[Mapping[str, Any]]) -> None:
+    """Close staged candidates for skipped rows and revive their predecessors."""
+    import core
+
+    staged_set = set(str(candidate_id) for candidate_id in staged_ids)
+    uids = set(str(row.get("segment_uid") or "") for row in skipped)
+
+    def apply(state):
+        records = state.get(_cand.CANDIDATES_KEY) or []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            candidate_id = str(record.get("candidate_id") or "")
+            uid = str(record.get("segment_uid") or "")
+            if uid not in uids:
+                continue
+            if candidate_id in staged_set:
+                record["status"] = _cand.STATUS_DISCARDED
+                record["resolved_at"] = _cand.now_iso()
+                record["note"] = "确认后目标出现草稿，跳过传播"
+            elif str(record.get("status") or "") == _cand.STATUS_STALE \
+                    and "同一段新生成了候选" in str(record.get("note") or ""):
+                record["status"] = _cand.STATUS_PENDING
+                record.pop("resolved_at", None)
+                record.pop("note", None)
+        return state
+
+    core.mutate_job_state(job_id, apply)
 
 
 def apply_source_propagation_exclusive(
