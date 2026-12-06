@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -320,3 +321,187 @@ def test_s6_flow_idle_samples_the_same_process_between_flows(tmp_path):
     samples = endurance.get("flow_idle_rss_mb") or []
     assert samples, "S6 must sample idle RSS between flows"
     assert endurance.get("flow_idle_growth_mb") is not None, endurance
+
+
+# ---------------------------------------------------------------------------
+# 4. H-8: --mode frozen --scenario S4 must be a real endurance loop
+# ---------------------------------------------------------------------------
+
+def _fake_frozen_app(path: Path, *, ok: bool = True, exit_code: int = 0) -> Path:
+    """A synthetic frozen binary speaking the product's --selftest-rounds contract.
+
+    No real application, frozen bundle or /tmp/rc1-frozen soak is involved.
+    It writes both the aggregate summary and one round report so the runner's
+    settings-isolation and per-round translation checks are exercised.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "a = sys.argv[1:]\n"
+        "dest = a[a.index('--result') + 1] if '--result' in a else 'summary.json'\n"
+        "p = Path(dest); p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "settings = os.environ.get('FOLITH_QT_SETTINGS_DIR', '')\n"
+        "assert '--selftest-rounds' in a, a\n"
+        f"p.write_text(json.dumps({{'ok': {str(ok)}, 'mode': 'selftest-rounds', "
+        "'rounds': 1, 'passed': 1, 'failed': 0, "
+        "'isolation': {'settings': settings}}))\n"
+        "r = p.parent / 'round-01' / 'report.json'\n"
+        "r.parent.mkdir(parents=True, exist_ok=True)\n"
+        "r.write_text(json.dumps({"
+        f"'ok': {str(ok)}, 'settings_isolation': settings, "
+        "'steps': [{'step': 'translated', 'settled': True, "
+        "'p1_done': True, 'p2_done': True}], "
+        "'run': {'segments': 3, 'p1_done': True, 'p2_done': True}}))\n"
+        f"sys.exit({int(exit_code)})\n")
+    if sys.platform == "win32":
+        # Windows CreateProcess cannot execute a shebang script: it reports
+        # WinError 193 ("not a valid Win32 application").  A .cmd launcher
+        # forwards every argument to the same Python body, preserving the
+        # frozen-app contract of "one executable path + arguments".
+        script = path.with_suffix(".py")
+        script.write_text(body, encoding="utf-8")
+        launcher = path.with_suffix(".cmd")
+        launcher.write_text(
+            "@echo off\r\n"
+            f'"{sys.executable}" "%~dp0{script.name}" %*\r\n',
+            encoding="utf-8")
+        return launcher
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _fake_rss(monkeypatch, mod, pids: list[int | None], *, value=128.5):
+    monkeypatch.setattr(mod, "_rss_of_pid", lambda pid: (pids.append(pid), value)[1])
+
+
+def test_frozen_s4_loops_and_reports_an_endurance_verdict(tmp_path, monkeypatch):
+    """H-8 / CX-104: loop, isolated settings, per-PID RSS and a real verdict."""
+    mod = _module()
+    app = _fake_frozen_app(tmp_path / "frozen app with spaces" / "fake frozen")
+    pids: list[int | None] = []
+    _fake_rss(monkeypatch, mod, pids)
+    rc = mod.main([
+        "--mode", "frozen", "--scenario", "S4", "--frozen-app", str(app),
+        "--out", str(tmp_path / "out"), "--s4-seconds", "1.5",
+        "--s4-sample-seconds", "0.02", "--s4-cycle-timeout", "5",
+        "--paras", "3", "--offscreen"])
+    assert rc == 0
+    report = json.loads((tmp_path / "out" / "runtime-baseline.json").read_text(
+        encoding="utf-8"))
+    endurance = report["endurance"]
+    assert report["environment"]["mode"] == "frozen_s4_endurance"
+    assert len(report["cycles"]) >= 2, "more than one real cycle ran"
+    assert endurance["cycles"] >= 2 and endurance["crashes"] == 0
+    assert endurance["not_responding"] == 0
+    assert endurance["criteria"]["idle_rss_measured"] is True
+    assert endurance["criteria"]["rss_measured"] is True
+    # RSS must come from the PID this runner launched, not a path lookup.
+    launched = {row["pid"] for row in report["cycles"]}
+    assert launched and None not in launched
+    rows = endurance["rss_sample_rows"]
+    assert all(row["pid"] is None or row["pid"] in launched for row in rows)
+    assert any(row["pid"] in launched and row["rss_mb"] is not None for row in rows)
+    assert pids and set(pids) <= launched, "sampled PIDs must be launched cycles"
+    # Each cycle used the product's rounds entry with isolated Qt preferences.
+    assert all(row["rounds"] == 1 and row["settings_isolated"]
+               and row["translated"] for row in report["cycles"])
+    assert endurance["verdict"] == "pass"
+    assert report["ok"] is True
+    assert mod.verify_round(tmp_path / "out")["ok"] is True
+
+
+def test_frozen_s4_counts_a_failed_cycle_as_a_crash(tmp_path, monkeypatch):
+    """A frozen app that fails its own selftest must fail the endurance verdict."""
+    mod = _module()
+    app = _fake_frozen_app(tmp_path / "fake-frozen", ok=False)
+    _fake_rss(monkeypatch, mod, [])
+    mod.main([
+        "--mode", "frozen", "--scenario", "S4", "--frozen-app", str(app),
+        "--out", str(tmp_path / "out"), "--s4-seconds", "0.5",
+        "--s4-sample-seconds", "0.02", "--s4-cycle-timeout", "5",
+        "--paras", "3", "--offscreen"])
+    report = json.loads((tmp_path / "out" / "runtime-baseline.json").read_text(
+        encoding="utf-8"))
+    assert report["endurance"]["crashes"] >= 1
+    assert report["endurance"]["verdict"].startswith("fail:")
+    assert report["ok"] is False
+
+
+def test_frozen_s4_without_rss_samples_fails(tmp_path, monkeypatch):
+    """CX-104: an empty RSS sample set must never be reported as a pass."""
+    mod = _module()
+    app = _fake_frozen_app(tmp_path / "fake-frozen")
+    monkeypatch.setattr(mod, "_rss_of_pid", lambda _pid: None)
+    mod.main([
+        "--mode", "frozen", "--scenario", "S4", "--frozen-app", str(app),
+        "--out", str(tmp_path / "out"), "--s4-seconds", "0.5",
+        "--s4-sample-seconds", "0.01", "--s4-cycle-timeout", "5",
+        "--paras", "3", "--offscreen"])
+    report = json.loads((tmp_path / "out" / "runtime-baseline.json").read_text(
+        encoding="utf-8"))
+    assert report["endurance"]["criteria"]["rss_measured"] is False
+    assert report["endurance"]["verdict"] == "fail:no_rss_samples"
+    assert report["ok"] is False
+
+
+def test_frozen_s4_default_window_is_eight_hours():
+    """The default S4 window is eight hours, not the ordinary 90-second default."""
+    mod = _module()
+    assert mod.S4_DEFAULT_SECONDS == 8 * 3600.0
+
+
+def test_translated_check_matches_real_selftest_report(tmp_path, monkeypatch):
+    """CX-109: real reports use settled/p1_done/p2_done, never steps[].ok."""
+    mod = _module()
+    real = {"ok": True, "run": {"p1_done": True, "p2_done": True},
+            "steps": [{"step": "translated", "settled": True,
+                       "p1_done": True, "p2_done": True}]}
+    assert mod.selftest_round_translated(real) is True
+    assert mod.selftest_round_translated(
+        {"ok": True, "steps": [{"step": "translated", "ok": True}]}) is False
+
+
+def test_rss_row_snapshots_cycle_and_pid(monkeypatch):
+    """CX-109: a slow RSS query must not relabel an old PID to the next cycle."""
+    mod = _module()
+    state = {mod.RSS_SNAPSHOT_KEY: (1, 10)}
+
+    def slow_query(pid):
+        mod.publish_rss_sample(state, 2, 20)
+        return 128.5
+
+    monkeypatch.setattr(mod, "_rss_of_pid", slow_query)
+    row = mod.frozen_rss_row(state, at=1.0)
+    assert row == {"at": 1.0, "cycle": 1, "pid": 10, "rss_mb": 128.5}
+
+
+def test_sampler_keeps_snapshot_across_a_threaded_cycle_switch(monkeypatch):
+    """CX-115: a writer switching cycles mid-query must not steal the sample."""
+    mod = _module()
+    state = {mod.RSS_SNAPSHOT_KEY: (0, 100)}
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_query(pid):
+        entered.set()
+        assert release.wait(3), "sampler never reached the RSS query"
+        return 200.0
+
+    monkeypatch.setattr(mod, "_rss_of_pid", blocking_query)
+    seen: dict = {}
+
+    def sampler():
+        seen["row"] = mod.frozen_rss_row(state, at=1.0)
+
+    thread = threading.Thread(target=sampler, daemon=True)
+    thread.start()
+    assert entered.wait(3), "sampler thread did not start"
+    # Writer publishes the next cycle while this sample is still in flight.
+    mod.publish_rss_sample(state, 1, 200)
+    release.set()
+    thread.join(timeout=3)
+    assert seen["row"]["cycle"] == 0
+    assert seen["row"]["pid"] == 100
+    assert seen["row"]["rss_mb"] == 200.0
