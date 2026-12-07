@@ -155,3 +155,68 @@ def test_the_guard_is_up_while_hiding(app):
         assert seen == [True], f"隐藏时没有抬起选区守卫：{seen}"
     finally:
         view.close()
+
+
+def test_deferred_delivery_resyncs_header_stage_action_without_poll(app):
+    """#454 (CX-133): once deferred delivery lands, the header action updates too."""
+    JOB = "open-cost-deferred-stage"
+    state = _state(400)
+    view, rows, state, job_id = _open(app, state, JOB)
+    try:
+        view.load(job_id, adapter.EngineConfig(target_lang="简体中文",
+                                               enable_review=False,
+                                               enable_report=False),
+                  state, rows, [])
+        app.processEvents()
+        assert view._delivery_preview.get("can_deliver") is True
+        assert view.deliver_button.isEnabled() is True
+        assert (view._stage_action or {}).get("kind") == "deliver", (
+            f"延后交付预检落地后头部动作未同步：{view._stage_action!r}"
+        )
+    finally:
+        view.close()
+
+
+def test_main_window_open_deliverable_job_has_freeze_action_without_poll(app, tmp_path):
+    """#454 (CX-133): opening a 400-segment deliverable job via MainWindow exposes
+    the header freeze action immediately without waiting for periodic polling."""
+    import time
+    from folith.desktop import paths
+    from folith.qt import window
+
+    config = adapter.EngineConfig(target_lang="简体中文", enable_review=False, enable_report=False)
+    main = window.MainWindow(config, paths.resolve_paths(), None)
+    main.timer.stop()
+    main.show()
+    app.processEvents()
+    try:
+        job = "open-cost-mw-deliverable"
+        state = _state(400)
+        state.update(source_lang="English", target_lang="简体中文")
+        core.save_job_state(job, state)
+        wb = main.workbench
+        snapshots = []
+        main.open_job(job, after_open=lambda: snapshots.append({
+            "can_deliver": wb._delivery_preview.get("can_deliver"),
+            "button_enabled": wb.deliver_button.isEnabled(),
+            "action": wb._stage_action,
+        }))
+        deadline = time.monotonic() + 10.0
+        while not snapshots and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert snapshots, "MainWindow.open_job did not finish"
+        after_open = snapshots[0]
+        assert after_open["can_deliver"] is True, after_open
+        assert after_open["button_enabled"] is True, after_open
+        assert (after_open["action"] or {}).get("kind") == "deliver", after_open
+        # Let any queued singleShot callbacks drain with periodic polling still stopped.
+        drain_until = time.monotonic() + 0.3
+        while time.monotonic() < drain_until:
+            app.processEvents()
+            time.sleep(0.01)
+        assert wb._delivery_preview.get("can_deliver") is True
+        assert wb.deliver_button.isEnabled() is True
+        assert (wb._stage_action or {}).get("kind") == "deliver"
+    finally:
+        main.close()

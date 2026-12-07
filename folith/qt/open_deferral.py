@@ -70,11 +70,25 @@ def run_deferred_delivery_preview(view: Any) -> None:
     if pending is None or pending != view.job_id:
         return
     view._render_delivery(force=True)
+    # Delivery readiness drives the header stage bar ("冻结并交付") and footer;
+    # re-sync them as soon as the deferred preview lands instead of waiting for
+    # the next periodic poll (#454 / CX-133).
+    view._render_stage()
+    view._sync_stage_footer()
 
 
 def mark_open(view: Any) -> None:
     """Remember that this view just opened a job (#454-3)."""
     view._defer_delivery_once = True
+
+
+def _has_precomputed_delivery(view: Any) -> bool:
+    """True when background projection already computed the delivery preview."""
+    models = getattr(view, "_models", None) or {}
+    if models.get("delivery") is not None:
+        return True
+    prepared = getattr(view, "_prepared_delivery", None)
+    return prepared is not None and prepared[0] is getattr(view, "_state", None)
 
 
 def take_open_preview(view: Any) -> bool:
@@ -91,9 +105,16 @@ def take_open_preview(view: Any) -> bool:
 
 
 def render_or_defer_delivery(view: Any, *, force: bool = False) -> None:
-    """First delivery render of a task is deferred; every later one is inline."""
+    """Defer only when rendering would compute delivery preview on the GUI thread.
+
+    On the normal ``MainWindow.open_job`` path, the background projection worker
+    already computed ``models["delivery"]``.  Applying that precomputed result
+    inline keeps both the delivery panel and the header stage action ready right
+    when the open finishes without running fingerprinting on the GUI thread.
+    """
     if getattr(view, "_defer_delivery_once", False):
         view._defer_delivery_once = False
-        defer_delivery_preview(view)
-        return
+        if not _has_precomputed_delivery(view):
+            defer_delivery_preview(view)
+            return
     view._render_delivery(force=force)
