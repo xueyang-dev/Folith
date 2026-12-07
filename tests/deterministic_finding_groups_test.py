@@ -687,6 +687,11 @@ def test_decades_are_not_reported_as_an_incomplete_second_unit(source):
     "Wait 30 s before continuing.",
     "The shutter stays open for 10s.",
     "It takes 5 s to settle.",
+    # CX-127: `breathe` ends with "the", so a suffix test silenced this one.
+    "Breathe 10s before resuming.",
+    # CX-127: a qualifier earlier in the sentence must not mark `30 s` as a decade.
+    "Pause for the 30 s required by the test.",
+    "Sleep 5.5 s then retry.",
 ])
 def test_real_second_quantities_are_still_checked(source):
     """The decade exclusion must not silence genuine seconds."""
@@ -694,3 +699,11 @@ def test_real_second_quantities_are_still_checked(source):
     units = _by_kind(findings, "unit")
     assert len(units) == 1, [item["detected_text"] for item in units]
     assert units[0]["expected_unit"] == "s"
+
+
+def test_millisecond_quantities_are_not_mistaken_for_decades():
+    """`2000 ms` has its own unit; the decade rule must not swallow it either."""
+    findings = _findings("The clip runs for 2000 ms.", "译文没有提到数值。", "简体中文")
+    units = _by_kind(findings, "unit")
+    assert len(units) == 1
+    assert units[0]["expected_unit"] == "ms"

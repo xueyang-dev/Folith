@@ -1246,7 +1246,9 @@ def _is_decade_reference(text: str, match) -> bool:
     number = match.group(1)
     # A space between the number and `s` means a real quantity (`30 s`); a
     # decade is always written solid (`1980s`, `00s`, `'80s`).
-    if text[match.start(1) + len(number):match.start(2)].strip():
+    if text[match.start(1) + len(number):match.start(2)]:
+        # any character — even a space — means this is written as a quantity
+        # (`30 s`), not as a decade (`1980s`).
         return False
     if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
         return True
@@ -1255,11 +1257,14 @@ def _is_decade_reference(text: str, match) -> bool:
         return True
     if len(number) == 2:
         before = text[:start].rstrip().casefold()
-        if before.endswith(_DECADE_PREFIXES):
+        # Word, not suffix: `breathe` ends with "the" but is not the qualifier
+        # (#797 round 2 — it made `Breathe 10s` silently pass).
+        words = before.split()
+        if words and words[-1] in _DECADE_PREFIXES:
             return True
         # a bare `00s` is a decade; a bare `30 s` / `10s` is a quantity, and the
         # space check above already let it through as one.
-        return before == "" and number == "00"
+        return not words and number == "00"
     return False
 
 
