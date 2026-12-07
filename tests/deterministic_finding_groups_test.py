@@ -718,16 +718,26 @@ def test_millisecond_quantities_are_not_mistaken_for_decades():
     assert units[0]["expected_unit"] == "ms"
 
 
-# --- #797 CX-133: one decade word cancels one source decade -------------------
-
-@pytest.mark.parametrize(("source", "target", "reported"), [
-    ("In the 1980s, the device ran for 2000s.",
-     "1980年代，这台设备运行了一段时间。", "2000"),
-    ("The 1990s-era device ran for 2000s.",
-     "这台1990年代的设备运行了一段时间。", "2000"),
+@pytest.mark.parametrize(("source", "target", "expected"), [
+    # CX-133 阻断：同段有 1980/1990 年代词，不能吞掉真秒 2000s。
+    ("In the 1980s, the device ran for 2000s.", "1980年代，这台设备运行了一段时间。", ["2000 s"]),
+    ("The 1990s-era device ran for 2000s.", "这台1990年代的设备运行了一段时间。", ["2000 s"]),
+    # 每个年代词只能抵消一个原文出现：同段两个 1980s、译文只有一个 1980年代 → 仍报 1 次。
+    ("In the 1980s, the device ran for 1980s.", "1980年代，这台设备运行了一段时间。", ["1980 s"]),
+    # 译文只写无数字的「那个年代」不能豁免。
+    ("In the 1980s.", "在那个年代。", ["1980 s"]),
+    # 译文年代数字不匹配不能豁免。
+    ("In the 1980s.", "在1990年代。", ["1980 s"]),
+    # 译文两位年代同时匹配多个不同世纪年代时存在歧义，保留告警。
+    ("In the 1880s, the device ran for 1980s.", "八十年代，这台设备运行了一段时间。", ["1880 s", "1980 s"]),
+    # 译文补回 2000 秒后混合句通过。
+    ("In the 1980s, the device ran for 2000s.", "1980年代，这台设备运行了2000秒。", []),
+    # 同段两个明确对应年代分别配对。
+    ("Between the 1980s and the 2000s.", "在八十年代与00年代之间。", []),
 ])
-def test_a_decade_word_only_cancels_its_own_number(source, target, reported):
-    """The translation names 1980年代, so only `1980s` is exempt — not `2000s`."""
-    units = [item for item in _by_kind(_findings(source, target, "简体中文"), "unit")
-             if item.get("expected_unit") == "s"]
-    assert [item["expected_number"] for item in units] == [reported]
+def test_decade_pairing_matches_specific_number_and_count(source, target, expected):
+    """#797 (CX-133): target decade words only cancel one matching decade number."""
+    from folith.engine.glossary_checks import check_unit_structure
+
+    findings = check_unit_structure(source, target, "简体中文")
+    assert [item["detected_text"] for item in findings] == expected
