@@ -1261,19 +1261,6 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     else:
         raise ValueError(f"Unsupported units_or_state type: {type(units_or_state)}")
 
-    if manifest.get("dialect") == "mqxliff":
-        for unit in units:
-            desired = unit.target or ""
-            file_target = str(unit.state.get("file_target") or "")
-            orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
-            promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
-            if desired != file_target or promote:
-                raise XliffStructureError(
-                    f"MQXLIFF 在当前切片（Slice A）仅支持原样（no-op）往返，"
-                    f"不支持改写单元 '{unit.instance_id}' 或更新其审校状态；"
-                    "请保持译文不变后导出（完整写回将在 Slice B 评估）。"
-                )
-
     # 空译文不参与 Tag QA；如果原文件已有译文，空值代表显式清空。
     # 一旦有译文，占位符必须与源文一一对应。
     for unit in units:
@@ -1293,6 +1280,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     xliff_version = manifest["xliff_version"]
     ns = NS12 if xliff_version == "1.2" else NS20
     sdl_mode = manifest.get("dialect") == "sdlxliff"
+    mq_mode = manifest.get("dialect") == "mqxliff"
     nodes = _index_units(root, ns)
     target_mrks = _index_target_mrks(root, ns)
     sdl_segs = (
@@ -1319,6 +1307,8 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         if edited or promote:
             if sdl_mode:
                 _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
+            elif mq_mode:
+                _mq.check_mixed_mq_status(node, unit.instance_id, NS12, _raise_structure)
             elif ns == NS12:
                 _check_unmapped_status_12(node, unit.instance_id, NS12, checked_tus=checked_tus)
         if edited:
@@ -1361,6 +1351,18 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
             if _sdl.update_sdl_seg_conf(
                 sdl_segs.get(unit.instance_id),
                 orig_conf=orig_conf,
+                edited=edited,
+                desired_target=desired,
+                promote_reviewed=promote,
+            ) and promote:
+                promoted += 1
+        elif mq_mode:
+            orig_status = str(unit.state.get("mq_status") or "")
+            orig_proofread = bool(unit.state.get("mq_proofread"))
+            if _mq.update_mq_tu_status(
+                _trans_unit_for(node),
+                orig_status=orig_status,
+                orig_proofread=orig_proofread,
                 edited=edited,
                 desired_target=desired,
                 promote_reviewed=promote,
@@ -1780,6 +1782,10 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
                 child_inside
                 or (attr in ("approved", "state") and local in ("trans-unit", "segment"))
                 or (attr == "conf" and local == "seg" and _ns_of(a.tag) == _sdl.SDL_NS)
+                or (
+                    attr in (f"{{{_mq.MQ_NS}}}status", f"{{{_mq.MQ_NS}}}segmentproofread")
+                    and local == "trans-unit"
+                )
             )
             diffs.append({
                 "path": f"{path}/@{attr}", "kind": "attribute",

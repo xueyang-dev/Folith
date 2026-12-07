@@ -1,6 +1,6 @@
-"""MQXLIFF dialect support for :mod:`folith.interop.xliff_roundtrip` (#146 Slice A).
+"""MQXLIFF dialect support for :mod:`folith.interop.xliff_roundtrip` (#146 Slices A/B).
 
-Scope (Slice A only, per Gate A compatibility matrix):
+Scope (per Gate A/B compatibility matrix):
 - Detect MQXLIFF by declared XML namespace URI (literal ``MQXliff``) on root
   ``<xliff>`` or ``<file>``, never by filename suffix or text substrings.
 - Reject unknown ``mq:`` containers/nodes at every host or subtree position and
@@ -9,13 +9,16 @@ Scope (Slice A only, per Gate A compatibility matrix):
   ``commitinfos``, ``minorversions``, ``insertedmatch``, ``comments``,
   ``startingws``, ``endingws``, ``originalsource``, ``nosplitjoins``,
   ``warnings40``) for untouched preservation.
-- Map trans-unit-level ``mq:locked="locked"``, ``mq:segmentproofread``, and
-  ``mq:status`` into unit lock/review state; writing edited targets or promoting
-  review remains explicitly refused in Slice A (core/UI stay read-only).
+- Bidirectional trans-unit-level ``mq:locked="locked"``, ``mq:segmentproofread``,
+  and ``mq:status`` mapping: preserve untouched states (including
+  ``MachineTranslated`` / ``PreTranslated`` / ``Reviewer1Confirmed`` / ``Proofread``),
+  never downgrade ``Reviewer1Confirmed`` / ``Proofread`` on review promotion,
+  and demote edited targets (stripping stale ``mq:segmentproofread``) to
+  ``PartiallyEdited`` (or ``NotStarted`` when cleared).
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 MQ_NS = "MQXliff"
 NS12 = "urn:oasis:names:tc:xliff:document:1.2"
@@ -113,6 +116,130 @@ def has_declared_mq_xmlns(root: Any) -> bool:
         if _ns_of(elem.tag) == MQ_NS or MQ_NS in (elem.nsmap or {}).values():
             return True
     return False
+
+
+def document_declares_mq_xmlns(document: Any) -> bool:
+    """Return True if parsed ``XliffDocument`` declares ``MQXliff`` on ``<xliff>`` or ``<file>``."""
+    xml_doc = getattr(document, "xml", None)
+    elements = getattr(xml_doc, "elements", None) or ()
+    for element in elements:
+        depth = len(getattr(element, "path", ()))
+        if depth not in (0, 1):
+            continue
+        if depth == 1 and element.qname.split(":", 1)[-1] != "file":
+            continue
+        if getattr(element, "namespace", "") == MQ_NS:
+            return True
+        for attr in getattr(element, "attrs", ()) or ():
+            if (attr.qname == "xmlns" or attr.qname.startswith("xmlns:")) and attr.value == MQ_NS:
+                return True
+            if getattr(attr, "namespace", "") == MQ_NS or (
+                attr.qname.startswith("{") and attr.qname[1:].split("}", 1)[0] == MQ_NS
+            ):
+                return True
+    return False
+
+
+_MIXED_STATUS_LOCALS = frozenset({"approved", "state", "status", "state-qualifier"})
+
+
+def check_mixed_mq_status(
+    node: Any,
+    instance_id: str,
+    ns12: str,
+    raise_structure: Callable[[str], None],
+) -> None:
+    """Refuse editing/promoting MQXLIFF when unmapped status attrs could go stale.
+
+    Only ``{MQXliff}status`` directly on ``<trans-unit>`` is owned and updated by
+    Slice B; any other status attribute (including unnamespaced ``approved`` /
+    ``state``, ``state-qualifier``, foreign ``ext:status``, inline ``<g state=...>``,
+    or ancestor status attrs) is refused before output generation.
+    """
+    tu = node
+    while tu is not None and _local(tu.tag) != "trans-unit":
+        tu = tu.getparent()
+    if tu is None:
+        return
+    candidates: List[Any] = []
+    anc = tu
+    while anc is not None:
+        candidates.append(anc)
+        anc = anc.getparent()
+    target_elem = tu.find(f"{{{ns12}}}target")
+    if target_elem is not None:
+        candidates.extend(target_elem.iter())
+    mq_status_attr = f"{{{MQ_NS}}}status"
+    for elem in candidates:
+        if not isinstance(elem.tag, str):
+            continue
+        for attr_name, attr_val in elem.attrib.items():
+            attr_local = _local(attr_name)
+            if attr_local not in _MIXED_STATUS_LOCALS:
+                continue
+            if elem is tu and attr_name == mq_status_attr:
+                continue
+            raise_structure(
+                f"单元 '{instance_id}' 的 <{_local(elem.tag)}> 含混合状态属性 "
+                f"{attr_local}={attr_val!r}；MQXLIFF 仅映射 <trans-unit/@mq:status>，"
+                "无法安全同步该状态，已在生成输出前拒绝写回。"
+            )
+
+
+def update_mq_tu_status(
+    tu_elem: Optional[Any],
+    *,
+    orig_status: str,
+    orig_proofread: bool,
+    edited: bool,
+    desired_target: str,
+    promote_reviewed: bool,
+) -> bool:
+    """Apply Slice B bidirectional ``mq:status`` / ``mq:segmentproofread`` mapping.
+
+    Returns True when either attribute changed.
+    """
+    if tu_elem is None:
+        return False
+    status_attr = f"{{{MQ_NS}}}status"
+    proofread_attr = f"{{{MQ_NS}}}segmentproofread"
+    before = (tu_elem.get(status_attr), tu_elem.get(proofread_attr))
+
+    if promote_reviewed:
+        if orig_status == "Proofread" or orig_proofread:
+            new_status: Optional[str] = "Proofread"
+            new_proofread: Optional[str] = "segmentproofread"
+        elif orig_status == "Reviewer1Confirmed":
+            new_status = "Reviewer1Confirmed"
+            new_proofread = None
+        else:
+            new_status = "ManuallyConfirmed"
+            new_proofread = None
+    elif edited:
+        # Editing without review confirmation demotes stale confirmation/proofread/MT
+        # status and always strips stale mq:segmentproofread.
+        new_proofread = None
+        if orig_status or orig_proofread:
+            new_status = "PartiallyEdited" if desired_target.strip() else "NotStarted"
+        else:
+            new_status = None
+    else:
+        return False
+
+    if new_status is None:
+        if status_attr in tu_elem.attrib:
+            del tu_elem.attrib[status_attr]
+    elif tu_elem.get(status_attr) != new_status:
+        tu_elem.set(status_attr, new_status)
+
+    if new_proofread is None:
+        if proofread_attr in tu_elem.attrib:
+            del tu_elem.attrib[proofread_attr]
+    elif tu_elem.get(proofread_attr) != new_proofread:
+        tu_elem.set(proofread_attr, new_proofread)
+
+    after = (tu_elem.get(status_attr), tu_elem.get(proofread_attr))
+    return before != after
 
 
 def detect_mqxliff(root: Any, raise_structure: Callable[[str], None]) -> bool:
