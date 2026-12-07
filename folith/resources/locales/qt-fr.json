@@ -2359,6 +2359,7 @@
   "纯译文 DOCX（translation.docx）": "Traduction seule DOCX (translation.docx)",
   "组": "Groupes",
   "细分领域": "Sous-domaine",
+  "经样本集验证的受限双向兼容，未经 Trados Studio 验证；锁定段与含批注段保持只读。": "Compatibilité bidirectionnelle SDLXLIFF limitée, vérifiée uniquement sur notre corpus d'échantillons et non validée sous Trados Studio ; les segments verrouillés et commentés restent en lecture seule.",
   "结束定位（Esc）": "Arrêter la localisation (Échap)",
   "结构": "Structure",
   "结构已变化": "Structure modifiée",

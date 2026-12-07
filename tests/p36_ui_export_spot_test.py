@@ -106,10 +106,14 @@ def test_dialect_import_is_read_only_and_exports_the_original(client, app, tmp_p
         editable_rows = [pair for pair in state["pairs"] if not pair.get("readonly")]
         assert readonly_rows and editable_rows
 
-    # The delivery panel offers the unchanged export (Slice B keeps UI target write-back hidden until Slice C).
+    # The delivery panel offers unchanged export; SDLXLIFF exposes bounded write-back + boundary notice.
     panel = client.workbench.delivery
     assert panel.bilingual_original.isVisibleTo(panel)
-    assert not panel.bilingual_targets.isVisibleTo(panel)
+    if dialect == "sdlxliff":
+        assert panel.bilingual_targets.isVisibleTo(panel)
+        assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
+    else:
+        assert not panel.bilingual_targets.isVisibleTo(panel)
 
     # A locked row shows the file's own target and cannot be edited.
     workbench = client.workbench
@@ -187,3 +191,60 @@ def test_generic_export_from_the_ui_matches_the_kernel_export(client, app, tmp_p
         before = _issues(schema, source.read_bytes())
         after = _issues(schema, exported)
         assert not [item for item in after if item not in before], label
+
+
+def test_sdlxliff_target_writeback_from_ui_matches_kernel_export(client, app, tmp_path):
+    source = FIXTURES / "sdlxliff" / "TTSExample.docx.sdlxliff"
+    client.import_paths([str(source)], open_result=True)
+    _wait(app, lambda: client._current_job_id and not client._opening_job_id)
+    job_id = client._current_job_id
+
+    panel = client.workbench.delivery
+    assert panel.bilingual_targets.isVisibleTo(panel)
+    assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
+
+    state = core.load_job_state(job_id)
+    state["pairs"][0]["target"] = "Ziel und Umfang [SliceC]"
+    core.save_job_state(job_id, state)
+
+    output = tmp_path / "ui-export.sdlxliff"
+    client.export_bilingual_file(True, str(output))
+    _wait(app, lambda: output.exists() and not client.runner.busy)
+
+    kernel_copy = tmp_path / "kernel-export.sdlxliff"
+    core.export_xliff_task(job_id, kernel_copy, write_targets=True)
+    assert output.read_bytes() == kernel_copy.read_bytes()
+
+
+def test_readonly_legacy_sdlxliff_without_roundtrip_key_hides_writeback_ui(client, app, tmp_path):
+    """CX-126: a legacy/read-only SDLXLIFF task missing 'roundtrip' must not advertise writeback."""
+    source = FIXTURES / "sdlxliff" / "TTSExample.docx.sdlxliff"
+    original = source.read_bytes()
+    client.import_paths([str(source)], open_result=True)
+    _wait(app, lambda: client._current_job_id and not client._opening_job_id)
+    job_id = client._current_job_id
+
+    state = core.load_job_state(job_id)
+    state["xliff"].pop("roundtrip", None)
+    core.save_job_state(job_id, state)
+
+    client.open_job(job_id)
+    _wait(app, lambda: not client._opening_job_id)
+    app.processEvents()
+
+    panel = client.workbench.delivery
+    assert panel.bilingual_original.isVisibleTo(panel)
+    assert not panel.bilingual_targets.isVisibleTo(panel)
+    assert "只支持原样导出" in panel.bilingual_reason.text()
+    assert "经样本集验证" not in panel.bilingual_reason.text()
+
+    blocked_out = tmp_path / "blocked.sdlxliff"
+    blocked_out.write_bytes(b"keep-blocked")
+    client.export_bilingual_file(True, str(blocked_out))
+    app.processEvents()
+    assert blocked_out.read_bytes() == b"keep-blocked"
+
+    orig_out = tmp_path / "legacy-orig.sdlxliff"
+    client.export_bilingual_file(False, str(orig_out))
+    _wait(app, lambda: orig_out.exists() and not client.runner.busy)
+    assert orig_out.read_bytes() == original
