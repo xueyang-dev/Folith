@@ -1232,43 +1232,55 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
-#: Decades are whitelisted, not inferred (#797, narrowed after CX-131).  Only the
-#: shapes below are exempt; everything else keeps its unit warning, because a
-#: false positive is cheaper than a silent miss.
-_DECADE_LEAD = re.compile(
-    r"(?:^|\s)(?:"
-    r"in\s+the\s+(?:late|early|mid)"
-    r"|the\s+(?:late|early|mid)"
-    r"|the"
-    r"|late|early|mid"
-    r")\s*$",
-    re.IGNORECASE)
+#: Decade words in the target.  A source `1980s` is only exempt when the
+#: translation actually says a decade — the source alone cannot tell a century
+#: from a duration (#797, final rule after CX-132).
+_DECADE_WORDS = {
+    "zh": ("年代", "世纪"),
+    "ja": ("年代", "世紀"),
+    "en": ("decade", "decades", "century"),
+    "de": ("Jahrzehnt", "Jahrzehnte", "Jahrhundert"),
+    "fr": ("décennie", "décennies", "siècle"),
+    "es": ("década", "décadas", "siglo"),
+    "ru": ("десятилетие", "десятилетия", "век"),
+    "ar": ("عقد", "عقود", "قرن"),
+}
 
 
-def _is_decade_reference(text: str, match) -> bool:
-    """True only for the decade shapes the issue names, with an explicit lead-in."""
+def _target_says_decade(tgt: str, target_lang: str) -> bool:
+    """True when the translation contains an explicit decade/century word."""
+    text = str(tgt or "")
+    if not text:
+        return False
+    language = str(target_lang or "").casefold()
+    for prefix, words in _DECADE_WORDS.items():
+        if language.startswith(prefix):
+            return any(word in text for word in words)
+    # Unknown target language: only the unambiguous CJK marker counts.
+    return "年代" in text or "世纪" in text
+
+
+def _is_decade_reference(src: str, tgt: str, target_lang: str, match) -> bool:
+    """Exempt a source decade only when the translation names a decade.
+
+    The source side cannot decide this: `the 2000s` is a decade in one sentence and
+    a duration in another.  The translation can — it either says 「年代」 or it does
+    not (#797, CX-132).
+    """
     unit = match.group(2).casefold()
     if _UNIT_CANONICAL.get(unit) != "s":
         return False
     number = match.group(1)
     # Any separator means the writer meant a quantity (`30 s`).
-    if text[match.start(1) + len(number):match.start(2)]:
+    if src[match.start(1) + len(number):match.start(2)]:
         return False
+    # Only the decade shapes: century year, apostrophe abbreviation, bare `00s`.
     start = match.start(1)
-    # `'80s` / `’80s` — an apostrophe abbreviation is always a decade.
-    if start > 0 and text[start - 1] in ("'", "\u2019"):
-        return True
-    # `00s` cannot be a duration.
-    if number == "00":
-        return True
-    # A solid four-digit decade year needs an explicit lead-in: `the 1980s`,
-    # `late 2000s`, `in the early 1900s`.  `spent 2000s` / `delay to 1980s` do not
-    # qualify and keep their unit warning.
-    if (len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21")
-            and number.endswith("0")):
-        before = text[:start]
-        return bool(_DECADE_LEAD.search(before))
-    return False
+    apostrophe = start > 0 and src[start - 1] in ("'", "\u2019")
+    century = (len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"))
+    if not (apostrophe or century or number == "00"):
+        return False
+    return _target_says_decade(tgt, target_lang)
 
 
 def check_unit_structure(src, tgt, target_lang, segment_index=0):
@@ -1277,7 +1289,8 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
     source_quantities = [match for match in _UNIT_TOKEN_RE.finditer(src_clean)
-                         if not _is_decade_reference(src_clean, match)]
+                         if not _is_decade_reference(src_clean, tgt_clean,
+                                                     target_lang, match)]
     if not source_quantities:
         return findings
     target_quantities = {

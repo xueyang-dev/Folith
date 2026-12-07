@@ -662,50 +662,49 @@ def test_long_name_without_page_numbers_stays_actionable():
     )
 
 
-# --- #797: English decades are not second quantities -------------------------
+# --- #797: decades need decade evidence in the translation -------------------
 
-@pytest.mark.parametrize("source", [
-    "The town grew through the late 2000s.",
-    "The style peaked in the 1980s.",
-    "By the 1980s the mill had closed.",
-    "That look returned in the 00s.",
-    "The music of the '80s still sells.",
-    "They met in the 1940s.",
-    "The bridge was rebuilt in the 1970s.",
-    "The house dates from the 1700s.",
-    "She was born in the 1950s.",
-    "The style peaked in the 1920s.",
-    "The factory opened in the 1930s.",
-    "The 2000s brought new readers.",
+@pytest.mark.parametrize(("source", "target"), [
+    ("The town grew through the late 2000s.", "小镇在 2000 年代末发展起来。"),
+    ("By the 1980s the mill had closed.", "到 1980 年代磨坊已经关闭。"),
+    ("That look returned in the 00s.", "那种风格在 00 年代回归。"),
+    ("The music of the '80s still sells.", "80 年代的音乐仍然畅销。"),
+    ("They met in the 1940s.", "他们在二十世纪四十年代相识。"),
+    ("The bridge was rebuilt in the 1970s.", "这座桥在 1970 年代重建。"),
+    ("The house dates from the 1700s.", "这座房子建于 1700 年代。"),
+    ("She was born in the 1950s.", "她出生于 1950 年代。"),
+    ("The style peaked in the 1920s.", "这种风格在 1920 年代达到顶峰。"),
+    ("The factory opened in the 1930s.", "工厂于 1930 年代开业。"),
+    ("The 2000s brought new readers.", "2000 年代带来了新的读者。"),
+    ("The style peaked in the 1980s.", "这种风格在 1980 年代达到顶峰。"),
+    ("The look returned in the '00s.", "那种风格在 00 年代回归。"),
 ])
-def test_decades_are_not_reported_as_an_incomplete_second_unit(source):
-    """#797: `1980s` reads as `1980 s` to the unit pattern; it is not a quantity."""
-    findings = _findings(source, "译文提到了那个年代。", "简体中文")
+def test_decades_are_exempt_when_the_translation_says_a_decade(source, target):
+    """#797: the translation names 年代, so the source `1980s` is not a duration."""
+    findings = _findings(source, target, "简体中文")
     assert _by_kind(findings, "unit") == []
 
 
-@pytest.mark.parametrize("source", [
-    "Wait 30 s before continuing.",
-    "The shutter stays open for 10s.",
-    "It takes 5 s to settle.",
-    # CX-127: `breathe` ends with "the", so a suffix test silenced this one.
-    "Breathe 10s before resuming.",
-    # CX-127: a qualifier earlier in the sentence must not mark `30 s` as a decade.
-    "Pause for the 30 s required by the test.",
-    "Sleep 5.5 s then retry.",
-    # CX-129: solid four-digit numbers followed by a duration word are quantities,
-    # not decades — the century shape alone must not silence them.
-    "At 1984s remaining, the device shuts down.",
-    "Wait 2000s until the sample cools.",
-    "Wait for 1980s before resuming.",
-    "Repeat the 10s exposure.",
-    # CX-131: no lead-in, so these keep their unit warning.
-    "They spent 2000s on the task.",
-    "Set the delay to 1980s.",
+@pytest.mark.parametrize(("source", "target"), [
+    ("Wait 30 s before continuing.", "继续之前等待。"),
+    ("The shutter stays open for 10s.", "快门保持开启。"),
+    ("It takes 5 s to settle.", "需要时间稳定。"),
+    ("Breathe 10s before resuming.", "继续之前。"),
+    ("Pause for the 30 s required by the test.", "按测试要求暂停。"),
+    ("Sleep 5.5 s then retry.", "然后重试。"),
+    ("At 1984s remaining, the device shuts down.", "设备关闭。"),
+    ("Wait 2000s until the sample cools.", "等待样品冷却。"),
+    ("Wait for 1980s before resuming.", "继续之前。"),
+    ("Repeat the 10s exposure.", "重复曝光。"),
+    ("They spent 2000s on the task.", "他们完成了任务。"),
+    ("Set the delay to 1980s.", "设置延迟。"),
+    ("Wait out the 2000s remaining on the countdown.", "等倒计时结束。"),
+    ("Keep the 2000s delay.", "保持延迟。"),
 ])
-def test_real_second_quantities_are_still_checked(source):
-    """The decade exclusion must not silence genuine seconds."""
-    findings = _findings(source, "译文没有提到数值。", "简体中文")
+def test_real_second_quantities_still_report_when_the_translation_omits_the_time(
+        source, target):
+    """No 年代 in the translation means the number really is a duration."""
+    findings = _findings(source, target, "简体中文")
     units = _by_kind(findings, "unit")
     assert len(units) == 1, [item["detected_text"] for item in units]
     assert units[0]["expected_unit"] == "s"
