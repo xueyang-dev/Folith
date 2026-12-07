@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import lxml.etree as LET
 
+from folith.interop import mqxliff as _mq
 from folith.interop import sdlxliff as _sdl
 
 CONTRACT_VERSION = "xliff-v1"
@@ -614,8 +615,11 @@ def _iter_files_with_key_12(root: LET._Element) -> List[Tuple[str, LET._Element]
 def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     manifest = _new_manifest("1.2")
     sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
+    mq_mode = _mq.detect_mqxliff(root, _raise_structure)
+    if sdl_mode and mq_mode:
+        raise XliffStructureError("文件同时声明 SDLXLIFF 和 MQXLIFF，无法安全确定方言。")
     defined_cids = _sdl.collect_cmt_def_ids(root) if sdl_mode else set()
-    manifest["dialect"] = "sdlxliff" if sdl_mode else "xliff12"
+    manifest["dialect"] = "sdlxliff" if sdl_mode else ("mqxliff" if mq_mode else "xliff12")
     units: List[XliffUnit] = []
     preserved = manifest["preserved"]
 
@@ -636,6 +640,9 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
             if sdl_mode and _sdl.validate_host_sdl_child("xliff", child, "<xliff>", _raise_structure):
                 preserved.append(f"SDLXLIFF <{_local(child.tag)}> 原样保留")
                 continue
+            if mq_mode and _mq.validate_host_mq_child("xliff", child, "<xliff>", _raise_structure):
+                preserved.append(f"MQXLIFF <{_local(child.tag)}> 原样保留")
+                continue
             if _ns_of(child.tag) and _ns_of(child.tag) != NS12:
                 raise XliffStructureError(
                     f"<xliff> 下出现未知命名空间节点 <{_local(child.tag)}>"
@@ -655,6 +662,8 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
             elif local == "header":
                 if sdl_mode:
                     _sdl.validate_header_element(child, f"file '{file_key}'", _raise_structure)
+                elif mq_mode:
+                    _mq.validate_header_element(child, f"file '{file_key}'", _raise_structure)
                 preserved.append(f"file '{file_key}' 的 header 元数据原样保留")
             elif _ns_of(child.tag) != NS12:
                 raise XliffStructureError(
@@ -685,11 +694,16 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
                     _extract_trans_unit_12(child, file_key, group_locked,
                                            units, manifest, preserved,
                                            sdl_mode=sdl_mode,
+                                           mq_mode=mq_mode,
                                            defined_cids=defined_cids)
                 elif sdl_mode and _sdl.validate_host_sdl_child(
                     host_local, child, f"<{host_local}>（file '{file_key}'）", _raise_structure
                 ):
                     preserved.append(f"file '{file_key}' 的 <sdl:{local}> 原样保留")
+                elif mq_mode and _mq.validate_host_mq_child(
+                    host_local, child, f"<{host_local}>（file '{file_key}'）", _raise_structure
+                ):
+                    preserved.append(f"file '{file_key}' 的 <mq:{local}> 原样保留")
                 elif _ns_of(child.tag) != NS12:
                     raise XliffStructureError(
                         f"<body>（file '{file_key}'）里出现未知命名空间节点 <{local}>"
@@ -722,6 +736,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
                            units: List[XliffUnit], manifest: Dict[str, Any],
                            preserved: List[str], *,
                            sdl_mode: bool = False,
+                           mq_mode: bool = False,
                            defined_cids: Optional[set[str]] = None) -> None:
     tu_id = str(tu.get("id") or "").strip()
     if not tu_id:
@@ -733,6 +748,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
         str(tu.get("translate") or "yes").lower() == "no"
     approved = str(tu.get("approved") or "").lower() == "yes"
     seg_defs = _sdl.parse_seg_defs(tu, raise_structure=_raise_structure) if sdl_mode else {}
+    mq_info = _mq.parse_tu_attrs(tu, raise_structure=_raise_structure) if mq_mode else None
 
     source_elem = None
     seg_source_elem = None
@@ -755,6 +771,8 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             preserved.append(f"{where} 的 <{local}> 原样保留")
         elif sdl_mode and _sdl.validate_host_sdl_child("trans-unit", child, where, _raise_structure):
             preserved.append(f"{where} 的 <sdl:{local}> 原样保留")
+        elif mq_mode and _mq.validate_host_mq_child("trans-unit", child, where, _raise_structure):
+            preserved.append(f"{where} 的 <mq:{local}> 原样保留")
         elif _ns_of(child.tag) != NS12:
             raise XliffStructureError(
                 f"{where} 下出现未知命名空间节点 <{local}>"
@@ -826,10 +844,18 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             seg_target, target_payloads, target_anchors = _bind_target_placeholders(
                 seg_tags, raw_target, target_tags, target_anchors)
         seg_info = seg_defs.get(seg_key or "") if seg_key else None
-        seg_locked = translate_no or bool(seg_info and seg_info.get("locked"))
+        seg_locked = (
+            translate_no
+            or bool(seg_info and seg_info.get("locked"))
+            or bool(mq_info and mq_info.get("locked"))
+        )
         seg_conf = str(seg_info.get("conf") or "") if seg_info else ""
-        seg_reviewed = approved or target_state in ("final", "signed-off") or bool(
-            seg_info and seg_info.get("reviewed"))
+        seg_reviewed = (
+            approved
+            or target_state in ("final", "signed-off")
+            or bool(seg_info and seg_info.get("reviewed"))
+            or bool(mq_info and mq_info.get("reviewed"))
+        )
         unit_state: Dict[str, Any] = {
             "translate_no": seg_locked,
             "approved": approved,
@@ -842,6 +868,11 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
                 unit_state["sdl_conf"] = seg_conf
             if seg_info and seg_info.get("origin"):
                 unit_state["sdl_origin"] = seg_info["origin"]
+        if mq_mode and mq_info is not None:
+            unit_state["mq_locked"] = bool(mq_info["locked"])
+            unit_state["mq_proofread"] = bool(mq_info["proofread"])
+            if mq_info["status"]:
+                unit_state["mq_status"] = mq_info["status"]
         instance_id = f"{file_key}::{tu_id}" + (f"#{seg_key}" if seg_key else "")
         units.append(XliffUnit(
             instance_id=instance_id,
@@ -1229,6 +1260,19 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         units, manifest = _rebind_units(source_bytes, units)
     else:
         raise ValueError(f"Unsupported units_or_state type: {type(units_or_state)}")
+
+    if manifest.get("dialect") == "mqxliff":
+        for unit in units:
+            desired = unit.target or ""
+            file_target = str(unit.state.get("file_target") or "")
+            orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
+            promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+            if desired != file_target or promote:
+                raise XliffStructureError(
+                    f"MQXLIFF 在当前切片（Slice A）仅支持原样（no-op）往返，"
+                    f"不支持改写单元 '{unit.instance_id}' 或更新其审校状态；"
+                    "请保持译文不变后导出（完整写回将在 Slice B 评估）。"
+                )
 
     # 空译文不参与 Tag QA；如果原文件已有译文，空值代表显式清空。
     # 一旦有译文，占位符必须与源文一一对应。
