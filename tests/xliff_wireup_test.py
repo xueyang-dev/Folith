@@ -133,8 +133,10 @@ def test_roundtrip_refuses_tampering_with_readonly_segment(outputs, tmp_path):
     assert out.read_bytes() == b"existing"
 
 
-def test_roundtrip_refuses_stale_approval_or_state_on_edited_target(outputs, tmp_path):
-    """CX-124: editing a unit that carried approved='yes' / state='final' must refuse export."""
+def test_roundtrip_revokes_stale_approval_and_state_on_edited_target(outputs, tmp_path):
+    """#144 follow-up: editing an approved/final unit revokes approval & resets state to needs-review-translation."""
+    from lxml import etree as LET
+
     raw = '''<?xml version="1.0" encoding="UTF-8"?>
 <xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
   <file original="doc.xml" source-language="en" target-language="zh-CN" datatype="xml">
@@ -143,6 +145,10 @@ def test_roundtrip_refuses_stale_approval_or_state_on_edited_target(outputs, tmp
         <source>Hello <g id="1">world</g></source>
         <target state="final">你好 <g id="1">世界</g></target>
       </trans-unit>
+      <trans-unit id="u2" approved="yes">
+        <source>Untouched</source>
+        <target state="final">保持原状</target>
+      </trans-unit>
     </body>
   </file>
 </xliff>'''.encode("utf-8")
@@ -150,12 +156,74 @@ def test_roundtrip_refuses_stale_approval_or_state_on_edited_target(outputs, tmp
     src.write_bytes(raw)
     job_id = xliff_io.import_file(str(src))["job_id"]
     core.save_translation_edit(job_id, 0, "您好 ⟦1⟧世界⟦/1⟧")
+
     out = tmp_path / "approved-out.xlf"
+    res = xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert res["changed_count"] == 1
+    assert res["verification"]["ok"] is True
+
+    root = LET.fromstring(out.read_bytes())
+    tu1, tu2 = root.findall(".//{urn:oasis:names:tc:xliff:document:1.2}trans-unit")
+    assert tu1.get("approved") == "no"
+    assert tu1.find("{urn:oasis:names:tc:xliff:document:1.2}target").get("state") == "needs-review-translation"
+    assert tu2.get("approved") == "yes"
+    assert tu2.find("{urn:oasis:names:tc:xliff:document:1.2}target").get("state") == "final"
+
+    reimported_job = xliff_io.import_file(str(out))["job_id"]
+    re_state = core.load_job_state(reimported_job)
+    assert re_state["pairs"][0]["reviewed"] is False
+    assert re_state["pairs"][1]["reviewed"] is True
+
+
+def test_roundtrip_still_refuses_unmapped_stale_state_qualifier(outputs, tmp_path):
+    raw = '''<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="doc.xml" source-language="en" target-language="zh-CN" datatype="xml">
+    <body>
+      <trans-unit id="u1">
+        <source>Hello</source>
+        <target state-qualifier="exact-match">你好</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>'''.encode("utf-8")
+    src = tmp_path / "qualified.xlf"
+    src.write_bytes(raw)
+    job_id = xliff_io.import_file(str(src))["job_id"]
+    core.save_translation_edit(job_id, 0, "您好")
+    out = tmp_path / "qualified-out.xlf"
     out.write_bytes(b"keep-existing")
-    with pytest.raises(ValueError, match="状态"):
+    with pytest.raises(ValueError, match="state-qualifier"):
         xliff_io.export_file(job_id, str(out), write_targets=True)
     assert out.read_bytes() == b"keep-existing"
-    # Original-bytes export still succeeds untouched.
-    res = xliff_io.export_file(job_id, str(out), write_targets=False)
-    assert res["changed_count"] == 0
-    assert out.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "label,tu_attrs,target_attrs,g_attrs,expected_attr",
+    [
+        ("vendor-state", "", 'ext:state="final"', "", "ext:state"),
+        ("vendor-approved", 'ext:approved="yes"', "", "", "ext:approved"),
+        ("nested-vendor-state", "", "", 'ext:state="final"', "ext:state"),
+        ("nested-plain-state", "", "", 'state="final"', "state"),
+    ],
+)
+def test_roundtrip_refuses_namespaced_or_nested_stale_status_attrs(
+    outputs, tmp_path, label, tu_attrs, target_attrs, g_attrs, expected_attr,
+):
+    """CX-126: only bare trans-unit/@approved and target/@state are auto-revoked; extensions must refuse."""
+    raw = (
+        '<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:ext="urn:vendor:test" version="1.2">'
+        '<file original="a" source-language="en" target-language="de" datatype="plaintext"><body>'
+        f'<trans-unit id="u" {tu_attrs}><source><g id="1">{label}</g></source>'
+        f'<target {target_attrs}><g id="1" {g_attrs}>Alt</g></target></trans-unit>'
+        '</body></file></xliff>'
+    ).encode("utf-8")
+    src = tmp_path / f"{label}.xlf"
+    src.write_bytes(raw)
+    job_id = xliff_io.import_file(str(src))["job_id"]
+    core.save_translation_edit(job_id, 0, "⟦1⟧Neu⟦/1⟧")
+    out = tmp_path / f"{label}-out.xlf"
+    out.write_bytes(b"keep-existing")
+    with pytest.raises(ValueError, match=expected_attr):
+        xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert out.read_bytes() == b"keep-existing"
