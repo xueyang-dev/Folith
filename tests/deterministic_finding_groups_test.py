@@ -699,6 +699,9 @@ def test_decades_are_not_reported_as_an_incomplete_second_unit(source):
     "Wait 2000s until the sample cools.",
     "Wait for 1980s before resuming.",
     "Repeat the 10s exposure.",
+    # CX-131: no lead-in, so these keep their unit warning.
+    "They spent 2000s on the task.",
+    "Set the delay to 1980s.",
 ])
 def test_real_second_quantities_are_still_checked(source):
     """The decade exclusion must not silence genuine seconds."""

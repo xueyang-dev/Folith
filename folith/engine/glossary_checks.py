@@ -1232,37 +1232,43 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
-#: Decades read as "number + s" to the unit pattern.  A decade is narrowly shaped:
-#: a century year ending in `0`, written solid, and *not* followed by a duration
-#: word.  `1984s remaining` / `2000s until` / `1980s before` are quantities and
-#: must stay checked (#797 round 3 — when in doubt, report the warning).
-_DURATION_AFTER = ("remaining", "until", "later", "before", "after", "left",
-                   "elapsed", "more", "ago", "long", "remaining.")
+#: Decades are whitelisted, not inferred (#797, narrowed after CX-131).  Only the
+#: shapes below are exempt; everything else keeps its unit warning, because a
+#: false positive is cheaper than a silent miss.
+_DECADE_LEAD = re.compile(
+    r"(?:^|\s)(?:"
+    r"in\s+the\s+(?:late|early|mid)"
+    r"|the\s+(?:late|early|mid)"
+    r"|the"
+    r"|late|early|mid"
+    r")\s*$",
+    re.IGNORECASE)
 
 
 def _is_decade_reference(text: str, match) -> bool:
-    """True only for the decade shapes the issue names, in a decade context."""
+    """True only for the decade shapes the issue names, with an explicit lead-in."""
     unit = match.group(2).casefold()
     if _UNIT_CANONICAL.get(unit) != "s":
         return False
     number = match.group(1)
-    # Any separator — even a space — means it is written as a quantity (`30 s`).
+    # Any separator means the writer meant a quantity (`30 s`).
     if text[match.start(1) + len(number):match.start(2)]:
         return False
-    # A duration word right after the unit settles it: this is a quantity.
-    tail = text[match.end():].lstrip().casefold()
-    if tail.startswith(_DURATION_AFTER):
-        return False
     start = match.start(1)
-    # `'80s` / `’80s`
+    # `'80s` / `’80s` — an apostrophe abbreviation is always a decade.
     if start > 0 and text[start - 1] in ("'", "\u2019"):
         return True
-    # Century years written solid: 1700s … 2090s, always ending in `0`.
-    if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
-        return number.endswith("0")
-    # `00s` is always a decade — it cannot be a duration.  `10s` / `30s` are
-    # quantities and fall through to False.
-    return number == "00"
+    # `00s` cannot be a duration.
+    if number == "00":
+        return True
+    # A solid four-digit decade year needs an explicit lead-in: `the 1980s`,
+    # `late 2000s`, `in the early 1900s`.  `spent 2000s` / `delay to 1980s` do not
+    # qualify and keep their unit warning.
+    if (len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21")
+            and number.endswith("0")):
+        before = text[:start]
+        return bool(_DECADE_LEAD.search(before))
+    return False
 
 
 def check_unit_structure(src, tgt, target_lang, segment_index=0):
