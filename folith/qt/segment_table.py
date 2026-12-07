@@ -6,7 +6,7 @@ from PySide6.QtGui import QBrush
 
 from folith.workbench_rows import WorkbenchRow
 
-from . import i18n, style, theme
+from . import i18n, qa_row_marker, style, theme
 
 _Role = Qt.ItemDataRole
 _CELL_ROLES = frozenset((_Role.DisplayRole, _Role.ForegroundRole, _Role.ToolTipRole,
@@ -22,6 +22,8 @@ class SegmentTableModel(QAbstractTableModel):
         self._rows: list[WorkbenchRow] = []
         self._notes: dict = {}
         self._pending_saved: dict = {}
+        #: segment index -> unresolved actionable/blocking finding count (#780)
+        self._qa_counts: dict[int, int] = {}
         # CX-96 item 5: the description is computed once per rebuild, not on every
         # data() call — the 10k-row scroll cost was the repeated lookups.
         self._descriptions: dict = {}
@@ -81,7 +83,12 @@ class SegmentTableModel(QAbstractTableModel):
                 # #764: four states, each with its own glyph — colour is never the
                 # only carrier.  🔒 locked, ⚠ QA-warning/stale draft, ★ hand-edited,
                 # ✓ reviewed, ● draft pending.
-                if row.readonly:
+                if self._qa_counts.get(row.index):
+                    # #780: a QA warning is independent of the review/draft
+                    # state; it always wins the glyph so the row is visible at
+                    # a glance.  Words live in the tooltip/accessible text.
+                    marker = f"{qa_row_marker.QA_MARKER_GLYPH} "
+                elif row.readonly:
                     marker = "🔒 "
                 elif row.has_draft:
                     marker = "●"
@@ -102,7 +109,9 @@ class SegmentTableModel(QAbstractTableModel):
         if role == _Role.ForegroundRole:
             if column == 0:
                 key = "text-secondary"
-                if row.readonly:
+                if self._qa_counts.get(row.index):
+                    key = "warning"
+                elif row.readonly:
                     key = "text-muted"
                 elif not row.excluded:
                     if row.human_edited:
@@ -141,6 +150,9 @@ class SegmentTableModel(QAbstractTableModel):
         same data; this is that single source.
         """
         parts: list[str] = []
+        count = self._qa_counts.get(row.index, 0)
+        if count:
+            parts.append(qa_row_marker.description(count))
         if row.reviewed:
             parts.append(i18n.tr("已审校"))
         if row.segment_uid in self._notes:
@@ -187,6 +199,41 @@ class SegmentTableModel(QAbstractTableModel):
         self._refresh_descriptions(only={self._rows[p].index for p in positions
                                          if 0 <= p < len(self._rows)})
         self.notify_rows(positions)
+
+    def qa_count(self, row_index: int) -> int:
+        return int(self._qa_counts.get(row_index, 0))
+
+    def set_qa_marks(self, counts: dict[int, int] | None) -> list[int]:
+        """Install the QA projection and refresh only the rows it changed.
+
+        Called by both update paths (#780): the incremental ``apply_projection``
+        and the full ``WorkbenchView.apply``.  Returns the changed positions so
+        callers/tests can assert that unaffected rows are not repainted.
+        """
+        previous = self._qa_counts
+        self._qa_counts = {int(index): int(value) for index, value in (counts or {}).items()
+                           if int(value) > 0}
+        changed = [position for position, row in enumerate(self._rows)
+                   if previous.get(row.index, 0) != self._qa_counts.get(row.index, 0)]
+        if not changed:
+            return []
+        self._refresh_descriptions(only={self._rows[p].index for p in changed})
+        self.notify_rows(changed)
+        self._notify_header_rows(changed)
+        return changed
+
+    def _notify_header_rows(self, positions: list[int]) -> None:
+        """Refresh the row header (accessibility text/description) for rows."""
+        ordered = sorted(set(positions))
+        if not ordered:
+            return
+        first = last = ordered[0]
+        for position in ordered[1:]:
+            if position != last + 1:
+                self.headerDataChanged.emit(Qt.Orientation.Vertical, first, last)
+                first = position
+            last = position
+        self.headerDataChanged.emit(Qt.Orientation.Vertical, first, last)
 
     def notify_rows(self, positions: list[int]) -> None:
         # A batch may consist of distant edits. Emit each contiguous range
