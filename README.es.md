@@ -273,6 +273,7 @@ La interfaz está en chino simplificado por defecto. English, Español, Русс
 - [Notas de la última versión y registro de aceptación](docs/release-notes-0.8.0.md)
 - [Plan de publicación](docs/release-plan.md)
 - [Proyectos y memoria a largo plazo](docs/project-memory.md)
+- [Compatibilidad de TBX y Trados Studio 2026 `.ttb` (en chino)](docs/tbx-trados-ttb-compatibility.md)
 - [Exportación de la traducción a EPUB / DOCX](docs/epub-export.md)
 - [OCR y lectura con visión](docs/ocr-subsystem.md)
 - [Arquitectura y límites de capacidad](docs/architecture-boundaries.md)

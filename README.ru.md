@@ -273,6 +273,7 @@ python -m folith.qt
 - [Примечания к последнему выпуску и запись приёмки](docs/release-notes-0.8.0.md)
 - [План выпуска](docs/release-plan.md)
 - [Проекты и долговременная память](docs/project-memory.md)
+- [Совместимость TBX и Trados Studio 2026 `.ttb` (на китайском)](docs/tbx-trados-ttb-compatibility.md)
 - [Экспорт перевода в EPUB / DOCX](docs/epub-export.md)
 - [OCR и чтение моделью зрения](docs/ocr-subsystem.md)
 - [Архитектура и границы возможностей](docs/architecture-boundaries.md)

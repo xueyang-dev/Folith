@@ -279,6 +279,7 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 - [最新发布说明与验收记录](docs/release-notes-0.8.0.md)
 - [发布计划](docs/release-plan.md)
 - [项目与长期记忆](docs/project-memory.md)
+- [TBX 与 Trados Studio 2026 `.ttb` 兼容说明](docs/tbx-trados-ttb-compatibility.md)
 - [译文 EPUB / DOCX 导出](docs/epub-export.md)
 - [OCR 与视觉阅读](docs/ocr-subsystem.md)
 - [架构与能力边界](docs/architecture-boundaries.md)
