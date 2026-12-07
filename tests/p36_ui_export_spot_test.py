@@ -95,12 +95,18 @@ def test_dialect_import_is_read_only_and_exports_the_original(client, app, tmp_p
     job_id = client._current_job_id
     state = core.load_job_state(job_id)
     assert state["xliff"]["dialect"] == dialect
-    # Every dialect row is read-only, so whole-job translation stays off.
-    assert all(pair.get("readonly") for pair in state["pairs"])
-    assert client.workbench.start_button.isHidden()
-    assert not client.workbench.retry_action.isVisible()
+    if dialect == "mqxliff":
+        # Every mqxliff row is read-only, so whole-job translation stays off.
+        assert all(pair.get("readonly") for pair in state["pairs"])
+        assert client.workbench.start_button.isHidden()
+        assert not client.workbench.retry_action.isVisible()
+    else:
+        # SDLXLIFF keeps locked and x-sdl-comment rows read-only while unlocking editable rows.
+        readonly_rows = [pair for pair in state["pairs"] if pair.get("readonly")]
+        editable_rows = [pair for pair in state["pairs"] if not pair.get("readonly")]
+        assert readonly_rows and editable_rows
 
-    # The delivery panel offers the unchanged export and no dialect write-back.
+    # The delivery panel offers the unchanged export (Slice B keeps UI target write-back hidden until Slice C).
     panel = client.workbench.delivery
     assert panel.bilingual_original.isVisibleTo(panel)
     assert not panel.bilingual_targets.isVisibleTo(panel)

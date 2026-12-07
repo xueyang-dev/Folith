@@ -83,18 +83,24 @@ def test_sdl_version_mismatch_and_unknown_sdl_nodes_are_refused():
         extract_xliff_units(unknown_ext)
 
 
-def test_slice_a_keeps_core_sdlxliff_writeback_readonly_guard(tmp_path, monkeypatch):
+def test_slice_b_unlocks_core_sdlxliff_roundtrip_writeback(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
     source_bytes = (FIXTURES / "TTSExample.docx.sdlxliff").read_bytes()
     imported = core.import_xliff_task("TTSExample.docx.sdlxliff", source_bytes)
     assert imported["dialect"] == "sdlxliff"
+    assert imported["roundtrip"] is True
+    state = core.load_job_state(imported["job_id"])
+    state["pairs"][0]["target"] = "Ziel und Umfang"
+    core.save_job_state(imported["job_id"], state)
     out = tmp_path / "out.sdlxliff"
-    with pytest.raises(ValueError, match="仅支持原字节"):
-        core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    result = core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    assert result["verification"]["ok"] is True
+    reimported, _ = extract_xliff_units(out.read_bytes())
+    assert reimported[0].target == "Ziel und Umfang"
 
 
-def test_public_roundtrip_api_refuses_editing_sdlxliff_in_slice_a():
-    """CX-124: public write_roundtrip_xliff/build_roundtrip_xliff must refuse edited SDLXLIFF."""
+def test_public_roundtrip_api_updates_sdlxliff_conf_in_slice_b():
+    """Slice B: write_roundtrip_xliff/build_roundtrip_xliff write edited SDLXLIFF & downgrade stale conf."""
     from folith.interop.xliff_roundtrip import build_roundtrip_xliff
 
     source_bytes = (FIXTURES / "QuotesSample.docx.sdlxliff").read_bytes()
@@ -105,9 +111,13 @@ def test_public_roundtrip_api_refuses_editing_sdlxliff_in_slice_a():
 
     edited = [type(u).from_dict(u.to_dict()) for u in units]
     edited_unit = next(u for u in edited if u.source_anchor.get("seg") == "6")
-    edited_unit.target = edited_unit.target + " [CX-124]"
-    with pytest.raises(XliffStructureError, match="Slice A"):
-        write_roundtrip_xliff(source_bytes, edited)
+    edited_unit.target = edited_unit.target + " [SliceB]"
+    out1, report1 = write_roundtrip_xliff(source_bytes, edited)
+    assert verify_roundtrip_xliff(source_bytes, out1, report=report1)["ok"] is True
+    re1 = {u.source_anchor.get("seg"): u for u in extract_xliff_units(out1)[0]}
+    assert re1["6"].target == edited_unit.target
+    assert re1["6"].state.get("sdl_conf") == "Translated"
+    assert re1["6"].reviewed is False
 
     state = {
         "pairs": [
@@ -115,12 +125,13 @@ def test_public_roundtrip_api_refuses_editing_sdlxliff_in_slice_a():
                 "xliff_instance_id": u.instance_id,
                 "xliff_source_hash": manifest["source_hash"],
                 "source": u.source,
-                "target": (u.target + " [CX-124]") if u is target_unit else u.target,
+                "target": (u.target + " [SliceB]") if u is target_unit else u.target,
                 "reviewed": u.reviewed,
             }
             for u in units
             if u.source_plain.strip()
         ]
     }
-    with pytest.raises(XliffStructureError, match="Slice A"):
-        build_roundtrip_xliff(state, source_bytes)
+    out2, _ = build_roundtrip_xliff(state, source_bytes)
+    re2 = {u.source_anchor.get("seg"): u for u in extract_xliff_units(out2)[0]}
+    assert re2["6"].state.get("sdl_conf") == "Translated"
