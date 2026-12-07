@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import i18n, platform_ui, update_pill
+from . import i18n, open_deferral, platform_ui, update_pill
 from . import adapter, xliff_io, locate_guard
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
@@ -3984,6 +3984,7 @@ class WorkbenchView(QWidget):
         self.job_id = job_id
         self.config = config
         self._replace_state(state)
+        self._defer_delivery_once = True
         # 语料检索（#149）读的是这份快照；换任务会清掉上一任务的命中，避免
         # 「定位到段」跳到不对的段落。
         self.concordance_panel.set_context(
@@ -6160,8 +6161,6 @@ class WorkbenchView(QWidget):
         ``count`` 是增量路径算好的 ``DocumentCount``（A1）：给出时直接采用，
         不再对全部行做一次 ``document_count``。
         """
-        from folith import word_count
-
         if self._projections_loading:
             self._word_count = None
             self.word_bar.hide()
@@ -6174,7 +6173,10 @@ class WorkbenchView(QWidget):
             self._word_count_key = key
             count = self._models.get("word_count")
             if count is None:
-                count = word_count.document_count(self._all_rows)
+                open_deferral.defer_word_count(self)   # #454-1
+                self._sync_stage_footer(self._word_count)
+                self._sync_selection_count()
+                return
             self._word_count = count
         # CX-85 阻断 1：词数可缓存，但**阶段前缀每次都刷新**——运行态 tick 与
         # 整投影刷新都要把底栏阶段改到最新，不能被词数缓存短路掉。
@@ -6530,6 +6532,10 @@ class WorkbenchView(QWidget):
         状态"会认为"没变化"，于是在切换任务后的 1 秒地板内继续显示**上一个任务**的
         资产清单（真实缺陷：A 声明了 PDF、B 没声明，切换后面板仍列着 `translation.pdf`）。
         """
+        if getattr(self, "_defer_delivery_once", False):
+            self._defer_delivery_once = False
+            open_deferral.defer_delivery_preview(self)
+            return
         now = time.monotonic()
         prepared = getattr(self, "_prepared_delivery", None)
         self._prepared_delivery = None
@@ -7174,18 +7180,21 @@ class WorkbenchView(QWidget):
         if index in (1, 2):
             self._height_resize.start()
 
+    def _hide_inline_editor(self) -> None:
+        open_deferral.hide_inline_editor(self)
+
     def _place_inline_editor(self, *, visible_only: bool = False) -> None:
         """按当前行的单元格位置摆放编辑框，并让这一行刚好容下原文与译文。"""
         editor = self.inline_editor
         position = self._active_position
         if not (0 <= position < self._segment_model.rowCount()) or position >= len(self._rows):
-            editor.hide_all()
+            self._hide_inline_editor()
             return
         table = self.segment_list
         if visible_only:
             y = table.rowViewportPosition(position)
             if y >= table.viewport().height() or y + table.rowHeight(position) <= 0:
-                editor.hide_all()
+                self._hide_inline_editor()
                 return
         source_width = table.columnWidth(1)
         target_width = table.columnWidth(2)
@@ -7212,7 +7221,7 @@ class WorkbenchView(QWidget):
             table.setRowHeight(position, height)
         rect = table.visualRect(table.model().index(position, 2))
         if not rect.isValid() or rect.bottom() < 0 or rect.top() > table.viewport().height():
-            editor.hide_all()
+            self._hide_inline_editor()
             return
         editor.setGeometry(rect.adjusted(4, 4, -4, -4))
         source_rect = table.visualRect(table.model().index(position, 1))
