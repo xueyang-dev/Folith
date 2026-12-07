@@ -4646,37 +4646,6 @@ def delete_glossary_entry(job_id: str, entry_id: str) -> str:
 # ================= delivery =================
 
 
-def _blocking_finding_messages(validation: dict) -> list[str]:
-    """Locate the deterministic blockers the gate reports but ``issues`` omits.
-
-    ``validation.blocking_findings`` (deterministic QA: empty/truncated/wrapped
-    targets) is part of the gate verdict but used to be invisible in the preview,
-    so the page said "可以冻结交付" while the gate blocked.  One message per
-    finding, with the segment number; a finding already described by a
-    segment-level issue is not repeated (one problem, one line).
-    """
-    seen = {
-        (issue.get("segment_index"), str(issue.get("message") or ""))
-        for issue in validation.get("issues") or [] if isinstance(issue, dict)
-    }
-    messages: list[str] = []
-    for finding in validation.get("blocking_findings") or []:
-        if not isinstance(finding, dict):
-            continue
-        index = finding.get("segment_index")
-        index = index if isinstance(index, int) and not isinstance(index, bool) else None
-        summary = str(finding.get("summary") or finding.get("reason")
-                      or "译文未通过交付检查")
-        reason = str(finding.get("reason") or "").strip()
-        text = summary if not reason or reason == summary else f"{summary}（{reason}）"
-        if (index, summary) in seen or (index, text) in seen:
-            continue
-        seen.add((index, summary))
-        location = f"第 {index + 1} 段" if index is not None else "全文"
-        messages.append(f"{location}：{text}")
-    return messages
-
-
 def _reconcile_delivery_gate_for_preview(job_id: str, state: dict,
                                          validation: dict) -> tuple[dict, dict]:
     """Repair persisted gate findings once, then preview from the same truth.
@@ -4777,6 +4746,11 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
 
     from folith import delivery as _delivery
     from folith import workbench_view as _workbench_view
+    from . import i18n
+    # #798: `review_required` can be non-blocking (unresolved entity conflicts).
+    # It still must be stated in the delivery summary and prevent freezing.
+    review_needed = _delivery.delivery_review_required(state)
+    conflict_count = int(review_needed.get("entity_conflict_count") or 0)
     risk = _workbench_view._risk_acceptance(state, review)
     # 两种阻断都算：审校收据里的必须处理项，以及旧式（无收据）的 blocking 发现项。
     legacy_blocking = _delivery.unresolved_blocking(state)
@@ -4786,23 +4760,36 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
                  or bool(risk.get("available")))
     can_accept_risk = (bool(state.get("p2_done")) and not validation.get("blocking")
                        and not snapshot.get("current") and blocking_count > 0
-                       and review_ok)
+                       and review_ok and not review_needed["required"])
     if legacy_blocking:
-        from . import i18n
-
         count = len(legacy_blocking)
         review_issues.append(i18n.tr_n("必须处理的问题 {v0} 个", count, v0=count))
+    if review_needed["required"]:
+        if conflict_count:
+            review_issues.append(i18n.tr_n(
+                "实体冲突 {v0} 组未解决，需人工确认译名", conflict_count,
+                v0=conflict_count))
+        else:
+            review_issues.append(
+                i18n.tr("交付校验要求人工复核，请先处理标记的问题"))
     # 交付页正文、顶部和按钮必须是同一判据（issue 2）：门禁阻断时绝不承诺
     # "可以冻结交付"。这里只覆盖会自相矛盾的那个标签；"待审校"等已经如实的
     # 标签保持原样。首页用 core.task_status_label 的同一判据（见 delivery_state）。
     status_label = core.task_status_label(state, job_id)
     if validation.get("blocking") and status_label == "可以冻结交付":
         status_label = "暂不满足交付条件"
+    elif review_needed["required"] and status_label == "可以冻结交付":
+        # The label must say why the primary action is unavailable (#798).
+        status_label = "待审校"
     preview = {
         "can_accept_risk": can_accept_risk,
         "blocking_count": blocking_count,
         "status_label": status_label,
-        "delivery_status": state.get("delivery_status") or "draft",
+        "delivery_status": ("review_required"
+                            if review_needed["required"]
+                            and (state.get("delivery_status") or "") in ("approved", "final")
+                            else (state.get("delivery_status") or "draft")),
+        "delivery_review": review_needed,
         "validation": validation,
         "blocking": bool(validation.get("blocking")),
         # ``validation["issues"]`` are engine dicts (code/message/severity); the
@@ -4811,7 +4798,7 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
         # source pages) render as a Python literal instead of a sentence.
         "issues": ([str(item.get("message") or item) if isinstance(item, dict) else str(item)
                     for item in validation.get("issues") or []]
-                   + _blocking_finding_messages(validation)
+                   + _delivery.blocking_finding_messages(validation)
                    + review_issues),
         "snapshot": snapshot,
         "asset_names": names,
@@ -4826,6 +4813,7 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
         and not validation.get("blocking")
         and not snapshot.get("current")
         and not legacy_blocking
+        and not review_needed["required"]
         and (not review.get("required") or bool(review.get("ready"))),
     }
     # QA triage supplies explanation, never permission.  Add the key only when

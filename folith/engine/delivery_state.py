@@ -953,6 +953,11 @@ def task_status_label(state, job_id=""):
             return (f"工作版本已偏离冻结交付 v{version}" if version is not None else
                     "工作版本已偏离冻结交付")
 
+    # #798: an unresolved review_required validation (entity conflicts) must not
+    # show as a finished/final delivery.  A frozen snapshot above still wins: it
+    # is immutable evidence of what was actually delivered.
+    if state.get("p2_done") and _delivery.delivery_review_required(state)["required"]:
+        return "待审校"
     if state.get("delivery_status") == "final":
         return "已冻结交付"
     if state.get("p2_done") and _delivery.unresolved_blocking(state):
