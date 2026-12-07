@@ -1232,40 +1232,37 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
-#: Decades read as "number + s" to the unit pattern: `1980s`, `2000s`, `00s`,
-#: `'80s`, `late 2000s`.  They are not quantities, so they must not be reported as
-#: an incomplete second unit (#797).
-_DECADE_PREFIXES = ("late", "early", "mid", "the")
+#: Decades read as "number + s" to the unit pattern.  A decade is narrowly shaped:
+#: a century year ending in `0`, written solid, and *not* followed by a duration
+#: word.  `1984s remaining` / `2000s until` / `1980s before` are quantities and
+#: must stay checked (#797 round 3 — when in doubt, report the warning).
+_DURATION_AFTER = ("remaining", "until", "later", "before", "after", "left",
+                   "elapsed", "more", "ago", "long", "remaining.")
 
 
 def _is_decade_reference(text: str, match) -> bool:
-    """True when this match is an English decade, not a quantity in seconds."""
+    """True only for the decade shapes the issue names, in a decade context."""
     unit = match.group(2).casefold()
     if _UNIT_CANONICAL.get(unit) != "s":
         return False
     number = match.group(1)
-    # A space between the number and `s` means a real quantity (`30 s`); a
-    # decade is always written solid (`1980s`, `00s`, `'80s`).
+    # Any separator — even a space — means it is written as a quantity (`30 s`).
     if text[match.start(1) + len(number):match.start(2)]:
-        # any character — even a space — means this is written as a quantity
-        # (`30 s`), not as a decade (`1980s`).
         return False
-    if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
-        return True
+    # A duration word right after the unit settles it: this is a quantity.
+    tail = text[match.end():].lstrip().casefold()
+    if tail.startswith(_DURATION_AFTER):
+        return False
     start = match.start(1)
-    if start > 0 and text[start - 1] == "\u2019" or (start > 0 and text[start - 1] == "'"):
+    # `'80s` / `’80s`
+    if start > 0 and text[start - 1] in ("'", "\u2019"):
         return True
-    if len(number) == 2:
-        before = text[:start].rstrip().casefold()
-        # Word, not suffix: `breathe` ends with "the" but is not the qualifier
-        # (#797 round 2 — it made `Breathe 10s` silently pass).
-        words = before.split()
-        if words and words[-1] in _DECADE_PREFIXES:
-            return True
-        # a bare `00s` is a decade; a bare `30 s` / `10s` is a quantity, and the
-        # space check above already let it through as one.
-        return not words and number == "00"
-    return False
+    # Century years written solid: 1700s … 2090s, always ending in `0`.
+    if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
+        return number.endswith("0")
+    # `00s` is always a decade — it cannot be a duration.  `10s` / `30s` are
+    # quantities and fall through to False.
+    return number == "00"
 
 
 def check_unit_structure(src, tgt, target_lang, segment_index=0):

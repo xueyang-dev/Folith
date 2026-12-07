@@ -666,6 +666,7 @@ def test_long_name_without_page_numbers_stays_actionable():
 
 @pytest.mark.parametrize("source", [
     "The town grew through the late 2000s.",
+    "The style peaked in the 1980s.",
     "By the 1980s the mill had closed.",
     "That look returned in the 00s.",
     "The music of the '80s still sells.",
@@ -692,6 +693,12 @@ def test_decades_are_not_reported_as_an_incomplete_second_unit(source):
     # CX-127: a qualifier earlier in the sentence must not mark `30 s` as a decade.
     "Pause for the 30 s required by the test.",
     "Sleep 5.5 s then retry.",
+    # CX-129: solid four-digit numbers followed by a duration word are quantities,
+    # not decades — the century shape alone must not silence them.
+    "At 1984s remaining, the device shuts down.",
+    "Wait 2000s until the sample cools.",
+    "Wait for 1980s before resuming.",
+    "Repeat the 10s exposure.",
 ])
 def test_real_second_quantities_are_still_checked(source):
     """The decade exclusion must not silence genuine seconds."""
