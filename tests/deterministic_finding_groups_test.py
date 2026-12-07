@@ -660,3 +660,84 @@ def test_long_name_without_page_numbers_stays_actionable():
     assert any(f.get("severity") == "actionable" for f in findings), (
         f"long unchanged Han segment without page numbers must stay actionable; got {findings}"
     )
+
+
+# --- #797: decades need decade evidence in the translation -------------------
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("The town grew through the late 2000s.", "小镇在 2000 年代末发展起来。"),
+    ("By the 1980s the mill had closed.", "到 1980 年代磨坊已经关闭。"),
+    ("That look returned in the 00s.", "那种风格在 00 年代回归。"),
+    ("The music of the '80s still sells.", "80 年代的音乐仍然畅销。"),
+    ("They met in the 1940s.", "他们在二十世纪四十年代相识。"),
+    ("The bridge was rebuilt in the 1970s.", "这座桥在 1970 年代重建。"),
+    ("The house dates from the 1700s.", "这座房子建于 1700 年代。"),
+    ("She was born in the 1950s.", "她出生于 1950 年代。"),
+    ("The style peaked in the 1920s.", "这种风格在 1920 年代达到顶峰。"),
+    ("The factory opened in the 1930s.", "工厂于 1930 年代开业。"),
+    ("The 2000s brought new readers.", "2000 年代带来了新的读者。"),
+    ("The style peaked in the 1980s.", "这种风格在 1980 年代达到顶峰。"),
+    ("The look returned in the '00s.", "那种风格在 00 年代回归。"),
+])
+def test_decades_are_exempt_when_the_translation_says_a_decade(source, target):
+    """#797: the translation names 年代, so the source `1980s` is not a duration."""
+    findings = _findings(source, target, "简体中文")
+    assert _by_kind(findings, "unit") == []
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("Wait 30 s before continuing.", "继续之前等待。"),
+    ("The shutter stays open for 10s.", "快门保持开启。"),
+    ("It takes 5 s to settle.", "需要时间稳定。"),
+    ("Breathe 10s before resuming.", "继续之前。"),
+    ("Pause for the 30 s required by the test.", "按测试要求暂停。"),
+    ("Sleep 5.5 s then retry.", "然后重试。"),
+    ("At 1984s remaining, the device shuts down.", "设备关闭。"),
+    ("Wait 2000s until the sample cools.", "等待样品冷却。"),
+    ("Wait for 1980s before resuming.", "继续之前。"),
+    ("Repeat the 10s exposure.", "重复曝光。"),
+    ("They spent 2000s on the task.", "他们完成了任务。"),
+    ("Set the delay to 1980s.", "设置延迟。"),
+    ("Wait out the 2000s remaining on the countdown.", "等倒计时结束。"),
+    ("Keep the 2000s delay.", "保持延迟。"),
+])
+def test_real_second_quantities_still_report_when_the_translation_omits_the_time(
+        source, target):
+    """No 年代 in the translation means the number really is a duration."""
+    findings = _findings(source, target, "简体中文")
+    units = _by_kind(findings, "unit")
+    assert len(units) == 1, [item["detected_text"] for item in units]
+    assert units[0]["expected_unit"] == "s"
+
+
+def test_millisecond_quantities_are_not_mistaken_for_decades():
+    """`2000 ms` has its own unit; the decade rule must not swallow it either."""
+    findings = _findings("The clip runs for 2000 ms.", "译文没有提到数值。", "简体中文")
+    units = _by_kind(findings, "unit")
+    assert len(units) == 1
+    assert units[0]["expected_unit"] == "ms"
+
+
+@pytest.mark.parametrize(("source", "target", "expected"), [
+    # CX-133 阻断：同段有 1980/1990 年代词，不能吞掉真秒 2000s。
+    ("In the 1980s, the device ran for 2000s.", "1980年代，这台设备运行了一段时间。", ["2000 s"]),
+    ("The 1990s-era device ran for 2000s.", "这台1990年代的设备运行了一段时间。", ["2000 s"]),
+    # 每个年代词只能抵消一个原文出现：同段两个 1980s、译文只有一个 1980年代 → 仍报 1 次。
+    ("In the 1980s, the device ran for 1980s.", "1980年代，这台设备运行了一段时间。", ["1980 s"]),
+    # 译文只写无数字的「那个年代」不能豁免。
+    ("In the 1980s.", "在那个年代。", ["1980 s"]),
+    # 译文年代数字不匹配不能豁免。
+    ("In the 1980s.", "在1990年代。", ["1980 s"]),
+    # 译文两位年代同时匹配多个不同世纪年代时存在歧义，保留告警。
+    ("In the 1880s, the device ran for 1980s.", "八十年代，这台设备运行了一段时间。", ["1880 s", "1980 s"]),
+    # 译文补回 2000 秒后混合句通过。
+    ("In the 1980s, the device ran for 2000s.", "1980年代，这台设备运行了2000秒。", []),
+    # 同段两个明确对应年代分别配对。
+    ("Between the 1980s and the 2000s.", "在八十年代与00年代之间。", []),
+])
+def test_decade_pairing_matches_specific_number_and_count(source, target, expected):
+    """#797 (CX-133): target decade words only cancel one matching decade number."""
+    from folith.engine.glossary_checks import check_unit_structure
+
+    findings = check_unit_structure(source, target, "简体中文")
+    assert [item["detected_text"] for item in findings] == expected

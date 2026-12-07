@@ -1232,12 +1232,193 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
+#: Fullwidth ASCII digits mapped to standard ASCII for target decade matching.
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+#: Chinese century numerals (18th–22nd century → 1700s–2100s).
+_ZH_CENTURY_VALUES = {
+    "十八": 18, "十九": 19, "二十": 20, "二十一": 21, "二十二": 22,
+}
+
+#: Chinese two-digit decade numerals mapped to ASCII decade suffixes.
+_ZH_DECADE_VALUES = {
+    "零零": "00", "〇〇": "00", "一十": "10", "十": "10",
+    "二十": "20", "三十": "30", "四十": "40", "五十": "50",
+    "六十": "60", "七十": "70", "八十": "80", "九十": "90",
+}
+
+#: Non-overlapping target decade/century expressions paired with a specific
+#: numeric decade (e.g. ``1980年代``, ``二十世纪四十年代``, ``八十年代``, ``00年代``,
+#: ``18世纪``, ``1980er Jahre``, ``années 1980``, ``década de 1980``,
+#: ``1980-е годы``).  Bare decade words without a number never match (#797).
+_TARGET_DECADE_RE = re.compile(
+    r"(?:"
+    r"(?<![\d一二三四五六七八九十百千])"
+    r"(?P<cjk_cent>18|19|20|21|22|二十一|二十二|十八|十九|二十)\s*(?:世纪|世紀)\s*"
+    r"(?P<cjk_cdec>[0-9]0|零零|〇〇|二十|三十|四十|五十|六十|七十|八十|九十|一十|十)\s*年代"
+    r"|"
+    r"(?<!\d)(?P<cjk_full>(?:17|18|19|20|21)[0-9]0)\s*年代"
+    r"|"
+    r"(?:(?<!\d)['’]?(?P<cjk_short_d>[0-9]0)"
+    r"|(?<![一二三四五六七八九十百千])(?P<cjk_short_zh>零零|〇〇|二十|三十|四十|五十|六十|七十|八十|九十|一十|十))\s*年代"
+    r"|"
+    r"(?<![\d一二三四五六七八九十百千])"
+    r"(?P<cjk_cent_only>18|19|20|21|22|二十一|二十二|十八|十九|二十)\s*(?:世纪|世紀)"
+    r"|"
+    r"(?<!\d)(?P<de_full>(?:17|18|19|20|21)[0-9]0)er(?:\s*(?:Jahre|Jahren|Jahrzehnt|Jahrzehnte))?\b"
+    r"|"
+    r"(?<!\d)(?P<de_short>[0-9]0)er\s*(?:Jahre|Jahren|Jahrzehnt|Jahrzehnte)\b"
+    r"|"
+    r"\b(?:ann[ée]es|d[ée]cennie(?:s)?\s+(?:des\s+)?|d[ée]cada\s+de\s+(?:los\s+)?|a[ñn]os)\s*"
+    r"(?:(?P<rom_full>(?:17|18|19|20|21)[0-9]0)|(?P<rom_short>[0-9]0))\b"
+    r"|"
+    r"(?<!\d)(?:(?P<ru_full>(?:17|18|19|20|21)[0-9]0)|(?P<ru_short>[0-9]0))"
+    r"-(?:е|х)\s*(?:годы|годов|гг\.?)"
+    r"|"
+    r"(?<!\d)(?P<eu_cent>18|19|20|21|22)"
+    r"(?:th\s+century|\.\s*Jahrhundert|e\s+si[èe]cle|\s*(?:-й\s+)?век)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _parse_century(raw: str) -> int:
+    return _ZH_CENTURY_VALUES[raw] if raw in _ZH_CENTURY_VALUES else int(raw)
+
+
+def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
+    """Return each explicit numbered decade/century mention in *tgt* in order.
+
+    Each item is ``(kind, digits)`` where ``kind`` is ``"full"`` (4-digit decade
+    like ``"1980"``), ``"short"`` (2-digit decade like ``"80"`` or ``"00"``), or
+    ``"century"`` (4-digit century start like ``"1700"`` for ``18世纪``).
+    """
+    text = str(tgt or "").translate(_FULLWIDTH_DIGITS)
+    if not text:
+        return []
+    tokens: list[tuple[str, str]] = []
+    for match in _TARGET_DECADE_RE.finditer(text):
+        cjk_cent = match.group("cjk_cent")
+        if cjk_cent is not None:
+            century = _parse_century(cjk_cent)
+            raw_dec = match.group("cjk_cdec")
+            dec = _ZH_DECADE_VALUES.get(raw_dec, raw_dec)
+            tokens.append(("full", f"{century - 1}{dec}"))
+            continue
+        for group_name in ("cjk_full", "de_full", "rom_full", "ru_full"):
+            val = match.group(group_name)
+            if val is not None:
+                tokens.append(("full", val))
+                break
+        else:
+            cjk_short_zh = match.group("cjk_short_zh")
+            if cjk_short_zh is not None:
+                tokens.append(("short", _ZH_DECADE_VALUES[cjk_short_zh]))
+                continue
+            for group_name in ("cjk_short_d", "de_short", "rom_short", "ru_short"):
+                val = match.group(group_name)
+                if val is not None:
+                    tokens.append(("short", val))
+                    break
+            else:
+                cent_raw = match.group("cjk_cent_only") or match.group("eu_cent")
+                if cent_raw is not None:
+                    century = _parse_century(cent_raw)
+                    tokens.append(("century", f"{century - 1}00"))
+    return tokens
+
+
+def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
+    """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
+
+    Requires a solid ``s`` suffix (no whitespace before ``s``) and a decade
+    multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
+    apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
+    """
+    if match.group(2).casefold() != "s":
+        return None
+    number = match.group(1)
+    # Any separator means the writer meant a quantity (`30 s`).
+    if src[match.start(1) + len(number):match.start(2)]:
+        return None
+    if not (number.isdigit() and number.endswith("0")):
+        return None
+    if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
+        return ("full", number)
+    start = match.start(1)
+    apostrophe = start > 0 and src[start - 1] in ("'", "\u2019")
+    if len(number) == 2 and (apostrophe or number == "00"):
+        return ("short", number)
+    return None
+
+
+def _decade_token_matches(target_token: tuple[str, str],
+                          source_spec: tuple[str, str]) -> bool:
+    """True when *target_token* names the same decade as *source_spec*."""
+    tkind, tnum = target_token
+    skind, snum = source_spec
+    if tkind == "century":
+        return skind == "full" and snum == tnum
+    if tkind == "full":
+        return (skind == "full" and snum == tnum) or (skind == "short" and tnum[2:] == snum)
+    if tkind == "short":
+        return (skind == "short" and snum == tnum) or (skind == "full" and snum[2:] == tnum)
+    return False
+
+
+def _exempt_decade_indices(src: str, tgt: str, matches: list) -> set[int]:
+    """Return indices into *matches* exempted by one-to-one target decade pairing.
+
+    Rules (#797, CX-133):
+    - Every target decade mention cancels at most one source decade occurrence.
+    - The target mention must name the same decade number (``1980s`` ↔
+      ``1980年代`` / ``八十年代`` / ``80年代``; ``2000s`` ↔ ``2000年代`` / ``00年代``).
+    - Exact 4-digit/century mentions are paired before 2-digit abbreviations.
+    - If a single target mention could still match multiple distinct source
+      decade numbers in the segment (e.g. ``1880s`` and ``1980s`` with only
+      ``八十年代``), neither is exempted so unit warnings are preserved.
+    """
+    specs: dict[int, tuple[str, str]] = {}
+    for idx, match in enumerate(matches):
+        spec = _source_decade_spec(src, match)
+        if spec is not None:
+            specs[idx] = spec
+    if not specs:
+        return set()
+    target_tokens = _extract_target_decades(tgt)
+    if not target_tokens:
+        return set()
+    # Pair exact 4-digit and century mentions before 2-digit abbreviations.
+    ordered_tokens = (
+        [t for t in target_tokens if t[0] in ("full", "century")]
+        + [t for t in target_tokens if t[0] == "short"]
+    )
+    exempt: set[int] = set()
+    for token in ordered_tokens:
+        candidates = [
+            idx for idx, spec in specs.items()
+            if idx not in exempt and _decade_token_matches(token, spec)
+        ]
+        if not candidates:
+            continue
+        distinct_specs = {specs[idx] for idx in candidates}
+        if len(distinct_specs) > 1:
+            continue
+        exempt.add(candidates[0])
+    return exempt
+
+
 def check_unit_structure(src, tgt, target_lang, segment_index=0):
     """Report units whose number or unit system drifted between source and target."""
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
-    source_quantities = list(_UNIT_TOKEN_RE.finditer(src_clean))
+    all_source_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
+    exempt_decades = _exempt_decade_indices(src_clean, tgt_clean, all_source_matches)
+    source_quantities = [
+        match for idx, match in enumerate(all_source_matches)
+        if idx not in exempt_decades
+    ]
     if not source_quantities:
         return findings
     target_quantities = {
