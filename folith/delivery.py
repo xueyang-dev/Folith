@@ -463,6 +463,94 @@ def mark_findings(state: Dict[str, Any], finding_ids: List[str], action: str,
     return state, marked
 
 
+#: Reasons that force the delivery back to ``review_required`` even when no
+#: *blocking* finding exists (#798): an unresolved target-invariant report or
+#: entity conflicts must never be presented as a final delivery without notice.
+REVIEW_REQUIRED_TRANSLATION_TARGET = "translation_target_validation"
+REVIEW_REQUIRED_ENTITY_CONFLICTS = "entity_conflicts"
+
+#: Non-blocking target issues that have always been human-approvable.
+_ACCEPTED_REVIEW_ISSUE_CODES = frozenset({"empty_target"})
+
+
+def delivery_review_required(state: Dict[str, Any],
+                             validation: Optional[Dict[str, Any]] = None
+                             ) -> Dict[str, Any]:
+    """Read-only: does the delivery gate still require human review?
+
+    ``review_required`` is the non-blocking verdict of the target validation
+    (e.g. unresolved entity conflicts: one entity with different accepted
+    targets).  ``validation`` may be the report the caller just computed; when
+    omitted the persisted ``delivery_validation`` record is read.  Passing the
+    fresh report is what keeps the preview and the freeze decision consistent
+    (CX-127: a first-time conflict was only in the fresh report).
+
+    Returns ``{"required", "reasons", "status", "entity_conflict_count",
+    "entity_conflicts"}``.  Empty when there is no validation record.
+    """
+    validation = (validation if isinstance(validation, dict)
+                  else state.get("delivery_validation")) or {}
+    if not isinstance(validation, dict):
+        return {"required": False, "reasons": [], "status": "",
+                "entity_conflict_count": 0, "entity_conflicts": []}
+    raw_conflicts = validation.get("entity_conflicts")
+    if raw_conflicts is None:
+        # A freshly validated report names them ``entity_findings``.
+        raw_conflicts = validation.get("entity_findings") or []
+    conflicts = [item for item in raw_conflicts or [] if isinstance(item, dict)]
+    reasons: List[str] = []
+    issues = [item for item in validation.get("issues") or []
+              if isinstance(item, dict)]
+    # ``empty_target`` is the documented "export this missing segment as an
+    # empty cell" path: the human has always been allowed to freeze it, so it
+    # keeps that contract.  Every other non-blocking target issue (plus any
+    # entity conflict) must not silently become final (#798/CX-127).
+    review_issues = [item for item in issues
+                     if str(item.get("code") or "") not in _ACCEPTED_REVIEW_ISSUE_CODES]
+    if str(validation.get("status") or "") == "review_required" and (review_issues or conflicts):
+        reasons.append(REVIEW_REQUIRED_TRANSLATION_TARGET)
+    if conflicts:
+        reasons.append(REVIEW_REQUIRED_ENTITY_CONFLICTS)
+    return {
+        "required": bool(reasons),
+        "reasons": reasons,
+        "status": str(validation.get("status") or ""),
+        "entity_conflict_count": len(conflicts),
+        "entity_conflicts": conflicts,
+    }
+
+
+def blocking_finding_messages(validation: dict) -> list[str]:
+    """Locate the deterministic blockers the gate reports but ``issues`` omits.
+
+    ``validation.blocking_findings`` (deterministic QA: empty/truncated/wrapped
+    targets) is part of the gate verdict but used to be invisible in the preview,
+    so the page said "可以冻结交付" while the gate blocked.  One message per
+    finding, with the segment number; a finding already described by a
+    segment-level issue is not repeated (one problem, one line).
+    """
+    seen = {
+        (issue.get("segment_index"), str(issue.get("message") or ""))
+        for issue in validation.get("issues") or [] if isinstance(issue, dict)
+    }
+    messages: list[str] = []
+    for finding in validation.get("blocking_findings") or []:
+        if not isinstance(finding, dict):
+            continue
+        index = finding.get("segment_index")
+        index = index if isinstance(index, int) and not isinstance(index, bool) else None
+        summary = str(finding.get("summary") or finding.get("reason")
+                      or "译文未通过交付检查")
+        reason = str(finding.get("reason") or "").strip()
+        text = summary if not reason or reason == summary else f"{summary}（{reason}）"
+        if (index, summary) in seen or (index, text) in seen:
+            continue
+        seen.add((index, summary))
+        location = f"第 {index + 1} 段" if index is not None else "全文"
+        messages.append(f"{location}：{text}")
+    return messages
+
+
 def compute_delivery_status(state: Dict[str, Any]) -> str:
     """由当前状态推导交付状态；final/approved 只能由人工确认产生。"""
     if not state.get("p2_done"):
@@ -471,6 +559,11 @@ def compute_delivery_status(state: Dict[str, Any]) -> str:
     if not translation_review_readiness(state)["ready"]:
         return "review_required"
     if unresolved_blocking(state):
+        return "review_required"
+    # #798: the target validation can ask for review without any blocking
+    # finding (unresolved entity conflicts / a review_required report).  A
+    # delivery must not silently stay "final" in that case.
+    if delivery_review_required(state)["required"]:
         return "review_required"
     current = state.get("delivery_status")
     if current in ("approved", "final"):
@@ -514,6 +607,14 @@ def approve_delivery(state: Dict[str, Any], note: str = "", actor: str = "user",
     """
     if not state.get("p2_done"):
         return state, False, ["翻译尚未完成，不能创建最终交付版本"]
+    review_needed = delivery_review_required(state)
+    if review_needed["required"]:
+        conflicts = int(review_needed.get("entity_conflict_count") or 0)
+        if conflicts:
+            return state, False, [
+                f"有 {conflicts} 组实体冲突未解决，需先确认统一译名后才能创建最终交付版本"]
+        return state, False, [
+            "交付校验要求人工复核（review_required），请先处理标记的问题后再创建最终交付版本"]
     missing_pages = unrecovered_scan_pages(state)
     if missing_pages:
         return state, False, [scan_pages_message(missing_pages)]

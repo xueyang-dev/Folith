@@ -271,6 +271,12 @@ def build_delivery_manifest(
 
     stats = state.get("review_stats") or {}
     readiness = translation_review_readiness(state)
+    delivery_review = _delivery.delivery_review_required(state)
+    delivery_status = state.get("delivery_status") or "draft"
+    if delivery_review["required"] and delivery_status in ("approved", "final"):
+        # #798: a stale "final" must not reach the manifest while the current
+        # validation still asks for review.
+        delivery_status = "review_required"
     fg = state.get("glossary_frozen") or {}
     unresolved = _delivery.unresolved_findings(state)
     translator = model_roles.public_role_config(
@@ -326,7 +332,16 @@ def build_delivery_manifest(
             }
             for f in unresolved
         ],
-        "delivery_status": state.get("delivery_status") or "draft",
+        "delivery_status": delivery_status,
+        # #798: counts + reasons live in the manifest too, not only in the UI,
+        # so a downstream reviewer can tell why the delivery is not final.
+        "delivery_review": {
+            "required": bool(delivery_review["required"]),
+            "status": delivery_review.get("status") or "",
+            "reasons": list(delivery_review.get("reasons") or []),
+            "entity_conflict_count": int(delivery_review.get("entity_conflict_count") or 0),
+            "entity_conflicts": list(delivery_review.get("entity_conflicts") or [])[:20],
+        },
         "generated_assets": list(generated_assets or []),
         # A requested artifact that cannot exist for this source must say so
         # here rather than quietly disappearing from the bundle.

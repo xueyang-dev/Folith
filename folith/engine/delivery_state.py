@@ -320,9 +320,12 @@ def validate_delivery_translation_state(state):
             "message": _delivery.scan_pages_message(missing_pages),
             "severity": "blocking",
         })
+    # CX-127: the review queue resolves conflicts through accepted concept
+    # decisions (e.g. "keep variants"); the delivery validation must use the
+    # same decisions or an accepted variant is re-flagged as a conflict.
     entity_findings = _entity_registry.EntityRegistry(
         state.get("entity_registry") or []
-    ).consistency_findings(pairs)
+    ).consistency_findings(pairs, state.get("concept_decisions"))
     return {
         **report,
         "issues": issues,
@@ -720,9 +723,19 @@ def create_delivery_snapshot(job_id, state, target_lang="", provider="", model="
     with _delivery_timing(job_id, state, "delivery_snapshot"):
         validation = validate_delivery_translation_state(state)
         _record_delivery_validation_findings(state, validation)
+        from folith import delivery as _delivery_check
+        review_needed = _delivery_check.delivery_review_required(state, validation)
+        if review_needed["required"]:
+            state["delivery_status"] = "review_required"
+            _c.save_job_state(job_id, state)
+            conflicts = int(review_needed.get("entity_conflict_count") or 0)
+            raise RuntimeError(
+                f"交付仍需人工复核：{conflicts} 组实体冲突未解决"
+                if conflicts else "交付校验要求人工复核（review_required）")
         if validation["blocking"]:
             _c.save_job_state(job_id, state)
             raise RuntimeError("最终交付未通过 Translation Target Invariant")
+        state["delivery_status"] = _delivery_check.compute_delivery_status(state)
         source = _c.load_source(job_id)
         frozen = state.get("glossary_frozen") or {}
         source_hash = hashlib.sha256(source).hexdigest() if source else \
@@ -953,6 +966,11 @@ def task_status_label(state, job_id=""):
             return (f"工作版本已偏离冻结交付 v{version}" if version is not None else
                     "工作版本已偏离冻结交付")
 
+    # #798: an unresolved review_required validation (entity conflicts) must not
+    # show as a finished/final delivery.  A frozen snapshot above still wins: it
+    # is immutable evidence of what was actually delivered.
+    if state.get("p2_done") and _delivery.delivery_review_required(state)["required"]:
+        return "待审校"
     if state.get("delivery_status") == "final":
         return "已冻结交付"
     if state.get("p2_done") and _delivery.unresolved_blocking(state):
@@ -1077,8 +1095,12 @@ def approve_delivery(job_id, note="", accept_blocking=False, actor="user",
         if qa_reasons:
             return state, False, ["Final QA gate blocked: " + "; ".join(qa_reasons)]
     validation = validate_delivery_translation_state(state)
+    # Record the fresh report for every verdict (not only blocking): the
+    # approve decision below must see a first-time non-blocking conflict
+    # (CX-127), not the previously persisted pass.
+    _record_delivery_validation_findings(state, validation)
+    state["delivery_status"] = _delivery.compute_delivery_status(state)
     if validation["blocking"]:
-        _record_delivery_validation_findings(state, validation)
         _c.save_job_state(job_id, state)
         reasons = [issue.get("message", "译文未通过交付检查")
                    for issue in validation.get("issues") or []]
