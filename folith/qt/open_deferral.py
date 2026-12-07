@@ -70,3 +70,30 @@ def run_deferred_delivery_preview(view: Any) -> None:
     if pending is None or pending != view.job_id:
         return
     view._render_delivery(force=True)
+
+
+def mark_open(view: Any) -> None:
+    """Remember that this view just opened a job (#454-3)."""
+    view._defer_delivery_once = True
+
+
+def take_open_preview(view: Any) -> bool:
+    """True once per opened job: consume the deferred first delivery preview.
+
+    ``load`` marks the token; every later ``_render_delivery`` on the same job
+    runs inline so the panel is never left stale.
+    """
+    if not getattr(view, "_defer_delivery_once", False):
+        return False
+    view._defer_delivery_once = False
+    defer_delivery_preview(view)
+    return True
+
+
+def render_or_defer_delivery(view: Any, *, force: bool = False) -> None:
+    """First delivery render of a task is deferred; every later one is inline."""
+    if getattr(view, "_defer_delivery_once", False):
+        view._defer_delivery_once = False
+        defer_delivery_preview(view)
+        return
+    view._render_delivery(force=force)

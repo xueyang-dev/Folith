@@ -26,7 +26,7 @@ pytest.importorskip("PySide6")
 
 import core  # noqa: E402
 from folith import word_count as word_count_module  # noqa: E402
-from folith.qt import adapter, style, views  # noqa: E402
+from folith.qt import adapter, open_deferral, style, views  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -101,23 +101,57 @@ def test_the_delivery_preview_is_not_built_inside_open(app, monkeypatch):
         view.close()
 
 
-def test_hiding_the_editor_never_re_enters_the_row_pipeline(app):
+def test_the_placement_code_hides_through_the_guard(app, monkeypatch):
+    """#454 item 3: every hide in the placement path goes through the guard.
+
+    Offscreen Qt cannot reproduce the real-window focus chain that re-entered the
+    row pipeline (P2-0r2 measured it on a real window), so the regression test
+    pins what can be pinned: the placement code must call the guarded helper, and
+    that helper must hold the selection guard while ``hide_all`` runs.  Reverting
+    to a bare ``editor.hide_all()`` turns this red.
+    """
     JOB = "open-cost-hide"
     state = _state()
     view, rows, state, job_id = _open(app, state, JOB)
-    selected = []
-    original = view._row_selected
-    view._row_selected = lambda position, **kwargs: (
-        selected.append(position), original(position, **kwargs))[1]
+    calls = []
+    real = open_deferral.hide_inline_editor
+
+    def spy(target):
+        calls.append(target)
+        real(target)
+
+    monkeypatch.setattr(open_deferral, "hide_inline_editor", spy)
     try:
         view.load(job_id, adapter.EngineConfig(target_lang="简体中文"),
                   state, rows, [])
         app.processEvents()
-        selected.clear()
-        view.target_edit.setFocus()
+        view._active_position = -1          # nothing to place: the code must hide
+        view._place_inline_editor()
+        assert calls == [view], "隐藏没有走守卫（直接调了 editor.hide_all）"
+        assert view._syncing_segment_selection is False, "守卫必须复位"
+    finally:
+        view.close()
+
+
+def test_the_guard_is_up_while_hiding(app):
+    """The guarded helper holds the selection guard for the whole ``hide_all``."""
+    JOB = "open-cost-guard"
+    state = _state()
+    view, rows, state, job_id = _open(app, state, JOB)
+    seen = []
+    original = view.inline_editor.hide_all
+
+    def spy():
+        seen.append(view._syncing_segment_selection)
+        original()
+
+    view.inline_editor.hide_all = spy
+    try:
+        view.load(job_id, adapter.EngineConfig(target_lang="简体中文"),
+                  state, rows, [])
         app.processEvents()
-        view._hide_inline_editor()
-        app.processEvents()
-        assert selected == [], f"hide_all 又重入了一次行长渲染：{selected}"
+        seen.clear()
+        open_deferral.hide_inline_editor(view)
+        assert seen == [True], f"隐藏时没有抬起选区守卫：{seen}"
     finally:
         view.close()
