@@ -1985,6 +1985,7 @@
   "正在保存术语…": "Enregistrement des termes…",
   "正在写出交付文件…": "Écriture des fichiers de livraison…",
   "正在分析候选标题（最多一次请求）。": "Analyse des candidats d'en-tête en cours (au plus une requête).",
+  "正在删除 {v0} 个任务…": "Suppression de {v0} tâche(s)…",
   "正在取消": "Annulation en cours",
   "正在取消下载…": "Annulation du téléchargement…",
   "正在启动…": "Démarrage en cours…",

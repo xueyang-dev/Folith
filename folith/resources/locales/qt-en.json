@@ -1984,6 +1984,7 @@
   "正在保存术语…": "Saving terms…",
   "正在写出交付文件…": "Writing delivery files…",
   "正在分析候选标题（最多一次请求）。": "Analyzing heading candidates (at most one request).",
+  "正在删除 {v0} 个任务…": "Deleting {v0} task(s)…",
   "正在取消": "Cancelling",
   "正在取消下载…": "Cancelling download…",
   "正在启动…": "Starting…",

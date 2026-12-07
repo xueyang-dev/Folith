@@ -396,3 +396,61 @@ def test_theme_change_rebuilds_materialized_cards(app):
     finally:
         style.set_current_theme("light")
         home.deleteLater()
+
+
+def _library_rows(count_per_project: int) -> tuple[list[adapter.JobRow], list[dict]]:
+    """两个项目、各 ``count_per_project`` 个任务（CX-126 的多分组规模）。"""
+    rows = [_job(f"p1-{index:03d}", f"one-{index:03d}.docx", "p1")
+            for index in range(count_per_project)]
+    rows += [_job(f"p2-{index:03d}", f"two-{index:03d}.docx", "p2")
+             for index in range(count_per_project)]
+    projects = [
+        {"project_id": "p1", "name": "生态恢复研究", "job_count": count_per_project},
+        {"project_id": "p2", "name": "产品手册本地化", "job_count": count_per_project},
+    ]
+    return rows, projects
+
+
+def test_multi_project_library_places_the_second_group_where_it_is_drawn(app):
+    """CX-126：每组的预计几何只结算一次，第二组不能偏出两万像素。
+
+    卡片视口判断用的是记录下来的预计顶部；这里用真实布局（容器的实际 y）核对：
+    预计值必须与容器落点一致，且滚到第二组中段时视口内的卡片都要物化。
+    """
+    from PySide6.QtCore import QPoint
+
+    home = views.HomeView()
+    try:
+        home.show()
+        for width in range(900, 1400, 40):      # 三列（CX-126 的离屏用例）
+            home.resize(width, 900)
+            app.processEvents()
+            if home._card_columns() == 3:
+                break
+        assert home._card_columns() == 3, "离屏窗口没有排成三列"
+
+        rows, projects = _library_rows(150)
+        home.set_projects(projects)
+        home.set_rows(rows)
+        for _ in range(10):
+            app.processEvents()
+
+        worst = 0
+        for slot in home._card_slots.values():
+            real = slot["container"].mapTo(home.card_page, QPoint(0, 0)).y()
+            worst = max(worst, abs(slot["top"] - real))
+        assert worst <= 2, f"预计卡片顶部与真实布局相差 {worst} px"
+
+        scroll = home.card_scroll.verticalScrollBar()
+        scroll.setValue(int(home._card_slots["p2-075"]["top"]))
+        for _ in range(10):
+            app.processEvents()
+        assert scroll.value() > 0, "应当已经滚到第二组"
+        top, height = scroll.value(), home.card_scroll.viewport().height()
+        shown = {job_id for job_id, slot in home._card_slots.items()
+                 if slot["top"] + slot["height"] > top and slot["top"] < top + height}
+        assert shown, "视口里应当有卡片"
+        missing = sorted(shown - set(home._cards))
+        assert not missing, f"第二组视口内的卡片没有物化：{missing}"
+    finally:
+        home.deleteLater()

@@ -18,7 +18,7 @@ import time
 from bisect import bisect_left
 from collections import OrderedDict, defaultdict
 
-from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins, QPoint,
+from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins,
                             QRect, QRectF, QSize, QTimer, Qt, Signal)
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
@@ -1820,10 +1820,8 @@ class HomeView(QWidget):
     def _fill_cards(self, rows: list[adapter.JobRow]) -> None:
         """按项目分组刷新卡片页：分组标题 + 网格任务卡（选中态与表格同步）。
 
-        #654：卡片页**虚拟化**。布局里每个任务只放一个固定尺寸的空容器（很便宜），
-        真正的 `_TaskCard` 只为视口内行（上下各多留一屏）创建，滚动时回收/复用；
-        卡片对象按 job id 增量复用（摘要没变就不重建、不重连）。这样内存不再随任务
-        数线性增长，而卡片视图的外观、焦点、选中、键盘顺序与原先一致。
+        #654：卡片页**虚拟化**——布局里每个任务只放一个空容器，`_TaskCard` 只为
+        视口内行创建，滚动时回收/复用；外观、焦点、选中、键盘顺序与原先一致。
         """
         # 卡片可以拿键盘焦点：重建前先记住焦点在哪张卡上，并把焦点移出卡片页。
         focused_job = next((job_id for job_id, card in self._cards.items()
@@ -1863,6 +1861,11 @@ class HomeView(QWidget):
         self._card_columns_applied = columns
         card_width = self._card_width(columns)
         card_height = self._card_tile_height(rows, card_width) if rows else 0
+        # #442: containers have no geometry until Qt lays the page out, so a
+        # viewport test saw every task at (0, 0) and materialized a real card for
+        # every task on each refresh.  Record the intended top from the known
+        # grid metrics instead; visibility then never depends on layout timing.
+        gap, y = theme_module.SPACE["lg"], theme_module.SPACE["md"]
         for project_id, items in groups.items():
             section = QWidget()
             section_layout = QVBoxLayout(section)
@@ -1880,6 +1883,7 @@ class HomeView(QWidget):
                 count.setObjectName("hint")
                 heading_row.addWidget(count, 0, Qt.AlignmentFlag.AlignBaseline)
                 heading_row.addStretch(1)
+                y += heading.sizeHint().height() + theme_module.SPACE["sm"]
 
             grid = QGridLayout()
             section_layout.addLayout(grid)
@@ -1891,7 +1895,10 @@ class HomeView(QWidget):
                 container = QWidget(section)
                 container.setFixedSize(card_width, card_height)
                 grid.addWidget(container, position // columns, position % columns)
-                self._card_slots[row.job_id] = {"container": container, "row": row}
+                self._card_slots[row.job_id] = {
+                    "container": container, "row": row,
+                    "top": y + (position // columns) * (card_height + gap),
+                    "height": card_height}
                 self._card_rows[row.job_id] = row
                 self._card_order.append(row.job_id)
                 self._card_signatures[row.job_id] = signature
@@ -1901,6 +1908,8 @@ class HomeView(QWidget):
                     self._adopt_card(row.job_id, previous, container, card_width)
                 elif previous is not None:
                     previous.deleteLater()
+            # 每个项目只结算一次：整组行高 + 组间距（与真实布局一致）。
+            y += ((len(items) + columns - 1) // columns) * (card_height + gap)
             last_grid, last_count = grid, len(items)
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
@@ -1924,12 +1933,7 @@ class HomeView(QWidget):
 
     # -- 卡片虚拟化（#654） -------------------------------------------------
     def _card_tile_height(self, rows: list[adapter.JobRow], width: int) -> int:
-        """卡片在给定宽度下的统一高度。
-
-        Cards with a progress bar are 10 px taller than cards without one, so a
-        single sample row can clip the progress bar of another card; measure the
-        tallest of the two shapes and use it for every slot in the grid.
-        """
+        """卡片在给定宽度下的统一高度（带进度条的比不带的高 10 px，取较高者）。"""
         plain = next((row for row in rows if _row_percent(row) is None), None)
         with_bar = next((row for row in rows if _row_percent(row) is not None), None)
         height = 0
@@ -1969,15 +1973,12 @@ class HomeView(QWidget):
             for job_id in list(self._cards):
                 self._dematerialize(job_id)
             return
-        origin = self.card_page.mapFrom(viewport, QPoint(0, 0))
-        visible = QRect(origin, viewport.size())
-        margin = max(80, visible.height())          # one extra screen above and below
-        window = visible.adjusted(0, -margin, 0, margin)
+        offset = self.card_scroll.verticalScrollBar().value()
+        margin = max(80, viewport.height())         # one extra screen above and below
+        first, last = offset - margin, offset + viewport.height() + margin
         for job_id, slot in self._card_slots.items():
-            container = slot["container"]
-            top_left = container.mapTo(self.card_page, QPoint(0, 0))
-            rect = QRect(top_left, container.size())
-            if window.intersects(rect):
+            top = slot.get("top", 0)
+            if top + slot.get("height", 0) >= first and top <= last:
                 self._materialize_one(job_id)
             else:
                 self._dematerialize(job_id)
@@ -1996,8 +1997,7 @@ class HomeView(QWidget):
         card.set_selected(job_id in set(self.selected_job_ids()))
         card.show()
         self._cards[job_id] = card
-        # Virtualization defers construction, so the cover preview must be asked
-        # for when the card actually appears (otherwise every card stays blank).
+        # Deferred construction: ask for the cover only when the card appears.
         self._request_preview(job_id, row.filename, card.paper)
 
     def _adopt_card(self, job_id: str, card: "_TaskCard",
