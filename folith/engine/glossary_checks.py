@@ -1232,9 +1232,9 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
-#: Decade words in the target.  A source `1980s` is only exempt when the
-#: translation actually says a decade — the source alone cannot tell a century
-#: from a duration (#797, final rule after CX-132).
+#: Decade words in the target.  A source `1980s` is exempt only when the
+#: translation names *that same* decade — one decade word cancels one source
+#: occurrence, never a whole segment (#797, CX-133).
 _DECADE_WORDS = {
     "zh": ("年代", "世纪"),
     "ja": ("年代", "世紀"),
@@ -1246,41 +1246,79 @@ _DECADE_WORDS = {
     "ar": ("عقد", "عقود", "قرن"),
 }
 
+#: `1980年代` / `80年代` / `2000年代` / `00年代` — the decade number is right there.
+_DECADE_TARGET_RE = re.compile(r"(\d{2,4})\s*年代")
+#: `八十年代` / `四十年代` — Chinese numerals name the same decade.
+_CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_DECADE_RE = re.compile(r"([一二三四五六七八九十]{1,3})\s*年代")
 
-def _target_says_decade(tgt: str, target_lang: str) -> bool:
-    """True when the translation contains an explicit decade/century word."""
+
+def _cn_number(text: str) -> int:
+    """Parse the small Chinese numerals a decade can use (十 … 九十九)."""
+    if not text:
+        return -1
+    if "十" not in text:
+        return _CN_DIGITS.get(text, -1)
+    head, _, tail = text.partition("十")
+    tens = _CN_DIGITS.get(head, 1) if head else 1
+    ones = _CN_DIGITS.get(tail, 0) if tail else 0
+    return tens * 10 + ones
+
+
+def _target_decade_credits(tgt: str, target_lang: str) -> dict[str, int]:
+    """How many times each decade number is named in the translation."""
     text = str(tgt or "")
     if not text:
-        return False
+        return {}
     language = str(target_lang or "").casefold()
-    for prefix, words in _DECADE_WORDS.items():
-        if language.startswith(prefix):
-            return any(word in text for word in words)
-    # Unknown target language: only the unambiguous CJK marker counts.
-    return "年代" in text or "世纪" in text
+    words = next((value for prefix, value in _DECADE_WORDS.items()
+                  if language.startswith(prefix)), None)
+    if words is None:
+        words = ("年代", "世纪")
+    if not any(word in text for word in words):
+        return {}
+    credits: dict[str, int] = {}
+    for match in _DECADE_TARGET_RE.finditer(text):
+        number = match.group(1)
+        credits[number] = credits.get(number, 0) + 1
+    for match in _CN_DECADE_RE.finditer(text):
+        value = _cn_number(match.group(1))
+        if value > 0:
+            key = str(value)
+            credits[key] = credits.get(key, 0) + 1
+    return credits
 
 
-def _is_decade_reference(src: str, tgt: str, target_lang: str, match) -> bool:
-    """Exempt a source decade only when the translation names a decade.
+def _decade_credit_keys(number: str) -> tuple[str, ...]:
+    """The translation spellings that can cancel one source decade number."""
+    keys = [number]
+    if len(number) == 4:
+        keys.append(number[2:])          # 1980 -> 80
+    elif len(number) == 2:
+        keys.append("00" if number == "00" else number)
+    return tuple(dict.fromkeys(keys))
 
-    The source side cannot decide this: `the 2000s` is a decade in one sentence and
-    a duration in another.  The translation can — it either says 「年代」 or it does
-    not (#797, CX-132).
-    """
+
+def _is_decade_reference(src: str, target_lang: str, match,
+                         credits: dict[str, int]) -> bool:
+    """Consume one translation decade credit if it names this very decade."""
     unit = match.group(2).casefold()
     if _UNIT_CANONICAL.get(unit) != "s":
         return False
     number = match.group(1)
-    # Any separator means the writer meant a quantity (`30 s`).
     if src[match.start(1) + len(number):match.start(2)]:
         return False
-    # Only the decade shapes: century year, apostrophe abbreviation, bare `00s`.
     start = match.start(1)
     apostrophe = start > 0 and src[start - 1] in ("'", "\u2019")
-    century = (len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"))
+    century = len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21")
     if not (apostrophe or century or number == "00"):
         return False
-    return _target_says_decade(tgt, target_lang)
+    for key in _decade_credit_keys(number):
+        if credits.get(key, 0) > 0:
+            credits[key] -= 1
+            return True
+    return False
 
 
 def check_unit_structure(src, tgt, target_lang, segment_index=0):
@@ -1288,9 +1326,10 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
+    credits = _target_decade_credits(tgt_clean, target_lang)
     source_quantities = [match for match in _UNIT_TOKEN_RE.finditer(src_clean)
-                         if not _is_decade_reference(src_clean, tgt_clean,
-                                                     target_lang, match)]
+                         if not _is_decade_reference(src_clean, target_lang,
+                                                     match, credits)]
     if not source_quantities:
         return findings
     target_quantities = {

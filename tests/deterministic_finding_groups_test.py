@@ -716,3 +716,18 @@ def test_millisecond_quantities_are_not_mistaken_for_decades():
     units = _by_kind(findings, "unit")
     assert len(units) == 1
     assert units[0]["expected_unit"] == "ms"
+
+
+# --- #797 CX-133: one decade word cancels one source decade -------------------
+
+@pytest.mark.parametrize(("source", "target", "reported"), [
+    ("In the 1980s, the device ran for 2000s.",
+     "1980年代，这台设备运行了一段时间。", "2000"),
+    ("The 1990s-era device ran for 2000s.",
+     "这台1990年代的设备运行了一段时间。", "2000"),
+])
+def test_a_decade_word_only_cancels_its_own_number(source, target, reported):
+    """The translation names 1980年代, so only `1980s` is exempt — not `2000s`."""
+    units = [item for item in _by_kind(_findings(source, target, "简体中文"), "unit")
+             if item.get("expected_unit") == "s"]
+    assert [item["expected_number"] for item in units] == [reported]
