@@ -37,7 +37,7 @@ from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
 from . import motion
 from . import icons
-from . import preferences
+from . import preferences, qa_row_marker
 from . import delivery_panel
 from .activity_panel import ActivityPanel
 from .cases_panel import CasesPanel
@@ -4069,7 +4069,7 @@ class WorkbenchView(QWidget):
             return                      # same object: nothing derived changed
         self._state = state
         self._selection_version += 1
-        self._findings_by_segment = self._index_segment_records(state.get("findings"))
+        self._findings_by_segment = self._index_segment_records(state.get("findings")); self._segment_model.set_qa_marks(qa_row_marker.segment_qa_counts(state.get("findings")))
 
         self._source_flags_by_segment = self._index_segment_records(
             (state.get("source_quality_gate") or {}).get("flags"))

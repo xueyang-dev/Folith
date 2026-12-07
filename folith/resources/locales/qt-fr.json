@@ -1772,6 +1772,7 @@
   "最近的步骤，最新的在最下面。完整日志请在 Finder 中查看。": "Étapes récentes, les plus récentes en bas. Le journal technique complet n'est pas affiché ici ; l'afficher dans le Finder.",
   "最近项目": "Projets récents",
   "有 QA 告警": "Alerte QA",
+  "有 QA 告警（{v0} 项）": "Alerte QA ({v0})",
   "有 {count} 项结构修正无法匹配。": "{count} correction(s) de structure n'ont pas pu être appliquées.",
   "有 {v0} 条回溯一致性建议待确认（历史段落，需显式采用）。": "{v0} suggestions de cohérence rétrospective en attente de confirmation (segments historiques ; à adopter explicitement).",
   "有 {v0} 条术语的译名和术语库里的不一致，等你决定用哪一个。": "{v0} termes ont une traduction différente de celle du glossaire — en attente de votre choix.",
