@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 from typing import Dict, Iterator, Optional, Tuple
 
 from folith import ocr_language as _languages
@@ -103,16 +104,9 @@ _QUOTE_PAIRS: Tuple[Tuple[str, str], ...] = (
 _QUOTE_CLOSES = dict(_QUOTE_PAIRS)
 
 
-def script_of(character: str) -> Optional[str]:
-    """Writing system of one letter, derived from its Unicode name.
-
-    Returns ``None`` for non-letters, unassigned code points and letters whose
-    name does not identify a script (a modifier letter, say).  A script this
-    repository has no language row for is still reported: the *name* is the
-    answer, not a list of known languages.
-    """
-    text = str(character or "")
-    if len(text) != 1 or not text.isalpha():
+@lru_cache(maxsize=4096)
+def _script_of_char(text: str) -> Optional[str]:
+    if not text.isalpha():
         return None
     name = unicodedata.name(text, "")
     if not name:
@@ -132,26 +126,38 @@ def script_of(character: str) -> Optional[str]:
     return None
 
 
+def script_of(character: str) -> Optional[str]:
+    """Writing system of one letter, derived from its Unicode name.
+
+    Returns ``None`` for non-letters, unassigned code points and letters whose
+    name does not identify a script (a modifier letter, say).  A script this
+    repository has no language row for is still reported: the *name* is the
+    answer, not a list of known languages.
+    """
+    if isinstance(character, str):
+        if len(character) != 1:
+            return None
+        return _script_of_char(character)
+    text = str(character or "")
+    if len(text) != 1:
+        return None
+    return _script_of_char(text)
+
+
 def script_counts(text: str) -> Counter:
     """Letters of each known script in ``text``; digits, punctuation and symbols are ignored."""
     counts: Counter = Counter()
+    lookup = _script_of_char
     for character in text or "":
-        script = script_of(character)
+        script = lookup(character)
         if script:
             counts[script] += 1
     return counts
 
 
-def allowed_scripts(target_lang: str) -> Optional[frozenset]:
-    """Scripts the target language is written in, or ``None`` when we do not know.
-
-    The language is resolved through ``folith.ocr_language`` (the repository's
-    language registry, which already knows labels, aliases and language codes),
-    so a new spelling of an existing language needs no change here.  A language
-    with no script row, an empty label and an unrecognised label all return
-    ``None``: the caller then checks nothing instead of guessing.
-    """
-    resolved = _languages.try_resolve_ocr_language(str(target_lang or "").strip())
+@lru_cache(maxsize=128)
+def _allowed_scripts_for_label(label: str) -> Optional[frozenset]:
+    resolved = _languages.try_resolve_ocr_language(label)
     if resolved is None or not resolved.keys:
         return None
     scripts = set()
@@ -164,6 +170,18 @@ def allowed_scripts(target_lang: str) -> Optional[frozenset]:
             return None
         scripts.update(row)
     return frozenset(scripts) | _ALWAYS_ALLOWED
+
+
+def allowed_scripts(target_lang: str) -> Optional[frozenset]:
+    """Scripts the target language is written in, or ``None`` when we do not know.
+
+    The language is resolved through ``folith.ocr_language`` (the repository's
+    language registry, which already knows labels, aliases and language codes),
+    so a new spelling of an existing language needs no change here.  A language
+    with no script row, an empty label and an unrecognised label all return
+    ``None``: the caller then checks nothing instead of guessing.
+    """
+    return _allowed_scripts_for_label(str(target_lang or "").strip())
 
 
 def _unquoted_letters(text: str) -> Iterator[str]:
@@ -197,12 +215,23 @@ def leaked_scripts(source: str, target: str, target_lang: str) -> dict:
     allowed = allowed_scripts(target_lang)
     if allowed is None:
         return {}
-    in_source = script_counts(source)
-    if not in_source:
-        return {}
-    leaked: Counter = Counter()
+    lookup = _script_of_char
+    candidate: Counter = Counter()
     for character in _unquoted_letters(target):
-        script = script_of(character)
-        if script and script not in allowed and in_source.get(script):
-            leaked[script] += 1
-    return dict(leaked)
+        script = lookup(character)
+        if script and script not in allowed:
+            candidate[script] += 1
+    if not candidate:
+        return {}
+    remaining = set(candidate)
+    seen = set()
+    for character in source or "":
+        script = lookup(character)
+        if script in remaining:
+            seen.add(script)
+            remaining.remove(script)
+            if not remaining:
+                break
+    if not seen:
+        return {}
+    return {script: count for script, count in candidate.items() if script in seen}
