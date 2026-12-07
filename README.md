@@ -279,6 +279,7 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 - [Latest release notes and acceptance record](docs/release-notes-0.8.0.md)
 - [Release plan](docs/release-plan.md)
 - [Projects and long-term memory](docs/project-memory.md)
+- [TBX and Trados Studio 2026 `.ttb` compatibility (Chinese)](docs/tbx-trados-ttb-compatibility.md)
 - [Translated EPUB / DOCX export](docs/epub-export.md)
 - [OCR and vision reading](docs/ocr-subsystem.md)
 - [Architecture and capability boundaries](docs/architecture-boundaries.md)
