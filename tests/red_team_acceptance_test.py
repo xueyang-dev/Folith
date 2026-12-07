@@ -906,6 +906,11 @@ def test_external_evidence_attack_and_prompt_scan():
                 '"doc_url": "https://ollama.com/download"',
                 '"doc_url": "https://lmstudio.ai/docs"')):
             continue
+        # #145/#802: SDLXLIFF 的 XML 命名空间 URI 只用于识别文件格式，不是引用 URL，
+        # 不进入任何 prompt
+        if path.replace("\\", "/") == "folith/interop/sdlxliff.py" and \
+                "http://sdl.com/FileTypes/SdlXliff/1.0" in line:
+            continue
         # 界面静态多语言资源不包含任何模型 prompt
         if "folith/resources/locales/" in path:
             continue
