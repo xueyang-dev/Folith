@@ -225,6 +225,7 @@ PROVIDERS = {
         "default_model": "gemini-3.6-flash",
         "models": ["gemini-3.6-flash", "gemini-3.5-flash",
                    "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"],
+        "capabilities": {"supports_json_object": True, "supports_response_format": True},
     },
     "OpenRouter": {
         "kind": "openai_compat",
@@ -2866,6 +2867,10 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                 retry_options=_lazy("genai").types.HttpRetryOptions(attempts=max_attempts))
         if response_format and cfg.get("capabilities", {}).get("supports_response_format"):
             config_kwargs["response_mime_type"] = "application/json"
+        from folith.engine import translation_retry_helpers as _retry_helpers
+        _retry_helpers.apply_gemini_thinking_config(
+            config_kwargs, _lazy("genai").types,
+            reasoning_effort=reasoning_effort, reasoning_mode=reasoning_mode)
         try:
             res = _request_control.call_cancellable(
                 lambda: client.models.generate_content(
@@ -4351,14 +4356,13 @@ def _translation_policy(state):
 
 
 def _translator_system(glossary_text, style_rules, target_lang, *, source_text="",
-                       legacy=False):
+                       legacy=False, response_format_mode="array"):
     from folith.engine import quality_tuning as _qt
     if legacy:
-        # A task that was already translating keeps the 0.8.4 prompt: its next
-        # batch must not change wording conventions under the user (CX-49).
         return _qt.legacy_translator_system(glossary_text, style_rules, target_lang)
     return _qt.build_translator_system(
-        glossary_text, style_rules, target_lang, source_text=source_text)
+        glossary_text, style_rules, target_lang, source_text=source_text,
+        response_format_mode=response_format_mode)
 
 
 def _invoke_llm(call_fn, provider, api_key, model, system_prompt, user_prompt,
@@ -4382,6 +4386,9 @@ def _native_translation_response_format(provider, model, expected):
     if capabilities.get("supports_json_schema") and capabilities.get(
             "supports_response_format"):
         return _translation_protocol.json_schema_for_translations(expected)
+    if capabilities.get("supports_json_object") and capabilities.get(
+            "supports_response_format"):
+        return {"type": "json_object"}
     return None
 
 
@@ -4402,26 +4409,23 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
     skips the provider call only; ordering, TM, review and persistence are
     untouched.
     """
-    from folith.engine import quality_tuning as _qt
+    from folith.engine import quality_tuning as _qt, translation_retry_helpers as _retry_helpers
     numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(segments))
     source_sample = "\n".join(str(s or "") for s in segments)
+    response_format = _native_translation_response_format(provider, model, len(segments))
+    fmt_mode = _retry_helpers.format_mode_for_response(response_format)
     render_stats = {}
     if context_packet is not None:
-        # Keep the system prefix invariant across batches.  Glossary/style are
-        # carried once in the ordered context packet below.
-        sys_prompt = _translator_system("", "", target_lang,
-                                         source_text=source_sample, legacy=legacy_policy)
+        sys_prompt = _translator_system("", "", target_lang, source_text=source_sample,
+                                         legacy=legacy_policy, response_format_mode=fmt_mode)
         if rendered_prompt is not None:
-            # #656: the caller already rendered this exact packet; rendering is
-            # pure, so reusing it produces the same prompt and the same stats.
             user_prompt, render_stats = rendered_prompt
         else:
-            user_prompt, render_stats = _context.render_context_packet_with_stats(
-                context_packet)
+            user_prompt, render_stats = _context.render_context_packet_with_stats(context_packet)
     else:
-        sys_prompt = _translator_system(
-            glossary_text, style_rules, target_lang, source_text=source_sample,
-            legacy=legacy_policy)
+        sys_prompt = _translator_system(glossary_text, style_rules, target_lang,
+                                         source_text=source_sample, legacy=legacy_policy,
+                                         response_format_mode=fmt_mode)
         context = ""
         if ctx_prev:
             context += "【前文上下文】：\n" + "\n".join(f"- {s}" for s in ctx_prev) + "\n\n"
@@ -4445,8 +4449,6 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
         )
     call_fn = call_llm_fn or call_llm
     request_target = getattr(call_fn, "request_target", {})
-    response_format = _native_translation_response_format(
-        provider, model, len(segments))
     cache_key = None
     if result_cache is not None:
         cache_key = _translation_cache.prompt_fingerprint(
@@ -4492,9 +4494,11 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
             previous_cost = getattr(_LLM_CTX, "prompt_cost", None)
             _LLM_CTX.prompt_cost = _translation_prompt_cost(
                 segments, sys_prompt, user_prompt, render_stats, _attempt + 1, 0)
+            attempt_prompt = _retry_helpers.retry_user_prompt(
+                user_prompt, last_err, len(segments), response_format=response_format)
             try:
                 res = _invoke_llm(
-                    call_fn, provider, api_key, model, sys_prompt, user_prompt,
+                    call_fn, provider, api_key, model, sys_prompt, attempt_prompt,
                     temperature=temp, response_format=response_format)
             finally:
                 _LLM_CTX.prompt_cost = previous_cost
@@ -4699,25 +4703,18 @@ def repair_batch(sources, targets, findings, glossary_text, style_rules, target_
                  context_packet=None, ctx_prev=None, ctx_next=None,
                  legacy_policy=False):
     """根据确定性检查发现的问题自动修复一批译文；返回与 sources 等长的译文列表。"""
-    from folith.engine import quality_tuning as _qt
-    numbered = "\n".join(
-        f"{i + 1}. 原文：{s}\n   译文：{t}" for i, (s, t) in enumerate(zip(sources, targets)))
-    issues = "\n".join(f"- 段落 {f['segment_index'] + 1}: [{f['severity']}] {f['reason']}"
-                       for f in findings)
+    from folith.engine import quality_tuning as _qt, translation_retry_helpers as _retry_helpers
+    response_format = _native_translation_response_format(provider, model, len(sources))
+    fmt_mode = _retry_helpers.format_mode_for_response(response_format)
     sys_prompt = _translator_system(
         glossary_text, style_rules, target_lang,
         source_text="\n".join(str(s or "") for s in sources),
-        legacy=legacy_policy)
-    # A legacy task keeps main's repair request: main never prefixed one with the
-    # neighbour context, and adding it changed the bytes of the same task's
-    # repair call (CX-54).
+        legacy=legacy_policy, response_format_mode=fmt_mode)
     repair_ctx = "" if legacy_policy else _qt.format_repair_context(
         context_packet=context_packet, ctx_prev=ctx_prev, ctx_next=ctx_next)
-    user_prompt = (f"{repair_ctx}以下译文未通过检查，请仅修正有问题的段落，其余段落保持原样，"
-                   f"返回与段落数相同的 JSON 字符串数组：\n\n{numbered}\n\n问题清单：\n{issues}")
+    user_prompt = _retry_helpers.build_repair_user_prompt(
+        sources, targets, findings, repair_ctx, fmt_mode)
     call_fn = call_llm_fn or call_llm
-    response_format = _native_translation_response_format(
-        provider, model, len(sources))
     controller = _llm_request_controller(provider, model)
     cancel_check = _llm_cancel_check()
     for _attempt in range(3):
@@ -6841,6 +6838,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 else:
                     to_translate.append((i, clean_src))
 
+            from folith.engine import translation_retry_helpers as _retry_helpers
+            ctx_prev, previous_target = _retry_helpers.bridge_intrabatch_context(
+                ctx_prev, previous_target, batch_pairs, to_translate, offset=offset)
             texts = [t for _, t in to_translate]
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
             with commit_lock:
@@ -6982,20 +6982,17 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         raise
                     if on_caption:
                         on_caption(f"批次 {bi + 1} 翻译返回格式异常，降级为逐段翻译...")
-                    targets = []
                     try:
-                        for t in texts:
-                            if _runtime_cancel_requested(job_id):
-                                raise RuntimeError("任务已请求取消")
-                            single_packet = dict(context_packet, current_batch=[t])
-                            targets.append(translate_batch(
-                                [t], ctx_prev, ctx_next, glossary_text, style_rules, target_lang,
+                        targets = _retry_helpers.translate_one_by_one_fallback(
+                            to_translate, batch, batch_pairs, context_packet, ctx_prev, ctx_next,
+                            offset=offset,
+                            translate_single_fn=lambda src, pkt, p_src, n_src: translate_batch(
+                                [src], p_src, n_src, glossary_text, style_rules, target_lang,
                                 translator_config["provider"], translator_config["api_key"],
-                                translator_config["model"], context_packet=single_packet,
-                                call_llm_fn=translator_call,
-                                prompt_stats=batch_prompt_cost,
-                                result_cache=_result_cache,
-                                legacy_policy=legacy_policy)[0])
+                                translator_config["model"], context_packet=pkt,
+                                call_llm_fn=translator_call, prompt_stats=batch_prompt_cost,
+                                result_cache=_result_cache, legacy_policy=legacy_policy)[0],
+                            cancel_check=lambda: _runtime_cancel_requested(job_id))
                     except Exception as single_error:
                         failure["reason"] = str(single_error)[:500]
                         with commit_lock:

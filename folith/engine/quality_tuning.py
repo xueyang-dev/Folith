@@ -72,6 +72,7 @@ def build_translator_system(
     target_lang: str,
     *,
     source_text: str = "",
+    response_format_mode: str = "array",
 ) -> str:
     """Build a focused, non-contradictory system prompt for batch translation.
 
@@ -99,10 +100,16 @@ def build_translator_system(
         lines.append(str(glossary_text).strip())
     if str(style_rules or "").strip():
         lines.append(str(style_rules).strip())
+    output_rule = (
+        "不要输出分析过程，请严格按响应 JSON Schema 输出合法的 JSON 对象"
+        "（translations 数组与待翻译段落一一对应且等长），不要包含任何解释文字。"
+        if response_format_mode == "json_schema"
+        else "不要输出分析过程，请严格输出合法的 JSON 字符串数组，不要包含任何解释文字。"
+    )
     lines.extend([
         "注意结合前后文把握指代关系（他/她/它/他们/她们）、说话人口吻与习语隐喻；"
         "输入段落前的序号仅用于对齐，不要写入译文，原文本身的编号和数字须保留。",
-        "不要输出分析过程，请严格输出合法的 JSON 字符串数组，不要包含任何解释文字。",
+        output_rule,
     ])
     return "\n".join(lines)
 
