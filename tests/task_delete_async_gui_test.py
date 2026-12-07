@@ -423,3 +423,102 @@ def test_exit_is_refused_while_a_delete_batch_is_running(monkeypatch):
     assert notices, "拒绝退出必须有提示，不能静默吞掉"
     assert "删除中" in notices[0], notices[0]
     assert stub._exit_in_progress is False
+
+
+# ---------------------------------------------------------------------------
+# 4. 大任务库（#442）：删除后的整库刷新不再按任务数阻塞 GUI
+# ---------------------------------------------------------------------------
+
+#: 一个真实规模的库：删除后重绘曾是 O(任务数)，Windows CI 报过 1,156 ms。
+BIG_LIBRARY = 300
+#: 卡片虚拟化：真卡片只为视口附近的行创建，远少于库规模。
+MAX_MATERIALIZED_CARDS = BIG_LIBRARY // 2
+
+
+def _seed_library(count: int) -> list[str]:
+    """``count`` 个普通（不运行）任务，把任务库撑到真实规模。"""
+    ids = []
+    for index in range(count):
+        job_id = f"e4e-library-job{index:04d}"
+        state = core.new_job_state(f"library-{index:04d}.docx")
+        state["pairs"] = [{"source": "para 0", "target": "译文 0"}]
+        core.save_job_state(job_id, state)
+        ids.append(job_id)
+    return ids
+
+
+def test_refresh_after_delete_materializes_only_visible_cards(window_env):
+    """删除后的刷新不该为每个任务建一张真卡片（#442 的 GUI 阻塞来源）。"""
+    window, app = window_env["window"], window_env["app"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    ids = _seed_library(BIG_LIBRARY)
+    window.refresh_home()
+    assert window.home.table.rowCount() == BIG_LIBRARY
+    materialized = len(window.home._cards)
+    print(f"[#442] {BIG_LIBRARY} 个任务，首次刷新建了 {materialized} 张卡片")
+    assert materialized < MAX_MATERIALIZED_CARDS, (
+        f"{BIG_LIBRARY} 个任务建了 {materialized} 张卡片：视口判断退化成了整库重建")
+
+    window._confirm = lambda *_a, **_kw: True
+    window.failures.clear()
+    assert window.delete_jobs([ids[0]]) is True
+    assert _pump(app, lambda: not window._delete_in_flight)
+    assert window.home.table.rowCount() == BIG_LIBRARY - 1
+    assert not core.job_dir(ids[0]).exists()
+    assert len(window.home._cards) < MAX_MATERIALIZED_CARDS, (
+        "删除后的刷新又把整库的卡片建了回来")
+
+
+def test_deleting_with_a_big_library_keeps_the_gui_thread_responsive(window_env):
+    """#442 的复现：大任务库下删除 5 个卡住的任务，GUI 间隙必须 < 300 ms。"""
+    window, app, tmp = window_env["window"], window_env["app"], window_env["data_dir"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    stuck = _make_stuck_jobs()
+    _seed_library(BIG_LIBRARY - len(stuck))
+    window.refresh_home()
+    assert window.home.table.rowCount() == BIG_LIBRARY
+
+    engines = [FakeEngine(tmp, job_id, honor_cancel=False) for job_id in stuck]
+    for engine in engines:
+        engine.start()
+    try:
+        for engine in engines:
+            engine.wait_running()
+        window._confirm = lambda *_a, **_kw: True
+        window.failures.clear()
+        started, gaps, finished = _run_with_heartbeat(
+            app, lambda: window.delete_jobs(stuck), lambda: not window._delete_in_flight)
+        assert finished, "整批删除没有在预算内结束"
+        worst = max(gaps)
+        print(f"[#442] 库 {BIG_LIBRARY} 个任务：调用返回 {started * 1000:.0f} ms，"
+              f"最长间隙 {worst * 1000:.0f} ms")
+        assert started < GUI_BLOCK_LIMIT_SECONDS
+        assert worst < GUI_BLOCK_LIMIT_SECONDS, (
+            f"大任务库下删除期间 GUI 冻结 {worst * 1000:.0f} ms "
+            f"（上限 {GUI_BLOCK_LIMIT_SECONDS * 1000:.0f} ms）")
+    finally:
+        for engine in engines:
+            engine.stop()
+
+
+def test_delete_request_is_acknowledged_before_the_batch_finishes(window_env):
+    """界面立即反馈：确认后马上提示"正在删除"，不必等引擎停下。"""
+    window, app, tmp = window_env["window"], window_env["app"], window_env["data_dir"]
+    assert _pump(app, lambda: not window.runner.busy)
+    window.timer.stop()
+    job_id, = _make_stuck_jobs(1)
+    engine = FakeEngine(tmp, job_id, honor_cancel=False)
+    engine.start()
+    try:
+        engine.wait_running()
+        window._confirm = lambda *_a, **_kw: True
+        window.failures.clear()
+        assert window.delete_jobs([job_id]) is True
+        assert _pump(app, lambda: "正在删除" in window.last_notice(), timeout=5), \
+            window.last_notice()
+        assert window._delete_in_flight is True, "提示必须早于整批结束"
+        assert _pump(app, lambda: not window._delete_in_flight)
+    finally:
+        engine.stop()

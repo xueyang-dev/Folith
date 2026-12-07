@@ -505,7 +505,9 @@ def test_window_delete_jobs_reports_the_guarded_refusal(delete_env, monkeypatch)
     assert called == [JOB_ID, "e4b-other-job"]
     assert failures, "被守卫拒绝的任务必须显示原因，而不是静默"
     assert "仍在运行" in failures[0][1]
-    assert notices and "已删除" in notices[0]
+    # #442: the request is acknowledged at once, then the result replaces it.
+    assert notices[0].startswith("正在删除")
+    assert "已删除" in notices[-1]
 
 
 # ---------------------------------------------------------------------------

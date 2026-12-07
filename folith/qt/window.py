@@ -1821,11 +1821,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     def delete_jobs(self, job_ids: list[str], *,
                     on_finished: Callable[[], None] | None = None) -> bool:
-        """Queue a deletion request and ask for confirmation after reading task names.
+        """Queue a deletion and confirm it once the runner has read the names.
 
-        The runner owns reads and deletes. The GUI owns confirmation and rendering.
-        An accepted request calls on_finished after cancellation, failure, or the
-        post-delete refresh. The guard spans all three phases.
+        The runner owns reads and deletes; the GUI owns confirmation and rendering.
         """
         ids = [item for item in job_ids if item]
         if not ids:
@@ -1867,6 +1865,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         def confirm(names: dict[str, str]) -> None:
             try:
                 if self._confirm_delete_jobs([names[item] for item in ids]):
+                    # #442: acknowledge at once; engine stop and rmtree stay on the runner.
+                    self._notice(i18n.tr('正在删除 {v0} 个任务…', v0=len(ids)), task=False)
                     self.runner.submit(work, names, on_done=lambda result: deleted(names, result),
                                        on_error=failed, label="delete-jobs")
                     return
