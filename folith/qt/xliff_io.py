@@ -58,6 +58,13 @@ def export_file(job_id: str, destination: str, *, write_targets: bool = False) -
     return adapter.core.export_xliff_task(job_id, destination, write_targets=write_targets)
 
 
+def can_write_targets(state: dict | None) -> bool:
+    """Return True when bilingual target write-back is enabled for *state*."""
+    meta = (state or {}).get("xliff") or {}
+    dialect = meta.get("dialect", "")
+    return dialect == "xliff12" or (dialect == "sdlxliff" and meta.get("roundtrip") is True)
+
+
 def export_any_file(job_id: str, destination: str) -> dict:
     """#526: export any task as a fresh XLIFF 1.2 file (generated, not original).
 

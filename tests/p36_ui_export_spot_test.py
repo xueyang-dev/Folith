@@ -214,3 +214,37 @@ def test_sdlxliff_target_writeback_from_ui_matches_kernel_export(client, app, tm
     kernel_copy = tmp_path / "kernel-export.sdlxliff"
     core.export_xliff_task(job_id, kernel_copy, write_targets=True)
     assert output.read_bytes() == kernel_copy.read_bytes()
+
+
+def test_readonly_legacy_sdlxliff_without_roundtrip_key_hides_writeback_ui(client, app, tmp_path):
+    """CX-126: a legacy/read-only SDLXLIFF task missing 'roundtrip' must not advertise writeback."""
+    source = FIXTURES / "sdlxliff" / "TTSExample.docx.sdlxliff"
+    original = source.read_bytes()
+    client.import_paths([str(source)], open_result=True)
+    _wait(app, lambda: client._current_job_id and not client._opening_job_id)
+    job_id = client._current_job_id
+
+    state = core.load_job_state(job_id)
+    state["xliff"].pop("roundtrip", None)
+    core.save_job_state(job_id, state)
+
+    client.open_job(job_id)
+    _wait(app, lambda: not client._opening_job_id)
+    app.processEvents()
+
+    panel = client.workbench.delivery
+    assert panel.bilingual_original.isVisibleTo(panel)
+    assert not panel.bilingual_targets.isVisibleTo(panel)
+    assert "只支持原样导出" in panel.bilingual_reason.text()
+    assert "经样本集验证" not in panel.bilingual_reason.text()
+
+    blocked_out = tmp_path / "blocked.sdlxliff"
+    blocked_out.write_bytes(b"keep-blocked")
+    client.export_bilingual_file(True, str(blocked_out))
+    app.processEvents()
+    assert blocked_out.read_bytes() == b"keep-blocked"
+
+    orig_out = tmp_path / "legacy-orig.sdlxliff"
+    client.export_bilingual_file(False, str(orig_out))
+    _wait(app, lambda: orig_out.exists() and not client.runner.busy)
+    assert orig_out.read_bytes() == original

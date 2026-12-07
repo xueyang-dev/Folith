@@ -1025,9 +1025,9 @@ class DeliveryWorkspace(QWidget):
                               else i18n.tr('还没有可导出的译文段；完成翻译后再导出。')))
 
     def set_bilingual_dialect(self, dialect: str, *, roundtrip: bool | None = None) -> None:
-        """Expose target write-back for XLIFF 1.2 and verified SDLXLIFF; keep mqxliff read-only."""
+        """Expose target write-back for XLIFF 1.2 and explicitly verified SDLXLIFF; keep others read-only."""
         self.bilingual_actions.setVisible(dialect in {"xliff12", "sdlxliff", "mqxliff"})
-        can_write = dialect == "xliff12" or (dialect == "sdlxliff" and roundtrip is not False)
+        can_write = dialect == "xliff12" or (dialect == "sdlxliff" and roundtrip is True)
         self.bilingual_targets.setVisible(can_write)
         if dialect == "sdlxliff" and can_write:
             self.bilingual_reason.setText(

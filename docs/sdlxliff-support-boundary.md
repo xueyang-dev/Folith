@@ -10,11 +10,11 @@ Issue: #145 · 里程碑: v0.8.7 · 配套兼容矩阵: [docs/sdlxliff-gate-a-co
 
 ## 当前支持范围（Slice A–C）
 
-- **格式识别与拒绝保护**：严格依据根/声明命名空间 URI（`http://sdl.com/FileTypes/SdlXliff/1.0`）与 `sdl:version="1.0"` 识别 SDLXLIFF；仅靠 `.sdlxliff` 扩展名但无 `sdl:` 命名空间的文件不会按 SDLXLIFF 处理；不识别的 `sdl:version` 或 Gate A 白名单之外的 `sdl:` 扩展节点显式拒绝。
+- **格式识别与拒绝保护**：严格依据根 `<xliff>` 或 `<file>` 上的 XML 命名空间声明（`http://sdl.com/FileTypes/SdlXliff/1.0`）与 `sdl:version="1.0"` 识别 SDLXLIFF；仅靠 `.sdlxliff` 扩展名、在 `<note>` 文本中携带命名空间字符串或对非 SDL XML 显式传入 `roundtrip=True` 的文件一律保持只读、仅原字节导出；不识别的 `sdl:version` 或 Gate A 白名单之外的 `sdl:` 扩展节点显式拒绝。
 - **元数据与内联容器保全（P 类）**：`header/reference/internal-file`、`sdl:doc-info`（含 `cmt-defs`）、`sdl:tag-defs`/`fmt-defs`/`cxt-defs`/`node-defs`/`file-info`/`filetype-info`/`ref-files`、`sdl:seg` 溯源属性与子元素（`value`/`prev-origin`/`rep`）、`sdl:st` 结构标签及 `<mrk mtype="x-sdl-comment">` 批注对原样保全。
 - **状态与锁定映射（M 类）**：
   - `@locked="true"` 与 `translate="no"` 保持只读，导出绝不覆盖；
-  - `Draft`、`Translated`、`ApprovedTranslation`、`ApprovedSignOff` 双向映射：`ApprovedSignOff` 在未改动/重审写回时保持不降级；任一已核准段改译且未重新审校时，导出将 `@conf` 降级为 `Translated`（非空）或 `Draft`（清空），绝不保留失效核准；原文件省略 `@conf` 的未确认段写回仍省略 `@conf`；
+  - `Draft`、`Translated`、`ApprovedTranslation`、`ApprovedSignOff` 双向映射：`ApprovedSignOff` 在未改动/重审写回时保持不降级；常规可写 SDLXLIFF 改译且未重新审校时，导出将 `@conf` 降级为 `Translated`（非空）或 `Draft`（清空），原文件省略 `@conf` 的未确认段写回仍省略 `@conf`；若单元同时携带未映射的 XLIFF 状态属性（`trans-unit/@approved`、`target/@state`、`status`、`state-qualifier`），公开接口与任务导出均在生成输出前拒绝写回，绝不导出失效核准；
   - 含 `<mrk mtype="x-sdl-comment">` 批注的译文段导入后保持只读、原样保留，强行编辑/清空或存在悬空 `@sdl:cid` 时显式拒绝；
   - `RejectedTranslation` / `RejectedSignOff` / `RejectedInternal` 与未知 `@conf` 显式拒绝。
 
