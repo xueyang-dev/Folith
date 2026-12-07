@@ -72,7 +72,7 @@
   - [Glossary Converter 官方帮助：Formats](https://cerebus.de/glossaryconverter/help/Formats.html)
   - [Glossary Converter 官方帮助：TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)
   - [Glossary Converter 官方帮助：TBX V3（Folith 暂不支持 V3 导入，仅供对照差异）](https://www.cerebus.de/glossaryconverter/help/TBXV3.html)
-  - [TBX-Basic 结构说明（ISO 30042:2008 / `termEntry` 与 `langSet`）](https://www.tbxinfo.net/ns/dct/basic)
+  - [TBXinfo：TBX-Basic 命名空间页（当前 V3 `conceptEntry/langSec/termSec` 结构，仅供与 V2 对照）](https://www.tbxinfo.net/ns/dct/basic)
 - Folith 仓库内实现与迁移说明：
   - [`folith/qt/adapter.py`](../folith/qt/adapter.py)（`TERMBASE_SUFFIXES`、`attach_termbase`）
   - [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)（`parse_termbase_tbx`）
