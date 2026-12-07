@@ -4749,7 +4749,7 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
     from . import i18n
     # #798: `review_required` can be non-blocking (unresolved entity conflicts).
     # It still must be stated in the delivery summary and prevent freezing.
-    review_needed = _delivery.delivery_review_required(state)
+    review_needed = _delivery.delivery_review_required(state, validation)
     conflict_count = int(review_needed.get("entity_conflict_count") or 0)
     risk = _workbench_view._risk_acceptance(state, review)
     # 两种阻断都算：审校收据里的必须处理项，以及旧式（无收据）的 blocking 发现项。

@@ -469,26 +469,45 @@ def mark_findings(state: Dict[str, Any], finding_ids: List[str], action: str,
 REVIEW_REQUIRED_TRANSLATION_TARGET = "translation_target_validation"
 REVIEW_REQUIRED_ENTITY_CONFLICTS = "entity_conflicts"
 
+#: Non-blocking target issues that have always been human-approvable.
+_ACCEPTED_REVIEW_ISSUE_CODES = frozenset({"empty_target"})
 
-def delivery_review_required(state: Dict[str, Any]) -> Dict[str, Any]:
+
+def delivery_review_required(state: Dict[str, Any],
+                             validation: Optional[Dict[str, Any]] = None
+                             ) -> Dict[str, Any]:
     """Read-only: does the delivery gate still require human review?
 
     ``review_required`` is the non-blocking verdict of the target validation
     (e.g. unresolved entity conflicts: one entity with different accepted
-    targets).  It is cheaper than a full re-validation and reads only the
-    persisted ``delivery_validation`` record.
+    targets).  ``validation`` may be the report the caller just computed; when
+    omitted the persisted ``delivery_validation`` record is read.  Passing the
+    fresh report is what keeps the preview and the freeze decision consistent
+    (CX-127: a first-time conflict was only in the fresh report).
 
     Returns ``{"required", "reasons", "status", "entity_conflict_count",
-    "entity_conflicts"}``.  Empty when the task has no validation record.
+    "entity_conflicts"}``.  Empty when there is no validation record.
     """
-    validation = state.get("delivery_validation") or {}
+    validation = (validation if isinstance(validation, dict)
+                  else state.get("delivery_validation")) or {}
     if not isinstance(validation, dict):
         return {"required": False, "reasons": [], "status": "",
                 "entity_conflict_count": 0, "entity_conflicts": []}
-    conflicts = [item for item in validation.get("entity_conflicts") or []
-                 if isinstance(item, dict)]
+    raw_conflicts = validation.get("entity_conflicts")
+    if raw_conflicts is None:
+        # A freshly validated report names them ``entity_findings``.
+        raw_conflicts = validation.get("entity_findings") or []
+    conflicts = [item for item in raw_conflicts or [] if isinstance(item, dict)]
     reasons: List[str] = []
-    if str(validation.get("status") or "") == "review_required":
+    issues = [item for item in validation.get("issues") or []
+              if isinstance(item, dict)]
+    # ``empty_target`` is the documented "export this missing segment as an
+    # empty cell" path: the human has always been allowed to freeze it, so it
+    # keeps that contract.  Every other non-blocking target issue (plus any
+    # entity conflict) must not silently become final (#798/CX-127).
+    review_issues = [item for item in issues
+                     if str(item.get("code") or "") not in _ACCEPTED_REVIEW_ISSUE_CODES]
+    if str(validation.get("status") or "") == "review_required" and (review_issues or conflicts):
         reasons.append(REVIEW_REQUIRED_TRANSLATION_TARGET)
     if conflicts:
         reasons.append(REVIEW_REQUIRED_ENTITY_CONFLICTS)
