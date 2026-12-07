@@ -60,7 +60,8 @@ def pdf_source():
 
 _EPUB_XHTML = ('<?xml version="1.0" encoding="UTF-8"?>'
                '<html xmlns="http://www.w3.org/1999/xhtml" '
-               'xmlns:xlink="http://www.w3.org/1999/xlink">'
+               'xmlns:xlink="http://www.w3.org/1999/xlink" '
+               'xmlns:epub="http://www.idpf.org/2007/ops">'
                '<head><title>Chapter</title></head><body>{}</body></html>')
 
 _EPUB_XHTML_STYLED = ('<?xml version="1.0" encoding="UTF-8"?>'
@@ -98,12 +99,14 @@ def webp_image(rgb=(0.2, 0.7, 0.3)):
 
 
 def synthetic_epub(chapters, images=None, *, cover=None, cover_meta=False,
-                   cover_property=True, encryption=(), stylesheets=None):
+                   cover_property=True, encryption=(), stylesheets=None,
+                   title=None, metadata_extra=""):
     """Build a synthetic EPUB in memory; no sample book is committed.
 
     ``chapters`` items are dicts with ``href``/``body`` plus optional ``zip_name``,
-    ``linear``, ``media_type`` and ``stylesheet`` (package-relative CSS href,
-    linked from that chapter's head).  ``images`` maps package-relative ZIP names
+    ``linear``, ``media_type``, ``body_attrs`` (extra ``<body>`` attributes such
+    as ``epub:type``) and ``stylesheet`` (package-relative CSS href, linked from
+    that chapter's head).  ``title`` declares the package ``dc:title``.  ``images`` maps package-relative ZIP names
     to bytes; their manifest href is percent-encoded.  ``stylesheets`` maps
     package-relative names to CSS text.  ``cover`` selects one of those image
     names for the cover declaration.
@@ -125,6 +128,8 @@ def synthetic_epub(chapters, images=None, *, cover=None, cover_meta=False,
                                                 body=chapter["body"])
         else:
             content = _EPUB_XHTML.format(chapter["body"])
+        if chapter.get("body_attrs"):
+            content = content.replace("<body>", f'<body {chapter["body_attrs"]}>', 1)
         files[zip_name] = content.encode("utf-8")
         manifest.append(f'<item id="text-{index}" href="{quote(href, safe="/")}" '
                         f'media-type="{media_type}"/>')
@@ -155,9 +160,11 @@ def synthetic_epub(chapters, images=None, *, cover=None, cover_meta=False,
             for name in encryption)
         encryption_xml = ('<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
                           + refs + '</encryption>')
+    title_xml = f"<dc:title>{title}</dc:title>" if title else ""
     package = ('<?xml version="1.0"?>'
-               '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
-               f'<metadata>{cover_meta_xml}</metadata>'
+               '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+               'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+               f'<metadata>{title_xml}{cover_meta_xml}{metadata_extra}</metadata>'
                f'<manifest>{"".join(manifest)}</manifest>'
                f'<spine>{"".join(spine)}</spine></package>')
     stream = io.BytesIO()
@@ -180,12 +187,12 @@ def image_sources(book):
     return [match.group(1) for match in re.finditer(r'<img src="([^"]+)"', book)]
 
 
-def translated_state(filename, source):
+def translated_state(filename, source, *, target_lang="简体中文"):
     raw, _, report = core.extract_document_paragraphs_with_report(filename, source)
     state = core.new_job_state(filename)
     state["source_paras"] = raw
     units, _ = core._apply_source_segmentation(state, raw, mode="sentence")
-    state.update(paras=units, extraction_report=report, target_lang="简体中文", p1_done=True, p2_done=True,
+    state.update(paras=units, extraction_report=report, target_lang=target_lang, p1_done=True, p2_done=True,
                  pairs=[{"source": unit, "target": f"译文{i + 1}：{unit}", "reviewed": True,
                          "target_provenance": "human_edit"} for i, unit in enumerate(units)])
     return state
@@ -1373,3 +1380,180 @@ def test_epub_inline_style_background_is_collected():
     validate_package(data)
     assert report["image_count"] == report["image_reference_count"] == 1
     assert report["skipped_image_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# #799: book title from the source OPF, front-matter TOC labels, title dashes
+# ---------------------------------------------------------------------------
+
+def _toc_labels(book: bytes) -> list[str]:
+    with ZipFile(io.BytesIO(book)) as archive:
+        nav = archive.read("EPUB/nav.xhtml").decode()
+    return re.findall(r'<li><a href="chapter-\d+\.xhtml">(.*?)</a></li>', nav)
+
+
+def _package_title(book: bytes) -> str:
+    with ZipFile(io.BytesIO(book)) as archive:
+        package = ET.fromstring(archive.read("EPUB/content.opf"))
+    node = package.find(".//{http://purl.org/dc/elements/1.1/}title")
+    return (node.text or "").strip()
+
+
+def _ncx_title(book: bytes) -> str:
+    with ZipFile(io.BytesIO(book)) as archive:
+        ncx = archive.read("EPUB/toc.ncx").decode()
+    return re.search(r"<docTitle><text>(.*?)</text></docTitle>", ncx).group(1)
+
+
+def test_the_book_title_comes_from_the_source_opf_not_the_file_name():
+    """#799：书名优先源书 OPF `dc:title`，不再用下载文件名。"""
+    source = synthetic_epub(
+        [{"href": "c1.xhtml", "body": "<h1>Chapter One</h1><p>Body text here.</p>"}],
+        title="North Coast Archive")
+    filename = "North Coast Archive (Z-Library copy).epub"
+    state = translated_state(filename, source)
+    assert "book_title" not in state
+
+    book, _report = build_translation_epub(state, source)
+    assert _package_title(book) == "North Coast Archive"
+    assert _ncx_title(book) == "North Coast Archive"
+
+
+def test_a_translated_book_title_wins_over_the_source_title():
+    """有译名用译名：`book_title` 是人工/译后书名时优先。"""
+    source = synthetic_epub(
+        [{"href": "c1.xhtml", "body": "<h1>Chapter One</h1><p>Body text here.</p>"}],
+        title="North Coast Archive")
+    filename = "north-coast-archive.epub"
+    state = translated_state(filename, source)
+    state["book_title"] = "北岸档案"
+
+    book, _report = build_translation_epub(state, source)
+    assert _package_title(book) == "北岸档案"
+    assert _ncx_title(book) == "北岸档案"
+
+
+def test_front_matter_documents_are_named_by_epub_type():
+    """#799：无标题前置页按 `epub:type` 命名，不再退化成「正文 N」。"""
+    source = synthetic_epub([
+        {"href": "title.xhtml", "body_attrs": 'epub:type="titlepage"',
+         "body": "<p>North Coast Archive</p><p>by A. Author</p>"},
+        {"href": "copyright.xhtml", "body_attrs": 'epub:type="copyright-page"',
+         "body": "<p>Copyright 2024.</p>"},
+        {"href": "credits.xhtml", "body_attrs": 'epub:type="other-credits"',
+         "body": "<p>Also by the same author.</p>"},
+        {"href": "c1.xhtml", "body": "<h1>Chapter One</h1><p>Body text here.</p>"},
+    ], title="North Coast Archive")
+    filename = "book.epub"
+    state = translated_state(filename, source)
+
+    book, _report = build_translation_epub(state, source)
+    labels = _toc_labels(book)
+    assert labels[:3] == ["扉页", "版权页", "作品表"], labels
+    assert not any(label.startswith("正文") for label in labels), labels
+
+
+def test_untitled_front_matter_without_a_type_keeps_the_numbered_fallback():
+    """没有 `epub:type` 时保持旧的「正文 N」兜底（不猜类型）。"""
+    source = synthetic_epub([
+        {"href": "front.xhtml", "body": "<p>Untyped front matter text.</p>"},
+        {"href": "c1.xhtml", "body": "<h1>Chapter One</h1><p>Body text here.</p>"},
+    ], title="North Coast Archive")
+    filename = "book.epub"
+    state = translated_state(filename, source)
+
+    book, _report = build_translation_epub(state, source)
+    labels = _toc_labels(book)
+    assert labels[0].startswith("正文 "), labels
+
+
+def test_trailing_decorative_dashes_are_normalized_in_titles_only():
+    """#799：标题末尾的装饰破折号去重复并统一成「——」，正文里的破折号不动。"""
+    body = "Body text keeps — an em dash — untouched."
+    source = synthetic_epub([
+        {"href": "c1.xhtml", "body": "<h1>Chapter One ——</h1><p>" + body + "</p>"},
+        {"href": "c2.xhtml", "body": "<h1>Chapter Two — —</h1><p>" + body + "</p>"},
+        {"href": "c3.xhtml", "body": "<h1>Chapter Three —— ——</h1><p>" + body + "</p>"},
+    ], title="North Coast Archive")
+    filename = "book.epub"
+    state = translated_state(filename, source)
+
+    book, _report = build_translation_epub(state, source)
+    labels = _toc_labels(book)
+    # 三条标题各自末尾只剩一个「——」；正文里的破折号一字未动。
+    assert [label.split("：", 1)[1] for label in labels] == [
+        "Chapter One——", "Chapter Two——", "Chapter Three——"], labels
+    assert content(book).count("— an em dash —") == 3, "正文里的破折号被改动了"
+
+
+# ---------------------------------------------------------------------------
+# CX-126: the katakana long vowel is a letter, not a decorative dash
+# ---------------------------------------------------------------------------
+
+def _heading_text(book: bytes) -> str:
+    return re.search(r"<h1 id=\"unit-\d+\">(.*?)</h1>", content(book)).group(1)
+
+
+def test_japanese_titles_keep_their_long_vowel_marks():
+    """CX-126：`ー` 是日文字母，不能被当成装饰破折号截掉。"""
+    source = synthetic_epub([
+        {"href": "c1.xhtml", "body": "<h1>東京タワー</h1><p>本文です。</p>"},
+        {"href": "c2.xhtml", "body": "<h1>ラーメン</h1><p>本文です。</p>"},
+    ], title="ニホン")
+    filename = "book.epub"
+    state = translated_state(filename, source, target_lang="日本語")
+
+    book, _report = build_translation_epub(state, source)
+    labels = _toc_labels(book)
+    assert any(label.endswith("東京タワー") for label in labels), labels
+    assert any(label.endswith("ラーメン") for label in labels), labels
+    assert "東京タワ" not in "".join(labels).replace("東京タワー", "")
+    rendered = content(book)
+    assert "東京タワー" in rendered and "ラーメン" in rendered
+    assert _heading_text(book).endswith("東京タワー")
+
+
+def test_the_shown_heading_matches_the_navigation_label():
+    """CX-126 应修：正文里的 h1 与目录项必须一致（都做了规范化）。"""
+    body = "Body text keeps — an em dash — untouched."
+    source = synthetic_epub([
+        {"href": "c1.xhtml", "body": "<h1>Chapter One —— ——</h1><p>" + body + "</p>"},
+    ], title="North Coast Archive")
+    filename = "book.epub"
+    state = translated_state(filename, source)
+
+    book, _report = build_translation_epub(state, source)
+    label = _toc_labels(book)[0]
+    heading = _heading_text(book)
+    assert heading == label, (heading, label)
+    assert heading.endswith("——") and "————" not in heading
+    assert "— an em dash —" in content(book)
+
+
+def test_epub_type_accepts_an_equivalent_prefix_and_prefers_the_specific_token():
+    """CX-126 应修：`e:type` 同 URI 也要认；`frontmatter copyright-page` 取更具体的一项。"""
+    xhtml = ('<?xml version="1.0" encoding="UTF-8"?>'
+             '<html xmlns="http://www.w3.org/1999/xhtml" '
+             'xmlns:epub="http://www.idpf.org/2007/ops" '
+             'xmlns:e="http://www.idpf.org/2007/ops">'
+             '<head><title>Front</title></head>'
+             '<body e:type="frontmatter copyright-page"><p>Copyright 2024.</p></body></html>')
+    source = synthetic_epub([
+        {"href": "front.xhtml", "body": "<p>placeholder</p>"},
+        {"href": "c1.xhtml", "body": "<h1>Chapter One</h1><p>Body text here.</p>"},
+    ], title="North Coast Archive")
+    # Replace the first document with the e:type variant (same package).
+    with ZipFile(io.BytesIO(source)) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    files["OEBPS/front.xhtml"] = xhtml.encode("utf-8")
+    stream = io.BytesIO()
+    with ZipFile(stream, "w") as book:
+        for name, data in files.items():
+            book.writestr(name, data)
+    source = stream.getvalue()
+
+    filename = "book.epub"
+    state = translated_state(filename, source)
+    book, _report = build_translation_epub(state, source)
+    labels = _toc_labels(book)
+    assert labels[0] == "版权页", labels
