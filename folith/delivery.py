@@ -364,17 +364,18 @@ def _finding_bucket_key(finding: Dict[str, Any]) -> tuple:
 def unresolved_blocking(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Unresolved blocking findings without fingerprinting unrelated actionable rows (#454).
 
-    Produces the exact same merged output (including cross-severity duplicate
-    counts when an actionable row shares the same ``finding_id`` as a blocking
-    row) while skipping SHA-256 ``finding_id`` computation for actionable rows
-    whose ``(type, segment_index)`` and legacy ID cannot collide with any
-    blocking row.
+    Produces exact field-for-field, order-preserving parity with
+    ``[f for f in unresolved_findings(state) if f.get("severity") == "blocking"]``
+    while skipping SHA-256 ``finding_id`` computation for actionable rows whose
+    ``(type, segment_index)`` and legacy ID cannot collide with any blocking row.
     """
     raw = state.get("findings") or []
     if not raw:
         return []
-    active_blocking: List[Dict[str, Any]] = []
-    active_actionable: List[Dict[str, Any]] = []
+    candidates: List[tuple[bool, Dict[str, Any]]] = []
+    blocking_buckets = set()
+    blocking_legacy_ids = set()
+    has_blocking = False
     for source in raw:
         if not isinstance(source, dict):
             continue
@@ -385,42 +386,32 @@ def unresolved_blocking(state: Dict[str, Any]) -> List[Dict[str, Any]]:
         sev = source.get("severity")
         if sev == "blocking":
             if is_missing_translation_finding(state, source):
-                active_actionable.append({**source, "severity": "actionable"})
+                candidates.append((False, {**source, "severity": "actionable"}))
             else:
-                active_blocking.append(source)
+                has_blocking = True
+                blocking_buckets.add(_finding_bucket_key(source))
+                legacy = str(source.get("finding_id") or source.get("id") or "")
+                if legacy:
+                    blocking_legacy_ids.add(legacy)
+                candidates.append((True, source))
         elif sev == "actionable":
-            active_actionable.append(source)
-    if not active_blocking:
+            candidates.append((False, source))
+    if not has_blocking:
         return []
 
-    out: List[Dict[str, Any]] = []
-    positions: Dict[str, int] = {}
-    blocking_buckets = set()
-    blocking_legacy_ids = set()
-    for source in active_blocking:
-        f = dict(source)
-        fid = finding_id(f)
-        blocking_buckets.add(_finding_bucket_key(f))
-        legacy = str(f.get("finding_id") or f.get("id") or "")
-        if legacy:
-            blocking_legacy_ids.add(legacy)
-        if fid not in positions:
-            positions[fid] = len(out)
-            f["duplicate_count"] = int(f.get("duplicate_count") or 1)
-            out.append(f)
-        else:
-            _merge_finding(out[positions[fid]], f)
-
-    if active_actionable:
-        for source in active_actionable:
-            legacy = str(source.get("finding_id") or source.get("id") or "")
-            if (_finding_bucket_key(source) not in blocking_buckets
-                    and (not legacy or legacy not in blocking_legacy_ids)):
-                continue
-            fid = finding_id(source)
-            if fid in positions:
-                _merge_finding(out[positions[fid]], source)
-    return out
+    relevant: List[Dict[str, Any]] = []
+    for is_blocking, item in candidates:
+        if is_blocking:
+            relevant.append(item)
+            continue
+        legacy = str(item.get("finding_id") or item.get("id") or "")
+        if (_finding_bucket_key(item) in blocking_buckets
+                or (legacy and legacy in blocking_legacy_ids)):
+            relevant.append(item)
+    return [
+        f for f in _merge_unresolved_findings(relevant, ("blocking", "actionable"))
+        if f.get("severity") == "blocking"
+    ]
 
 
 def blocking_explanations(state: Dict[str, Any]) -> List[Dict[str, Any]]:

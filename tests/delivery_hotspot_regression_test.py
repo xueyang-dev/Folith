@@ -71,13 +71,13 @@ def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_d
                 "reason": "Empty target",
                 "severity": "blocking",
             },
-            # Cross-severity duplicate sharing the exact same finding_id must merge cleanly.
+            # Cross-severity duplicate where actionable precedes blocking must preserve exact merge order.
             {
                 "type": "term_mismatch",
                 "review_event_id": "evt-1",
                 "segment_index": 1,
                 "reason": "Wrong term",
-                "severity": "blocking",
+                "severity": "actionable",
                 "evidence_refs": ["e1"],
             },
             {
@@ -85,7 +85,7 @@ def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_d
                 "review_event_id": "evt-1",
                 "segment_index": 1,
                 "reason": "Wrong term",
-                "severity": "actionable",
+                "severity": "blocking",
                 "evidence_refs": ["e2"],
             },
             # Resolved blocking finding must stay excluded.
