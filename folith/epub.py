@@ -779,6 +779,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
     seen: dict[str, str] = {}
     heading_levels: dict[int, int] = {}
     document_starts: set[int] = set()
+    document_types: dict[int, str] = {}
     css_cache: dict[str, str] = {}
     background_cache: dict[str, list] = {}
     display_cache: dict[str, list] = {}
@@ -851,6 +852,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             documents.setdefault(path, (first_visible, anchor_refs))
             if first_visible is not None:
                 document_starts.add(first_visible)
+                document_types[first_visible] = _epub_document_type(content)
             paragraphs.extend(chapter)
             for item in headings:
                 index = offset + int(item["index"])
@@ -943,6 +945,8 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                      "document_start": index in document_starts}
             if level:
                 entry["level"] = level
+            elif index in document_types:
+                entry["document_type"] = document_types[index]
             if index in hidden_paragraphs:
                 entry["hidden"] = True
             if index in paragraph_links:
@@ -1240,6 +1244,93 @@ def _markup(value: Any) -> str:
 
 _language = language_tag
 
+#: Front-matter documents that carry no heading: name them by ``epub:type``
+#: instead of degrading to "正文 N" (#799).
+_FRONT_MATTER_LABELS = {
+    "titlepage": "扉页",
+    "halftitlepage": "半书名页",
+    "copyright-page": "版权页",
+    "colophon": "版本记录",
+    "dedication": "献词",
+    "epigraph": "题词",
+    "foreword": "前言",
+    "preface": "序言",
+    "acknowledgments": "致谢",
+    "other-credits": "作品表",
+    "contributors": "作者与贡献者",
+    "toc": "目录",
+    "landmarks": "书签",
+    "frontmatter": "正文前",
+    "bodymatter": "正文",
+    "part": "部",
+}
+
+#: A decorative dash run at the end of a title: ``—``, ``——``, ``—— ——``,
+#: ``--``, the full-width ``－`` … (#799).
+_TRAILING_DASH_RE = re.compile(
+    r"[ \t\u00a0]*(?:(?:[—–―‒─]+|-+|－+|ー+)[ \t\u00a0]*)+$")
+
+
+def _epub_document_type(content: str) -> str:
+    """The first ``epub:type`` declared in one spine document (``""`` if none).
+
+    ``<body epub:type="copyright-page">`` and the leading ``<section
+    epub:type="titlepage">`` both count; the first declaration wins because that
+    is the outermost one.
+    """
+    if "epub:type" not in content:
+        return ""
+    try:
+        root = SafeElementTree.fromstring(content)
+    except SafeElementTree.ParseError:
+        return ""
+    for node in root.iter():
+        value = (node.get("{http://www.idpf.org/2007/ops}type")
+                 or node.get("epub:type") or "").strip()
+        if value:
+            return value.split()[0]
+    return ""
+
+
+def _normalize_title_dashes(title: str, *, chinese: bool) -> str:
+    """Collapse a decorative dash run at the end of a chapter title (#799).
+
+    Only the *end* of a heading is touched: a dash inside the title, and every
+    dash in the body text, stays exactly as it was.  A Chinese target gets one
+    "——"; other targets keep no trailing dash at all.
+    """
+    text = str(title or "")
+    stripped = text.rstrip()
+    match = _TRAILING_DASH_RE.search(stripped)
+    if match is None:
+        return text
+    head = stripped[:match.start()].rstrip()
+    if not head:
+        return text
+    return head + ("——" if chinese else "")
+
+
+def _front_matter_label(document_type: str, index: int) -> str:
+    """Name for a chapter whose first node is not a heading."""
+    label = _FRONT_MATTER_LABELS.get(str(document_type or "").strip().lower(), "")
+    return label or f"正文 {index}"
+
+
+def source_epub_title(source: bytes) -> str:
+    """The source book's OPF ``dc:title`` (``""`` when the package has none).
+
+    Read through the same opener the importer uses, so an encrypted or broken
+    package behaves exactly like it does during import.
+    """
+    from .text_import import open_epub
+
+    try:
+        with open_epub(source) as (_book, _path, package, _manifest, _spine, _enc):
+            node = package.find("./{*}metadata/{*}title")
+            return str(node.text or "").strip() if node is not None else ""
+    except Exception:
+        return ""
+
 def _xhtml(title: str, body: str, language: str, direction: str | None = None) -> bytes:
     return (f'<?xml version="1.0" encoding="utf-8"?>\n'
             f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" '
@@ -1317,7 +1408,18 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         raise EpubExportError(f"EPUB 无法读取源文件：{exc}") from exc
     groups, groups_by_ref = _translation_groups(state, paragraphs)
     pairs = state.get("pairs") or []
-    title = str(state.get("book_title") or Path(filename).stem or "译文")
+    # Book title (#799): a title the user/pipeline translated wins, then the
+    # source book's own OPF `dc:title`; the *file name* is only the last resort,
+    # because a downloaded EPUB is usually called something like
+    # "Some Book (z-lib.org).epub".
+    stem = Path(filename).stem.strip()
+    explicit_title = str(state.get("book_title") or "").strip()
+    if explicit_title and explicit_title != stem:
+        title = explicit_title
+    elif filename.lower().endswith(".epub"):
+        title = source_epub_title(source) or explicit_title or stem or "译文"
+    else:
+        title = explicit_title or stem or "译文"
     language = _language(str(state.get("target_lang") or "简体中文"))
     direction = text_direction(" ".join(str(pair.get("target") or "") for pair in pairs),
                                state.get("target_lang"))
@@ -1352,6 +1454,7 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
     unit_locations = {}
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
+    chinese_target = str(language).lower().startswith("zh")
     chapters = []
     current_title, current_parts, current_size = "正文", [], 0
     caption_count = sum(node["kind"] == "caption" for node in nodes)
@@ -1381,12 +1484,23 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                 level = int(node.get("level") or 1)
                 chapter_heading = heading and level <= 1
                 starts_document = bool(node.get("document_start"))
+                if (starts_document and not current_parts and not heading):
+                    # First document of a chapter that has no heading: name it by
+                    # its epub:type instead of leaving the "正文" placeholder.
+                    current_title = _front_matter_label(
+                        node.get("document_type", ""), len(chapters) + 1)
                 if current_parts and (chapter_heading or starts_document or current_size > 100_000):
                     chapters.append((current_title, "".join(current_parts)))
                     current_parts, current_size = [], 0
-                    current_title = target if heading else f"正文 {len(chapters) + 1}"
+                    if heading:
+                        current_title = _normalize_title_dashes(
+                            target, chinese=chinese_target)
+                    else:
+                        current_title = _front_matter_label(
+                            node.get("document_type", ""), len(chapters) + 1)
                 elif heading:
-                    current_title = target
+                    current_title = _normalize_title_dashes(
+                        target, chinese=chinese_target)
                 tag = ("h1" if level <= 1 else f"h{min(level, 6)}") if heading else "p"
                 unit_locations[index] = f"chapter-{len(chapters) + 1:04d}.xhtml#unit-{index}"
                 markup = _markup(target)
