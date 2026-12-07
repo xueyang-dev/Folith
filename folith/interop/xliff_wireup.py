@@ -35,21 +35,28 @@ def _use_roundtrip_import(
     payload: bytes,
     pairs: List[Dict[str, Any]],
     *,
+    document: Any,
     roundtrip: Optional[bool],
 ) -> bool:
-    if dialect not in {"xliff12", "sdlxliff"}:
-        return False
     if roundtrip is False:
         return False
-    if roundtrip is True:
-        return True
+    if dialect not in {"xliff12", "sdlxliff"}:
+        return False
     if dialect == "sdlxliff":
+        if not _sdl.document_declares_sdl_xmlns(document):
+            return False
         if (
             any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs)
-            and b"<seg-source" not in payload
+            and not _sdl.document_has_seg_source(document)
         ):
             return False
-        return _sdl.SDL_NS.encode("ascii") in payload
+        try:
+            manifest = _rt.inspect_xliff_package(payload)
+        except _rt.XliffRoundtripError as exc:
+            raise ValueError(str(exc)) from exc
+        return manifest.get("dialect") == "sdlxliff"
+    if roundtrip is True:
+        return True
     if any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs):
         return False
     return any(marker in payload for marker in _ROUNDTRIP_HINT_MARKERS)
@@ -161,11 +168,13 @@ def import_xliff_task(
         "ledger": ledger.to_json(),
     }
 
-    if _use_roundtrip_import(dialect, payload, pairs, roundtrip=roundtrip):
+    if _use_roundtrip_import(dialect, payload, pairs, document=document, roundtrip=roundtrip):
         try:
             pairs, manifest = _roundtrip_pairs(payload, document)
         except _rt.XliffRoundtripError as exc:
             raise ValueError(str(exc)) from exc
+        if dialect == "sdlxliff" and manifest.get("dialect") != "sdlxliff":
+            raise ValueError("sdlxliff 仅支持原字节导出，不支持译文写回。")
         xliff_meta["roundtrip"] = True
         xliff_meta["engine"] = "xliff_roundtrip"
         xliff_meta["contract"] = _rt.CONTRACT_VERSION
@@ -234,7 +243,11 @@ def _export_roundtrip(
     import core as _c
 
     pairs = state.get("pairs")
-    expected_pairs, _manifest = _roundtrip_pairs(payload, document)
+    expected_pairs, manifest = _roundtrip_pairs(payload, document)
+    if (state.get("xliff") or {}).get("dialect") == "sdlxliff" and (
+        manifest.get("dialect") != "sdlxliff" or not _sdl.document_declares_sdl_xmlns(document)
+    ):
+        raise ValueError("sdlxliff 仅支持原字节导出，不支持译文写回。")
     if not isinstance(pairs, list) or len(pairs) != len(expected_pairs):
         raise ValueError("段落数量已变，无法安全映射 XLIFF 单元。")
     file_keys = _doc_file_keys(document)
@@ -312,7 +325,7 @@ def export_xliff_task(
         result = payload
         if write_targets:
             if dialect == "sdlxliff":
-                if not meta.get("roundtrip"):
+                if not meta.get("roundtrip") or not _sdl.document_declares_sdl_xmlns(document):
                     raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
                 result, changed, roundtrip_report, verification = _export_roundtrip(
                     payload, document, state,

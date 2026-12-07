@@ -290,3 +290,103 @@ def test_core_sdlxliff_roundtrip_and_readonly_safety_gates(tmp_path, monkeypatch
         assert mq_job["roundtrip"] is False
         with pytest.raises(ValueError, match="仅支持原字节"):
             core.export_xliff_task(mq_job["job_id"], tmp_path / "mq-out.mqxliff", write_targets=True)
+
+
+@pytest.mark.parametrize(
+    "label,extra_note,force_roundtrip",
+    [
+        ("suffix-only", "", None),
+        ("URI-in-note", f"<note>{SDL_NS}</note>", None),
+        ("explicit-roundtrip", "", True),
+    ],
+)
+def test_fake_sdlxliff_without_declared_xmlns_stays_readonly(
+    tmp_path, monkeypatch, label, extra_note, force_roundtrip,
+):
+    """CX-126: extension, note text containing SDL URI, and roundtrip=True cannot unlock non-SDL XML."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    src = (
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
+        '<file original="a.txt" source-language="en" target-language="de"><body>'
+        f'<trans-unit id="u"><source>Hello {label}</source><target>Alt</target>{extra_note}</trans-unit>'
+        '</body></file></xliff>'
+    ).encode("utf-8")
+
+    imported = core.import_xliff_task(f"{label}.sdlxliff", src, roundtrip=force_roundtrip)
+    assert imported["dialect"] == "sdlxliff"
+    assert imported["roundtrip"] is False
+    state = core.load_job_state(imported["job_id"])
+    assert all(pair.get("readonly") for pair in state["pairs"])
+
+    out = tmp_path / f"{label}-out.sdlxliff"
+    out.write_bytes(b"keep-intact")
+    with pytest.raises(ValueError, match="仅支持原字节"):
+        core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    assert out.read_bytes() == b"keep-intact"
+
+    core.export_xliff_task(imported["job_id"], out, write_targets=False)
+    assert out.read_bytes() == src
+
+
+def test_file_level_sdl_xmlns_is_supported_for_roundtrip(tmp_path, monkeypatch):
+    """SDL_NS declared via xmlns:sdl on <file> parses cleanly as genuine SDLXLIFF."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    src = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
+        f'<file original="a.docx" xmlns:sdl="{SDL_NS}" sdl:version="1.0" source-language="en" target-language="de"><body>'
+        '<trans-unit id="u"><source>Hi</source><seg-source><mrk mtype="seg" mid="1">Hi</mrk></seg-source>'
+        '<target><mrk mtype="seg" mid="1">Hallo</mrk></target>'
+        '<sdl:seg-defs><sdl:seg id="1" conf="Translated"/></sdl:seg-defs></trans-unit>'
+        '</body></file></xliff>'
+    ).encode("utf-8")
+    imported = core.import_xliff_task("file-xmlns.sdlxliff", src)
+    assert imported["dialect"] == "sdlxliff"
+    assert imported["roundtrip"] is True
+    core.save_translation_edit(imported["job_id"], 0, "Hallo neu")
+    out = tmp_path / "out.sdlxliff"
+    res = core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    assert res["verification"]["ok"] is True
+
+
+def test_mixed_xliff_approval_status_in_sdlxliff_is_refused_before_export(tmp_path, monkeypatch):
+    """CX-126: mixed approved/state attrs alongside sdl:seg/@conf are refused on both public and core paths."""
+    raw = _sdl_doc(
+        '<source>Hello</source><seg-source><mrk mtype="seg" mid="1">Hello</mrk></seg-source>'
+        '<target state="final"><mrk mtype="seg" mid="1">Alt</mrk></target>',
+        '<sdl:seg id="1" conf="ApprovedSignOff"/>',
+    ).replace(b'<trans-unit id="tu1">', b'<trans-unit id="tu1" approved="yes">')
+    units, manifest = extract_xliff_units(raw)
+    mod = deepcopy(units)
+    mod[0].target = "Neu"
+    with pytest.raises(XliffStructureError, match="混合状态属性"):
+        write_roundtrip_xliff(raw, mod)
+
+    state_payload = {
+        "pairs": [
+            {
+                "xliff_instance_id": units[0].instance_id,
+                "xliff_source_hash": manifest["source_hash"],
+                "source": units[0].source,
+                "target": "Neu",
+                "reviewed": True,
+            }
+        ]
+    }
+    with pytest.raises(XliffStructureError, match="混合状态属性"):
+        write_roundtrip_xliff(raw, state_payload)
+
+    # No-op export still preserves mixed file cleanly without inventing diffs.
+    noop_out, report = write_roundtrip_xliff(raw, units)
+    assert verify_roundtrip_xliff(raw, noop_out, report=report)["diff_count"] == 0
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    imported = core.import_xliff_task("mixed.sdlxliff", raw)
+    state = core.load_job_state(imported["job_id"])
+    state["pairs"][0]["target"] = "Neu"
+    core.save_job_state(imported["job_id"], state)
+    out = tmp_path / "mixed-out.sdlxliff"
+    out.write_bytes(b"keep-mixed")
+    with pytest.raises(ValueError, match="状态"):
+        core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    assert out.read_bytes() == b"keep-mixed"

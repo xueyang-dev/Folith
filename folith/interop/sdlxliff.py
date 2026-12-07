@@ -105,25 +105,104 @@ def _ns_of(tag: Any) -> str:
     return tag[1:].split("}", 1)[0] if isinstance(tag, str) and tag.startswith("{") else ""
 
 
+def has_declared_sdl_xmlns(root: Any) -> bool:
+    """Return True if root ``<xliff>`` or a top-level ``<file>`` declares ``SDL_NS``."""
+    candidates = [root] + [
+        child for child in root if isinstance(child.tag, str) and _local(child.tag) == "file"
+    ]
+    for elem in candidates:
+        if _ns_of(elem.tag) == SDL_NS or SDL_NS in (elem.nsmap or {}).values():
+            return True
+        if elem.get(f"{{{SDL_NS}}}version") is not None:
+            return True
+    return False
+
+
+def document_declares_sdl_xmlns(document: Any) -> bool:
+    """Return True if parsed ``XliffDocument`` declares ``SDL_NS`` on ``<xliff>`` or ``<file>``."""
+    xml_doc = getattr(document, "xml", None)
+    elements = getattr(xml_doc, "elements", None) or ()
+    for element in elements:
+        depth = len(getattr(element, "path", ()))
+        if depth not in (0, 1):
+            continue
+        if depth == 1 and element.qname.split(":", 1)[-1] != "file":
+            continue
+        if getattr(element, "namespace", "") == SDL_NS:
+            return True
+        for attr in getattr(element, "attrs", ()) or ():
+            if (attr.qname == "xmlns" or attr.qname.startswith("xmlns:")) and attr.value == SDL_NS:
+                return True
+            if getattr(attr, "namespace", "") == SDL_NS or (
+                attr.qname.startswith("{") and attr.qname[1:].split("}", 1)[0] == SDL_NS
+            ):
+                return True
+    return False
+
+
+def document_has_seg_source(document: Any) -> bool:
+    """Return True if parsed ``XliffDocument`` contains any ``<seg-source>`` element."""
+    xml_doc = getattr(document, "xml", None)
+    elements = getattr(xml_doc, "elements", None) or ()
+    return any(element.qname.split(":", 1)[-1] == "seg-source" for element in elements)
+
+
 def detect_sdlxliff(root: Any, raise_structure: Callable[[str], None]) -> bool:
-    """Return True if *root* uses SDL_NS; reject unsupported ``sdl:version``."""
-    found = False
+    """Return True if root ``<xliff>`` or ``<file>`` declares SDL_NS; reject unsupported ``sdl:version``."""
+    found = has_declared_sdl_xmlns(root)
     version_attr = f"{{{SDL_NS}}}version"
     for elem in root.iter():
         if not isinstance(elem.tag, str):
             continue
-        ns = _ns_of(elem.tag)
-        if ns == SDL_NS or SDL_NS in (elem.nsmap or {}).values():
-            found = True
         ver = elem.get(version_attr)
         if ver is not None:
-            found = True
+            if not found:
+                raise_structure(
+                    f"出现 sdl:version={ver!r} 属性但根元素或 <file> 未声明 SDL 命名空间"
+                    f"（第 {elem.sourceline} 行）；已显式拒绝。"
+                )
             if str(ver).strip() != SUPPORTED_SDL_VERSION:
                 raise_structure(
                     f"SDLXLIFF 版本 {ver!r} 不受支持（第 {elem.sourceline} 行）；"
                     f"Slice A 仅支持 '{SUPPORTED_SDL_VERSION}'。"
                 )
     return found
+
+
+_MIXED_STATUS_LOCALS = frozenset({"approved", "state", "status", "state-qualifier"})
+
+
+def check_mixed_sdl_status(
+    node: Any,
+    instance_id: str,
+    ns12: str,
+    raise_structure: Callable[[str], None],
+) -> None:
+    """Refuse editing/promoting SDLXLIFF when unmapped XLIFF status attrs could go stale."""
+    tu = node
+    while tu is not None and _local(tu.tag) != "trans-unit":
+        tu = tu.getparent()
+    if tu is None:
+        return
+    candidates: List[Any] = []
+    anc = tu
+    while anc is not None:
+        candidates.append(anc)
+        anc = anc.getparent()
+    target_elem = tu.find(f"{{{ns12}}}target")
+    if target_elem is not None:
+        candidates.extend(target_elem.iter())
+    for elem in candidates:
+        if not isinstance(elem.tag, str):
+            continue
+        for attr_name, attr_val in elem.attrib.items():
+            attr_local = _local(attr_name)
+            if attr_local in _MIXED_STATUS_LOCALS:
+                raise_structure(
+                    f"单元 '{instance_id}' 的 <{_local(elem.tag)}> 含混合状态属性 "
+                    f"{attr_local}={attr_val!r}；SDLXLIFF 仅映射 <sdl:seg/@conf>，"
+                    "无法安全同步该状态，已在生成输出前拒绝写回。"
+                )
 
 
 def validate_sdl_subtree(

@@ -1258,7 +1258,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     )
 
     # Check the actual target XML subtree (including serialized inline payloads)
-    # before applying any mutation so clearing a commented target never drops comments.
+    # and unmapped mixed status attributes before applying any mutation.
     for unit in units:
         node = nodes.get(unit.instance_id)
         if node is None:
@@ -1268,7 +1268,12 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
             continue
         desired = unit.target or ""
         file_target = str(unit.state.get("file_target") or "")
-        if desired != file_target:
+        edited = desired != file_target
+        orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
+        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        if sdl_mode and (edited or promote):
+            _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
+        if edited:
             target_node = (
                 target_mrks.get(unit.instance_id)
                 if unit.source_anchor.get("kind") == "seg"
