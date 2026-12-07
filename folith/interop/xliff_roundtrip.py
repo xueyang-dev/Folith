@@ -1321,6 +1321,8 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         elif promote:
             _promote_reviewed(node, ns)
             promoted += 1
+        elif edited:
+            _revoke_reviewed(node, ns)
 
     output = LET.tostring(tree, encoding="utf-8", xml_declaration=True)
     report = {
@@ -1494,18 +1496,43 @@ def _insert_target_in_order_12(tu: LET._Element, target_elem: LET._Element) -> N
     tu.insert(anchor_index, target_elem)
 
 
+def _trans_unit_for(node: LET._Element) -> Optional[LET._Element]:
+    tu = node
+    while tu is not None and _local(tu.tag) != "trans-unit":
+        tu = tu.getparent()
+    return tu if (tu is not None and _local(tu.tag) == "trans-unit") else None
+
+
 def _promote_reviewed(node: LET._Element, ns: str) -> None:
     """审校提升（白名单）：1.2 设 trans-unit@approved="yes"；2.0 设 state="reviewed"。"""
     if ns == NS12:
-        tu = node if _local(node.tag) == "trans-unit" else node.getparent()
-        if tu is not None and _local(tu.tag) == "seg-source":
-            tu = tu.getparent()
-        if tu is not None and _local(tu.tag) == "trans-unit":
+        tu = _trans_unit_for(node)
+        if tu is not None:
             tu.set("approved", "yes")
+            target_elem = tu.find(f"{{{ns}}}target")
+            if target_elem is not None and "state" in target_elem.attrib:
+                if target_elem.get("state") not in ("final", "signed-off"):
+                    target_elem.set("state", "final")
     else:
         if _local(node.tag) == "segment" and \
                 node.get("state") not in ("reviewed", "final"):
             node.set("state", "reviewed")
+
+
+def _revoke_reviewed(node: LET._Element, ns: str) -> None:
+    """改译后未重新审校时撤销核准：1.2 降为 approved='no' / state='needs-review-translation'；2.0 降为 translated。"""
+    if ns == NS12:
+        tu = _trans_unit_for(node)
+        if tu is not None:
+            if "approved" in tu.attrib and str(tu.get("approved") or "").lower() != "no":
+                tu.set("approved", "no")
+            target_elem = tu.find(f"{{{ns}}}target")
+            if target_elem is not None and "state" in target_elem.attrib:
+                if target_elem.get("state") != "needs-review-translation":
+                    target_elem.set("state", "needs-review-translation")
+    else:
+        if _local(node.tag) == "segment" and node.get("state") in ("reviewed", "final"):
+            node.set("state", "translated")
 
 
 def build_roundtrip_xliff(state: Dict[str, Any],
@@ -1553,7 +1580,7 @@ def _node_key(elem: LET._Element) -> tuple:
         return ("#comment", LET.tostring(elem, encoding="unicode", with_tail=False), "")
     if _is_pi(elem):
         return ("#pi", LET.tostring(elem, encoding="unicode", with_tail=False), "")
-    for attr in ("id", "original", "mid", "mtype", "rid", "state"):
+    for attr in ("id", "original", "mid", "mtype", "rid"):
         value = elem.get(attr)
         if value:
             return (_local(elem.tag), attr, str(value))

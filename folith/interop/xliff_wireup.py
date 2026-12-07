@@ -235,13 +235,58 @@ def import_xliff_task(
     }
 
 
+def _refuse_unmapped_stale_status(document: Any, changed_ids: List[str]) -> None:
+    """Refuse round-trip export only for unmapped stale status attributes.
+
+    ``trans-unit/@approved`` and ``target/@state`` are automatically revoked by
+    :func:`xliff_roundtrip.write_roundtrip_xliff`; ancestor status attributes
+    and unmapped ``status`` / ``state-qualifier`` remain refused.
+    """
+    wanted = set(changed_ids)
+    if not wanted:
+        return
+    by_path = {element.path: element for element in document.xml.elements}
+    ancestor_attrs = {"approved", "state", "status", "state-qualifier"}
+    unmapped_attrs = {"status", "state-qualifier"}
+    for unit in document.units:
+        ids = {unit.external_id, *(segment.external_id for segment in unit.subsegments)}
+        affected = wanted & ids
+        if not affected:
+            continue
+        unit_path = unit.source.element.path[:-1]
+        for length in range(1, len(unit_path)):
+            element = by_path.get(unit_path[:length])
+            if element is None:
+                continue
+            for attr in element.attrs:
+                if attr.local_name in ancestor_attrs:
+                    raise ValueError(
+                        f"单元 {sorted(affected)[0]} 的 <{element.qname}> 含状态属性 "
+                        f"{attr.qname}={attr.value!r}；修改译文后状态会过期，"
+                        "当前不支持安全更新该状态，请原样导出或先在来源工具处理。"
+                    )
+        candidates = [by_path[unit_path]] if unit_path in by_path else []
+        if unit.target is not None:
+            pending = [unit.target.element]
+            while pending:
+                element = pending.pop()
+                candidates.append(element)
+                pending.extend(element.children)
+        for element in candidates:
+            for attr in element.attrs:
+                if attr.local_name in unmapped_attrs:
+                    raise ValueError(
+                        f"单元 {sorted(affected)[0]} 的 <{element.qname}> 含状态属性 "
+                        f"{attr.qname}={attr.value!r}；修改译文后状态会过期，"
+                        "当前不支持安全更新该状态，请原样导出或先在来源工具处理。"
+                    )
+
+
 def _export_roundtrip(
     payload: bytes,
     document: Any,
     state: Dict[str, Any],
 ) -> Tuple[bytes, int, Dict[str, Any], Dict[str, Any]]:
-    import core as _c
-
     pairs = state.get("pairs")
     expected_pairs, manifest = _roundtrip_pairs(payload, document)
     if (state.get("xliff") or {}).get("dialect") == "sdlxliff" and (
@@ -269,7 +314,7 @@ def _export_roundtrip(
             )
             if doc_unit is not None:
                 changed_doc_ids.append(doc_unit.external_id)
-    _c._xliff_refuse_stale_status(document, changed_doc_ids)
+    _refuse_unmapped_stale_status(document, changed_doc_ids)
     try:
         output_bytes, report = _rt.write_roundtrip_xliff(payload, state)
     except _rt.XliffRoundtripError as exc:

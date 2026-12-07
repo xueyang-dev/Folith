@@ -880,3 +880,52 @@ def test_clearing_or_editing_target_with_comment_inside_inline_payload_is_refuse
     edited[0].target = "⟦1⟧Autre⟦/1⟧"
     with pytest.raises(XliffStructureError, match="注释"):
         write_roundtrip_xliff(raw, edited)
+
+
+def test_edited_target_revokes_stale_approval_and_state_for_both_apis():
+    source = _xliff12(
+        '<trans-unit id="u1" approved="yes"><source>Hello</source>'
+        '<target state="final">你好</target></trans-unit>'
+        '<trans-unit id="u2" approved="yes"><source>Keep</source>'
+        '<target state="signed-off">保留</target></trans-unit>'
+    )
+    units, manifest = extract_xliff_units(source)
+    assert units[0].reviewed is True
+
+    # Stale reviewed=True in state or unit list must still revoke approval when target changes.
+    state = {
+        "pairs": [
+            {
+                "xliff_instance_id": units[0].instance_id,
+                "xliff_source_hash": manifest["source_hash"],
+                "source": units[0].source,
+                "target": "您好",
+                "reviewed": True,
+            },
+            {
+                "xliff_instance_id": units[1].instance_id,
+                "xliff_source_hash": manifest["source_hash"],
+                "source": units[1].source,
+                "target": units[1].target,
+                "reviewed": True,
+            },
+        ]
+    }
+    out_state, report_state = write_roundtrip_xliff(source, state)
+    assert verify_roundtrip_xliff(source, out_state, report=report_state)["ok"] is True
+    re_state, _ = extract_xliff_units(out_state)
+    assert re_state[0].reviewed is False
+    assert re_state[0].state["approved"] is False
+    assert re_state[0].state["target_state"] == "needs-review-translation"
+    assert re_state[1].reviewed is True
+    assert re_state[1].state["approved"] is True
+    assert re_state[1].state["target_state"] == "signed-off"
+
+    edited_units = [type(units[0]).from_dict(u.to_dict()) for u in units]
+    edited_units[0].target = ""
+    out_list, report_list = write_roundtrip_xliff(source, edited_units)
+    assert verify_roundtrip_xliff(source, out_list, report=report_list)["ok"] is True
+    re_list, _ = extract_xliff_units(out_list)
+    assert re_list[0].reviewed is False
+    assert re_list[0].state["approved"] is False
+    assert re_list[0].state["target_state"] == "needs-review-translation"
