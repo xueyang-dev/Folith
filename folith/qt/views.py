@@ -1896,10 +1896,9 @@ class HomeView(QWidget):
                 container.setFixedSize(card_width, card_height)
                 grid.addWidget(container, position // columns, position % columns)
                 self._card_slots[row.job_id] = {
-                    "container": container, "row": row, "top": y,
+                    "container": container, "row": row,
+                    "top": y + (position // columns) * (card_height + gap),
                     "height": card_height}
-                if position % columns == columns - 1:
-                    y += card_height + gap
                 self._card_rows[row.job_id] = row
                 self._card_order.append(row.job_id)
                 self._card_signatures[row.job_id] = signature
@@ -1909,7 +1908,8 @@ class HomeView(QWidget):
                     self._adopt_card(row.job_id, previous, container, card_width)
                 elif previous is not None:
                     previous.deleteLater()
-            y += ((len(items) + columns - 1) // columns) * (card_height + gap) + gap
+            # 每个项目只结算一次：整组行高 + 组间距（与真实布局一致）。
+            y += ((len(items) + columns - 1) // columns) * (card_height + gap)
             last_grid, last_count = grid, len(items)
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
