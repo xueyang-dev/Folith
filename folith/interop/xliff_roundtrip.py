@@ -275,8 +275,9 @@ def _raise_structure(message: str) -> None:
 
 def _content_items(elem: LET._Element, ns: str, where: str,
                    preserved: List[str], *,
-                   allow_sdl_mrk: bool = False) -> Tuple[str, List[Dict[str, Any]],
-                                                         List[Dict[str, Any]]]:
+                   allow_sdl_mrk: bool = False,
+                   defined_cids: Optional[set[str]] = None) -> Tuple[
+                       str, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Map mixed source/target content to (placeholder text, payloads, anchors).
 
     * inline XLIFF elements become numbered placeholders whose payload keeps the
@@ -337,10 +338,15 @@ def _content_items(elem: LET._Element, ns: str, where: str,
             tag_local = _local(child.tag)
             child_ns = _ns_of(child.tag)
             if allow_sdl_mrk and child_ns == ns and tag_local == "mrk" and str(child.get("mtype") or "") != "seg":
+                mtype = str(child.get("mtype") or "")
+                if mtype == "x-sdl-comment":
+                    _sdl.validate_sdl_comment_mrk(
+                        child, defined_cids or set(), where, _raise_structure,
+                    )
                 anchors.append({
                     "host_id": host_id,
                     "kind": "sdl_mrk",
-                    "mtype": str(child.get("mtype") or ""),
+                    "mtype": mtype,
                     "xml": _serialize(child),
                 })
                 preserved.append(f"{where} 的 <mrk mtype={child.get('mtype')!r}> 原样保留")
@@ -586,9 +592,29 @@ def inspect_xliff_package(source_bytes: bytes) -> Dict[str, Any]:
 # 1.2 提取
 # ---------------------------------------------------------------------------
 
+def _iter_files_with_key_12(root: LET._Element) -> List[Tuple[str, LET._Element]]:
+    """Assign stable ``file_key`` values to each top-level ``<file>`` element."""
+    counts: Dict[str, int] = {}
+    items: List[Tuple[str, LET._Element]] = []
+    for file_ordinal, file_elem in enumerate(
+        (child for child in root if _local(child.tag) == "file"), start=1
+    ):
+        original = str(file_elem.get("original") or "").strip()
+        if original:
+            counts[original] = counts.get(original, 0) + 1
+            file_key = (
+                original if counts[original] == 1 else f"{original}#{counts[original]}"
+            )
+        else:
+            file_key = f"f{file_ordinal}"
+        items.append((file_key, file_elem))
+    return items
+
+
 def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     manifest = _new_manifest("1.2")
     sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
+    defined_cids = _sdl.collect_cmt_def_ids(root) if sdl_mode else set()
     manifest["dialect"] = "sdlxliff" if sdl_mode else "xliff12"
     units: List[XliffUnit] = []
     preserved = manifest["preserved"]
@@ -603,7 +629,6 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
         raise XliffStructureError(
             f"XLIFF 1.2 文件里没有 <file> 元素（第 {root.sourceline} 行）。")
     manifest["file_count"] = len(files)
-    original_counts: Dict[str, int] = {}
     for child in root:
         if _local(child.tag) != "file":
             if _is_comment(child) or _is_pi(child):
@@ -617,14 +642,7 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
                     f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，"
                     "已显式拒绝。")
 
-    for file_ordinal, file_elem in enumerate(files, start=1):
-        original = str(file_elem.get("original") or "").strip()
-        if original:
-            original_counts[original] = original_counts.get(original, 0) + 1
-            file_key = original if original_counts[original] == 1 else \
-                f"{original}#{original_counts[original]}"
-        else:
-            file_key = f"f{file_ordinal}"
+    for file_key, file_elem in _iter_files_with_key_12(root):
         file_translate_no = str(file_elem.get("translate") or "yes").lower() == "no"
         body = None
         for child in file_elem:
@@ -666,7 +684,8 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
                 elif local == "trans-unit":
                     _extract_trans_unit_12(child, file_key, group_locked,
                                            units, manifest, preserved,
-                                           sdl_mode=sdl_mode)
+                                           sdl_mode=sdl_mode,
+                                           defined_cids=defined_cids)
                 elif sdl_mode and _sdl.validate_host_sdl_child(
                     host_local, child, f"<{host_local}>（file '{file_key}'）", _raise_structure
                 ):
@@ -702,7 +721,8 @@ def _extract_12(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
 def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bool,
                            units: List[XliffUnit], manifest: Dict[str, Any],
                            preserved: List[str], *,
-                           sdl_mode: bool = False) -> None:
+                           sdl_mode: bool = False,
+                           defined_cids: Optional[set[str]] = None) -> None:
     tu_id = str(tu.get("id") or "").strip()
     if not tu_id:
         raise XliffStructureError(
@@ -712,7 +732,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
     translate_no = inherited_locked or \
         str(tu.get("translate") or "yes").lower() == "no"
     approved = str(tu.get("approved") or "").lower() == "yes"
-    seg_defs = _sdl.parse_seg_defs(tu) if sdl_mode else {}
+    seg_defs = _sdl.parse_seg_defs(tu, raise_structure=_raise_structure) if sdl_mode else {}
 
     source_elem = None
     seg_source_elem = None
@@ -793,7 +813,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
     for seg_key, source_item in source_items:
         seg_text, seg_tags, _source_anchors = _content_items(
             source_item, NS12, f"{where} 的 source", preserved,
-            allow_sdl_mrk=sdl_mode)
+            allow_sdl_mrk=sdl_mode, defined_cids=defined_cids)
         seg_target = ""
         target_payloads: Dict[int, Dict[str, Any]] = {}
         target_anchors: List[Dict[str, Any]] = []
@@ -802,7 +822,7 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
             target_where = f"{where} 的 target" + (f"/mid '{seg_key}'" if seg_key else "")
             raw_target, target_tags, target_anchors = _content_items(
                 target_item, NS12, target_where, preserved,
-                allow_sdl_mrk=sdl_mode)
+                allow_sdl_mrk=sdl_mode, defined_cids=defined_cids)
             seg_target, target_payloads, target_anchors = _bind_target_placeholders(
                 seg_tags, raw_target, target_tags, target_anchors)
         seg_info = seg_defs.get(seg_key or "") if seg_key else None
@@ -1178,6 +1198,7 @@ def _resolve_state_units(source_bytes: bytes,
     for unit in units:
         # 记录文件里现有译文，写回时用于判定「该单元未被修改」。
         unit.state["file_target"] = unit.target
+        unit.state["file_reviewed"] = unit.reviewed
     for unit, pair in zip(imported_units, pairs):
         pair = pair or {}
         pair_id = str(pair.get("xliff_instance_id") or "")
@@ -1209,19 +1230,6 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     else:
         raise ValueError(f"Unsupported units_or_state type: {type(units_or_state)}")
 
-    if manifest.get("dialect") == "sdlxliff":
-        for unit in units:
-            desired = unit.target or ""
-            file_target = str(unit.state.get("file_target") or "")
-            if desired != file_target or (
-                not unit.reviewed and unit.state.get("promote_reviewed")
-            ):
-                raise XliffStructureError(
-                    f"SDLXLIFF 在当前切片（Slice A）仅支持原样（no-op）往返，"
-                    f"不支持改写单元 '{unit.instance_id}' 或更新其审校状态；"
-                    "请保持译文不变后导出（完整写回将在 Slice B 提供）。"
-                )
-
     # 空译文不参与 Tag QA；如果原文件已有译文，空值代表显式清空。
     # 一旦有译文，占位符必须与源文一一对应。
     for unit in units:
@@ -1240,8 +1248,14 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     root = tree.getroot()
     xliff_version = manifest["xliff_version"]
     ns = NS12 if xliff_version == "1.2" else NS20
+    sdl_mode = manifest.get("dialect") == "sdlxliff"
     nodes = _index_units(root, ns)
     target_mrks = _index_target_mrks(root, ns)
+    sdl_segs = (
+        _sdl.index_sdl_segs(root, _iter_files_with_key_12)
+        if (ns == NS12 and sdl_mode)
+        else {}
+    )
 
     # Check the actual target XML subtree (including serialized inline payloads)
     # before applying any mutation so clearing a commented target never drops comments.
@@ -1280,13 +1294,26 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         # after stripping, or an edit that only changes edge spaces is skipped.
         desired = unit.target or ""
         file_target = str(unit.state.get("file_target") or "")
-        if desired == file_target:
+        edited = desired != file_target
+        if not edited:
             untouched += 1
         else:
             _write_unit_target(node, unit, ns, manifest,
                                target_mrks=target_mrks)
             modified += 1
-        if not unit.reviewed and unit.state.get("promote_reviewed"):
+        orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
+        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        if sdl_mode:
+            orig_conf = str(unit.state.get("sdl_conf") or "")
+            if _sdl.update_sdl_seg_conf(
+                sdl_segs.get(unit.instance_id),
+                orig_conf=orig_conf,
+                edited=edited,
+                desired_target=desired,
+                promote_reviewed=promote,
+            ) and promote:
+                promoted += 1
+        elif promote:
             _promote_reviewed(node, ns)
             promoted += 1
 
@@ -1320,7 +1347,9 @@ def _rebind_units(source_bytes: bytes,
         if fresh is None:
             raise XliffRoundtripError(
                 f"源文件里不存在单元 '{unit.instance_id}'；源文件与任务不匹配。")
-        promote = unit.state.get("promote_reviewed")
+        promote = bool(unit.state.get("promote_reviewed")) or (
+            bool(unit.reviewed) and not fresh.reviewed
+        )
         unit.source = fresh.source
         unit.tags = fresh.tags
         unit.target_payloads = fresh.target_payloads
@@ -1328,6 +1357,7 @@ def _rebind_units(source_bytes: bytes,
         unit.source_anchor = fresh.source_anchor
         unit.state = fresh.state
         unit.state["file_target"] = fresh.target
+        unit.state["file_reviewed"] = fresh.reviewed
         if promote:
             unit.state["promote_reviewed"] = True
         unit.has_target_element = fresh.has_target_element
@@ -1340,10 +1370,7 @@ def _index_units(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
     nodes: Dict[str, LET._Element] = {}
     if ns == NS12:
         sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
-        for file_elem in root:
-            if _local(file_elem.tag) != "file":
-                continue
-            file_key = str(file_elem.get("original") or "").strip()
+        for file_key, file_elem in _iter_files_with_key_12(root):
             for tu in file_elem.iter(f"{{{NS12}}}trans-unit"):
                 tu_id = tu.get("id") or ""
                 seg_source = tu.find(f"{{{NS12}}}seg-source")
@@ -1390,7 +1417,14 @@ def _write_unit_target(node: LET._Element, unit: XliffUnit, ns: str,
     prefix = f"{{{ns}}}"
     if unit.source_anchor.get("kind") == "seg":
         # 1.2 seg-source 的 seg：target 是 TU 级 <target> 里的 <mrk mtype="seg" mid>。
-        tu = node.getparent().getparent()
+        # SDLXLIFF 可能将 <mrk mtype="seg"> 嵌套在内联 <g> 内，沿父级向上找 <trans-unit>。
+        tu = node.getparent()
+        while tu is not None and _local(tu.tag) != "trans-unit":
+            tu = tu.getparent()
+        if tu is None:
+            raise XliffRoundtripError(
+                f"单元 '{unit.instance_id}' 的源 seg 不在 <trans-unit> 内，无法写回。"
+            )
         target_elem = tu.find(f"{prefix}target")
         if target_elem is None:
             target_elem = LET.SubElement(tu, f"{prefix}target")
@@ -1427,10 +1461,7 @@ def _index_target_mrks(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
     if ns != NS12:
         return index
     sdl_mode = _sdl.detect_sdlxliff(root, _raise_structure)
-    for file_elem in root:
-        if _local(file_elem.tag) != "file":
-            continue
-        file_key = str(file_elem.get("original") or "").strip()
+    for file_key, file_elem in _iter_files_with_key_12(root):
         for tu in file_elem.iter(f"{{{NS12}}}trans-unit"):
             target = tu.find(f"{{{NS12}}}target")
             if target is None:
@@ -1623,8 +1654,11 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
     child_inside = inside_target or local in ("target", "mrk")
     for attr in sorted(set(a.attrib) | set(b.attrib)):
         if a.get(attr) != b.get(attr):
-            attr_inside = child_inside or \
-                (attr in ("approved", "state") and local in ("trans-unit", "segment"))
+            attr_inside = (
+                child_inside
+                or (attr in ("approved", "state") and local in ("trans-unit", "segment"))
+                or (attr == "conf" and local == "seg" and _ns_of(a.tag) == _sdl.SDL_NS)
+            )
             diffs.append({
                 "path": f"{path}/@{attr}", "kind": "attribute",
                 "detail": f"{a.get(attr)!r} → {b.get(attr)!r}",

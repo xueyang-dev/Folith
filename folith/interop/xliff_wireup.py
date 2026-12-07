@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import interop
+from folith.interop import sdlxliff as _sdl
 from folith.interop import xliff_roundtrip as _rt
 
 _ROUNDTRIP_HINT_MARKERS = (
@@ -36,12 +37,19 @@ def _use_roundtrip_import(
     *,
     roundtrip: Optional[bool],
 ) -> bool:
-    if dialect != "xliff12":
+    if dialect not in {"xliff12", "sdlxliff"}:
         return False
     if roundtrip is False:
         return False
     if roundtrip is True:
         return True
+    if dialect == "sdlxliff":
+        if (
+            any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs)
+            and b"<seg-source" not in payload
+        ):
+            return False
+        return _sdl.SDL_NS.encode("ascii") in payload
     if any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs):
         return False
     return any(marker in payload for marker in _ROUNDTRIP_HINT_MARKERS)
@@ -303,9 +311,15 @@ def export_xliff_task(
         changed = 0
         result = payload
         if write_targets:
-            if dialect != "xliff12":
+            if dialect == "sdlxliff":
+                if not meta.get("roundtrip"):
+                    raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
+                result, changed, roundtrip_report, verification = _export_roundtrip(
+                    payload, document, state,
+                )
+            elif dialect != "xliff12":
                 raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
-            if meta.get("roundtrip"):
+            elif meta.get("roundtrip"):
                 result, changed, roundtrip_report, verification = _export_roundtrip(
                     payload, document, state,
                 )

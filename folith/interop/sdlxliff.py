@@ -1,20 +1,19 @@
-"""SDLXLIFF dialect support for :mod:`folith.interop.xliff_roundtrip` (#145 Slice A).
+"""SDLXLIFF dialect support for :mod:`folith.interop.xliff_roundtrip` (#145 Slices A/B).
 
-Scope (Slice A only, per Gate A compatibility matrix):
+Scope (per Gate A/B compatibility matrix):
 - Detect SDLXLIFF by declared namespace URI (``http://sdl.com/FileTypes/SdlXliff/1.0``),
   never by prefix string or filename suffix alone.
-- Reject unsupported ``sdl:version != "1.0"`` or unknown ``sdl:`` containers/nodes
-  at every host position (never silently drop unknown extensions).
+- Reject unsupported ``sdl:version != "1.0"``, ``Rejected*`` / unknown ``sdl:seg/@conf``,
+  orphan ``x-sdl-comment`` ``@sdl:cid``, or unknown ``sdl:`` containers/nodes.
 - Whitelist Gate A §3 metadata & inline containers (``doc-info``, ``tag-defs``,
   ``fmt-defs``, ``cxt-defs``, ``node-defs``, ``file-info``, ``filetype-info``,
   ``ref-files``, ``cxts``, ``seg-defs``) for untouched preservation.
 - Collect ``<mrk mtype="seg">`` recursively through inline ``<g>`` wrappers on both
   ``<seg-source>`` and ``<target>``, and handle placeholder-only ``<seg-source>``
   units without fabricating segments.
-- Map ``<sdl:seg>`` ``@locked`` and ``@conf`` into unit lock/review state.
-
-Writing back edited SDLXLIFF targets and removing the core/UI read-only guard
-remain deferred to Slice B.
+- Bidirectional ``<sdl:seg>`` ``@locked`` and ``@conf`` mapping (``Draft``,
+  ``Translated``, ``ApprovedTranslation``, ``ApprovedSignOff`` without downgrading
+  SignOff on untouched/approved exports, and revoking stale approval on edited targets).
 """
 from __future__ import annotations
 
@@ -25,6 +24,13 @@ NS12 = "urn:oasis:names:tc:xliff:document:1.2"
 SUPPORTED_SDL_VERSION = "1.0"
 SDL_TRUTHY = frozenset({"true", "yes", "1", "locked"})
 SDL_CONF_REVIEWED = frozenset({"ApprovedTranslation", "ApprovedSignOff"})
+SDL_CONF_KNOWN = frozenset({
+    "Unspecified",
+    "Draft",
+    "Translated",
+    "ApprovedTranslation",
+    "ApprovedSignOff",
+})
 
 # Gate A §3: allowed SDLXLIFF extension containers directly under standard hosts.
 SDL_HOST_CHILDREN: Dict[str, frozenset[str]] = {
@@ -256,8 +262,12 @@ def collect_seg_mrks(
     return found
 
 
-def parse_seg_defs(tu_elem: Any) -> Dict[str, Dict[str, Any]]:
-    """Read ``<sdl:seg-defs>/<sdl:seg>`` attributes keyed by ``@id``."""
+def parse_seg_defs(
+    tu_elem: Any,
+    *,
+    raise_structure: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Read ``<sdl:seg-defs>/<sdl:seg>`` attributes keyed by ``@id``; reject ``Rejected*`` conf."""
     by_mid: Dict[str, Dict[str, Any]] = {}
     seg_defs = tu_elem.find(f"{{{SDL_NS}}}seg-defs")
     if seg_defs is None:
@@ -270,6 +280,14 @@ def parse_seg_defs(tu_elem: Any) -> Dict[str, Dict[str, Any]]:
             continue
         locked_raw = str(seg.get("locked") or "").strip().lower()
         conf = str(seg.get("conf") or "").strip()
+        if conf and (conf.startswith("Rejected") or conf not in SDL_CONF_KNOWN):
+            msg = (
+                f"<sdl:seg id={seg_id!r}> 的 conf={conf!r} 处于驳回或不受支持状态"
+                f"（第 {seg.sourceline} 行），Folith 显式拒绝以防状态语义失真。"
+            )
+            if raise_structure is not None:
+                raise_structure(msg)
+            raise ValueError(msg)
         origin = str(seg.get("origin") or "").strip()
         by_mid[seg_id] = {
             "locked": locked_raw in SDL_TRUTHY,
@@ -278,3 +296,98 @@ def parse_seg_defs(tu_elem: Any) -> Dict[str, Dict[str, Any]]:
             "reviewed": conf in SDL_CONF_REVIEWED,
         }
     return by_mid
+
+
+def collect_cmt_def_ids(root: Any) -> set[str]:
+    """Return declared ``@id`` values under ``<xliff>/<sdl:doc-info>/<sdl:cmt-defs>``."""
+    cids: set[str] = set()
+    doc_info = root.find(f"{{{SDL_NS}}}doc-info")
+    if doc_info is None:
+        return cids
+    cmt_defs = doc_info.find(f"{{{SDL_NS}}}cmt-defs")
+    if cmt_defs is None:
+        return cids
+    for cmt in cmt_defs:
+        if isinstance(cmt.tag, str) and _ns_of(cmt.tag) == SDL_NS and _local(cmt.tag) == "cmt-def":
+            cid = str(cmt.get("id") or "").strip()
+            if cid:
+                cids.add(cid)
+    return cids
+
+
+def validate_sdl_comment_mrk(
+    elem: Any,
+    defined_cids: set[str],
+    where: str,
+    raise_structure: Callable[[str], None],
+) -> None:
+    """Verify ``<mrk mtype='x-sdl-comment'>`` references an existing ``cmt-def`` id."""
+    cid = str(elem.get(f"{{{SDL_NS}}}cid") or elem.get("cid") or "").strip()
+    if not cid:
+        raise_structure(
+            f"{where} 的批注锚点 <mrk mtype='x-sdl-comment'> 缺少 sdl:cid"
+            f"（第 {elem.sourceline} 行）；已显式拒绝。"
+        )
+    if cid not in defined_cids:
+        raise_structure(
+            f"{where} 的批注锚点 sdl:cid={cid!r} 在 <sdl:cmt-defs> 中不存在"
+            f"（第 {elem.sourceline} 行）；已显式拒绝以防悬空引用。"
+        )
+
+
+def index_sdl_segs(
+    root: Any,
+    iter_files_with_key: Callable[[Any], List[tuple[str, Any]]],
+) -> Dict[str, Any]:
+    """Index ``<sdl:seg-defs>/<sdl:seg>`` elements by ``file_key::tu_id#mid``."""
+    segs: Dict[str, Any] = {}
+    for file_key, file_elem in iter_files_with_key(root):
+        for tu in file_elem.iter(f"{{{NS12}}}trans-unit"):
+            tu_id = tu.get("id") or ""
+            seg_defs = tu.find(f"{{{SDL_NS}}}seg-defs")
+            if seg_defs is None:
+                continue
+            for seg in seg_defs:
+                if (
+                    isinstance(seg.tag, str)
+                    and _ns_of(seg.tag) == SDL_NS
+                    and _local(seg.tag) == "seg"
+                ):
+                    seg_id = str(seg.get("id") or "").strip()
+                    if seg_id:
+                        segs[f"{file_key}::{tu_id}#{seg_id}"] = seg
+    return segs
+
+
+def update_sdl_seg_conf(
+    seg_elem: Optional[Any],
+    *,
+    orig_conf: str,
+    edited: bool,
+    desired_target: str,
+    promote_reviewed: bool,
+) -> bool:
+    """Apply Slice B bidirectional ``sdl:seg/@conf`` mapping; returns True if changed."""
+    if seg_elem is None:
+        return False
+    before = str(seg_elem.get("conf") or "")
+    new_conf: Optional[str]
+    if promote_reviewed:
+        # SignOff stays ApprovedSignOff (never downgraded to ApprovedTranslation).
+        new_conf = "ApprovedSignOff" if orig_conf == "ApprovedSignOff" else "ApprovedTranslation"
+    elif edited:
+        if orig_conf:
+            new_conf = "Translated" if desired_target.strip() else "Draft"
+        else:
+            # Gate A M5: preserve omitted @conf for unconfirmed segments that had none.
+            new_conf = None
+    else:
+        new_conf = orig_conf or None
+
+    if new_conf is None:
+        if "conf" in seg_elem.attrib:
+            del seg_elem.attrib["conf"]
+    elif seg_elem.get("conf") != new_conf:
+        seg_elem.set("conf", new_conf)
+    after = str(seg_elem.get("conf") or "")
+    return before != after
