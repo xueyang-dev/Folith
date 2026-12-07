@@ -38,6 +38,12 @@ def test_writeback_hidden_reason_is_shown_for_non_xliff12():
     assert panel.bilingual_targets.isVisible() or not panel.bilingual_targets.isHidden()
     assert panel.bilingual_reason.text() == ""
     panel.set_bilingual_dialect("sdlxliff")
+    assert panel.bilingual_targets.isVisible() or not panel.bilingual_targets.isHidden()
+    assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
+    panel.set_bilingual_dialect("sdlxliff", roundtrip=False)
+    assert panel.bilingual_targets.isHidden()
+    assert "只支持原样导出" in panel.bilingual_reason.text()
+    panel.set_bilingual_dialect("mqxliff")
     assert panel.bilingual_targets.isHidden()
     assert "只支持原样导出" in panel.bilingual_reason.text() or \
         panel.bilingual_reason.text() != ""

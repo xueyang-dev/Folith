@@ -1024,13 +1024,20 @@ class DeliveryWorkspace(QWidget):
             "" if ready else (i18n.tr_dynamic(reason) if reason
                               else i18n.tr('还没有可导出的译文段；完成翻译后再导出。')))
 
-    def set_bilingual_dialect(self, dialect: str) -> None:
-        """Only generic XLIFF may offer writing the current targets back."""
+    def set_bilingual_dialect(self, dialect: str, *, roundtrip: bool | None = None) -> None:
+        """Expose target write-back for XLIFF 1.2 and verified SDLXLIFF; keep mqxliff read-only."""
         self.bilingual_actions.setVisible(dialect in {"xliff12", "sdlxliff", "mqxliff"})
-        self.bilingual_targets.setVisible(dialect == "xliff12")
-        # #526: never silently hide write-back — say why the action is absent.
-        self.bilingual_reason.setText(
-            "" if dialect == "xliff12" else i18n.tr('此格式目前只支持原样导出'))
+        can_write = dialect == "xliff12" or (dialect == "sdlxliff" and roundtrip is not False)
+        self.bilingual_targets.setVisible(can_write)
+        if dialect == "sdlxliff" and can_write:
+            self.bilingual_reason.setText(
+                i18n.tr('经样本集验证的受限双向兼容，未经 Trados Studio 验证；锁定段与含批注段保持只读。')
+            )
+        elif can_write:
+            self.bilingual_reason.setText("")
+        else:
+            # #526: never silently hide write-back — say why the action is absent.
+            self.bilingual_reason.setText(i18n.tr('此格式目前只支持原样导出'))
 
     # ---- 对外只读入口（窗口层、测试共用） ----
     def model(self) -> DeliveryModel:

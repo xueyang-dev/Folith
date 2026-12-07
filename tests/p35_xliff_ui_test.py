@@ -66,10 +66,19 @@ def test_delivery_offers_writeback_only_for_generic(app):
     app.processEvents()
     assert panel.bilingual_original.isVisible()
     assert panel.bilingual_targets.isVisible()
-    for dialect in ("sdlxliff", "mqxliff"):
-        panel.set_bilingual_dialect(dialect)
+    assert panel.bilingual_reason.text() == ""
+
+    panel.set_bilingual_dialect("sdlxliff")
+    app.processEvents()
+    assert panel.bilingual_original.isVisible()
+    assert panel.bilingual_targets.isVisible()
+    assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
+
+    for args in (("sdlxliff", False), ("mqxliff", None)):
+        panel.set_bilingual_dialect(args[0], roundtrip=args[1])
         assert panel.bilingual_original.isVisible()
         assert panel.bilingual_targets.isHidden()
+        assert "只支持原样导出" in panel.bilingual_reason.text()
     panel.set_bilingual_dialect("")
     assert panel.bilingual_actions.isHidden()
     panel.close()
