@@ -17,8 +17,9 @@
 ## 2. Folith 的能力边界（重要声明）
 
 - **不读写 `.ttb` / `.sdltb`**：Folith 当前既不读取也不写入 `.ttb` 与 `.sdltb` 文件，也**不承诺**在后续版本中直接支持读写 `.ttb`（或 `.sdltb`）。
-- **以 TBX 与表格格式为交换边界**：Folith 与外部 CAT 工具之间的术语交换接口依然是 **TBX**（以及 `.xlsx`、`.csv`）。在仓库当前实现中：
-  - 译前术语库导入后缀定义为 `TERMBASE_SUFFIXES = (".xlsx", ".csv", ".tbx", ".tmx")`，入口为 `attach_termbase`（见 [`folith/qt/adapter.py`](../folith/qt/adapter.py)）；TBX 解析函数为 `parse_termbase_tbx`，按每个 `termEntry` 取前两种语言的首个 `term`（见 [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)）。
+- **以 TBX V2 与指定表格格式为交换边界**：Folith 与外部 CAT 工具之间的术语交换接口为 **TBX V2（或 TBX-Basic / ISO 30042:2008 结构）**，以及 `.xlsx`、`.csv`；**TBX V3 与 `.xls` 目前不支持导入**。在仓库当前实现中：
+  - 译前术语库导入后缀白名单定义为 `TERMBASE_SUFFIXES = (".xlsx", ".csv", ".tbx", ".tmx")`，入口为 `attach_termbase`（见 [`folith/qt/adapter.py`](../folith/qt/adapter.py)），因此仅支持现代 Excel `.xlsx` 而不接受 `.xls`。
+  - TBX 解析函数 `parse_termbase_tbx` 仅解析 `termEntry` / `langSet` 节点（TBX V2 与 TBX-Basic / ISO 30042:2008 结构），按每个 `termEntry` 取前两种语言的首个 `term`（见 [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)）；采用 `conceptEntry` / `langSec` 结构的 **TBX V3** 文件无法被识别，导入时会报缺少 `langSet`（见 [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py) 及 [TBX-Basic 结构说明](https://www.tbxinfo.net/ns/dct/basic)）。
   - 交付资产导出生成 TBX 2.0 风格 XML（`<martif type="TBX">`）文件 `terms.tbx`，由 `build_tbx` 与 `validate_tbx` 负责生成和结构校验（见 [`folith/assets.py`](../folith/assets.py)）。
 
 ---
@@ -27,16 +28,17 @@
 
 ### 3.1 从 Trados Studio 2026（`.ttb`）导入 Folith
 
-由于 Trados Studio 2026 原生导出为 MultiTerm XML（MTF），而 Folith 仅接受 `.tbx` / `.xlsx` / `.csv`，需要一次**中间格式转换**：
+由于 Trados Studio 2026 原生导出为 MultiTerm XML（MTF），而 Folith 仅接受 **TBX V2（或 TBX-Basic / ISO 30042:2008 结构）** / `.xlsx` / `.csv`（**V3 与 `.xls` 目前不支持导入**），需要一次**中间格式转换**：
 
 1. **在 Trados Studio 2026 导出 MTF XML**：在 Studio 2026（实测版本 `19.0.0.3043`）打开 `.ttb` 术语库并执行 Export，导出 MultiTerm XML（MTF，`.xml`）；如需保留完整的术语库字段定义，可在设置中一并导出 `.xdt` 定义文件（见 [STUDIO A-COLOR 导出实测](https://note.com/studioacolor/n/n172f17ce3288?hl=en)）。
-2. **将 MultiTerm XML 转为 TBX 或 Excel 表格**：可使用独立转换工具（如 **Glossary Converter**）把导出的 `.xdt` + `.mtf.xml`（或单独 `.mtf.xml`）转换为 **TBX**（TBX V2 / V3）或 Excel（`.xlsx` / `.xls`）（见 [Glossary Converter：MultiTerm xdt/xml files](https://cerebus.de/glossaryconverter/help/MultiTermxdtxmlfiles.html)、[Formats](https://cerebus.de/glossaryconverter/help/Formats.html)、[TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)、[TBX V3](https://cerebus.de/glossaryconverter/help/TBXV3.html)；另见 [STUDIO A-COLOR 实测中使用 Glossary Converter 转 Excel](https://note.com/studioacolor/n/n172f17ce3288?hl=en)）。
+2. **将 MultiTerm XML 转为 TBX V2 或 `.xlsx` / `.csv`**：可使用独立转换工具（如 **Glossary Converter**）把导出的 `.xdt` + `.mtf.xml`（或单独 `.mtf.xml`）转换为 **TBX V2（或 TBX-Basic / ISO 30042:2008 结构）**，或转为 **`.xlsx`** / **`.csv`**（见 [Glossary Converter：MultiTerm xdt/xml files](https://cerebus.de/glossaryconverter/help/MultiTermxdtxmlfiles.html)、[Formats](https://cerebus.de/glossaryconverter/help/Formats.html) 与 [TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)；另见 [STUDIO A-COLOR 实测中使用 Glossary Converter 转 Excel](https://note.com/studioacolor/n/n172f17ce3288?hl=en)）。
+   - 注意：**TBX V3（`conceptEntry/langSec`）与 `.xls` 目前不支持导入 Folith**（见 [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)、[`folith/qt/adapter.py`](../folith/qt/adapter.py) 与 [TBX V3 说明](https://www.cerebus.de/glossaryconverter/help/TBXV3.html)），因此输出格式请勿选择 TBX V3 或 `.xls`。
    - 注意：Glossary Converter 文档明确说明，若只有单独的 `.mtf.xml` 而无配套 `.xdt`，转换速度会变慢、可能遗漏未出现在导出条目中的字段定义，且需要手动指定字段类型（见 [MultiTerm xdt/xml files](https://cerebus.de/glossaryconverter/help/MultiTermxdtxmlfiles.html)）。
-3. **导入 Folith**：将转换生成的 `.tbx`（或 `.xlsx` / `.csv`）在任务开始前导入 Folith 术语库（见 [`folith/qt/adapter.py`](../folith/qt/adapter.py)）。
+3. **导入 Folith**：将转换生成的 **TBX V2** `.tbx`（或 `.xlsx` / `.csv`）在任务开始前导入 Folith 术语库（见 [`folith/qt/adapter.py`](../folith/qt/adapter.py)）。
 
 ### 3.2 从历史 `.sdltb` 导入 Folith
 
-- 如手头仍保留 `.sdltb` 原文件：可直接通过 Glossary Converter 将 `.sdltb` 转为 **TBX** 或 Excel（`.xlsx`）后再导入 Folith（见 [Glossary Converter：Formats](https://cerebus.de/glossaryconverter/help/Formats.html) 与 [TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)）。
+- 如手头仍保留 `.sdltb` 原文件：可直接通过 Glossary Converter 将 `.sdltb` 转为 **TBX V2（或 TBX-Basic / ISO 30042:2008 结构）**，或 **`.xlsx`** / **`.csv`** 后再导入 Folith（见 [Glossary Converter：Formats](https://cerebus.de/glossaryconverter/help/Formats.html) 与 [TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)；注意 **V3 与 `.xls` 目前不支持导入**）。
 - 如仅存已迁移的 `.ttb`：按上文 **3.1 节** 经由 MultiTerm XML 中转处理。
 
 ### 3.3 从 Folith（`terms.tbx`）交付到 Trados Studio 2026
@@ -48,7 +50,7 @@
 
 ## 4. 跨工具转换注意事项
 
-- **层级与 ID 映射差异**：Glossary Converter 文档指出，TBX 与 MultiTerm 的字段层级模型不同，TBX V2 支持任意字符串作为 `entry Id` 而 MultiTerm 要求数字 ID，复杂多层结构在工具间转换时未必能 1:1 无损往返（见 [Glossary Converter：TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html) 与 [TBX V3](https://cerebus.de/glossaryconverter/help/TBXV3.html)）。
+- **层级与 ID 映射差异**：Glossary Converter 文档指出，TBX 与 MultiTerm 的字段层级模型不同，TBX V2 支持任意字符串作为 `entry Id` 而 MultiTerm 要求数字 ID，复杂多层结构在工具间转换时未必能 1:1 无损往返（见 [Glossary Converter：TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)）；而 TBX V3 使用 `conceptEntry/langSec` 等新结构与预定义字段规则（见 [TBX-Basic 结构说明](https://www.tbxinfo.net/ns/dct/basic) 与 [Glossary Converter：TBX V3](https://www.cerebus.de/glossaryconverter/help/TBXV3.html)），目前无法直接导入 Folith。
 - **Folith 导入裁剪说明**：Folith 在导入 TBX（`parse_termbase_tbx`）时仅入库前两种语言的首个词条，并对 `termNote`、`descrip`、多语言与同语言多词条等超出核心模型的元数据做记录或裁剪，细节见 [`docs/tm-tb-migration-report-0.8.2.md`](tm-tb-migration-report-0.8.2.md) 与 [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)。
 - 执行跨格式批量转换前，建议保留原始 `.ttb` / `.sdltb` 备份并抽检多义词条、禁用词状态与自定义字段。
 
@@ -69,7 +71,8 @@
   - [Glossary Converter 官方帮助：MultiTerm xdt/xml files](https://cerebus.de/glossaryconverter/help/MultiTermxdtxmlfiles.html)
   - [Glossary Converter 官方帮助：Formats](https://cerebus.de/glossaryconverter/help/Formats.html)
   - [Glossary Converter 官方帮助：TBX V2](https://cerebus.de/glossaryconverter/help/TBXV2.html)
-  - [Glossary Converter 官方帮助：TBX V3](https://cerebus.de/glossaryconverter/help/TBXV3.html)
+  - [Glossary Converter 官方帮助：TBX V3（Folith 暂不支持 V3 导入，仅供对照差异）](https://www.cerebus.de/glossaryconverter/help/TBXV3.html)
+  - [TBX-Basic 结构说明（ISO 30042:2008 / `termEntry` 与 `langSet`）](https://www.tbxinfo.net/ns/dct/basic)
 - Folith 仓库内实现与迁移说明：
   - [`folith/qt/adapter.py`](../folith/qt/adapter.py)（`TERMBASE_SUFFIXES`、`attach_termbase`）
   - [`folith/engine/glossary_checks.py`](../folith/engine/glossary_checks.py)（`parse_termbase_tbx`）
