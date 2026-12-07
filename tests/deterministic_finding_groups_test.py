@@ -660,3 +660,37 @@ def test_long_name_without_page_numbers_stays_actionable():
     assert any(f.get("severity") == "actionable" for f in findings), (
         f"long unchanged Han segment without page numbers must stay actionable; got {findings}"
     )
+
+
+# --- #797: English decades are not second quantities -------------------------
+
+@pytest.mark.parametrize("source", [
+    "The town grew through the late 2000s.",
+    "By the 1980s the mill had closed.",
+    "That look returned in the 00s.",
+    "The music of the '80s still sells.",
+    "They met in the 1940s.",
+    "The bridge was rebuilt in the 1970s.",
+    "The house dates from the 1700s.",
+    "She was born in the 1950s.",
+    "The style peaked in the 1920s.",
+    "The factory opened in the 1930s.",
+    "The 2000s brought new readers.",
+])
+def test_decades_are_not_reported_as_an_incomplete_second_unit(source):
+    """#797: `1980s` reads as `1980 s` to the unit pattern; it is not a quantity."""
+    findings = _findings(source, "译文提到了那个年代。", "简体中文")
+    assert _by_kind(findings, "unit") == []
+
+
+@pytest.mark.parametrize("source", [
+    "Wait 30 s before continuing.",
+    "The shutter stays open for 10s.",
+    "It takes 5 s to settle.",
+])
+def test_real_second_quantities_are_still_checked(source):
+    """The decade exclusion must not silence genuine seconds."""
+    findings = _findings(source, "译文没有提到数值。", "简体中文")
+    units = _by_kind(findings, "unit")
+    assert len(units) == 1, [item["detected_text"] for item in units]
+    assert units[0]["expected_unit"] == "s"

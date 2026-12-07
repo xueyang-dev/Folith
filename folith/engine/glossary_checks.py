@@ -1232,12 +1232,44 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     return findings
 
 
+#: Decades read as "number + s" to the unit pattern: `1980s`, `2000s`, `00s`,
+#: `'80s`, `late 2000s`.  They are not quantities, so they must not be reported as
+#: an incomplete second unit (#797).
+_DECADE_PREFIXES = ("late", "early", "mid", "the")
+
+
+def _is_decade_reference(text: str, match) -> bool:
+    """True when this match is an English decade, not a quantity in seconds."""
+    unit = match.group(2).casefold()
+    if _UNIT_CANONICAL.get(unit) != "s":
+        return False
+    number = match.group(1)
+    # A space between the number and `s` means a real quantity (`30 s`); a
+    # decade is always written solid (`1980s`, `00s`, `'80s`).
+    if text[match.start(1) + len(number):match.start(2)].strip():
+        return False
+    if len(number) == 4 and number[:2] in ("17", "18", "19", "20", "21"):
+        return True
+    start = match.start(1)
+    if start > 0 and text[start - 1] == "\u2019" or (start > 0 and text[start - 1] == "'"):
+        return True
+    if len(number) == 2:
+        before = text[:start].rstrip().casefold()
+        if before.endswith(_DECADE_PREFIXES):
+            return True
+        # a bare `00s` is a decade; a bare `30 s` / `10s` is a quantity, and the
+        # space check above already let it through as one.
+        return before == "" and number == "00"
+    return False
+
+
 def check_unit_structure(src, tgt, target_lang, segment_index=0):
     """Report units whose number or unit system drifted between source and target."""
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
-    source_quantities = list(_UNIT_TOKEN_RE.finditer(src_clean))
+    source_quantities = [match for match in _UNIT_TOKEN_RE.finditer(src_clean)
+                         if not _is_decade_reference(src_clean, match)]
     if not source_quantities:
         return findings
     target_quantities = {
