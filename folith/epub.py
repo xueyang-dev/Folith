@@ -1265,30 +1265,48 @@ _FRONT_MATTER_LABELS = {
     "part": "部",
 }
 
-#: A decorative dash run at the end of a title: ``—``, ``——``, ``—— ——``,
-#: ``--``, the full-width ``－`` … (#799).
+#: A decorative dash run at the **end** of a title (#799, CX-126).
+#:
+#: Two shapes only: dash characters that carry their own dash semantics (em /
+#: en / horizontal bar, possibly repeated: ``—``, ``——``, ``—— ——``), and any
+#: dash-like character when a space separates it from the words (``Chapter -``).
+#: The katakana long vowel ``ー`` is **never** decorative — it is a letter that
+#: ends ordinary Japanese words ("東京タワー", "ラーメン"), and treating it as a
+#: dash truncated real titles.  Neither are the wave dash ``〜`` or ``～``.
+_EM_DASH_CHARS = "—–―‒"
+_SPACED_DASH_CHARS = _EM_DASH_CHARS + "─-−－"
 _TRAILING_DASH_RE = re.compile(
-    r"[ \t\u00a0]*(?:(?:[—–―‒─]+|-+|－+|ー+)[ \t\u00a0]*)+$")
+    "(?:"
+    rf"[ \t\u00a0]+[{re.escape(_SPACED_DASH_CHARS)}]+"
+    "|"
+    rf"[{re.escape(_EM_DASH_CHARS)}]+"
+    ")+[ \t\u00a0]*$")
 
 
 def _epub_document_type(content: str) -> str:
-    """The first ``epub:type`` declared in one spine document (``""`` if none).
+    """The ``epub:type`` declared in one spine document (``""`` if none).
 
     ``<body epub:type="copyright-page">`` and the leading ``<section
-    epub:type="titlepage">`` both count; the first declaration wins because that
-    is the outermost one.
+    epub:type="titlepage">`` both count.  The value is read through its
+    *namespace*, so an ``e:type`` prefix bound to the same EPUB URI works too
+    (CX-126).  A multi-value declaration (``frontmatter copyright-page``) keeps
+    the most specific token: generic ``frontmatter``/``bodymatter``/
+    ``backmatter`` only stand in when nothing more precise is declared.
     """
-    if "epub:type" not in content:
+    if "type" not in content:
         return ""
     try:
         root = SafeElementTree.fromstring(content)
     except SafeElementTree.ParseError:
         return ""
+    generic = {"frontmatter", "bodymatter", "backmatter"}
     for node in root.iter():
-        value = (node.get("{http://www.idpf.org/2007/ops}type")
-                 or node.get("epub:type") or "").strip()
-        if value:
-            return value.split()[0]
+        value = (node.get("{http://www.idpf.org/2007/ops}type") or "").strip()
+        if not value:
+            continue
+        tokens = value.split()
+        specific = [token for token in tokens if token not in generic]
+        return (specific or tokens)[0]
     return ""
 
 
@@ -1503,7 +1521,12 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                         target, chinese=chinese_target)
                 tag = ("h1" if level <= 1 else f"h{min(level, 6)}") if heading else "p"
                 unit_locations[index] = f"chapter-{len(chapters) + 1:04d}.xhtml#unit-{index}"
-                markup = _markup(target)
+                # The heading shown in the chapter body must read exactly like
+                # the entry in the navigation / NCX (CX-126); body paragraphs
+                # are never touched.
+                shown = (_normalize_title_dashes(target, chinese=chinese_target)
+                         if heading else target)
+                markup = _markup(shown)
                 if index in group_links:
                     markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
                 current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
