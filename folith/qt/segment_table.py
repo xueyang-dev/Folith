@@ -183,14 +183,23 @@ class SegmentTableModel(QAbstractTableModel):
             return True, []
         changed = [i for i, (old, new) in enumerate(zip(previous, rows))
                    if old != new or new.segment_uid in note_changes]
-        if len(previous) < len(rows):
-            self.beginInsertRows(QModelIndex(), len(previous), len(rows) - 1)
+        new_positions = (list(range(len(previous), len(rows)))
+                         if len(previous) < len(rows) else [])
+        if new_positions:
+            self.beginInsertRows(QModelIndex(), new_positions[0], new_positions[-1])
             self._rows = list(rows)
             self.endInsertRows()
         else:
             self._rows = list(rows)
-        self._refresh_descriptions(only=set(changed))
+        # CX-131: appended rows were not in the zip() above, so their header
+        # description (QA warning + state words) was never built.  Generate it
+        # after the rows are installed, together with the surviving rows that
+        # changed, and notify only the inserted range on top of them.
+        touched = set(changed) | set(new_positions)
+        self._refresh_descriptions(only={self._rows[p].index for p in touched})
         self.notify_rows(changed)
+        if new_positions:
+            self._notify_header_rows(new_positions)
         return False, changed
 
     def update_rows(self, rows: list[WorkbenchRow], positions: list[int]) -> None:

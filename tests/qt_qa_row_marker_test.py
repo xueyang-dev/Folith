@@ -163,3 +163,94 @@ def test_marker_is_readable_in_both_themes(qapp):
             0, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
     finally:
         style.apply_theme(qapp, "light")
+
+
+def test_appending_a_row_builds_its_header_description(qapp):
+    """CX-131: appended rows are outside zip(previous, rows) and need describing."""
+    model = SegmentTableModel(("序号", "原文", "译文"))
+    model.replace_rows("job", [_row(index) for index in range(12)], {}, {})
+    model.set_qa_marks({12: 1})          # count is known before the row exists
+    headers: list[tuple[int, int]] = []
+    model.headerDataChanged.connect(
+        lambda orientation, first, last: headers.append((first, last)))
+    moved, changed = model.replace_rows(
+        "job", [_row(index) for index in range(13)], {}, {})
+    assert moved is False and changed == []
+    assert headers and any(first <= 12 <= last for first, last in headers), headers
+    assert "⚠ 13" in model.data(model.index(12, 0), Qt.ItemDataRole.DisplayRole)
+    assert "有 QA 告警（1 项）" in model.headerData(
+        12, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
+
+
+@pytest.fixture()
+def full_poll_client(tmp_path, monkeypatch, qapp):
+    """A real MainWindow with its own isolated stores (for the full poll path)."""
+    import core
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+
+    from folith.desktop import paths as desktop_paths
+    from folith.qt import i18n as i18n_module
+    from folith.qt import window as window_module
+
+    i18n_module.set_language("zh-CN")
+    paths = desktop_paths.resolve_paths()
+    config = adapter.EngineConfig(
+        provider="自定义中转站", model="stub-model", api_key="stub-key",
+        base_url="", target_lang="简体中文", enable_review=True,
+        enable_report=False, enable_understanding=False,
+        enable_source_cleanup=False)
+    window = window_module.MainWindow(config, paths, None)
+    window.timer.stop()
+    window.show()
+    qapp.processEvents()
+    try:
+        yield {"window": window, "adapter": adapter, "core": core, "app": qapp}
+    finally:
+        from qt_workers import drain_job_workers
+        window._closing_accepted = True
+        window.close()
+        drain_job_workers(core)
+
+
+def test_full_poll_append_row_with_new_blocking_finding(full_poll_client):
+    """CX-131 reproduction: `_poll_workbench_full()` appends row 13 + a finding."""
+    client = full_poll_client
+    core = client["core"]
+    window = client["window"]
+    app = client["app"]
+    job_id = "qa-poll-append"
+    state = core.new_job_state("poll.docx")
+    state["pairs"] = [{"source": f"Source {index}", "target": f"译文 {index}"}
+                      for index in range(12)]
+    state["paras"] = [f"Source {index}" for index in range(12)]
+    state["p1_done"] = True
+    state["p2_done"] = True
+    core.save_job_state(job_id, state)
+    from folith.qt.selftest import open_job_and_wait
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+
+    state = core.load_job_state(job_id)
+    state["pairs"].append({"source": "Source 12", "target": "译文 12"})
+    state["paras"].append("Source 12")
+    state["findings"] = [{"segment_index": 12, "severity": "blocking",
+                          "type": "delivery_invariant", "reason": "译文疑似截断"}]
+    core.save_job_state(job_id, state)
+
+    window._poll_workbench_full(force=True)
+    deadline = time.monotonic() + 10
+    model = window.workbench._segment_model
+    while time.monotonic() < deadline and model.rowCount() < 13:
+        app.processEvents()
+        time.sleep(0.02)
+    assert model.rowCount() == 13
+    assert "⚠ 13" in model.data(model.index(12, 0), Qt.ItemDataRole.DisplayRole)
+    assert "有 QA 告警（1 项）" in model.headerData(
+        12, Qt.Orientation.Vertical, Qt.ItemDataRole.AccessibleDescriptionRole)
