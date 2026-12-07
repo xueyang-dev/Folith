@@ -1257,6 +1257,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         else {}
     )
 
+    checked_tus: set[int] = set()
     # Check the actual target XML subtree (including serialized inline payloads)
     # and unmapped mixed status attributes before applying any mutation.
     for unit in units:
@@ -1271,8 +1272,11 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         edited = desired != file_target
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
         promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
-        if sdl_mode and (edited or promote):
-            _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
+        if edited or promote:
+            if sdl_mode:
+                _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
+            elif ns == NS12:
+                _check_unmapped_status_12(node, unit.instance_id, NS12, checked_tus=checked_tus)
         if edited:
             target_node = (
                 target_mrks.get(unit.instance_id)
@@ -1501,6 +1505,48 @@ def _trans_unit_for(node: LET._Element) -> Optional[LET._Element]:
     while tu is not None and _local(tu.tag) != "trans-unit":
         tu = tu.getparent()
     return tu if (tu is not None and _local(tu.tag) == "trans-unit") else None
+
+
+def _check_unmapped_status_12(
+    node: LET._Element,
+    instance_id: str,
+    ns12: str,
+    *,
+    checked_tus: Optional[set[int]] = None,
+) -> None:
+    """Refuse unmapped status attributes (namespaced/inline/ancestor) before mutating output."""
+    tu = _trans_unit_for(node)
+    if tu is None:
+        return
+    if checked_tus is not None:
+        tu_key = id(tu)
+        if tu_key in checked_tus:
+            return
+        checked_tus.add(tu_key)
+    status_locals = {"approved", "state", "status", "state-qualifier"}
+    candidates: List[LET._Element] = []
+    anc = tu
+    while anc is not None:
+        candidates.append(anc)
+        anc = anc.getparent()
+    target_elem = tu.find(f"{{{ns12}}}target")
+    if target_elem is not None:
+        candidates.extend(target_elem.iter())
+    for elem in candidates:
+        if not isinstance(elem.tag, str):
+            continue
+        for attr_name, attr_val in elem.attrib.items():
+            attr_local = _local(attr_name)
+            if attr_local not in status_locals:
+                continue
+            if elem is tu and attr_name == "approved":
+                continue
+            if target_elem is not None and elem is target_elem and attr_name == "state":
+                continue
+            raise XliffStructureError(
+                f"单元 '{instance_id}' 的 <{_local(elem.tag)}> 含未映射状态属性 "
+                f"{attr_local}={attr_val!r}；修改译文或审校状态后会过期，已拒绝写回。"
+            )
 
 
 def _promote_reviewed(node: LET._Element, ns: str) -> None:

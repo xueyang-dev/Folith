@@ -929,3 +929,17 @@ def test_edited_target_revokes_stale_approval_and_state_for_both_apis():
     assert re_list[0].reviewed is False
     assert re_list[0].state["approved"] is False
     assert re_list[0].state["target_state"] == "needs-review-translation"
+
+    # Namespaced/inline unmapped status attributes must still be refused by public API before output.
+    ext_source = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:ext="urn:vendor:test" version="1.2">'
+        '<file original="demo.docx"><body>'
+        '<trans-unit id="u1" ext:approved="yes"><source>Hello</source>'
+        '<target ext:state="final">你好</target></trans-unit>'
+        '</body></file></xliff>'
+    ).encode("utf-8")
+    ext_units, _ = extract_xliff_units(ext_source)
+    ext_units[0].target = "您好"
+    with pytest.raises(XliffStructureError, match="未映射状态属性"):
+        write_roundtrip_xliff(ext_source, ext_units)

@@ -196,3 +196,34 @@ def test_roundtrip_still_refuses_unmapped_stale_state_qualifier(outputs, tmp_pat
     with pytest.raises(ValueError, match="state-qualifier"):
         xliff_io.export_file(job_id, str(out), write_targets=True)
     assert out.read_bytes() == b"keep-existing"
+
+
+@pytest.mark.parametrize(
+    "label,tu_attrs,target_attrs,g_attrs,expected_attr",
+    [
+        ("vendor-state", "", 'ext:state="final"', "", "ext:state"),
+        ("vendor-approved", 'ext:approved="yes"', "", "", "ext:approved"),
+        ("nested-vendor-state", "", "", 'ext:state="final"', "ext:state"),
+        ("nested-plain-state", "", "", 'state="final"', "state"),
+    ],
+)
+def test_roundtrip_refuses_namespaced_or_nested_stale_status_attrs(
+    outputs, tmp_path, label, tu_attrs, target_attrs, g_attrs, expected_attr,
+):
+    """CX-126: only bare trans-unit/@approved and target/@state are auto-revoked; extensions must refuse."""
+    raw = (
+        '<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:ext="urn:vendor:test" version="1.2">'
+        '<file original="a" source-language="en" target-language="de" datatype="plaintext"><body>'
+        f'<trans-unit id="u" {tu_attrs}><source><g id="1">{label}</g></source>'
+        f'<target {target_attrs}><g id="1" {g_attrs}>Alt</g></target></trans-unit>'
+        '</body></file></xliff>'
+    ).encode("utf-8")
+    src = tmp_path / f"{label}.xlf"
+    src.write_bytes(raw)
+    job_id = xliff_io.import_file(str(src))["job_id"]
+    core.save_translation_edit(job_id, 0, "⟦1⟧Neu⟦/1⟧")
+    out = tmp_path / f"{label}-out.xlf"
+    out.write_bytes(b"keep-existing")
+    with pytest.raises(ValueError, match=expected_attr):
+        xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert out.read_bytes() == b"keep-existing"
