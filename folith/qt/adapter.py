@@ -1662,19 +1662,7 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
     if problem:
         raise AdapterError(problem)
     state = core.load_job_state(job_id) or {}
-    packet = ai_explain.build_packet(
-        item,
-        state=state,
-        surrounding=None,          # a single item only: never other segments (#525 item 3)
-        # ``state["glossary"]`` is a list of entries; ``glossary_frozen`` is the
-        # dict form.  The earlier ``.get("entries")`` never matched, so the
-        # model never saw the glossary at all (CX-78 non-blocking item 1).
-        glossary=(state.get("glossary") if isinstance(
-            state.get("glossary"), list) else None),
-        tm=None,
-        entities=None,
-        prior_decisions=None,
-    )
+    packet = ai_explain.build_state_packet(item, state)
     identity = ai_explain.cache_key(job_id, packet,
                                     connection=f"{provider}|{model}|{base or ''}")
     if force and cache is not None:

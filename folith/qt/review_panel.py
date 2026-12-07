@@ -1549,9 +1549,14 @@ class ReviewPanel(QWidget):
                 self._show_explain_message(i18n.tr("模型没有返回内容，可以重试。"), retry=True)
                 return
             self.explain_area.setVisible(True)
-            self.explain_status.setText(
+            base_status = (
                 i18n.tr("已缓存") if result.get("cached")
-                else i18n.tr("解读完成。只读，未改动译文。"))
+                else i18n.tr("解读完成。只读，未改动译文。")
+            )
+            total_tokens = int((result.get("tokens") or {}).get("total") or 0)
+            if total_tokens > 0 and not result.get("cached"):
+                base_status = f"{base_status} (~{total_tokens} tokens)"
+            self.explain_status.setText(base_status)
             self.explain_text.setPlainText(text)
             self.explain_text.setVisible(True)
             self.explain_retry.setVisible(True)

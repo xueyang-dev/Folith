@@ -455,3 +455,93 @@ def test_collapsing_the_current_group_invalidates_the_explanation():
     panel._apply_explanation((stale, {"ok": True, "text": "迟到的 f1"}))
     assert panel.explain_text.toPlainText() == ""
     panel.close()
+
+
+def test_build_state_packet_injects_matching_entities_and_decisions_without_leaking_secrets():
+    """#525: state packet includes matching entity_registry & prior_decisions (#522 Crown case)."""
+    state = {
+        "target_lang": "简体中文",
+        "filename": "/private/secret-manuscript.docx",
+        "pairs": [
+            {"source": "Other segment secret text", "target": "其他段落秘密"},
+            {"source": "The Crown colophon appears on page 2.", "target": "皇冠标识出现在第 2 页。",
+             "tm_match": "context_conflict", "tm_context_conflict": True},
+        ],
+        "glossary": [
+            {"source": "Unrelated term", "target": "无关词"},
+            {"source": "Crown", "target": "皇冠出版社", "note": "publisher", "internal_path": "/secret"},
+        ],
+        "entity_registry": [
+            {"source_form": "Crown", "preferred_target": "皇冠出版社", "locked": True, "category": "org"},
+            {"source_form": "OtherOrg", "preferred_target": "其他机构", "locked": False},
+        ],
+        "human_decisions": [
+            {"segment_index": 1, "action": "keep_variant", "source_form": "Crown colophon",
+             "target": "皇冠标识", "reason": "book colophon, not publisher"},
+            {"segment_index": 0, "action": "unify", "source_form": "OtherOrg", "target": "其他机构"},
+        ],
+    }
+    item = {
+        "source": "The Crown colophon appears on page 2.",
+        "target": "皇冠标识出现在第 2 页。",
+        "reason": "entity_conflict",
+        "type": "terminology",
+        "segment_index": 1,
+    }
+    packet = ai_explain.build_state_packet(item, state)
+    blob = json.dumps(packet, ensure_ascii=False)
+    assert "secret-manuscript" not in blob
+    assert "其他段落秘密" not in blob
+    assert "OtherOrg" not in blob
+    assert "/secret" not in blob
+    assert packet["glossary"][0]["source"] == "Crown"
+    assert len(packet["entity_registry"]) == 1
+    assert packet["entity_registry"][0]["preferred_target"] == "皇冠出版社"
+    assert len(packet["prior_decisions"]) == 1
+    assert packet["prior_decisions"][0]["reason"] == "book colophon, not publisher"
+    assert packet["translation_memory"] == [{"tm_match": "context_conflict", "tm_context_conflict": True}]
+    assert packet["surrounding"] == []
+
+
+def test_explain_reports_calls_tokens_and_never_mutates_persisted_job_state(tmp_path, monkeypatch):
+    """#525: fresh click reports calls=1 + tokens, cache hit reports calls=0, state.json untouched."""
+    import core
+    from folith.qt import adapter
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    job_id = "job-525-readonly"
+    state = core.new_job_state("book.txt")
+    state.update(
+        target_lang="简体中文",
+        pairs=[{"source": "Crown colophon", "target": "皇冠标识", "segment_uid": "u0"}],
+        entity_registry=[{"source_form": "Crown", "preferred_target": "皇冠出版社", "locked": True}],
+    )
+    core.save_job_state(job_id, state)
+    state_file = core.job_dir(job_id) / "state.json"
+    before_bytes = state_file.read_bytes()
+
+    url, hits, server = _stub_gateway("Crown colophon refers to the printer's emblem, distinct from Crown publisher.")
+    try:
+        cfg = adapter.EngineConfig(provider="OpenAI", model="t", api_key="k")
+        cfg.reviewer_mode = "separate"
+        cfg.reviewer_provider = "OpenAI"
+        cfg.reviewer_model = "stub-model"
+        cfg.reviewer_api_key = "review-key"
+        cfg.reviewer_base_url = url
+        cache = ai_explain.ExplanationCache()
+        item = {"source": "Crown colophon", "target": "皇冠标识", "reason": "entity_conflict", "segment_index": 0}
+
+        first = adapter.explain_review_item(job_id, item, cfg, cache=cache)
+        assert first["ok"] is True and first["cached"] is False
+        assert first["calls"] == 1
+        assert first["tokens"]["total"] > 0
+        assert hits["n"] == 1
+
+        second = adapter.explain_review_item(job_id, item, cfg, cache=cache)
+        assert second["ok"] is True and second["cached"] is True
+        assert second["calls"] == 0
+        assert hits["n"] == 1
+        assert state_file.read_bytes() == before_bytes
+    finally:
+        server.shutdown()
+        server.server_close()
