@@ -282,11 +282,13 @@ def test_core_sdlxliff_roundtrip_and_readonly_safety_gates(tmp_path, monkeypatch
     assert re_by_seg["6"]["reviewed"] is False
     assert re_by_seg["5"]["reviewed"] is True
 
-    # mqxliff stays strictly read-only on write_targets=True.
+    # Explicit roundtrip=False keeps mqxliff strictly read-only on write_targets=True.
     mq_path = FIXTURES.parent / "mqxliff"
     mq_files = sorted(mq_path.glob("*.mqxliff")) if mq_path.is_dir() else []
     if mq_files:
-        mq_job = core.import_xliff_task(mq_files[0].name, mq_files[0].read_bytes())
+        mq_job = core.import_xliff_task(
+            mq_files[0].name, mq_files[0].read_bytes(), roundtrip=False,
+        )
         assert mq_job["roundtrip"] is False
         with pytest.raises(ValueError, match="仅支持原字节"):
             core.export_xliff_task(mq_job["job_id"], tmp_path / "mq-out.mqxliff", write_targets=True)

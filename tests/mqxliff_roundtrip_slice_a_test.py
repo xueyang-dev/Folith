@@ -133,19 +133,25 @@ def test_unknown_mq_nodes_and_unsampled_statuses_are_explicitly_refused():
         extract_xliff_units(dual)
 
 
-def test_slice_a_refuses_editing_or_promoting_mqxliff_and_keeps_core_readonly(tmp_path, monkeypatch):
+def test_slice_b_unlocks_core_mqxliff_roundtrip_and_keeps_spoof_readonly(tmp_path, monkeypatch):
     source_bytes = (FIXTURES / "mt.mqxliff").read_bytes()
     units, manifest = extract_xliff_units(source_bytes)
 
     edited = deepcopy(units)
-    edited[0].target = edited[0].target + " [SliceA]"
-    with pytest.raises(XliffStructureError, match="Slice A"):
-        write_roundtrip_xliff(source_bytes, edited)
+    edited[0].target = edited[0].target + " [SliceB]"
+    out1, report1 = write_roundtrip_xliff(source_bytes, edited)
+    assert verify_roundtrip_xliff(source_bytes, out1, report=report1)["ok"] is True
+    re1, _ = extract_xliff_units(out1)
+    assert re1[0].target == edited[0].target
+    assert re1[0].state.get("mq_status") == "PartiallyEdited"
 
     promoted = deepcopy(units)
     promoted[0].state["promote_reviewed"] = True
-    with pytest.raises(XliffStructureError, match="Slice A"):
-        write_roundtrip_xliff(source_bytes, promoted)
+    out2, report2 = write_roundtrip_xliff(source_bytes, promoted)
+    assert verify_roundtrip_xliff(source_bytes, out2, report=report2)["ok"] is True
+    re2, _ = extract_xliff_units(out2)
+    assert re2[0].state.get("mq_status") == "ManuallyConfirmed"
+    assert re2[0].reviewed is True
 
     state = {
         "pairs": [
@@ -153,26 +159,24 @@ def test_slice_a_refuses_editing_or_promoting_mqxliff_and_keeps_core_readonly(tm
                 "xliff_instance_id": u.instance_id,
                 "xliff_source_hash": manifest["source_hash"],
                 "source": u.source,
-                "target": (u.target + " [SliceA]") if idx == 0 else u.target,
+                "target": (u.target + " [SliceB]") if idx == 0 else u.target,
                 "reviewed": u.reviewed,
             }
             for idx, u in enumerate(units)
             if u.source_plain.strip()
         ]
     }
-    with pytest.raises(XliffStructureError, match="Slice A"):
-        build_roundtrip_xliff(state, source_bytes)
+    out3, report3 = build_roundtrip_xliff(state, source_bytes)
+    assert verify_roundtrip_xliff(source_bytes, out3, report=report3)["ok"] is True
 
-    # Core task import/export remains read-only even with explicit roundtrip=True or URI-in-note spoof.
+    # Core task import/export unlocks real MQXLIFF round-trip while spoof .mqxliff stays read-only.
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
-    imported = core.import_xliff_task("mt.mqxliff", source_bytes, roundtrip=True)
+    imported = core.import_xliff_task("mt.mqxliff", source_bytes)
     assert imported["dialect"] == "mqxliff"
-    assert imported["roundtrip"] is False
+    assert imported["roundtrip"] is True
     out = tmp_path / "out.mqxliff"
-    with pytest.raises(ValueError, match="仅支持原字节"):
-        core.export_xliff_task(imported["job_id"], out, write_targets=True)
-    core.export_xliff_task(imported["job_id"], out, write_targets=False)
-    assert out.read_bytes() == source_bytes
+    res = core.export_xliff_task(imported["job_id"], out, write_targets=True)
+    assert res["verification"]["ok"] is True
 
     spoof = (
         '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
@@ -186,3 +190,5 @@ def test_slice_a_refuses_editing_or_promoting_mqxliff_and_keeps_core_readonly(tm
     assert spoof_job["roundtrip"] is False
     with pytest.raises(ValueError, match="仅支持原字节"):
         core.export_xliff_task(spoof_job["job_id"], tmp_path / "spoof-out.mqxliff", write_targets=True)
+    core.export_xliff_task(spoof_job["job_id"], tmp_path / "spoof-raw.mqxliff", write_targets=False)
+    assert (tmp_path / "spoof-raw.mqxliff").read_bytes() == spoof

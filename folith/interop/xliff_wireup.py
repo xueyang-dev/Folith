@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import interop
+from folith.interop import mqxliff as _mq
 from folith.interop import sdlxliff as _sdl
 from folith.interop import xliff_roundtrip as _rt
 
@@ -40,7 +41,7 @@ def _use_roundtrip_import(
 ) -> bool:
     if roundtrip is False:
         return False
-    if dialect not in {"xliff12", "sdlxliff"}:
+    if dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
         return False
     if dialect == "sdlxliff":
         if not _sdl.document_declares_sdl_xmlns(document):
@@ -55,6 +56,14 @@ def _use_roundtrip_import(
         except _rt.XliffRoundtripError as exc:
             raise ValueError(str(exc)) from exc
         return manifest.get("dialect") == "sdlxliff"
+    if dialect == "mqxliff":
+        if not _mq.document_declares_mq_xmlns(document):
+            return False
+        try:
+            manifest = _rt.inspect_xliff_package(payload)
+        except _rt.XliffRoundtripError as exc:
+            raise ValueError(str(exc)) from exc
+        return manifest.get("dialect") == "mqxliff"
     if roundtrip is True:
         return True
     if any(pair.get("readonly_reason") == "partial_subsegment_lock" for pair in pairs):
@@ -175,6 +184,8 @@ def import_xliff_task(
             raise ValueError(str(exc)) from exc
         if dialect == "sdlxliff" and manifest.get("dialect") != "sdlxliff":
             raise ValueError("sdlxliff 仅支持原字节导出，不支持译文写回。")
+        if dialect == "mqxliff" and manifest.get("dialect") != "mqxliff":
+            raise ValueError("mqxliff 仅支持原字节导出，不支持译文写回。")
         xliff_meta["roundtrip"] = True
         xliff_meta["engine"] = "xliff_roundtrip"
         xliff_meta["contract"] = _rt.CONTRACT_VERSION
@@ -235,11 +246,31 @@ def import_xliff_task(
     }
 
 
+def _attr_namespace_in_scope(
+    by_path: Dict[Tuple[int, ...], Any],
+    element_path: Tuple[int, ...],
+    attr_qname: str,
+) -> str:
+    if ":" not in attr_qname:
+        return ""
+    prefix = attr_qname.split(":", 1)[0]
+    xmlns_key = f"xmlns:{prefix}"
+    for length in range(len(element_path), -1, -1):
+        ancestor = by_path.get(element_path[:length])
+        if ancestor is None:
+            continue
+        for attr in getattr(ancestor, "attrs", ()) or ():
+            if attr.qname == xmlns_key:
+                return str(attr.value or "")
+    return ""
+
+
 def _refuse_unmapped_stale_status(
     document: Any,
     changed_ids: List[str],
     *,
     allow_mapped: bool = True,
+    allow_mq_status: bool = False,
 ) -> None:
     """Refuse round-trip export only for unmapped stale status attributes.
 
@@ -294,6 +325,14 @@ def _refuse_unmapped_stale_status(
                     and not getattr(attr, "namespace", "")
                 ):
                     continue
+                if (
+                    allow_mq_status
+                    and tu_elem is not None
+                    and element is tu_elem
+                    and attr.local_name == "status"
+                    and _attr_namespace_in_scope(by_path, element.path, attr.qname) == _mq.MQ_NS
+                ):
+                    continue
                 raise ValueError(
                     f"单元 {sorted(affected)[0]} 的 <{element.qname}> 含状态属性 "
                     f"{attr.qname}={attr.value!r}；修改译文后状态会过期，"
@@ -312,6 +351,10 @@ def _export_roundtrip(
         manifest.get("dialect") != "sdlxliff" or not _sdl.document_declares_sdl_xmlns(document)
     ):
         raise ValueError("sdlxliff 仅支持原字节导出，不支持译文写回。")
+    if (state.get("xliff") or {}).get("dialect") == "mqxliff" and (
+        manifest.get("dialect") != "mqxliff" or not _mq.document_declares_mq_xmlns(document)
+    ):
+        raise ValueError("mqxliff 仅支持原字节导出，不支持译文写回。")
     if not isinstance(pairs, list) or len(pairs) != len(expected_pairs):
         raise ValueError("段落数量已变，无法安全映射 XLIFF 单元。")
     file_keys = _doc_file_keys(document)
@@ -334,7 +377,10 @@ def _export_roundtrip(
             if doc_unit is not None:
                 changed_doc_ids.append(doc_unit.external_id)
     _refuse_unmapped_stale_status(
-        document, changed_doc_ids, allow_mapped=manifest.get("dialect") != "sdlxliff",
+        document,
+        changed_doc_ids,
+        allow_mapped=manifest.get("dialect") not in {"sdlxliff", "mqxliff"},
+        allow_mq_status=manifest.get("dialect") == "mqxliff",
     )
     try:
         output_bytes, report = _rt.write_roundtrip_xliff(payload, state)
@@ -392,6 +438,12 @@ def export_xliff_task(
         if write_targets:
             if dialect == "sdlxliff":
                 if not meta.get("roundtrip") or not _sdl.document_declares_sdl_xmlns(document):
+                    raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
+                result, changed, roundtrip_report, verification = _export_roundtrip(
+                    payload, document, state,
+                )
+            elif dialect == "mqxliff":
+                if not meta.get("roundtrip") or not _mq.document_declares_mq_xmlns(document):
                     raise ValueError(f"{dialect} 仅支持原字节导出，不支持译文写回。")
                 result, changed, roundtrip_report, verification = _export_roundtrip(
                     payload, document, state,
