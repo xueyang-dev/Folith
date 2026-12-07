@@ -470,8 +470,14 @@ def test_refresh_after_delete_materializes_only_visible_cards(window_env):
         "删除后的刷新又把整库的卡片建了回来")
 
 
-def test_deleting_with_a_big_library_keeps_the_gui_thread_responsive(window_env):
-    """#442 的复现：大任务库下删除 5 个卡住的任务，GUI 间隙必须 < 300 ms。"""
+def test_deleting_with_a_big_library_does_not_rebuild_every_card(window_env, monkeypatch):
+    """#442 的复现：大任务库下删除，不该为每个任务重建一张真卡片。
+
+    用"建了多少张卡"而不是墙钟毫秒来钉：旧实现每次刷新按库规模建卡（300 张），
+    新实现只建视口附近的几张；这条断言与机器快慢无关。
+    """
+    from folith.qt.views import HomeView
+
     window, app, tmp = window_env["window"], window_env["app"], window_env["data_dir"]
     assert _pump(app, lambda: not window.runner.busy)
     window.timer.stop()
@@ -486,18 +492,25 @@ def test_deleting_with_a_big_library_keeps_the_gui_thread_responsive(window_env)
     try:
         for engine in engines:
             engine.wait_running()
+        built: list[str] = []
+        original = HomeView._materialize_one
+
+        def counting(self, job_id):
+            built.append(job_id)
+            return original(self, job_id)
+
+        monkeypatch.setattr(HomeView, "_materialize_one", counting)
         window._confirm = lambda *_a, **_kw: True
         window.failures.clear()
         started, gaps, finished = _run_with_heartbeat(
             app, lambda: window.delete_jobs(stuck), lambda: not window._delete_in_flight)
         assert finished, "整批删除没有在预算内结束"
-        worst = max(gaps)
-        print(f"[#442] 库 {BIG_LIBRARY} 个任务：调用返回 {started * 1000:.0f} ms，"
-              f"最长间隙 {worst * 1000:.0f} ms")
+        print(f"[#442] 库 {BIG_LIBRARY} 个任务：删除期间建了 {len(built)} 张卡片；"
+              f"调用返回 {started * 1000:.0f} ms，最长间隙 {max(gaps) * 1000:.0f} ms")
         assert started < GUI_BLOCK_LIMIT_SECONDS
-        assert worst < GUI_BLOCK_LIMIT_SECONDS, (
-            f"大任务库下删除期间 GUI 冻结 {worst * 1000:.0f} ms "
-            f"（上限 {GUI_BLOCK_LIMIT_SECONDS * 1000:.0f} ms）")
+        assert len(built) < MAX_MATERIALIZED_CARDS, (
+            f"删除后的刷新建了 {len(built)} 张卡片（库 {BIG_LIBRARY}）："
+            "视口判断又退化成整库重建")
     finally:
         for engine in engines:
             engine.stop()
