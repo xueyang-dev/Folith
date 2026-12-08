@@ -299,3 +299,72 @@ def test_port_persistence_keeps_disk_errors_and_raises_the_rest(app, monkeypatch
             panel.set_ports(lm_studio_port=2345)
     finally:
         panel.deleteLater()
+
+
+_LOOPBACK_HINT = "隐私模式只放行本机回环（localhost / 127.0.0.1），局域网地址会被拦截。"
+_PRIVACY_BLOCKED_REASON = (
+    "隐私模式已拦截：只放行本机回环（localhost / 127.0.0.1），局域网地址会被拦截。"
+)
+
+
+def _service(**overrides) -> local_models.ServiceDetection:
+    fields = dict(
+        service_id="ollama",
+        name="Ollama",
+        host="127.0.0.1",
+        port=11434,
+        base_url="http://127.0.0.1:11434/v1",
+        doc_url=local_models.LOCAL_SERVICES["ollama"]["doc_url"],
+        running=False,
+        reason_key="unreachable",
+        reason="",
+    )
+    fields.update(overrides)
+    return local_models.ServiceDetection(**fields)
+
+
+def test_panel_explains_privacy_loopback_and_blocks_lan(app, isolated_env):
+    """The local-models panel states the loopback/LAN privacy boundary."""
+    panel = LocalModelsPanel(TaskRunner())
+    try:
+        panel.show()
+        app.processEvents()
+        hint = panel.findChild(QLabel, "localPrivacyLoopbackHint")
+        assert hint is not None and hint.isVisible()
+        assert hint.text() == _LOOPBACK_HINT
+
+        panel.set_results({"ollama": _service(
+            host="192.168.1.10",
+            base_url="http://192.168.1.10:11434/v1",
+            reason_key="privacy_blocked",
+            reason="隐私模式已拦截本地模型检测。",
+        )})
+        app.processEvents()
+        hint = panel.findChild(QLabel, "localPrivacyLoopbackHint")
+        assert hint is not None and hint.isVisible() and hint.text() == _LOOPBACK_HINT
+        reason = panel.findChild(QLabel, "localServiceReason_ollama")
+        assert reason is not None and reason.text() == _PRIVACY_BLOCKED_REASON
+        assert "localhost" in reason.text() and "127.0.0.1" in reason.text()
+        assert "局域网" in reason.text()
+        assert "未检测到运行中的" not in reason.text()
+        texts = [label.text() for label in panel.findChildren(QLabel)]
+        assert "隐私模式已拦截" in texts
+        assert "未启动" not in texts
+
+        panel.set_results({"lm_studio": _service(
+            service_id="lm_studio",
+            name="LM Studio",
+            port=1234,
+            base_url="http://127.0.0.1:1234/v1",
+            doc_url=local_models.LOCAL_SERVICES["lm_studio"]["doc_url"],
+            reason_key="unreachable",
+        )})
+        app.processEvents()
+        offline = panel.findChild(QLabel, "localServiceReason_lm_studio")
+        assert offline is not None
+        assert "无法连接" in offline.text()
+        assert _PRIVACY_BLOCKED_REASON not in offline.text()
+        assert panel.findChild(QLabel, "localPrivacyLoopbackHint").text() == _LOOPBACK_HINT
+    finally:
+        panel.close()
+        panel.deleteLater()

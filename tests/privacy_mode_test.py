@@ -115,6 +115,29 @@ def test_loopback_check_accepts_only_loopback_and_rejects_lan_and_dns():
         assert privacy_mode.is_loopback_url(url) is False, url
 
 
+def test_local_endpoint_and_loopback_url_disagree_on_lan_and_mdns():
+    """Proxy/key/cost "local" is wider than Privacy Mode's loopback allow-list.
+
+    ``is_local_endpoint`` (LAN, ``*.local``) must not be used as the privacy
+    gate. ``is_loopback_url`` rejects those same hosts.
+    """
+    # (url, is_local_endpoint, is_loopback_url)
+    cases = (
+        ("http://127.0.0.1:11434/v1", True, True),
+        ("http://localhost:11434/v1", True, True),
+        ("http://[::1]:11434/v1", True, True),
+        ("http://192.168.1.10:11434/v1", True, False),
+        ("http://10.0.0.5:11434/v1", True, False),
+        ("http://macstudio.local:11434/v1", True, False),
+        ("https://api.openai.com/v1", False, False),
+    )
+    for url, local, loopback in cases:
+        assert llm_transport.is_local_endpoint(url) is local, url
+        assert privacy_mode.is_loopback_url(url) is loopback, url
+    lan = "http://192.168.1.10:11434/v1"
+    assert llm_transport.is_local_endpoint(lan) is not privacy_mode.is_loopback_url(lan)
+
+
 def test_review_explanation_checks_the_selected_connection_before_cache(
         isolated_privacy, loopback_llm, monkeypatch):
     port, calls = loopback_llm

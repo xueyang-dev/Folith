@@ -4,6 +4,13 @@ Detects locally running Ollama and LM Studio services over loopback HTTP with
 short timeouts and system-proxy bypass, probes per-model capabilities when the
 service exposes them (reporting ``"unknown"`` when not advertised), and maps
 detected models onto Folith's existing multi-connection / role schema.
+
+:func:`is_local_connection` uses the wide local-network check
+(:func:`folith.llm_transport.is_local_endpoint`): loopback, LAN and ``*.local``
+count as local for zero-cost display and keyless connections. That is not the
+Privacy Mode gate. Zero-egress Privacy Mode allows only strict loopback
+(:func:`folith.privacy_mode.is_loopback_url`), so a LAN address such as
+``192.168.1.20`` can show as a local model and still be blocked.
 """
 from __future__ import annotations
 
@@ -99,7 +106,13 @@ def service_root_url(port: int, host: str = DEFAULT_HOST) -> str:
 
 
 def is_local_connection(provider: Any = "", base_url: Any = "") -> bool:
-    """True when the connection uses a local gateway or local HTTP endpoint."""
+    """True when the connection is a local gateway or a local-network endpoint.
+
+    Uses :func:`folith.llm_transport.is_local_endpoint` (loopback, LAN and
+    ``*.local``) for zero-cost display and keyless connections. Not the
+    Privacy Mode gate: that allows only loopback via
+    :func:`folith.privacy_mode.is_loopback_url`.
+    """
     if str(provider or "").strip() == LOCAL_PROVIDER:
         return True
     return llm_transport.is_local_endpoint(base_url)
@@ -299,6 +312,7 @@ def detect_ollama(
                     quantization=str(details.get("quantization_level") or ""),
                 ))
     except PrivacyModeBlockedError as exc:
+        # Not an offline probe: the panel must say loopback-only, not "not running".
         return _failed_service(
             meta, host=host, port=resolved_port, base_url=base_url, started=started,
             reason_key="privacy_blocked", reason=str(exc),
@@ -381,6 +395,7 @@ def detect_lm_studio(
             resp.raise_for_status()
             payload = resp.json()
     except PrivacyModeBlockedError as exc:
+        # Not an offline probe: the panel must say loopback-only, not "not running".
         return _failed_service(
             meta, host=host, port=resolved_port, base_url=base_url, started=started,
             reason_key="privacy_blocked", reason=str(exc),

@@ -44,6 +44,11 @@ def _thinking_badge_text(thinking: str) -> str:
 
 
 def _service_reason_text(service: local_models.ServiceDetection) -> str:
+    # privacy_blocked must name the loopback-only rule. A LAN host is still
+    # "local" for cost and API keys (is_local_endpoint) and is not loopback.
+    if service.reason_key == "privacy_blocked":
+        return i18n.tr(
+            '隐私模式已拦截：只放行本机回环（localhost / 127.0.0.1），局域网地址会被拦截。')
     if service.reason_key == "timeout":
         return i18n.tr('连接超时：端口 {v0} 无响应，请确认 {v1} 已启动。',
                        v0=service.port, v1=service.name)
@@ -275,6 +280,26 @@ class LocalModelsPanel(QWidget):
         row.addStretch(1)
         return holder
 
+    def _build_privacy_hint(self) -> QWidget:
+        """Standing note: Privacy Mode allows loopback only, not every local model.
+
+        Detection probes 127.0.0.1, but a configured LAN address is still local
+        for cost and API keys (``is_local_endpoint``) and is blocked here
+        (``is_loopback_url``).
+        """
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(theme_module.SPACE["md"], 0,
+                               theme_module.SPACE["md"], theme_module.SPACE["xs"])
+        row.setSpacing(theme_module.SPACE["sm"])
+        label = QLabel(i18n.tr(
+            '隐私模式只放行本机回环（localhost / 127.0.0.1），局域网地址会被拦截。'))
+        label.setObjectName("localPrivacyLoopbackHint")
+        style.set_text_role(label, "meta")
+        label.setWordWrap(True)
+        row.addWidget(label, 1)
+        return holder
+
     def _build_service_block(self, service: local_models.ServiceDetection) -> QWidget:
         holder = QWidget()
         col = QVBoxLayout(holder)
@@ -288,7 +313,10 @@ class LocalModelsPanel(QWidget):
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(theme_module.SPACE["sm"])
 
-        if service.running and service.models:
+        if service.reason_key == "privacy_blocked":
+            tone = "attention"
+            state_text = i18n.tr('隐私模式已拦截')
+        elif service.running and service.models:
             tone = "done"
             state_text = i18n.tr('运行中 · {v0} 个模型', v0=len(service.models))
         elif service.running:
@@ -323,6 +351,7 @@ class LocalModelsPanel(QWidget):
             offline_row.setSpacing(theme_module.SPACE["sm"])
 
             reason = QLabel(_service_reason_text(service))
+            reason.setObjectName(f"localServiceReason_{service.service_id}")
             style.set_text_role(reason, "meta")
             reason.setWordWrap(True)
             offline_row.addWidget(reason, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -422,6 +451,7 @@ class LocalModelsPanel(QWidget):
         self.group.clear()
         self.group.add_row(self._build_header())
         self.group.add_row(self._build_ports_row())
+        self.group.add_row(self._build_privacy_hint())
         self.refresh_button.show()
         self.ollama_port_box.show()
         self.lm_studio_port_box.show()

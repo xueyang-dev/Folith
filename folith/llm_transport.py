@@ -293,7 +293,19 @@ def reset_client_registry_stats() -> None:
 
 
 def is_local_endpoint(url: Any) -> bool:
-    """Whether ``url`` points at this machine or the local network.
+    """Whether ``url`` is on this machine or the local network.
+
+    Wide "local" check for system-proxy bypass, skipping an API key, and
+    marking a call as zero-cost. Accepts loopback, private (LAN) and
+    link-local addresses, plus ``localhost``, ``*.localhost`` and ``*.local``.
+    A scheme is optional (``127.0.0.1:9000/v1`` counts).
+
+    This is **not** the Zero-egress Privacy Mode gate. Privacy Mode uses
+    :func:`folith.privacy_mode.is_loopback_url`, which allows only literal
+    loopback (``localhost``, ``127.0.0.0/8``, ``::1``) on ``http``/``https``.
+    ``http://192.168.1.20:11434`` and ``http://macstudio.local:11434`` are
+    local here and are still blocked while Privacy Mode is on. Do not use
+    this function to decide whether traffic may leave the machine.
 
     A macOS system proxy (Clash and similar) answers 502 for requests to a model
     served locally (Ollama, LM Studio, a relay on 127.0.0.1) even when its own
@@ -323,7 +335,11 @@ def is_local_endpoint(url: Any) -> bool:
 
 
 def proxy_bypass_for(provider_flag: Any, base_url: Any) -> bool:
-    """Bypass the system proxy for providers that need it and for local endpoints."""
+    """Bypass the system proxy for flagged providers and local-network endpoints.
+
+    "Local" is :func:`is_local_endpoint` (loopback, LAN, ``*.local``), not the
+    stricter Privacy Mode loopback check.
+    """
     return bool(provider_flag) or is_local_endpoint(base_url)
 
 
