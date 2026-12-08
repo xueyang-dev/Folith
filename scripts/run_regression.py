@@ -20,6 +20,7 @@
     python scripts/run_regression.py                 # 全量
     python scripts/run_regression.py -k project      # 只跑文件名含 project 的
     python scripts/run_regression.py --tsv out.tsv   # 同时落一份机器可读汇总
+    python scripts/run_regression.py --shard 1/2     # 只跑第 1 片（共 2 片；2/2 是另一片）
 
 沙箱 / 受限环境注意：某些沙箱会把 Python 的文件操作代理给宿主（例如 WorkBuddy 的
 `sitecustomize` shim）。代理把 `mkdir(exist_ok=True)` 的 `EEXIST` 当成**致命错误**
@@ -46,7 +47,15 @@ Windows（注册表）与 macOS（CFPreferences）上的 QSettings 不能靠环�
 `EXCLUSIVE` 里的文件带有墙钟断言或独占资源（单实例 socket、启动超时），在负载下会
 产生与代码无关的失败；它们在并行池结束之后逐个单独运行。
 
+分片（`--shard INDEX/TOTAL`，1-based）：在 `-k` / `--only-from` 筛完文件之后、
+真正执行之前，把 pooled（非 `EXCLUSIVE`）和 `EXCLUSIVE` **各自**按稳定顺序蛇形分到
+`TOTAL` 片。顺序是：显式 `--split` 的文件在前，其次文件字节数降序，再文件名升序。
+任意 `TOTAL >= 1` 下，`1..TOTAL` 各片是原文件集的精确划分（并集等于全集、两两不相交，
+独占文件同样不遗漏、不重复，且每片独占文件数最多差 1）。某一片刚好没有文件时退出码
+为 0。不传 `--shard` 时选择与执行都与不分片完全一致。
+
 退出码：全部通过为 0，否则 1。script-style 以退出码判定，不解析输出。
+`--shard` 写法不合法时退出码为 2；某一片刚好没有文件时退出码为 0（不是失败）。
 """
 from __future__ import annotations
 
@@ -247,6 +256,77 @@ def failure_excerpt(output: str, limit: int = FAILURE_EXCERPT_LINES) -> str:
     return "\n".join(excerpt)
 
 
+class ShardSpecError(ValueError):
+    """`--shard` 不是合法的 `INDEX/TOTAL`（1-based，且 `1 <= INDEX <= TOTAL`）。"""
+
+
+_SHARD_RE = re.compile(r"^(-?\d+)/(-?\d+)$")
+
+
+def parse_shard(spec: str) -> tuple[int, int]:
+    """解析 `INDEX/TOTAL`。合法时返回 1-based `(index, total)`，否则抛 `ShardSpecError`。
+
+    `total >= 1` 且 `1 <= index <= total`。`0/2`、`3/2`、`1/0`、`-1/2`、`bad`
+    都是非法的。调用方负责把异常变成非零退出码。
+    """
+    text = (spec or "").strip()
+    match = _SHARD_RE.fullmatch(text)
+    if match is None:
+        raise ShardSpecError(
+            f"--shard 需要 INDEX/TOTAL（1-based，例如 1/2），收到 {spec!r}")
+    index, total = int(match.group(1)), int(match.group(2))
+    if total < 1 or not 1 <= index <= total:
+        raise ShardSpecError(
+            f"--shard {spec}: 需要 1 <= INDEX <= TOTAL 且 TOTAL >= 1，"
+            f"收到 index={index} total={total}")
+    return index, total
+
+
+def _shard_order(files: list[Path], splits: dict[str, int]) -> list[Path]:
+    """稳定权重：显式切分文件最前，其次字节数降序，再文件名升序。"""
+    def key(path: Path) -> tuple:
+        return (path.name not in splits, -path.stat().st_size, path.name)
+    return sorted(files, key=key)
+
+
+def _snake_buckets(ordered: list[Path], total: int) -> list[list[Path]]:
+    """蛇形：`0,1,...,k-1,k-1,...,0`，再重复。每一片的文件数最多差 1。"""
+    buckets: list[list[Path]] = [[] for _ in range(total)]
+    pattern = list(range(total)) + list(range(total - 1, -1, -1))
+    for offset, path in enumerate(ordered):
+        buckets[pattern[offset % len(pattern)]].append(path)
+    return buckets
+
+
+def select_shard_files(
+    files: list[Path],
+    index: int,
+    total: int,
+    *,
+    splits: dict[str, int] | None = None,
+    exclusive: frozenset[str] | set[str] | None = None,
+) -> list[Path]:
+    """返回第 `index` 片（1-based）的文件。pooled 与 exclusive 各自蛇形，再按文件名排序。
+
+    对固定的 `files` / `splits` / `exclusive`，`index in 1..total` 的结果是
+    `files` 的精确不相交划分：并集等于原集合，两两交集为空。`exclusive` 默认是
+    `EXCLUSIVE`；传入的集合只按文件名匹配。不修改 `files`。
+    """
+    if total < 1 or not 1 <= index <= total:
+        raise ShardSpecError(
+            f"分片下标不合法：需要 1 <= index <= total 且 total >= 1，"
+            f"收到 index={index} total={total}")
+    split_map = dict(splits or {})
+    exclusive_names = EXCLUSIVE if exclusive is None else frozenset(exclusive)
+    pooled = [path for path in files if path.name not in exclusive_names]
+    owned = [path for path in files if path.name in exclusive_names]
+    pooled_buckets = _snake_buckets(_shard_order(pooled, split_map), total)
+    owned_buckets = _snake_buckets(_shard_order(owned, split_map), total)
+    chosen = pooled_buckets[index - 1] + owned_buckets[index - 1]
+    chosen.sort(key=lambda path: path.name)
+    return chosen
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-k", dest="pattern", default="",
@@ -270,7 +350,17 @@ def main() -> int:
     parser.add_argument("--file-timeout", type=int, default=0, metavar="SECONDS",
                         help="单个进程的墙钟上限，超时即杀掉并记为失败；0 = 自动"
                              "（并行 1200 秒，串行 3000 秒，都高于最慢的合法单元）")
+    parser.add_argument("--shard", default="", metavar="INDEX/TOTAL",
+                        help="只跑第 INDEX 片（1-based，共 TOTAL 片），例如 1/2。"
+                             "不传时与不分片完全一致；某一片没有文件时以 0 退出")
     args = parser.parse_args()
+    shard: tuple[int, int] | None = None
+    if args.shard:
+        try:
+            shard = parse_shard(args.shard)
+        except ShardSpecError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
 
     files = sorted(TESTS.glob("*_test.py"))
     if args.pattern:
@@ -303,6 +393,23 @@ def main() -> int:
     if splits and jobs == 1:
         print("--split 只在 --jobs > 1 时生效", file=sys.stderr)
         return 2
+    if shard is not None:
+        shard_index, shard_total = shard
+        # 文件级过滤（-k / --only-from）已经做完；--deselect-from 只去掉文件内的
+        # nodeid，不改变这一片要跑哪些文件。
+        files = select_shard_files(
+            files, shard_index, shard_total, splits=splits, exclusive=EXCLUSIVE)
+        if not files:
+            print(f"分片 {shard_index}/{shard_total}：0 个测试文件，"
+                  "本分片无事可跑，正常结束", flush=True)
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as fh:
+                    fh.write(f"### 回归：shard {shard_index}/{shard_total} "
+                             "没有分配到测试文件，正常跳过\n")
+            return 0
+        print(f"分片 {shard_index}/{shard_total}：本片 {len(files)} 个测试文件",
+              flush=True)
 
     rows: list[tuple[int, str, str, int, str]] = []
     failures: list[str] = []
@@ -399,6 +506,8 @@ def main() -> int:
     print(f"pytest cases 通过   : {passed_cases}")
     print(f"有效失败文件        : {len(failures)}")
     print(f"总耗时              : {total // 60}m{total % 60}s")
+    if shard is not None:
+        print(f"分片                : {shard[0]}/{shard[1]}")
     if failures:
         print("失败文件：" + ", ".join(failures))
         print(f"失败日志：" + str(LOGS))
@@ -415,8 +524,11 @@ def main() -> int:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         slow = sorted(rows, key=lambda r: r[3], reverse=True)[:10]
+        scope = f"jobs={jobs}"
+        if shard is not None:
+            scope += f"，shard {shard[0]}/{shard[1]}"
         lines = [f"### 回归：{len(rows)} 个文件，{passed_cases} 个用例通过，"
-                 f"{len(failures)} 个失败文件，{total // 60}m{total % 60}s（jobs={jobs}）", ""]
+                 f"{len(failures)} 个失败文件，{total // 60}m{total % 60}s（{scope}）", ""]
         if failures:
             lines += ["**失败文件**：" + ", ".join(f"`{n}`" for n in sorted(failures)), ""]
         lines += ["| 最慢文件 | 秒 | 结果 |", "|---|---:|---|"]

@@ -2,8 +2,8 @@ name: Main Full Regression
 
 # Tier 2. Everything a merge to main must keep green, on every push to main, on
 # the nightly schedule and as part of Release Validation (workflow_call): the
-# complete regression on Python 3.10/3.11/3.12 (Linux, parallel with per-file
-# process isolation), the complete Windows regression (serial: Windows QSettings
+# complete regression on Python 3.10/3.11/3.12 (Linux, two exact shards and
+# per-file process isolation), the complete Windows regression (serial: Windows QSettings
 # live in the registry and cannot be isolated per process), the shared Qt checks
 # on macOS and the package smoke.
 #
@@ -70,13 +70,15 @@ concurrency:
 
 jobs:
   linux:
-    name: pytest (Python ${{ matrix.python-version }})
+    name: pytest (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 90  # 2026-12-05 止损：runner 偏慢时 3.10/3.11 撞 60 min；根治见 H-7（分片），稳定后收回
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
+        # H-7：第二维是分片。Python 版本保持 3.10/3.11/3.12，timeout 仍是 90。
+        shard: [1, 2]
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -92,8 +94,8 @@ jobs:
       - name: Check complete UI catalogs
         run: python scripts/check_ui_locales.py
       - name: Report the state-machine sample size
-        # One summary is enough; all three Linux jobs run the same sample.
-        if: matrix.python-version == '3.11'
+        # One summary is enough; every Linux cell runs the same sample.
+        if: matrix.python-version == '3.11' && matrix.shard == 1
         run: |
           SEEDS="${FOLITH_STATE_MACHINE_SEEDS:-16}"
           STEPS="${FOLITH_STATE_MACHINE_STEPS:-10}"
@@ -110,12 +112,12 @@ jobs:
       - name: Run the complete regression
         # 已知 flake 在 tests/flaky_watch.txt 里（G-8）：门禁跑剩下的部分，
         # 它们由下面的 flaky-watch job 单独跑、照常可见但不挡门。
-        run: python scripts/run_regression.py -j 4 --deselect-from tests/flaky_watch.txt --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 --tsv release-regression.tsv
+        run: python scripts/run_regression.py -j 4 --deselect-from tests/flaky_watch.txt --split qt_client_window_test.py=4 --split qt_theme_follow_system_test.py=3 --tsv release-regression.tsv --shard ${{ matrix.shard }}/2
       - name: Upload regression diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: regression-python-${{ matrix.python-version }}
+          name: regression-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: |
             .regression-logs/
             release-regression.tsv
