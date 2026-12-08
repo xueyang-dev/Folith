@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n, open_deferral, platform_ui, update_pill
-from . import adapter, xliff_io, locate_guard
+from . import adapter, xliff_io, locate_guard, render_guard
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
 from . import motion
@@ -5462,11 +5462,11 @@ class WorkbenchView(QWidget):
         key = (self.job_id, self._domain_version("academic"), status)
         if key == self._report_key:
             return
-        self._report_key = key
-        try:
+        view = {}
+        with render_guard.protect(
+                self.report_panel, "report",
+                remember=lambda: setattr(self, "_report_key", key)):
             view = adapter.report_view(self.job_id, self._state)
-        except Exception:  # noqa: BLE001 - 学术页坏了不能拖垮翻译页
-            view = {}
         self.report_panel.apply(
             view, busy=status in ("running", "starting", "queued"),
             connection_ok=not (self.config.connection_problem() if self.config else "connection"))
@@ -5477,12 +5477,12 @@ class WorkbenchView(QWidget):
         key = (self.job_id, self._domain_version("academic"))
         if key == self._cases_key:
             return
-        self._cases_key = key
-        try:
+        views, truth = [], {}
+        with render_guard.protect(
+                self.cases_panel, "cases",
+                remember=lambda: setattr(self, "_cases_key", key)):
             views = adapter.case_views(self.job_id, self._state)
             truth = adapter.translation_truth(self.job_id, self._state)
-        except Exception:  # noqa: BLE001 - 学术页坏了不能拖垮翻译页
-            views, truth = [], {}
         self.cases_panel.apply(views, truth)
 
     def _render_qa(self) -> None:
@@ -5491,11 +5491,11 @@ class WorkbenchView(QWidget):
         key = (self.job_id, self._domain_version("academic"))
         if key == self._qa_key:
             return
-        self._qa_key = key
-        try:
+        view = {}
+        with render_guard.protect(
+                self.qa_panel, "qa",
+                remember=lambda: setattr(self, "_qa_key", key)):
             view = adapter.qa_view(self.job_id, self._state)
-        except Exception:  # noqa: BLE001 - 学术页坏了不能拖垮翻译页
-            view = {}
         self.qa_panel.apply(view)
 
     def _tab_changed(self, index: int) -> None:
@@ -5504,25 +5504,24 @@ class WorkbenchView(QWidget):
             self._render_details()
         if self.tabs.widget(index) is not self.qa_panel or not self.job_id:
             return
-        try:
+        with render_guard.protect(self.qa_panel, "qa-sync"):
             view = adapter.qa_view(self.job_id, self._state)
             if view.get("sync_needed"):
                 adapter.sync_structural_qa(self.job_id, view["structural_value"])
-        except Exception:  # noqa: BLE001
-            pass
 
     def _render_followup(self) -> None:
         """收尾页只在 follow-up 域脏时重算（检查点/实体登记，不进每秒轮询）。"""
         key = (self.job_id, self._domain_version("followup"))
         if key == self._followup_key:
             return
-        self._followup_key = key
         view = self._models.get("followup")
-        if view is None:
-            try:
+        with render_guard.protect(
+                self.followup_panel, "followup",
+                remember=lambda: setattr(self, "_followup_key", key)):
+            if view is None:
                 view = adapter.followup_view(self.job_id, self._state)
-            except Exception:  # noqa: BLE001 - 收尾页坏了不能拖垮翻译页
-                view = {}
+        if view is None:
+            view = {}
         self.followup_panel.apply(view)
         # 顶栏图标与抽屉说同一件事：抽屉里有几张 ✕ / ⚠ 卡，角标就是几。
         count = self.followup_panel.issue_count()
@@ -5564,17 +5563,16 @@ class WorkbenchView(QWidget):
         key = (self.job_id, self._domain_version("details"))
         if key == self._details_key:
             return
-        self._details_key = key
-        try:
+        groups: list = []
+        with render_guard.protect(self.details_panel, "details") as details_guard:
             groups = adapter.task_details(self.config, self.job_id, self._state)
-        except Exception:  # noqa: BLE001 - 详情页坏了不能拖垮翻译页
-            groups = []
         profile = dict(self._state.get("document_profile") or {})
         self.details_panel.apply(groups, profile, adapter.profile_summary(profile))
-        try:
+        facts: dict = {}
+        with render_guard.protect(self.details_panel, "details-facts") as facts_guard:
             facts = adapter.run_facts(self._state)
-        except Exception:  # noqa: BLE001 - 用量/理解读不出只是少两张卡
-            facts = {}
+        if not details_guard.failed and not facts_guard.failed:
+            self._details_key = key
         self.details_panel.apply_run_facts(facts)
 
     def _render_activity(self) -> None:
@@ -5587,12 +5585,12 @@ class WorkbenchView(QWidget):
             return
         rows = (self._models.get("activity")
                 if self._models.get("activity_signature") == revision else None)
-        if rows is None:
-            try:
+        with render_guard.protect(self.activity_panel, "activity") as guard:
+            if rows is None:
                 rows = adapter.activity_events(self.job_id)
-            except Exception:  # noqa: BLE001 - 活动页坏了不能拖垮翻译页
-                rows = []
-        self.activity_panel.set_rows(rows[-50:], signature=signature)
+        if guard.failed:
+            rows, signature = [], ""
+        self.activity_panel.set_rows((rows or [])[-50:], signature=signature)
 
     def _render_terms(self, *, force: bool = False) -> None:
         key = (self.job_id, self._domain_version("terms"))
@@ -5603,21 +5601,22 @@ class WorkbenchView(QWidget):
         # those counts (the start gate and layout stay current); the counts are
         # filled in when the page is shown (see _tab_changed).
         on_page = force or self.terms_open()
-        if on_page:
-            self._terms_key = key
         view = self._models.get("terms")
-        if view is None:
-            try:
+        with render_guard.protect(
+                self.terms_panel, "terms",
+                remember=(lambda: setattr(self, "_terms_key", key)) if on_page else None,
+        ) as guard:
+            if view is None:
                 view = adapter.glossary_view(self.job_id, self._state,
                                              count_occurrences=False)
-            except Exception:  # noqa: BLE001 - 术语页坏了不能拖垮翻译页
-                view = {}
+        if guard.failed:
+            view = {}
         self._terms_generation += 1
         generation = self._terms_generation
         self.terms_panel.set_pairs(self._state.get('pairs') or [])
         self.terms_panel.apply(self.job_id, view, force=force)
         self._sync_terms_gate(view)
-        if on_page:
+        if on_page and not guard.failed:
             # The worker receives a snapshot of the fields used by the projection.
             snapshot = {key: self._state.get(key) for key in
                         ('glossary', 'auto_terms', 'entity_registry', 'paras',
@@ -5831,16 +5830,17 @@ class WorkbenchView(QWidget):
         key = (self.job_id, self._domain_version("review"))
         if key == self._review_key:
             return
-        self._review_key = key
-        try:
+        view = None
+        with render_guard.protect(
+                self.review_panel, "review",
+                remember=lambda: setattr(self, "_review_key", key)):
             prepared = getattr(self, "_prepared_review", None)
             self._prepared_review = None
             view = (prepared[1] if prepared is not None and prepared[0] is self._state
                     else self._models.get("review"))
             if view is None:
                 view = adapter.review_queue(self.job_id, self._state)
-        except Exception:  # noqa: BLE001 - 审校页坏了不能拖垮翻译页
-            view = {}
+        view = view or {}
         self._review_items = list(view.get("queue_items") or [])
         self._review_items_by_segment = self._index_segment_records(
             item for item in self._review_items if item.get("kind") == "finding")
@@ -5858,13 +5858,13 @@ class WorkbenchView(QWidget):
         就是约 1 s 的卡顿，而这条路径每次打开任务都会走（P2-13）。
         """
         state = self._state if isinstance(self._state, dict) else {}
-        try:
+        with render_guard.protect(self.pdf_panel, "pdf") as pdf:
             self._pdf_ok = adapter.pdf_available(job_id)
-        except Exception:  # noqa: BLE001 - 读不出原文时当作没有原页
+        if pdf.failed:
             self._pdf_ok = False
-        try:
+        with render_guard.protect(self.source_panel, "source") as source:
             self._stream_ok = adapter.source_context_available(job_id, state=state)
-        except Exception:  # noqa: BLE001 - 读不出源文件时当作没有上下文
+        if source.failed:
             self._stream_ok = False
         self._source_available = self._pdf_ok or self._stream_ok
         self.pdf_panel.load(job_id if self._pdf_ok else "")
