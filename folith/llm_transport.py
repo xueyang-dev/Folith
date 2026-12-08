@@ -303,7 +303,7 @@ def is_local_endpoint(url: Any) -> bool:
     This is **not** the Zero-egress Privacy Mode gate. Privacy Mode uses
     :func:`folith.privacy_mode.is_loopback_url`, which allows only literal
     loopback (``localhost``, ``127.0.0.0/8``, ``::1``) on ``http``/``https``.
-    ``http://192.168.1.20:11434`` and ``http://macstudio.local:11434`` are
+    LAN addresses such as ``192.168.1.20:11434`` and ``macstudio.local:11434`` are
     local here and are still blocked while Privacy Mode is on. Do not use
     this function to decide whether traffic may leave the machine.
 
