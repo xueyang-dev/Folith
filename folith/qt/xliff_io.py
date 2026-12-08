@@ -192,8 +192,9 @@ def export_any_file(job_id: str, destination: str) -> dict:
     """#526: export any task as a fresh XLIFF 1.2 file (generated, not original).
 
     Unlike :func:`export_file` this works for DOCX/EPUB/PDF/TXT/MD tasks: it
-    serialises the task's current translation state through ``xliff_writer``.
+    serialises the task's current translation state through
+    ``folith.interop.xliff_writer``.
     """
-    from folith import xliff_writer
+    from folith.interop import xliff_writer
 
     return xliff_writer.export_task(job_id, destination)
