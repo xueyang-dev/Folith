@@ -198,6 +198,111 @@ def test_roundtrip_still_refuses_unmapped_stale_state_qualifier(outputs, tmp_pat
     assert out.read_bytes() == b"keep-existing"
 
 
+SYNTHETIC_XLIFF20 = '''<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0"
+       srcLang="en" trgLang="zh-CN">
+  <file id="one" original="one.docx">
+    <notes><note>file-level note</note></notes>
+    <unit id="locked" translate="no">
+      <segment id="s1"><source>Do not touch</source><target>不要动</target></segment>
+    </unit>
+    <unit id="u">
+      <segment id="s1" state="translated">
+        <source>Visit <ph id="1" dataRef="d1"/> now.</source>
+        <target>访问 <ph id="1" dataRef="d1"/> 现在。</target>
+      </segment>
+      <segment id="s2" state="reviewed"><source>Second.</source><target>第二。</target></segment>
+      <segment id="s3" state="initial"><source>Third.</source></segment>
+      <segment id="s4"><source>Fourth.</source></segment>
+      <segment id="s5"><source>Fifth.</source></segment>
+    </unit>
+  </file>
+  <file id="two" original="two.docx">
+    <skeleton><foo:data xmlns:foo="urn:example:foo">payload</foo:data></skeleton>
+    <unit id="v">
+      <segment id="s1"><source>Other file.</source><target>另一个文件。</target></segment>
+    </unit>
+  </file>
+</xliff>
+'''.encode("utf-8")
+
+
+def test_xliff20_public_import_edit_export_and_reimport(outputs, tmp_path):
+    src_path = tmp_path / "two-files.xlf"
+    src_path.write_bytes(SYNTHETIC_XLIFF20)
+
+    imported = xliff_io.import_file(str(src_path))
+    assert imported["created"] is True
+    assert imported["dialect"] == "xliff20"
+    assert imported["roundtrip"] is True
+    job_id = imported["job_id"]
+    state = core.load_job_state(job_id)
+    assert len(state["pairs"]) == 7
+    assert state["pairs"][0]["readonly"] is True
+    assert xliff_io.can_write_targets(state, job_id) is True
+
+    unchanged = tmp_path / "unchanged.xlf"
+    assert core.export_xliff_task(job_id, unchanged)["changed_count"] == 0
+    assert unchanged.read_bytes() == SYNTHETIC_XLIFF20
+
+    unchanged_write = tmp_path / "unchanged-write.xlf"
+    noop_write = core.export_xliff_task(job_id, unchanged_write, write_targets=True)
+    assert noop_write["changed_count"] == 0
+    assert noop_write["verification"]["ok"] is True
+    assert noop_write["verification"]["unexpected"] == []
+    assert verify_roundtrip_xliff(
+        SYNTHETIC_XLIFF20, unchanged_write.read_bytes())["ok"] is True
+
+    # Five TUs edited; the first keeps its inline placeholder.  The already
+    # reviewed segment is left untouched and the initial one is explicitly
+    # promoted to reviewed in the same export.
+    core.save_translation_edit(job_id, 1, "访问 ⟦1⟧ 现在改。")
+    core.save_translation_edit(job_id, 3, "第三译好了。")
+    core.save_translation_edit(job_id, 4, "第四译好了。")
+    core.save_translation_edit(job_id, 5, "第五译好了。")
+    core.save_translation_edit(job_id, 6, "其他文件译好了。")
+    changed_state = core.load_job_state(job_id)
+    changed_state["pairs"][3]["reviewed"] = True
+    core.save_job_state(job_id, changed_state)
+
+    out = tmp_path / "translated.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["changed_count"] == 5
+    assert result["verification"]["ok"] is True
+    assert result["verification"]["unexpected"] == []
+    out_bytes = out.read_bytes()
+    assert b"<target>\xe4\xb8\x8d\xe8\xa6\x81\xe5\x8a\xa8</target>" in out_bytes
+    assert b"file-level note" in out_bytes and b"payload" in out_bytes
+    assert b'<segment id="s2" state="reviewed">' in out_bytes
+    assert b'<segment id="s3" state="reviewed">' in out_bytes
+
+    reopened = xliff_io.import_file(str(out))
+    re_state = core.load_job_state(reopened["job_id"])
+    assert [pair["xliff_instance_id"] for pair in re_state["pairs"]] == \
+        [pair["xliff_instance_id"] for pair in state["pairs"]]
+    assert [pair["target"] for pair in re_state["pairs"]] == [
+        "不要动", "访问 ⟦1⟧ 现在改。", "第二。",
+        "第三译好了。", "第四译好了。", "第五译好了。", "其他文件译好了。",
+    ]
+    assert re_state["pairs"][0]["readonly"] is True
+    assert re_state["pairs"][1]["reviewed"] is False
+    assert re_state["pairs"][2]["reviewed"] is True
+    assert re_state["pairs"][3]["reviewed"] is True
+    assert re_state["pairs"][4]["reviewed"] is False
+
+
+def test_xliff20_tag_qa_refusal_leaves_destination_untouched(outputs, tmp_path):
+    src_path = tmp_path / "inline.xlf"
+    src_path.write_bytes(SYNTHETIC_XLIFF20)
+    job_id = xliff_io.import_file(str(src_path))["job_id"]
+    core.save_translation_edit(job_id, 1, "没有占位符")
+    out = tmp_path / "keep.xlf"
+    out.write_bytes(b"existing")
+    with pytest.raises(ValueError, match="占位符"):
+        xliff_io.export_file(job_id, str(out), write_targets=True)
+    assert out.read_bytes() == b"existing"
+
+
 @pytest.mark.parametrize(
     "label,tu_attrs,target_attrs,g_attrs,expected_attr",
     [

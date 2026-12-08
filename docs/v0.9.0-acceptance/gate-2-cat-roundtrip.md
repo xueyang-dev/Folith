@@ -42,20 +42,31 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 
 ## XLIFF 2.0
 
-**不支持往返。** 公开入口拒绝，不是「未测所以也许能用」。
+命名空间 `urn:oasis:names:tc:xliff:document:2.0`，`version="2.0"`。**这是受限的自动化往返，不是独立 CAT 工具回读。** 公开入口 `core.import_xliff_task` / `export_xliff_task`（经 `folith.interop.xliff_wireup` 和 `folith.qt.xliff_io`）已接通「导入 → 任务 pairs → 编辑 → 原始格式导出 → 重导入」。只登记本仓库合成夹具实际覆盖的样本；不得写成「支持 XLIFF 2.0」或「已通过 Trados/memoQ」。
 
 ```text
 QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=line -ra \
-  tests/xliff_roundtrip_test.py::test_xliff_20_is_refused_until_the_2_0_slice
+  tests/xliff_roundtrip_test.py tests/xliff_wireup_test.py -k "xliff_20 or xliff20"
 ```
 
-1 passed，0 skipped，0.10s，退出码 0。
+15 passed，0 skipped，0.58s，退出码 0。
 
-用例 `test_xliff_20_is_refused_until_the_2_0_slice` 对一份根为 `urn:oasis:names:tc:xliff:document:2.0`、`version="2.0"`、含 `<unit>/<segment>/<source>` 的文档调用 `extract_xliff_units`，断言抛出 `XliffVersionError`。它**没有**断言异常消息文本。
+未改文件（`write_targets=False`）经公开导出后与输入字节相同。核心层未改往返的 `structural_diff == []`；改译至少 5 个 segment 后，`verify_roundtrip_xliff(...)["unexpected"] == []`，白名单差异只落在 target 子树或 `segment@state`。`translate="no"`（含 file/group/unit 继承）不写入；`notes` / `skeleton` / `originalData` 与未改 unit 原样保留；同一源字节重导入的 `xliff_instance_id` 不变。
 
-实现（`folith/interop/xliff_roundtrip.py`）在确认 2.0 命名空间且 `version` 以 `2.` 开头之后抛出 `XliffVersionError`，消息为「XLIFF 2.0 往返将在 #144 的后续切片提供；当前请使用 XLIFF 1.2。」同函数更早的「不是受支持的 XLIFF」分支把文案写成「Folith 支持 XLIFF 1.2 与 2.0」——那是**错误根元素**的句子，不能当成 2.0 已支持。模块里有 `_extract_20`，全仓库只有定义、没有调用点；它不构成可用的 2.0 导入。
+已覆盖的安全边界：
 
-因此：没有未修改往返，没有改译往返，没有重开，没有结构 diff。对外不得写「支持 XLIFF 2.0」。
+- 多 `<file>`、单 `<unit>` 多 `<segment>` 都有对位；`file@id` 是身份的一部分。
+- inline `ph` / `cp` / `pc` / `sc/ec` / `sm/em` 用编号占位符；target 代码按 `id`/`startRef` 绑定回源代码，缺占位符按 Tag QA 拒绝。
+- target 含 XML 注释/处理指令时未改往返保留，编辑或清空显式拒绝（与 1.2 同一规则）。
+- 显式拒绝：`<file>` 缺 `id` 或 id 重复、`<ignorable>`、未知容器命名空间、`segment@state` 不在 `initial/translated/reviewed/final`、编辑带 `subState` 或其他未映射状态属性的 segment、`ec/em` 的 `startRef` 找不到开始标记、以及 `version` 不是字面 `2.0` 的 2.x 文件。
+- 失败在写目标文件前发生；公开导出的临时文件 + replace 保证已有目标字节不被半写覆盖。
+
+未验范围（不能冒领）：
+
+- **没有官方 XLIFF 2.0 XSD 校验**，只有 XML 解析、结构 diff 和针对本仓库合成夹具的断言。
+- **没有 Trados Studio / memoQ / 其他 CAT 工具回读**；也没有真实 2.0 语料。
+- **没有 macOS/Windows 双平台原生界面实机验收**；只有 offscreen 的公开入口与格式显示测试。
+- 2.0 的 CAT 专有扩展、`<ignorable>`、2.x 其他版本、`.mqxlz` 等仍未纳入。
 
 ## SDLXLIFF
 
@@ -120,6 +131,6 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 | 格式 | 未修改往返 | 改译往返 | 重开 | 结构校验 | 实机客户端 |
 | --- | --- | --- | --- | --- | --- |
 | XLIFF 1.2 | 有（原样导出不新增 XSD 错误；不写译文时字节相同） | 有（点名用例） | 有（同一 `source.bin` 再导入保留 `Salut`） | 有（strict/transitional，条件是不新增错误） | 未做 |
-| XLIFF 2.0 | 无，入口拒绝 | 无 | 无 | 无 | 未做 |
+| XLIFF 2.0 | 有（合成夹具；公开入口不写译文时字节相同） | 有（≥5 segment，仅 target 与 `segment@state`） | 有（同源字节重导入身份稳定） | 有（结构 diff 白名单；**无官方 XSD**） | **未在 Trados/memoQ 等 CAT 回读** |
 | SDLXLIFF | 有（四份 Apache-2.0 样本 `diff_count == 0`） | 有（Slice B，白名单内） | 有自动化任务路径；无 Trados | 有（未改 diff 为空；审计钉住样本结构） | **未在 Trados Studio 回读** |
 | MQXLIFF | 有（MIT 样本 Slice A） | 有（Slice B；界面导出等于内核） | 有自动化；无 memoQ | 有（未改 diff；审计钉住样本结构） | **未在 memoQ 回读** |

@@ -88,6 +88,8 @@ def can_write_targets(state: dict | None, job_id: str | None = None) -> bool:
     dialect = meta.get("dialect", "")
     if dialect == "xliff12":
         return True
+    if dialect == "xliff20":
+        return confirmed_roundtrip(state, job_id)
     if dialect not in {"sdlxliff", "mqxliff"}:
         return False
     return confirmed_roundtrip(state, job_id)
