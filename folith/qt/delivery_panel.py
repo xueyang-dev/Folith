@@ -1272,8 +1272,8 @@ class _Header(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["md"])
-        # #521：与准备页「交付内容」共用同一条摘要组件（方案 + 文件数），
-        # 收起状态下也能一眼看到有多少成果；chevron 由交付页自己不需要，关掉。
+        # #521 / #759：与准备页共用同一条摘要组件，只显示文件统计（不再有交付方案名）。
+        # chevron 由交付页自己不需要，关掉。
         self.summary_row = DeliverySummaryRow(self, chevron=False)
 
         identity = QHBoxLayout()
@@ -1415,10 +1415,7 @@ class _Header(QWidget):
                 i18n.tr('交付于 {v0}', v0=model.frozen_at)
                 if model.frozen_at else i18n.tr('交付时间未知'))
         self.meta_row.setVisible(frozen)
-        self.summary_row.set_summary(
-            i18n.tr('已冻结 v{v0}', v0=version) if frozen and version is not None
-            else i18n.tr('交付内容'),
-            count_label(model.file_count))
+        self.summary_row.set_detail(count_label(model.file_count))
         self.summary_row.setVisible(bool(model.file_count))
         self.set_frozen_actions(frozen)
 
