@@ -131,7 +131,6 @@ class DeliverySelector(QWidget):
         self._show_summary = bool(show_summary)
         self.summary_row = summary_row
         self.summary_row.chevron.hide()
-        self.summary_row.preset.hide()
         self.buttons: dict[str, style.CheckBox] = {}
         self.cells: dict[tuple[str, str], _Cell] = {}
         self.format_headers: dict[str, QLabel] = {}
@@ -281,13 +280,9 @@ class DeliverySelector(QWidget):
 
     # ------------------------------------------------------------------- state
     def load(self, config: Mapping[str, Any], *, unavailable: dict[str, str],
-             locked: dict[str, str] | None = None, preset: str | None = None,
+             locked: dict[str, str] | None = None,
              source: dict | None = None) -> None:
-        """Load a saved config; ``source`` says which source formats exist.
-
-        ``preset`` is accepted for the old call sites and ignored: #759 removed
-        preset selection from the UI.
-        """
+        """Load a saved config; ``source`` says which source formats exist."""
         self._unavailable = dict(unavailable or {})
         self._locked = dict(locked or {})
         if source:

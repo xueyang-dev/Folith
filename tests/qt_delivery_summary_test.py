@@ -31,17 +31,24 @@ def test_both_stages_use_the_shared_component():
     assert "self.summary_row" in delivery
 
 
-def test_summary_shows_preset_and_file_facts(qapp):
+def test_summary_shows_only_the_file_facts(qapp):
+    """#759 / H-5: the row is a file breakdown, not a hidden preset label."""
+    import inspect
+
+    from folith.qt.delivery_selector import DeliverySelector
     from folith.qt.delivery_summary import DeliverySummaryRow
 
     row = DeliverySummaryRow()
-    row.set_summary("标准交付", "3 个文件 · DOCX ×2 · XLSX ×1")
-    assert row.preset.text() == "标准交付"
-    assert "3 个文件" in row.detail.text()
-    assert "标准交付" in row.toolTip() and "3 个文件" in row.toolTip()
+    assert not hasattr(row, "preset")
+    assert not hasattr(row, "set_summary")
+    detail = "3 个文件 · DOCX ×2 · XLSX ×1"
+    row.set_detail(detail)
+    assert row.detail.text() == detail
+    assert row.toolTip() == detail
     assert row.accessibleName() == row.toolTip()
     row.expand(True)
     assert not row.chevron.isHidden()
+    assert "preset" not in inspect.signature(DeliverySelector.load).parameters
 
 
 def test_setup_panel_owns_a_summary_row(qapp):
@@ -75,6 +82,7 @@ def test_the_delivery_section_has_no_preset_control(qapp):
     panel.load({"filename": "sample.docx", "is_docx": True})
     assert not hasattr(panel, "delivery_seg")
     assert not hasattr(panel.delivery_selector, "presets")
+    assert not hasattr(panel.delivery_summary_row, "preset")
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
