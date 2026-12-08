@@ -1222,6 +1222,7 @@ QComboBox QAbstractItemView {{
 /* 全局基础规则给每个 QWidget 都刷了页面底色，会漏进子控件：复选框/单选框的
    **文字区域**因此被刷上一道灰条。这里显式透明，行为与 QLabel 一致。 */
 QCheckBox {{ background: transparent; spacing: {sp['sm']}px; color: {t['text-secondary']}; }}
+QCheckBox[iconOnly="true"] {{ spacing: 0px; padding: 0px; }}
 QCheckBox:hover {{ color: {t['text-primary']}; }}
 QCheckBox::indicator {{
     width: 16px; height: 16px;
@@ -1231,6 +1232,10 @@ QCheckBox::indicator {{
 }}
 QCheckBox::indicator:hover {{ border-color: {t['accent']}; }}
 QCheckBox::indicator:checked {{ background: {t['accent-fill']}; border-color: {t['accent-fill']}; }}
+QCheckBox::indicator:disabled {{
+    border-color: {t['border-subtle']};
+    background: {t['bg-surface-sunken']};
+}}
 QRadioButton {{ background: transparent; spacing: {sp['sm']}px; color: {t['text-secondary']}; }}
 QRadioButton:hover {{ color: {t['text-primary']}; }}
 QRadioButton::indicator {{
@@ -2546,6 +2551,18 @@ class StatusBar(QStatusBar):
 
 class CheckBox(QCheckBox):
     """复选框：QSS 画不出勾，这里在 indicator 上补一个对勾（否则只是个蓝方块）。"""
+
+    def sizeHint(self):  # noqa: N802 - Qt 命名
+        if self.property("iconOnly") and not self.text():
+            from PySide6.QtWidgets import QStyle, QStyleOptionButton
+
+            option = QStyleOptionButton()
+            option.initFrom(self)
+            rect = self.style().subElementRect(
+                QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+            if rect.isValid() and rect.width() > 0 and rect.height() > 0:
+                return rect.size()
+        return super().sizeHint()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)

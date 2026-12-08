@@ -518,7 +518,7 @@ class TaskSetupPanel(QWidget):
         self.subtitle_label.setVisible(False)
 
         options = self._build_context_card()
-        # ① 必须：原文语言 → 目标语言（这一页仅有的两个大号控件）。
+        # ① 核心决定（常驻展开、零折叠）：原文语言 → 目标语言
         # 原文语言默认"自动识别"；智能画像识别出来后先填上，用户看到不对再改。
         # F18：下拉统一 13px（正文号）。这里原来是 #primaryCombo（17px + 40px 高），
         # 紧挨着的「归入项目」却是 13px——同一屏两种字号，读起来像两张表单拼在一起。
@@ -547,25 +547,14 @@ class TaskSetupPanel(QWidget):
         languages.addWidget(self.source_hint, 2, 0, 1, 2)
         languages.setColumnStretch(0, 1)
         languages.setColumnStretch(1, 1)
-        # ② 原文结构（#27，只读）：里面写了什么——本地解析的章节/页/段落分组
-        #    与原文预览，未调用模型；摘要行收起时也把答案说出来。区块里带
-        #    「翻译范围…」按钮（#28）：开始前排除不打算付费翻译的章节。
-        self.source_section = SourceOutlineSection()
-        self.source_section.scopeRequested.connect(self.scopeRequested.emit)
-        column.addWidget(self.source_section)
-        # ③ 常用：翻译模式（一条分段轨道 + 一句话说明）
+        # ② 核心决定：翻译模式（快速 / 标准 / 精细，展示工作流与预估成本）
         column.addWidget(self._build_strategy_card())
-        # ④ 可以不管：项目 / 术语库 / 风格 / 文档读取 / 高级设置
+        # ③ 核心决定：交付内容（#836 常驻展开顶层卡片，不再藏进二级折叠菜单）
+        self.delivery_card = self._build_delivery_section()
+        column.addWidget(self.delivery_card)
+        # ④ 次级上下文与技术设置：项目 / 术语库 / 翻译风格 / 原文结构 / 文档识别 / 高级设置
         options.add_row(self.advanced_section)
         column.addWidget(options)
-        # ⑤ 交付文件：一行摘要，点开才是文件清单（翻译完成后也能在「交付」补生成）
-        self.delivery_section = DisclosureSection(i18n.tr('交付内容'), icon="package")
-        self.delivery_section.body_layout.setContentsMargins(
-            theme_module.SPACE["sm"], 0, theme_module.SPACE["sm"], theme_module.SPACE["sm"])
-        self.delivery_section.body_layout.addWidget(self._build_delivery_card())
-        delivery_group = SettingsGroup()
-        delivery_group.add_row(self.delivery_section)
-        column.addWidget(delivery_group)
         column.addStretch(1)
 
         # 滚动区：内容比窗口高时自己滚，不把窗口顶出屏幕。
@@ -638,6 +627,11 @@ class TaskSetupPanel(QWidget):
         group.add_row(_icon_row("folder", i18n.tr('归入项目'), self._build_project_row()))
         group.add_row(self._build_glossary_row())
         group.add_row(self._build_style_card())
+        # 原文结构（#27，只读）+ 译前范围入口（#28）：作为文档上下文并入次级设置分组，
+        # 不再夹在语言与翻译模式之间打断核心决策流（#836）。
+        self.source_section = SourceOutlineSection()
+        self.source_section.scopeRequested.connect(self.scopeRequested.emit)
+        group.add_row(self.source_section)
         self.doc_section = self._build_document_section()
         group.add_row(self.doc_section)
         self.options_group = group
@@ -1207,6 +1201,35 @@ class TaskSetupPanel(QWidget):
             self.style_box.setCurrentIndex(index)
             self._apply_style_preset(style_id)
             self.style_section.button.setChecked(True)
+
+    def _build_delivery_section(self) -> QWidget:
+        """「交付内容」常驻展开顶层卡片（#836）：不再藏在二级折叠菜单里。"""
+        card = style_module.Surface(object_name="settingsGroup")
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(0, 2, 0, 2)
+        outer.setSpacing(0)
+
+        header = QWidget(card)
+        header_row = QHBoxLayout(header)
+        header_row.setContentsMargins(12, 8, 12, 8)
+        header_row.setSpacing(12)
+        header_row.addWidget(icons.IconLabel("package", 16, "text-muted"),
+                             0, Qt.AlignmentFlag.AlignVCenter)
+        title = QLabel(i18n.tr('交付内容'), header)
+        title.setObjectName("rowTitle")
+        header_row.addWidget(title)
+        header_row.addStretch(1)
+        outer.addWidget(header)
+        outer.addWidget(_hairline())
+
+        body_host = QWidget(card)
+        body_layout = QVBoxLayout(body_host)
+        body_layout.setContentsMargins(12, 10, 12, 12)
+        body_layout.setSpacing(theme_module.SPACE["sm"])
+        body_layout.addWidget(self._build_delivery_card())
+        outer.addWidget(body_host)
+        self.delivery_title_label = title
+        return card
 
     def _build_delivery_card(self) -> QWidget:
         card = QWidget()
@@ -1886,10 +1909,9 @@ class TaskSetupPanel(QWidget):
         count = self.delivery_selector.file_summary(formats=False)
         detail = self.delivery_selector.file_summary()
         self.delivery_summary.setText(detail)
-        # #759: exactly one summary line — the bottom action bar owns it.
-        self.delivery_section.set_summary("")
-        self.delivery_section.summary_label.setToolTip(detail)
-        self.delivery_section.button.setAccessibleName(detail)
+        # #836: delivery is an always-expanded top-level card; its accessible name
+        # carries the live summary while the bottom fixed bar stays the only visible count.
+        self.delivery_card.setAccessibleName(f"{i18n.tr('交付内容')} · {detail}")
         # #759/CX-94: the bottom fixed bar is the only place the file count is
         # shown; the left "before translation" overview keeps its other facts.
         self.overview.outputs_label.setText("")

@@ -310,10 +310,12 @@ def test_setup_panel_hosts_the_structure_section(data_env, qt_app, monkeypatch):
     monkeypatch.setattr(setup_panel_module.SourceOutlineSection, "load",
                         lambda self, *args, **kwargs: None)
     panel, job_id, view = _setup_panel(data_env, qt_app)
-    # 区块在语言选择之后、翻译模式之前（先看内容，再做决定）：按面板内纵坐标比。
-    source_y = panel.source_section.mapTo(panel, QPoint(0, 0)).y()
+    # #836: 核心决定（语言 → 翻译模式 → 常驻展开的交付内容）排在上方，
+    # 「原文结构」归入其下的次级设置分组，不打断首屏核心设置。
     mode_y = panel.mode_selector.mapTo(panel, QPoint(0, 0)).y()
-    assert 0 < source_y < mode_y
+    delivery_y = panel.delivery_card.mapTo(panel, QPoint(0, 0)).y()
+    source_y = panel.source_section.mapTo(panel, QPoint(0, 0)).y()
+    assert 0 < mode_y < delivery_y < source_y
     assert panel.source_section.section.title_label.text() == "原文结构"
 
 

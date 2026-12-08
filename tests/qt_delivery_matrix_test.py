@@ -258,3 +258,98 @@ def test_only_the_bottom_bar_shows_the_file_count(qapp):
     finally:
         panel.close()
         panel.deleteLater()
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "de", "ar"])
+def test_matrix_cells_center_under_format_headers(qapp, lang):
+    """#836: checkboxes and unavailable labels align dead-center under DOCX/PDF/EPUB."""
+    from PySide6.QtCore import Qt
+
+    from folith.application import task_setup
+    from folith.qt import i18n
+
+    previous_lang = i18n.language()
+    previous_dir = qapp.layoutDirection()
+    i18n.set_language(lang)
+    qapp.setLayoutDirection(
+        Qt.LayoutDirection.RightToLeft if lang == "ar" else Qt.LayoutDirection.LeftToRight)
+    panel = _panel(qapp, filename="book.epub", is_pdf=False, is_docx=False,
+                   delivery=task_setup.default_new_task_delivery())
+    try:
+        panel.resize(1160, 820)
+        panel.show()
+        qapp.processEvents()
+        sel = panel.delivery_selector
+        for fmt, header in sel.format_headers.items():
+            header_x = header.mapTo(sel, header.rect().center()).x()
+            for (content, cell_fmt), cell in sel.cells.items():
+                if cell_fmt != fmt:
+                    continue
+                target = (cell.check if (cell.check is not None and cell.check.isVisible())
+                          else cell.reason)
+                assert target.isVisible(), (lang, content, fmt)
+                target_x = target.mapTo(sel, target.rect().center()).x()
+                assert abs(header_x - target_x) <= 1, (
+                    lang, content, fmt, header_x, target_x)
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qapp.setLayoutDirection(previous_dir)
+        i18n.set_language(previous_lang)
+
+
+@pytest.mark.parametrize("lang", ["en", "de", "fr", "es", "ru", "ar"])
+def test_asset_chips_put_checkbox_before_badge_and_localize_every_label(qapp, lang):
+    """#836: checkbox + translated label precedes format badge; no Chinese leaks."""
+    import re
+
+    from PySide6.QtWidgets import QCheckBox, QLabel
+
+    from folith.qt import i18n
+
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    previous_lang = i18n.language()
+    i18n.set_language(lang)
+    panel = _panel(qapp)
+    try:
+        sel = panel.delivery_selector
+        for key in ("deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl"):
+            chip = sel._asset_chips[key]
+            first = chip.layout().itemAt(0).widget()
+            second = chip.layout().itemAt(1).widget()
+            assert isinstance(first, QCheckBox), (lang, key)
+            assert isinstance(second, QLabel) and second.objectName() == "formatBadge", (
+                lang, key)
+            assert first.text() and not cjk.search(first.text()), (lang, key, first.text())
+    finally:
+        panel.deleteLater()
+        i18n.set_language(previous_lang)
+
+
+def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qapp):
+    """#836: delivery is no longer in a secondary dropdown and sits above optional settings."""
+    from PySide6.QtCore import QPoint
+
+    from folith.application import task_setup
+
+    panel = _panel(qapp, delivery=task_setup.default_new_task_delivery())
+    try:
+        panel.resize(1160, 820)
+        panel.show()
+        qapp.processEvents()
+        assert not hasattr(panel, "delivery_section")
+        assert panel.delivery_card.isVisible()
+        assert panel.delivery_selector.isVisible()
+        assert panel.delivery_selector.groups["translation_items"].isVisible()
+        assert panel.delivery_selector.groups["asset_items"].isVisible()
+
+        y_of = lambda w: w.mapTo(panel.body, QPoint(0, 0)).y()
+        assert y_of(panel.source_box) < y_of(panel.mode_selector)
+        assert y_of(panel.mode_selector) < y_of(panel.delivery_card)
+        assert y_of(panel.delivery_card) < y_of(panel.options_group)
+        assert y_of(panel.options_group) < y_of(panel.source_section)
+        assert y_of(panel.source_section) < y_of(panel.doc_section)
+        assert y_of(panel.doc_section) < y_of(panel.advanced_section)
+    finally:
+        panel.close()
+        panel.deleteLater()

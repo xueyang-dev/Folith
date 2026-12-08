@@ -405,9 +405,7 @@ def test_research_products_only_appear_for_a_research_strategy(data_env, qt_app)
     panel.show()
     qt_app.processEvents()
 
-    # 研究产物在「交付内容」里（默认收起），展开后再看它出不出现。
-    panel.delivery_section.button.setChecked(True)
-    qt_app.processEvents()
+    # #836: 「交付内容」常驻展开，直接观察研究产物是否随策略显隐。
     assert panel.research_group.isVisible() is False
     panel.mode_selector.set_value("学术增强")
     panel._on_strategy_preset("学术增强")
@@ -804,8 +802,7 @@ def test_every_section_expanded_still_fits_the_narrowest_window(data_env, qt_app
         for key in panel.mode_selector.options():
             button = panel.mode_selector.button(key)
             assert button.width() >= button.minimumWidth(), key
-        panel.delivery_section.button.setChecked(True)
-        qt_app.processEvents()
+        assert panel.delivery_card.isVisible()
         assert panel.scroll.horizontalScrollBar().maximum() == 0
         assert panel.translation_group.width() == panel.asset_group.width()
         for chip in panel.delivery_selector.buttons.values():
@@ -1451,6 +1448,7 @@ def test_a_translated_display_name_is_never_used_as_a_value(
             "自动判断": "Auto detect"}
     monkeypatch.setattr(i18n, "_catalog",
                         lambda kind, code: dict(fake) if kind == "qt" else {})
+    monkeypatch.setattr(i18n, "_PLACEHOLDER_ORDER_CACHE", {})
     i18n.set_language("en")
     try:
         job_id = _new_task(data_env)
@@ -1464,9 +1462,11 @@ def test_a_translated_display_name_is_never_used_as_a_value(
             # 显示名确实换成了译文……
             assert panel.mode_selector.button("学术增强")._title.text() == "Fine"
             assert panel.batch_seg.button("快速").text() == "Throughput"
-            # #759: matrix row labels follow the interface language…
+            # #759/#836: asset chips put the checkbox + translated label first, badge second.
             assert panel.delivery_selector._asset_chips["deliver_terms_xlsx"] \
-                .layout().itemAt(1).widget().text() == "Glossary"
+                .layout().itemAt(0).widget().text() == "Glossary"
+            assert panel.delivery_selector._asset_chips["deliver_terms_xlsx"] \
+                .layout().itemAt(1).widget().text() == "XLSX"
             assert panel.ocr_backend_box.itemText(0) == "Vision (VLM, default)"
 
             # ……而取值一个都没动。
