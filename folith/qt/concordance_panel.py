@@ -334,22 +334,27 @@ class ConcordancePanel(QWidget):
         self.search_button.setEnabled(True)
         # Accept a bare list too (older callers / tests): then the shown count is
         # all the caller knows about.
+        warnings: list[str] = []
         if isinstance(report, concordance.ConcordanceReport):
             items, total = report.items, report.total
+            warnings = [str(item).strip() for item in report.warnings if str(item).strip()]
         else:
             items, total = list(report), len(report)
         self._items = list(items)
         self._total = int(total)
         shown = min(self._total, len(self._items), RENDER_LIMIT)
         if not self._total:
-            self.status_label.setText(
-                i18n.tr('未找到与「{v0}」相关的双语语料', v0=query))
+            text = i18n.tr('未找到与「{v0}」相关的双语语料', v0=query)
         elif self._total > shown:
-            self.status_label.setText(
-                i18n.tr('找到 {v0} 条匹配结果（显示前 {v1} 条）',
-                        v0=self._total, v1=shown))
+            text = i18n.tr('找到 {v0} 条匹配结果（显示前 {v1} 条）',
+                           v0=self._total, v1=shown)
         else:
-            self.status_label.setText(i18n.tr('找到 {v0} 条匹配结果', v0=self._total))
+            text = i18n.tr('找到 {v0} 条匹配结果', v0=self._total)
+        # Engine warning text, not a new catalog key: a corrupt TM must stay
+        # visible on the status line without touching locale files.
+        if warnings:
+            text = f"{text} {' '.join(warnings)}"
+        self.status_label.setText(text)
         self._render_results(self._items)
 
     def _on_search_error(self, message: str) -> None:

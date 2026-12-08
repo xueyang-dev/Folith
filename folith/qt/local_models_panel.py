@@ -15,18 +15,24 @@ _PREF_LM_STUDIO_PORT = "localModels/lmStudioPort"
 
 
 def _saved_port(key: str, default: int) -> int:
+    """Read a saved port. An unreadable store falls back to *default*.
+
+    Only ``OSError`` is a settings-store failure (the directory cannot be
+    created). Tests supply a real ``QSettings``; programming errors propagate.
+    """
     try:
         raw = preferences.settings().value(key, default)
-    except Exception:  # noqa: BLE001 - settings unavailable in isolated tests
+    except OSError:
         raw = default
     return local_models.validate_port(raw, default)
 
 
 def _store_port(key: str, port: int) -> None:
+    """Persist a port. Disk failures are best-effort; other errors propagate."""
     try:
         preferences.settings().setValue(key, int(port))
-    except Exception:  # noqa: BLE001 - best-effort preference persistence
-        pass
+    except OSError:
+        return
 
 
 def _thinking_badge_text(thinking: str) -> str:

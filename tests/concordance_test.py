@@ -15,6 +15,7 @@ full hit set.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any, Dict
@@ -508,3 +509,133 @@ def test_the_idle_hint_after_an_invalidated_search_is_translated():
     finally:
         panel.deleteLater()
         i18n.set_language(previous_language)
+
+
+def _pair_state() -> Dict[str, Any]:
+    return {
+        "job_id": "job-warn",
+        "target_lang": "zh-CN",
+        "pairs": [{
+            "source": "Quantum error correction",
+            "target": "量子纠错",
+            "reviewed": True,
+        }],
+    }
+
+
+def test_corrupt_tm_file_is_a_visible_warning_and_search_continues(monkeypatch, tmp_path, app):
+    """A damaged memory file must not look like an empty project TM."""
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "translation_memory.json").write_bytes(b"{not json")
+    report = engine.search_concordance_report("quantum", state=_pair_state())
+    assert report.warnings, "损坏的 TM 必须出现在报告 warnings 里"
+    assert engine.TM_UNREADABLE_WARNING in report.warnings[0]
+    assert "translation_memory.json" in report.warnings[0]
+    assert report.total == 1, "任务句对仍应可检索"
+    assert report.items[0].origin_type == "task_pair"
+
+    panel = ConcordancePanel()
+    panel._on_search_done(report, "quantum")
+    assert engine.TM_UNREADABLE_WARNING in panel.status_label.text()
+    assert "1" in panel.status_label.text()
+    panel.deleteLater()
+
+
+@pytest.mark.parametrize("payload", [b"[]", b"\xff", b""])
+def test_unreadable_tm_shapes_warn_instead_of_raising(monkeypatch, tmp_path, payload):
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "translation_memory.json").write_bytes(payload)
+    report = engine.search_concordance_report("quantum", state=_pair_state())
+    assert report.warnings and engine.TM_UNREADABLE_WARNING in report.warnings[0]
+    assert report.total == 1
+
+
+def test_missing_or_caller_supplied_tm_does_not_warn(monkeypatch, tmp_path):
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    missing = engine.search_concordance_report("quantum", state=_pair_state())
+    assert missing.warnings == []
+    assert missing.total == 1
+
+    (tmp_path / "translation_memory.json").write_bytes(b"{not json")
+    supplied = engine.search_concordance_report(
+        "quantum", tm={}, state=_pair_state())
+    assert supplied.warnings == []
+
+
+def test_readable_tm_file_is_searched_without_a_warning(monkeypatch, tmp_path):
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    memory: Dict[str, Any] = {}
+    core.tm_put(memory, "Quantum memory entry", "量子记忆", "zh-CN")
+    (tmp_path / "translation_memory.json").write_text(
+        json.dumps(memory), encoding="utf-8")
+    report = engine.search_concordance_report(
+        "quantum memory", state={"target_lang": "zh-CN"})
+    assert report.warnings == []
+    assert report.total == 1
+    assert report.items[0].origin_type == "tm_reviewed"
+
+
+def test_unexpected_tm_errors_propagate(monkeypatch, tmp_path):
+    """RuntimeError is a programming error and must not be swallowed."""
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "translation_memory.json").write_text("{}", encoding="utf-8")
+
+    def boom_load(project_id=None):
+        raise RuntimeError("tm loader bug")
+
+    monkeypatch.setattr(core, "load_tm", boom_load)
+    with pytest.raises(RuntimeError, match="tm loader bug"):
+        engine.search_concordance_report("quantum", state={"target_lang": "en"})
+
+    from folith.engine import tm_store
+
+    def boom_project(state):
+        raise RuntimeError("project id bug")
+
+    real_project = tm_store.tm_project_id
+    monkeypatch.setattr(tm_store, "tm_project_id", boom_project)
+    with pytest.raises(RuntimeError, match="project id bug"):
+        engine.search_concordance_report("quantum", state={"target_lang": "en"})
+    monkeypatch.setattr(tm_store, "tm_project_id", real_project)
+
+    def boom_lang(state, fallback=None):
+        raise RuntimeError("lang bug")
+
+    monkeypatch.setattr(tm_store, "state_target_lang", boom_lang)
+    with pytest.raises(RuntimeError, match="lang bug"):
+        engine.search_concordance_report("quantum", state={"project_id": "kept-id"})
+
+
+def test_resolve_shape_errors_fall_back_to_state_fields(monkeypatch, tmp_path):
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+
+    def bad_project(state):
+        raise ValueError("bad project shape")
+
+    def bad_lang(state, fallback=None):
+        raise TypeError("bad language shape")
+
+    monkeypatch.setattr("folith.engine.tm_store.tm_project_id", bad_project)
+    monkeypatch.setattr("folith.engine.tm_store.state_target_lang", bad_lang)
+    report = engine.search_concordance_report("quantum", state=_pair_state())
+    assert report.total == 1
+    assert report.warnings == []
+
+
+def test_concordance_does_not_swallow_exception():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "folith" / "concordance.py").read_text(
+        encoding="utf-8")
+    assert "except Exception" not in text
