@@ -1361,8 +1361,14 @@ def _resolve_state_units(source_bytes: bytes,
         if str(pair.get("source") or "").replace("\n", " ") != unit.source.replace("\n", " "):
             raise XliffRoundtripError(f"单元 '{unit.instance_id}' 的源文已变化，无法安全写回。")
         unit.target = str(pair.get("target") or "")
-        unit.state["promote_reviewed"] = bool(
-            pair.get("reviewed") or pair.get("human_accepted")) and not unit.reviewed
+        confirmed = bool(pair.get("reviewed") or pair.get("human_accepted"))
+        # 2.0 的 reviewed/final 在改译后可以被人工重新确认；不能再要求
+        # “文件原本未审”，否则重新确认会被 _revoke_reviewed 覆盖回 translated。
+        # 1.2 与方言保持原有的“只对未审单元做提升”语义。
+        unit.state["promote_reviewed"] = (
+            confirmed if manifest["xliff_version"] == "2.0"
+            else confirmed and not unit.reviewed
+        )
     return units, manifest
 
 
@@ -1426,7 +1432,13 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         file_target = str(unit.state.get("file_target") or "")
         edited = desired != file_target
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
-        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        confirm = bool(unit.state.get("promote_reviewed"))
+        # 2.0 允许改译后重新确认 reviewed/final；未改的已审单元不因导入时的
+        # pair.reviewed 被计为 promote。1.2 与方言保持原判定。
+        promote = (
+            bool(confirm and (edited or not orig_reviewed))
+            if ns == NS20 else bool(not orig_reviewed and confirm)
+        )
         if edited or promote:
             if sdl_mode:
                 _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
@@ -1470,7 +1482,11 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
                                target_mrks=target_mrks)
             modified += 1
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
-        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        confirm = bool(unit.state.get("promote_reviewed"))
+        promote = (
+            bool(confirm and (edited or not orig_reviewed))
+            if ns == NS20 else bool(not orig_reviewed and confirm)
+        )
         if sdl_mode:
             orig_conf = str(unit.state.get("sdl_conf") or "")
             if _sdl.update_sdl_seg_conf(
@@ -1941,7 +1957,10 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
         if a.get(attr) != b.get(attr):
             attr_inside = (
                 child_inside
-                or (attr in ("approved", "state") and local in ("trans-unit", "segment"))
+                or (attr == "approved" and local == "trans-unit"
+                    and _ns_of(a.tag) == NS12)
+                or (attr == "state" and local == "segment"
+                    and _ns_of(a.tag) == NS20)
                 or (attr == "conf" and local == "seg" and _ns_of(a.tag) == _sdl.SDL_NS)
                 or (
                     attr in (f"{{{_mq.MQ_NS}}}status", f"{{{_mq.MQ_NS}}}segmentproofread")

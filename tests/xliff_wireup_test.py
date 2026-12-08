@@ -332,3 +332,60 @@ def test_roundtrip_refuses_namespaced_or_nested_stale_status_attrs(
     with pytest.raises(ValueError, match=expected_attr):
         xliff_io.export_file(job_id, str(out), write_targets=True)
     assert out.read_bytes() == b"keep-existing"
+
+
+XLIFF20_REVIEW = '''<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0"
+       srcLang="en" trgLang="fr">
+  <file id="review" original="review.txt">
+    <unit id="u">
+      <segment id="s1" state="reviewed"><source>One.</source><target>Un.</target></segment>
+      <segment id="s2" state="reviewed"><source>Two.</source><target>Deux.</target></segment>
+      <segment id="s3" state="final"><source>Three.</source><target>Trois.</target></segment>
+      <segment id="s4" state="final"><source>Four.</source><target>Quatre.</target></segment>
+    </unit>
+  </file>
+</xliff>
+'''.encode("utf-8")
+
+
+def test_xliff20_public_re_review_keeps_reviewed_and_controls_revert(outputs, tmp_path):
+    source = tmp_path / "review.xlf"
+    source.write_bytes(XLIFF20_REVIEW)
+    job_id = xliff_io.import_file(str(source))["job_id"]
+
+    core.save_translation_edit(job_id, 0, "Une.")
+    core.save_translation_edit(job_id, 1, "Deux modifiés.")
+    core.save_translation_edit(job_id, 3, "Quatre modifiés.")
+
+    def confirm(saved):
+        pair = saved["pairs"][0]
+        pair.update(reviewed=True, human_accepted=True,
+                    review_status="reviewed_human",
+                    accepted_target=pair["target"])
+    core.mutate_job_state(job_id, confirm)
+
+    out = tmp_path / "review-out.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["changed_count"] == 3
+    assert result["verification"]["ok"] is True
+    assert result["verification"]["unexpected"] == []
+
+    from lxml import etree
+
+    ns = "{urn:oasis:names:tc:xliff:document:2.0}"
+    root = etree.fromstring(out.read_bytes())
+    states = {
+        segment.findtext(ns + "source"): segment.get("state") or "initial"
+        for segment in root.iter(ns + "segment")
+    }
+    assert states == {
+        "One.": "reviewed",      # edited then explicitly re-confirmed
+        "Two.": "translated",    # edited control: confirmation was cleared
+        "Three.": "final",       # untouched final keeps its file value
+        "Four.": "translated",   # edited final without re-confirmation
+    }
+
+    reopened = xliff_io.import_file(str(out))
+    re_pairs = core.load_job_state(reopened["job_id"])["pairs"]
+    assert [pair["reviewed"] for pair in re_pairs] == [True, False, True, False]
