@@ -3195,7 +3195,7 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 
 def check_translation_batch(sources, targets, glossary, target_lang,
-                            section_profile=None):
+                            section_profile=None, document_profile=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。"""
     findings = []
     # Phase 8 §9：术语表的 normalize + 已编译视图在批次内只派生一次。以前
@@ -3203,6 +3203,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     # 一批 4 段就是 4 次 O(G) 归一化 + 4 轮全表术语扫描。这里显式预派生（同内容同
     # revision 会命中已编译视图缓存），结果与逐段自行派生完全一致。
     normalized_glossary = normalize_glossary(glossary)
+    from folith.engine import quality_tuning as _qt
     from folith.terminology import compiled_glossary as _compiled_glossary
     glossary_matcher = _compiled_glossary(normalized_glossary)
     english_target = is_english_language(target_lang)
@@ -3319,37 +3320,18 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                 "把残留的原文文字翻成目标语言；专有名词、引文标题确需保留时再保留。",
                 source_span=src, target_span=tgt,
                 reason=f"译文残留源文文字：{names}", kind="script_leak"))
-        for token, kind in extract_preserved_tokens(src).items():
-            if token in tgt:
-                continue
-            # A citation [٣] that a Chinese / English translation writes as [3]
-            # is kept; identifiers must match character for character.
-            if kind not in _VERBATIM_PRESERVE_KINDS and _numerals.fold_digits(
-                    token, target_lang) in _numerals.fold_digits(tgt, target_lang):
-                continue
-            severity = PRESERVE_SEVERITY.get(kind, "actionable")
-            findings.append(_deterministic_finding(
-                i, severity, "format_integrity",
-                f"译文遗漏必须保留的{kind}「{token}」",
-                f"原文包含必须保留的 {kind}「{token}」，但当前译文中找不到该内容。",
-                "补回该保留项后重新检查占位符、链接或引用格式，确认其余译文未被破坏。",
-                source_span=token, target_span="",
-                reason=f"保留项 {kind}「{token}」在译文中丢失", kind=kind))
-        for residual, sev in find_residuals(src, tgt, target_lang):
-            findings.append(_deterministic_finding(
-                i, sev, "source_language_residue", f"译文残留源语片段「{residual}」",
-                "当前译文仍包含原文语言片段，可能意味着该部分未完成翻译，或未经确认地保留了源语。",
-                "确认该片段是否为有意保留的专名或术语；若不是，请翻译后检查术语和上下文一致性。",
-                source_span=residual if residual in src else None,
-                target_span=residual, reason=f"疑似残留源语片段「{residual}」",
-                kind="source_residue", detected_text=residual))
+        findings.extend(_qt.check_preserved_tokens(src, tgt, target_lang, i))
+        findings.extend(_qt.check_source_residuals(src, tgt, target_lang, i))
         # #101: numbers / units / markup tags are mechanical structure checks.
         # They only add findings; grouping and handling live in finding_groups.
         findings.extend(check_token_structure(src, tgt, target_lang, i))
-        from folith.engine import quality_tuning as _qt
-        findings.extend(_qt.check_quote_preservation(src, tgt, target_lang, i))
-        findings.extend(_qt.check_partial_copy_through(
-            src, tgt, target_lang, i, preserve_re=PRESERVE_RE))
+        findings.extend(_qt.check_quality_rules(
+            src, tgt, target_lang, i,
+            preserve_re=PRESERVE_RE,
+            section_profile=section_profile,
+            document_profile=document_profile,
+            whole_source_preserved=whole_source_preserved,
+        ))
         findings.extend(check_glossary_compliance(
             src, tgt, glossary, segment_id=i, section_profile=section_profile,
             entries=normalized_glossary, matcher=glossary_matcher))
@@ -5831,6 +5813,7 @@ def _execute_batch_review(
                             snapshot.glossary,
                             snapshot.target_lang,
                             section_profile=snapshot.section_profile,
+                            document_profile=snapshot.document_profile,
                         ),
                         segment_id,
                     )
@@ -7027,7 +7010,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             findings = [
                 finding for finding in check_translation_batch(
                     batch_sources, batch_targets, glossary, target_lang,
-                    section_profile=section_profile)
+                    section_profile=section_profile,
+                    document_profile=document_profile)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
             _mark("translation_deterministic_qa")
@@ -7094,7 +7078,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             finding_segment_ids=[offset + f["segment_index"] for f in fixable])
                         shadow_findings = check_translation_batch(
                             batch_sources, shadow_targets, glossary, target_lang,
-                            section_profile=section_profile)
+                            section_profile=section_profile,
+                            document_profile=document_profile)
                         shadow_findings = _globalize_batch_findings(shadow_findings, offset)
                         shadow_findings = [
                             finding for finding in shadow_findings
@@ -7164,7 +7149,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     findings = [
                         finding for finding in check_translation_batch(
                             batch_sources, batch_targets, glossary, target_lang,
-                            section_profile=section_profile)
+                            section_profile=section_profile,
+                            document_profile=document_profile)
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                 except Exception as exc:
@@ -7292,7 +7278,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                         finding_segment_ids=[segment_id])
                                     recheck = _globalize_batch_findings(check_translation_batch(
                                         [batch_sources[idx]], [suggested], glossary, target_lang,
-                                        section_profile=section_profile), segment_id)
+                                        section_profile=section_profile,
+                                        document_profile=document_profile), segment_id)
                                     blind_trace = None
                                     blind_findings = []
                                     blind_failed = False
@@ -7758,7 +7745,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             findings = [
                 finding for finding in check_translation_batch(
                     batch_sources, [p["target"] for p in batch_pairs], glossary,
-                    target_lang, section_profile=section_profile)
+                    target_lang, section_profile=section_profile,
+                    document_profile=document_profile)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
 
@@ -12320,7 +12308,8 @@ def _promote_human_reviewed_segment(state, segment_id, actor):
     pair = pairs[segment_id]
     deterministic = check_translation_batch(
         [str(pair.get("source") or "")], [str(pair.get("target") or "")],
-        state.get("glossary") or [], state.get("target_lang") or "简体中文")
+        state.get("glossary") or [], state.get("target_lang") or "简体中文",
+        document_profile=state.get("document_profile"))
     if any(item.get("severity") in {"blocking", "actionable"}
            for item in deterministic):
         return None
@@ -12646,7 +12635,8 @@ def review_translation_segments(
         # Groups are consecutive runs, so batch-local index i is ids[0] + i.
         deterministic = _globalize_batch_findings(check_translation_batch(
             sources, targets, glossary, target_lang,
-            section_profile=section_profile), ids[0])
+            section_profile=section_profile,
+            document_profile=state.get("document_profile")), ids[0])
         review_context = _runtime_review_context(
             state, ids[0], len(ids), glossary_text, style_rules, target_lang)
         if review_focus:
