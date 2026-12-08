@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import time
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlunsplit
@@ -105,29 +106,30 @@ def is_local_connection(provider: Any = "", base_url: Any = "") -> bool:
 
 
 def config_uses_local_model(config: Any, role: str = "translation") -> bool:
-    """True when *role* on *config* resolves to a local connection."""
+    """True when *role* on *config* resolves to a local connection.
+
+    Callers pass an ``EngineConfig`` dataclass (``folith.qt.engine_config``) or a
+    stub with the same fields: ``provider``, ``base_url``, ``reviewer_mode``,
+    ``reviewer_provider``, ``reviewer_base_url``, ``connection_roles``,
+    ``connections``. Missing fields raise ``AttributeError`` instead of being
+    treated as empty.
+    """
     if config is None:
         return False
     if role == "reviewer":
-        if getattr(config, "reviewer_mode", "same") == "separate" and getattr(config, "reviewer_provider", ""):
-            return is_local_connection(
-                getattr(config, "reviewer_provider", ""),
-                getattr(config, "reviewer_base_url", ""),
-            )
+        if config.reviewer_mode == "separate" and config.reviewer_provider:
+            return is_local_connection(config.reviewer_provider, config.reviewer_base_url)
         role = "translation"
     if role == "auxiliary":
-        roles = getattr(config, "connection_roles", None) or {}
+        roles = config.connection_roles or {}
         selected = roles.get("auxiliary")
         if selected:
-            profiles = getattr(config, "connections", None) or []
+            profiles = config.connections or []
             profile = next((p for p in profiles if p.get("id") == selected), None)
             if profile:
                 return is_local_connection(profile.get("provider", ""), profile.get("base_url", ""))
         role = "translation"
-    return is_local_connection(
-        getattr(config, "provider", ""),
-        getattr(config, "base_url", ""),
-    )
+    return is_local_connection(config.provider, config.base_url)
 
 
 def _client(timeout: float) -> httpx.Client:
@@ -138,6 +140,41 @@ def _client(timeout: float) -> httpx.Client:
         trust_env=False,
         follow_redirects=False,
         timeout=httpx.Timeout(float(timeout), connect=connect),
+    )
+
+
+# Network / HTTP / JSON / OS failures from a local probe. Privacy-mode blocks are
+# a RuntimeError subclass and must be handled before this tuple.
+_LOCAL_PROBE_ERRORS = (
+    httpx.HTTPError,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+    OSError,
+)
+
+
+def _failed_service(
+    meta: Mapping[str, Any],
+    *,
+    host: str,
+    port: int,
+    base_url: str,
+    started: float,
+    reason_key: str,
+    reason: str,
+) -> ServiceDetection:
+    return ServiceDetection(
+        service_id=str(meta["id"]),
+        name=str(meta["name"]),
+        host=host,
+        port=port,
+        base_url=base_url,
+        doc_url=str(meta["doc_url"]),
+        running=False,
+        models=(),
+        reason_key=reason_key,
+        reason=reason,
+        probe_ms=int((time.monotonic() - started) * 1000),
     )
 
 
@@ -213,6 +250,8 @@ def detect_ollama(
     probe_capabilities: bool = True,
 ) -> ServiceDetection:
     """Detect a local Ollama server and its downloaded models."""
+    from folith.privacy_mode import PrivacyModeBlockedError
+
     meta = LOCAL_SERVICES["ollama"]
     resolved_port = validate_port(port, DEFAULT_OLLAMA_PORT)
     root = service_root_url(resolved_port, host)
@@ -259,37 +298,16 @@ def detect_ollama(
                     parameter_size=str(details.get("parameter_size") or ""),
                     quantization=str(details.get("quantization_level") or ""),
                 ))
-    except Exception as exc:
-        from folith import privacy_mode
-        if isinstance(exc, privacy_mode.PrivacyModeBlockedError):
-            return ServiceDetection(
-                service_id=meta["id"],
-                name=meta["name"],
-                host=host,
-                port=resolved_port,
-                base_url=base_url,
-                doc_url=meta["doc_url"],
-                running=False,
-                models=(),
-                reason_key="privacy_blocked",
-                reason=str(exc),
-                probe_ms=int((time.monotonic() - started) * 1000),
-            )
-        if not isinstance(exc, (httpx.HTTPError, ValueError)):
-            raise
+    except PrivacyModeBlockedError as exc:
+        return _failed_service(
+            meta, host=host, port=resolved_port, base_url=base_url, started=started,
+            reason_key="privacy_blocked", reason=str(exc),
+        )
+    except _LOCAL_PROBE_ERRORS as exc:
         key, reason = _offline_reason(meta["name"], resolved_port, exc)
-        return ServiceDetection(
-            service_id="ollama",
-            name=meta["name"],
-            host=host,
-            port=resolved_port,
-            base_url=base_url,
-            doc_url=meta["doc_url"],
-            running=False,
-            models=(),
-            reason_key=key,
-            reason=reason,
-            probe_ms=int((time.monotonic() - started) * 1000),
+        return _failed_service(
+            meta, host=host, port=resolved_port, base_url=base_url, started=started,
+            reason_key=key, reason=reason,
         )
 
     detected.sort(key=lambda item: item.id.casefold())
@@ -346,6 +364,8 @@ def detect_lm_studio(
     timeout: float = DEFAULT_TIMEOUT_S,
 ) -> ServiceDetection:
     """Detect a local LM Studio server and its available models."""
+    from folith.privacy_mode import PrivacyModeBlockedError
+
     meta = LOCAL_SERVICES["lm_studio"]
     resolved_port = validate_port(port, DEFAULT_LM_STUDIO_PORT)
     root = service_root_url(resolved_port, host)
@@ -360,37 +380,16 @@ def detect_lm_studio(
                 resp = client.get(f"{base_url}/models")
             resp.raise_for_status()
             payload = resp.json()
-    except Exception as exc:
-        from folith import privacy_mode
-        if isinstance(exc, privacy_mode.PrivacyModeBlockedError):
-            return ServiceDetection(
-                service_id=meta["id"],
-                name=meta["name"],
-                host=host,
-                port=resolved_port,
-                base_url=base_url,
-                doc_url=meta["doc_url"],
-                running=False,
-                models=(),
-                reason_key="privacy_blocked",
-                reason=str(exc),
-                probe_ms=int((time.monotonic() - started) * 1000),
-            )
-        if not isinstance(exc, (httpx.HTTPError, ValueError)):
-            raise
+    except PrivacyModeBlockedError as exc:
+        return _failed_service(
+            meta, host=host, port=resolved_port, base_url=base_url, started=started,
+            reason_key="privacy_blocked", reason=str(exc),
+        )
+    except _LOCAL_PROBE_ERRORS as exc:
         key, reason = _offline_reason(meta["name"], resolved_port, exc)
-        return ServiceDetection(
-            service_id="lm_studio",
-            name=meta["name"],
-            host=host,
-            port=resolved_port,
-            base_url=base_url,
-            doc_url=meta["doc_url"],
-            running=False,
-            models=(),
-            reason_key=key,
-            reason=reason,
-            probe_ms=int((time.monotonic() - started) * 1000),
+        return _failed_service(
+            meta, host=host, port=resolved_port, base_url=base_url, started=started,
+            reason_key=key, reason=reason,
         )
 
     rows = payload.get("data") if isinstance(payload, dict) else payload

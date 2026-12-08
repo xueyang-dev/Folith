@@ -227,3 +227,75 @@ def test_settings_show_full_effort_choices_and_connection_summary(
 def _isolate_qt_settings(tmp_path, monkeypatch):
     """CX-94: prepare-page loads read client delivery preferences; isolate them."""
     monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+
+
+def test_panel_reads_and_writes_the_settings_store(app, tmp_path, monkeypatch):
+    store = QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat)
+    store.setValue("localModels/ollamaPort", 11501)
+    store.setValue("localModels/lmStudioPort", 2345)
+    monkeypatch.setattr(preferences, "settings", lambda: store)
+    panel = LocalModelsPanel(TaskRunner())
+    try:
+        assert panel.ollama_port() == 11501
+        assert panel.lm_studio_port() == 2345
+        panel.set_ports(ollama_port=11434, lm_studio_port=1234)
+        assert int(store.value("localModels/ollamaPort")) == 11434
+        assert int(store.value("localModels/lmStudioPort")) == 1234
+    finally:
+        panel.deleteLater()
+
+
+def test_panel_settings_errors_are_not_swallowed(app, monkeypatch):
+    """OSError is a store failure; programming errors must still propagate."""
+    from pathlib import Path
+
+    import folith.qt.local_models_panel as panel_module
+
+    source = Path(panel_module.__file__).read_text(encoding="utf-8")
+    assert "except Exception" not in source
+
+    def crash():
+        raise RuntimeError("settings bug")
+
+    monkeypatch.setattr(preferences, "settings", crash)
+    with pytest.raises(RuntimeError, match="settings bug"):
+        LocalModelsPanel(TaskRunner())
+
+    def unreadable():
+        raise OSError("settings dir")
+
+    monkeypatch.setattr(preferences, "settings", unreadable)
+    panel = LocalModelsPanel(TaskRunner())
+    try:
+        assert panel.ollama_port() == local_models.DEFAULT_OLLAMA_PORT
+        assert panel.lm_studio_port() == local_models.DEFAULT_LM_STUDIO_PORT
+    finally:
+        panel.deleteLater()
+
+
+def test_port_persistence_keeps_disk_errors_and_raises_the_rest(app, monkeypatch):
+    class Store:
+        def __init__(self):
+            self.values = {}
+            self.write_error = None
+
+        def value(self, key, default):
+            return self.values.get(key, default)
+
+        def setValue(self, key, value):
+            if self.write_error is not None:
+                raise self.write_error
+            self.values[key] = value
+
+    store = Store()
+    monkeypatch.setattr(preferences, "settings", lambda: store)
+    panel = LocalModelsPanel(TaskRunner())
+    try:
+        store.write_error = OSError("disk full")
+        panel.set_ports(ollama_port=11500)
+        assert panel.ollama_port() == 11500
+        store.write_error = RuntimeError("settings bug")
+        with pytest.raises(RuntimeError, match="settings bug"):
+            panel.set_ports(lm_studio_port=2345)
+    finally:
+        panel.deleteLater()

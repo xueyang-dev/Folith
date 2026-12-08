@@ -16,6 +16,7 @@ CLI/tests and the workbench panel, so a UI change can never change the hit set.
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -171,6 +172,72 @@ def format_highlighted_html(text: str, spans: Sequence[Tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+#: Shown on ``ConcordanceReport.warnings`` when the project TM file cannot be read.
+#: Plain engine text (not a Qt catalog key) so a corrupt memory is visible without
+#: editing ``folith/resources/locales/qt-*.json``.
+TM_UNREADABLE_WARNING = "翻译记忆文件已损坏或无法读取，本次检索未包含项目记忆。"
+
+# ``tm_project_id`` / ``state_target_lang`` only touch the in-memory state mapping
+# (no disk, no JSON). A bad mapping can raise these; anything else is a bug.
+_TM_RESOLVE_ERRORS = (KeyError, TypeError, ValueError)
+
+# ``core.load_tm`` swallows most read failures and returns an empty memory.
+# These are the ones that can still escape. An empty result is probed on disk
+# so a corrupt file is not reported as "no project memory".
+_TM_LOAD_ERRORS = (
+    FileNotFoundError,
+    OSError,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+    ValueError,
+    KeyError,
+    TypeError,
+)
+
+
+def _tm_warning(filename: str, detail: object) -> str:
+    # ``str(OSError)`` appends ``exc.filename`` (the absolute path). The caller
+    # already passes the basename; keep only the reason so warnings and the
+    # status line never leak a host directory.
+    if isinstance(detail, OSError):
+        detail = detail.strerror or type(detail).__name__
+    text = " ".join(str(detail or "").split())
+    if len(text) > 160:
+        text = text[:157] + "..."
+    if text:
+        return f"{TM_UNREADABLE_WARNING}（{filename}：{text}）"
+    return f"{TM_UNREADABLE_WARNING}（{filename}）"
+
+
+def _unreadable_tm_warning(project_id: Optional[str]) -> str:
+    """Return a visible warning when the TM file exists but cannot be parsed.
+
+    ``core.load_tm`` turns a corrupt file into an empty memory, which a search
+    would otherwise report as "no project matches". Missing files are normal
+    (a project may have no memory yet) and stay silent. Programming errors
+    propagate.
+    """
+    from folith.engine.tm_store import tm_path
+    from folith.storage import json_codec
+
+    path = tm_path(project_id)
+    try:
+        if not path.is_file():
+            return ""
+        payload = path.read_bytes()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return _tm_warning(path.name, exc)
+    try:
+        raw = json_codec.loads(payload, utf8_only=True)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        return _tm_warning(path.name, exc)
+    if not isinstance(raw, Mapping):
+        return _tm_warning(path.name, "内容不是 JSON 对象")
+    return ""
+
+
 @dataclass
 class ConcordanceReport:
     """Hits plus the *true* number of matches, before ``limit`` truncation.
@@ -178,10 +245,14 @@ class ConcordanceReport:
     ``search_concordance`` keeps returning a plain list for callers that only
     want the hits; the panel needs the total so a 2,000-hit search does not get
     reported as "500 results" (CX-81 blocker 4).
+
+    ``warnings`` is empty unless the project TM file could not be read. The
+    strings are the user-visible hint (see :data:`TM_UNREADABLE_WARNING`).
     """
     items: List[ConcordanceItem] = field(default_factory=list)
     total: int = 0
     limit: int = 0
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def truncated(self) -> bool:
@@ -210,8 +281,12 @@ def search_concordance_report(
         return []
 
     dir_key = "target" if str(direction or "").lower() == "target" else "source"
+    warnings: List[str] = []
 
-    # Resolve context from state if available
+    # Resolve context from state if available.
+    # Only mapping-shape failures fall back to the raw state fields. A
+    # programming error (RuntimeError and anything outside _TM_RESOLVE_ERRORS)
+    # propagates instead of being reported as "no project".
     current_job_id = ""
     if isinstance(state, Mapping):
         current_job_id = str(state.get("job_id") or "")
@@ -219,22 +294,41 @@ def search_concordance_report(
             try:
                 from folith.engine.tm_store import tm_project_id
                 project_id = tm_project_id(state)
-            except Exception:
+            except _TM_RESOLVE_ERRORS:
                 project_id = str(state.get("project_id") or "")
         if not target_lang:
             try:
                 from folith.engine.tm_store import state_target_lang
                 target_lang = state_target_lang(state)
-            except Exception:
+            except _TM_RESOLVE_ERRORS:
                 target_lang = str(state.get("target_lang") or "")
 
-    # Lazy-load TM if not provided
+    # Lazy-load TM if not provided. Read the memory once. ``core.load_tm``
+    # turns a corrupt file into an empty memory, so only that empty result is
+    # probed — a healthy non-empty TM must not be parsed a second time.
+    # Programming errors propagate; expected read failures become a warning.
     if tm is None:
         try:
             import core
             tm = core.load_tm(project_id)
-        except Exception:
+        except _TM_LOAD_ERRORS as exc:
+            warnings.append(_tm_warning("translation_memory.json", exc))
             tm = {}
+        except AttributeError:
+            # A JSON array / string / number is not a memory. ``load_tm`` calls
+            # ``raw.items()`` outside its own guard, so that shape escapes as
+            # AttributeError. Probe the file and warn only when it is actually
+            # unreadable; any other AttributeError is still a bug.
+            problem = _unreadable_tm_warning(project_id)
+            if not problem:
+                raise
+            warnings.append(problem)
+            tm = {}
+        else:
+            if not tm:
+                problem = _unreadable_tm_warning(project_id)
+                if problem:
+                    warnings.append(problem)
 
     normalized_tgt = normalize_language(target_lang) if target_lang else ""
 
@@ -398,7 +492,8 @@ def search_concordance_report(
                      reverse=True)
 
     total = len(results)
-    return ConcordanceReport(items=results[:limit], total=total, limit=limit)
+    return ConcordanceReport(
+        items=results[:limit], total=total, limit=limit, warnings=list(warnings))
 
 
 def search_concordance(

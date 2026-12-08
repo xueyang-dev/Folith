@@ -306,6 +306,94 @@ def test_local_cost_estimates_and_cost_report_mark_zero_cost():
     assert rows["金额"] == "本地（0 费用）"
 
 
+class _ProbeClient:
+    def __init__(self, action):
+        self._action = action
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def get(self, url):
+        return self._action(url)
+
+
+@pytest.mark.parametrize("detect", [local_models.detect_ollama, local_models.detect_lm_studio])
+def test_privacy_block_is_reported_separately_from_probe_failures(detect, monkeypatch):
+    from folith.privacy_mode import PrivacyModeBlockedError
+
+    def blocked(url):
+        raise PrivacyModeBlockedError(
+            "隐私模式已拦截本地模型检测。", purpose="local_model_probe", url=url)
+
+    monkeypatch.setattr(local_models, "_client", lambda _timeout: _ProbeClient(blocked))
+    result = detect(port=11434)
+    assert result.running is False
+    assert result.reason_key == "privacy_blocked"
+    assert "隐私模式" in result.reason
+
+    def bug(url):
+        raise RuntimeError("probe bug")
+
+    monkeypatch.setattr(local_models, "_client", lambda _timeout: _ProbeClient(bug))
+    with pytest.raises(RuntimeError, match="probe bug"):
+        detect(port=11434)
+
+
+@pytest.mark.parametrize("detect", [local_models.detect_ollama, local_models.detect_lm_studio])
+def test_json_and_os_probe_errors_stay_offline(detect, monkeypatch):
+    def bad_json(url):
+        return httpx.Response(200, content=b"{", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(local_models, "_client", lambda _timeout: _ProbeClient(bad_json))
+    broken = detect(port=11434)
+    assert broken.running is False
+    assert broken.reason_key == "unreachable"
+
+    def os_error(url):
+        raise OSError("network down")
+
+    monkeypatch.setattr(local_models, "_client", lambda _timeout: _ProbeClient(os_error))
+    offline = detect(port=11434)
+    assert offline.running is False
+    assert offline.reason_key == "unreachable"
+    assert "11434" in offline.reason
+
+
+def test_config_uses_local_model_reads_explicit_fields():
+    from types import SimpleNamespace
+
+    stub = SimpleNamespace(
+        provider="OpenAI",
+        base_url="https://api.openai.com/v1",
+        reviewer_mode="separate",
+        reviewer_provider="Local Gateway",
+        reviewer_base_url="http://127.0.0.1:11434/v1",
+        connection_roles={"auxiliary": "aux"},
+        connections=[{
+            "id": "aux", "provider": "Local Gateway",
+            "base_url": "http://127.0.0.1:1234/v1",
+        }],
+    )
+    assert local_models.config_uses_local_model(stub, "translation") is False
+    assert local_models.config_uses_local_model(stub, "reviewer") is True
+    assert local_models.config_uses_local_model(stub, "auxiliary") is True
+    assert local_models.config_uses_local_model(None, "translation") is False
+
+    bare = SimpleNamespace(provider="Local Gateway", base_url="http://127.0.0.1:1/v1")
+    assert local_models.config_uses_local_model(bare, "translation") is True
+    with pytest.raises(AttributeError):
+        local_models.config_uses_local_model(bare, "reviewer")
+
+
+def test_local_probe_handlers_do_not_swallow_exception():
+    from pathlib import Path
+    text = Path(local_models.__file__).read_text(encoding="utf-8")
+    assert "except Exception" not in text
+
+
 def test_offline_reason_classifies_connect_timeout_as_unreachable():
     import httpx
     connect_key, _ = local_models._offline_reason(
