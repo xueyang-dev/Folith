@@ -20,7 +20,7 @@ from typing import Any, Mapping
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from . import components, i18n, preferences, style, theme
@@ -90,19 +90,29 @@ def _structural_reason(content: str, fmt: str, *, is_pdf: bool, is_docx: bool) -
     return ""
 
 
+def _hairline(parent: QWidget | None = None) -> QFrame:
+    rule = QFrame(parent)
+    rule.setObjectName("hairline")
+    rule.setFixedHeight(1)
+    return rule
+
+
 class _Cell(QWidget):
     """One matrix cell: a checkbox when available, a reason label otherwise."""
 
     def __init__(self, key: str, title: str, fmt: str, parent=None) -> None:
         super().__init__(parent)
         self.key = key
+        self.setMinimumHeight(28)
         column = QVBoxLayout(self)
         column.setContentsMargins(theme.SPACE["xs"], theme.SPACE["xxs"],
                                   theme.SPACE["xs"], theme.SPACE["xxs"])
-        column.setSpacing(theme.SPACE["xxs"])
+        column.setSpacing(0)
+        column.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.check: style.CheckBox | None = None
         self.reason = QLabel("")
         self.reason.setObjectName("hint")
+        self.reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.reason.setWordWrap(True)
         self.reason.hide()
         column.addWidget(self.reason)
@@ -124,6 +134,7 @@ class DeliverySelector(QWidget):
         self.summary_row.preset.hide()
         self.buttons: dict[str, style.CheckBox] = {}
         self.cells: dict[tuple[str, str], _Cell] = {}
+        self.format_headers: dict[str, QLabel] = {}
         self.groups: dict[str, QWidget] = {}
         self._items: dict[str, dict] = {}
         self._research_keys: set[str] = set()
@@ -143,19 +154,23 @@ class DeliverySelector(QWidget):
         grid = QGridLayout(matrix)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(theme.SPACE["md"])
-        grid.setVerticalSpacing(theme.SPACE["sm"])
+        grid.setVerticalSpacing(theme.SPACE["xs"])
         corner = QLabel(i18n.tr('内容'))
         corner.setObjectName("sectionLabel")
+        corner.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(corner, 0, 0)
         for column, fmt in enumerate(_FORMATS, start=1):
             badge = style.format_badge(fmt, matrix)
             badge.setToolTip(fmt)
-            grid.addWidget(badge, 0, column, Qt.AlignmentFlag.AlignHCenter)
-        for row, (content, title) in enumerate(_CONTENT_ROWS, start=1):
+            self.format_headers[fmt] = badge
+            grid.addWidget(badge, 0, column, Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(_hairline(matrix), 1, 0, 1, len(_FORMATS) + 1)
+        for row, (content, title) in enumerate(_CONTENT_ROWS, start=2):
             label = QLabel(i18n.tr(title))
             label.setObjectName("rowTitle")
             label.setWordWrap(True)
             label.setMinimumWidth(150)
+            label.setMinimumHeight(28)
             label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             grid.addWidget(label, row, 0)
             for column, fmt in enumerate(_FORMATS, start=1):
@@ -166,29 +181,32 @@ class DeliverySelector(QWidget):
         grid.setColumnMinimumWidth(0, 168)
         for column in range(1, len(_FORMATS) + 1):
             grid.setColumnStretch(column, 0)
-            grid.setColumnMinimumWidth(column, 96)
+            grid.setColumnMinimumWidth(column, 92)
         layout.addWidget(matrix)
         self.groups["translation_items"] = matrix
 
-        # ---- 语言资产：一行芯片 -------------------------------------------
+        layout.addWidget(_hairline(self))
+
+        # ---- 语言资产：checkbox + 名称 + 格式标签，芯片间留足呼吸感 --------
         assets = QWidget(self)
         assets_layout = QVBoxLayout(assets)
         assets_layout.setContentsMargins(0, 0, 0, 0)
         assets_layout.setSpacing(theme.SPACE["xs"])
         assets_layout.addWidget(style.SectionLabel(i18n.tr('语言资产')))
         chip_host = QWidget(assets)
-        chip_row = components.FlowRow(chip_host, spacing=theme.SPACE["sm"], fill=False)
+        chip_row = components.FlowRow(chip_host, spacing=theme.SPACE["md"], fill=False)
         chip_row.setContentsMargins(0, 0, 0, 0)
         self._asset_chips: dict[str, QWidget] = {}
         for key, title, fmt in _ASSETS:
             chip = QWidget(assets)
             chip_layout = QHBoxLayout(chip)
             chip_layout.setContentsMargins(0, 0, 0, 0)
-            chip_layout.setSpacing(theme.SPACE["xxs"])
-            chip_layout.addWidget(style.format_badge(fmt, chip))
+            chip_layout.setSpacing(theme.SPACE["xs"])
             check = style.CheckBox(i18n.tr(title), chip)
+            check.setCursor(Qt.CursorShape.PointingHandCursor)
             check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
             chip_layout.addWidget(check)
+            chip_layout.addWidget(style.format_badge(fmt, chip))
             self.buttons[key] = check
             self._asset_chips[key] = chip
             chip_row.addWidget(chip)
@@ -237,10 +255,13 @@ class DeliverySelector(QWidget):
                 continue
             cell = self.cells[(content, fmt)]
             check = style.CheckBox("", cell)
+            check.setProperty("iconOnly", True)
+            check.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            check.setCursor(Qt.CursorShape.PointingHandCursor)
             row_title = dict(_CONTENT_ROWS)[content]
             check.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(row_title), v1=fmt))
             check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
-            cell.layout().insertWidget(0, check)
+            cell.layout().insertWidget(0, check, 0, Qt.AlignmentFlag.AlignCenter)
             cell.check = check
             self.buttons[key] = check
         # Research products are plain chips: they keep their old names.

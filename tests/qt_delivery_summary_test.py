@@ -135,9 +135,13 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         panel = workbench.setup_panel
         assert workbench.setup_page.isVisible()
         assert not workbench.translation_split.isVisible()
-        for section in (panel.source_section.section, panel.doc_section, panel.delivery_section,
+        for section in (panel.source_section.section, panel.doc_section,
                         panel.advanced_section):
             assert not section.button.isChecked()
+        # #836: delivery is promoted out of a disclosure dropdown and stays expanded.
+        assert not hasattr(panel, "delivery_section")
+        assert panel.delivery_card.isVisible()
+        assert panel.delivery_selector.isVisible()
 
         deadline = time.monotonic() + 10
         while not panel.source_size() and time.monotonic() < deadline:
@@ -158,24 +162,23 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
             window.resize(width, height)
             qapp.processEvents()
             assert window.size().toTuple() == (width, height)
-            assert panel.body.height() <= viewport.height()
-            assert panel.scroll.verticalScrollBar().maximum() == 0
+            assert panel.scroll.horizontalScrollBar().maximum() == 0
+            # Core decisions (language, mode, always-expanded delivery matrix + assets)
+            # are visible above the fold without expanding any dropdown.
             for control in (panel.source_box, panel.target_box, panel.mode_selector,
-                            panel.options_group, panel.delivery_section.button):
+                            panel.delivery_card):
                 assert viewport.rect().contains(bounds(control, viewport))
             assert panel.start_button.isVisible()
             assert window.rect().contains(bounds(panel.start_button, window))
 
         window.resize(1000, 600)
-        panel.delivery_section.button.setChecked(True)
         qapp.processEvents()
         vertical = panel.scroll.verticalScrollBar()
         assert vertical.maximum() > 0
         assert panel.scroll.horizontalScrollBar().maximum() == 0
         vertical.setValue(vertical.maximum())
         qapp.processEvents()
-        group = panel.delivery_selector.groups["asset_items"]
-        assert viewport.rect().contains(bounds(group, viewport).bottomRight())
+        assert viewport.rect().contains(bounds(panel.options_group, viewport).bottomRight())
         assert window.rect().contains(bounds(panel.start_button, window))
     finally:
         window.timer.stop()
@@ -199,7 +202,6 @@ def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
     panel.set_choices(adapter.setup_choices())
     panel.load({"filename": f"sample.{source}", "is_pdf": source == "pdf",
                 "is_docx": source == "docx"})
-    panel.delivery_section.button.setChecked(True)
     selector = panel.delivery_selector
 
     # Every backend output still has a control somewhere (matrix cell or chip).
