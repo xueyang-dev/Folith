@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from folith import xliff_writer  # noqa: E402
+from folith.interop import xliff_writer  # noqa: E402
 from xliff12_schema_validation_test import SCHEMAS, _issues  # noqa: E402
 
 NS = {"x": "urn:oasis:names:tc:xliff:document:1.2"}
