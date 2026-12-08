@@ -4331,7 +4331,8 @@ def job_is_active(job_id, state=None):
         status = view.get("runtime_status") or view.get("status")
     except Exception:  # 运行状态不可读时不阻止用户操作，由后续流程兜底
         return False
-    return str(status or "") in RUNTIME_ACTIVE_STATUSES
+    return (status in RUNTIME_ACTIVE_STATUSES
+            and (status != "paused" or _job_execution_alive(job_id)))
 
 
 
@@ -9491,14 +9492,7 @@ def _runtime_live_state(runtime):
 
 
 def _runtime_stopped_view(runtime, status, message, *, executing=False):
-    """A lost/stalled status as a **view**: derived, never persisted (E-4e).
-
-    ``get_job_runtime_status`` used to publish this payload through
-    :func:`_runtime_mark_lost`, which made every UI refresh a writer — and in
-    the engine child's cold-start window the missing ``owner_pid`` was enough
-    to rewrite a live task as ``interrupted``, swallowing the user's pause
-    request.  The same payload is now only *returned*, marked ``measured:
-    False`` ("this status was not read from disk").
+    """Project liveness without writing to disk (E-4e).
 
     The durable transition belongs to a writer that observed the end: the
     worker's heartbeat, the engine supervisor's ``_publish_terminal_state``, or
@@ -9506,6 +9500,9 @@ def _runtime_stopped_view(runtime, status, message, *, executing=False):
     ``.worker.lock``.  ``executing`` keeps the recorded owner block for a
     stalled-but-alive run (the pid is still the truthful owner).
     """
+    if status == "interrupted" and runtime.get("status") == "paused":
+        # The worker ended, but its last checkpoint was explicitly paused.
+        status, message = "paused", runtime.get("phase_label")
     worker = runtime.get("worker") or {}
     return {
         **runtime,
@@ -9703,7 +9700,9 @@ def primary_runtime_action_for_status(status):
 def runtime_actions_for_job(job_id, status):
     """Apply execution ownership to the status-only action policy."""
     actions = runtime_actions_for_status(status)
-    if status != "paused" and {"retry", "resume"}.intersection(actions) \
+    if status == "paused" and not _job_execution_alive(job_id):
+        actions.remove("continue")
+    elif status != "paused" and {"retry", "resume"}.intersection(actions) \
             and _job_execution_alive(job_id):
         actions = [action for action in actions if action not in {"retry", "resume"}]
     return actions
