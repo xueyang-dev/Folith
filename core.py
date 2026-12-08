@@ -158,6 +158,7 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_original_pdf": False,
     "deliver_original_docx": False,
     "deliver_epub": False,
+    "deliver_bilingual_epub": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -11662,21 +11663,10 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                         ).encode("utf-8")
                         renderer_notes.extend(_original_layout_notes(
                             rendered.report))
-            if config["deliver_epub"]:
-                from folith.epub import EpubExportError, build_translation_epub
-                try:
-                    epub_bytes, epub_report = build_translation_epub(
-                        state, source, job_id=job_id)
-                except EpubExportError as exc:
-                    # The source map can change after a failed-page re-read;
-                    # skip the reflow EPUB with a manifest note rather than
-                    # blocking the translated DOCX and the rest of the bundle.
-                    skipped_assets["translation.epub"] = str(exc)
-                else:
-                    bundle["translation.epub"] = epub_bytes
-                    bundle["epub_export_report.json"] = (
-                        json.dumps(epub_report, ensure_ascii=False, indent=2) + "\n"
-                    ).encode("utf-8")
+            if config["deliver_epub"] or config["deliver_bilingual_epub"]:
+                from folith.engine.document_export import append_epub_delivery_assets
+                append_epub_delivery_assets(
+                    bundle, skipped_assets, config, state, source, job_id=job_id)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),

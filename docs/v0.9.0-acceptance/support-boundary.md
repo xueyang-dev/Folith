@@ -22,7 +22,7 @@
 | TBX V3 | `conceptEntry` / `langSec` | **无导入** | 现有解析认不出 `langSet` 即失败。本单没有 V3 夹具测试 | 未测（无用例） | 未回读 |
 | `.ttb` / `.sdltb` | Trados Studio 2026 本地术语库 / 旧 MultiTerm | **不读不写** | 不承诺以后支持。交换要先变成 TBX V2 或 xlsx/csv。见 #461 文档 | 未测（无用例） | 未回读 |
 | DOCX | OOXML `.docx` 源；纯译文重建、双语重建、以及仅 DOCX 源的原包写回（Contract v1 文档如此声称） | 见下文。纯译文/双语不得叫成原格式保真 | 非 DOCX 源不做原包写回；未决修订按契约文档应拒绝。INV-E6 内容等价仍缺 | **本单未重跑** `tests/docx_contract_v1_test.py` | 未回读；本单也未用 Word / LibreOffice 打开 |
-| EPUB | 源后缀 `.epub`；交付是流式译文 EPUB（仓库文档写 EPUB 3 导航 + NCX） | 勾选「译文电子书」导出流式 EPUB | **不写回原 EPUB**。无双语 EPUB。图中文字不翻译。有 DRM 的书不在「无 DRM 正文」说明之内 | **本单未重跑** `tests/epub_export_test.py` | 未回读；本单也未用阅读器打开 |
+| EPUB | 源后缀 `.epub`；交付为流式译文 EPUB（`translation.epub`）与实验性双语交替 EPUB（`bilingual.epub`，EPUB 3 导航 + NCX） | 勾选「译文电子书」导出流式译文 EPUB；另可显式开启实验性「双语对照 · EPUB」开关导出 `bilingual.epub`（默认关闭、不进任何默认预设） | **不写回原 EPUB**。双语 EPUB 为实验功能，默认关闭且尚未经实机阅读器验收。图中文字不翻译。有 DRM 的书不在「无 DRM 正文」说明之内 | **本单未重跑** `tests/epub_export_test.py` | 未回读；本单也未用阅读器打开 |
 | PDF | 源后缀 `.pdf`；纯译文 PDF；仅 PDF 源的原版式 PDF（`folith/pdfrender`，`RENDERER_VERSION = 5`） | 文本层任务可走翻译与原版式重建选项 | 无双语 PDF。非 PDF 源不提供原版式。扫描件不是原版式保真。INV-E6 仍缺。字号下限在代码里是 7.0 pt、相对源字号 0.62，**本单未重跑渲染测试，不把这两个常数说成重新验收过** | **本单未重跑** PDF 渲染套件 | 未回读；本单也未用 PDF 阅读器打开 |
 
 ## XLIFF 1.2
@@ -95,9 +95,9 @@ INV-E6 仍缺：重建 DOCX 的内容等价没有直接不变量测试。
 
 ## EPUB
 
-允许：PDF / DOCX / EPUB / TXT / Markdown 任务按交付开关导出流式译文 EPUB。仓库说明见 [docs/epub-export.md](../epub-export.md)（EPUB 3 导航与 NCX、图片与缺译规则）。**本单未重跑 `tests/epub_export_test.py`，不引用该文档里的历史通过数当作本次结果。**
+允许：PDF / DOCX / EPUB / TXT / Markdown 任务按交付开关导出流式译文 EPUB（`deliver_epub` → `translation.epub`），以及实验性双语交替 EPUB（`deliver_bilingual_epub` → `bilingual.epub`，每段原文在上、译文在下，默认关闭、不进任何默认预设）。仓库说明见 [docs/epub-export.md](../epub-export.md)（EPUB 3 导航与 NCX、双语排版规则、图片与缺译规则）。**本单未重跑 `tests/epub_export_test.py`，不引用该文档里的历史通过数当作本次结果。**
 
-拒绝：不写回原 EPUB（界面原因：「暂不支持写回 EPUB 原格式；可导出纯译文 EPUB。」）。无双语 EPUB。不翻译图内文字。不承诺页码、坐标、字体与原分页。纯扫描或来源映射不可靠时，既有说明是停止导出而不是猜位置——该行为未在本单重测。
+拒绝：不写回原 EPUB（界面原因：「暂不支持写回 EPUB 原格式；可导出纯译文 EPUB。」）。双语 EPUB 属于实验功能且尚未经实机阅读器验收。不翻译图内文字。不承诺页码、坐标、字体与原分页。纯扫描或来源映射不可靠时，既有说明是停止导出而不是猜位置——该行为未在本单重测。
 
 未验证：本单没有用 Apple Books、微信读书或手机端打开。没有 Trados / memoQ 回读（EPUB 也不是这两种工具的双语交换格式）。
 
