@@ -181,8 +181,9 @@ TM_UNREADABLE_WARNING = "翻译记忆文件已损坏或无法读取，本次检�
 # (no disk, no JSON). A bad mapping can raise these; anything else is a bug.
 _TM_RESOLVE_ERRORS = (KeyError, TypeError, ValueError)
 
-# ``core.load_tm`` swallows most read failures itself. These are the ones that
-# can still escape, plus the parse errors the pre-check reports directly.
+# ``core.load_tm`` swallows most read failures and returns an empty memory.
+# These are the ones that can still escape. An empty result is probed on disk
+# so a corrupt file is not reported as "no project memory".
 _TM_LOAD_ERRORS = (
     FileNotFoundError,
     OSError,
@@ -195,6 +196,11 @@ _TM_LOAD_ERRORS = (
 
 
 def _tm_warning(filename: str, detail: object) -> str:
+    # ``str(OSError)`` appends ``exc.filename`` (the absolute path). The caller
+    # already passes the basename; keep only the reason so warnings and the
+    # status line never leak a host directory.
+    if isinstance(detail, OSError):
+        detail = detail.strerror or type(detail).__name__
     text = " ".join(str(detail or "").split())
     if len(text) > 160:
         text = text[:157] + "..."
@@ -297,20 +303,32 @@ def search_concordance_report(
             except _TM_RESOLVE_ERRORS:
                 target_lang = str(state.get("target_lang") or "")
 
-    # Lazy-load TM if not provided. Corrupt files are a visible warning, not an
-    # empty result that looks like "this project has no memory".
+    # Lazy-load TM if not provided. Read the memory once. ``core.load_tm``
+    # turns a corrupt file into an empty memory, so only that empty result is
+    # probed — a healthy non-empty TM must not be parsed a second time.
+    # Programming errors propagate; expected read failures become a warning.
     if tm is None:
-        problem = _unreadable_tm_warning(project_id)
-        if problem:
+        try:
+            import core
+            tm = core.load_tm(project_id)
+        except _TM_LOAD_ERRORS as exc:
+            warnings.append(_tm_warning("translation_memory.json", exc))
+            tm = {}
+        except AttributeError:
+            # A JSON array / string / number is not a memory. ``load_tm`` calls
+            # ``raw.items()`` outside its own guard, so that shape escapes as
+            # AttributeError. Probe the file and warn only when it is actually
+            # unreadable; any other AttributeError is still a bug.
+            problem = _unreadable_tm_warning(project_id)
+            if not problem:
+                raise
             warnings.append(problem)
             tm = {}
         else:
-            try:
-                import core
-                tm = core.load_tm(project_id)
-            except _TM_LOAD_ERRORS as exc:
-                warnings.append(_tm_warning("translation_memory.json", exc))
-                tm = {}
+            if not tm:
+                problem = _unreadable_tm_warning(project_id)
+                if problem:
+                    warnings.append(problem)
 
     normalized_tgt = normalize_language(target_lang) if target_lang else ""
 

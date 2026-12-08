@@ -583,6 +583,76 @@ def test_readable_tm_file_is_searched_without_a_warning(monkeypatch, tmp_path):
     assert report.items[0].origin_type == "tm_reviewed"
 
 
+def test_healthy_nonempty_tm_is_parsed_once(monkeypatch, tmp_path):
+    """A readable memory must not be opened and decoded a second time."""
+    from folith import concordance as engine
+    from folith.storage import json_codec
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    memory: Dict[str, Any] = {}
+    core.tm_put(memory, "Quantum memory entry", "量子记忆", "zh-CN")
+    (tmp_path / "translation_memory.json").write_text(
+        json.dumps(memory), encoding="utf-8")
+
+    loads = {"n": 0}
+    real_loads = json_codec.loads
+
+    def counting_loads(payload, *, utf8_only=False):
+        loads["n"] += 1
+        return real_loads(payload, utf8_only=utf8_only)
+
+    def probe_must_not_run(project_id=None):
+        raise AssertionError("healthy non-empty TM must not be re-read")
+
+    monkeypatch.setattr(json_codec, "loads", counting_loads)
+    monkeypatch.setattr(engine, "_unreadable_tm_warning", probe_must_not_run)
+    report = engine.search_concordance_report(
+        "quantum memory", state={"target_lang": "zh-CN"})
+    assert report.warnings == []
+    assert report.total == 1
+    assert report.items[0].origin_type == "tm_reviewed"
+    assert loads["n"] == 1, "健康 TM 只应 json 解析一次，损坏探测不得再读盘"
+
+
+def test_oserror_warning_does_not_leak_absolute_path(monkeypatch, tmp_path):
+    """``OSError`` text includes ``filename``; the status line must not."""
+    from pathlib import Path
+
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    tm_file = tmp_path / "translation_memory.json"
+    tm_file.write_bytes(b"{}")
+
+    def denied(self, *args, **kwargs):
+        raise OSError(13, "Permission denied", str(tm_file))
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    report = engine.search_concordance_report("quantum", state=_pair_state())
+    assert report.warnings
+    warning = report.warnings[0]
+    assert engine.TM_UNREADABLE_WARNING in warning
+    assert tm_file.name in warning
+    assert "Permission denied" in warning
+    assert str(tmp_path) not in warning
+    assert str(tm_file) not in warning
+
+
+def test_attribute_error_on_readable_tm_still_propagates(monkeypatch, tmp_path):
+    """AttributeError is a probe only for a non-object file, not a blanket catch."""
+    from folith import concordance as engine
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "translation_memory.json").write_text("{}", encoding="utf-8")
+
+    def boom_load(project_id=None):
+        raise AttributeError("tm loader bug")
+
+    monkeypatch.setattr(core, "load_tm", boom_load)
+    with pytest.raises(AttributeError, match="tm loader bug"):
+        engine.search_concordance_report("quantum", state={"target_lang": "en"})
+
+
 def test_unexpected_tm_errors_propagate(monkeypatch, tmp_path):
     """RuntimeError is a programming error and must not be swallowed."""
     from folith import concordance as engine
