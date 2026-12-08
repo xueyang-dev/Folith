@@ -5,6 +5,12 @@ the shared egress layer unless the target host is literally a loopback address:
 ``127.0.0.0/8``, ``::1``, or ``localhost`` (no DNS resolution bypass, no LAN
 or private-network IPs).
 
+Do not reuse :func:`folith.llm_transport.is_local_endpoint` for this decision.
+That helper also treats LAN, link-local and ``*.local`` hosts as local so the
+app can bypass a system proxy, skip an API key, and mark the call as
+zero-cost. A model on ``192.168.1.20`` can be "local" for cost and still
+leave the machine; Privacy Mode must keep blocking it.
+
 This module owns:
 - Persistent privacy mode toggle (``OUTPUT_DIR / privacy_mode.json`` so both
   the GUI process and engine subprocesses observe changes immediately).
@@ -175,10 +181,19 @@ def privacy_mode_override(enabled: bool):
 
 
 def is_loopback_url(url: Any) -> bool:
-    """Strict loopback-only URL check (127.0.0.0/8, ::1, literal localhost).
+    """Strict loopback-only URL check for Zero-egress Privacy Mode.
 
-    Never performs DNS resolution and never allows LAN / private / link-local
-    addresses (e.g. ``192.168.x.x``, ``10.x.x.x``, ``172.16.x.x``, ``*.local``).
+    Allows only ``http``/``https`` targets whose host is literal ``localhost``,
+    ``127.0.0.0/8``, ``::1``, or an IPv4-mapped loopback. Never performs DNS
+    resolution and never allows LAN / private / link-local addresses
+    (``192.168.x.x``, ``10.x.x.x``, ``172.16.x.x``, ``*.local``, ``*.localhost``).
+    A scheme-less host such as ``127.0.0.1:11434`` is rejected.
+
+    Narrower than :func:`folith.llm_transport.is_local_endpoint`. That helper
+    treats the same LAN and ``*.local`` hosts as local for proxy bypass, API-key
+    exemption and zero-cost marking. Call sites that decide whether traffic may
+    leave the machine belong here; proxy / key / cost call sites stay on
+    ``is_local_endpoint``.
     """
     text = str(url or "").strip()
     if not text:
