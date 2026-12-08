@@ -1,4 +1,8 @@
 """Worker-thread entry points for importing and exporting bilingual files."""
+import os
+import stat
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from . import adapter
@@ -65,6 +69,10 @@ def confirmed_roundtrip(state: dict | None, job_id: str | None = None) -> bool:
     additionally requires the stored source to declare the real memoQ
     namespace, the same pair of checks ``export_xliff_task`` uses. A missing
     flag, a spoofed note, or a file that never declared the namespace does not.
+
+    The namespace half is a bounded ``(job_id, mtime_ns, size)`` cache. Warm it
+    with :func:`warm_roundtrip` on a worker thread; a later GUI-thread call then
+    only stats ``source.bin`` and does not read or parse it.
     """
     meta = (state or {}).get("xliff") or {}
     if meta.get("roundtrip") is not True:
@@ -85,10 +93,88 @@ def can_write_targets(state: dict | None, job_id: str | None = None) -> bool:
     return confirmed_roundtrip(state, job_id)
 
 
+def warm_roundtrip(state: dict | None, job_id: str | None = None) -> bool:
+    """Fill the MQXLIFF namespace cache off the GUI thread.
+
+    ``open_job`` calls this from its TaskRunner ``read()``. Returns the same
+    answer as :func:`confirmed_roundtrip`.
+    """
+    return confirmed_roundtrip(state, job_id)
+
+
+def sync_delivery_bilingual(delivery, state: dict | None, job_id: str | None = None) -> None:
+    """Apply bilingual export controls from a state the worker already loaded.
+
+    Safe on the GUI thread once :func:`warm_roundtrip` has run: the namespace
+    answer is a cache hit, not a source read or an XML parse.
+    """
+    meta = (state or {}).get("xliff") or {}
+    delivery.set_bilingual_dialect(
+        meta.get("dialect", ""), roundtrip=confirmed_roundtrip(state, job_id))
+    delivery.set_any_xliff_availability(len((state or {}).get("pairs") or []))
+
+
+#: Signature cache for the memoQ namespace check. The key is the source file's
+#: identity, not the parsed bytes, so a GUI-thread hit never opens the file.
+_NS_CACHE_MAX = 32
+_NS_CACHE: OrderedDict[tuple[str, int, int], bool] = OrderedDict()
+_NS_CACHE_LOCK = threading.Lock()
+
+
+def _source_signature(job_id: str) -> tuple[int, int] | None:
+    """``(st_mtime_ns, st_size)`` of ``source.bin``, or None when it is not a file.
+
+    No on-disk file (including a test that monkeypatches ``load_source`` without
+    writing ``source.bin``) must not be cached: the bytes are not tied to a
+    signature and the next call may return something else.
+    """
+    try:
+        path = Path(adapter.core.job_dir(job_id)) / "source.bin"
+    except (OSError, TypeError, ValueError):
+        return None
+    try:
+        stamp = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(stamp.st_mode):
+        return None
+    return stamp.st_mtime_ns, stamp.st_size
+
+
+def _cached_namespace(key: tuple[str, int, int]) -> bool | None:
+    with _NS_CACHE_LOCK:
+        if key not in _NS_CACHE:
+            return None
+        _NS_CACHE.move_to_end(key)
+        return _NS_CACHE[key]
+
+
+def _store_namespace(key: tuple[str, int, int], confirmed: bool) -> None:
+    with _NS_CACHE_LOCK:
+        _NS_CACHE[key] = confirmed
+        _NS_CACHE.move_to_end(key)
+        while len(_NS_CACHE) > _NS_CACHE_MAX:
+            _NS_CACHE.popitem(last=False)
+
+
 def _mqxliff_namespace_confirmed(job_id: str | None) -> bool:
     """True only when *job_id*'s source declares the memoQ namespace on ``xliff`` or ``file``."""
     if not job_id:
         return False
+    signature = _source_signature(job_id)
+    if signature is not None:
+        cached = _cached_namespace((job_id, *signature))
+        if cached is not None:
+            return cached
+    confirmed = _namespace_in_source(job_id)
+    # Drop the result when the file moved during the read, and never remember a
+    # payload that did not come from source.bin.
+    if signature is not None and _source_signature(job_id) == signature:
+        _store_namespace((job_id, *signature), confirmed)
+    return confirmed
+
+
+def _namespace_in_source(job_id: str) -> bool:
     payload = adapter.core.load_source(job_id)
     if not isinstance(payload, (bytes, bytearray)) or not payload:
         return False
