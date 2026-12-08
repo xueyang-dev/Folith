@@ -131,16 +131,173 @@ def term_spans(term: str, text: str) -> List[Tuple[int, int]]:
     return [(match.start(), match.end()) for match in pattern.finditer(text)]
 
 
-def source_forms(entry: Mapping[str, Any]) -> List[str]:
-    return list(dict.fromkeys(str(value).strip() for value in
-                              [entry.get('source'), *(entry.get('source_aliases') or [])]
-                              if value and str(value).strip()))
+_MORPH_STOPWORDS = _FUNCTION_WORDS | frozenset("""
+of in on to for at by from with and or but nor not so yet if as than then
+too very just also here there out up down off over into onto about after before
+all any both each few more most much some such other only when where why how
+""".split())
+
+_ARTICLE_PREFIX_RE = re.compile(r"^(?:the|an|a)\s+(.+)$", re.IGNORECASE)
+_TRAILING_LATIN_WORD_RE = re.compile(r"^(.*[\s\-]|)([A-Za-z]+)$")
+_TRAILING_POSSESSIVE_RE = re.compile(r"^(.*[\s\-]|)([A-Za-z]+)['’]s$", re.IGNORECASE)
+
+
+def _is_morph_stopword_phrase(text: str) -> bool:
+    value = str(text or "").strip().strip("\"“”‘’'.,;:!?()[]")
+    if not value or _CJK_RE.search(value):
+        return False
+    tokens = [token for token in _FUNCTION_WORD_SPLIT_RE.split(value.casefold())
+              if token]
+    return bool(tokens) and all(token in _MORPH_STOPWORDS for token in tokens)
+
+
+def _eligible_latin_word(word: str) -> bool:
+    """允许生成规则复数/所有格变体的拉丁词：长度 >= 3，非短全大写缩写，非停用词。"""
+    if len(word) < 3:
+        return False
+    if word.isupper() and len(word) <= 3:
+        return False
+    return word.casefold() not in _MORPH_STOPWORDS
+
+
+def _latin_word_variants(prefix: str, word: str) -> List[str]:
+    if not _eligible_latin_word(word):
+        return []
+    lw = word.lower()
+    variants: List[str] = []
+    if lw.endswith("s"):
+        if lw.endswith(("ss", "us", "is")):
+            variants.append(f"{prefix}{word}'s")
+            variants.append(f"{prefix}{word}’s")
+            if lw.endswith("ss"):
+                variants.append(f"{prefix}{word}{'ES' if word.isupper() else 'es'}")
+        else:
+            singular = ""
+            if lw.endswith("ies") and len(word) >= 4 and lw[-4] not in "aeiou":
+                singular = word[:-3] + ("Y" if word.isupper() else "y")
+            elif lw.endswith(("shes", "ches", "xes", "zes", "sses")) and len(word) - 2 >= 3:
+                singular = word[:-2]
+            elif len(word) - 1 >= 3:
+                singular = word[:-1]
+            if singular and _eligible_latin_word(singular):
+                variants.append(f"{prefix}{singular}")
+                variants.append(f"{prefix}{singular}'s")
+                variants.append(f"{prefix}{singular}’s")
+    else:
+        if lw.endswith("y") and len(word) >= 3 and lw[-2] not in "aeiou":
+            plural = word[:-1] + ("IES" if word.isupper() else "ies")
+        elif lw.endswith(("sh", "ch", "x", "z")):
+            plural = word + ("ES" if word.isupper() else "es")
+        else:
+            plural = word + ("S" if word.isupper() else "s")
+        variants.append(f"{prefix}{plural}")
+        variants.append(f"{prefix}{word}'s")
+        variants.append(f"{prefix}{word}’s")
+    return variants
+
+
+def morphological_source_forms(term: str) -> List[str]:
+    """为拉丁语术语生成受控词形变体（冠词剥离、规则单复数、所有格）。
+
+    - 保留原始词形在首位，不改写原始显示名；
+    - CJK 术语、纯符号、短词（< 3 字符）及短全大写缩写（如 AI/US/IT/WHO）不扩展；
+    - 冠词剥离仅在剩余核心短语 >= 3 字符且非纯停用词时生效（如 ``the Strip`` -> ``Strip``）。
+    """
+    base = str(term or "").strip()
+    if not base:
+        return []
+    if _CJK_RE.search(base):
+        return [base]
+
+    seeds: List[str] = [base]
+    article_match = _ARTICLE_PREFIX_RE.match(base)
+    if article_match:
+        core = article_match.group(1).strip()
+        if (len(core) >= 3 and re.search(r"[A-Za-z]", core)
+                and not _is_morph_stopword_phrase(core)):
+            seeds.append(core)
+
+    for seed in list(seeds):
+        possessive_match = _TRAILING_POSSESSIVE_RE.match(seed)
+        if possessive_match:
+            prefix, stem = possessive_match.group(1), possessive_match.group(2)
+            if _eligible_latin_word(stem):
+                seeds.append(f"{prefix}{stem}")
+
+    forms: List[str] = []
+    seen: set = set()
+
+    def _add(value: str) -> None:
+        key = value.casefold()
+        if value and key not in seen:
+            seen.add(key)
+            forms.append(value)
+
+    for seed in seeds:
+        _add(seed)
+        word_match = _TRAILING_LATIN_WORD_RE.match(seed)
+        if word_match:
+            for variant in _latin_word_variants(word_match.group(1), word_match.group(2)):
+                _add(variant)
+    return forms
+
+
+def source_forms(entry: Mapping[str, Any], *,
+                 include_morphological: bool = False) -> List[str]:
+    explicit = list(dict.fromkeys(str(value).strip() for value in
+                                  [entry.get('source'), *(entry.get('source_aliases') or [])]
+                                  if value and str(value).strip()))
+    if not include_morphological:
+        return explicit
+    forms: List[str] = []
+    seen: set = set()
+    for base in explicit:
+        for form in morphological_source_forms(base):
+            key = form.casefold()
+            if key not in seen:
+                seen.add(key)
+                forms.append(form)
+    return forms
+
+
+def matching_source_forms(entry: Mapping[str, Any]) -> List[str]:
+    """返回参与匹配的完整源词形列表（含显式别名与受控拉丁词形变体）。"""
+    return source_forms(entry, include_morphological=True)
+
+
+def _match_form(form: str, text: str,
+                matcher: Optional['CompiledGlossary']) -> bool:
+    if matcher is None:
+        return term_matches(form, text)
+    if form in matcher.patterns or form in matcher.plain:
+        return matcher.matches(form, text)
+    if _CJK_RE.search(form):
+        return form in text
+    return bool(_compiled_morph_pattern(matcher.revision, form).search(text))
+
+
+def _search_form(form: str, text: str,
+                 matcher: Optional['CompiledGlossary']) -> Optional[str]:
+    if not form or not text:
+        return None
+    if _CJK_RE.search(form):
+        return form if form in text else None
+    if matcher is not None:
+        pattern = matcher.patterns.get(form)
+        if pattern is None:
+            pattern = _compiled_morph_pattern(matcher.revision, form)
+    else:
+        pattern = _term_pattern(form)
+    match = pattern.search(text)
+    return match.group(0) if match is not None else None
 
 
 def entry_matches(entry: Mapping[str, Any], text: str,
                   matcher: Optional['CompiledGlossary'] = None) -> bool:
-    match = matcher.matches if matcher else term_matches
-    return any(match(source, text) for source in source_forms(entry))
+    if not text:
+        return False
+    return any(_match_form(source, text, matcher)
+               for source in matching_source_forms(entry))
 
 
 # ---------------- 已编译术语视图（Performance Phase 8）----------------
@@ -241,10 +398,33 @@ class CompiledGlossary:
 #: 命中即复用，超出修订数或超出 pattern 总预算就按 LRU 淘汰，因此是
 #: O(G) 且有硬上界，不会退化成 process-global 无界 dict。
 _COMPILED_CACHE: "OrderedDict[str, CompiledGlossary]" = OrderedDict()
+_MORPH_PATTERN_CACHE: "OrderedDict[str, Dict[str, re.Pattern[str]]]" = OrderedDict()
 _COMPILED_CACHE_MAX_REVISIONS = 8
 _COMPILED_CACHE_MAX_PATTERNS = 60000
 _COMPILED_CACHE_LOCK = threading.Lock()
 _COMPILED_STATS: Dict[str, int] = {"builds": 0, "hits": 0, "evictions": 0}
+
+
+def _compiled_morph_pattern(revision: str, term: str) -> "re.Pattern[str]":
+    """按 glossary revision 缓存词形变体模式，与 CompiledGlossary 同生命周期。"""
+    bucket = _MORPH_PATTERN_CACHE.get(revision)
+    if bucket is not None:
+        cached = bucket.get(term)
+        if cached is not None:
+            return cached
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])",
+        re.IGNORECASE)
+    with _COMPILED_CACHE_LOCK:
+        bucket = _MORPH_PATTERN_CACHE.get(revision)
+        if bucket is None:
+            bucket = {}
+            _MORPH_PATTERN_CACHE[revision] = bucket
+            while len(_MORPH_PATTERN_CACHE) > _COMPILED_CACHE_MAX_REVISIONS:
+                _MORPH_PATTERN_CACHE.popitem(last=False)
+        else:
+            _MORPH_PATTERN_CACHE.move_to_end(revision)
+        return bucket.setdefault(term, pattern)
 
 
 def compile_glossary(sources: Iterable[str], *,
@@ -363,13 +543,18 @@ def reset_compiled_glossary_cache() -> None:
     """清空已编译视图缓存（测试用；匹配结果与缓存无关）。"""
     with _COMPILED_CACHE_LOCK:
         _COMPILED_CACHE.clear()
+        _MORPH_PATTERN_CACHE.clear()
         for key in _COMPILED_STATS:
             _COMPILED_STATS[key] = 0
 
 
 def find_occurrences(term: str, paragraphs: List[str]) -> List[int]:
-    """返回术语在全部段落中的 segment_id 列表（不是只记第一次出现）。"""
-    return [i for i, p in enumerate(paragraphs) if term_matches(term, p)]
+    """返回术语（含受控拉丁词形变体）在全部段落中的 segment_id 列表。"""
+    forms = morphological_source_forms(term)
+    if not forms:
+        return []
+    return [i for i, p in enumerate(paragraphs)
+            if any(term_matches(form, p) for form in forms)]
 
 
 # ---------------- 外部证据 provider 接口（预留，默认不接入网络）----------------
@@ -778,14 +963,14 @@ _MATCHER_STATS: Dict[str, int] = {"builds": 0, "hits": 0, "evictions": 0}
 
 
 def _matcher_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
-    """进树的词形集合：所有条目的 source_forms，按内容排序去重。
+    """进树的词形集合：所有条目的 matching_source_forms，按内容排序去重。
 
     status/行位置/条目归属不进词形集合——调用方自己按当前条目解释命中词形，
     所以 rejected 条目只影响调用方的筛选，不会让匹配器缓存串用。
     """
     terms: set = set()
     for entry in entries:
-        terms.update(source_forms(entry))
+        terms.update(matching_source_forms(entry))
     return tuple(sorted(terms))
 
 
@@ -883,7 +1068,7 @@ def select_glossary_for_segments(
     for index, e in enumerate(normalized):
         if e["status"] == "rejected":
             continue
-        for term in source_forms(e):
+        for term in matching_source_forms(e):
             term_owners.setdefault(term, []).append(index)
     hit_indexes: set = set()
     for hits in matched_terms:
@@ -1163,6 +1348,29 @@ def _scope_applies(e: models.GlossaryEntry,
     return False
 
 
+def _find_leaked_source_form(
+    entry: Mapping[str, Any],
+    tgt: str,
+    preferred: str,
+    matcher: Optional[CompiledGlossary] = None,
+) -> Optional[str]:
+    """检测锁定翻译术语的原文词形是否直接残留在译文中。
+
+    若首选译名本身包含该源词形（例如 ``BERT -> BERT模型``），不视为原文残留。
+    优先返回匹配到的最长表层词形（如 ``iGhetti's`` 优先于 ``iGhetti``）。
+    """
+    if not tgt or not preferred:
+        return None
+    if entry_matches(entry, preferred, matcher):
+        return None
+    forms = sorted(matching_source_forms(entry), key=len, reverse=True)
+    for form in forms:
+        found = _search_form(form, tgt, matcher)
+        if found:
+            return found
+    return None
+
+
 def check_glossary_compliance(
     src: str,
     tgt: str,
@@ -1172,17 +1380,20 @@ def check_glossary_compliance(
     *,
     entries: Optional[List[models.GlossaryEntry]] = None,
     matcher: Optional[CompiledGlossary] = None,
+    target_lang: str = "",
 ) -> List[Dict[str, Any]]:
     """锁定术语的确定性合规检查（基于 entry_id + segment_id）。
 
-    - locked translate：首选译名缺失 -> actionable；禁止译名出现 -> actionable；
+    - locked translate：首选译名缺失且原文残留于译文 -> blocking（glossary_source_leak）；
+      首选译名缺失（未残留原文）-> actionable；禁止译名出现 -> actionable；
     - locked preserve：丢失 -> 按类型 actionable / blocking；
-    - 检查基于词边界匹配（term_matches），不依赖 reason 文本。
+    - 检查基于词边界与受控词形变体匹配，不依赖 reason 文本。
 
     `entries` / `matcher` 是**可选**的预派生视图：本函数按 segment 调用，批次内
     glossary 不变时调用方可以只派生一次（Phase 8 §9 的重复纯函数工作）。两个都不传
     时行为与历史完全一致。
     """
+    _ = target_lang  # 保留语言上下文入参，供后续按目标语扩展且保持调用方兼容
     findings: List[Dict[str, Any]] = []
     normalized = entries if entries is not None \
         else models.normalize_glossary(glossary)
@@ -1215,19 +1426,45 @@ def check_glossary_compliance(
             source_hit = entry_matches(e, src, matcher)
             if source_hit and preferred \
                     and not matcher.matches(preferred, tgt):
-                findings.append({
-                    "type": "glossary", "severity": "actionable",
-                    "entry_id": e["id"], "segment_id": segment_id,
-                    "category": "terminology_consistency",
-                    "summary": f"术语「{e['source']}」未使用首选译名",
-                    "source_span": e["source"], "target_span": None,
-                    "preferred_target": preferred,
-                    "explanation": f"项目术语表将「{e['source']}」锁定为首选译名「{preferred}」，但当前译文中未出现该译名。",
-                    "recommendation": "检查当前语境是否有合理例外；如果没有，请统一为项目术语表中的首选译名。",
-                    "confidence": None, "detector": "Terminology QA",
-                    "diagnostic_version": 1,
-                    "reason": f"锁定术语「{e['source']}」未使用首选译名「{preferred}」",
-                })
+                leaked_form = _find_leaked_source_form(e, tgt, preferred, matcher)
+                if leaked_form:
+                    findings.append({
+                        "type": "glossary", "severity": "blocking",
+                        "kind": "glossary_source_leak",
+                        "entry_id": e["id"], "segment_id": segment_id,
+                        "category": "terminology_consistency",
+                        "summary": f"锁定术语「{e['source']}」残留原文，未使用首选译名「{preferred}」",
+                        "source_span": e["source"], "target_span": leaked_form,
+                        "preferred_target": preferred,
+                        "explanation": (
+                            f"项目术语表将「{e['source']}」锁定为首选译名「{preferred}」，"
+                            f"但当前译文中直接残留了原文「{leaked_form}」。"
+                        ),
+                        "recommendation": (
+                            f"将译文中残留的「{leaked_form}」替换为项目术语表中的首选译名「{preferred}」，"
+                            "并复核上下文流畅度。"
+                        ),
+                        "confidence": None, "detector": "Terminology QA",
+                        "diagnostic_version": 1,
+                        "reason": (
+                            f"锁定术语「{e['source']}」在译文中残留原文「{leaked_form}」，"
+                            f"未使用首选译名「{preferred}」"
+                        ),
+                    })
+                else:
+                    findings.append({
+                        "type": "glossary", "severity": "actionable",
+                        "entry_id": e["id"], "segment_id": segment_id,
+                        "category": "terminology_consistency",
+                        "summary": f"术语「{e['source']}」未使用首选译名",
+                        "source_span": e["source"], "target_span": None,
+                        "preferred_target": preferred,
+                        "explanation": f"项目术语表将「{e['source']}」锁定为首选译名「{preferred}」，但当前译文中未出现该译名。",
+                        "recommendation": "检查当前语境是否有合理例外；如果没有，请统一为项目术语表中的首选译名。",
+                        "confidence": None, "detector": "Terminology QA",
+                        "diagnostic_version": 1,
+                        "reason": f"锁定术语「{e['source']}」未使用首选译名「{preferred}」",
+                    })
             for fb in e.get("forbidden") or []:
                 if source_hit and fb and matcher.matches(fb, tgt):
                     findings.append({
