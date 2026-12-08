@@ -2362,6 +2362,7 @@
   "组": "groups",
   "细分领域": "Subdomain",
   "经样本集验证的受限双向兼容，未经 Trados Studio 验证；锁定段与含批注段保持只读。": "Limited bidirectional SDLXLIFF compatibility verified on our sample corpus only, not verified in Trados Studio; locked and commented segments remain read-only.",
+  "经样本验证的受限双向兼容，未经 memoQ 实机验证；锁定段保持只读。": "Limited bidirectional MQXLIFF compatibility verified on our sample corpus only, not verified in memoQ; locked segments remain read-only.",
   "结束定位（Esc）": "Stop locating (Esc)",
   "结构": "Structure",
   "结构化数据": "Structured data",

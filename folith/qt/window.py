@@ -1486,7 +1486,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         dialect = (state.get("xliff") or {}).get("dialect", "")
         if not job_id or dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
             return
-        if write_targets and not xliff_io.can_write_targets(state):
+        if write_targets and not xliff_io.can_write_targets(state, job_id):
             return
         if write_targets and (self.edits_pending() or self.workbench._dirty or
                               any(row.has_draft for row in self.workbench._all_rows)):
@@ -1632,6 +1632,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 rows = adapter.segment_rows(job_id, state)
             on_progress(2, 3)
             runtime = adapter.runtime_view(job_id, state)
+            xliff_io.warm_roundtrip(state, job_id)
             return state, signature, rows, runtime, drafts_signature
 
         def done(payload):
@@ -1693,11 +1694,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             with timing.phase("workbench.load"):
                 self.workbench.load(job_id, self.config, state, rows, [],
                                     prepared={"runtime": runtime}, defer_projections=True)
-                xliff_meta = state.get("xliff") or {}
-                self.workbench.delivery.set_bilingual_dialect(
-                    xliff_meta.get("dialect", ""), roundtrip=xliff_meta.get("roundtrip") is True)
-                self.workbench.delivery.set_any_xliff_availability(
-                    len(state.get("pairs") or []))
+                xliff_io.sync_delivery_bilingual(self.workbench.delivery, state, job_id)
             self.stack.setCurrentWidget(self.workbench)
             # 页面换过、内容也铺好了：这时重新同步窗口最小尺寸，别让 minimumSize()
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。

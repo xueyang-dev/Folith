@@ -74,11 +74,19 @@ def test_delivery_offers_writeback_only_for_generic(app):
     assert panel.bilingual_targets.isVisible()
     assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
 
-    for args in (("sdlxliff", None), ("sdlxliff", False), ("mqxliff", None)):
+    panel.set_bilingual_dialect("mqxliff", roundtrip=True)
+    app.processEvents()
+    assert panel.bilingual_original.isVisible()
+    assert panel.bilingual_targets.isVisible()
+    assert "经样本验证的受限双向兼容，未经 memoQ 实机验证" in panel.bilingual_reason.text()
+    assert "只支持原样导出" not in panel.bilingual_reason.text()
+
+    for args in (("sdlxliff", None), ("sdlxliff", False), ("mqxliff", None), ("mqxliff", False)):
         panel.set_bilingual_dialect(args[0], roundtrip=args[1])
         assert panel.bilingual_original.isVisible()
         assert panel.bilingual_targets.isHidden()
         assert "只支持原样导出" in panel.bilingual_reason.text()
+        assert "经样本验证的受限双向兼容" not in panel.bilingual_reason.text()
     panel.set_bilingual_dialect("")
     assert panel.bilingual_actions.isHidden()
     panel.close()
@@ -223,3 +231,192 @@ def test_thousand_units_import_export_keep_gui_responsive(client, app, tmp_path)
         assert not image.isNull()
         assert image.save(screenshot)
         print(f"real-window screenshot: {screenshot}; Qt platform: {app.platformName()}")
+
+
+def test_mqxliff_writeback_matches_roundtrip_flag_and_real_namespace(tmp_path, monkeypatch):
+    """UI gate stays aligned with export: explicit roundtrip plus a real MQXliff declaration."""
+    from folith.interop.mqxliff import MQ_NS
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    real = (Path(__file__).resolve().parent / "fixtures" / "mqxliff" / "locked.mqxliff").read_bytes()
+    imported = core.import_xliff_task("locked.mqxliff", real)
+    state = core.load_job_state(imported["job_id"])
+    assert state["xliff"]["roundtrip"] is True
+    assert xliff_io.can_write_targets(state, imported["job_id"]) is True
+    assert xliff_io.confirmed_roundtrip(state, imported["job_id"]) is True
+
+    state["xliff"]["roundtrip"] = False
+    assert xliff_io.can_write_targets(state, imported["job_id"]) is False
+    state["xliff"].pop("roundtrip")
+    assert xliff_io.confirmed_roundtrip(state, imported["job_id"]) is False
+
+    spoof = (
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
+        '<file original="a.txt" source-language="en" target-language="ja"><body>'
+        f'<trans-unit id="u1"><source>Hello</source><target>Alt</target><note>{MQ_NS}</note></trans-unit>'
+        '</body></file></xliff>'
+    ).encode()
+    spoof_job = core.import_xliff_task("spoof.mqxliff", spoof, roundtrip=True)
+    spoof_state = core.load_job_state(spoof_job["job_id"])
+    assert spoof_job["roundtrip"] is False
+    assert xliff_io.can_write_targets(spoof_state, spoof_job["job_id"]) is False
+    spoof_state["xliff"]["roundtrip"] = True
+    assert xliff_io.can_write_targets(spoof_state, spoof_job["job_id"]) is False
+    assert xliff_io.confirmed_roundtrip(spoof_state, spoof_job["job_id"]) is False
+
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "xliff12"}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff", "roundtrip": True}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff"}}) is False
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "mqxliff", "roundtrip": True}}) is False
+
+
+def _plain_xliff() -> bytes:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
+        '<file original="a.txt" source-language="en" target-language="ja"><body>'
+        '<trans-unit id="u1"><source>Hello</source><target>Hi</target></trans-unit>'
+        '</body></file></xliff>'
+    ).encode()
+
+
+class _DeliveryProbe:
+    def __init__(self) -> None:
+        self.dialect = None
+        self.roundtrip = None
+        self.segments = None
+
+    def set_bilingual_dialect(self, dialect, *, roundtrip=None) -> None:
+        self.dialect = dialect
+        self.roundtrip = roundtrip
+
+    def set_any_xliff_availability(self, segments, reason="") -> None:
+        self.segments = segments
+
+
+def test_warm_roundtrip_caches_namespace_until_source_bin_changes(tmp_path, monkeypatch):
+    """A warmed MQXLIFF job must not read or parse source.bin again until it changes."""
+    from folith.interop import xliff12
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    real = (Path(__file__).resolve().parent / "fixtures" / "mqxliff" / "locked.mqxliff").read_bytes()
+    imported = core.import_xliff_task("locked.mqxliff", real)
+    job_id = imported["job_id"]
+    state = core.load_job_state(job_id)
+    assert xliff_io.warm_roundtrip(state, job_id) is True
+
+    load_calls = {"n": 0}
+    parse_calls = {"n": 0}
+    real_load = core.load_source
+    real_parse = xliff12.parse_xliff12
+
+    def counting_load(job):
+        load_calls["n"] += 1
+        return real_load(job)
+
+    def counting_parse(payload, *args, **kwargs):
+        parse_calls["n"] += 1
+        return real_parse(payload, *args, **kwargs)
+
+    monkeypatch.setattr(core, "load_source", counting_load)
+    monkeypatch.setattr(xliff12, "parse_xliff12", counting_parse)
+
+    assert xliff_io.confirmed_roundtrip(state, job_id) is True
+    assert xliff_io.can_write_targets(state, job_id) is True
+    probe = _DeliveryProbe()
+    xliff_io.sync_delivery_bilingual(probe, state, job_id)
+    assert probe.dialect == "mqxliff" and probe.roundtrip is True
+    assert probe.segments == len(state["pairs"])
+    assert load_calls["n"] == 0
+    assert parse_calls["n"] == 0
+
+    source = core.job_dir(job_id) / "source.bin"
+    before = source.stat()
+    source.write_bytes(_plain_xliff())
+    after = source.stat()
+    assert (after.st_mtime_ns, after.st_size) != (before.st_mtime_ns, before.st_size)
+    assert b"MQXliff" not in source.read_bytes()
+
+    assert xliff_io.confirmed_roundtrip(state, job_id) is False
+    assert load_calls["n"] == 1
+    assert parse_calls["n"] == 1
+    assert xliff_io.can_write_targets(state, job_id) is False
+    assert load_calls["n"] == 1
+    assert parse_calls["n"] == 1
+
+
+def test_namespace_check_does_not_cache_a_patched_load_without_source_bin(tmp_path, monkeypatch):
+    """Monkeypatching load_source with no source.bin must not stick the first answer."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    real = (Path(__file__).resolve().parent / "fixtures" / "mqxliff" / "locked.mqxliff").read_bytes()
+    payloads = [real, _plain_xliff()]
+    calls = {"n": 0}
+
+    def fake_load(_job_id):
+        calls["n"] += 1
+        return payloads[calls["n"] - 1]
+
+    monkeypatch.setattr(core, "load_source", fake_load)
+    state = {"xliff": {"dialect": "mqxliff", "roundtrip": True}}
+    job_id = "no-disk-mqxliff"
+    assert (core.job_dir(job_id) / "source.bin").is_file() is False
+    assert xliff_io.confirmed_roundtrip(state, job_id) is True
+    assert xliff_io.can_write_targets(state, job_id) is False
+    assert calls["n"] == 2
+
+
+def test_open_job_warms_mqxliff_namespace_off_the_gui_thread(client, app, tmp_path, monkeypatch):
+    """Opening and exporting must not read or parse the MQXLIFF on the GUI thread."""
+    import sys
+
+    from folith.interop import xliff12
+
+    source = tmp_path / "locked.mqxliff"
+    source.write_bytes(
+        (Path(__file__).resolve().parent / "fixtures" / "mqxliff" / "locked.mqxliff").read_bytes())
+    warm_on_gui: list[bool] = []
+    real_warm = xliff_io.warm_roundtrip
+
+    def spy_warm(state, job_id=None):
+        warm_on_gui.append(threading.current_thread() is threading.main_thread())
+        return real_warm(state, job_id)
+
+    monkeypatch.setattr(xliff_io, "warm_roundtrip", spy_warm)
+
+    gui_reads: list[tuple] = []
+    real_load = core.load_source
+    real_parse = xliff12.parse_xliff12
+
+    def _via_xliff_io() -> bool:
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_filename.replace("\\", "/").endswith("/folith/qt/xliff_io.py"):
+                return True
+            frame = frame.f_back
+        return False
+
+    def counting_load(job_id):
+        if threading.current_thread() is threading.main_thread() and _via_xliff_io():
+            gui_reads.append(("load", job_id))
+        return real_load(job_id)
+
+    def counting_parse(payload, *args, **kwargs):
+        if threading.current_thread() is threading.main_thread() and _via_xliff_io():
+            gui_reads.append(("parse", len(payload)))
+        return real_parse(payload, *args, **kwargs)
+
+    monkeypatch.setattr(core, "load_source", counting_load)
+    monkeypatch.setattr(xliff12, "parse_xliff12", counting_parse)
+
+    client.import_paths([str(source)], open_result=True)
+    wait_for(app, lambda: client._current_job_id and not client._opening_job_id, timeout=30)
+    panel = client.workbench.delivery
+    assert warm_on_gui and not any(warm_on_gui)
+    assert panel.bilingual_targets.isVisibleTo(panel)
+    assert "经样本验证的受限双向兼容，未经 memoQ 实机验证" in panel.bilingual_reason.text()
+    assert gui_reads == []
+
+    output = tmp_path / "warm-export.mqxliff"
+    client.export_bilingual_file(True, str(output))
+    wait_for(app, lambda: output.exists() and not client.runner.busy, timeout=30)
+    assert gui_reads == []
