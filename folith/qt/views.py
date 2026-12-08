@@ -4223,7 +4223,7 @@ class WorkbenchView(QWidget):
             # paint.  Same fallback, same reason.
             return False
         self._bump_domains(set(domains or ()))
-        if counters or (set(domains or ()) & {"review", "followup", "delivery"}):
+        if counters or positions or (set(domains or ()) & {"review", "followup", "delivery", "rows"}):
             self._blocking_cached = None
             self._blocking_items_cached = None
         if positions:
@@ -5377,9 +5377,9 @@ class WorkbenchView(QWidget):
         ``blocking_count`` 一次，见 P2-19 的 cProfile：一次打开 0.79 s，占打开总时长的
         61%），所以按 P2-19 的预算表缓存一份。
 
-        失效语义与 ``_blocking_cached`` 完全一致，也只有两个时机：整状态替换
-        （``_replace_state``）与「计数或 review/followup/delivery 域变了」的增量
-        （``apply_delta``）。两处都已经把 ``_blocking_cached`` 置空，这里一起置空。
+        失效语义与 ``_blocking_cached`` 完全一致：整状态替换（``apply`` → ``_replace_state``）
+        以及可能改到阻断项的增量（``apply_delta`` 的计数、变更行，或 review/followup/delivery/rows
+        域，即 findings、审校、交付、修改与 pairs）。两处都把两份缓存一起置空。
         调用方拿到的是副本，改它不会污染缓存。
         """
         if not self._state:
@@ -5948,7 +5948,7 @@ class WorkbenchView(QWidget):
         if self._only_issues:
             issues = {
                 int(item["segment_index"])
-                for item in adapter.unresolved_blocking(self.job_id, self._state)
+                for item in self.blocking_items()
                 if item.get("segment_index") is not None}
         visible = list(adapter.core.translation_visible_indexes(
             self._state, self._search,
