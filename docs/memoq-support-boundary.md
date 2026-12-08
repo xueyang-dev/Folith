@@ -1,46 +1,28 @@
 # memoQ 支持边界声明
 
-日期:2026-10-26 · Issue:#146 · 里程碑:v0.9.0
-配套调查报告:`docs/mqxliff-gate-a-compatibility-matrix.md`(矩阵与证据细节以该文为准)
+Issue: #146 · 里程碑: v0.8.7 · 配套兼容矩阵: [docs/mqxliff-gate-a-compatibility-matrix.md](mqxliff-gate-a-compatibility-matrix.md)
 
-按 #146 验收标准,本文单独声明 Folith 对 memoQ 交换场景的支持边界,
-不与 XLIFF / SDLXLIFF 的支持表述合并。
+按 #146 验收标准，本文单独声明 Folith 对 memoQ 交换场景的支持边界，不与 XLIFF / SDLXLIFF 的支持表述合并。
 
-## 当前状态(0.9.0 时点)
+## 支持口径声明
 
-**Folith 当前不承诺任何 MQXLIFF 支持。** `.mqxliff` 文件在 Folith 中没有
-专用适配器;XLIFF 1.2/2.0 通用 round trip 由 #144 承载,截至本文撰写
-尚未合入。本文声明的边界针对 #146 调查完成后、Gate B(如实施)之前的
-窗口,并约束 Gate B 实施时的声明口径。
+**Folith 对 MQXLIFF 的当前 v0.8.7 状态是：经合成样本集验证的受限双向兼容（Slice A + Slice B），未经 memoQ 桌面客户端实机回读验证。**
 
-## 支持什么(如 Gate B 实施,且仅当对照实验要求方言层时)
+Slice A 与 Slice B 已在仓库内的合成 MQXLIFF 样本，以及五份已入库的 MIT 真实导出样本（`document.mqxliff`、`locked.mqxliff`、`mt.mqxliff`、`pe.mqxliff`、`translation_status.mqxliff`）上通过导入、未修改段零结构差异导出、已修改段白名单结构校验及导出后重导入一致性的自动化门禁。这些门禁**不是** memoQ 桌面客户端重新导入。在获得真实 memoQ 客户端回读证据之前，任何版本均不得宣称「已通过 memoQ 验证」或「完整支持 memoQ」。
 
-- 基于 XLIFF 1.2 通用适配器(#144)叠加的**受限 MQXLIFF round trip**,
-  范围以兼容性矩阵 §3 为准:P 类原样保全、M 类状态映射(7 种观测状态值)、
-  R 类显式拒绝。
-- 适用格式判定:`.mqxliff` 扩展名、根元素为 XLIFF 1.2 的 `xliff`
-  （命名空间 `urn:oasis:names:tc:xliff:document:1.2`），且存在 URI 为
-  字面量 `MQXliff` 的 memoQ 扩展。不能把扩展命名空间误认为根命名空间。
+## 当前支持范围（Slice A–C）
 
-## 不承诺什么
+- **真实 `MQXliff` 命名空间声明识别**：只认根 `<xliff>` 或顶层 `<file>` 上声明的 XML 命名空间 URI 字面量 `MQXliff`（不是 URL，也不能把该扩展命名空间当成 XLIFF 根命名空间）。仅有 `.mqxliff` 扩展名、在 `<note>` 或其它文本中携带 `MQXliff` 字样，或对并未声明该命名空间的 XML 显式传入 `roundtrip=True`，一律保持只读、仅原字节导出。任务上的 `roundtrip=True` 只有在这次真实命名空间判定通过后才会写下；界面上的可写回提示与「`roundtrip=True` 且源文件仍声明真实 `MQXliff`」一致，缺旗标、非真命名空间或含扩展被拒的任务都不显示可写回。
+- **P 类原样保留**：Gate A 白名单内的 memoQ 元数据与容器原样保全，不因改译而改写。包括 `mq:docinformation`（及其子树）、`mq:export-path`、`mq:commitinfos`、`mq:minorversions` / `mq:historical-unit`、`mq:insertedmatch`、`mq:comments`、`mq:startingws` / `mq:endingws`、`mq:originalsource`、`mq:nosplitjoins`、`mq:warnings40`。历史快照保持原样；标准 `<note>` 与 `mq:comments` 成对保留，不只留其中一份。
+- **改译段 `mq:status` 降级**：未重新审校的改译把已有 `mq:status` 降为 `PartiallyEdited`（译文非空）或 `NotStarted`（清空），并去掉过期的 `mq:segmentproofread`。原文件省略 `mq:status` 的单元，改译后仍省略。未改动的 `MachineTranslated` / `PreTranslated` / `ManuallyConfirmed` / `Reviewer1Confirmed` / `Proofread` 保持原值；`Reviewer1Confirmed` 与 `Proofread` 在未改动或按审校提升写回时不降级。
+- **锁定段只读**：`mq:locked="locked"`（值等于本地名，不是 `"true"`）以及伴随的 `translate="no"` 保持只读，导出绝不覆盖锁定段译文。
+- **含 R 类 / 混用未证明状态显式拒绝写回**：白名单之外的 `mq:` 节点、未采样状态（含 `Reviewer2Confirmed` / `Reviewer3Confirmed` 及其它未知 `mq:status`）在导入或写回前显式拒绝。单元上另有 Folith 不能安全同步的状态属性（如 `trans-unit/@approved`、`target/@state`、`state-qualifier`、外来 `status`）时，公开接口与任务导出都在生成输出前拒绝写回，绝不导出失效状态。
 
-- **未经 memoQ 回读验证**:全部结论来自 6 份真实 memoQ 导出样本的
-  只读结构审计(样本为 memoQ 7.8–11.6 时代导出),没有任何一份导出文件
-  在 memoQ 客户端中重新导入验证过。支持声明必须降级表述为
-  「经样本集验证的受限 round trip,未经 memoQ 验证」。
-- **MQOUT / MQBACK 项目包**:memoQ 项目包格式不在 #146 范围内
-  (独立可行性审计:#147)。Folith 不读写 `.mqout`/`.mqback`。
-- **memoQ 服务器 / ProjectServer / TMS 生态**:Web Service API、
-  在线项目、同步工作流均不支持。
-- **memoQ 的标准 XLIFF 交换路径**:是否覆盖 Gate 6 第三类试验场景,
-  由对照实验(矩阵 §5 协议)判定;实验完成前,Folith 不对
-  「memoQ ↔ Folith 经标准 XLIFF」作任何兼容性声明。
-- **split/join 后的文档**、多轮审阅(Reviewer2/3)状态、`.mqxlz` 项目内
-  文件:样本未覆盖,行为未知,不得声明支持。
+## 明确不承诺的范围
 
-## 样本与验证缺口(失败时的诚实口径)
-
-- 对照实验被 #144 前置阻塞,截至 2026-10-26 未执行;在此之前,
-  「Folith 支持 memoQ 交换」的任何说法都不成立。
-- 若 Gate B 实施后导出文件无法通过 memoQ 回读,或用户报告状态丢失,
-  正确口径是报告兼容性缺陷并回查矩阵 M 类映射,而非宣称完整支持。
+- **未经 memoQ 实机回读验证**：自动化样本门禁不能代替 memoQ 桌面客户端重新导入。
+- **MQOUT / MQBACK**：不读写 memoQ 项目包。
+- **memoQ Server**：ProjectServer、Web Service API、在线项目与同步工作流均不支持。
+- **split/join**：样本未覆盖实际拆分或合并之后的文档，不得声明支持。
+- **Reviewer2 / Reviewer3**：无样本；遇到即拒绝，不猜测映射。
+- **`.mqxlz`**：项目内压缩包不在本声明范围内；当前入口仅限单文件 `.mqxliff`。

@@ -1486,7 +1486,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         dialect = (state.get("xliff") or {}).get("dialect", "")
         if not job_id or dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
             return
-        if write_targets and not xliff_io.can_write_targets(state):
+        if write_targets and not xliff_io.can_write_targets(state, job_id):
             return
         if write_targets and (self.edits_pending() or self.workbench._dirty or
                               any(row.has_draft for row in self.workbench._all_rows)):
@@ -1695,7 +1695,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                                     prepared={"runtime": runtime}, defer_projections=True)
                 xliff_meta = state.get("xliff") or {}
                 self.workbench.delivery.set_bilingual_dialect(
-                    xliff_meta.get("dialect", ""), roundtrip=xliff_meta.get("roundtrip") is True)
+                    xliff_meta.get("dialect", ""), roundtrip=xliff_io.confirmed_roundtrip(state, job_id))
                 self.workbench.delivery.set_any_xliff_availability(
                     len(state.get("pairs") or []))
             self.stack.setCurrentWidget(self.workbench)

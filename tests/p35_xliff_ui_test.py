@@ -74,11 +74,19 @@ def test_delivery_offers_writeback_only_for_generic(app):
     assert panel.bilingual_targets.isVisible()
     assert "经样本集验证的受限双向兼容，未经 Trados Studio 验证" in panel.bilingual_reason.text()
 
-    for args in (("sdlxliff", None), ("sdlxliff", False), ("mqxliff", None)):
+    panel.set_bilingual_dialect("mqxliff", roundtrip=True)
+    app.processEvents()
+    assert panel.bilingual_original.isVisible()
+    assert panel.bilingual_targets.isVisible()
+    assert "经样本验证的受限双向兼容，未经 memoQ 实机验证" in panel.bilingual_reason.text()
+    assert "只支持原样导出" not in panel.bilingual_reason.text()
+
+    for args in (("sdlxliff", None), ("sdlxliff", False), ("mqxliff", None), ("mqxliff", False)):
         panel.set_bilingual_dialect(args[0], roundtrip=args[1])
         assert panel.bilingual_original.isVisible()
         assert panel.bilingual_targets.isHidden()
         assert "只支持原样导出" in panel.bilingual_reason.text()
+        assert "经样本验证的受限双向兼容" not in panel.bilingual_reason.text()
     panel.set_bilingual_dialect("")
     assert panel.bilingual_actions.isHidden()
     panel.close()
@@ -223,3 +231,40 @@ def test_thousand_units_import_export_keep_gui_responsive(client, app, tmp_path)
         assert not image.isNull()
         assert image.save(screenshot)
         print(f"real-window screenshot: {screenshot}; Qt platform: {app.platformName()}")
+
+
+def test_mqxliff_writeback_matches_roundtrip_flag_and_real_namespace(tmp_path, monkeypatch):
+    """UI gate stays aligned with export: explicit roundtrip plus a real MQXliff declaration."""
+    from folith.interop.mqxliff import MQ_NS
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
+    real = (Path(__file__).resolve().parent / "fixtures" / "mqxliff" / "locked.mqxliff").read_bytes()
+    imported = core.import_xliff_task("locked.mqxliff", real)
+    state = core.load_job_state(imported["job_id"])
+    assert state["xliff"]["roundtrip"] is True
+    assert xliff_io.can_write_targets(state, imported["job_id"]) is True
+    assert xliff_io.confirmed_roundtrip(state, imported["job_id"]) is True
+
+    state["xliff"]["roundtrip"] = False
+    assert xliff_io.can_write_targets(state, imported["job_id"]) is False
+    state["xliff"].pop("roundtrip")
+    assert xliff_io.confirmed_roundtrip(state, imported["job_id"]) is False
+
+    spoof = (
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">'
+        '<file original="a.txt" source-language="en" target-language="ja"><body>'
+        f'<trans-unit id="u1"><source>Hello</source><target>Alt</target><note>{MQ_NS}</note></trans-unit>'
+        '</body></file></xliff>'
+    ).encode()
+    spoof_job = core.import_xliff_task("spoof.mqxliff", spoof, roundtrip=True)
+    spoof_state = core.load_job_state(spoof_job["job_id"])
+    assert spoof_job["roundtrip"] is False
+    assert xliff_io.can_write_targets(spoof_state, spoof_job["job_id"]) is False
+    spoof_state["xliff"]["roundtrip"] = True
+    assert xliff_io.can_write_targets(spoof_state, spoof_job["job_id"]) is False
+    assert xliff_io.confirmed_roundtrip(spoof_state, spoof_job["job_id"]) is False
+
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "xliff12"}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff", "roundtrip": True}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff"}}) is False
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "mqxliff", "roundtrip": True}}) is False

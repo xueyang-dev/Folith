@@ -2362,6 +2362,7 @@
   "组": "Gruppen",
   "细分领域": "Teilbereich",
   "经样本集验证的受限双向兼容，未经 Trados Studio 验证；锁定段与含批注段保持只读。": "Eingeschränkte bidirektionale SDLXLIFF-Kompatibilität (nur anhand des Beispielkorpus geprüft, nicht mit Trados Studio verifiziert); gesperrte und kommentierte Segmente bleiben schreibgeschützt.",
+  "经样本验证的受限双向兼容，未经 memoQ 实机验证；锁定段保持只读。": "Eingeschränkte bidirektionale MQXLIFF-Kompatibilität (nur anhand des Beispielkorpus geprüft, nicht mit memoQ verifiziert); gesperrte Segmente bleiben schreibgeschützt.",
   "结束定位（Esc）": "Suche beenden (Esc)",
   "结构": "Struktur",
   "结构已变化": "Struktur geändert",

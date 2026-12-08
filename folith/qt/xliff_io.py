@@ -58,11 +58,48 @@ def export_file(job_id: str, destination: str, *, write_targets: bool = False) -
     return adapter.core.export_xliff_task(job_id, destination, write_targets=write_targets)
 
 
-def can_write_targets(state: dict | None) -> bool:
+def confirmed_roundtrip(state: dict | None, job_id: str | None = None) -> bool:
+    """Persisted ``roundtrip is True``, narrowed for MQXLIFF by a live namespace check.
+
+    SDLXLIFF keeps the CX-126 rule: only an explicit ``True`` counts. MQXLIFF
+    additionally requires the stored source to declare the real memoQ
+    namespace, the same pair of checks ``export_xliff_task`` uses. A missing
+    flag, a spoofed note, or a file that never declared the namespace does not.
+    """
+    meta = (state or {}).get("xliff") or {}
+    if meta.get("roundtrip") is not True:
+        return False
+    if meta.get("dialect") != "mqxliff":
+        return True
+    return _mqxliff_namespace_confirmed(job_id)
+
+
+def can_write_targets(state: dict | None, job_id: str | None = None) -> bool:
     """Return True when bilingual target write-back is enabled for *state*."""
     meta = (state or {}).get("xliff") or {}
     dialect = meta.get("dialect", "")
-    return dialect == "xliff12" or (dialect == "sdlxliff" and meta.get("roundtrip") is True)
+    if dialect == "xliff12":
+        return True
+    if dialect not in {"sdlxliff", "mqxliff"}:
+        return False
+    return confirmed_roundtrip(state, job_id)
+
+
+def _mqxliff_namespace_confirmed(job_id: str | None) -> bool:
+    """True only when *job_id*'s source declares the memoQ namespace on ``xliff`` or ``file``."""
+    if not job_id:
+        return False
+    payload = adapter.core.load_source(job_id)
+    if not isinstance(payload, (bytes, bytearray)) or not payload:
+        return False
+    from folith.interop.mqxliff import document_declares_mq_xmlns
+    from folith.interop.xliff12 import parse_xliff12
+
+    try:
+        document = parse_xliff12(bytes(payload))
+    except ValueError:
+        return False
+    return bool(document_declares_mq_xmlns(document))
 
 
 def export_any_file(job_id: str, destination: str) -> dict:
