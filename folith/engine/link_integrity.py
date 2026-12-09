@@ -39,9 +39,13 @@ _BARE_URL = re.compile(
 #: of these, the match is only a prefix of a different URL (changed path,
 #: query or domain), not the same link.
 _URL_BODY_CHAR = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]")
-#: Punctuation that may directly follow a URL in a sentence.  ``?`` is not
-#: here: it starts a query and must keep the comparison strict.
-_URL_TAIL_PUNCTUATION = frozenset(".,;:!)]}")
+#: Only sentence-final periods and commas may be ignored after a URL.  ``;``
+#: and ``:`` stay strict because they continue a query or port; ``?`` starts a
+#: query.  Quotes already end the token because they are not URL body chars.
+_SENTENCE_TAIL = frozenset(".,")
+#: Closing delimiters around a URL (Markdown, parentheses, brackets).  They are
+#: not part of the link, but must still be followed by a non-URL character.
+_URL_CLOSERS = frozenset(")]}")
 
 
 def clean_display(text) -> str:
@@ -75,15 +79,16 @@ def _display_names_token(display: str, token: str) -> bool:
 
 
 def hrefs_for_token(token: str, source_links, source: str = "") -> list[str]:
-    """Return real hrefs whose visible text identifies *token* in *source*.
+    """Return the real href for *token* only when that result is unambiguous.
 
-    Only absolute HTTP(S) hrefs are returned.  The visible text must occur in
-    the source segment, so a link elsewhere in the same task cannot supply the
-    wrong target.  The caller can then compare the translation with the actual
-    destination instead of the displayed string.
+    The visible text must occur in the source segment.  If the same display
+    text is attached to different destinations elsewhere in the book, there is
+    no paragraph-level context in this payload that can tell them apart, so the
+    result is empty and the caller falls back to comparing the visible URL.
+    A single distinct absolute HTTP(S) destination is required.
     """
     source_clean = clean_display(source)
-    hrefs: list[str] = []
+    matched: list[dict] = []
     for link in source_links or []:
         if not isinstance(link, dict):
             continue
@@ -92,12 +97,20 @@ def hrefs_for_token(token: str, source_links, source: str = "") -> list[str]:
             continue
         if source and clean_display(display) not in source_clean:
             continue
-        if not _display_names_token(display, token):
-            continue
+        if _display_names_token(display, token):
+            matched.append(link)
+    if not matched:
+        return []
+    hrefs: list[str] = []
+    for link in matched:
         href = _absolute_http_url(link.get("href"))
-        if href and href not in hrefs:
+        if not href:
+            # A duplicate display with an unusable/relative href is still an
+            # ambiguous context: never borrow another location's absolute href.
+            return []
+        if href not in hrefs:
             hrefs.append(href)
-    return hrefs
+    return hrefs if len(hrefs) == 1 else []
 
 
 def _contains_url(url: str, text: str) -> bool:
@@ -112,15 +125,18 @@ def _contains_url(url: str, text: str) -> bool:
         after = text[after_index] if after_index < len(text) else ""
         following = text[after_index + 1] if after_index + 1 < len(text) else ""
         prefix = text[max(0, index - 3):index]
-        # A sentence period is allowed after a URL; a period that starts a
-        # longer domain/path ("example.org.cn", "1234.html") is not.
-        after_is_punctuation = after in _URL_TAIL_PUNCTUATION and (
+        # A sentence period/comma or closing delimiter is allowed after a URL
+        # only when it is not followed by more URL characters.  This keeps
+        # "example.org.invalid", "/report.pdf" and "?id=7;page=2" different.
+        after_is_sentence = after in _SENTENCE_TAIL and (
+            not following or not _URL_BODY_CHAR.fullmatch(following))
+        after_is_closer = after in _URL_CLOSERS and (
             not following or not _URL_BODY_CHAR.fullmatch(following))
         before_continues = bool(_URL_BODY_CHAR.fullmatch(before)) \
             and before not in "([{\"'<"
         if (not before or not before_continues or prefix == "://") \
                 and (not after or not _URL_BODY_CHAR.fullmatch(after)
-                     or after_is_punctuation):
+                     or after_is_sentence or after_is_closer):
             return True
         start = index + 1
 
@@ -132,6 +148,10 @@ def url_kept(expected: str, target: str) -> bool:
     A changed domain, path or query does not match.
     """
     expected_clean = clean_display(expected).strip()
+    # PRESERVE_RE uses \S+, so a URL ending a sentence can carry the sentence
+    # period/comma in its token.  Those characters are not part of the link.
+    while expected_clean and expected_clean[-1] in _SENTENCE_TAIL:
+        expected_clean = expected_clean[:-1]
     if not expected_clean:
         return False
     target_clean = clean_display(target)

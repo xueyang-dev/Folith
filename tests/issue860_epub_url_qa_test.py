@@ -88,6 +88,31 @@ def test_epub_href_is_the_comparison_target_not_just_the_visible_text():
     assert real_destination == []
 
 
+def test_duplicate_visible_urls_do_not_borrow_another_paragraphs_href():
+    source, report = _import(
+        '<p>First see <a href="https://example.org/one">'
+        "https://example.org/alias</a> for details.</p>",
+        '<p>Second see <a href="https://example.org/two">'
+        "https://example.org/alias</a> for details.</p>")
+    assert [link["href"] for link in report["source_links"]] == [
+        "https://example.org/one", "https://example.org/two"]
+
+    # The same display text has two destinations.  With no paragraph context in
+    # the QA payload, the second paragraph's href must not satisfy the first.
+    findings = core.check_translation_batch(
+        [source[0]], ["详情见 https://example.org/two 。"], [], "简体中文",
+        source_links=report["source_links"])
+    assert any(f.get("category") == "format_integrity"
+               and f.get("kind") == "url" for f in findings)
+
+    # Ambiguity falls back to the visible URL, which is what both paragraphs
+    # actually display.
+    visible = core.check_translation_batch(
+        [source[0]], ["详情见 https://example.org/alias 。"], [], "简体中文",
+        source_links=report["source_links"])
+    assert visible == []
+
+
 def test_url_changes_still_report_without_href_metadata():
     source = "See https://example.org/report?id=7 for details."
     for target in (
@@ -109,6 +134,38 @@ def test_url_changes_still_report_without_href_metadata():
     assert core.check_translation_batch(
         ["See https://example.org for details."],
         ["详情见 https://example.org。"], [], "简体中文") == []
+
+
+def test_complete_url_tokens_reject_suffixes_that_look_like_punctuation():
+    for source, target in (
+            ("See https://example.org for details.",
+             "详情见 https://example.org.invalid 。"),
+            ("See https://example.org/report for details.",
+             "详情见 https://example.org/report.pdf 。"),
+            ("See https://example.org/report?id=7 for details.",
+             "详情见 https://example.org/report?id=7;page=2 。")):
+        findings = core.check_translation_batch([source], [target], [], "简体中文")
+        assert any(f.get("category") == "format_integrity"
+                   and f.get("kind") == "url" for f in findings), target
+
+    # Sentence-final period/comma belongs to the prose, not the URL; quotes
+    # likewise delimit the link instead of extending it.
+    for target in (
+            "详情见 https://example.org. 。",
+            "详情见 https://example.org, 。",
+            "详情见 “https://example.org”。"):
+        assert core.check_translation_batch(
+            ["See https://example.org for details."], [target], [],
+            "简体中文") == [], target
+
+    # PRESERVE_RE may put the sentence period/comma in the source token; it is
+    # still the same link.
+    assert core.check_translation_batch(
+        ["See https://example.org."], ["详情见 https://example.org 。"], [],
+        "简体中文") == []
+    assert core.check_translation_batch(
+        ["See https://example.org,"], ["详情见 https://example.org 。"], [],
+        "简体中文") == []
 
 
 def test_bare_domain_is_allowed_but_a_changed_domain_still_reports():
