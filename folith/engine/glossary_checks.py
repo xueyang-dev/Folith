@@ -1206,8 +1206,23 @@ def _multiset(values):
 
 
 def _strip_preserved(text):
-    """Remove identifiers that the preserved-token check already covers."""
-    return _c.PRESERVE_RE.sub(" ", str(text or ""))
+    """Return *text* as the comparison string used by the structure checks.
+
+    Identifiers covered by the preserved-token check become spaces.  A counted
+    plural's tight ``s`` is masked the same way (#859): ``three 7s`` compares as
+    ``three 7 ``, so the digit is checked as a number instead of a duration
+    while the digit itself and every offset stay intact.  The original text is
+    never modified; only this comparison copy is.
+    """
+    cleaned = _c.PRESERVE_RE.sub(" ", str(text or ""))
+    matches = list(_UNIT_TOKEN_RE.finditer(cleaned))
+    counted_plurals = _count_plural_indices(cleaned, matches)
+    mask_positions = [match.start(2)
+                      for idx, match in enumerate(matches)
+                      if idx in counted_plurals]
+    for position in mask_positions:
+        cleaned = cleaned[:position] + " " + cleaned[position + 1:]
+    return cleaned
 
 
 # #858: an amount is a currency plus a number and, when present, its magnitude.
@@ -1641,6 +1656,61 @@ def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _tight_s_suffix(src: str, match) -> str | None:
+    """Return the number when *match* is a digit with a solid ``s`` suffix.
+
+    This is the shared shape test for the #797 decade rule and the #859
+    counted-plural rule: ``1980s`` / ``7s`` are candidates, ``30 s`` is not.
+    """
+    if match.group(2).casefold() != "s":
+        return None
+    number = match.group(1)
+    # Any separator means the writer meant a quantity (`30 s`).
+    if src[match.start(1) + len(number):match.start(2)]:
+        return None
+    return number
+
+
+#: A count word directly before a tight ``s`` makes the digit a plural noun
+#: ("three 7s", "several 0s"), not a measured duration.
+_COUNT_CONTEXT_RE = re.compile(
+    r"(?:\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|"
+    r"dozens|score|scores|several|many|few|couple|multiple|both)\b"
+    r"(?:\s+of)?\s+)$",
+    re.IGNORECASE,
+)
+
+#: A tight-s plural directly followed by one of these nouns is the duration of
+#: that noun ("two 7s delays"), not a free-standing count of digit plurals.
+_DURATION_NOUN_RE = re.compile(
+    r"\s+(?:delays?|intervals?|pauses?|waits?|durations?|timeouts?|"
+    r"periods?|windows?|gaps?|spans?)\b",
+    re.IGNORECASE,
+)
+
+
+def _count_plural_indices(src: str, matches: list) -> set[int]:
+    """Return indices of tight-s matches that are explicit counted plurals.
+
+    The preceding count word must make the digit itself a plural noun.  A
+    following duration noun keeps it a quantity ("two 7s delays" means two
+    delays of 7 seconds), so this stays deliberately narrow (#859).
+    Callers mask the tight ``s`` in the comparison copy, so the digit is
+    checked as a number instead of a duration; the original text is untouched.
+    """
+    exempt: set[int] = set()
+    for idx, match in enumerate(matches):
+        if _tight_s_suffix(src, match) is None:
+            continue
+        if _DURATION_NOUN_RE.match(src, match.end()):
+            continue
+        if _COUNT_CONTEXT_RE.search(src[:match.start(1)]):
+            exempt.add(idx)
+    return exempt
+
+
 def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
 
@@ -1648,11 +1718,8 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
     apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
     """
-    if match.group(2).casefold() != "s":
-        return None
-    number = match.group(1)
-    # Any separator means the writer meant a quantity (`30 s`).
-    if src[match.start(1) + len(number):match.start(2)]:
+    number = _tight_s_suffix(src, match)
+    if number is None:
         return None
     if not (number.isdigit() and number.endswith("0")):
         return None
