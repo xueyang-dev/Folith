@@ -43,3 +43,25 @@ def test_spaced_count_stays_a_quantity():
         "简体中文",
     )
     assert [item["detected_text"] for item in findings] == ["7 s"]
+
+
+def test_counted_number_followed_by_duration_noun_stays_a_quantity():
+    """`two 7s delays` counts delays; the 7s is still a real duration."""
+    src = "The system recorded two 7s delays."
+    tgt = "系统记录了两次7分钟延迟。"
+    units = check_unit_structure(src, tgt, "简体中文")
+    assert [item["detected_text"] for item in units] == ["7 s"]
+    assert units[0]["expected_unit"] == "s"
+    assert check_number_structure(src, tgt, "简体中文") == []
+
+
+def test_target_counted_plural_satisfies_number_integrity():
+    src = "The page displayed three 7s in a row."
+    assert check_number_structure(
+        src, "The display showed three 7s in sequence.", "简体中文") == []
+    assert check_unit_structure(
+        src, "The display showed three 7s in sequence.", "简体中文") == []
+
+    # A real target 7s duration must not enter through the counted-plural path.
+    findings = check_number_structure(src, "Wait 7s.", "简体中文")
+    assert [item["detected_text"] for item in findings] == ["7"]

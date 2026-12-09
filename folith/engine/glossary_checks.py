@@ -1223,9 +1223,21 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
     src_numbers.sort(key=lambda item: item[1])
     if not src_numbers:
         return findings
+    # Admit target digit plurals only through the same counted context, so a
+    # real target 7s duration is not treated as a plain number (#859).
+    target_unit_matches = list(_TARGET_UNIT_TOKEN_RE.finditer(tgt_clean))
+    target_counted_plurals = _count_plural_indices(tgt_clean, target_unit_matches)
+    target_number_tokens = [
+        m.group(0) for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
+    ]
+    target_number_tokens.extend(
+        match.group(1)
+        for idx, match in enumerate(target_unit_matches)
+        if idx in target_counted_plurals
+    )
     target_counts = _multiset(
-        _c._numerals.fold_digits(m.group(0), target_lang)
-        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
+        _c._numerals.fold_digits(token, target_lang)
+        for token in target_number_tokens)
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)
@@ -1368,17 +1380,29 @@ _COUNT_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: A tight-s plural directly followed by one of these nouns is the duration of
+#: that noun ("two 7s delays"), not a free-standing count of digit plurals.
+_DURATION_NOUN_RE = re.compile(
+    r"\s+(?:delays?|intervals?|pauses?|waits?|durations?|timeouts?|"
+    r"periods?|windows?|gaps?|spans?)\b",
+    re.IGNORECASE,
+)
+
 
 def _count_plural_indices(src: str, matches: list) -> set[int]:
     """Return indices of tight-s matches that are explicit counted plurals.
 
+    The preceding count word must make the digit itself a plural noun.  A
+    following duration noun keeps it a quantity ("two 7s delays" means two
+    delays of 7 seconds), so this stays deliberately narrow (#859).
     Only the *unit* rule is exempted.  The number stays out of the unit span so
-    the normal number-integrity check still verifies the digit itself (#859).
+    the normal number-integrity check still verifies the digit itself.
     """
     exempt: set[int] = set()
     for idx, match in enumerate(matches):
-        number = _tight_s_suffix(src, match)
-        if number is None:
+        if _tight_s_suffix(src, match) is None:
+            continue
+        if _DURATION_NOUN_RE.match(src, match.end()):
             continue
         if _COUNT_CONTEXT_RE.search(src[:match.start(1)]):
             exempt.add(idx)
