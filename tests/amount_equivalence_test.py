@@ -96,3 +96,57 @@ def test_amount_is_never_offered_as_a_bare_number_substitution():
     group = fg.group_findings([finding])[0]
     state = {"pairs": [{"source": "$8 million", "target": "80 万美元"}]}
     assert fg.build_number_fix_draft(state, group) is None
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("The balance was -$6 million.", "余额为负600万美元。"),
+    ("The balance was −$6 million.", "余额为−600 万美元。"),
+    ("The balance was $-6 million.", "余额为-600万美元。"),
+    ("The balance was US$-6 million.", "余额为负600万美元。"),
+    ("The balance was -600 million USD.", "余额为负6亿美元。"),
+])
+def test_signed_amounts_match_when_the_sign_is_preserved(source, target):
+    assert _number_findings(source, target) == []
+
+
+@pytest.mark.parametrize(("source", "target", "source_span"), [
+    ("The balance was -$6 million.", "余额为600万美元。", "-$6 million"),
+    ("The balance was $6 million.", "余额为负600万美元。", "$6 million"),
+    ("The balance was $-6 million.", "余额为600万美元。", "$-6 million"),
+    ("The balance was −$6 million.", "余额为600万美元。", "−$6 million"),
+])
+def test_opposite_sign_reports_the_signed_source_amount(source, target, source_span):
+    findings = _number_findings(source, target)
+    assert len(findings) == 1, findings
+    assert findings[0]["category"] == "numeric_integrity"
+    assert findings[0]["source_span"] == source_span
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("The Canadian office spent $6 million.", "加拿大办事处支出600万加元。"),
+    ("The city invested $6 billion.", "该市投入60亿澳元。"),
+    ("The city invested $6 billion.", "该市投入60亿港元。"),
+    ("The city invested $6 billion.", "该市投入60亿美元。"),
+    ("The city invested $6 billion.", "该市投入 CAD 60亿。"),
+])
+def test_bare_dollar_matches_an_explicit_dollar_family_currency(source, target):
+    assert _number_findings(source, target) == []
+
+
+@pytest.mark.parametrize(("source", "target", "source_span"), [
+    ("The city invested $6 billion.", "该市投入60亿欧元。", "$6 billion"),
+    ("The city invested US$6 billion.", "该市投入60亿加元。", "US$6 billion"),
+    ("The city invested USD 6 billion.", "该市投入60亿加元。", "USD 6 billion"),
+])
+def test_explicit_usd_and_non_dollar_currencies_still_report(
+        source, target, source_span):
+    findings = _number_findings(source, target)
+    assert len(findings) == 1, findings
+    assert findings[0]["category"] == "numeric_integrity"
+    assert findings[0]["source_span"] == source_span
+
+
+def test_bare_pounds_remains_a_weight_unit_not_a_currency():
+    findings = _findings("The bag weighs 5 pounds.", "包重 5 磅。")
+    assert [finding for finding in findings
+            if finding.get("kind") in {"number", "unit"}] == []

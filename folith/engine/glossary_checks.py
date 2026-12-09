@@ -1229,10 +1229,11 @@ _AMOUNT_SCALES = {
 }
 
 #: Currency spellings seen in source/target prose, mapped to an ISO-like code.
-#: Only symbols/codes/words whose currency is unambiguous are listed; a symbol
-#: such as ``¥`` is deliberately read as CNY rather than guessed per context.
+#: Bare ``$`` is the ambiguous dollar-family marker: only ``US$``/``USD`` (and
+#: the spelled-out US forms below) pin USD.  A symbol such as ``¥`` is
+#: deliberately read as CNY rather than guessed per context.
 _AMOUNT_CURRENCIES = {
-    "us$": "USD", "$": "USD", "usd": "USD", "dollar": "USD", "dollars": "USD",
+    "us$": "USD", "$": "$", "usd": "USD", "dollar": "USD", "dollars": "USD",
     "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
     "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
     "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "欧元": "EUR",
@@ -1251,6 +1252,15 @@ _AMOUNT_CURRENCIES = {
     "c$": "CAD", "cad": "CAD", "加元": "CAD",
 }
 
+#: What a bare ``$`` may mean; an explicit US$/USD/美元 still means only USD.
+_AMOUNT_DOLLAR_FAMILY = frozenset({"USD", "CAD", "AUD", "HKD"})
+
+#: Common amount signs.  Negative signs may precede the currency, follow it,
+#: or (Chinese) precede the number; the sign is part of the matched span.
+_AMOUNT_NEGATIVE_SIGNS = frozenset({"-", "−", "－", "负", "負"})
+_AMOUNT_POSITIVE_SIGNS = frozenset({"+", "＋"})
+_AMOUNT_SIGN = r"[-−－+＋负負]"
+
 
 def _alternation(terms):
     """Longest-first regex alternation; Latin words end at a word boundary."""
@@ -1267,21 +1277,49 @@ _AMOUNT_CURRENCY_ALT = _alternation(_AMOUNT_CURRENCIES)
 _AMOUNT_SCALE_ALT = _alternation(_AMOUNT_SCALES)
 _AMOUNT_NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 # Prefix form: ``$8 million`` / ``US$6 billion`` / ``USD 58 million``.
+# Signs are allowed before and/or after the currency: ``-$6 million``,
+# ``$-6 million``.
 _AMOUNT_PREFIX_RE = re.compile(
+    rf"(?:(?P<sign_before>{_AMOUNT_SIGN})\s*)?"
     rf"(?P<currency>{_AMOUNT_CURRENCY_ALT})\s*"
+    rf"(?P<sign_after>{_AMOUNT_SIGN})?\s*"
     rf"(?P<number>{_AMOUNT_NUMBER})"
     rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
     rf"(?:\s*(?P<suffix>{_AMOUNT_CURRENCY_ALT}))?",
     re.IGNORECASE,
 )
 # Suffix form: ``8 million dollars`` / ``800 万美元`` / ``60 亿美元``.
+# The sign may precede the number: ``-600 万美元`` / ``负600万美元``.
 _AMOUNT_SUFFIX_RE = re.compile(
     rf"(?<![A-Za-z0-9_.])"
+    rf"(?:(?P<sign>{_AMOUNT_SIGN})\s*)?"
     rf"(?P<number>{_AMOUNT_NUMBER})"
     rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
     rf"\s*(?P<currency>{_AMOUNT_CURRENCY_ALT})",
     re.IGNORECASE,
 )
+
+
+def _amount_sign(match):
+    """±1 for the sign groups in *match*, or ``None`` for conflicting signs."""
+    signs = (match.groupdict().get("sign_before"),
+             match.groupdict().get("sign_after"),
+             match.groupdict().get("sign"))
+    negative = any(sign in _AMOUNT_NEGATIVE_SIGNS for sign in signs if sign)
+    positive = any(sign in _AMOUNT_POSITIVE_SIGNS for sign in signs if sign)
+    if negative and positive:
+        return None
+    return -1 if negative else 1
+
+
+def _amount_currency(token):
+    """Return ``(display label, accepted ISO codes)`` for a currency token."""
+    code = _AMOUNT_CURRENCIES.get((token or "").casefold())
+    if not code:
+        return None
+    if code == "$":
+        return "$", _AMOUNT_DOLLAR_FAMILY
+    return code, frozenset({code})
 
 
 def _parse_amount(match, *, prefix):
@@ -1291,26 +1329,39 @@ def _parse_amount(match, *, prefix):
         value = Decimal(raw_number.replace(",", ""))
     except (InvalidOperation, AttributeError):
         return None
+    sign = _amount_sign(match)
+    if sign is None:
+        return None
     scale = match.group("scale")
     if scale:
         value *= _AMOUNT_SCALES[scale.casefold()]
-    currency = _AMOUNT_CURRENCIES.get((match.group("currency") or "").casefold())
-    if prefix and match.groupdict().get("suffix"):
-        suffix_currency = _AMOUNT_CURRENCIES.get(
-            (match.group("suffix") or "").casefold())
-        if currency and suffix_currency and currency != suffix_currency:
-            # Conflicting symbols in one span: leave it to the number check
-            # rather than inventing which currency was meant.
-            return None
-        currency = currency or suffix_currency
-    if not currency:
+    spec = _amount_currency(match.group("currency"))
+    if spec is None:
         return None
+    currency, currencies = spec
+    if prefix:
+        suffix_token = match.groupdict().get("suffix")
+        if suffix_token:
+            suffix_spec = _amount_currency(suffix_token)
+            if suffix_spec is None:
+                return None
+            shared = currencies & suffix_spec[1]
+            if not shared:
+                # Conflicting symbols in one span: leave it to the number check
+                # rather than inventing which currency was meant.
+                return None
+            currencies = shared
+            if len(shared) == 1:
+                currency = next(iter(shared))
+            elif suffix_spec[0] != "$":
+                currency = suffix_spec[0]
     return {
         "text": match.group(0),
         "start": match.start(),
         "end": match.end(),
-        "value": value,
+        "value": value * sign,
         "currency": currency,
+        "currencies": currencies,
         "number": raw_number,
         "scale": scale or "",
     }
@@ -1344,9 +1395,11 @@ def _amount_findings(src_amounts, tgt_amounts, segment_index):
     """One-to-one amount equivalence findings for one segment.
 
     Every source amount consumes at most one target amount.  A target amount
-    only matches when both the normalized value (number x magnitude) and the
-    explicit currency agree, so a changed order of magnitude, a missing amount
-    or a different currency still reports the complete source amount.
+    only matches when both the normalized value (number x magnitude, sign
+    included) and an acceptable currency agree.  A bare ``$`` accepts the
+    dollar family while explicit US$/USD stays USD; a changed order of
+    magnitude, a missing amount, a sign flip or a different currency still
+    reports the complete source amount.
     """
     findings = []
     used = set()
@@ -1358,7 +1411,7 @@ def _amount_findings(src_amounts, tgt_amounts, segment_index):
             if index in used:
                 continue
             if (target["value"] == source["value"]
-                    and target["currency"] == source["currency"]):
+                    and target["currencies"] & source["currencies"]):
                 used.add(index)
                 matched = True
                 break
@@ -1376,10 +1429,10 @@ def _amount_findings(src_amounts, tgt_amounts, segment_index):
         currency_mismatch = next(
             (target for target in unused_targets
              if target["value"] == source["value"]
-             and target["currency"] != source["currency"]), None)
+             and not (target["currencies"] & source["currencies"])), None)
         magnitude_mismatch = next(
             (target for target in unused_targets
-             if target["currency"] == source["currency"]
+             if target["currencies"] & source["currencies"]
              and target["value"] != source["value"]), None)
         if currency_mismatch is not None:
             reason = f"金额「{source['text']}」在译文中的币种不一致"
