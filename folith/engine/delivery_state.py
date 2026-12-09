@@ -258,14 +258,15 @@ def validate_translation_target(source, target, *, segment_index=None,
         source, target, segment_index=segment_index, allow_json=allow_json)
 
 
-def validate_translation_pairs(pairs, glossary=None, target_lang="", *, allow_empty=False):
+def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
+                               allow_empty=False, source_links=None):
     """Validate pairs independently of the model response parser."""
     pairs = list(pairs or [])
     target_report = _translation_target.validate_translation_pairs(pairs, allow_empty=allow_empty)
     qa_findings = _c.check_translation_batch(
         [str(pair.get("source") or "") for pair in pairs if isinstance(pair, dict)],
         [str(pair.get("target") or "") for pair in pairs if isinstance(pair, dict)],
-        glossary or [], target_lang or "简体中文")
+        glossary or [], target_lang or "简体中文", source_links=source_links)
     if allow_empty:
         for finding in qa_findings:
             index = finding.get("segment_index")
@@ -296,7 +297,8 @@ def validate_delivery_translation_state(state):
     ]
     report = validate_translation_pairs(
         pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-        allow_empty=True)
+        allow_empty=True,
+        source_links=(state.get("extraction_report") or {}).get("source_links") or None)
     from folith import delivery as _delivery
     for finding in source_quality_findings:
         if _delivery.is_missing_translation_finding(state, finding):

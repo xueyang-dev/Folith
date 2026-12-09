@@ -1086,6 +1086,7 @@ from folith.engine.llm_provider import (  # noqa: F401  (re-export: core keeps i
     connection_reasoning_effort as _connection_reasoning_effort,
     job_reasoning_modes as _job_reasoning_modes,
 )
+from folith.engine import link_integrity as _link_integrity
 from folith.script_leak import leaked_scripts as _leaked_scripts
 from folith.engine.glossary_checks import (  # noqa: F401  (re-export: core keeps its public surface)
     _count_sentences,
@@ -3195,8 +3196,13 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 
 def check_translation_batch(sources, targets, glossary, target_lang,
-                            section_profile=None):
-    """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。"""
+                            section_profile=None, source_links=None):
+    """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
+
+    ``source_links`` is the extraction report's source-link metadata (EPUB
+    ``<a href>``).  When present, the URL check compares against the real
+    destination instead of the visible text; it never rewrites either string.
+    """
     findings = []
     # Phase 8 §9：术语表的 normalize + 已编译视图在批次内只派生一次。以前
     # `check_glossary_compliance` 每个 segment 都自己 `normalize_glossary(glossary)`，
@@ -3319,12 +3325,28 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                 "把残留的原文文字翻成目标语言；专有名词、引文标题确需保留时再保留。",
                 source_span=src, target_span=tgt,
                 reason=f"译文残留源文文字：{names}", kind="script_leak"))
-        for token, kind in extract_preserved_tokens(src).items():
-            if token in tgt:
+        preserved_tokens = extract_preserved_tokens(src)
+        bare_url = _link_integrity.is_bare_url(src)
+        if bare_url:
+            # A whole segment that is only a domain/URL is a machine identifier.
+            # #860: allow it to stay as-is, but keep a changed link visible.
+            preserved_tokens.setdefault(src.strip(), "url")
+        for token, kind in preserved_tokens.items():
+            if kind == "url":
+                # With real href metadata, compare against the destination the
+                # EPUB actually points at.  Otherwise only ignore soft line-break
+                # characters in the visible URL for comparison.
+                hrefs = _link_integrity.hrefs_for_token(token, source_links, src)
+                if hrefs:
+                    if any(_link_integrity.url_kept(href, tgt) for href in hrefs):
+                        continue
+                elif _link_integrity.url_kept(token, tgt):
+                    continue
+            elif token in tgt:
                 continue
             # A citation [٣] that a Chinese / English translation writes as [3]
             # is kept; identifiers must match character for character.
-            if kind not in _VERBATIM_PRESERVE_KINDS and _numerals.fold_digits(
+            elif kind not in _VERBATIM_PRESERVE_KINDS and _numerals.fold_digits(
                     token, target_lang) in _numerals.fold_digits(tgt, target_lang):
                 continue
             severity = PRESERVE_SEVERITY.get(kind, "actionable")
@@ -5831,6 +5853,8 @@ def _execute_batch_review(
                             snapshot.glossary,
                             snapshot.target_lang,
                             section_profile=snapshot.section_profile,
+                            source_links=_link_integrity.source_links_from_state(
+                                snapshot.state_ref) or None,
                         ),
                         segment_id,
                     )
@@ -6110,6 +6134,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         else _knowledge_cache_module.KnowledgeObservationCache())
     paras = state["paras"]
     pairs = state["pairs"]
+    _source_links = _link_integrity.source_links_from_state(state) or None
     # Source cleanup repairs text, but a repair pass cannot prove that every
     # OCR item is a real paragraph.  Quarantine short/structurally suspicious
     # items before they can become model translation requests.
@@ -7027,7 +7052,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             findings = [
                 finding for finding in check_translation_batch(
                     batch_sources, batch_targets, glossary, target_lang,
-                    section_profile=section_profile)
+                    section_profile=section_profile, source_links=_source_links)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
             _mark("translation_deterministic_qa")
@@ -7094,7 +7119,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             finding_segment_ids=[offset + f["segment_index"] for f in fixable])
                         shadow_findings = check_translation_batch(
                             batch_sources, shadow_targets, glossary, target_lang,
-                            section_profile=section_profile)
+                            section_profile=section_profile, source_links=_source_links)
                         shadow_findings = _globalize_batch_findings(shadow_findings, offset)
                         shadow_findings = [
                             finding for finding in shadow_findings
@@ -7164,7 +7189,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     findings = [
                         finding for finding in check_translation_batch(
                             batch_sources, batch_targets, glossary, target_lang,
-                            section_profile=section_profile)
+                            section_profile=section_profile, source_links=_source_links)
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                 except Exception as exc:
@@ -7292,7 +7317,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                         finding_segment_ids=[segment_id])
                                     recheck = _globalize_batch_findings(check_translation_batch(
                                         [batch_sources[idx]], [suggested], glossary, target_lang,
-                                        section_profile=section_profile), segment_id)
+                                        section_profile=section_profile,
+                                        source_links=_source_links), segment_id)
                                     blind_trace = None
                                     blind_findings = []
                                     blind_failed = False
@@ -7758,7 +7784,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             findings = [
                 finding for finding in check_translation_batch(
                     batch_sources, [p["target"] for p in batch_pairs], glossary,
-                    target_lang, section_profile=section_profile)
+                    target_lang, section_profile=section_profile,
+                    source_links=_source_links)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
 
@@ -12320,7 +12347,8 @@ def _promote_human_reviewed_segment(state, segment_id, actor):
     pair = pairs[segment_id]
     deterministic = check_translation_batch(
         [str(pair.get("source") or "")], [str(pair.get("target") or "")],
-        state.get("glossary") or [], state.get("target_lang") or "简体中文")
+        state.get("glossary") or [], state.get("target_lang") or "简体中文",
+        source_links=_link_integrity.source_links_from_state(state) or None)
     if any(item.get("severity") in {"blocking", "actionable"}
            for item in deterministic):
         return None
@@ -12646,7 +12674,8 @@ def review_translation_segments(
         # Groups are consecutive runs, so batch-local index i is ids[0] + i.
         deterministic = _globalize_batch_findings(check_translation_batch(
             sources, targets, glossary, target_lang,
-            section_profile=section_profile), ids[0])
+            section_profile=section_profile,
+            source_links=_link_integrity.source_links_from_state(state) or None), ids[0])
         review_context = _runtime_review_context(
             state, ids[0], len(ids), glossary_text, style_rules, target_lang)
         if review_focus:

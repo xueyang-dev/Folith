@@ -14,6 +14,7 @@ from defusedxml import ElementTree as ET
 from pathlib import Path
 from folith import models as _models
 from folith.engine import migration_report
+from folith.engine import link_integrity as _links
 from folith.engine._link import core as _c
 from folith.textual import is_english_language
 
@@ -787,6 +788,8 @@ def find_residuals(src, tgt, target_lang):
     单个全小写词（普通词，如 cafeteria）-> actionable；单个含大写的词（可能是
     专有名词或品牌）-> informational。启发式，不替代审校。
     """
+    if is_no_translation_needed(src):
+        return []
     tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
     if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
@@ -948,6 +951,7 @@ def _is_no_trans_cell(text: str) -> bool:
         s and (
             _NO_TRANS_EMAIL.match(s)
             or _NO_TRANS_URL.match(s)
+            or _links.is_bare_url(s)
             or _NO_TRANS_DOI.match(s)
             or _NO_TRANS_ISBN_ISSN.match(s)
             or _NO_TRANS_NUMBER.match(s)
