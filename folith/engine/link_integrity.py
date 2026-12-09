@@ -70,6 +70,18 @@ def _absolute_http_url(href) -> str:
     return str(href).strip()
 
 
+def source_links_from_state(state) -> list[dict]:
+    """Return the link metadata the importer already stored on ``state``.
+
+    Every QA/review consumer reads the same ``extraction_report.source_links``
+    field; centralising it here keeps the visible-text/href comparison identical
+    across those paths without re-extracting the source or touching the disk.
+    """
+    report = (state or {}).get("extraction_report") or {}
+    links = report.get("source_links") if isinstance(report, dict) else None
+    return [link for link in links or [] if isinstance(link, dict)]
+
+
 def _display_names_token(display: str, token: str) -> bool:
     left = clean_display(display).strip()
     right = clean_display(token).strip()

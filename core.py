@@ -5853,6 +5853,8 @@ def _execute_batch_review(
                             snapshot.glossary,
                             snapshot.target_lang,
                             section_profile=snapshot.section_profile,
+                            source_links=_link_integrity.source_links_from_state(
+                                snapshot.state_ref) or None,
                         ),
                         segment_id,
                     )
@@ -6132,7 +6134,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         else _knowledge_cache_module.KnowledgeObservationCache())
     paras = state["paras"]
     pairs = state["pairs"]
-    _source_links = (state.get("extraction_report") or {}).get("source_links") or None
+    _source_links = _link_integrity.source_links_from_state(state) or None
     # Source cleanup repairs text, but a repair pass cannot prove that every
     # OCR item is a real paragraph.  Quarantine short/structurally suspicious
     # items before they can become model translation requests.
@@ -12346,7 +12348,7 @@ def _promote_human_reviewed_segment(state, segment_id, actor):
     deterministic = check_translation_batch(
         [str(pair.get("source") or "")], [str(pair.get("target") or "")],
         state.get("glossary") or [], state.get("target_lang") or "简体中文",
-        source_links=(state.get("extraction_report") or {}).get("source_links") or None)
+        source_links=_link_integrity.source_links_from_state(state) or None)
     if any(item.get("severity") in {"blocking", "actionable"}
            for item in deterministic):
         return None
@@ -12672,7 +12674,8 @@ def review_translation_segments(
         # Groups are consecutive runs, so batch-local index i is ids[0] + i.
         deterministic = _globalize_batch_findings(check_translation_batch(
             sources, targets, glossary, target_lang,
-            section_profile=section_profile), ids[0])
+            section_profile=section_profile,
+            source_links=_link_integrity.source_links_from_state(state) or None), ids[0])
         review_context = _runtime_review_context(
             state, ids[0], len(ids), glossary_text, style_rules, target_lang)
         if review_focus:

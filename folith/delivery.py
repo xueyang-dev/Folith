@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import translation_target, workflow_errors
+from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
 _HUMAN_ACTIONS = ("human_fixed", "accepted_risk", "retranslated",
@@ -767,6 +768,7 @@ def _retranslation_request(state: Dict[str, Any], index: int,
         "truth_version": int((state.get("translation_truth") or {}).get("version") or 0),
         "context_prev": paras[max(0, index - 2):index],
         "context_next": paras[index + 1:index + 3],
+        "source_links": _link_integrity.source_links_from_state(state) or None,
     }
 
 
@@ -846,13 +848,15 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     import core
 
     source = request["source"]
+    source_links = request.get("source_links") or None
     target = core.translate_batch(
         [source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
         context_packet=context_packet)[0]
     target = core.clean_xml_chars(target).replace("\n", " ")
     findings = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile)
+        [source], [target], glossary, target_lang, section_profile=section_profile,
+        source_links=source_links)
     fixable = [item for item in findings
                if item.get("severity") in ("blocking", "actionable")]
     if fixable:
@@ -863,7 +867,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                 and not core.is_incomplete_translation(source, repaired[0]):
             target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
     remaining = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile)
+        [source], [target], glossary, target_lang, section_profile=section_profile,
+        source_links=source_links)
     return {
         "candidate_target": target,
         "checks": {

@@ -9,9 +9,11 @@ translation with the actual href rather than the visible text.
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import core
+from folith import translation_candidates as candidates
 
 
 def _epub(*paragraphs: str) -> bytes:
@@ -181,3 +183,150 @@ def test_normal_copy_and_untranslated_headings_still_fire():
     for source in ("Keep this text now.", "Introduction to the volume", "Another line goes here."):
         findings = core.check_translation_batch([source], [source], [], "简体中文")
         assert any(f.get("category") == "translation_completion" for f in findings), source
+
+
+# ---------------------------------------------------------------------------
+# #860 consumers: the same saved href metadata must reach every QA path.
+# ---------------------------------------------------------------------------
+
+VISIBLE_HREF = "https://example.org/\u200b1234"
+REAL_HREF = "https://example.org/9999"
+
+
+def _epub_job(tmp_path, monkeypatch, job_id: str, target: str):
+    """Save one imported EPUB paragraph with a visible URL and a real href."""
+    source, report = _import(
+        f'<p>See <a href="{REAL_HREF}">{VISIBLE_HREF}</a> for details.</p>')
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    state = core.new_job_state(f"{job_id}.epub")
+    state.update({
+        "p1_done": True,
+        "p2_done": True,
+        "paras": list(source),
+        "pairs": [{
+            "source": source[0],
+            "target": target,
+            "reviewed": False,
+            "review_status": "not_reviewed",
+            "target_provenance": "generated",
+            "from_tm": False,
+        }],
+        "target_lang": "简体中文",
+        "use_tm": False,
+        "extraction_report": report,
+    })
+    core.save_job_state(job_id, state)
+    return source, report, state
+
+
+def test_targeted_retranslation_candidate_uses_the_saved_epub_href(
+        tmp_path, monkeypatch):
+    job_id = "epub-candidate"
+    _source, _report, _state = _epub_job(
+        tmp_path, monkeypatch, job_id, "详情见 https://example.org/1234 。")
+    calls = []
+
+    def llm(provider, api_key, model, system_prompt, user_prompt,
+            temperature=0.1, **extra):
+        calls.append((system_prompt, user_prompt))
+        return json.dumps([f"详情见 {REAL_HREF} 。"], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "call_llm", llm)
+    state, created = core.retranslate_segments(
+        job_id, [0], "DeepSeek", "k", "model", "简体中文")
+
+    records = candidates.pending_records(state)
+    assert created == [0]
+    assert len(records) == 1
+    assert records[0]["candidate_target"] == f"详情见 {REAL_HREF} 。"
+    # Without the saved href this URL comparison reports actionable and the
+    # candidate path spends a second request on repair.
+    assert records[0]["checks"] == {
+        "blocking": 0, "actionable": 0, "informational": 0}
+    assert len(calls) == 1
+
+
+def test_manual_review_batch_uses_the_saved_epub_href(tmp_path, monkeypatch):
+    job_id = "epub-manual-review"
+    _source, _report, _state = _epub_job(
+        tmp_path, monkeypatch, job_id, f"详情见 {REAL_HREF} 。")
+
+    state, result = core.review_translation_segments(
+        job_id, [0], "p", "k", "m", "简体中文",
+        call_llm_fn=lambda *args, **kwargs: "[]")
+
+    assert result["reviewed_segment_ids"] == [0]
+    assert state["pairs"][0]["review_status"] == "reviewed_clean"
+
+
+def test_batch_review_suggestion_uses_the_saved_epub_href(tmp_path, monkeypatch):
+    source, report, state = _epub_job(
+        tmp_path, monkeypatch, "epub-batch-review",
+        "详情见 https://example.org/1234 。")
+    pair = dict(state["pairs"][0])
+    suggested = f"详情见 {REAL_HREF} 。"
+    deterministic = core.check_translation_batch(
+        [source[0]], [pair["target"]], [], "简体中文",
+        source_links=report["source_links"])
+    review_context = core._runtime_review_context(
+        state, 0, 1, "", "", "简体中文")
+    packet = core._translation_evidence.build_runtime_review_packet(
+        state, [pair], [0], [], deterministic_checks=deterministic,
+        review_context=review_context)
+    evidence_index = core._translation_evidence.TranslationEvidenceIndex(
+        [source[0]], [pair], [], state.get("document_profile"),
+        state.get("document_synopsis"), state.get("section_digests"), [])
+    snapshot = core._review_scheduler.BatchReviewSnapshot.create(
+        batch_index=0,
+        offset=0,
+        batch_pairs=[pair],
+        glossary=[],
+        glossary_text="",
+        glossary_ids=[],
+        glossary_hash="",
+        style_rules="",
+        target_lang="简体中文",
+        section_profile={},
+        deterministic_findings=deterministic,
+        blocked_local_indexes=set(),
+        review_context=review_context,
+        formal_segment_ids=[0],
+        evidence_index=evidence_index,
+        formal_packet=packet,
+        paras=list(source),
+        committed_pairs=[dict(pair)],
+        findings_all=[],
+        document_profile=state.get("document_profile") or {},
+        document_synopsis=state.get("document_synopsis") or {},
+        section_digests=state.get("section_digests") or [],
+        state_ref=state,
+    )
+    calls = []
+
+    def reviewer(provider, api_key, model, system_prompt, user_prompt,
+                 temperature=0.1, **extra):
+        calls.append((system_prompt, user_prompt))
+        if len(calls) == 1:
+            return json.dumps({
+                "findings": [{
+                    "segment_id": 0,
+                    "category": "semantic_accuracy",
+                    "severity": "actionable",
+                    "summary": "链接目标需要按真实 href 保留",
+                    "explanation": "建议译文使用 EPUB 记录的真实 href。",
+                    "recommendation": "保留真实目标地址。",
+                    "suggested_target": suggested,
+                }],
+                "evidence_requests": [],
+            }, ensure_ascii=False)
+        return json.dumps({"findings": [], "evidence_requests": []})
+
+    result = core._execute_batch_review(
+        snapshot, reviewer, {"provider": "p", "api_key": "k", "model": "m"},
+        "epub-batch-review", True)
+
+    assert result.accepted_suggestions == {0: suggested}
+    accepted = [item for item in result.repair_overlays
+                if item.get("status") == "accepted"]
+    assert accepted and accepted[0]["deterministic_findings"] == []
+    assert len(calls) == 2, "clean recheck must reach the blind confirmation round"
