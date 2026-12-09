@@ -9,6 +9,7 @@ import importlib
 import io
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from defusedxml import ElementTree as ET
 from pathlib import Path
 from folith import models as _models
@@ -1190,28 +1191,268 @@ def _strip_preserved(text):
     return _c.PRESERVE_RE.sub(" ", str(text or ""))
 
 
+# #858: an amount is a currency plus a number and, when present, its magnitude.
+# The magnitude is part of the amount, so "$8 million" is not the number "8":
+# the target may legitimately write it as "800 万" (USD).  Only complete,
+# explicitly-currency-bearing spans are amounts; a bare number is still a bare
+# number and is never allowed to stand in for an unmatched amount.
+_AMOUNT_SCALES = {
+    "thousand": Decimal(1000),
+    "million": Decimal(10 ** 6),
+    "billion": Decimal(10 ** 9),
+    "trillion": Decimal(10 ** 12),
+    # Finance abbreviations; they only count next to an explicit currency, so
+    # they never reclassify an ordinary "5 m" measurement.
+    "tn": Decimal(10 ** 12), "bn": Decimal(10 ** 9), "b": Decimal(10 ** 9),
+    "mn": Decimal(10 ** 6), "m": Decimal(10 ** 6), "k": Decimal(1000),
+    # Chinese magnitude words combine, so longer forms must win in the regex:
+    # 万亿 = 10^12, 千亿 = 10^11, ... 万 = 10^4.
+    "万亿": Decimal(10 ** 12),
+    "千亿": Decimal(10 ** 11),
+    "百亿": Decimal(10 ** 10),
+    "十亿": Decimal(10 ** 9),
+    "千万": Decimal(10 ** 7),
+    "百万": Decimal(10 ** 6),
+    "十万": Decimal(10 ** 5),
+    "万": Decimal(10 ** 4),
+    "亿": Decimal(10 ** 8),
+    # Traditional forms share the same magnitudes.
+    "萬億": Decimal(10 ** 12),
+    "千億": Decimal(10 ** 11),
+    "百億": Decimal(10 ** 10),
+    "十億": Decimal(10 ** 9),
+    "千萬": Decimal(10 ** 7),
+    "百萬": Decimal(10 ** 6),
+    "十萬": Decimal(10 ** 5),
+    "萬": Decimal(10 ** 4),
+    "億": Decimal(10 ** 8),
+}
+
+#: Currency spellings seen in source/target prose, mapped to an ISO-like code.
+#: Only symbols/codes/words whose currency is unambiguous are listed; a symbol
+#: such as ``¥`` is deliberately read as CNY rather than guessed per context.
+_AMOUNT_CURRENCIES = {
+    "us$": "USD", "$": "USD", "usd": "USD", "dollar": "USD", "dollars": "USD",
+    "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
+    "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
+    "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "欧元": "EUR",
+    # Bare "pounds" is also a weight unit and bare "won" is an English verb;
+    # leave those to the unit/number checks instead of inventing a currency.
+    "£": "GBP", "gbp": "GBP", "pound sterling": "GBP",
+    "pounds sterling": "GBP", "英镑": "GBP",
+    "¥": "CNY", "￥": "CNY", "cny": "CNY", "rmb": "CNY", "yuan": "CNY",
+    "renminbi": "CNY", "人民币": "CNY", "元": "CNY",
+    "jpy": "JPY", "yen": "JPY", "日元": "JPY", "日圆": "JPY",
+    "hk$": "HKD", "hkd": "HKD", "港元": "HKD", "港币": "HKD",
+    "₩": "KRW", "krw": "KRW", "韩元": "KRW",
+    "₹": "INR", "inr": "INR", "rupee": "INR", "rupees": "INR", "卢比": "INR",
+    "₽": "RUB", "rub": "RUB", "ruble": "RUB", "rubles": "RUB", "卢布": "RUB",
+    "a$": "AUD", "aud": "AUD", "澳元": "AUD",
+    "c$": "CAD", "cad": "CAD", "加元": "CAD",
+}
+
+
+def _alternation(terms):
+    """Longest-first regex alternation; Latin words end at a word boundary."""
+    parts = []
+    for term in sorted(terms, key=lambda value: (-len(value), value)):
+        pattern = re.escape(term)
+        if term[-1].isascii() and term[-1].isalpha():
+            pattern += r"(?![A-Za-z])"
+        parts.append(pattern)
+    return "(?:" + "|".join(parts) + ")"
+
+
+_AMOUNT_CURRENCY_ALT = _alternation(_AMOUNT_CURRENCIES)
+_AMOUNT_SCALE_ALT = _alternation(_AMOUNT_SCALES)
+_AMOUNT_NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
+# Prefix form: ``$8 million`` / ``US$6 billion`` / ``USD 58 million``.
+_AMOUNT_PREFIX_RE = re.compile(
+    rf"(?P<currency>{_AMOUNT_CURRENCY_ALT})\s*"
+    rf"(?P<number>{_AMOUNT_NUMBER})"
+    rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
+    rf"(?:\s*(?P<suffix>{_AMOUNT_CURRENCY_ALT}))?",
+    re.IGNORECASE,
+)
+# Suffix form: ``8 million dollars`` / ``800 万美元`` / ``60 亿美元``.
+_AMOUNT_SUFFIX_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])"
+    rf"(?P<number>{_AMOUNT_NUMBER})"
+    rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
+    rf"\s*(?P<currency>{_AMOUNT_CURRENCY_ALT})",
+    re.IGNORECASE,
+)
+
+
+def _parse_amount(match, *, prefix):
+    """Return the normalized amount carried by *match*, or ``None``."""
+    raw_number = match.group("number")
+    try:
+        value = Decimal(raw_number.replace(",", ""))
+    except (InvalidOperation, AttributeError):
+        return None
+    scale = match.group("scale")
+    if scale:
+        value *= _AMOUNT_SCALES[scale.casefold()]
+    currency = _AMOUNT_CURRENCIES.get((match.group("currency") or "").casefold())
+    if prefix and match.groupdict().get("suffix"):
+        suffix_currency = _AMOUNT_CURRENCIES.get(
+            (match.group("suffix") or "").casefold())
+        if currency and suffix_currency and currency != suffix_currency:
+            # Conflicting symbols in one span: leave it to the number check
+            # rather than inventing which currency was meant.
+            return None
+        currency = currency or suffix_currency
+    if not currency:
+        return None
+    return {
+        "text": match.group(0),
+        "start": match.start(),
+        "end": match.end(),
+        "value": value,
+        "currency": currency,
+        "number": raw_number,
+        "scale": scale or "",
+    }
+
+
+def _collect_amounts(text):
+    """Amount spans in *text*, with nested prefix/suffix matches collapsed."""
+    candidates = []
+    for match in _AMOUNT_PREFIX_RE.finditer(text):
+        parsed = _parse_amount(match, prefix=True)
+        if parsed:
+            candidates.append(parsed)
+    for match in _AMOUNT_SUFFIX_RE.finditer(text):
+        parsed = _parse_amount(match, prefix=False)
+        if parsed:
+            candidates.append(parsed)
+    # Prefer the widest span so "$8 million dollars" is one amount, not "$8"
+    # plus "8 million dollars"; then restore reading order.
+    candidates.sort(key=lambda item: (-(item["end"] - item["start"]), item["start"]))
+    picked = []
+    for item in candidates:
+        if any(item["start"] < other["end"] and other["start"] < item["end"]
+               for other in picked):
+            continue
+        picked.append(item)
+    picked.sort(key=lambda item: item["start"])
+    return picked
+
+
+def _amount_findings(src_amounts, tgt_amounts, segment_index):
+    """One-to-one amount equivalence findings for one segment.
+
+    Every source amount consumes at most one target amount.  A target amount
+    only matches when both the normalized value (number x magnitude) and the
+    explicit currency agree, so a changed order of magnitude, a missing amount
+    or a different currency still reports the complete source amount.
+    """
+    findings = []
+    used = set()
+    missing = {}
+    order = []
+    for source in src_amounts:
+        matched = False
+        for index, target in enumerate(tgt_amounts):
+            if index in used:
+                continue
+            if (target["value"] == source["value"]
+                    and target["currency"] == source["currency"]):
+                used.add(index)
+                matched = True
+                break
+        if matched:
+            continue
+        key = (source["text"], source["value"], source["currency"])
+        if key not in missing:
+            missing[key] = [source, 0]
+            order.append(key)
+        missing[key][1] += 1
+    unused_targets = [target for index, target in enumerate(tgt_amounts)
+                      if index not in used]
+    for key in order:
+        source, count = missing[key]
+        currency_mismatch = next(
+            (target for target in unused_targets
+             if target["value"] == source["value"]
+             and target["currency"] != source["currency"]), None)
+        magnitude_mismatch = next(
+            (target for target in unused_targets
+             if target["currency"] == source["currency"]
+             and target["value"] != source["value"]), None)
+        if currency_mismatch is not None:
+            reason = f"金额「{source['text']}」在译文中的币种不一致"
+            summary = f"译文金额币种与原文「{source['text']}」不一致"
+            explanation = (
+                f"原文金额「{source['text']}」折算后与译文金额"
+                f"「{currency_mismatch['text']}」数值相同，但币种是 "
+                f"{source['currency']}，译文写成了 "
+                f"{currency_mismatch['currency']}。明确币种不一致会改变事实含义。")
+        elif magnitude_mismatch is not None:
+            reason = f"金额「{source['text']}」在译文中缺失或数值/量级不一致"
+            summary = f"译文金额「{source['text']}」数值或量级不一致"
+            explanation = (
+                f"原文金额「{source['text']}」为 {source['value']} "
+                f"{source['currency']}；译文出现同币种金额"
+                f"「{magnitude_mismatch['text']}」，但数值或量级不相等"
+                f"（原文金额出现 {count} 次）。")
+        else:
+            reason = f"金额「{source['text']}」在译文中缺失或不等值"
+            summary = f"译文遗漏金额「{source['text']}」"
+            explanation = (
+                f"原文金额「{source['text']}」为 {source['value']} "
+                f"{source['currency']}，译文中没有找到等值、等量级且币种一致的"
+                f"完整金额（出现 {count} 次）。"
+                "译文中任意位置的裸数字不能代替金额。")
+        findings.append(_deterministic_finding(
+            segment_index, "actionable", "numeric_integrity",
+            summary, explanation,
+            "核对原文金额的数值、量级和币种，在译文中补回完整等值金额；"
+            "无法唯一确定的请人工确认。",
+            source_span=source["text"], target_span="", kind="number",
+            detected_text=source["text"], group_token=source["text"],
+            group_type="number", occurrence=count,
+            expected_amount=str(source["value"]),
+            expected_currency=source["currency"], reason=reason))
+    return findings
+
+
 def check_number_structure(src, tgt, target_lang, segment_index=0):
-    """Report source numbers that no longer occur in the target.
+    """Report source numbers/amounts that no longer occur in the target.
 
     Numbers inside URLs / citations / placeholders are excluded here: those are
     reported by the preserved-token check, and duplicating them would make one
     real problem look like two.  A unit's number is reported by the unit check.
+
+    Amounts are compared as complete spans (currency + value x magnitude) before
+    bare numbers are counted.  Their digits are then removed from both sides so
+    a bare "8" elsewhere in the target can never satisfy "$8 million", and a
+    matched "800 万美元" cannot be reused by an unrelated source number.
     """
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
+    src_amounts = _collect_amounts(src_clean)
+    tgt_amounts = _collect_amounts(tgt_clean)
+    findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))
     unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
+    def _inside_amount(position, amounts):
+        return any(item["start"] <= position < item["end"] for item in amounts)
+
     src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
-                   if not _inside_unit(m.start())]
+                   if not _inside_unit(m.start())
+                   and not _inside_amount(m.start(), src_amounts)]
     if not src_numbers:
         return findings
     target_counts = _multiset(
         _c._numerals.fold_digits(m.group(0), target_lang)
-        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
+        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
+        if not _inside_amount(m.start(), tgt_amounts))
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)

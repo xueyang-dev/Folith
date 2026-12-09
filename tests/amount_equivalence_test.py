@@ -1,0 +1,98 @@
+"""Amount equivalence in deterministic QA (#858).
+
+A source amount is a complete span: explicit currency + value x magnitude.
+``$8 million`` and ``800 万美元`` are equivalent even though the digits and the
+magnitude unit differ.  Bare numbers elsewhere in the target must not satisfy an
+amount, and one target amount can only cover one source amount.
+"""
+import pytest
+
+import core
+from folith import finding_groups as fg
+
+
+def _findings(source, target, lang="简体中文"):
+    return core.check_translation_batch([source], [target], [], lang)
+
+
+def _number_findings(source, target, lang="简体中文"):
+    return [finding for finding in _findings(source, target, lang)
+            if finding.get("kind") == "number"]
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("$8 million", "800 万美元"),
+    ("$6 billion", "60 亿美元"),
+    ("$58 billion", "580 亿美元"),
+    ("US$8 million", "800万美元"),
+    ("8 million dollars", "800 万美元"),
+    ("$8.5 million", "850 万美元"),
+    ("€6 billion", "60 亿欧元"),
+    ("$8 million", "8,000,000 美元"),
+])
+def test_equivalent_amounts_are_not_reported_as_missing(source, target):
+    assert _number_findings(source, target) == []
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    # Numeric value / magnitude drift.
+    ("$8 million", "80 万美元"),
+    ("$6 billion", "600 亿美元"),
+    ("$58 billion", "5,800 万美元"),
+    # Explicit currency mismatch.
+    ("$8 million", "800 万欧元"),
+    # Missing amount.
+    ("$8 million", "项目价值不菲。"),
+    # Bare numbers elsewhere in the target must not stand in for the amount.
+    ("$8 million", "投资 8 个项目，预算 800 万。"),
+])
+def test_wrong_or_missing_amounts_still_report_the_source_amount(source, target):
+    findings = _number_findings(source, target)
+    assert len(findings) == 1, findings
+    finding = findings[0]
+    assert finding["category"] == "numeric_integrity"
+    assert finding["source_span"] == source
+    assert finding["detected_text"] == source
+    assert finding["severity"] == "actionable"
+
+
+def test_same_source_amount_twice_needs_two_target_amounts():
+    source = "A costs $8 million. B costs $8 million."
+    two = "A 花费 800 万美元。B 花费 800 万美元。"
+    assert _number_findings(source, two) == []
+
+    one = "A 花费 800 万美元。"
+    findings = _number_findings(source, one)
+    assert len(findings) == 1, findings
+    assert findings[0]["source_span"] == "$8 million"
+    assert findings[0]["occurrence"] == 1
+
+
+def test_different_amount_spellings_still_match_one_to_one():
+    source = "The fee is $8 million; another fee is 8 million dollars."
+    target = "费用为 800 万美元；另一笔为 800 万美元。"
+    assert _number_findings(source, target) == []
+
+
+def test_dates_and_independent_numbers_keep_the_existing_rules():
+    source = "On 8 March 2024, revenue was $8 million."
+    assert _number_findings(source, "2024 年 3 月 8 日，收入为 800 万美元。") == []
+
+    changed_date = _number_findings(
+        source, "2024 年 3 月 9 日，收入为 800 万美元。")
+    assert [finding["source_span"] for finding in changed_date] == ["8"]
+
+
+def test_amount_path_does_not_rewrite_unit_detection():
+    findings = _findings(
+        "The site is 5 km away and cost $8 million.",
+        "场地距离 5 公里，花费 800 万美元。")
+    assert [finding for finding in findings
+            if finding.get("kind") in {"number", "unit"}] == []
+
+
+def test_amount_is_never_offered_as_a_bare_number_substitution():
+    finding = _number_findings("$8 million", "80 万美元")[0]
+    group = fg.group_findings([finding])[0]
+    state = {"pairs": [{"source": "$8 million", "target": "80 万美元"}]}
+    assert fg.build_number_fix_draft(state, group) is None
