@@ -150,3 +150,31 @@ def test_bare_pounds_remains_a_weight_unit_not_a_currency():
     findings = _findings("The bag weighs 5 pounds.", "包重 5 磅。")
     assert [finding for finding in findings
             if finding.get("kind") in {"number", "unit"}] == []
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    ("The deal is worth $8m.", "这笔交易价值800万美元。"),
+    ("The deal is worth $8m.", "这笔交易价值 800 万美元。"),
+    ("The room is 5 m wide and costs $8m.", "房间宽5米，花费800万美元。"),
+])
+def test_currency_amount_magnitude_is_not_reported_as_a_unit(source, target):
+    findings = _findings(source, target)
+    assert [finding for finding in findings
+            if finding.get("kind") in {"number", "unit"}] == []
+
+
+@pytest.mark.parametrize(("source", "target", "reported"), [
+    # A bare measurement is not an amount, so unit drift still reports.
+    ("The cable is 5 m long.", "电缆长 6 米。", "5 m"),
+    ("The cable is 5 m long.", "电缆长 5 公里。", "5 m"),
+])
+def test_bare_measurement_still_reports_unit_drift(source, target, reported):
+    unit_findings = [finding for finding in _findings(source, target)
+                     if finding.get("kind") == "unit"]
+    assert [finding["source_span"] for finding in unit_findings] == [reported]
+
+
+def test_bare_measurement_with_a_kept_unit_is_not_reported():
+    findings = _findings("The cable is 5 m long.", "电缆长 5 米。")
+    assert [finding for finding in findings
+            if finding.get("kind") in {"number", "unit"}] == []

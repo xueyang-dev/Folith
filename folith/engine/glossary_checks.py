@@ -1713,6 +1713,17 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
         match for idx, match in enumerate(all_source_matches)
         if idx not in exempt_decades
     ]
+    # #870: a currency-bearing amount such as "$8m" already uses "m" as a
+    # magnitude, so its span must not also enter the independent unit check.
+    # Overlap alone is filtered; a bare measurement ("5 m") is not an amount
+    # and keeps reporting unit drift.
+    amount_spans = [(item["start"], item["end"])
+                    for item in _collect_amounts(src_clean)]
+    source_quantities = [
+        match for match in source_quantities
+        if not any(start < match.end() and match.start() < end
+                   for start, end in amount_spans)
+    ]
     if not source_quantities:
         return findings
     target_quantities = {
