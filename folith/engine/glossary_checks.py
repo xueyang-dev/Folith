@@ -1186,8 +1186,23 @@ def _multiset(values):
 
 
 def _strip_preserved(text):
-    """Remove identifiers that the preserved-token check already covers."""
-    return _c.PRESERVE_RE.sub(" ", str(text or ""))
+    """Return *text* as the comparison string used by the structure checks.
+
+    Identifiers covered by the preserved-token check become spaces.  A counted
+    plural's tight ``s`` is masked the same way (#859): ``three 7s`` compares as
+    ``three 7 ``, so the digit is checked as a number instead of a duration
+    while the digit itself and every offset stay intact.  The original text is
+    never modified; only this comparison copy is.
+    """
+    cleaned = _c.PRESERVE_RE.sub(" ", str(text or ""))
+    matches = list(_UNIT_TOKEN_RE.finditer(cleaned))
+    counted_plurals = _count_plural_indices(cleaned, matches)
+    mask_positions = [match.start(2)
+                      for idx, match in enumerate(matches)
+                      if idx in counted_plurals]
+    for position in mask_positions:
+        cleaned = cleaned[:position] + " " + cleaned[position + 1:]
+    return cleaned
 
 
 def check_number_structure(src, tgt, target_lang, segment_index=0):
@@ -1195,49 +1210,23 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
 
     Numbers inside URLs / citations / placeholders are excluded here: those are
     reported by the preserved-token check, and duplicating them would make one
-    real problem look like two.  A unit's number is reported by the unit check,
-    except a counted plural digit ("three 7s"), which is checked here (#859).
+    real problem look like two.  A unit's number is reported by the unit check.
     """
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
-    unit_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
-    counted_plurals = _count_plural_indices(src_clean, unit_matches)
-    # A counted plural ("three 7s") is a digit noun, not a unit: keep it out of
-    # the unit spans so the digit itself is checked normally (#859).
-    unit_spans = [(m.start(), m.end()) for idx, m in enumerate(unit_matches)
-                  if idx not in counted_plurals]
+    unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
     src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
                    if not _inside_unit(m.start())]
-    # The generic number regex rejects a digit glued to an ASCII letter, so a
-    # counted plural ("three 7s") must be re-admitted from its unit match.
-    src_numbers.extend(
-        (match.group(1), match.start(1))
-        for idx, match in enumerate(unit_matches)
-        if idx in counted_plurals
-    )
-    src_numbers.sort(key=lambda item: item[1])
     if not src_numbers:
         return findings
-    # Admit target digit plurals only through the same counted context, so a
-    # real target 7s duration is not treated as a plain number (#859).
-    target_unit_matches = list(_TARGET_UNIT_TOKEN_RE.finditer(tgt_clean))
-    target_counted_plurals = _count_plural_indices(tgt_clean, target_unit_matches)
-    target_number_tokens = [
-        m.group(0) for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
-    ]
-    target_number_tokens.extend(
-        match.group(1)
-        for idx, match in enumerate(target_unit_matches)
-        if idx in target_counted_plurals
-    )
     target_counts = _multiset(
-        _c._numerals.fold_digits(token, target_lang)
-        for token in target_number_tokens)
+        _c._numerals.fold_digits(m.group(0), target_lang)
+        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)
@@ -1395,8 +1384,8 @@ def _count_plural_indices(src: str, matches: list) -> set[int]:
     The preceding count word must make the digit itself a plural noun.  A
     following duration noun keeps it a quantity ("two 7s delays" means two
     delays of 7 seconds), so this stays deliberately narrow (#859).
-    Only the *unit* rule is exempted.  The number stays out of the unit span so
-    the normal number-integrity check still verifies the digit itself.
+    Callers mask the tight ``s`` in the comparison copy, so the digit is
+    checked as a number instead of a duration; the original text is untouched.
     """
     exempt: set[int] = set()
     for idx, match in enumerate(matches):
@@ -1492,12 +1481,10 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
     all_source_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
-    exempt_non_quantities = _exempt_decade_indices(
-        src_clean, tgt_clean, all_source_matches)
-    exempt_non_quantities |= _count_plural_indices(src_clean, all_source_matches)
+    exempt_decades = _exempt_decade_indices(src_clean, tgt_clean, all_source_matches)
     source_quantities = [
         match for idx, match in enumerate(all_source_matches)
-        if idx not in exempt_non_quantities
+        if idx not in exempt_decades
     ]
     if not source_quantities:
         return findings
