@@ -817,10 +817,29 @@ def find_residuals(src, tgt, target_lang):
 # every single-letter token as an initial would hide "Plan A. We ...".
 _SHARED_SURNAME_INITIALS = re.compile(
     r"\b[A-Z][a-z]+\s+[A-Z]\.\s+and\s+[A-Z][a-z]+\s+[A-Z]\.\s+[A-Z][a-z]+\b")
+_DOTTED_INITIALISM = re.compile(r"\b(?:[A-Z]\.){2,}")
+# A compound such as ``L.A.-based`` or ``D.C.‐area`` joins the final dot of the
+# initialism to a word with hyphen punctuation.  Only an immediately adjacent
+# hyphen followed by a word continues the sentence; a spaced or terminal dot is
+# still a real boundary.  Covers ASCII hyphen, Unicode hyphen (U+2010) and
+# non-breaking hyphen (U+2011).
+_INITIALISM_CONTINUATION = re.compile(
+    r"""[”"'’)\]]*(?:[,;:]|\s+[a-z]|[-\u2010\u2011](?=[^\W\d_]))""")
+
+
+def _normalize_initialism_dots(match):
+    """Drop internal dots and keep the final dot when it can end a sentence."""
+    initialism = match.group()
+    letters = initialism.replace(".", "")
+    if (_c._ABBREV_RE.fullmatch(initialism)
+            or _INITIALISM_CONTINUATION.match(match.string, match.end())):
+        return letters
+    return letters + "."
 
 
 def _count_sentences(text):
     """粗粒度句数统计：按终结符切分（引号/括号闭合归并到前一句）。"""
+    text = _DOTTED_INITIALISM.sub(_normalize_initialism_dots, text)
     text = _c._ABBREV_RE.sub(" ", text)
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)
     parts = re.split(r"[.!?…。！？؟۔]+[”\"'’)\]]*", text)
