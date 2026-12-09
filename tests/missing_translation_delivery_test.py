@@ -178,6 +178,24 @@ def test_initialism_at_sentence_end_preserves_real_truncation():
     assert core.is_incomplete_translation(source, target)
 
 
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"])
+def test_hyphenated_initialism_stays_inside_the_sentence(hyphen):
+    # A compound joins the initialism's final dot to a word: it is not a boundary.
+    assert core._count_sentences(
+        f"The L.A.{hyphen}based and D.C.{hyphen}area offices closed after the storm.") == 1
+    # The explicit abbreviation strategy is unchanged.
+    assert core._count_sentences(f"The U.S.{hyphen}based firm grew.") == 1
+
+    source = (f"The L.A.{hyphen}based gallery closed. "
+              f"A D.C.{hyphen}area school also closed.")
+    target = "洛杉矶的画廊和特区的一所学校都关门了。"
+    assert core._count_sentences(source) == 2
+    assert not core.is_incomplete_translation(source, target)
+    # A real sentence boundary after the compound is still detected.
+    assert core._count_sentences(
+        f"The L.A.{hyphen}based gallery closed. Next sentence.") == 2
+
+
 def test_existing_missing_source_gate_rows_export_with_empty_cells(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     state = core.new_job_state("report.pdf")

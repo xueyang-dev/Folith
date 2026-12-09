@@ -818,7 +818,13 @@ def find_residuals(src, tgt, target_lang):
 _SHARED_SURNAME_INITIALS = re.compile(
     r"\b[A-Z][a-z]+\s+[A-Z]\.\s+and\s+[A-Z][a-z]+\s+[A-Z]\.\s+[A-Z][a-z]+\b")
 _DOTTED_INITIALISM = re.compile(r"\b(?:[A-Z]\.){2,}")
-_INITIALISM_CONTINUATION = re.compile(r"""[”"'’)\]]*(?:[,;:]|\s+[a-z])""")
+# A compound such as ``L.A.-based`` or ``D.C.‐area`` joins the final dot of the
+# initialism to a word with hyphen punctuation.  Only an immediately adjacent
+# hyphen followed by a word continues the sentence; a spaced or terminal dot is
+# still a real boundary.  Covers ASCII hyphen, Unicode hyphen (U+2010) and
+# non-breaking hyphen (U+2011).
+_INITIALISM_CONTINUATION = re.compile(
+    r"""[”"'’)\]]*(?:[,;:]|\s+[a-z]|[-\u2010\u2011](?=[^\W\d_]))""")
 
 
 def _normalize_initialism_dots(match):
