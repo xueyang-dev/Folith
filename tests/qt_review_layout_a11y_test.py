@@ -23,6 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QColor, QPalette  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from folith.qt import components, flow_layout, i18n, style  # noqa: E402
@@ -103,6 +104,35 @@ def _panel(*items):
 
 
 # ---------------------------------------------------------------- 版式 --------
+
+@pytest.mark.parametrize("theme", ("light", "dark"))
+def test_review_scroll_background_matches_workspace_with_contrasting_palette(qt_app, theme):
+    style.apply_theme(qt_app, theme)
+    workspace_color = style.qcolor(style.theme_module.qa_surface_tokens(theme)["qa-workspace"])
+    # A platform palette can differ from the app's themed surfaces.
+    palette = qt_app.palette()
+    fallback = QColor("#1c1c1e" if theme == "light" else "#fafafa")
+    palette.setColor(QPalette.ColorRole.Window, fallback)
+    palette.setColor(QPalette.ColorRole.Base, fallback)
+    qt_app.setPalette(palette)
+
+    panel = _panel(_item(source="A long paragraph. " * 100))
+    try:
+        panel.resize(1400, 800)
+        QApplication.processEvents()
+        viewport = panel.content_scroll.viewport()
+        reading_edge = panel.item_body.geometry().right()
+        assert viewport.width() - reading_edge > 24
+        x = (reading_edge + viewport.width()) // 2
+        snapshot = viewport.grab()
+        pixels = snapshot.toImage()
+        scale = snapshot.devicePixelRatio()
+        for y in (10, viewport.height() - 11):
+            assert pixels.pixelColor(round(x * scale), round(y * scale)) == workspace_color
+    finally:
+        panel.close()
+        style.apply_theme(qt_app, "light")
+
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_panel_fits_the_default_window_in_every_ui_language(qt_app, lang):
