@@ -125,6 +125,59 @@ def test_name_initials_do_not_exempt_real_truncation_or_lettered_sentences():
     assert core._count_sentences("We selected Plan A. We tested it. They accepted the result.") == 3
 
 
+@pytest.mark.parametrize(("source", "target"), [
+    (
+        "In 1992 the L.A. fires spread north from South Central, but from where our family "
+        "lived on the west side we could neither see smoke in the distance nor hear the hum "
+        "of the police helicopters above the city.",
+        "1992年洛杉矶的火势从中南区向北蔓延，我们住在西区，既看不到远处的烟，也听不见警用直升机的轰鸣。",
+    ),
+    (
+        "During the afternoon a passenger was questioned at an airport serving Washington, "
+        "D.C., for several hours even though she had shown the staff all the documents they "
+        "had requested when she arrived.",
+        "下午，一名旅客在华盛顿特区的一座机场被询问了几个小时，尽管她抵达时就已出示了工作人员要求的所有证件。",
+    ),
+])
+def test_inline_initialism_does_not_block_qa_or_reopened_task(tmp_path, monkeypatch, source, target):
+    from folith.qt import adapter
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    assert 0.15 < len(target) / len(source) < 0.35
+    assert core._count_sentences(source) == 1
+    assert not any(finding["category"] == "completeness" for finding in
+                   core.check_translation_batch([source], [target], [], "简体中文"))
+
+    # The pipeline could save this deterministic check without a delivery gate marker.
+    stale = {
+        "segment_index": 0, "segment_id": 0, "type": "check", "severity": "blocking",
+        "category": "completeness", "detector": "Deterministic QA",
+        "summary": "译文疑似遗漏或被截断",
+        "reason": f"疑似漏译/截断：原文 {len(source)} 字符/3 句，译文仅 {len(target)} 字符/1 句",
+    }
+    pair = {"source": source, "target": target}
+    state = core.new_job_state("abbreviations.txt")
+    state.update(p1_done=True, p2_done=True, target_lang="简体中文",
+                 paras=[source], pairs=[pair], findings=[stale])
+    core.save_job_state("initialism", state)
+
+    preview = adapter.delivery_preview("initialism")
+    reopened = core.load_job_state("initialism")
+    assert not preview["validation"]["blocking"]
+    assert not delivery.unresolved_blocking(reopened)
+    assert reopened["findings"][0]["resolution"]["action"] == "target_rechecked"
+    assert reopened["pairs"] == [pair]
+
+
+def test_initialism_at_sentence_end_preserves_real_truncation():
+    source = ("They moved to Washington, D.C. The new lease cost more. "
+              "Their youngest child enrolled at a different school.")
+    target = "他们搬到了华盛顿特区。"
+    assert len(source) < 120  # The blocker must come from the sentence heuristic.
+    assert core._count_sentences(source) == 3
+    assert core.is_incomplete_translation(source, target)
+
+
 def test_existing_missing_source_gate_rows_export_with_empty_cells(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     state = core.new_job_state("report.pdf")

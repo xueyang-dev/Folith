@@ -338,20 +338,24 @@ def validate_delivery_translation_state(state):
     }
 
 
-#: Marker on a review finding that came from the deterministic delivery gate.
-#: Only target invariants and findings carrying this marker are reconciled
-#: automatically; a model-review finding is never cleared just because the gate
-#: stopped naming it.
+#: Marker on a review finding persisted by the deterministic delivery gate.
 DELIVERY_GATE_SOURCE = "delivery_validation"
+
+
+def _is_deterministic_truncation(finding):
+    # The translation pipeline already saved this same deterministic check
+    # without a delivery-gate marker. Match the check, not model observations.
+    return (finding.get("type") == "check"
+            and finding.get("category") == "completeness"
+            and finding.get("detector") == "Deterministic QA"
+            and finding.get("summary") == "译文疑似遗漏或被截断")
 
 
 def _gate_problem_key(finding):
     """Identity shared by a gate problem and its persisted review finding.
 
-    ``segment_index`` + ``invariant_code`` when the code exists.  Findings
-    recorded before ``invariant_code`` existed fall back to the (user-visible)
-    reason text, which is what the review queue has always shown.  ``None`` as
-    the index marks a document-level problem.
+    Use the invariant code or deterministic check identity when available.
+    Other findings use the reason text. A ``None`` index marks a document-level problem.
     """
     index = finding.get("segment_index")
     if isinstance(index, bool) or not isinstance(index, int):
@@ -359,6 +363,9 @@ def _gate_problem_key(finding):
     code = finding.get("invariant_code") or finding.get("code")
     if code:
         return (index, str(code))
+    if _is_deterministic_truncation(finding):
+        # Counts in the diagnostic may change while the truncation remains real.
+        return (index, "deterministic_truncation")
     return (index, str(finding.get("reason") or finding.get("summary") or ""))
 
 
@@ -383,7 +390,8 @@ def _current_gate_problems(report, *, segment_scoped_only=False):
 
 def _is_gate_owned(finding):
     return (finding.get("type") == "delivery_invariant"
-            or finding.get("gate_source") == DELIVERY_GATE_SOURCE)
+            or finding.get("gate_source") == DELIVERY_GATE_SOURCE
+            or _is_deterministic_truncation(finding))
 
 
 def _refresh_finding_stats(state):
