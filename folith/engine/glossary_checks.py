@@ -1195,18 +1195,32 @@ def check_number_structure(src, tgt, target_lang, segment_index=0):
 
     Numbers inside URLs / citations / placeholders are excluded here: those are
     reported by the preserved-token check, and duplicating them would make one
-    real problem look like two.  A unit's number is reported by the unit check.
+    real problem look like two.  A unit's number is reported by the unit check,
+    except a counted plural digit ("three 7s"), which is checked here (#859).
     """
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
-    unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
+    unit_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
+    counted_plurals = _count_plural_indices(src_clean, unit_matches)
+    # A counted plural ("three 7s") is a digit noun, not a unit: keep it out of
+    # the unit spans so the digit itself is checked normally (#859).
+    unit_spans = [(m.start(), m.end()) for idx, m in enumerate(unit_matches)
+                  if idx not in counted_plurals]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
     src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
                    if not _inside_unit(m.start())]
+    # The generic number regex rejects a digit glued to an ASCII letter, so a
+    # counted plural ("three 7s") must be re-admitted from its unit match.
+    src_numbers.extend(
+        (match.group(1), match.start(1))
+        for idx, match in enumerate(unit_matches)
+        if idx in counted_plurals
+    )
+    src_numbers.sort(key=lambda item: item[1])
     if not src_numbers:
         return findings
     target_counts = _multiset(
@@ -1328,6 +1342,49 @@ def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _tight_s_suffix(src: str, match) -> str | None:
+    """Return the number when *match* is a digit with a solid ``s`` suffix.
+
+    This is the shared shape test for the #797 decade rule and the #859
+    counted-plural rule: ``1980s`` / ``7s`` are candidates, ``30 s`` is not.
+    """
+    if match.group(2).casefold() != "s":
+        return None
+    number = match.group(1)
+    # Any separator means the writer meant a quantity (`30 s`).
+    if src[match.start(1) + len(number):match.start(2)]:
+        return None
+    return number
+
+
+#: A count word directly before a tight ``s`` makes the digit a plural noun
+#: ("three 7s", "several 0s"), not a measured duration.
+_COUNT_CONTEXT_RE = re.compile(
+    r"(?:\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|"
+    r"dozens|score|scores|several|many|few|couple|multiple|both)\b"
+    r"(?:\s+of)?\s+)$",
+    re.IGNORECASE,
+)
+
+
+def _count_plural_indices(src: str, matches: list) -> set[int]:
+    """Return indices of tight-s matches that are explicit counted plurals.
+
+    Only the *unit* rule is exempted.  The number stays out of the unit span so
+    the normal number-integrity check still verifies the digit itself (#859).
+    """
+    exempt: set[int] = set()
+    for idx, match in enumerate(matches):
+        number = _tight_s_suffix(src, match)
+        if number is None:
+            continue
+        if _COUNT_CONTEXT_RE.search(src[:match.start(1)]):
+            exempt.add(idx)
+    return exempt
+
+
 def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
 
@@ -1335,11 +1392,8 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
     apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
     """
-    if match.group(2).casefold() != "s":
-        return None
-    number = match.group(1)
-    # Any separator means the writer meant a quantity (`30 s`).
-    if src[match.start(1) + len(number):match.start(2)]:
+    number = _tight_s_suffix(src, match)
+    if number is None:
         return None
     if not (number.isdigit() and number.endswith("0")):
         return None
@@ -1414,10 +1468,12 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
     all_source_matches = list(_UNIT_TOKEN_RE.finditer(src_clean))
-    exempt_decades = _exempt_decade_indices(src_clean, tgt_clean, all_source_matches)
+    exempt_non_quantities = _exempt_decade_indices(
+        src_clean, tgt_clean, all_source_matches)
+    exempt_non_quantities |= _count_plural_indices(src_clean, all_source_matches)
     source_quantities = [
         match for idx, match in enumerate(all_source_matches)
-        if idx not in exempt_decades
+        if idx not in exempt_non_quantities
     ]
     if not source_quantities:
         return findings
