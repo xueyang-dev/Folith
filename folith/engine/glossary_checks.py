@@ -159,7 +159,33 @@ def _report_failure(report, message, *, report_dir=None, project_id=None):
         report, message, directory=report_dir, project_id=project_id)
 
 
+def _normalize_termbase_columns(df):
+    """Accept BOM/lower-case/aliased headers without silently dropping columns."""
+    aliases = {
+        "source": "Source", "target": "Target", "behavior": "Behavior",
+        "status": "Status", "preferred": "Preferred", "forbidden": "Forbidden",
+        "scope": "Scope", "note": "Note", "备注": "Note", "状态": "Status",
+        "原文": "Source", "译文": "Target", "译名": "Target",
+    }
+    renamed = {}
+    for column in df.columns:
+        key = str(column).strip().lstrip("\ufeff")
+        renamed[column] = aliases.get(key.casefold(), key)
+    return df.rename(columns=renamed)
+
+
+def _normalize_term_status(value):
+    """Map the spreadsheet vocabulary to the runtime's locked/provisional."""
+    text = str(value or "").strip().casefold()
+    if text in {"approved", "locked", "已批准", "已锁定", "锁定", "confirmed"}:
+        return "locked"
+    if text in {"unapproved", "pending", "provisional", "待确认", "未批准"}:
+        return "provisional"
+    return str(value or "").strip()
+
+
 def _termbase_df_to_entries(df):
+    df = _normalize_termbase_columns(df)
     if "Source" not in df.columns or "Target" not in df.columns:
         raise ValueError("术语库缺少 Source / Target 列，请检查表头")
     df = df.dropna(subset=["Source", "Target"])
@@ -172,6 +198,8 @@ def _termbase_df_to_entries(df):
                          ("Note", "note")):
             if col in df.columns and _pd().notna(row[col]):
                 entry[key] = str(row[col]).strip()
+        if entry.get("status"):
+            entry["status"] = _normalize_term_status(entry["status"])
         if "Forbidden" in df.columns and _pd().notna(row["Forbidden"]):
             entry["forbidden"] = [x.strip() for x in
                                   re.split(r"[;；,，]", str(row["Forbidden"])) if x.strip()]
@@ -188,7 +216,7 @@ def parse_termbase_csv(file_stream, *, target_lang=None, source_lang=None,
     requested = bool(report) or report_dir is not None
     base, payload = _begin_report("csv", file_stream)
     try:
-        df = _pd().read_csv(io.BytesIO(payload))
+        df = _pd().read_csv(io.BytesIO(payload), encoding="utf-8-sig")
     except Exception as e:
         error = f"无法读取 CSV 文件：{e}"
         if requested:
