@@ -2368,10 +2368,22 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         # The panel is filled from the task; applying an untouched payload
         # would replace import-declared delivery choices with panel defaults.
         # Persist only when the user actually edited a preparation field.
-        if not getattr(panel, "_dirty", None):
+        payload = panel.payload()
+        saved_project = str(pending_state.get("project_id") or "")
+        picked_project = str(payload.get("project_id") or "")
+        dirty = set(getattr(panel, "_dirty", None) or ())
+        if not dirty and picked_project == saved_project:
             return True
         try:
-            adapter.apply_task_setup(self.config, job_id, panel.payload())
+            adapter.apply_task_setup(
+                self.config, job_id, payload,
+                # Project/segmentation/strategy edits must not rewrite the
+                # imported delivery declaration.  Only an explicit delivery
+                # edit may update it.
+                persist_delivery=("delivery" in dirty),
+                # A project-only pick must not write the panel's untouched
+                # strategy defaults over the task's import-time configuration.
+                persist_strategy=("strategy" in dirty))
         except adapter.AdapterError as exc:
             self._failure(i18n.tr('无法保存译前设置'), str(exc))
             return False

@@ -2976,5 +2976,6 @@
   "；收进 {v0} 条术语": "; {v0} terms added",
   "；该段审校状态已刷新": "; its review status was refreshed",
   "；还需处理：{v0}": "; still to fix: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}"
+  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}",
+  "另有 {v0} 个非正文单元（表格/页眉/页脚）不参与对齐；更新后保留新版源文，不沿用旧译文，也不自动翻译。": "There are {v0} non-body units (tables, headers, footers) that are not aligned; the updated source text is kept as-is, and old translations are neither reused nor auto-translated."
 }

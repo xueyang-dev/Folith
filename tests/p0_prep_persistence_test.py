@@ -111,3 +111,78 @@ def test_top_start_persist_failure_is_reported(monkeypatch):
 
     assert fake._persist_pending_setup("job-top") is False
     assert fake._failed is True
+
+
+def _real_panel(job_id):
+    from PySide6.QtWidgets import QApplication
+    from folith.qt import adapter as qta
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    QApplication.instance() or QApplication([])
+    panel = TaskSetupPanel()
+    panel.set_choices(qta.setup_choices())
+    panel.load(qta.task_setup_view(qta.EngineConfig(), job_id))
+    return panel
+
+
+def test_project_box_change_marks_dirty(data_env):
+    imported = cmd.import_document(
+        "project-dirty.docx", _make_docx(["Only the project changes."]),
+        SettingsSources(explicit={}))
+    project = core.create_project("Project dirty")
+    panel = _real_panel(imported.job_id)
+    index = panel.project_box.findData(project["project_id"])
+    assert index >= 0
+    panel.project_box.setCurrentIndex(index)
+    assert "project" in panel._dirty
+
+
+def test_only_project_change_persists_from_top(data_env):
+    from types import SimpleNamespace
+    from folith.qt import adapter as qta
+    from folith.qt import window as window_module
+
+    imported = cmd.import_document(
+        "project-top.docx", _make_docx(["Only the project changes."]),
+        SettingsSources(explicit={}))
+    project = core.create_project("Project top")
+    panel = _real_panel(imported.job_id)
+    panel.project_box.setCurrentIndex(
+        panel.project_box.findData(project["project_id"]))
+    fake = window_module.MainWindow.__new__(window_module.MainWindow)
+    fake.config = qta.EngineConfig()
+    fake.workbench = SimpleNamespace(setup_panel=panel, job_id=imported.job_id)
+    assert fake._persist_pending_setup(imported.job_id) is True
+    assert core.load_job_state(imported.job_id)["project_id"] == project["project_id"]
+
+
+def test_segmentation_change_keeps_import_delivery(data_env):
+    from types import SimpleNamespace
+    from folith.qt import adapter as qta
+    from folith.qt import window as window_module
+
+    imported = cmd.import_document(
+        "delivery-keep.docx", _make_docx(["Keep the declared formats."]),
+        SettingsSources(explicit={
+            "delivery_config": {
+                "deliver_plain_docx": True,
+                "deliver_bilingual_docx": False,
+                "deliver_terms_xlsx": False,
+                "deliver_epub": False,
+            },
+        }))
+    before = dict(core.load_job_state(imported.job_id).get("delivery_config") or {})
+    assert before.get("deliver_plain_docx") is True
+    assert before.get("deliver_bilingual_docx") is False
+    panel = _real_panel(imported.job_id)
+    panel.seg_mode_seg.button("paragraph").click()
+    assert "strategy" in panel._dirty
+    fake = window_module.MainWindow.__new__(window_module.MainWindow)
+    fake.config = qta.EngineConfig()
+    fake.workbench = SimpleNamespace(setup_panel=panel, job_id=imported.job_id)
+    assert fake._persist_pending_setup(imported.job_id) is True
+    state = core.load_job_state(imported.job_id)
+    assert state["segmentation_mode"] == "paragraph"
+    after = state.get("delivery_config") or {}
+    assert after.get("deliver_plain_docx") is True
+    assert after.get("deliver_bilingual_docx") is False

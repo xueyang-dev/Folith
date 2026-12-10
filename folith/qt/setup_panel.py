@@ -629,6 +629,7 @@ class TaskSetupPanel(QWidget):
         self.project_box = style_module.ComboBox()
         self.project_box.setSizePolicy(QSizePolicy.Policy.Expanding,
                                        QSizePolicy.Policy.Fixed)
+        self.project_box.currentIndexChanged.connect(self._on_project_changed)
 
         # 目标语言是这一页唯一必须做的决定：放在右栏最上方。字号与其它下拉一致
         # （13px，F18）；主次靠**位置**和旁边的分组标题表达，不再靠更大的字号。
@@ -1547,6 +1548,12 @@ class TaskSetupPanel(QWidget):
             box.setCurrentIndex(0)
 
     # ================= 交互 =================
+
+    def _on_project_changed(self, _index: int) -> None:
+        """A user project pick is a preparation edit; loading is not."""
+        if self._loading:
+            return
+        self._dirty.add("project")
 
     def _on_strategy_preset(self, key: str) -> None:
         """选一个翻译模式 = 把该模式的模板套上去。

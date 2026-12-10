@@ -721,8 +721,11 @@ def source_update_summary_line(payload: dict) -> str:
     total = int(counts.get("total") or 0)
     if not total:
         return ""
-    return (f"另有 {total} 个非正文单元（表格/页眉/页脚）不参与对齐；"
-            "更新后保留 v1.1 源文，不沿用旧译文，也不自动翻译。")
+    from . import i18n
+    return i18n.tr(
+        "另有 {v0} 个非正文单元（表格/页眉/页脚）不参与对齐；"
+        "更新后保留新版源文，不沿用旧译文，也不自动翻译。",
+        v0=total)
 
 
 def execute_source_update(job_id: str, payload: dict) -> dict:
@@ -6287,8 +6290,15 @@ def task_setup_view(config: EngineConfig, job_id: str,
     }
 
 
-def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
-    """把面板选择写回任务；已开始的任务由核心拒绝（转成 AdapterError）。"""
+def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
+                     persist_delivery: bool = True,
+                     persist_strategy: bool = True) -> None:
+    """把面板选择写回任务；已开始的任务由核心拒绝（转成 AdapterError）。
+
+    ``persist_delivery=False`` is used by the top-start path when the user
+    edited project/strategy only: the imported delivery declaration must not
+    be replaced by panel defaults.
+    """
     strategy = dict(setup.get("strategy") or {})
     # `enable_report` / `enable_annotate` 在契约里是**顶层**设置：核心的
     # `normalize_delivery_config(..., enable_report=, enable_annotate=)` 会用顶层
@@ -6338,7 +6348,9 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
         _commands.apply_task_setup(
             job_id, _SettingsSources(explicit=explicit),
             target_lang=explicit["target_lang"],
-            project_id=setup.get("project_id"))
+            project_id=setup.get("project_id"),
+            persist_delivery=persist_delivery,
+            persist_strategy=persist_strategy)
     except _commands.ApplicationError as exc:
         raise AdapterError(str(exc)) from exc
 

@@ -154,5 +154,10 @@ def test_exported_v1_1_docx_keeps_protected_text_and_reports_non_body(docx_job):
     # Non-body parts keep the v1.1 source text and are reported, not guessed.
     assert "Operator reference" in all_text(header)
     assert "Test fixture adapted from RFC 8792" in all_text(footer)
+    table = document.find(".//w:tbl", ns)
+    assert table is not None, "the v1.1 fixture must still contain its table"
+    table_text = all_text(table)
+    for expected in ("Example", "Input encoding", "UTF-8"):
+        assert expected in table_text, (expected, table_text)
     reasons = {item["reason"] for item in report.get("untranslated_units") or []}
     assert "outside_import_scope" in reasons
