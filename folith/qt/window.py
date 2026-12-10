@@ -2367,6 +2367,21 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             return
         if not self._choose_vision_connection(job_id):
             return
+        # The preparation panel promises "选择会保存到本任务".  The top
+        # Translate button can start a task without going through
+        # start_from_setup(), which is the only path that used to persist the
+        # panel payload.  Persist it here as well when this pending task is the
+        # panel's current task; apply_task_setup is a no-op once started.
+        pending_state = adapter.load_state(job_id)
+        if not pending_state.get("p1_done") and not pending_state.get("pipeline_config"):
+            panel = getattr(self.workbench, "setup_panel", None)
+            panel_view = getattr(panel, "_view", None) or {}
+            if panel is not None and str(panel_view.get("job_id") or "") == job_id \
+                    and not panel_view.get("started"):
+                try:
+                    adapter.apply_task_setup(self.config, job_id, panel.payload())
+                except adapter.AdapterError:
+                    pass
         config, defaults = self.config, dict(self.stored_task_defaults)
         state = self.workbench._state if self.workbench.job_id == job_id else {}
         requested_ocr = (state.get("ocr_backend_requested")
