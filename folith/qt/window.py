@@ -2365,6 +2365,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         if panel is None or str(panel_view.get("job_id") or "") != job_id \
                 or panel_view.get("started"):
             return True
+        # The panel is filled from the task; applying an untouched payload
+        # would replace import-declared delivery choices with panel defaults.
+        # Persist only when the user actually edited a preparation field.
+        if not getattr(panel, "_dirty", None):
+            return True
         try:
             adapter.apply_task_setup(self.config, job_id, panel.payload())
         except adapter.AdapterError as exc:

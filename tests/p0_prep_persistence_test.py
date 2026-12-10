@@ -99,7 +99,8 @@ def test_top_start_persist_failure_is_reported(monkeypatch):
     fake.workbench = SimpleNamespace(
         setup_panel=SimpleNamespace(
             _view={"job_id": "job-top", "started": False},
-            payload=lambda: {"project_id": "p", "strategy": {}}),
+            payload=lambda: {"project_id": "p", "strategy": {}},
+            _dirty={"strategy"}),
         job_id="job-top",
     )
     monkeypatch.setattr(qta, "load_state",
