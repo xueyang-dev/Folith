@@ -476,8 +476,10 @@ def _tbx_metadata_loss(term_entry, pairs, used_lang_sets):
                 fields["tbx_multiple_terms"].add(lang)
             for node in lang_set.iter():
                 if _local_name(node.tag) == "termNote":
-                    fields["tbx_term_note"].add(
-                        str(node.get("type") or "termNote").strip())
+                    note_type = str(node.get("type") or "termNote").strip()
+                    # termStatus is consumed into entry.status, not lost.
+                    if note_type.casefold() != "termstatus":
+                        fields["tbx_term_note"].add(note_type)
         elif lang in used_langs:
             # 同语言的第二个 langSet：词条被丢弃（同语言多词条）。
             fields["tbx_multiple_terms"].add(lang)
