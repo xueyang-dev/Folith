@@ -72,3 +72,34 @@ def test_ui_must_fix_count_comes_from_unresolved_findings():
     state["findings"][0]["resolved"] = True
     assert delivery.unresolved_counts(state)["blocking"] == 1
     assert review_workbench_view(state)["queue_counts"]["blocking"] == 1
+
+
+def test_resolve_one_blocking_then_manifest_matches(data_env):
+    from folith import assets, delivery
+
+    job_id = "manifest-count"
+    findings = [
+        {"finding_id": "f-b1", "type": "glossary_stale", "severity": "blocking",
+         "segment_index": 3, "resolved": None, "reason": "blocking one"},
+        {"finding_id": "f-b2", "type": "terminology_consistency", "severity": "blocking",
+         "segment_index": 7, "resolved": None, "reason": "blocking two"},
+    ] + [
+        {"finding_id": f"f-a{i}", "type": "check", "severity": "actionable",
+         "segment_index": i, "resolved": None, "reason": "suggestion"}
+        for i in range(8)
+    ]
+    state = {
+        "job_id": job_id, "filename": "sample.docx", "target_lang": "简体中文",
+        "findings": findings,
+        "pairs": [{"source": f"s{i}", "target": "t", "segment_uid": f"u{i}"} for i in range(20)],
+        "review_stats": {"blocking": 2, "actionable": 8, "informational": 0,
+                         "reviewed_segments": 0, "total_segments": 20},
+        "has_blocking": True, "p2_done": True, "delivery_status": "review_required",
+        "delivery_config": {},
+    }
+    core.save_job_state(job_id, state)
+    core.mark_findings_resolved(job_id, ["f-b1"], "human_fixed")
+    state = core.load_job_state(job_id)
+    manifest = assets.build_delivery_manifest(state, job_id, target_lang="简体中文")
+    assert manifest["blocking"] == 1
+    assert assets.validate_manifest(manifest, state) == []

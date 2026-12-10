@@ -12979,6 +12979,9 @@ def mark_findings_resolved(job_id, finding_ids, action, note="", actor="user"):
         state, _confirmed = _delivery.record_finding_confirmation(
             state, legacy_confirmations, note, actor)
     _recount_reviewed_segments(state)
+    counts = _delivery.unresolved_counts(state)
+    stats = state.setdefault("review_stats", {})
+    stats.update(counts)
     state["has_blocking"] = bool(_delivery.unresolved_blocking(state))
     state["delivery_status"] = _delivery.compute_delivery_status(state)
     save_job_state(job_id, state)
