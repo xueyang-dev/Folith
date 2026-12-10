@@ -819,9 +819,14 @@ def _primary_action(
         return {"kind": "review_segments", "label": f"审校尚未完成的 {missing} 段",
                 "segment_ids": list(readiness["missing_segment_ids"])}
     if actionable:
-        first = next(item for item in items if item.get("severity") == "actionable")
-        return {"kind": "handle_finding", "label": f"检查 {actionable} 个建议",
-                "item_id": first["id"]}
+        suggestions = [item for item in items if item.get("severity") == "actionable"]
+        if suggestions:
+            return {"kind": "handle_finding", "label": f"检查 {actionable} 个建议",
+                    "item_id": suggestions[0]["id"]}
+        # The count now covers every unresolved finding, including ones the
+        # review queue does not materialise (no review receipt).  Do not
+        # StopIteration on a count the queue cannot show.
+        return {"kind": "delivery", "label": f"还有 {actionable} 个建议需检查"}
     return {"kind": "delivery", "label": "前往交付"}
 
 
