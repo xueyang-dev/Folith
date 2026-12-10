@@ -40,6 +40,7 @@ class SourceUpdateEntry:
     v1_target: Optional[str] = None
     v1_reviewed: bool = False
     v1_locked: bool = False
+    v1_human_edited: bool = False
     v1_pair: Optional[Dict[str, Any]] = None
     suspected_reason: Optional[str] = None
     resolution: Optional[str] = None
@@ -276,6 +277,7 @@ def create_source_update_plan(
         v1_target = None
         v1_reviewed = False
         v1_locked = False
+        v1_human_edited = False
 
         if seg.v1_index is not None and seg.v1_index < len(pairs_v1):
             pair = pairs_v1[seg.v1_index]
@@ -283,10 +285,14 @@ def create_source_update_plan(
                 v1_target = pair.get("target") or pair.get("initial_target") or ""
                 v1_reviewed = bool(pair.get("reviewed") or pair.get("review_status") == "reviewed")
                 v1_locked = bool(pair.get("locked") or locked_protection(pair))
+                v1_human_edited = bool(
+                    pair.get("human_edited")
+                    or str(pair.get("target_provenance") or "") == "human_edit")
 
         # A changed protected translation needs an explicit choice.  A high
         # similarity score is not permission to discard human work.
-        if seg.classification == Classification.CHANGED and (v1_reviewed or v1_locked):
+        if (seg.classification == Classification.CHANGED
+                and (v1_reviewed or v1_locked or v1_human_edited)):
             seg.classification = Classification.SUSPECTED_CHANGED
             seg.suspected_reason = "protected_source_changed"
 
@@ -302,6 +308,7 @@ def create_source_update_plan(
             v1_target=v1_target,
             v1_reviewed=v1_reviewed,
             v1_locked=v1_locked,
+            v1_human_edited=v1_human_edited,
             v1_pair=copy.deepcopy(pair),
             suspected_reason=seg.suspected_reason,
             anchor_id=seg.anchor_id,

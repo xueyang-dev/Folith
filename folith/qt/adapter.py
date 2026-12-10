@@ -683,9 +683,22 @@ def prepare_source_update(job_id: str, path: str) -> dict:
     if old_suffix == ".docx":
         from folith.docx_roundtrip import extract_roundtrip_units
         units, _ = extract_roundtrip_units(data)
-        if [u.source_plain for u in units] != segments:
-            raise AdapterError("此 DOCX 的结构与任务分段不能安全对齐，请使用段落分段或重新导入。")
-        anchors = [u.source_anchor for u in units]
+        # The task's segmentation contract covers body paragraphs; tables,
+        # headers, footers and footnotes are preserved by the DOCX round-trip
+        # but are not translation pairs.  Align in the task's domain, then map
+        # back to the body-paragraph anchors.  Comparing every unit (26) with
+        # every segment (20) rejected every DOCX that had a table or header.
+        body_units = [
+            unit for unit in units
+            if str((unit.source_anchor or {}).get("part") or "") == "word/document.xml"
+            and str((unit.source_anchor or {}).get("kind") or "") == "paragraph"
+        ]
+        if [unit.source_plain.strip() for unit in body_units] != [
+                str(segment or "").strip() for segment in segments]:
+            raise AdapterError(
+                "此 DOCX 的正文段落与任务分段无法对齐。源稿更新目前只支持按段切分的 DOCX；"
+                "请重新导入并按段切分后再更新。")
+        anchors = [unit.source_anchor for unit in body_units]
     plan = create_source_update_plan(state, segments, anchors_v2=anchors or None, job_id=job_id)
     return {"job_id": job_id, "filename": new_path.name, "bytes": data, "plan": plan,
             "context": {"sha256": hashlib.sha256(data).hexdigest(),
