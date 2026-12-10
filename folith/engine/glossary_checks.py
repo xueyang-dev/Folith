@@ -289,6 +289,23 @@ def _xml_lang(node):
                or node.get("lang") or "").strip()
 
 
+def _tbx_entry_status(term_entry) -> str:
+    """Read TBX termStatus; missing/unknown stays provisional.
+
+    TBX has no single canonical status vocabulary; Trados exports commonly use
+    ``locked``/``provisional`` while other tools write ``approved``/``draft``.
+    Only explicit locked/approved values may enter the hard constraint block.
+    """
+    values = []
+    for node in term_entry.iter():
+        if _local_name(node.tag) == "termNote" \
+                and str(node.get("type") or "").strip().lower() == "termstatus":
+            values.append(str(node.text or "").strip().casefold())
+    if any(value in {"locked", "approved", "confirmed", "已锁定", "已批准"} for value in values):
+        return "locked"
+    return "provisional"
+
+
 def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
                        report=False, report_dir=None):
     """解析 TBX 术语库（Trados MultiTerm 等标准格式）。
@@ -351,7 +368,7 @@ def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
         elif declared_target:
             declared_targets.append(declared_target)
         entries.append({"source": pairs[0][1], "target": pairs[1][1],
-                        "behavior": "translate", "status": "locked"})
+                        "behavior": "translate", "status": _tbx_entry_status(term_entry)})
         counts["imported"] += 1
         if requested:  # 元数据盘点只服务于报告。
             loss = _tbx_metadata_loss(term_entry, pairs, used_lang_sets)
