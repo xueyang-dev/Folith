@@ -68,3 +68,19 @@ def test_prep_project_survives_start(data_env):
     # A resume/start resolution must keep the saved project.
     state = core.load_job_state(job_id)
     assert state["project_id"] == project["project_id"]
+
+
+def test_project_terms_are_available_for_injection(data_env):
+    imported = cmd.import_document(
+        "sample.docx", _make_docx(["The folding marker identifies a line."]),
+        SettingsSources(explicit={}))
+    job_id = imported.job_id
+    project = core.create_project("P0 术语项目")
+    core.set_project_term(project["project_id"], "folding marker", "折行标记")
+    cmd.apply_task_setup(job_id, SettingsSources(explicit={}),
+                         project_id=project["project_id"])
+    state = core.load_job_state(job_id)
+    assert state["project_id"] == project["project_id"]
+    entries, _style, _meta = core._project_memory_injection(
+        state, target_lang="简体中文")
+    assert any(entry["source"] == "folding marker" for entry in entries)
