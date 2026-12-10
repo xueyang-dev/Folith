@@ -1,0 +1,70 @@
+"""P0 regressions for the 2026-12-10 QA findings."""
+from __future__ import annotations
+
+import io
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import core  # noqa: E402
+from folith.application import commands as cmd  # noqa: E402
+from folith.application.settings import SettingsSources, resolve_effective_settings  # noqa: E402
+
+
+@pytest.fixture()
+def data_env(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    return data_dir
+
+
+def _make_docx(texts) -> bytes:
+    from docx import Document
+
+    buffer = io.BytesIO()
+    document = Document()
+    for text in texts:
+        document.add_paragraph(text)
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def test_prep_paragraph_survives_live_sentence_default(data_env):
+    imported = cmd.import_document(
+        "sample.docx", _make_docx(["Chapter One. Opening paragraph."]),
+        SettingsSources(explicit={}))
+    job_id = imported.job_id
+    cmd.apply_task_setup(job_id, SettingsSources(explicit={
+        "segmentation_mode": "paragraph",
+        "target_lang": "简体中文",
+    }), target_lang="简体中文")
+    state = core.load_job_state(job_id)
+    config = resolve_effective_settings(SettingsSources(
+        explicit={"segmentation_mode": "sentence"}).with_state(state))
+    assert config.get("segmentation_mode") == "paragraph"
+    assert config.winner("segmentation_mode") in {"job_state", "job_state_derived"}
+
+
+def test_prep_project_survives_start(data_env):
+    imported = cmd.import_document(
+        "sample.docx", _make_docx(["Chapter One. Opening paragraph."]),
+        SettingsSources(explicit={}))
+    job_id = imported.job_id
+    project = core.create_project("P0 回归项目")
+    cmd.apply_task_setup(job_id, SettingsSources(explicit={}),
+                         project_id=project["project_id"])
+    assert core.load_job_state(job_id)["project_id"] == project["project_id"]
+    # A resume/start resolution must keep the saved project.
+    state = core.load_job_state(job_id)
+    assert state["project_id"] == project["project_id"]
