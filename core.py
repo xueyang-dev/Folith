@@ -14460,6 +14460,20 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         # 模型调用之前就移出工作列表，不产生付费调用。
         apply_scope_exclusion_plan(job_id, state)
         segments = state.get("paras") or []
+        # Capture stable body-paragraph anchors at first import.  The source
+        # update planner reads this list to tell two identical paragraphs
+        # apart after one of them moves; without it the only identity is the
+        # old position, which is exactly what a move changes.
+        try:
+            from folith.source_update.anchors import capture_docx_segment_anchors
+            captured_anchors = capture_docx_segment_anchors(
+                str(filename or state.get("filename") or ""), file_bytes, segments)
+        except Exception:  # noqa: BLE001 - optional audit metadata
+            captured_anchors = None
+        if captured_anchors:
+            state["segment_source_anchors"] = captured_anchors
+        else:
+            state.pop("segment_source_anchors", None)
         state["source_cleanup"].update({
             "paragraph_count": len(cleaned_paragraphs),
             "segment_count": len(segments),

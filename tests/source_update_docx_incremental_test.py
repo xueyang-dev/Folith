@@ -60,6 +60,8 @@ def docx_job(tmp_path, monkeypatch):
 def test_v1_1_reaches_preview_and_preserves_protected_text(docx_job):
     payload = adapter.prepare_source_update(docx_job, str(FIXTURES / "r5_v1_1.docx"))
     plan = payload["plan"]
+    assert payload["context"]["non_body_units"]["total"] > 0
+    assert "非正文" in adapter.source_update_summary_line(payload)
 
     assert plan.v1_count == 20 and plan.v2_count == 20
     assert plan.summary["added_count"] >= 1
@@ -111,3 +113,46 @@ def test_v1_1_reaches_preview_and_preserves_protected_text(docx_job):
 
     excluded_sources = {rec.get("source") for rec in updated.get("excluded_segments") or []}
     assert "[M03] The dry run prints the input path without writing a file." in excluded_sources
+
+
+def test_exported_v1_1_docx_keeps_protected_text_and_reports_non_body(docx_job):
+    import io
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    from folith.docx_roundtrip import build_roundtrip_docx
+
+    payload = adapter.prepare_source_update(docx_job, str(FIXTURES / "r5_v1_1.docx"))
+    plan = payload["plan"]
+    for entry in plan.entries:
+        if entry.classification != "suspected_changed":
+            continue
+        if entry.suspected_reason == "moved_segment":
+            plan.resolve(entry.entry_id, Resolution.CONFIRM_REUSE)
+        else:
+            plan.resolve(entry.entry_id, Resolution.CONFIRM_RETRANSLATE)
+    updated = adapter.execute_source_update(docx_job, payload)
+
+    buffer, report = build_roundtrip_docx(updated, core.load_source(docx_job))
+    data = buffer.getvalue()
+    assert data[:2] == b"PK"
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        assert zf.testzip() is None
+        document = ET.fromstring(zf.read("word/document.xml"))
+        header = ET.fromstring(zf.read("word/header1.xml"))
+        footer = ET.fromstring(zf.read("word/footer1.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+
+    def all_text(root):
+        return "\n".join(node.text or "" for node in root.findall(".//w:t", ns))
+
+    body_text = all_text(document)
+    assert "[M10] 已恢复代码块的缩进必须原样保留。" in body_text
+    assert "[M12] 诊断日志的保存期限为七天。" in body_text
+    assert "[M01_NEW]" in body_text
+    assert "Verify the input checksum before opening the restored file." in body_text
+    # Non-body parts keep the v1.1 source text and are reported, not guessed.
+    assert "Operator reference" in all_text(header)
+    assert "Test fixture adapted from RFC 8792" in all_text(footer)
+    reasons = {item["reason"] for item in report.get("untranslated_units") or []}
+    assert "outside_import_scope" in reasons

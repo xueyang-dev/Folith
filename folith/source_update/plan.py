@@ -232,6 +232,79 @@ class SourceUpdatePlan:
         return "\n".join(lines)
 
 
+
+
+def _stable_anchor_identity(anchor: Any) -> str:
+    """The part of an anchor that survives a move (w14:paraId / fingerprint)."""
+    if isinstance(anchor, dict):
+        for key in ("para_id", "fingerprint"):
+            value = str(anchor.get(key) or "").strip()
+            if value:
+                return f"{key}:{value}"
+    return ""
+
+
+def _guard_duplicate_identity(
+    paras_v1: Sequence[str],
+    paras_v2: Sequence[str],
+    pairs_v1: Sequence[Mapping[str, Any]],
+    aligned: Sequence[Any],
+    anchors_v1: Optional[Sequence[Any]],
+    anchors_v2: Optional[Sequence[Any]],
+) -> None:
+    """Refuse to guess when identical paragraphs carry different human text.
+
+    A repeated paragraph has no positional identity.  With a stable Word
+    paragraph id we can prove which copy moved; without one, a reorder is
+    ambiguous and must not silently apply one copy's translation to another.
+    """
+    from collections import defaultdict
+
+    from folith.engine.tm_store import tm_normalize
+
+    groups: Dict[str, List[int]] = defaultdict(list)
+    for index, paragraph in enumerate(paras_v1):
+        groups[tm_normalize(paragraph)].append(index)
+
+    mapping = {
+        item.v1_index: item.v2_index
+        for item in aligned
+        if getattr(item, "v1_index", None) is not None
+    }
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        targets = {
+            str((pairs_v1[i].get("target") if i < len(pairs_v1)
+                 and isinstance(pairs_v1[i], Mapping) else "") or "")
+            for i in indexes
+        }
+        if len(targets) <= 1:
+            continue
+        v2_indexes = [mapping.get(i) for i in indexes]
+        if any(j is None for j in v2_indexes) or len(set(v2_indexes)) != len(v2_indexes):
+            raise ValueError(
+                "源文中有完全相同的重复段落，且关联的人工译文不同；"
+                "无法确定变更后的对应关系（歧义）。请为这些段落补充稳定锚点，"
+                "或先手动处理重复段落后再更新。")
+        if anchors_v1 and anchors_v2:
+            keys_v1 = [
+                _stable_anchor_identity(anchors_v1[i]) if i < len(anchors_v1) else ""
+                for i in indexes
+            ]
+            keys_v2 = [
+                _stable_anchor_identity(anchors_v2[j]) if j is not None and j < len(anchors_v2) else ""
+                for j in v2_indexes
+            ]
+            if (all(keys_v1) and len(set(keys_v1)) == len(keys_v1)
+                    and keys_v1 == keys_v2):
+                continue
+        if any(j != i for i, j in zip(indexes, v2_indexes)):
+            raise ValueError(
+                "源文中有完全相同的重复段落发生了移位，且关联的人工译文不同；"
+                "没有可唯一消歧的稳定锚点（歧义）。请先补充稳定锚点或手动处理重复段落。")
+
+
 def create_source_update_plan(
     state_or_job_id: Union[str, Mapping[str, Any]],
     paras_v2: Sequence[str],
@@ -267,6 +340,8 @@ def create_source_update_plan(
         anchors_v1=anchors_v1,
         anchors_v2=anchors_v2,
     )
+    _guard_duplicate_identity(
+        paras_v1, paras_v2, pairs_v1, aligned_segments, anchors_v1, anchors_v2)
 
     now_str = datetime.now(timezone.utc).isoformat(timespec="seconds")
     entries: List[SourceUpdateEntry] = []

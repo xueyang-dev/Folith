@@ -680,14 +680,10 @@ def prepare_source_update(job_id: str, path: str) -> dict:
         raise AdapterError(str(report.get("error") or "新源文件没有可翻译内容。"))
     segments, segmentation = core.segment_source_paragraphs(paragraphs, state=state)
     anchors = []
+    non_body_units = {"total": 0, "by_kind": {}}
     if old_suffix == ".docx":
         from folith.docx_roundtrip import extract_roundtrip_units
         units, _ = extract_roundtrip_units(data)
-        # The task's segmentation contract covers body paragraphs; tables,
-        # headers, footers and footnotes are preserved by the DOCX round-trip
-        # but are not translation pairs.  Align in the task's domain, then map
-        # back to the body-paragraph anchors.  Comparing every unit (26) with
-        # every segment (20) rejected every DOCX that had a table or header.
         body_units = [
             unit for unit in units
             if str((unit.source_anchor or {}).get("part") or "") == "word/document.xml"
@@ -699,12 +695,34 @@ def prepare_source_update(job_id: str, path: str) -> dict:
                 "此 DOCX 的正文段落与任务分段无法对齐。源稿更新目前只支持按段切分的 DOCX；"
                 "请重新导入并按段切分后再更新。")
         anchors = [unit.source_anchor for unit in body_units]
-    plan = create_source_update_plan(state, segments, anchors_v2=anchors or None, job_id=job_id)
+        by_kind: dict[str, int] = {}
+        for unit in units:
+            if unit in body_units:
+                continue
+            kind = str((unit.source_anchor or {}).get("kind") or "other")
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+        non_body_units = {"total": sum(by_kind.values()), "by_kind": by_kind}
+    try:
+        plan = create_source_update_plan(
+            state, segments, anchors_v2=anchors or None, job_id=job_id)
+    except ValueError as exc:
+        raise AdapterError(str(exc)) from exc
     return {"job_id": job_id, "filename": new_path.name, "bytes": data, "plan": plan,
             "context": {"sha256": hashlib.sha256(data).hexdigest(),
                         "previous_sha256": hashlib.sha256(previous_source).hexdigest(),
                         "paragraphs": list(paragraphs), "segments": list(segments),
-                        "segmentation": segmentation, "report": report, "anchors": anchors}}
+                        "segmentation": segmentation, "report": report, "anchors": anchors,
+                        "non_body_units": non_body_units}}
+
+
+def source_update_summary_line(payload: dict) -> str:
+    """User-facing note for units that the update will not translate."""
+    counts = ((payload or {}).get("context") or {}).get("non_body_units") or {}
+    total = int(counts.get("total") or 0)
+    if not total:
+        return ""
+    return (f"另有 {total} 个非正文单元（表格/页眉/页脚）不参与对齐；"
+            "更新后保留 v1.1 源文，不沿用旧译文，也不自动翻译。")
 
 
 def execute_source_update(job_id: str, payload: dict) -> dict:

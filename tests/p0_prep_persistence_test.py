@@ -84,3 +84,29 @@ def test_project_terms_are_available_for_injection(data_env):
     entries, _style, _meta = core._project_memory_injection(
         state, target_lang="简体中文")
     assert any(entry["source"] == "folding marker" for entry in entries)
+
+
+def test_top_start_persist_failure_is_reported(monkeypatch):
+    from types import SimpleNamespace
+    from folith.qt import adapter as qta
+    from folith.qt import window as window_module
+
+    fake = window_module.MainWindow.__new__(window_module.MainWindow)
+    fake._current_job_id = "job-top"
+    fake._failure = lambda *a, **k: setattr(fake, "_failed", True)
+    fake._failed = False
+    fake.config = SimpleNamespace()
+    fake.workbench = SimpleNamespace(
+        setup_panel=SimpleNamespace(
+            _view={"job_id": "job-top", "started": False},
+            payload=lambda: {"project_id": "p", "strategy": {}}),
+        job_id="job-top",
+    )
+    monkeypatch.setattr(qta, "load_state",
+                        lambda *_: {"p1_done": False, "pipeline_config": {}})
+    def boom(*_a, **_k):
+        raise qta.AdapterError("boom")
+    monkeypatch.setattr(qta, "apply_task_setup", boom)
+
+    assert fake._persist_pending_setup("job-top") is False
+    assert fake._failed is True
