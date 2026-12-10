@@ -8418,9 +8418,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         "snapshots": _snapshot_stats["taken"],
         "deferred_batches": _snapshot_stats["deferred"],
     }
-    stats["blocking"] = sum(1 for f in findings_all if f["severity"] == "blocking")
-    stats["actionable"] = sum(1 for f in findings_all if f["severity"] == "actionable")
-    stats["informational"] = sum(1 for f in findings_all if f["severity"] == "informational")
+    unresolved = [f for f in findings_all if not f.get("resolved")]
+    stats["blocking"] = sum(1 for f in unresolved if f["severity"] == "blocking")
+    stats["actionable"] = sum(1 for f in unresolved if f["severity"] == "actionable")
+    stats["informational"] = sum(1 for f in unresolved if f["severity"] == "informational")
     state["has_blocking"] = stats["blocking"] > 0
 
     # Runtime-telemetry cost for this run: how much wall time the (now

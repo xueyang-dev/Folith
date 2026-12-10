@@ -308,11 +308,12 @@ def _apply_glossary_staleness(state, job_id=None):
     state["delivery_approval"] = None
 
     stats = state.setdefault("review_stats", {})
-    stats["blocking"] = sum(1 for f in state["findings"]
+    unresolved = [f for f in state["findings"] if not f.get("resolved")]
+    stats["blocking"] = sum(1 for f in unresolved
                             if f["severity"] == "blocking")
-    stats["actionable"] = sum(1 for f in state["findings"]
+    stats["actionable"] = sum(1 for f in unresolved
                               if f["severity"] == "actionable")
-    stats["informational"] = sum(1 for f in state["findings"]
+    stats["informational"] = sum(1 for f in unresolved
                                  if f["severity"] == "informational")
     state["has_blocking"] = stats["blocking"] > 0
     state["delivery_status"] = _delivery.compute_delivery_status(state)

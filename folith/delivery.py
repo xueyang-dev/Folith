@@ -184,6 +184,24 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def unresolved_counts(state: Dict[str, Any]) -> Dict[str, int]:
+    """The one UI/aggregation count: unresolved findings by severity.
+
+    ``review_stats`` can be stale (a finding resolved by a later action, a
+    severity changed by a migration), so every surface that says "must fix N"
+    must derive N from the findings list through this function.  Missing-text
+    findings keep their documented delivery-notice downgrade in
+    ``_delivery_findings``; every other unresolved blocking finding is counted
+    as blocking.
+    """
+    counts = {"blocking": 0, "actionable": 0, "informational": 0}
+    for finding in review_queue_findings(state):
+        severity = str(finding.get("severity") or "")
+        if severity in counts:
+            counts[severity] += 1
+    return counts
+
+
 def review_queue_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """所有未解决发现的审查视图（含 informational），同实例合并。"""
     return _merge_unresolved_findings(
