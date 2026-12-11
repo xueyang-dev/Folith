@@ -1,8 +1,6 @@
 """P1: CSV glossary import must accept BOM, lower-case headers and status."""
 from __future__ import annotations
 
-import io
-
 
 def test_csv_glossary_accepts_bom_lowercase_headers_and_status():
 

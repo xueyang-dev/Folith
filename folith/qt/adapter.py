@@ -63,7 +63,7 @@ from folith.application.settings import (
 import core
 
 from . import review_role
-from .source_update_flow import prepare_source_update
+from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
 
 # Kept as an alias so the window can ask "is this job still working?" without
 # importing a second copy of the product's status vocabulary.

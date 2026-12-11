@@ -966,7 +966,6 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
                           for item in items)
             for severity in delivery.SEVERITY_LABELS
         }
-    blocking_total = counts["blocking"]
     filter_counts = {
         name: sum(item.get("filter_group") == name for item in items)
         for name in ("pending", "rereview", "skipped", "suggested", "reference")

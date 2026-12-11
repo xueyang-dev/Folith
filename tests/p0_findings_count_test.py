@@ -15,7 +15,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import core  # noqa: E402
-from folith.application.settings import SettingsSources, resolve_effective_settings  # noqa: E402
 
 
 @pytest.fixture()
@@ -75,7 +74,7 @@ def test_ui_must_fix_count_comes_from_unresolved_findings():
 
 
 def test_resolve_one_blocking_then_manifest_matches(data_env):
-    from folith import assets, delivery
+    from folith import assets
 
     job_id = "manifest-count"
     findings = [
