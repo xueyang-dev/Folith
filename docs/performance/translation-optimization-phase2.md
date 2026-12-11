@@ -339,7 +339,7 @@ git archive 0a2f29a1230147caa3ff64506e3c3c97d2fc3424 | tar -x -C '<prepared-temp
 # 没有live模式；--job-dir只读，流水线任务目录由tempfile隔离并清理
 venv/bin/python scripts/translation_phase2_research.py \
   --runtime-root '<prepared-temp-main>' \
-  --job-dir '<desktop-data>/e7a302d59653e282' \
+  --job-dir '<desktop-data>/TASK-16' \
   --repeats 3 --out /tmp/folith-phase2-replay
 
 # 将本次研究script/test复制到临时快照，在其根目录使用同一venv运行测试

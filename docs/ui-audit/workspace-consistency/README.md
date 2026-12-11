@@ -1,5 +1,7 @@
 # Folith Workspace Consistency Pass
 
+标为合成示意的图片替换了公开版本中的历史截图。实验描述和测量来自原始历史记录。
+
 本轮保留已有 task shell、翻译段落逻辑、40-unit 分块导航和 Delivery Center 工作流。主要变化为共享密度、术语列表和 Inspector、审校队列及信息顺序。
 
 ## 1. Workspace consistency audit
@@ -17,7 +19,7 @@
 | Review | 去掉 hero、重复大说明和大动作面板；工作队列配合问题 Inspector。 |
 | Delivery | 保留准备交付、创建版本、成果/语言资产和历史结构；只微调卡片、下载控件、文件名截断和间距。 |
 
-验收 viewport：1280×800（MacBook 密度）、1440×800、1600×800。三种宽度均无横向溢出，任务标题未截断，Inspector 操作可访问。截图使用真实 OECD 239 段任务；浏览器仅执行选择、筛选和展开菜单，不确认真实术语或创建交付版本。
+验收 viewport：1280×800（MacBook 密度）、1440×800、1600×800。三种宽度均无横向溢出，任务标题未截断，Inspector 操作可访问。历史原件使用真实 OECD 239 段任务；浏览器仅执行选择、筛选和展开菜单，不确认真实术语或创建交付版本。
 
 ## 2. Density token definitions
 
@@ -100,19 +102,19 @@ python3 -m pytest tests/workspace_consistency_test.py tests/phase3_workbench_ui_
 
 扩展到独立 Language Assets workspace 的检查有 3 个 TM/库页面失败（metric、TM 选择行和空态断言），涉及本轮未修改的页面路径，尚未诊断；不宣称全仓库测试通过。没有执行真实任务的术语确认、译文修改、重新翻译或交付创建；这些变更行为由隔离测试验证。
 
-## 10. Four final screenshots
+## 10. Workspace illustrations
 
-统一为 1440×800；另有 1280 和 1600 版本。下列页面可直接横向比较同一 viewport 的 shell、间距与 Inspector：
+历史验收图统一为 1440×800，另有 1280 和 1600 版本。当时在相同视口下比较了 shell、间距与 Inspector。下方为各页面的合成示意，测量见 `geometry.json`。
 
 | Translation | Terminology |
 | --- | --- |
-| ![Translation](final-translation-1440.png) | ![Terminology](final-terms-1440.png) |
+| ![合成任务界面示意](final-translation-1440.png) | ![合成任务界面示意](final-terms-1440.png) |
 
 | Delivery | Review |
 | --- | --- |
-| ![Delivery](final-delivery-1440.png) | ![Review](final-review-1440.png) |
+| ![合成任务界面示意](final-delivery-1440.png) | ![合成任务界面示意](final-review-1440.png) |
 
-附加截图：`terms-empty.png`、`translation-more.png`。对照基线：`before-*-spacing.png`。
+附加合成示意：`terms-empty.png`、`translation-more.png`。历史对照基线使用 `before-*-spacing.png` 原件。
 
 横向对照总览：
 

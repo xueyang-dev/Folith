@@ -1,5 +1,7 @@
 # r6 — UI 状态一致性 & 发布验证（State Integrity & Release Validation）
 
+公开版中的替换截图使用合成任务，仅作界面示意。历史结论和测量沿用原始记录。
+
 日期：2026-10-09 ｜ 前置：`31-qt-release-finish`（视觉收尾）｜ 结论：**无发布阻塞级 UI 问题**
 
 ## Priority 0 — 工作台状态矛盾的根因
@@ -17,8 +19,8 @@
   `tmp/r6_state_probe.py` Part A 用**独立读 state.json** 交叉验算 4 个真实任务，48/48 通过。
 
 **修复**：`tmp/real_window_r6.py` 改为选隔离副本里的真实任务走 `window.open_job()`。
-对照：`31-qt-release-finish/after/03-workbench__client.png`（0/0 段伪影）vs
-`dark/03-workbench__client.png`（647/647 段、审校 496/647（需重新审校）、状态「已完成」、无开始按钮——全部一致）。
+历史原件对照：`31-qt-release-finish/after/03-workbench__client.png` 对应 0/0 段伪影。
+r6 实测为 647/647 段、审校 496/647（需重新审校）、状态「已完成」、无开始按钮，状态全部一致。r6 原件的公开替代图为 `dark/03-workbench__client.png`（合成示意）。
 
 **本轮两个真实生产修复**（均有独立证据，非隐藏数字）：
 1. `core.py task_status_label`：首页标签原来只看流程阶段标志就宣称「可以冻结交付」，
@@ -31,7 +33,7 @@
 
 ## Priority 1 — 测试数据隔离
 
-- `/private/tmp/r5/data`（及 r6 的 `/tmp/r6/data`、r7 的 `/tmp/r7/data`）= **真实用户数据目录
+- `<local-tmp>/r5/data`（及 r6 的 `<local-tmp>/r6/data`、r7 的 `<local-tmp>/r7/data`）= **真实用户数据目录
   `~/Library/Application Support/Folith/data` 的只读副本**（`cp -R`），经
   `FOLITH_DESKTOP_DATA_DIR` + `bootstrap.prepare_environment` 重定向写入。
 - **真实目录零污染**：`find ~/Library/.../data -newermt 2026-10-09` = **0 个文件**；
@@ -45,7 +47,7 @@
   `core.OUTPUT_DIR`（import 时一次性读取）会落到仓库相对目录 `outputs/`（gitignored
   dev 工件区）。已确认真实入口（`__main__`/`app.py`）顺序正确，无产品问题；
   E2E 脚本已改为「先 prepare 再 import + 硬闸门断言」。误写入仅涉及 `outputs/` 里
-  2 个同名 dev 任务（`201d3acaeb`、`256c5c2b64`，非用户数据），未清理，待用户决定。
+  2 个同名 dev 任务（`TASK-01`、`TASK-02`，非用户数据），未清理，待用户决定。
 
 ## Priority 2 — 操作状态验证（`tmp/r6_state_probe.py`，48/48 通过）
 
@@ -55,8 +57,8 @@
   `core.RUNTIME_ACTIONS`（视图只读 `available_actions`，不自己猜）。
 - 无效操作有反馈：空任务审校 → 「还没有可审校的段落。」（底栏+工作台说明行）；
   审校回执失效 → 门禁拒绝且信息可读；`delivery_preview` 与门禁同判据（不会亮着骗点）。
-- 菜单级门禁同样一致（见 `dark/crop-menu.png`）：已完成+审校未就绪的任务，
-  开始/暂停/取消/冻结交付菜单项全部禁用，禁用态用专用 `disabled-ink` 色。
+- 历史验证中菜单级门禁同样一致：已完成+审校未就绪的任务，
+  开始/暂停/取消/冻结交付菜单项全部禁用，禁用态用专用 `disabled-ink` 色。公开替代图为 `dark/crop-menu.png`（合成示意）。
 - Part D：草稿切段自动持久化（独立 drafts 存储）→ 重开任务 → 编辑器恢复 ✓。
 
 ## Priority 3 — 多主题回归（真实 Cocoa 窗口截图，DPR 2.0）
@@ -70,14 +72,14 @@ Dark / Light / Paper × 任务库（表格）、工作台、设置-外观、弹�
   脚本直接 `apply_theme` 后没像生产路径那样 `refresh_home`，字标停留在启动时的
   夜间变体。补一次刷新后重拍即正常（`light/crop-brand.png`、`paper/crop-brand.png`）。
   生产三处主题切换路径（设置保存/启动/跟随系统）都带刷新，无此问题。
-- 弹出菜单是独立原生窗口，`widget.grab()` 抓不到 → 用全屏 `screencapture`（`crop-menu.png`）。
+- 历史原件中的弹出菜单使用全屏 `screencapture` 采集，因为 `widget.grab()` 抓不到独立原生窗口。各主题目录的 `crop-menu.png` 为合成示意。
 - 沙箱无法激活进程 → 真窗口拍不出焦点环（与 r5 相同的环境限制）；焦点规则此前已在
   offscreen 像素级验证，本轮 Tab 序可达性探针亦通过。
 
 ## Priority 4 — 端到端真实任务（`tmp/r6_e2e.py`，无 Mock）
 
 真实输入：`验收 样本.pdf`（1KB）+ `验收 样本.docx`（36KB）——从既有任务 `source.bin`
-恢复的**真实文档**；真实 provider 配置（随副本提供）；隔离目录 `/tmp/r7/data`。
+恢复的**真实文档**；真实 provider 配置（随副本提供）；隔离目录 `<local-tmp>/r7/data`。
 
 | 步骤 | 结果 |
 | --- | --- |

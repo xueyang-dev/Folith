@@ -1,6 +1,6 @@
 """Footnote reference marks must leave the translatable text, not be deleted.
 
-Real-world fixture (Folith job 2bad0add0b59e364, page 2 of
+Real-world fixture (Folith job TASK-03, page 2 of
 "The Sensorium of the Drone and Communities"): the marker "1" is its own span,
 size 5.40 against a 9.00 body, origin_y 246.6 against a 250.6 baseline
 (raise 0.74 em), PyMuPDF flags=5 (superscript + serifed) — three independent

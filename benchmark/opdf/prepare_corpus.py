@@ -6,10 +6,14 @@ stages read the manifest; they never re-derive the page set, so a failing page
 cannot quietly leave the denominator.
 
 Run:
-    ./venv/bin/python benchmark/opdf/prepare_corpus.py
+    ./venv/bin/python benchmark/opdf/prepare_corpus.py --source TASK-NN=/path/to/source.pdf
+
+Repeat --source for the local: references in CORPUS. Use only original
+inputs for a historical reproduction.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import pathlib
@@ -27,7 +31,7 @@ MANIFEST = HERE / "manifest.json"
 # fixture); ``public:<url>`` was fetched once and its sha256 is pinned below.
 CORPUS = [
     {
-        "id": "arxiv-attention",
+        "id": "DOC-07",
         "title": "Attention Is All You Need (arXiv:1706.03762v7)",
         "source": "public:https://arxiv.org/pdf/1706.03762v7",
         "pages": [1, 8],
@@ -43,7 +47,7 @@ CORPUS = [
     {
         "id": "book-fighter-pilot",
         "title": "When the Sky Was Ours — A Fighter Pilot's Odyssey, pp. 7-12",
-        "source": "repo:outputs/56b0ecebf5a56a2f/source.bin",
+        "source": "local:TASK-06",
         "pages": [7, 12],
         "lang": "en",
         "target_lang": "简体中文",
@@ -57,7 +61,7 @@ CORPUS = [
     {
         "id": "report-middle-east",
         "title": "Middle East Aviation 2025 report, pp. 4-9",
-        "source": "repo:outputs/c537f06f797b24ad/source.bin",
+        "source": "local:TASK-13",
         "pages": [4, 9],
         "lang": "en",
         "target_lang": "العربية",
@@ -71,7 +75,7 @@ CORPUS = [
     {
         "id": "novel-midnight-library",
         "title": "The Midnight Library (Matt Haig), pp. 8-9",
-        "source": "repo:outputs/586f32a79a54e8f4/source.bin",
+        "source": "local:TASK-07",
         "pages": [8, 9],
         "lang": "en",
         "target_lang": "简体中文",
@@ -142,7 +146,9 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _source_bytes(spec: str) -> list[bytes]:
+def _source_bytes(spec: str, local_sources: dict[str, pathlib.Path]) -> list[bytes]:
+    if spec.startswith("local:"):
+        return [local_sources[spec.removeprefix("local:")].read_bytes()]
     if spec.startswith("repo-merge:"):
         return [(ROOT / part).read_bytes() for part in spec[len("repo-merge:"):].split("+")]
     if spec.startswith("repo:"):
@@ -156,9 +162,9 @@ def _source_bytes(spec: str) -> list[bytes]:
     raise SystemExit(f"unknown source spec {spec!r}")
 
 
-def _materialize(entry: dict) -> dict:
+def _materialize(entry: dict, local_sources: dict[str, pathlib.Path]) -> dict:
     start, end = entry["pages"]
-    parts = _source_bytes(entry["source"])
+    parts = _source_bytes(entry["source"], local_sources)
     merged = entry["source"].startswith("repo-merge:")
     if merged:
         # A merge of separate documents: insert_pdf is the only option and the
@@ -219,6 +225,19 @@ def _materialize(entry: dict) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", action="append", default=[], metavar="TASK-NN=PATH")
+    args = parser.parse_args()
+    required = {entry["source"].removeprefix("local:") for entry in CORPUS
+                if entry["source"].startswith("local:")}
+    local_sources = {}
+    for source in args.source:
+        task, separator, path = source.partition("=")
+        if not separator or task not in required or task in local_sources or not pathlib.Path(path).is_file():
+            parser.error(f"invalid --source {source!r}")
+        local_sources[task] = pathlib.Path(path)
+    if missing := required - local_sources.keys():
+        parser.error("provide --source TASK-NN=PATH for " + ", ".join(sorted(missing)))
     OUT.mkdir(parents=True, exist_ok=True)
     for entry in CORPUS + CHALLENGE:
         if entry["source"].startswith("public:"):
@@ -235,13 +254,13 @@ def main() -> int:
 
     samples = []
     for entry in CORPUS:
-        record = _materialize(entry)
+        record = _materialize(entry, local_sources)
         samples.append(record)
         print(f"{record['id']:28s} {record['page_count']:3d}p "
               f"{record['bytes']:>9d}B  {record['features']}")
     challenge = []
     for entry in CHALLENGE:
-        record = _materialize(entry)
+        record = _materialize(entry, local_sources)
         challenge.append(record)
         print(f"[challenge] {record['id']:18s} {record['page_count']:3d}p")
 
