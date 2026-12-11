@@ -1130,6 +1130,7 @@ from folith.engine.tm_store import (  # noqa: F401  (re-export: core keeps its p
     tm_project_id,
     translation_cache_path,
 )
+from folith.engine import locked_term_guard as _locked_terms
 from folith.engine.locks import (  # noqa: F401  (re-export: core keeps its public surface)
     _direct_execution_active,
     _exclusive_job_execution,
@@ -6789,11 +6790,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     exclude_indexes=blocked_source_indexes)
             section_digest = _context.digest_for_segment(section_digests, offset)
 
-            # 1) 翻译记忆精确命中直接复用
+            # 1) 翻译记忆精确命中直接复用；但命中若破坏锁定术语则视为未命中
             batch_pairs = [None] * len(batch)
             to_translate = []  # (index, clean_source)
             blocked_local_indexes = set()
             _paras_all = paras
+            section_profile = _batch_section_profile(document_profile, offset, len(batch))
+            _locked_guard = _locked_terms.LockedTermGuard(glossary)
             for i, para in enumerate(batch):
                 clean_src = para.replace('\n', ' ')
                 source_index = offset + i
@@ -6827,7 +6830,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 else:
                     # #108：TM 没启用/语言未知时不再逐段伪造一条 miss。
                     hit, tm_match = None, "miss"
-                if hit and tm_match in {"exact", "normalized"}:
+                if hit and tm_match in {"exact", "normalized"} and \
+                        _locked_guard.allows_tm_hit(clean_src, hit["target"], source_index, section_profile):
                     batch_pairs[i] = {"source": clean_src, "target": hit["target"],
                                       "initial_target": hit["target"],
                                       "accepted_target": hit["target"],
@@ -6867,7 +6871,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             ctx_prev, previous_target = _retry_helpers.bridge_intrabatch_context(
                 ctx_prev, previous_target, batch_pairs, to_translate, offset=offset)
             texts = [t for _, t in to_translate]
-            section_profile = _batch_section_profile(document_profile, offset, len(batch))
             with commit_lock:
                 provisional_hints = _knowledge.provisional_hints(
                     state.get("knowledge_candidates") or [],
@@ -6879,6 +6882,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 texts, glossary + provisional_hints,
                 document_profile, section_profile,
                 segment_ids=[offset + i for i, _ in to_translate])
+            injected_ids = _locked_guard.merge_injected_ids(injected_ids, batch_pairs, offset, section_profile)
             _term_dur_ms = (time.perf_counter() - _term_t0) * 1000.0
             trace.record_terminology_lookup(matches=len(selected), duration_ms=_term_dur_ms, job_id=job_id)
             glossary_text = _glossary_block(selected)
@@ -7042,8 +7046,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 _dynamic_batch_record["wall_s"] = round(
                     time.perf_counter() - _dynamic_batch_started, 3)
             for p in batch_pairs:
-                p["glossary_entry_ids"] = list(injected_ids)
-                p["glossary_hash_used"] = frozen_hash
+                p.update(glossary_entry_ids=list(injected_ids), glossary_hash_used=frozen_hash)
             safe_append_event({
                 "batch": bi, "offset": offset, "phase": "generation_done",
             })
@@ -7304,9 +7307,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if idx is None:
                             continue
                         record = _review_finding_record(rf, review_event_id)
+                        _rejected = _locked_guard.rejected_suggestion_records(
+                            record, batch_sources[idx], rf.get("suggested_target"),
+                            segment_id, review_event_id, section_profile)
+                        if _rejected:
+                            formal_records.extend(_rejected)
+                            continue
                         if sev == "actionable" and rf.get("suggested_target") \
-                                and idx not in blocked_local_indexes \
-                                and not batch_pairs[idx]["from_tm"]:
+                                and idx not in blocked_local_indexes:
                             with _critical_path.phase("reviewer_suggestion_overlay"):
                                 suggested = clean_xml_chars(rf["suggested_target"]).replace('\n', ' ').strip()
                                 if suggested:
@@ -7367,7 +7375,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                         "blind_trace": blind_trace,
                                     })
                                     if overlay["status"] == "accepted":
-                                        batch_pairs[idx]["target"] = suggested
+                                        _locked_terms.apply_reviewer_target(batch_pairs[idx], suggested)
                                         if blind_trace:
                                             promoted_review_events.append((
                                                 blind_trace,
@@ -7655,7 +7663,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         batch_sources = bundle["batch_sources"]
         injected_ids = bundle["injected_ids"]
         context_packet = bundle["context_packet"]
-        section_digest = bundle["section_digest"]
         section_profile = bundle["section_profile"]
         blocked_local_indexes = bundle["blocked_local_indexes"]
         review_succeeded = bundle["review_succeeded"]
@@ -7719,16 +7726,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 "offset": offset,
                 **_context_metadata,
             })
-            state.setdefault("glossary_injection_log", []).append({
-                "batch": bi,
-                "offset": offset,
-                "entry_ids": injected_ids,
-                "glossary_version": (state.get("glossary_frozen") or {}).get("version"),
-                "glossary_hash": (state.get("glossary_frozen") or {}).get("glossary_hash"),
-                "entity_hint_count": len(bundle.get("entity_hints") or []),
-                "document_synopsis_summary": (document_synopsis or {}).get("summary", ""),
-                "section_digest_summary": (section_digest or {}).get("summary", ""),
-            })
+            state.setdefault("glossary_injection_log", []).append(
+                _locked_terms.glossary_injection_record(injected_ids, bundle, state, bi, offset))
             if bundle.get("repair_overlays"):
                 state.setdefault("repair_overlays", []).extend(bundle["repair_overlays"])
             if bundle.get("review_evidence"):
