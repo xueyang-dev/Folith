@@ -202,6 +202,23 @@ def unresolved_counts(state: Dict[str, Any]) -> Dict[str, int]:
     return counts
 
 
+def record_finding_counts(state: Dict[str, Any], findings: Iterable[Dict[str, Any]],
+                          stats: Dict[str, int]) -> None:
+    """Record unresolved severity counts and the blocking flag on ``state``."""
+    unresolved = [f for f in findings if not f.get("resolved")]
+    stats["blocking"] = sum(1 for f in unresolved if f["severity"] == "blocking")
+    stats["actionable"] = sum(1 for f in unresolved if f["severity"] == "actionable")
+    stats["informational"] = sum(1 for f in unresolved if f["severity"] == "informational")
+    state["has_blocking"] = stats["blocking"] > 0
+
+
+def refresh_review_state(state: Dict[str, Any]) -> None:
+    """Refresh review_stats, has_blocking and delivery_status from findings."""
+    state.setdefault("review_stats", {}).update(unresolved_counts(state))
+    state["has_blocking"] = bool(unresolved_blocking(state))
+    state["delivery_status"] = compute_delivery_status(state)
+
+
 def review_queue_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """所有未解决发现的审查视图（含 informational），同实例合并。"""
     return _merge_unresolved_findings(

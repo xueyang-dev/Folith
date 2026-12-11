@@ -38,3 +38,25 @@ def capture_docx_segment_anchors(
             str(segment or "").strip() for segment in segments]:
         return None
     return [dict(unit.source_anchor) for unit in body_units]
+
+
+def record_segment_source_anchors(
+    state: dict[str, Any],
+    filename: str,
+    data: bytes,
+    segments: Sequence[str],
+) -> None:
+    """Store the import-time anchors on ``state``; drop stale metadata.
+
+    Capturing is optional audit metadata: an unreadable or non-DOCX source
+    simply leaves no anchors, and a failed capture must never block the import.
+    """
+    try:
+        anchors = capture_docx_segment_anchors(
+            str(filename or state.get("filename") or ""), data, segments)
+    except Exception:  # noqa: BLE001 - optional audit metadata
+        anchors = None
+    if anchors:
+        state["segment_source_anchors"] = anchors
+    else:
+        state.pop("segment_source_anchors", None)
