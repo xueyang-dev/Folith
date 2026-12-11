@@ -240,7 +240,8 @@ _TASK_FIELDS: Tuple[_Field, ...] = (
     # The panel writes the field name; the pipeline persists it as `quality_mode`.
     _Field("strict_terminology_governance",
            state_keys=("strict_terminology_governance", "quality_mode")),
-    _Field("segmentation_mode", truthy=True, state_derived="locked_segmentation"),
+    _Field("segmentation_mode", truthy=True, state_keys=("segmentation_mode",),
+           state_derived="locked_segmentation"),
     # Like auto_term / enable_review above: the preparation panel saves the
     # preset's concurrency and batch profile into the job state; without these
     # the global EngineConfig won and a 快速 task ran with 标准's batches.

@@ -161,7 +161,33 @@ def _report_failure(report, message, *, report_dir=None, project_id=None):
         report, message, directory=report_dir, project_id=project_id)
 
 
+def _normalize_termbase_columns(df):
+    """Accept BOM/lower-case/aliased headers without silently dropping columns."""
+    aliases = {
+        "source": "Source", "target": "Target", "behavior": "Behavior",
+        "status": "Status", "preferred": "Preferred", "forbidden": "Forbidden",
+        "scope": "Scope", "note": "Note", "备注": "Note", "状态": "Status",
+        "原文": "Source", "译文": "Target", "译名": "Target",
+    }
+    renamed = {}
+    for column in df.columns:
+        key = str(column).strip().lstrip("\ufeff")
+        renamed[column] = aliases.get(key.casefold(), key)
+    return df.rename(columns=renamed)
+
+
+def _normalize_term_status(value):
+    """Map the spreadsheet vocabulary to the runtime's locked/provisional."""
+    text = str(value or "").strip().casefold()
+    if text in {"approved", "locked", "已批准", "已锁定", "锁定", "confirmed"}:
+        return "locked"
+    if text in {"unapproved", "pending", "provisional", "待确认", "未批准"}:
+        return "provisional"
+    return str(value or "").strip()
+
+
 def _termbase_df_to_entries(df):
+    df = _normalize_termbase_columns(df)
     if "Source" not in df.columns or "Target" not in df.columns:
         raise ValueError("术语库缺少 Source / Target 列，请检查表头")
     df = df.dropna(subset=["Source", "Target"])
@@ -174,6 +200,8 @@ def _termbase_df_to_entries(df):
                          ("Note", "note")):
             if col in df.columns and _pd().notna(row[col]):
                 entry[key] = str(row[col]).strip()
+        if entry.get("status"):
+            entry["status"] = _normalize_term_status(entry["status"])
         if "Forbidden" in df.columns and _pd().notna(row["Forbidden"]):
             entry["forbidden"] = [x.strip() for x in
                                   re.split(r"[;；,，]", str(row["Forbidden"])) if x.strip()]
@@ -190,7 +218,7 @@ def parse_termbase_csv(file_stream, *, target_lang=None, source_lang=None,
     requested = bool(report) or report_dir is not None
     base, payload = _begin_report("csv", file_stream)
     try:
-        df = _pd().read_csv(io.BytesIO(payload))
+        df = _pd().read_csv(io.BytesIO(payload), encoding="utf-8-sig")
     except Exception as e:
         error = f"无法读取 CSV 文件：{e}"
         if requested:
@@ -263,6 +291,23 @@ def _xml_lang(node):
                or node.get("lang") or "").strip()
 
 
+def _tbx_entry_status(term_entry) -> str:
+    """Read TBX termStatus; missing/unknown stays provisional.
+
+    TBX has no single canonical status vocabulary; Trados exports commonly use
+    ``locked``/``provisional`` while other tools write ``approved``/``draft``.
+    Only explicit locked/approved values may enter the hard constraint block.
+    """
+    values = []
+    for node in term_entry.iter():
+        if _local_name(node.tag) == "termNote" \
+                and str(node.get("type") or "").strip().lower() == "termstatus":
+            values.append(str(node.text or "").strip().casefold())
+    if any(value in {"locked", "approved", "confirmed", "已锁定", "已批准"} for value in values):
+        return "locked"
+    return "provisional"
+
+
 def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
                        report=False, report_dir=None):
     """解析 TBX 术语库（Trados MultiTerm 等标准格式）。
@@ -325,7 +370,7 @@ def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
         elif declared_target:
             declared_targets.append(declared_target)
         entries.append({"source": pairs[0][1], "target": pairs[1][1],
-                        "behavior": "translate", "status": "locked"})
+                        "behavior": "translate", "status": _tbx_entry_status(term_entry)})
         counts["imported"] += 1
         if requested:  # 元数据盘点只服务于报告。
             loss = _tbx_metadata_loss(term_entry, pairs, used_lang_sets)
@@ -433,8 +478,10 @@ def _tbx_metadata_loss(term_entry, pairs, used_lang_sets):
                 fields["tbx_multiple_terms"].add(lang)
             for node in lang_set.iter():
                 if _local_name(node.tag) == "termNote":
-                    fields["tbx_term_note"].add(
-                        str(node.get("type") or "termNote").strip())
+                    note_type = str(node.get("type") or "termNote").strip()
+                    # termStatus is consumed into entry.status, not lost.
+                    if note_type.casefold() != "termstatus":
+                        fields["tbx_term_note"].add(note_type)
         elif lang in used_langs:
             # 同语言的第二个 langSet：词条被丢弃（同语言多词条）。
             fields["tbx_multiple_terms"].add(lang)
