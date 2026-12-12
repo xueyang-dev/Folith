@@ -282,7 +282,7 @@ def findings_for_segment(
             continue
         # Same-script source and target (e.g. zh->zh smoke fixtures, or a
         # same-language copy) is not a partial leak this check can prove.
-        if _primary_script(line) == target_primary:
+        if _primary_script(_strip_preserved(line)) == target_primary:
             continue
         if line.casefold() in target_folded:
             leaked_lines.append(line)
