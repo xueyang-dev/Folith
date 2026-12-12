@@ -22,7 +22,7 @@ def picker_filters(source_suffixes):
     documents = " ".join(f"*{item}" for item in sorted(source_suffixes))
     bilingual = " ".join(f"*{item}" for item in sorted(BILINGUAL_SUFFIXES))
     return (i18n.tr("文档 ({v0})", v0=documents),
-            i18n.tr("双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual))
+            i18n.tr("双语文件（XLIFF 1.2 / 2.0 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual))
 
 
 def bilingual_filter() -> str:
@@ -30,7 +30,7 @@ def bilingual_filter() -> str:
     from . import i18n
 
     bilingual = " ".join(f"*{item}" for item in sorted(BILINGUAL_SUFFIXES))
-    return i18n.tr("双语文件（XLIFF 1.2 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual)
+    return i18n.tr("双语文件（XLIFF 1.2 / 2.0 / SDLXLIFF / MQXLIFF） ({v0})", v0=bilingual)
 
 
 def import_file(path: str, *, project_id: str | None = None,

@@ -1025,7 +1025,7 @@ class DeliveryWorkspace(QWidget):
                               else i18n.tr('还没有可导出的译文段；完成翻译后再导出。')))
 
     def set_bilingual_dialect(self, dialect: str, *, roundtrip: bool | None = None) -> None:
-        """Expose target write-back for XLIFF 1.2 and verified SDLXLIFF/MQXLIFF.
+        """Expose target write-back for XLIFF 1.2, 2.0 and verified SDLXLIFF/MQXLIFF.
 
         ``roundtrip`` must already be the strict flag: explicit ``True``, and for
         MQXLIFF also a confirmed real namespace declaration. Anything else stays
@@ -1043,6 +1043,10 @@ class DeliveryWorkspace(QWidget):
         elif dialect == "mqxliff" and can_write:
             self.bilingual_reason.setText(
                 i18n.tr('经样本验证的受限双向兼容，未经 memoQ 实机验证；锁定段保持只读。')
+            )
+        elif dialect == "xliff20" and can_write:
+            self.bilingual_reason.setText(
+                i18n.tr('经合成样本验证的受限双向兼容，未经 Trados / memoQ 实机回读；锁定段与含注释段保持只读。')
             )
         elif can_write:
             self.bilingual_reason.setText("")

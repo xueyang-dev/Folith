@@ -1,6 +1,6 @@
 # Gate 2 · CAT Round Trip（逐格式，自动化）
 
-基线 `ba6055e0`。四种格式分开记。禁止收成「支持 CAT 格式」。
+基线 `ba6055e0`。四种格式分开记。禁止收成「支持 CAT 格式」。XLIFF 2.0 一节按 2026-12-12 Q-2 实跑更新（基线 `f7243c91`），其余数字仍来自 `ba6055e0`。
 
 平台：darwin，`QT_QPA_PLATFORM=offscreen`。这不是 Trados Studio 回读，也不是 memoQ 回读。
 
@@ -38,7 +38,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 
 `tests/xliff_writer_test.py` 钉的是从任务写出的 XLIFF 1.2（标准允许的 `datatype` / 语言、`trans-unit` 上的核准、排除段写成 `translate="no"` 而不是丢掉）。`tests/p35_xliff_ui_test.py` 是 offscreen 窗口里的导入/导出，含千单元响应，不是原生标题栏验收。
 
-未在本格式命令里重跑、因此不计数字：`tests/xliff12_kernel_test.py`、`tests/xliff12_real_corpus_test.py`、`tests/xliff_roundtrip_test.py`（除下面 2.0 那一条）、`tests/xliff_any_export_test.py`。
+未在本格式命令里重跑、因此不计数字：`tests/xliff12_kernel_test.py`、`tests/xliff12_real_corpus_test.py`、`tests/xliff_any_export_test.py`。`tests/xliff_roundtrip_test.py` 的 1.2 用例也不在这 68 里；它的 2.0 子集计在下面 2.0 一节。
 
 ## XLIFF 2.0
 
@@ -49,7 +49,9 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
   tests/xliff_roundtrip_test.py tests/xliff_wireup_test.py -k "xliff_20 or xliff20"
 ```
 
-15 passed，0 skipped，0.58s，退出码 0。
+29 passed，63 deselected，0 skipped，1.45s，退出码 0（2026-12-12，darwin）。
+
+夹具在 `tests/fixtures/xliff20/`：`mixed-inline-notes.xliff` 是两 `<file>`、多 `segment`、三级 `notes`、`translate="no"` 继承、`ph` / `pc` / `sc`+`ec` / `sm`+`em`、未知命名空间内联负载、`skeleton` / `originalData` 的合成样本；`reject-*.xliff` 分别覆盖未知命名空间容器、损坏 XML、缺 `<source>`、未知 `state`、缺 `srcLang`。夹具来源与边界写在 `tests/fixtures/xliff20/README.md`。
 
 未改文件（`write_targets=False`）经公开导出后与输入字节相同。核心层未改往返的 `structural_diff == []`；改译至少 5 个 segment 后，`verify_roundtrip_xliff(...)["unexpected"] == []`，白名单差异只落在 target 子树或 `segment@state`。`translate="no"`（含 file/group/unit 继承）不写入；`notes` / `skeleton` / `originalData` 与未改 unit 原样保留；同一源字节重导入的 `xliff_instance_id` 不变。
 
@@ -63,7 +65,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 
 未验范围（不能冒领）：
 
-- **没有官方 XLIFF 2.0 XSD 校验**，只有 XML 解析、结构 diff 和针对本仓库合成夹具的断言。
+- **没有官方 XLIFF 2.0 XSD 校验。** 仓库里只有 `tests/fixtures/xliff12/schema/` 的 1.2 原件；2.0 XSD 不在仓库内，本切片**没有下载**，也没有在校验时联网。2.0 的独立校验只有 XML 解析（禁 DTD / 实体 / 网络）、确定性结构 diff、Tag QA 与本目录的显式拒绝断言。
 - **没有 Trados Studio / memoQ / 其他 CAT 工具回读**；也没有真实 2.0 语料。
 - **没有 macOS/Windows 双平台原生界面实机验收**；只有 offscreen 的公开入口与格式显示测试。
 - 2.0 的 CAT 专有扩展、`<ignorable>`、2.x 其他版本、`.mqxlz` 等仍未纳入。

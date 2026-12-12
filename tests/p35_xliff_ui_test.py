@@ -72,7 +72,8 @@ def test_delivery_offers_writeback_only_for_verified_formats(app):
     app.processEvents()
     assert panel.bilingual_original.isVisible()
     assert panel.bilingual_targets.isVisible()
-    assert panel.bilingual_reason.text() == ""
+    assert "未经 Trados / memoQ 实机回读" in panel.bilingual_reason.text()
+    assert "只支持原样导出" not in panel.bilingual_reason.text()
 
     panel.set_bilingual_dialect("sdlxliff", roundtrip=True)
     app.processEvents()

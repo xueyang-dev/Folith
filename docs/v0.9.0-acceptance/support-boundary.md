@@ -1,4 +1,4 @@
-# 支持边界声明（v0.8.7 / #153，基线 `ba6055e0`）
+# 支持边界声明（v0.8.7 / #153，基线 `ba6055e0`；XLIFF 2.0 一节按 2026-12-12 Q-2 实跑更新，基线 `f7243c91`）
 
 这是给外部口径用的边界，不是能力宣传。0.9.0 在维护者确认并把 README / 发行说明逐句改齐之前，不得超出下表。本文件不修改那些对外文档。
 
@@ -14,7 +14,7 @@
 | 格式 | 版本 / 识别 | 本基线允许的操作 | 显式拒绝或不承诺 | 本单实跑 | Trados / memoQ 实机 |
 | --- | --- | --- | --- | --- | --- |
 | XLIFF 1.2 | OASIS `urn:oasis:names:tc:xliff:document:1.2`，version `1.*` | 导入、编辑可写段、按外部 id 写回译文、不写译文时原字节导出、重开保留编辑、锁定段只读 | 锁定段写回、伪造外部 id、无法证明安全的结构；扩展名不能冒充方言 | Gate 2：68 passed / 0 skipped | 未回读 |
-| XLIFF 2.0 | OASIS `...:2.0`，version `2.*` | **无。** 公开 `extract_xliff_units` 抛 `XliffVersionError` | 不导入、不写回、不重开。未调用的 `_extract_20` 不是支持 | Gate 2：拒绝用例 1 passed | 未回读；也没有自动化往返 |
+| XLIFF 2.0 | OASIS `...:2.0`，version 字面 `2.0` | 合成夹具上的受限双向：导入、编辑可写 segment、写回 target 与 `segment@state`、不写译文时原字节导出、重开保留身份；多 `<file>`、多 `segment`、inline、`notes` | 未映射 `state` / `subState`、未知容器命名空间、缺 `id` / `srcLang` / `<source>`、损坏 XML、target 含注释时的编辑；无官方 2.0 XSD；2.x 其他版本 | Gate 2：29 passed / 0 skipped | **未在 Trados / memoQ 回读** |
 | SDLXLIFF | XLIFF 1.2 + `sdl` 命名空间 `http://sdl.com/FileTypes/SdlXliff/1.0`，`sdl:version="1.0"` | 样本集上的受限双向：未改 diff 为 0；可写段改译；锁定与批注保持；界面写回字节等于内核 | 无命名空间、`sdl:version` 不是 1.0、未知 `sdl:` 节点、`Rejected*` / 未知 `@conf`、悬空批注 id、SDLPPX/SDLRPX、项目包 | Gate 2：29 passed / 0 skipped；P3-6 界面用例另计在 MQ 文件的 10 条里 | **未在 Trados Studio 回读** |
 | MQXLIFF | XLIFF 1.2 + 命名空间字面量 `MQXliff` | 样本集上的受限双向：未改 diff 为 0；可写段改译；`mq:locked="locked"` 只读；界面写回字节等于内核 | 仅扩展名或注释里的字样、未知 `mq:`、Reviewer2/3 等未采样状态、MQOUT/MQBACK、memoQ Server、split/join、`.mqxlz` | Gate 2：32 passed / 0 skipped | **未在 memoQ 回读** |
 | TMX | 导入用例与导出器均为 **1.4** 风格（`build_tmx` 写 `version="1.4"`） | 按语言对规则导入可入库单元；导出审校合格段为 `memory.tmx`；冲突不覆盖已审记忆 | 可证明的语言不符不改标签硬入库；行内无法处理的单元跳过；头、`prop`、`note`、额外语言记入损失。不是任意 TMX 无损往返 | Gate 1 报告与导入检索通过。导出器未另跑套件 | 未回读 |
@@ -35,11 +35,13 @@
 
 ## XLIFF 2.0
 
-允许的操作集合为空。
+允许（仅合成夹具，Slice Q-2）：识别根命名空间 `urn:oasis:names:tc:xliff:document:2.0` 且 `version` 为字面 `2.0` 的文件；按 `<file>@id` + `<unit>@id` + `segment@id` 建立任务行（多 file、单 unit 多 segment）；`translate="no"` 从 file/group/unit/segment 继承为只读；`source` / `target` 的 `ph` / `cp` / `pc` / `sc`+`ec` / `sm`+`em` 与未知命名空间内联负载用编号占位符；file/unit/segment `notes`、`skeleton`、`originalData` 原样保留；未改导出在公开入口返回原字节；核心写回的 no-op 结构 diff 为空；改译后只允许 target 子树与 `segment@state` 的白名单差异；同一源字节重导入身份稳定。
 
-`tests/xliff_roundtrip_test.py::test_xliff_20_is_refused_until_the_2_0_slice` 1 passed：构造良好的 2.0 文件在 `extract_xliff_units` 上得到 `XliffVersionError`。实现消息要求改用 1.2，并写明 2.0 留待 #144 的后续切片。错误根元素分支里的「支持 XLIFF 1.2 与 2.0」不是产品承诺。
+拒绝：`<file>` 缺 `id` 或 id 重复；根缺 `srcLang` 或 `<xliff>`/`<file>` 的语言互相矛盾；`<ignorable>`；未知容器命名空间；`segment@state` 不在 `initial` / `translated` / `reviewed` / `final`；编辑带 `subState` 或其他未映射状态属性的 segment；`ec` / `em` 的 `startRef` 找不到开始标记；损坏 XML；`version` 不是字面 `2.0` 的 2.x 文件；target 含 XML 注释/处理指令时的编辑（未改往返仍保留）。拒绝消息带原因与行号，失败发生在写目标文件之前。
 
-不得对用户说「可以打开 XLIFF 2.0」。也不得把「以后会做」写成现在能往返。
+未验证：**仓库没有 OASIS XLIFF 2.0 XSD，本切片没有下载，也没有官方 schema 校验。** 独立校验只有 XML 解析（禁 DTD / 实体 / 网络）、确定性结构 diff、Tag QA 与夹具上的拒绝断言。**没有 Trados Studio / memoQ / 其他 CAT 工具回读，也没有真实 2.0 语料；没有 macOS/Windows 原生窗口实机验收。** 2.0 的 CAT 专有扩展、`<ignorable>`、2.x 其他版本仍未纳入。
+
+不得对用户说「完美支持 XLIFF 2.0」；对外口径只能是「合成夹具上验证的受限双向兼容，未经 Trados/memoQ 回读」。
 
 ## SDLXLIFF
 
