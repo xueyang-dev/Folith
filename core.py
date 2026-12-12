@@ -3359,7 +3359,7 @@ def check_translation_batch(sources, targets, glossary, target_lang, section_pro
                 "补回该保留项后重新检查占位符、链接或引用格式，确认其余译文未被破坏。",
                 source_span=token, target_span="",
                 reason=f"保留项 {kind}「{token}」在译文中丢失", kind=kind))
-        for residual, sev in find_residuals(src, tgt, target_lang):
+        for residual, sev in find_residuals(src, tgt, target_lang, document_profile):
             findings.append(_deterministic_finding(
                 i, sev, "source_language_residue", f"译文残留源语片段「{residual}」",
                 "当前译文仍包含原文语言片段，可能意味着该部分未完成翻译，或未经确认地保留了源语。",

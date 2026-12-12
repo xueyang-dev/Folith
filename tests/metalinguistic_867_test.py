@@ -311,6 +311,22 @@ def test_quality_rules_and_core_batch_run_metalinguistic_qa_when_enabled():
     assert any(item.get("kind") == "metalinguistic_dropped"
                for item in core_findings)
 
+    # A kept protected form is not a source-language leak.
+    kept_findings = core.check_translation_batch(
+        [src], ["她称之为“serendipity”（机缘巧合）。"], [], "简体中文",
+        document_profile=profile)
+    assert not any(item.get("kind") == "source_residue"
+                   for item in kept_findings)
+    assert not any(item.get("kind") == "metalinguistic_dropped"
+                   for item in kept_findings)
+
+    # Without opt-in, a kept untranslated term still gets the historical
+    # source-residue finding; only the opted-in path suppresses it.
+    default_findings = core.check_translation_batch(
+        [src], ["她称之为“serendipity”（机缘巧合）。"], [], "简体中文")
+    assert any(item.get("kind") == "source_residue"
+               for item in default_findings)
+
     # Off by default: no metalinguistic finding.
     off_profile = models.normalize_document_profile({
         "domain": "Linguistics",
