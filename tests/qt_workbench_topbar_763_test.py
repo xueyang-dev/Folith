@@ -93,6 +93,11 @@ def client(qt_app, tmp_path_factory):
     """
     if not _CLIENTS or not _window_alive(_CLIENTS[-1]["window"]):
         _CLIENTS.append(_build_client(qt_app, tmp_path_factory))
+    from folith.qt import i18n
+
+    # Each case starts from the module's baseline language instead of inheriting
+    # the previous parametrized value (zh-CN / en / ar).
+    i18n.set_language("zh-CN")
     yield _CLIENTS[-1]
 
 
@@ -100,7 +105,11 @@ def client(qt_app, tmp_path_factory):
 def _dispose_clients():
     yield
     from qt_workers import drain_job_workers
+    from folith.qt import i18n
+    from folith.storage import job_repository as repo
 
+    if _CLIENTS:
+        i18n.set_language(_CLIENTS[0]["saved_language"])
     for entry in _CLIENTS:
         try:
             drain_job_workers(entry["core"])
@@ -110,6 +119,7 @@ def _dispose_clients():
         except RuntimeError:
             pass
         entry["mp"].undo()
+    repo.invalidate_cache()
     _CLIENTS.clear()
 
 
@@ -184,7 +194,7 @@ def _open_stalled_task(client, filename=LONG_NAME) -> str:
                  lambda: window.workbench.title_label.text() not in ("", "—")
                  and window._opening_job_id == "")
     window.refresh_workbench(force=True)
-    assert not window._opening_job_id
+    assert _wait(client["app"], lambda: not window._opening_job_id)
     return job_id
 
 
