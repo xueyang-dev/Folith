@@ -324,7 +324,7 @@ def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_e
     ``poetry`` 被报成术语违规并触发自动修订。这里固定三条护栏：
     - 译名带书名号的词条不自动冻结；
     - 源词的小写形态也在正文出现（专名/普通词同形）时不自动冻结；
-    - 单词小写普通名词（无专名证据）不自动冻结。
+    - 单词小写普通名词与冠词开头的普通短语（无专名证据）不自动冻结。
     真正的高频专名仍需照常冻结，不能因噎废食。
     """
     paras = [
@@ -355,6 +355,10 @@ def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_e
             "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
         }),
         models.normalize_glossary_entry({
+            "source": "the city", "target": "这座城市", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+        models.normalize_glossary_entry({
             "source": "iGhetti", "target": "伊盖蒂人", "status": "candidate",
             "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
         }),
@@ -369,9 +373,11 @@ def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_e
     assert "origin" not in by_source["Poetry"]
     assert by_source["Citizen"]["status"] == "provisional"
     assert "origin" not in by_source["Citizen"]
-    # 单词小写普通名词：没有专名证据，不自动冻结。
+    # 单词小写普通名词、冠词开头的普通短语：没有专名证据，不自动冻结。
     assert by_source["city"]["status"] == "provisional"
     assert "origin" not in by_source["city"]
+    assert by_source["the city"]["status"] == "provisional"
+    assert "origin" not in by_source["the city"]
     # 真正的高频专名照常晋升。
     assert by_source["iGhetti"]["status"] == "locked"
     assert by_source["iGhetti"].get("origin") == "auto_frozen"
@@ -391,7 +397,7 @@ def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_e
     assert findings == []
     # 未自动冻结的三个词条仍可用，但只是 provisional（不参与合规拦截）。
     assert all(by_source[src]["status"] == "provisional"
-               for src in ("Poetry", "Citizen", "city"))
+               for src in ("Poetry", "Citizen", "city", "the city"))
 
 
 def test_work_title_entries_match_source_case_exactly(job_env):

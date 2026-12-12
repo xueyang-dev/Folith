@@ -376,20 +376,21 @@ def has_ordinary_case_usage(entry: Mapping[str, Any],
 
 
 def has_proper_noun_evidence(entry: Mapping[str, Any]) -> bool:
-    """源词是否具备专名证据：CJK、含大写字母，或多词短语。
+    """源词是否具备专名证据：CJK、含大写字母，或非冠词开头的多词短语。
 
-    单词全小写的普通名词（``city`` / ``poetry``）没有专名证据，自动冻结这类
-    词条会把普通用法误锁成术语，因此一律留给人工确认。
+    单词全小写的普通名词（``city`` / ``poetry``）与冠词开头的普通短语
+    （``the city``）没有专名证据，自动冻结这类词条会把普通用法误锁成术语，
+    因此一律留给人工确认。
     """
     source = str(entry.get("source") or "").strip()
     if not source:
         return False
     if _CJK_RE.search(source):
         return True
-    tokens = [token for token in _FUNCTION_WORD_SPLIT_RE.split(source) if token]
-    if len(tokens) >= 2:
+    if any(ch.isupper() for ch in source):
         return True
-    return any(ch.isupper() for ch in source)
+    tokens = [token for token in _FUNCTION_WORD_SPLIT_RE.split(source) if token]
+    return len(tokens) >= 2 and not _ARTICLE_PREFIX_RE.match(source)
 
 
 # ---------------- 已编译术语视图（Performance Phase 8）----------------
