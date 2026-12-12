@@ -312,8 +312,15 @@ def test_nested_corrupt_sidecar_falls_back_without_raising(tmp_path, monkeypatch
     def corrupt_sig(data):
         data["segments"][2]["sig"] = [1, 2, 3]
 
-    for number, mutate in enumerate((corrupt_gate, corrupt_qa, corrupt_issues,
-                                     corrupt_entities, corrupt_sig)):
+    def corrupt_entity_missing_source(data):
+        data["entity_findings"] = [{}]
+
+    def corrupt_cluster(data):
+        data["source_quality_gate"]["clusters"] = [["bad"]]
+
+    for number, mutate in enumerate((
+            corrupt_gate, corrupt_qa, corrupt_issues, corrupt_entities,
+            corrupt_sig, corrupt_entity_missing_source, corrupt_cluster)):
         job_id = f"corrupt-821-{number}"
         state = _state(20)
         core.save_job_state(job_id, state)
@@ -324,6 +331,8 @@ def test_nested_corrupt_sidecar_falls_back_without_raising(tmp_path, monkeypatch
             state, [], job_id=job_id)
         assert inc.last_run_stats()["full_fallback"] is True
         assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+        # The save path must survive the fallback and reconcile the clean report.
+        core._record_delivery_validation_findings(state, report)
 
 
 def test_missing_sidecar_falls_back_and_is_recreated(tmp_path, monkeypatch):
@@ -434,3 +443,24 @@ def test_state_stores_only_a_small_cache_reference(tmp_path, monkeypatch):
     leftovers = [path.name for path in _sidecar(job_id).parent.iterdir()
                  if path.name.startswith(inc.CACHE_FILENAME + ".")]
     assert leftovers == []
+
+def test_validation_rule_modules_include_all_reviewed_qa_rules():
+    assert {
+        "folith.terminology",
+        "folith.list_markers",
+        "folith.script_leak",
+        "folith.engine.delivery_state",
+    } <= set(inc.VALIDATION_RULE_MODULES)
+    assert inc._rules_fingerprint()
+
+
+def test_delete_job_removes_the_sidecar(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "delete-821"
+    state = _state(10)
+    core.save_job_state(job_id, state)
+    _populate(state, job_id=job_id)
+    sidecar = _sidecar(job_id)
+    assert sidecar.is_file()
+    assert core.delete_job(job_id) is True
+    assert not sidecar.exists()

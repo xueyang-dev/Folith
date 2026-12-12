@@ -94,6 +94,27 @@ def _source_links(state: Dict[str, Any]) -> Any:
     return (state.get("extraction_report") or {}).get("source_links") or None
 
 
+#: Every module that can change a cached deterministic finding must be listed
+#: here.  ``_rules_fingerprint`` hashes the file bytes, so an upgrade invalidates
+#: old caches without a manual CACHE_VERSION bump.  The test asserts the modules
+#: named by the review stay registered; add new rule modules here.
+VALIDATION_RULE_MODULES = (
+    "folith.source_quality",
+    "folith.engine.source_quality",
+    "folith.engine.glossary_checks",
+    "folith.engine.quality_tuning",
+    "folith.translation_target",
+    "folith.entity_registry",
+    "folith.consistency",
+    "folith.zh_literary_qa",
+    "folith.terminology",
+    "folith.list_markers",
+    "folith.script_leak",
+    "folith.engine.delivery_state",
+    "folith.delivery",
+)
+
+
 @lru_cache(maxsize=1)
 def _rules_fingerprint() -> str:
     """Fingerprint the deterministic rule modules that produce cached results.
@@ -102,16 +123,7 @@ def _rules_fingerprint() -> str:
     target / entity rule modules, so a code upgrade invalidates old caches even
     if a maintainer forgets to bump :data:`CACHE_VERSION`.
     """
-    modules = (
-        "folith.source_quality",
-        "folith.engine.source_quality",
-        "folith.engine.glossary_checks",
-        "folith.engine.quality_tuning",
-        "folith.translation_target",
-        "folith.entity_registry",
-        "folith.consistency",
-        "folith.zh_literary_qa",
-    )
+    modules = VALIDATION_RULE_MODULES
     parts = [f"cache={CACHE_VERSION}"]
     try:
         from folith import source_quality as _source_quality
@@ -408,17 +420,61 @@ def _all_dicts(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
+def _valid_entity_findings(value: Any) -> bool:
+    """Entity findings are re-fed to reconciliation; require their key fields."""
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if not isinstance(item, dict):
+            return False
+        source = item.get("source")
+        if not isinstance(source, str) or not source.strip():
+            return False
+        for key in ("type", "severity", "category", "reason", "detector"):
+            if key in item and not isinstance(item[key], str):
+                return False
+        for key in ("preferred_target",):
+            if key in item and item[key] is not None and not isinstance(item[key], str):
+                return False
+        observed = item.get("observed_targets")
+        if observed is not None and (
+                not isinstance(observed, list)
+                or any(not isinstance(entry, str) for entry in observed)):
+            return False
+        indexes = item.get("segment_indexes")
+        if indexes is not None and (
+                not isinstance(indexes, list)
+                or any(not isinstance(entry, int) or isinstance(entry, bool)
+                       for entry in indexes)):
+            return False
+        for key in ("segment_index", "segment_id"):
+            entry = item.get(key)
+            if entry is not None and (not isinstance(entry, int)
+                                      or isinstance(entry, bool)):
+                return False
+        occurrences = item.get("occurrences")
+        if occurrences is not None and (
+                not isinstance(occurrences, list)
+                or any(not isinstance(entry, dict) for entry in occurrences)):
+            return False
+    return True
+
+
 def _valid_source_gate(gate: Any) -> bool:
     if not isinstance(gate, dict):
         return False
-    if not isinstance(gate.get("flags", []), list):
-        return False
-    if not _all_dicts(gate.get("flags", [])):
+    flags = gate.get("flags", [])
+    if not _all_dicts(flags):
         return False
     clusters = gate.get("clusters", [])
-    if not isinstance(clusters, list) or not all(
-            isinstance(cluster, list) for cluster in clusters):
+    if not isinstance(clusters, list):
         return False
+    for cluster in clusters:
+        if not isinstance(cluster, list):
+            return False
+        if any(not isinstance(index, int) or isinstance(index, bool)
+               for index in cluster):
+            return False
     return True
 
 
@@ -456,7 +512,7 @@ def _cache_usable(
         return False
     if not isinstance(cache.get("entity_context"), dict):
         return False
-    if not _all_dicts(cache.get("entity_findings")):
+    if not _valid_entity_findings(cache.get("entity_findings")):
         return False
     return True
 
