@@ -49,6 +49,7 @@ class StyleGuidePanel(QWidget):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
+        box.addLayout(form)
         self.register_edit = QLineEdit()
         self.person_edit = QLineEdit()
         self.punctuation_edit = QLineEdit()
@@ -74,10 +75,9 @@ class StyleGuidePanel(QWidget):
             i18n.tr('无法识别的内容会原样保留在这里。'))
         self.notes_edit.setFixedHeight(106)
         form.addRow(i18n.tr(_style.STYLE_GUIDE_LABELS["free_notes"]), self.notes_edit)
-        box.addLayout(form)
-
         actions = QHBoxLayout()
         actions.setSpacing(8)
+        box.addLayout(actions)
         self.save_button = QPushButton(i18n.tr('保存风格指南'))
         style_module.set_button(self.save_button, "primary")
         self.save_button.clicked.connect(
@@ -95,7 +95,6 @@ class StyleGuidePanel(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             actions.addWidget(button)
         actions.addStretch(1)
-        box.addLayout(actions)
 
         self.warning = QLabel("")
         self.warning.setWordWrap(True)
