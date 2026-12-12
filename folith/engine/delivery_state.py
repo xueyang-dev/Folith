@@ -613,8 +613,11 @@ def reconcile_delivery_gate(job_id, *, actor="system"):
 def _record_delivery_validation_findings(state, report, *, actor="system"):
     """Persist invariant/entity/QA findings for the review queue and re-count."""
     from folith import delivery as _delivery
+    cached_entity_findings = report.get("entity_findings")
     _refresh_entity_consistency(
-        state, findings=report.get("entity_findings") or [])
+        state,
+        findings=(cached_entity_findings
+                  if isinstance(cached_entity_findings, list) else None))
     active_source_indexes = {
         finding.get("segment_index") for finding in report.get("source_quality_findings") or []
     }
