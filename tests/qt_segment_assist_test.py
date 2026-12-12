@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, QTimer, Qt  # noqa: E402
 from PySide6.QtGui import QMouseEvent, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -17,6 +19,15 @@ from tests.qt_inline_editor_test import _pump, bench  # noqa: F401,E402  (fixtur
 @pytest.fixture(scope="module")
 def qapp():
     return QApplication.instance() or QApplication([])
+
+
+def _wait_note_save(view, app, timeout=5.0):
+    deadline = time.time() + timeout
+    while view._note_saver.busy and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    assert not view._note_saver.busy, "background note save did not finish"
 
 
 def _state():
@@ -258,6 +269,7 @@ def test_notes_live_outside_the_task_state(bench):  # noqa: F811
     view.filter_actions["notes"].setChecked(False)
     view.note_box.edit.setPlainText("")
     view.note_box.save_button.click()
+    _wait_note_save(view, app)
     assert uid not in adapter.segment_notes(view.job_id)
 
 
@@ -789,3 +801,178 @@ def test_the_row_header_description_matches_the_cell_on_load_and_after_a_delta()
     cell = model.data(model.index(1, 0), Qt.ItemDataRole.AccessibleDescriptionRole)
     assert header == cell, (header, cell)
     assert "已审校" in header, header
+
+
+def _slow_note(monkeypatch, *, delay=0.0, fail_first=False):
+    """Patch the controller's writer and return (started, release, written)."""
+    from folith.qt import note_save
+
+    started = threading.Event()
+    release = threading.Event()
+    written = []
+    state = {"calls": 0}
+    real = note_save.write_note
+
+    def slow(job_id, uid, text):
+        state["calls"] += 1
+        written.append((uid, str(text or "").strip()))
+        started.set()
+        assert release.wait(5), "test never released the note writer"
+        if fail_first and state["calls"] == 1:
+            raise OSError("disk full")
+        if delay:
+            time.sleep(delay)
+        return real(job_id, uid, text)
+
+    monkeypatch.setattr(note_save, "write_note", slow)
+    return started, release, written
+
+
+def test_note_save_runs_off_the_gui_and_updates_one_row(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    renders = []
+    original_render = view._render_segments
+    monkeypatch.setattr(view, "_render_segments",
+                        lambda: renders.append(1) or original_render())
+    view.select_segment(0)
+    view.note_box.edit.setPlainText("客户要求保留英文书名")
+    began = time.monotonic()
+    view.note_box.save_button.click()
+    elapsed = time.monotonic() - began
+    assert elapsed < 0.5, f"note save blocked the GUI slot for {elapsed:.2f}s"
+    assert started.wait(2), "the writer must run on the worker task"
+    assert view._note_saver.busy
+    ticks = []
+    timer = QTimer()
+    timer.setInterval(10)
+    timer.timeout.connect(lambda: ticks.append(1))
+    timer.start()
+    _pump(app, 0.2)
+    timer.stop()
+    assert len(ticks) >= 5, (
+        f"GUI timer ticked only {len(ticks)} times while the note writer was blocked")
+    release.set()
+    _wait_note_save(view, app)
+    assert adapter.segment_notes(view.job_id)[uid]["text"] == "客户要求保留英文书名"
+    assert view._notes[uid]["text"] == "客户要求保留英文书名"
+    row_position = view._rows.index(view._all_rows[0])
+    assert view.segment_row_text(row_position, 0).endswith("✎")
+    assert renders == [], "saving a note must not rebuild the whole table"
+
+
+def test_note_saves_are_serial_and_the_last_value_wins(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, written = _slow_note(monkeypatch, delay=0.03)
+    view.select_segment(0)
+    for text in ("第一版", "第二版", "最终版"):
+        view.note_box.edit.setPlainText(text)
+        view.note_box.save_button.click()
+        app.processEvents()
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+    assert adapter.segment_notes(view.job_id)[uid]["text"] == "最终版"
+    assert written[-1] == (uid, "最终版")
+    assert all(value != "第二版" for _uid, value in written), (
+        "a queued superseded value must not be written")
+
+
+def test_failed_note_save_keeps_the_editor_text_and_can_retry(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, written = _slow_note(monkeypatch, fail_first=True)
+    view.select_segment(0)
+    view.note_box.edit.setPlainText("失败也要保留")
+    view.note_box.save_button.click()
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+    assert view.note_box.edit.toPlainText() == "失败也要保留"
+    assert view.note_box.save_button.isEnabled()
+    assert "批注保存失败" in view.segment_status.text()
+    assert uid not in adapter.segment_notes(view.job_id)
+
+    # Retry: the next attempt writes the still-present editor text.
+    release.clear()
+    view.note_box.save_button.click()
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+    assert adapter.segment_notes(view.job_id)[uid]["text"] == "失败也要保留"
+    assert len(written) == 2
+
+
+def test_switching_segment_does_not_clobber_the_new_editor(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    first_uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    view.select_segment(0)
+    view.note_box.edit.setPlainText("第一段的批注")
+    view.note_box.save_button.click()
+    assert started.wait(2)
+    view.select_segment(1)
+    app.processEvents()
+    release.set()
+    _wait_note_save(view, app)
+    assert adapter.segment_notes(view.job_id)[first_uid]["text"] == "第一段的批注"
+    assert view._loaded_uid == view._all_rows[1].segment_uid
+    assert view.note_box.edit.toPlainText() == ""
+    assert view.segment_row_text(view._rows.index(view._all_rows[0]), 0).endswith("✎")
+
+
+def test_notes_filter_follows_a_background_save_and_delete(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    view.filter_actions["notes"].setChecked(True)
+    app.processEvents()
+    view._note_saver.save(view.job_id, uid, "筛选要看到")
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+    assert view.filtered_indexes() == [0]
+    assert [row.index for row in view._rows] == [0]
+
+    release.clear()
+    view._note_saver.save(view.job_id, uid, "")
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+    assert uid not in adapter.segment_notes(view.job_id)
+    assert view.filtered_indexes() == []
+    assert view._rows == []
+
+
+def test_reopening_the_task_shows_the_saved_note(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    view.select_segment(0)
+    view.note_box.edit.setPlainText("重开后仍应在")
+    view.note_box.save_button.click()
+    assert started.wait(2)
+    release.set()
+    _wait_note_save(view, app)
+
+    state = adapter.load_state(view.job_id)
+    view.load(view.job_id, adapter.EngineConfig(target_lang="简体中文"),
+              state, adapter.segment_rows(view.job_id, state), [])
+    view.select_segment(0)
+    app.processEvents()
+    assert view.note_box.edit.toPlainText() == "重开后仍应在"
+    assert uid in view._notes

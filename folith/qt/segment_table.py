@@ -209,6 +209,20 @@ class SegmentTableModel(QAbstractTableModel):
                                          if 0 <= p < len(self._rows)})
         self.notify_rows(positions)
 
+    def update_note(self, segment_uid: str, note: dict | None) -> None:
+        """Update one row's note marker without rebuilding the table (#820)."""
+        if note:
+            self._notes[str(segment_uid)] = dict(note)
+        else:
+            self._notes.pop(str(segment_uid), None)
+        for position, row in enumerate(self._rows):
+            if row.segment_uid != segment_uid:
+                continue
+            self._refresh_descriptions(only={row.index})
+            self.notify_rows([position])
+            self._notify_header_rows([position])
+            return
+
     def qa_count(self, row_index: int) -> int:
         return int(self._qa_counts.get(row_index, 0))
 
