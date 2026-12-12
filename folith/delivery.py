@@ -866,7 +866,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                              model: str, target_lang: str, glossary_text: str,
                              style_rules: str, glossary: List[Dict[str, Any]],
                              section_profile: Any,
-                             context_packet: Optional[Dict[str, Any]] = None
+                             context_packet: Optional[Dict[str, Any]] = None,
+                             document_profile: Optional[Dict[str, Any]] = None,
                              ) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
 
@@ -891,7 +892,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     target = core.clean_xml_chars(target).replace("\n", " ")
     findings = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links)
+        source_links=source_links, document_profile=document_profile)
     fixable = [item for item in findings
                if item.get("severity") in ("blocking", "actionable")]
     if fixable:
@@ -903,7 +904,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
             target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links)
+        source_links=source_links, document_profile=document_profile)
     return {
         "candidate_target": target,
         "checks": {
@@ -992,7 +993,8 @@ def retranslate_segments(
             result = _generate_candidate_text(
                 request, provider, api_key, model, target_lang,
                 scoped_glossary_text, style_rules, glossary, section_profile,
-                context_packet=context_packet)
+                context_packet=context_packet,
+                document_profile=state.get("document_profile"))
             if not str(result["candidate_target"] or "").strip():
                 raise ValueError("模型没有返回译文")
             drafts.append({
