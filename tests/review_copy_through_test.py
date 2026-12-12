@@ -263,7 +263,13 @@ def test_unrepaired_copy_through_blocks_delivery(tmp_path):
     blockers = delivery.unresolved_blocking(state)
     assert {f.get("segment_index") for f in blockers} == set(range(len(SEGMENTS)))
     assert all(f.get("severity") == "blocking" for f in blockers)
-    assert all(f.get("delivery_blocker") == "copy_through" for f in blockers)
+    # A segment may also carry another blocking finding (e.g. a locked-term
+    # inconsistency); ``unresolved_blocking`` intentionally reports those too.
+    # What this test must prove is that every copied segment has its own
+    # copy-through blocker, independent of unrelated rows.
+    copy_blockers = [f for f in blockers
+                     if f.get("delivery_blocker") == "copy_through"]
+    assert {f.get("segment_index") for f in copy_blockers} == set(range(len(SEGMENTS)))
     assert delivery.unresolved_counts(state)["blocking"] >= len(SEGMENTS)
     delivery.refresh_review_state(state)
     assert state["has_blocking"] is True
