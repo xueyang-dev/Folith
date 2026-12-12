@@ -370,9 +370,9 @@ def test_real_frozen_delivery_feeds_the_workbench(freeze, workbench):
 def test_preview_exposes_deterministic_blocker_and_never_claims_ready(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path / "outputs")
     job_id = "preview-blocker-01"
-    source = "At thirty-six, he was still renting in L.A. with his wife."
+    source = "He rented a flat in L.A. He lived with his wife. They could not afford a house."
     truncated = "三十六岁了，他和妻子仍在洛杉矶租房住。"
-    reason = "疑似漏译/截断：原文 58 字符/3 句，译文仅 19 字符/1 句"
+    reason = f"疑似漏译/截断：原文 {len(source)} 字符/3 句，译文仅 {len(truncated)} 字符/1 句"
     state = core.new_job_state("Bad Words.docx")
     state.update(
         p1_done=True, p2_done=True, report_enabled=False, target_lang="简体中文",

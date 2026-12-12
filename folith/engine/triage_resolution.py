@@ -132,7 +132,9 @@ def _detector_still_fires(state: Mapping[str, Any], finding: Mapping[str, Any],
         or (state.get("glossary_frozen") or {}).get("entries") or []
     target_lang = str(state.get("target_lang") or "简体中文")
     try:
-        rerun = _c.check_translation_batch([source], [target], glossary, target_lang)
+        rerun = _c.check_translation_batch(
+            [source], [target], glossary, target_lang,
+            source_links=(state.get("extraction_report") or {}).get("source_links") or None)
     except Exception:  # noqa: BLE001 - if we cannot verify, treat as still firing
         return True
     for item in rerun or []:

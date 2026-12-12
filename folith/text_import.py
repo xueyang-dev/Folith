@@ -83,7 +83,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      images: list | None = None,
                      decorations=None, *, text_owners: list[set] | None = None,
                      hidden=None, hidden_anchors: set | None = None,
-                     anchor_spans: dict | None = None):
+                     anchor_spans: dict | None = None,
+                     links: list | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -99,7 +100,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     传入 ``decorations`` 回调时，每遇到一个元素就调用 ``decorations(element)``；
     返回非空地址说明该元素通过样式（内联 ``style`` 或样式表选择器）引用了一张
     背景图，于是按同样的图片记录规则追加一条 ``{"tag": "css-background", ...}``。
-    这里只记录“元素边界上有一张背景图”，不解析 CSS —— 选择器由调用方解析。"""
+    这里只记录“元素边界上有一张背景图”，不解析 CSS —— 选择器由调用方解析。
+
+    传入 ``links`` 列表时，每个带 ``href`` 的链接追加一条
+    ``{"text": 显示文字, "href": 原始地址, "paragraph": 段落下标}``。链接文字
+    不会从段落中删除，也不会被改写；这次记录只给导出/QA 提供真实目标。"""
     if isinstance(markup, bytes):
         markup = decode_text(markup)
     root = html.fromstring(markup)
@@ -122,6 +127,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     # Flush around block boundaries; nested lists/divs never duplicate text.
     pending = []
     owners = set()
+    link_stack: list[dict] = []
     # Each open block remembers the images that belong *after that block*.
     # ``has_child_blocks`` decides what "after the block" means: a leaf block
     # (p/li/h1 that only contains inline content) resolves its images after its
@@ -147,6 +153,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     def add_text(text, owner):
         if text:
             pending.append(text)
+            for frame in link_stack:
+                frame["text"].append(text)
             if text_owners is not None and text.strip():
                 owners.add(owner)
 
@@ -179,6 +187,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             if decoration:
                 add_image({"tag": "css-background", "href": str(decoration),
                            "at": None})
+        link_frame = None
+        if links is not None and tag == "a" and node.get("href"):
+            link_frame = {"text": [], "href": str(node.get("href")),
+                          "paragraph": len(paragraphs)}
+            link_stack.append(link_frame)
         span_anchor = None
         if anchors is not None:
             node_id = node.get("id") or node.get("name")
@@ -218,6 +231,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                 if child_tag in {"td", "th"}:
                     pending.append(" | ")
             add_text(child.tail, node)
+        if link_frame is not None:
+            link_stack.pop()
+            visible = re.sub(r"\s+", " ", "".join(link_frame["text"])).strip()
+            if visible:
+                links.append({"text": visible, "href": link_frame["href"],
+                              "paragraph": link_frame["paragraph"]})
         if span_anchor is not None and anchor_spans is not None:
             anchor_spans[span_anchor[0]] = (span_anchor[1], len(paragraphs))
         if block:
@@ -322,13 +341,19 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
         with open_epub(data) as (book, package_path, _package, manifest, spine, encrypted):
             paragraphs = []
             chapters = 0
+            source_links: list[dict] = []
             for _item, _path, content in epub_spine_entries(
                     book, package_path, manifest, spine, encrypted):
                 if content is None:
                     omitted["non_body"] = omitted.get("non_body", 0) + 1
                     continue
-                chapter, missing = _html_paragraphs(content)
+                chapter_links: list[dict] = []
+                chapter, missing = _html_paragraphs(content, links=chapter_links)
+                offset = len(paragraphs)
                 paragraphs.extend(chapter)
+                for link in chapter_links:
+                    link["paragraph"] = offset + int(link.get("paragraph") or 0)
+                    source_links.append(link)
                 chapter_groups.append(list(chapter))
                 chapters += 1
                 for kind, count in missing.items():
@@ -338,6 +363,8 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
                         continue
                     omitted[kind] = omitted.get(kind, 0) + count
             facts["chapters"] = chapters
+            if source_links:
+                facts["source_links"] = source_links
     elif lower.endswith((".md", ".markdown")):
         markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
         paragraphs, omitted = _html_paragraphs(markup) if markup.strip() else ([], {})

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import translation_target, workflow_errors
+from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
 _HUMAN_ACTIONS = ("human_fixed", "accepted_risk", "retranslated",
@@ -182,6 +183,41 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
         else finding
         for finding in state.get("findings") or []
     ]
+
+
+def unresolved_counts(state: Dict[str, Any]) -> Dict[str, int]:
+    """The one UI/aggregation count: unresolved findings by severity.
+
+    ``review_stats`` can be stale (a finding resolved by a later action, a
+    severity changed by a migration), so every surface that says "must fix N"
+    must derive N from the findings list through this function.  Missing-text
+    findings keep their documented delivery-notice downgrade in
+    ``_delivery_findings``; every other unresolved blocking finding is counted
+    as blocking.
+    """
+    counts = {"blocking": 0, "actionable": 0, "informational": 0}
+    for finding in review_queue_findings(state):
+        severity = str(finding.get("severity") or "")
+        if severity in counts:
+            counts[severity] += 1
+    return counts
+
+
+def record_finding_counts(state: Dict[str, Any], findings: Iterable[Dict[str, Any]],
+                          stats: Dict[str, int]) -> None:
+    """Record unresolved severity counts and the blocking flag on ``state``."""
+    unresolved = [f for f in findings if not f.get("resolved")]
+    stats["blocking"] = sum(1 for f in unresolved if f["severity"] == "blocking")
+    stats["actionable"] = sum(1 for f in unresolved if f["severity"] == "actionable")
+    stats["informational"] = sum(1 for f in unresolved if f["severity"] == "informational")
+    state["has_blocking"] = stats["blocking"] > 0
+
+
+def refresh_review_state(state: Dict[str, Any]) -> None:
+    """Refresh review_stats, has_blocking and delivery_status from findings."""
+    state.setdefault("review_stats", {}).update(unresolved_counts(state))
+    state["has_blocking"] = bool(unresolved_blocking(state))
+    state["delivery_status"] = compute_delivery_status(state)
 
 
 def review_queue_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -767,6 +803,7 @@ def _retranslation_request(state: Dict[str, Any], index: int,
         "truth_version": int((state.get("translation_truth") or {}).get("version") or 0),
         "context_prev": paras[max(0, index - 2):index],
         "context_next": paras[index + 1:index + 3],
+        "source_links": _link_integrity.source_links_from_state(state) or None,
     }
 
 
@@ -846,13 +883,15 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     import core
 
     source = request["source"]
+    source_links = request.get("source_links") or None
     target = core.translate_batch(
         [source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
         context_packet=context_packet)[0]
     target = core.clean_xml_chars(target).replace("\n", " ")
     findings = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile)
+        [source], [target], glossary, target_lang, section_profile=section_profile,
+        source_links=source_links)
     fixable = [item for item in findings
                if item.get("severity") in ("blocking", "actionable")]
     if fixable:
@@ -863,7 +902,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                 and not core.is_incomplete_translation(source, repaired[0]):
             target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
     remaining = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile)
+        [source], [target], glossary, target_lang, section_profile=section_profile,
+        source_links=source_links)
     return {
         "candidate_target": target,
         "checks": {

@@ -673,6 +673,7 @@
   "另存文件副本…": "Guardar copia del archivo…",
   "另有 {v0} 个单元按「不翻译」排除，不会进入工作台。": "Se excluyeron {v0} unidad(es) más como «no traducir»; no aparecen en el espacio de trabajo.",
   "另有 {v0} 个锁定段会跳过。": "Se omitirán otros {v0} segmentos bloqueados.",
+  "另有 {v0} 个非正文单元（表格/页眉/页脚）不参与对齐；更新后保留新版源文，不沿用旧译文，也不自动翻译。": "There are {v0} non-body units (tables, headers, footers) that are not aligned; the updated source text is kept as-is, and old translations are neither reused nor auto-translated.",
   "另有 {v0} 条项目里已有译法，不覆盖": "otras {v0} ya tienen traducción en el proyecto y no se sobrescriben",
   "另有 {v0} 段未列出": "{v0} segmento(s) más sin enumerar",
   "另选一个文件夹，把冻结交付里的文件逐个复制过去（不会改动原交付）": "Elige otra carpeta y copia allí cada archivo de la entrega congelada (la entrega original no se modifica)",

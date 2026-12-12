@@ -542,6 +542,18 @@ def _parse_paragraph_to_tagged_unit(p: LET._Element) -> Tuple[str, str, List[Dic
     return full_tagged, full_plain, tags_meta, markers
 
 
+_W14_PARA_ID = "{http://schemas.microsoft.com/office/word/2010/wordml}paraId"
+_W15_PARA_ID = "{http://schemas.microsoft.com/office/word/2012/wordml}paraId"
+
+
+def _paragraph_para_id(paragraph) -> str:
+    """Stable Word paragraph id when present (w14:paraId / w15:paraId)."""
+    if paragraph is None:
+        return ""
+    value = paragraph.get(_W14_PARA_ID) or paragraph.get(_W15_PARA_ID) or ""
+    return str(value).strip()
+
+
 def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[str, Any]]:
     """Extract translatable units with source anchors and inline markers.
 
@@ -571,6 +583,9 @@ def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[s
                             "index": p_idx,
                             "tag": TAG_P,
                         }
+                        para_id = _paragraph_para_id(child)
+                        if para_id:
+                            anchor["para_id"] = para_id
                         units.append(DocxUnit(
                             instance_id=unit_id,
                             source_anchor=anchor,
@@ -602,6 +617,9 @@ def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[s
                                         "para_index": tcp_idx,
                                         "tag": TAG_P,
                                     }
+                                    para_id = _paragraph_para_id(p)
+                                    if para_id:
+                                        anchor["para_id"] = para_id
                                     units.append(DocxUnit(
                                         instance_id=unit_id,
                                         source_anchor=anchor,
@@ -637,6 +655,9 @@ def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[s
                             "para_index": p_idx,
                             "tag": TAG_P,
                         }
+                        para_id = _paragraph_para_id(p)
+                        if para_id:
+                            anchor["para_id"] = para_id
                         units.append(DocxUnit(
                             instance_id=unit_id,
                             source_anchor=anchor,
@@ -665,6 +686,9 @@ def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[s
                         "para_index": p_idx,
                         "tag": TAG_P,
                     }
+                    para_id = _paragraph_para_id(p)
+                    if para_id:
+                        anchor["para_id"] = para_id
                     units.append(DocxUnit(
                         instance_id=unit_id,
                         source_anchor=anchor,
@@ -692,6 +716,9 @@ def extract_roundtrip_units(source_bytes: bytes) -> Tuple[List[DocxUnit], Dict[s
                         "para_index": p_idx,
                         "tag": TAG_P,
                     }
+                    para_id = _paragraph_para_id(p)
+                    if para_id:
+                        anchor["para_id"] = para_id
                     units.append(DocxUnit(
                         instance_id=unit_id,
                         source_anchor=anchor,

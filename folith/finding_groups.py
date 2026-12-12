@@ -169,6 +169,8 @@ def _member(finding: Mapping[str, Any], finding_index: int) -> Dict[str, Any]:
         "detected_text": finding.get("detected_text"),
         "expected_number": finding.get("expected_number"),
         "expected_unit": finding.get("expected_unit"),
+        "expected_amount": finding.get("expected_amount"),
+        "expected_currency": finding.get("expected_currency"),
         "occurrence": finding.get("occurrence"),
         "decision": _decision(finding),
         "status": str(finding.get("status") or "open"),
@@ -346,6 +348,14 @@ def build_number_fix_draft(
     an open finding.
     """
     if not isinstance(group, Mapping) or group.get("group_type") != "number":
+        return None
+    # #858: an amount's digits are bound to its magnitude and currency.  A
+    # substitution such as "800" -> "8" would silently change "$8 million"
+    # into "8 万美元", so amounts always stay human decisions.
+    if any(isinstance(item, Mapping)
+           and (item.get("expected_amount") is not None
+                or item.get("expected_currency") is not None)
+           for item in group.get("members") or []):
         return None
     members = [item for item in group.get("members") or []
                if not item.get("excluded_reason")]
