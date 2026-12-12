@@ -2882,7 +2882,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                     contents=user_prompt,
                     config=_lazy("genai").types.GenerateContentConfig(**config_kwargs),
                 ), _request_cancel_check(runtime_job_id))
-            out_text = (res.text or "").strip()
+            out_text = _llm_transport.gemini_response_text(res)
             usage = getattr(res, "usage_metadata", None)
             run = trace.get_active_run(runtime_job_id)
             if run and started_at is not None:
@@ -2950,7 +2950,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
         res = _request_control.call_cancellable(
             lambda: client.chat.completions.create(**request),
             _request_cancel_check(runtime_job_id))
-        out_text = (res.choices[0].message.content or "").strip()
+        out_text = _llm_transport.openai_response_text(res)
         usage = getattr(res, "usage", None)
         pt_details = getattr(usage, "prompt_tokens_details", None) if usage else None
         ct_details = getattr(usage, "completion_tokens_details", None) if usage else None

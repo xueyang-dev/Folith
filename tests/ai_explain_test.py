@@ -69,7 +69,8 @@ def test_failure_and_missing_model_are_error_states():
     failed = ai_explain.explain(_packet(), call=boom)
     assert failed["ok"] is False and "timed out" in failed["error"]
     missing = ai_explain.explain(_packet(), call=lambda *_a, **_k: "", provider="", model="")
-    assert missing["ok"] is True and missing["text"] == ""
+    assert missing["ok"] is False and missing["text"] == ""
+    assert missing["failure"] == "empty_content"
 
 
 def test_review_panel_button_emits_once_and_never_automatically():
