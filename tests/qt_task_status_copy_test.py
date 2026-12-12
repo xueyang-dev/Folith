@@ -246,3 +246,103 @@ def test_workbench_live_preview_reaches_the_task_card(app, tmp_path, monkeypatch
         view.close()
         view.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize("version,current,diverged,expected", [
+    (3, True, False, "已冻结交付 v3"),
+    (3, False, True, "工作版本已偏离冻结交付 v3"),
+])
+def test_snapshot_label_is_the_same_on_the_card_and_workbench(
+        app, version, current, diverged, expected):
+    job_id = f"snapshot-status-{version}-{current}-{diverged}"
+    state = core.new_job_state("status.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "paras": ["First source."],
+        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
+    })
+    preview = {
+        "status_label": "暂不满足交付条件",
+        "snapshot": {
+            "latest": {"snapshot_version": version},
+            "current": current, "diverged": diverged,
+        },
+    }
+    work = status_voice.workbench_status_copy(state, preview, job_id)
+    row = _row(job_id=job_id, status_label=expected,
+               snapshot_version=version, diverged=diverged,
+               attention_count=0)
+    card = status_voice.voice_for_row(row)
+    assert card.label == work.label == expected
+    expected_tone = status_voice.ATTENTION if diverged else status_voice.DONE
+    expected_qss = "warn" if diverged else "ok"
+    assert card.tone == work.tone == expected_tone
+    assert card.qss_state == work.qss_state == expected_qss
+
+
+@pytest.mark.parametrize("active,expected_extra", [(True, 0), (False, 1)])
+def test_recovery_count_uses_the_same_active_rule(monkeypatch, active, expected_extra):
+    state = core.new_job_state("status.docx")
+    state.update({"paras": ["First source."],
+                  "pairs": [{"source": "First source.", "target": "第一段译文。"}]})
+    base = status_voice.attention_issue_count(state, "")
+    monkeypatch.setattr(core, "recovery_summary",
+                        lambda *args, **kwargs: {"current_batch": True})
+    assert status_voice.attention_issue_count(
+        state, "active-recovery", active=active) == base + expected_extra
+
+
+def test_clearing_preview_falls_back_and_drops_the_cached_label():
+    job_id = "clear-preview-0001"
+    version = "2026-11-01T10:00:00"
+    summary = "可以冻结交付"
+    status_voice.effective_task_status(
+        job_id=job_id, summary_label=summary, preview_label="暂不满足交付条件",
+        version=version, blocking=0)
+    row = _row(job_id=job_id, status_label=summary, updated_at=version)
+    assert status_voice.voice_for_row(row).label == "暂不满足交付条件"
+
+    cleared = status_voice.effective_task_status(
+        job_id=job_id, summary_label=summary, preview_label="",
+        version=version, blocking=0, clear_preview=True)
+    assert cleared.label == summary
+    assert status_voice.voice_for_row(row).label == summary
+
+
+def test_snapshot_change_does_not_reuse_the_old_preview():
+    job_id = "snapshot-cache-0001"
+    version = "2026-11-01T10:00:00"
+    status_voice.effective_task_status(
+        job_id=job_id, summary_label="可以冻结交付",
+        preview_label="暂不满足交付条件", version=version,
+        snapshot_version=1, blocking=0)
+    row = _row(job_id=job_id, status_label="已冻结交付 v2",
+               snapshot_version=2, updated_at=version)
+    assert status_voice.voice_for_row(row).label == "已冻结交付 v2"
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_card_and_workbench_count_agree_with_recovery(monkeypatch, running):
+    job_id = "recovery-count-0001"
+    state = core.new_job_state("status.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "paras": ["First source."],
+        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
+        "translation_failures": [
+            {"offset": 0, "segment_count": 1, "recovered": False}],
+        "profile_warnings": ["文档画像失败：领域无法确定"],
+    })
+    monkeypatch.setattr(core, "recovery_summary",
+                        lambda *args, **kwargs: {"current_batch": True})
+    monkeypatch.setattr(core, "read_runtime_view",
+                        lambda *args, **kwargs: {
+                            "runtime_status": "running" if running else "idle"})
+    count = status_voice.attention_issue_count(state, job_id)
+    row = _row(job_id=job_id, status_label="待审校", attention_count=count)
+    card = status_voice.voice_for_row(row)
+    work = status_voice.workbench_status_copy(
+        state, {"status_label": "待审校"}, job_id)
+    assert card.status_key == work.key == "review"
+    assert str(count) in card.detail
+    assert str(count) in work.detail

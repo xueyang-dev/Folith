@@ -4121,6 +4121,11 @@ class WorkbenchView(QWidget):
         background batch commit.  When they are absent the view computes them
         itself, exactly as before.
         """
+        # Preview labels are per-task decoration: never let a task switch carry
+        # the previous task's live preview into the next card.
+        if getattr(self, "_status_cache_job", None) != job_id:
+            status_voice.clear_effective_status_cache()
+            self._status_cache_job = job_id
         self.job_id = job_id
         self._replace_state(state)
         self.concordance_panel.set_context(
@@ -6374,12 +6379,9 @@ class WorkbenchView(QWidget):
                                      stage_title=stage_title)
         run_finished = tone == "done"
         if run_finished:
-            task_copy = status_voice.effective_task_status(
-                job_id=str(getattr(self, "job_id", "") or ""),
-                summary_label=str(adapter.core.task_status_label(self._state)),
-                preview_label=str((self._delivery_preview or {}).get("status_label") or ""),
-                version=str(self._state.get("updated_at") or ""),
-                blocking=status_voice.attention_issue_count(self._state, str(getattr(self, "job_id", "") or "")))
+            task_copy = status_voice.workbench_status_copy(
+                self._state, self._delivery_preview,
+                str(getattr(self, "job_id", "") or ""))
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。

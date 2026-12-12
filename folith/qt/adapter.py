@@ -5343,6 +5343,8 @@ def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
         raise AdapterError(str(exc)) from exc
     if deleted:
         forget_launch_requested(job_id)
+        from folith.qt import status_voice as _status_voice
+        _status_voice.clear_effective_status_cache(job_id)
     return deleted
 
 

@@ -211,58 +211,129 @@ def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
 
 #: Last live delivery-preview label per job.  The home card has no preview, so a
 #: real-time workbench preview is remembered here and reused by the card while
-#: its summary label still matches; otherwise the card falls back to summary.
-_PREVIEW_STATUS: dict[str, tuple[str, str, str]] = {}
+#: its summary/version/snapshot key still matches; otherwise the card falls back
+#: to the summary.
+_PREVIEW_STATUS: dict[str, tuple[str, str, str, bool, str]] = {}
 
 
-def clear_effective_status_cache() -> None:
-    """Drop remembered preview labels (tests and task deletion)."""
-    _PREVIEW_STATUS.clear()
+def clear_effective_status_cache(job_id: str = "") -> None:
+    """Drop remembered preview labels (task switch/delete and tests)."""
+    if job_id:
+        _PREVIEW_STATUS.pop(str(job_id), None)
+    else:
+        _PREVIEW_STATUS.clear()
+
+
+def snapshot_status_label(summary_label: str, snapshot_version: Any = None,
+                          snapshot_current: bool = False,
+                          diverged: bool = False) -> str:
+    """Apply the same snapshot/divergence override the task-card summary uses."""
+    if snapshot_version is None or str(snapshot_version).strip() == "":
+        return str(summary_label or "")
+    version = str(snapshot_version).strip()
+    if diverged:
+        return f"工作版本已偏离冻结交付 v{version}"
+    if snapshot_current:
+        return f"已冻结交付 v{version}"
+    return str(summary_label or "")
 
 
 def effective_task_status(*, summary_label: str, preview_label: str = "",
                           blocking: int = 0, job_id: str = "",
-                          version: str = "") -> TaskStatusCopy:
+                          version: str = "", snapshot_version: Any = None,
+                          diverged: bool = False,
+                          clear_preview: bool = False) -> TaskStatusCopy:
     """The one effective status used by both the task card and workbench header (#897).
 
     A live delivery preview wins when present; without it the persisted summary
     is the fallback.  The preview is remembered per job so the home card can use
     the same label after the workbench has computed it, instead of continuing to
-    render the older summary label.
+    render the older summary label.  The preview cache is keyed by the job,
+    summary/version and snapshot/divergence so a task switch or a newly frozen
+    snapshot cannot reuse another state's label.
     """
     summary = str(summary_label or "")
     preview = str(preview_label or "")
     version = str(version or "")
     key = str(job_id or "")
+    snapshot_key = "" if snapshot_version is None else str(snapshot_version)
     if preview:
         if key and preview != summary:
-            _PREVIEW_STATUS[key] = (summary, version, preview)
+            _PREVIEW_STATUS[key] = (summary, version, snapshot_key,
+                                    bool(diverged), preview)
         elif key:
             _PREVIEW_STATUS.pop(key, None)
         return task_status_copy(preview, blocking=blocking)
+    if key and clear_preview:
+        # The workbench explicitly has no live preview: do not resurrect it.
+        _PREVIEW_STATUS.pop(key, None)
     cached = _PREVIEW_STATUS.get(key) if key else None
-    if cached is not None and cached[0] == summary and cached[1] == version:
-        return task_status_copy(cached[2], blocking=blocking)
+    if (cached is not None and cached[0] == summary
+            and cached[1] == version and cached[2] == snapshot_key
+            and cached[3] is bool(diverged)):
+        return task_status_copy(cached[4], blocking=blocking)
     return task_status_copy(summary, blocking=blocking)
 
 
-def attention_issue_count(state: Any, job_id: str = "") -> int:
+def attention_issue_count(state: Any, job_id: str = "",
+                          active: bool | None = None) -> int:
     """The category count the task list shows, so card and workbench agree (#897).
 
     ``task_attention.state_facts`` is the same source as the summary's
     ``attention_count``; recovery attention adds one only when the task is no
-    longer running, matching ``read_models._summary_row``.
+    longer running, matching ``read_models._summary_row``.  ``active`` may be
+    supplied by a caller that already knows the runtime state; otherwise it is
+    read from the runtime view.
     """
     from folith.application.task_attention import state_facts
 
     count = int(state_facts(state or {}).get("attention_count") or 0)
-    if job_id:
-        import core
+    if not job_id:
+        return count
+    import core
 
-        recovery = core.recovery_summary(str(job_id), state or {})
-        if recovery.get("current_batch") or recovery.get("can_resume"):
-            count += 1
+    if active is None:
+        try:
+            runtime = core.read_runtime_view(str(job_id))
+            status = str((runtime or {}).get("runtime_status") or "")
+        except Exception:  # noqa: BLE001 - count must not break the list
+            status = ""
+        active = status in getattr(core, "RUNTIME_ACTIVE_STATUSES", ())
+    recovery = core.recovery_summary(str(job_id), state or {})
+    if (recovery.get("current_batch") or recovery.get("can_resume")) and not active:
+        count += 1
     return count
+
+
+def workbench_status_copy(state: Any, preview: Any, job_id: str = "") -> TaskStatusCopy:
+    """Build the workbench header copy from the same inputs as the task card."""
+    import core
+
+    preview = preview if isinstance(preview, dict) else {}
+    snapshot = preview.get("snapshot") if isinstance(preview.get("snapshot"), dict) else {}
+    if not snapshot and job_id:
+        try:
+            snapshot = core.delivery_snapshot_status_light(str(job_id)) or {}
+        except Exception:  # noqa: BLE001 - decoration must not break the header
+            snapshot = {}
+    latest = snapshot.get("latest") if isinstance(snapshot.get("latest"), dict) else {}
+    snapshot_version = latest.get("snapshot_version")
+    snapshot_current = bool(snapshot.get("current"))
+    diverged = bool(snapshot.get("diverged"))
+    summary = core.task_status_label(state or {})
+    base = snapshot_status_label(summary, snapshot_version,
+                                 snapshot_current, diverged)
+    # The frozen/diverged snapshot is the canonical task status; a live delivery
+    # preview only overrides it when there is no authoritative frozen label.
+    authoritative = (snapshot_version is not None
+                     and (snapshot_current or diverged))
+    preview_label = "" if authoritative else str(preview.get("status_label") or "")
+    return effective_task_status(
+        summary_label=base, preview_label=preview_label,
+        blocking=attention_issue_count(state, job_id),
+        job_id=job_id, version=str((state or {}).get("updated_at") or ""),
+        snapshot_version=snapshot_version, diverged=diverged,
+        clear_preview=True)
 
 
 #: Task tones -> the run-status group's QSS tone vocabulary.
@@ -327,6 +398,8 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
         job_id=str(getattr(row, "job_id", "") or ""),
         summary_label=status_label, preview_label=preview_label,
         version=str(getattr(row, "updated_at", "") or ""),
+        snapshot_version=getattr(row, "snapshot_version", None),
+        diverged=bool(getattr(row, "diverged", False)),
         blocking=blocking)
     tone = escalate(copy.tone, runtime_status, active=active)
     state = str(run_state or ("failed" if runtime_status == "failed" else "")).strip()
