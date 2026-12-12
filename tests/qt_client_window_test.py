@@ -4432,6 +4432,83 @@ def test_import_is_inline_and_failure_restores_entry_point(client, monkeypatch):
     assert window._import_activity is None and window._imports_active == 0
 
 
+def test_import_completion_refreshes_home_async_then_selects_and_opens(client, monkeypatch):
+    """#834: the import callback must not read the whole library on the GUI thread."""
+    from types import SimpleNamespace
+
+    window = client["window"]
+    held = _HeldRunner(window.runner.submit)
+    monkeypatch.setattr(window.runner, "submit", held.submit)
+    events: list = []
+    monkeypatch.setattr(window, "refresh_home",
+                        lambda: events.append("sync_home"))
+    monkeypatch.setattr(window.home, "set_rows",
+                        lambda rows: events.append(("rows", len(rows))))
+    monkeypatch.setattr(window.home, "select_job",
+                        lambda job_id: events.append(("select", job_id)))
+    monkeypatch.setattr(window, "open_job",
+                        lambda job_id, **kwargs: events.append(("open", job_id)))
+    monkeypatch.setattr(window, "_notice",
+                        lambda message, **kwargs: events.append(("notice", message)))
+    monkeypatch.setattr(window, "_failure",
+                        lambda *args, **kwargs: events.append("failure"))
+
+    window.import_paths(["a.docx"], autostart=False)
+    assert [call["label"] for call in held.calls] == ["import"]
+    results = [SimpleNamespace(filename="a.docx", job_id="job-834", ok=True,
+                               created=True, error="")]
+    held.calls[0]["on_done"](results)
+
+    # The list read is queued, and no UI follow-up ran before it finished.
+    assert [call["label"] for call in held.calls] == ["import", "home-list"]
+    assert events == [], events
+
+    held.calls[1]["on_done"](([], []))
+    assert events[0] == ("rows", 0)
+    assert events[1] == ("select", "job-834")
+    assert events[2][0] == "notice" and "已创建 1 个新任务" in events[2][1]
+    assert events[3] == ("open", "job-834")
+    assert "sync_home" not in events
+
+
+def test_import_result_callback_waits_for_the_async_home_refresh(client, monkeypatch):
+    """Batch results, partial failures and selection keep their order."""
+    from types import SimpleNamespace
+
+    window = client["window"]
+    held = _HeldRunner(window.runner.submit)
+    monkeypatch.setattr(window.runner, "submit", held.submit)
+    events: list = []
+    monkeypatch.setattr(window.home, "set_rows",
+                        lambda rows: events.append(("rows", len(rows))))
+    monkeypatch.setattr(window.home, "select_job",
+                        lambda job_id: events.append(("select", job_id)))
+    monkeypatch.setattr(window, "open_job",
+                        lambda job_id, **kwargs: events.append(("open", job_id)))
+    monkeypatch.setattr(window, "_notice",
+                        lambda message, **kwargs: events.append(("notice", message)))
+    monkeypatch.setattr(window, "refresh_home",
+                        lambda: events.append("sync_home"))
+
+    window.import_paths(
+        ["ok.docx", "bad.docx"], autostart=False, open_result=False,
+        on_result=lambda results: events.append(("result", len(results))))
+    results = [
+        SimpleNamespace(filename="ok.docx", job_id="job-ok", ok=True,
+                        created=True, error=""),
+        SimpleNamespace(filename="bad.docx", job_id="", ok=False,
+                        created=False, error="服务超时"),
+    ]
+    held.calls[0]["on_done"](results)
+    assert events == [], events
+    held.calls[1]["on_done"](([], []))
+    assert events[0] == ("rows", 0)
+    assert events[1] == ("result", 2)
+    assert events[2] == ("select", "job-ok")
+    assert events[3][0] == "notice"
+    assert "sync_home" not in events
+
+
 def test_long_import_progress_is_nonmodal_and_respects_reduced_motion(client, monkeypatch):
     from PySide6.QtTest import QTest
     from folith.qt import window as window_module
