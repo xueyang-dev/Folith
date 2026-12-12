@@ -26,13 +26,6 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-@pytest.fixture(autouse=True)
-def _clear_status_cache():
-    status_voice.clear_effective_status_cache()
-    yield
-    status_voice.clear_effective_status_cache()
-
-
 def _row(**overrides) -> adapter.JobRow:
     base = dict(
         job_id="status0001", filename="reference.docx", project_id=None,
@@ -121,6 +114,39 @@ def test_task_card_uses_the_shared_mapping(app):
         app.processEvents()
 
 
+def test_workbench_topbar_shows_live_label_with_source_note(
+        app, tmp_path, monkeypatch):
+    """The workbench is live; the card remains summary-only."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "unifiedstatus-live-0001"
+    state = core.new_job_state("status.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "paras": ["First source."],
+        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
+    })
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    row = _row(job_id=job_id, status_label="待审校", attention_count=2)
+    view = views.WorkbenchView()
+    view.apply(job_id, state, adapter.segment_rows(job_id, state), {}, [])
+    try:
+        view._delivery_preview = {"status_label": "暂不满足交付条件"}
+        view._last_runtime = {
+            "status": "completed",
+            "runtime": {"started_at": "2026-11-01T10:00:00+00:00",
+                        "finished_at": "2026-11-01T10:02:00+00:00"},
+        }
+        view._render_runtime()
+        line = view.status_label.text()
+        assert "暂不满足交付条件" in line and "实时校验" in line, line
+        assert status_voice.voice_for_row(row).label == "待审校"
+    finally:
+        view.close()
+        view.deleteLater()
+        app.processEvents()
+
+
 def test_workbench_header_uses_the_task_status_after_a_finished_run(
         app, tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
@@ -166,102 +192,63 @@ def test_workbench_header_uses_the_task_status_after_a_finished_run(
         app.processEvents()
 
 
-def test_effective_status_prefers_live_preview_and_card_falls_back_to_summary():
-    job_id = "same-status-0001"
+def test_card_uses_only_the_summary_and_never_preview():
+    """The card is summary-only; a live workbench preview must not change it."""
+    job_id = "summary-only-0001"
     row = _row(job_id=job_id, status_label="可以冻结交付", attention_count=2)
+    card = status_voice.voice_for_row(row)
+    assert card.label == "可以冻结交付"
+
+    state = core.new_job_state("status.docx")
+    work = status_voice.workbench_status_copy(
+        state, {"status_label": "暂不满足交付条件"}, job_id, blocking=1)
+    assert work.label == "暂不满足交付条件"
+    assert work.source_note == "实时校验"
     assert status_voice.voice_for_row(row).label == "可以冻结交付"
 
-    preview = status_voice.effective_task_status(
-        job_id=job_id, summary_label="可以冻结交付",
-        preview_label="暂不满足交付条件", version=row.updated_at,
-        blocking=2)
-    card = status_voice.voice_for_row(row)
-    assert card.label == preview.label
-    assert card.tone == preview.tone
-    assert card.qss_state == preview.qss_state
-    run_tone, line = status_voice.finished_run_line(preview, "done", "已完成")
-    assert run_tone == "stalled"
-    assert line.startswith("暂不满足交付条件")
 
-    # A changed summary invalidates the remembered preview: the card must not
-    # keep showing the older live label for a different task state.
-    changed = _row(job_id=job_id, status_label="待审校", attention_count=2)
-    assert status_voice.voice_for_row(changed).label == "待审校"
+def test_card_label_does_not_jump_between_refreshes_or_after_preview():
+    row = _row(status_label="待审校", attention_count=1)
+    first = status_voice.voice_for_row(row)
+    status_voice.workbench_status_copy(
+        core.new_job_state("status.docx"),
+        {"status_label": "暂不满足交付条件"}, "summary-only-0002", blocking=1)
+    second = status_voice.voice_for_row(row)
+    assert first.label == second.label == "待审校"
+    assert first.detail == second.detail
 
 
-def test_attention_issue_count_matches_the_card_badge_and_workbench():
+def test_workbench_source_note_only_when_live_differs_from_summary(monkeypatch):
+    monkeypatch.setattr(core, "task_status_label", lambda _state: "待审校")
     state = core.new_job_state("status.docx")
-    state.update({
-        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
-        "paras": ["First source."],
-        "pairs": [{"source": "First source.", "target": "第一段译文。",
-                   "reviewed": False}],
-        "translation_failures": [
-            {"offset": 0, "segment_count": 1, "recovered": False},
-        ],
-        "profile_warnings": ["文档画像失败：领域无法确定"],
-    })
-    count = status_voice.attention_issue_count(state, "count-status-0001")
-    assert count == 2
-    row = _row(job_id="count-status-0001", status_label="待审校",
-               attention_count=count)
-    card = status_voice.voice_for_row(row)
-    assert "2" in card.detail
-
-    workbench = status_voice.effective_task_status(
-        job_id="count-status-0001", summary_label="待审校",
-        preview_label="待审校", version=row.updated_at, blocking=count)
-    assert "2" in status_voice.finished_run_line(workbench, "done", "已完成")[1]
+    same = status_voice.workbench_status_copy(
+        state, {"status_label": "待审校"}, "note-same", blocking=0)
+    assert same.source_note == ""
+    different = status_voice.workbench_status_copy(
+        state, {"status_label": "暂不满足交付条件"}, "note-diff", blocking=1)
+    assert different.source_note == "实时校验"
+    tone, line = status_voice.finished_run_line(different, "done", "已完成")
+    assert tone == "stalled"
+    assert line.endswith("实时校验"), line
 
 
-def test_workbench_live_preview_reaches_the_task_card(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
-    job_id = "same-surface-0001"
+def test_workbench_count_is_live_blockers_not_card_attention_count():
     state = core.new_job_state("status.docx")
-    state.update({
-        "p1_done": True, "p2_done": True, "p3_done": True,
-        "report_enabled": False, "source_lang": "English",
-        "target_lang": "简体中文", "paras": ["First source."],
-        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
-    })
-    core.save_job_state(job_id, state)
-    state = core.load_job_state(job_id)
-    view = views.WorkbenchView()
-    view.apply(job_id, state, adapter.segment_rows(job_id, state), {}, [])
-    try:
-        view._delivery_preview = {"status_label": "暂不满足交付条件"}
-        view._last_runtime = {
-            "status": "completed",
-            "runtime": {"started_at": "2026-11-01T10:00:00+00:00",
-                        "finished_at": "2026-11-01T10:02:00+00:00"},
-        }
-        view._render_runtime()
-        assert view.status_label.text().startswith("暂不满足交付条件")
-
-        row = _row(job_id=job_id, status_label="可以冻结交付",
-                   updated_at=state.get("updated_at") or "", attention_count=0)
-        card = status_voice.voice_for_row(row)
-        assert card.label == "暂不满足交付条件"
-        assert card.tone == status_voice.ATTENTION
-
-        # Workbench is hidden (preview cleared there but it does not redraw):
-        # the next card refresh must fall back to the summary immediately.
-        view.show()
-        app.processEvents()
-        view.hide()
-        app.processEvents()
-        assert status_voice.voice_for_row(row).label == "可以冻结交付"
-    finally:
-        view.close()
-        view.deleteLater()
-        app.processEvents()
+    row = _row(status_label="待审校", attention_count=3)
+    card = status_voice.voice_for_row(row)
+    work = status_voice.workbench_status_copy(
+        state, {"status_label": "待审校"}, "counts-0001", blocking=1)
+    assert "3" in card.detail
+    assert "1" in work.detail and "阻断问题" in work.detail
+    assert card.detail != work.detail
+    assert work.source_note == "实时校验"
 
 
 @pytest.mark.parametrize("version,current,diverged,expected", [
     (3, True, False, "已冻结交付 v3"),
     (3, False, True, "工作版本已偏离冻结交付 v3"),
 ])
-def test_snapshot_label_is_the_same_on_the_card_and_workbench(
+def test_snapshot_label_is_summary_on_card_and_live_on_workbench(
         app, version, current, diverged, expected):
     job_id = f"snapshot-status-{version}-{current}-{diverged}"
     state = core.new_job_state("status.docx")
@@ -277,84 +264,31 @@ def test_snapshot_label_is_the_same_on_the_card_and_workbench(
             "current": current, "diverged": diverged,
         },
     }
-    work = status_voice.workbench_status_copy(state, preview, job_id)
+    work = status_voice.workbench_status_copy(state, preview, job_id, blocking=1)
     row = _row(job_id=job_id, status_label=expected,
                snapshot_version=version, diverged=diverged,
                attention_count=0)
     card = status_voice.voice_for_row(row)
-    assert card.label == work.label == expected
+    assert card.label == expected
+    assert work.label == "暂不满足交付条件"
+    assert work.source_note == "实时校验"
     expected_tone = status_voice.ATTENTION if diverged else status_voice.DONE
     expected_qss = "warn" if diverged else "ok"
-    assert card.tone == work.tone == expected_tone
-    assert card.qss_state == work.qss_state == expected_qss
+    assert card.tone == expected_tone
+    assert card.qss_state == expected_qss
 
 
-@pytest.mark.parametrize("active,expected_extra", [(True, 0), (False, 1)])
-def test_recovery_count_uses_the_same_active_rule(monkeypatch, active, expected_extra):
+@pytest.mark.parametrize("running", [True, False])
+def test_recovery_count_uses_the_same_active_rule(monkeypatch, running):
     state = core.new_job_state("status.docx")
     state.update({"paras": ["First source."],
                   "pairs": [{"source": "First source.", "target": "第一段译文。"}]})
     base = status_voice.attention_issue_count(state, "")
     monkeypatch.setattr(core, "recovery_summary",
                         lambda *args, **kwargs: {"current_batch": True})
+    expected_extra = 0 if running else 1
     assert status_voice.attention_issue_count(
-        state, "active-recovery", active=active) == base + expected_extra
-
-
-def test_clearing_preview_falls_back_and_drops_the_cached_label():
-    job_id = "clear-preview-0001"
-    version = "2026-11-01T10:00:00"
-    summary = "可以冻结交付"
-    status_voice.effective_task_status(
-        job_id=job_id, summary_label=summary, preview_label="暂不满足交付条件",
-        version=version, blocking=0)
-    row = _row(job_id=job_id, status_label=summary, updated_at=version)
-    assert status_voice.voice_for_row(row).label == "暂不满足交付条件"
-
-    cleared = status_voice.effective_task_status(
-        job_id=job_id, summary_label=summary, preview_label="",
-        version=version, blocking=0, clear_preview=True)
-    assert cleared.label == summary
-    assert status_voice.voice_for_row(row).label == summary
-
-
-def test_snapshot_change_does_not_reuse_the_old_preview():
-    job_id = "snapshot-cache-0001"
-    version = "2026-11-01T10:00:00"
-    status_voice.effective_task_status(
-        job_id=job_id, summary_label="可以冻结交付",
-        preview_label="暂不满足交付条件", version=version,
-        snapshot_version=1, blocking=0)
-    row = _row(job_id=job_id, status_label="已冻结交付 v2",
-               snapshot_version=2, updated_at=version)
-    assert status_voice.voice_for_row(row).label == "已冻结交付 v2"
-
-
-@pytest.mark.parametrize("running", [True, False])
-def test_card_and_workbench_count_agree_with_recovery(monkeypatch, running):
-    job_id = "recovery-count-0001"
-    state = core.new_job_state("status.docx")
-    state.update({
-        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
-        "paras": ["First source."],
-        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
-        "translation_failures": [
-            {"offset": 0, "segment_count": 1, "recovered": False}],
-        "profile_warnings": ["文档画像失败：领域无法确定"],
-    })
-    monkeypatch.setattr(core, "recovery_summary",
-                        lambda *args, **kwargs: {"current_batch": True})
-    monkeypatch.setattr(core, "read_runtime_view",
-                        lambda *args, **kwargs: {
-                            "runtime_status": "running" if running else "idle"})
-    count = status_voice.attention_issue_count(state, job_id)
-    row = _row(job_id=job_id, status_label="待审校", attention_count=count)
-    card = status_voice.voice_for_row(row)
-    work = status_voice.workbench_status_copy(
-        state, {"status_label": "待审校"}, job_id)
-    assert card.status_key == work.key == "review"
-    assert str(count) in card.detail
-    assert str(count) in work.detail
+        state, "active-recovery", active=running) == base + expected_extra
 
 
 def test_summary_row_uses_the_same_snapshot_status_function(monkeypatch):
@@ -396,25 +330,6 @@ def test_summary_row_uses_the_same_snapshot_status_function(monkeypatch):
         lambda _job: {"latest": {"snapshot_version": 5},
                       "current": True, "diverged": False})
     assert read_models._summary_row("snapshot-shared-920", summary).status_label         == "SHARED-SENTINEL"
-
-
-def test_card_refresh_drops_a_stale_preview_without_workbench_render(app, monkeypatch):
-    status_voice.clear_effective_status_cache()
-    now = {"t": 100.0}
-    monkeypatch.setattr(status_voice, "_preview_now", lambda: now["t"])
-    job_id = "stale-preview-920"
-    summary_label = "可以冻结交付"
-    status_voice.effective_task_status(
-        job_id=job_id, summary_label=summary_label,
-        preview_label="暂不满足交付条件", version="v1", blocking=0)
-    row = _row(job_id=job_id, status_label=summary_label,
-               updated_at="v1", attention_count=0)
-    assert status_voice.voice_for_row(row).label == "暂不满足交付条件"
-
-    # The workbench is hidden; its preview was cleared but no workbench render
-    # happened.  The card's own refresh must stop reusing the old cache.
-    now["t"] += status_voice.PREVIEW_TTL_S + 0.1
-    assert status_voice.voice_for_row(row).label == "可以冻结交付"
 
 
 def test_summary_row_survives_snapshot_lookup_failure(monkeypatch):

@@ -4120,9 +4120,6 @@ class WorkbenchView(QWidget):
         background batch commit.  When they are absent the view computes them
         itself, exactly as before.
         """
-        if getattr(self, "_status_cache_job", None) != job_id:
-            status_voice.clear_effective_status_cache()
-            self._status_cache_job = job_id
         self.job_id = job_id
         self._replace_state(state)
         self.concordance_panel.set_context(
@@ -5308,7 +5305,6 @@ class WorkbenchView(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
         if self._motion.running("translation-columns"):
             self._layout_translation_columns()
-        status_voice.clear_effective_status_cache(str(getattr(self, "job_id", "") or ""))
         super().hideEvent(event)
 
     def current_page_id(self) -> str:
@@ -6376,9 +6372,11 @@ class WorkbenchView(QWidget):
                                      stage_title=stage_title)
         run_finished = tone == "done"
         if run_finished:
+            # 工作台顶栏用实时校验与实时阻断数；任务卡只读摘要 attention 类别数。
             task_copy = status_voice.workbench_status_copy(
                 self._state, self._delivery_preview,
-                str(getattr(self, "job_id", "") or ""))
+                str(getattr(self, "job_id", "") or ""),
+                blocking=self.blocking_count())
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
