@@ -342,6 +342,9 @@ def _excluded_segments_md(manifest):
         lines += ["", "## 原样保留（不翻译，不是排除）", "",
                   f"- {kinds or verbatim['count']}：按原文写入译文 DOCX、双语 DOCX、"
                   "译文 EPUB 与译文 PDF，缩进和换行不变。"]
+        if verbatim.get("hidden_count"):
+            lines.append(f"- 另有 {verbatim['hidden_count']} 个被源样式隐藏的块："
+                         "不会出现在任何译文交付格式中。")
     lines.append("")
     return "\n".join(lines)
 

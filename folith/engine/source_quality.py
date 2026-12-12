@@ -97,9 +97,14 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
     if unsupported:
         notes.append("未纳入翻译的内容已在下方逐项列出；它们保留在源文件里，"
                      "不会出现在译文文档中。")
-    if verbatim_blocks:
-        notes.append(f"{len(verbatim_blocks)} 个代码块/引文不参与翻译，按原文原样保留"
+    preserved = [item for item in verbatim_blocks if not item.get("hidden")]
+    hidden = [item for item in verbatim_blocks if item.get("hidden")]
+    if preserved:
+        notes.append(f"{len(preserved)} 个代码块/引文不参与翻译，按原文原样保留"
                      "在译文 DOCX、双语 DOCX、译文 EPUB 与译文 PDF 中（缩进和换行不变）。")
+    if hidden:
+        notes.append(f"{len(hidden)} 个代码块/引文被源样式隐藏，不会出现在任何译文"
+                     "交付格式中。")
     if ext in {".epub", ".docx", ".pdf"}:
         notes.append("导出是**重建的译文文档**，不是原文件的格式保真输出："
                      "排版、表格与样式不还原。源文件有图时，图片仅保留在译文 EPUB、"
@@ -123,7 +128,8 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
             "text_pages": (facts or {}).get("text_pages"),
             "empty_pages": (facts or {}).get("empty_pages"),
             "images": (facts or {}).get("images", 0),
-            "verbatim_blocks": len(verbatim_blocks),
+            "verbatim_blocks": len(preserved),
+            "hidden_verbatim_blocks": len(hidden),
             "ocr_used": bool(ocr_used),
         },
         "unsupported": unsupported,

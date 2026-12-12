@@ -11692,7 +11692,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         # 被排除的内容不进译文文档，但必须在交付包里留下痕迹：否则"我排除了
         # 12 段"会变成一次静默删除，用户在交付物上再也看不到它。
         excluded_manifest = excluded_segments_manifest(state)
-        if excluded_manifest["count"]:
+        if excluded_manifest["count"] or excluded_manifest.get("verbatim_blocks"):
             bundle["excluded_segments.md"] = _excluded_segments_md(
                 excluded_manifest).encode("utf-8")
             bundle["excluded_segments.json"] = (
@@ -11753,7 +11753,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     # 旧任务没有保存过 delivery_config，但排除段仍然必须在交付包中
     # 留下可追溯清单；否则历史任务会把排除误表现成静默删除。
     excluded_manifest = excluded_segments_manifest(state)
-    if excluded_manifest["count"]:
+    if excluded_manifest["count"] or excluded_manifest.get("verbatim_blocks"):
         bundle["excluded_segments.md"] = _excluded_segments_md(
             excluded_manifest).encode("utf-8")
         bundle["excluded_segments.json"] = (

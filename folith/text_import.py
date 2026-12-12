@@ -423,22 +423,36 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             chapters = 0
             source_links: list[dict] = []
             verbatim_blocks: list[dict] = []
-            for _item, _path, content in epub_spine_entries(
+            # Hidden blocks are excluded from every delivery format, not only
+            # from the EPUB rebuild (CX-47).  The same CSS resolver the EPUB
+            # exporter uses is applied here so the extraction report can say a
+            # block was hidden instead of claiming it was preserved.
+            from .epub import _epub_hidden_resolver, _epub_stylesheets
+            css_cache: dict = {}
+            display_cache: dict = {}
+            for _item, path, content in epub_spine_entries(
                     book, package_path, manifest, spine, encrypted):
                 if content is None:
                     omitted["non_body"] = omitted.get("non_body", 0) + 1
                     continue
+                if isinstance(content, bytes):
+                    content = decode_text(content)
                 chapter_links: list[dict] = []
                 chapter_verbatim: list[dict] = []
+                stylesheets = list(_epub_stylesheets(
+                    book, path, content, encrypted, css_cache))
+                hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
                 chapter, missing = _html_paragraphs(
-                    content, links=chapter_links, verbatim=chapter_verbatim)
+                    content, links=chapter_links, verbatim=chapter_verbatim,
+                    hidden=hidden)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
                 for block in chapter_verbatim:
-                    verbatim_blocks.append({
-                        "kind": block["kind"], "text": block["text"],
-                        "at": offset + int(block["at"]),
-                    })
+                    record = {"kind": block["kind"], "text": block["text"],
+                              "at": offset + int(block["at"])}
+                    if block.get("hidden"):
+                        record["hidden"] = True
+                    verbatim_blocks.append(record)
                 for link in chapter_links:
                     link["paragraph"] = offset + int(link.get("paragraph") or 0)
                     source_links.append(link)

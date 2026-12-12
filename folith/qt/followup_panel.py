@@ -603,6 +603,14 @@ class FollowupPanel(QWidget):
             text += i18n.tr('正文由识别生成，可能含错字与假断行。')
         if report.get("ocr_engine"):
             text += " " + i18n.tr('识别引擎：{v0}', v0=report["ocr_engine"])
+        verbatim = report.get("verbatim_blocks") or []
+        preserved = [item for item in verbatim if not item.get("hidden")]
+        hidden_count = len(verbatim) - len(preserved)
+        if preserved:
+            text += " " + i18n.tr(
+                '{v0} 个代码块/预排版块不翻译，已按原文原样写入交付。', v0=len(preserved))
+        if hidden_count:
+            text += " " + i18n.tr('另有 {v0} 个被源样式隐藏的块不会重现。', v0=hidden_count)
         warnings = []
         if report.get("pages_incomplete"):
             warnings.append(i18n.tr('该次识别未覆盖全部页面；失败页保持未完成状态，恢复后会重试这些页。'))
@@ -614,16 +622,27 @@ class FollowupPanel(QWidget):
         self.extraction_warning.setText("\n".join(f"⚠ {item}" for item in warnings))
         self.extraction_warning.setVisible(bool(warnings))
         unsupported = report.get("unsupported") or []
+        sections = []
+        if preserved:
+            preserved_text = i18n.tr(
+                '{v0} 个代码块/预排版块不翻译，已按原文原样写入交付。', v0=len(preserved))
+            sections.append(
+                f"<p><b>{_escape(i18n.tr('原样保留'))}</b>：{_escape(preserved_text)}</p>")
+        if hidden_count:
+            hidden_text = i18n.tr(
+                '另有 {v0} 个被源样式隐藏的块不会重现。', v0=hidden_count)
+            sections.append(
+                f"<p><b>{_escape(i18n.tr('源样式隐藏'))}</b>：{_escape(hidden_text)}</p>")
         if unsupported:
             rows = "".join(
                 f"<p><b>{_escape(i18n.tr_dynamic(item['label']))}</b>："
                 f"{_escape(i18n.tr_dynamic(item['detail']))}"
                 + (f"<br/><small>{_escape(item['sample'])}</small>" if item.get("sample") else "")
                 + "</p>" for item in unsupported)
-            self.extraction_details.setText(
-                f"<p>{_escape(i18n.tr('未纳入翻译'))}</p>{rows}")
-        else:
-            self.extraction_details.setText(_escape(i18n.tr('没有检测到表格、页眉页脚、脚注等未纳入的内容。')))
+            sections.append(f"<p>{_escape(i18n.tr('未纳入翻译'))}</p>{rows}")
+        self.extraction_details.setText(
+            "".join(sections) if sections
+            else _escape(i18n.tr('没有检测到表格、页眉页脚、脚注等未纳入的内容。')))
 
     def _apply_rescan(self, rescan: dict) -> None:
         available = bool(rescan.get("available"))

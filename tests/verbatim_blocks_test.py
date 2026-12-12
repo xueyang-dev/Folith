@@ -5,6 +5,7 @@ line breaks included) by every rebuilt deliverable, and the import report says
 where it went instead of counting it as omitted code.
 """
 import io
+import json
 import zipfile
 
 import pytest
@@ -302,3 +303,90 @@ def test_epub_pre_line_breaks_written_as_br_are_kept():
     assert paragraphs == []
     assert [block["text"] for block in blocks] == ["“first line\n  second line”"]
     assert blocks[0]["kind"] == "quote"
+
+
+def _epub_state(source):
+    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
+        "book.epub", source)
+    pairs = [{"source": text, "target": f"译文{index}",
+              "epub_source_paragraphs": [index]}
+             for index, text in enumerate(paragraphs)]
+    return delivery_state("book.epub", paragraphs, pairs, report), paragraphs
+
+
+def test_hidden_pre_is_flagged_and_skipped_by_every_delivery_format():
+    from folith.engine.document_export import (
+        build_translation_docx, pairs_to_word, translations_to_pdf)
+    from folith.epub import build_translation_epub
+    from folith.verbatim_blocks import delivery_pairs
+
+    source = epub_with_pre(hidden=True, image=True)
+    state, paragraphs = _epub_state(source)
+    report = state["extraction_report"]
+    assert paragraphs == [EPUB_TEXT, "正文。"]
+    assert report["verbatim_blocks"][0]["hidden"] is True
+    assert report["extracted"]["verbatim_blocks"] == 0
+    assert report["extracted"]["hidden_verbatim_blocks"] == 1
+    assert any("隐藏" in note for note in report["notes"])
+
+    display = delivery_pairs(state)
+    assert EPUB_QUOTE not in [pair["target"] for pair in display]
+    bilingual = pairs_to_word(display, source_lang="zh", target_lang="zh")
+    from docx import Document
+
+    table_texts = [cell.text for row in Document(io.BytesIO(bilingual.getvalue())).tables[0].rows
+                   for cell in row.cells]
+    assert EPUB_QUOTE not in table_texts
+
+    pdf = translations_to_pdf(display, target_lang="简体中文")
+    import fitz
+
+    with fitz.open(stream=pdf, filetype="pdf") as document:
+        assert EPUB_QUOTE not in "".join(page.get_text() for page in document)
+
+    # Pure DOCX and the image-preserving DOCX both route through the delivery
+    # rows/nodes; the hidden quote must appear in neither.
+    docx = build_translation_docx(state, source)[0]
+    assert EPUB_QUOTE not in docx_paragraph_texts(docx)
+    state_without_image = _epub_state(epub_with_pre(hidden=True))[0]
+    pure = build_translation_docx(state_without_image, epub_with_pre(hidden=True))[0]
+    assert EPUB_QUOTE not in docx_paragraph_texts(pure)
+
+    epub, _report = build_translation_epub(state, source)
+    assert EPUB_QUOTE not in epub_chapter_markup(epub)
+
+
+def test_verbatim_only_bundle_ships_the_human_readable_manifest(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path, raising=False)
+    source = epub_with_pre()
+    state, paragraphs = _epub_state(source)
+    state.update({
+        "p1_done": True, "p2_done": True,
+        "paras": list(paragraphs),
+        "delivery_config": dict(core.default_delivery_config(),
+                                deliver_plain_docx=True,
+                                deliver_bilingual_docx=False,
+                                deliver_terms_xlsx=False,
+                                deliver_evidence=False,
+                                deliver_review_report=False),
+    })
+    core.save_job_state("verbatim-only", state)
+    core.save_source("verbatim-only", source)
+    bundle = core.build_delivery_assets("verbatim-only", state)
+    assert "excluded_segments.md" in bundle
+    assert "excluded_segments.json" in bundle
+    markdown = bundle["excluded_segments.md"].decode("utf-8")
+    assert "原样保留" in markdown and "引文 1 个" in markdown
+    manifest = json.loads(bundle["delivery_manifest.json"])
+    assert manifest["verbatim_blocks"]["count"] == 1
+
+
+def test_extraction_report_view_exposes_retained_blocks_and_notes():
+    from folith.qt import adapter
+
+    _paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
+        "doc.md", MARKDOWN.encode())
+    view = adapter.extraction_report_view({"extraction_report": report})
+    assert view["available"] is True
+    assert [item["text"] for item in view["verbatim_blocks"]] == [CODE_TEXT]
+    assert any("原样保留" in note for note in view["notes"])

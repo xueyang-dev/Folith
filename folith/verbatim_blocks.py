@@ -17,7 +17,7 @@ KINDS = ("code", "quote")
 LABELS = {"code": "代码块", "quote": "引文"}
 
 RULE = ("代码块与文学引文不参与翻译，按原文原样写入译文；缩进与换行逐字符保留，"
-        "因此它们不会成为翻译单元、也不占用审校配额。")
+        "因此它们不会成为翻译单元、也不占用审校配额。被源样式隐藏的块不会重现。")
 
 
 def _report(source) -> dict:
@@ -48,22 +48,27 @@ def blocks(source) -> list[dict]:
             at = max(0, int(item.get("at") or 0))
         except (TypeError, ValueError):
             at = 0
-        normalized.append({"kind": kind, "text": text, "at": at})
+        normalized.append({"kind": kind, "text": text, "at": at,
+                           "hidden": bool(item.get("hidden"))})
     return normalized
 
 
 def summary(source) -> dict:
     """The delivery-manifest description of what was kept verbatim."""
     records = blocks(source)
-    counts = {kind: sum(1 for item in records if item["kind"] == kind)
+    preserved = [item for item in records if not item["hidden"]]
+    hidden = [item for item in records if item["hidden"]]
+    counts = {kind: sum(1 for item in preserved if item["kind"] == kind)
               for kind in KINDS}
     return {
-        "count": len(records),
+        "count": len(preserved),
+        "hidden_count": len(hidden),
         "kinds": {kind: count for kind, count in counts.items() if count},
         "labels": {kind: LABELS[kind] for kind in KINDS},
         "rule": RULE,
         "records": [{"kind": item["kind"], "label": LABELS[item["kind"]],
-                     "at": item["at"], "text": item["text"]}
+                     "at": item["at"], "text": item["text"],
+                     "hidden": item["hidden"]}
                     for item in records],
     }
 
@@ -123,6 +128,7 @@ def delivery_pairs(state: dict) -> list[dict]:
     markers = [
         (_segment_index(state, block["at"], len(pairs)), index)
         for index, block in enumerate(items)
+        if not block.get("hidden")
     ]
     if not markers:
         return pairs
@@ -170,6 +176,8 @@ def text_nodes(paragraph_count: int, source) -> list[dict]:
     """EPUB nodes for a rebuilt text-only publication, blocks in place."""
     by_boundary: dict[int, list[dict]] = {}
     for block in blocks(source):
+        if block.get("hidden"):
+            continue
         by_boundary.setdefault(min(block["at"], paragraph_count), []).append(block)
     nodes: list[dict] = []
     for index in range(paragraph_count + 1):
