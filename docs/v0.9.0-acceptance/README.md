@@ -2,7 +2,7 @@
 
 基线：`ba6055e09d6775951e5538beec0a70e5284078ea`（`ba6055e0`）。
 分支：`docs/0.8.7-153-gates-1-4-evidence`。
-实跑日：2026-12-08（UTC）。平台：`sys.platform == darwin`，`QT_QPA_PLATFORM=offscreen`。
+实跑日：2026-12-08（UTC）；XLIFF 2.0 一节另有 2026-12-12 的 Q-2 实跑。平台：`sys.platform == darwin`，`QT_QPA_PLATFORM=offscreen`。
 解释器：仓库 `venv` 的 Python 3.11.3，pytest 8.4.2。
 
 本目录只记录这次自动化实跑。它**不是**发布许可，也**不能**关闭 [#153](https://github.com/xueyang-dev/Folith/issues/153)。Gate 5 与 Gate 6 没有做。Gate 3 的专业译员真人走查也没有做。README 与发行说明没有按支持边界改写（那一步要维护者确认后另做）。
@@ -14,7 +14,7 @@
 | Gate | 本单状态 | 记录 |
 | --- | --- | --- |
 | 1 Asset Migration | **自动化已实跑于 `ba6055e0`，通过**（38 passed / 0 skipped） | [gate-1-asset-migration.md](gate-1-asset-migration.md) |
-| 2 CAT Round Trip | **自动化已实跑于 `ba6055e0`，按格式分开计**。XLIFF 1.2、SDLXLIFF、MQXLIFF 的点名用例通过。XLIFF 2.0 是**显式拒绝**，不是支持 | [gate-2-cat-roundtrip.md](gate-2-cat-roundtrip.md) |
+| 2 CAT Round Trip | **自动化已实跑于 `ba6055e0`，按格式分开计**。XLIFF 1.2、SDLXLIFF、MQXLIFF 的点名用例通过。XLIFF 2.0 自 2026-12-12（Q-2）起是**合成夹具上的受限往返**，不是完整支持，也未经 CAT 回读 | [gate-2-cat-roundtrip.md](gate-2-cat-roundtrip.md) |
 | 3 Editing & Review | **自动化已实跑于 `ba6055e0`，通过**（169 passed / 0 skipped）。issue 要求的「一名专业译员（或按专业流程操作的维护者）完成一份真实双语任务」**未做** | [gate-3-editing-review.md](gate-3-editing-review.md) |
 | 4 Data Integrity | **自动化已实跑于 `ba6055e0`**：87 passed / 20 skipped。20 条跳过全是非 Windows 上的 Windows 重复用例。INV-T5 / INV-L5 / INV-E6 在 `docs/invariants.md` 仍标「缺」 | [gate-4-data-integrity.md](gate-4-data-integrity.md) |
 | 5 Cross-platform Reliability | **未验 / 待实机与人工执行**。本次是 darwin + offscreen，不能冒充真实 Windows 客户端或真实 macOS 原生客户端 | — |
@@ -38,7 +38,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 | Gate 2 · XLIFF 1.2 四个文件 | 68 passed，7.25s，12 warnings | 13 + 28 + 17 + 10 = 68 passed，0 skipped |
 | Gate 2 · SDLXLIFF 三个文件 | 29 passed，1.27s，5 warnings | 9 + 17 + 3 = 29 passed，0 skipped |
 | Gate 2 · MQXLIFF 四个文件 | 无单独合并进程（避免和 XLIFF 2.0 混计） | 9 + 11 + 2 + 10 = 32 passed，0 skipped |
-| Gate 2 · XLIFF 2.0 | 单节点 1 passed，0.10s | 同左。断言的是拒绝，不是往返成功 |
+| Gate 2 · XLIFF 2.0 | 2026-12-12 Q-4：34 passed，66 deselected，0.92s（`a8b21638` + r2） | 同左。合成夹具上的受限往返，未经 Trados/memoQ 回读 |
 | Gate 3 八个文件 | 169 passed，0 skipped，17 warnings，31.15s | 35+14+25+8+10+7+7+63 = 169 passed，0 skipped |
 | Gate 4 六个文件 | 87 passed，20 skipped，5 warnings，40.37s | 4+36+9+14+18+6 = 87 passed；跳过 20 只在 `state_journal_test.py` |
 

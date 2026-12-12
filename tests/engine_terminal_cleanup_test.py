@@ -34,6 +34,7 @@ import core  # noqa: E402
 from folith.qt import adapter  # noqa: E402
 from folith.desktop import engine_supervisor as supervisor_module  # noqa: E402
 from folith.desktop.engine_protocol import ConnectionSpec  # noqa: E402
+from folith.engine import projects as engine_projects  # noqa: E402
 
 PROVIDER = "自定义中转站"
 MODEL = "d0-fake-model"
@@ -221,10 +222,11 @@ def test_a_finished_engine_leaves_no_trace_and_the_project_deletes_within_a_seco
 # 2. 终态里遗留的 owner：监管器收尾时清掉
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("run", range(20))
 def test_a_terminal_state_that_still_records_a_live_owner_is_cleared(
-        isolated, stub_child, monkeypatch):
+        isolated, stub_child, monkeypatch, run):
     project = core.create_project(PROJECT_NAME)
-    job_id = "e4c-owner-job"
+    job_id = f"e4c-owner-job-{run}"
     _create_job(job_id, project_id=project["project_id"])
 
     # A live process that is *not* this one: the recorded owner would look
@@ -239,7 +241,6 @@ def test_a_terminal_state_that_still_records_a_live_owner_is_cleared(
         outcome = supervisor_module.start_engine(
             job_id, mode="start", connection=_connection("http://127.0.0.1:9/v1"))
         assert outcome.started, outcome.reason
-        assert supervisor_module.supervisor(job_id) is not None
         assert _wait_until(
             lambda: (core.load_runtime_state(job_id) or {}).get("status")
             == "completed", timeout=30), core.load_runtime_state(job_id)
@@ -253,14 +254,66 @@ def test_a_terminal_state_that_still_records_a_live_owner_is_cleared(
         assert core._job_execution_alive(job_id) is False, \
             "终态遗留的 owner 必须由监管器清掉"
 
+        # The monitor has handed off and does not hold the runtime write lock.
+        path = core.job_dir(job_id) / ".runtime-write.lock"
+        with core._job_lock.exclusive(path, timeout=0):
+            assert foreign.poll() is None
+
+        # Force the scheduling window: a needless cancel cannot return before
+        # the delete caller inspects its helper thread. The old path reported a
+        # runtime lock timeout even though this helper never acquired the lock.
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed_cancel(_job_id, *, force=False):
+            entered.set()
+            release.wait(10)
+            return False
+
+        monkeypatch.setattr(core, "request_job_cancel", delayed_cancel)
         started = time.monotonic()
-        result = adapter.delete_project(project["project_id"],
-                                        confirm_name=PROJECT_NAME, cascade=True)
+        try:
+            result = adapter.delete_project(project["project_id"],
+                                            confirm_name=PROJECT_NAME, cascade=True)
+        finally:
+            release.set()
+            assert _wait_until(lambda: not engine_projects.delete_stop_stats()["cancel_pending"],
+                               timeout=5)
+        assert not entered.is_set(), "a finished task must not receive a cancellation"
         assert result["deleted_jobs"] == [job_id], result
         assert time.monotonic() - started < 1.0
+        assert not core.job_dir(job_id).exists()
     finally:
         foreign.kill()
         foreign.wait(timeout=5)
+
+
+def test_an_unrelated_pending_cancel_does_not_block_finished_project_deletion(
+        isolated, monkeypatch):
+    project = core.create_project(PROJECT_NAME)
+    job_id = "e4c-finished-project-job"
+    _create_job(job_id, project_id=project["project_id"])
+    core.update_runtime_state(job_id, status="completed", phase="completed")
+    release, entered = threading.Event(), threading.Event()
+
+    def pending_cancel(target, *, force=False):
+        assert target == "e4c-unrelated-job"
+        entered.set()
+        release.wait(10)
+        return False
+
+    monkeypatch.setattr(core, "request_job_cancel", pending_cancel)
+    engine_projects._deliver_cancel(["e4c-unrelated-job"], time.monotonic())
+    try:
+        assert entered.wait(5)
+        result = adapter.delete_project(project["project_id"],
+                                        confirm_name=PROJECT_NAME, cascade=True)
+        assert result["deleted_jobs"] == [job_id]
+        assert engine_projects.delete_stop_stats()["cancel_pending"]
+        assert not core.job_dir(job_id).exists()
+    finally:
+        release.set()
+        assert _wait_until(lambda: not engine_projects.delete_stop_stats()["cancel_pending"],
+                           timeout=5)
 
 
 # ---------------------------------------------------------------------------

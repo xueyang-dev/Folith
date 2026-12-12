@@ -67,6 +67,135 @@ def _wrapped(text: str, name: str = "") -> QLabel:
     return label
 
 
+class _FindingCard(QWidget):
+    """一条检查项卡片。
+
+    每次换段都会重画右栏（#456：``select_segment`` p95 超预算），但卡片里的
+    摘要、建议与两个按钮的形状是固定的。创建一次、按当前条目原地更新，
+    比每次拆掉重建少掉几十次 ``addWidget`` / 布局失效。
+    """
+
+    preserveRequested = Signal(dict)
+    acceptRequested = Signal(dict)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("attentionItem")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._item: dict = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(theme_module.SPACE["sm"], theme_module.SPACE["xs"],
+                                  theme_module.SPACE["sm"], theme_module.SPACE["xs"])
+        layout.setSpacing(theme_module.SPACE["xs"])
+        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
+        head = QHBoxLayout()
+        layout.addLayout(head)
+        head.setSpacing(theme_module.SPACE["xs"])
+        self._icon = icons.IconLabel("info", 14, "text-muted")
+        head.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignTop)
+        self._summary = _wrapped("", "attentionText")
+        head.addWidget(self._summary, 1)
+        self._suggestion = _wrapped("", "hint")
+        self._suggestion.setVisible(False)
+        layout.addWidget(self._suggestion)
+        self._actions = QWidget()
+        actions = QHBoxLayout(self._actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(theme_module.SPACE["xs"])
+        actions.addStretch(1)
+        self._keep = QPushButton(i18n.tr('保留译文'))
+        style_module.set_button(self._keep, "plain")
+        self._keep.clicked.connect(
+            lambda _checked=False: self.preserveRequested.emit(dict(self._item)))
+        actions.addWidget(self._keep)
+        self._accept = QPushButton(i18n.tr('采用建议'))
+        self._accept.clicked.connect(
+            lambda _checked=False: self.acceptRequested.emit(dict(self._item)))
+        actions.addWidget(self._accept)
+        self._actions.setVisible(False)
+        layout.addWidget(self._actions)
+
+    def update_item(self, item: dict) -> str:
+        """用 ``item`` 刷新这张卡片；返回列进 ``texts()`` 的摘要。"""
+        self._item = item
+        severity = str(item.get("severity") or "informational")
+        # 检查项的摘要多数是模型写的自由文本，不能改写；但交付完整性、确定性检查
+        # 这类固定措辞要跟界面语言走。tr_dynamic 只做目录精确匹配，命中不了就
+        # 原样返回——模型文案不会进目录，这就是安全边界。
+        summary = i18n.tr_dynamic(
+            str(item.get("summary") or item.get("reason") or ""))
+        self._summary.setText(summary)
+        tone = "danger" if severity == "blocking" else (
+            "warning" if severity == "actionable" else "text-muted")
+        self._icon.set_icon("alert" if severity != "informational" else "info", tone)
+        suggestion = str(item.get("suggested_target") or "").strip()
+        if suggestion:
+            self._suggestion.setText(i18n.tr('建议：{v0}', v0=suggestion))
+            self._suggestion.setVisible(True)
+        else:
+            self._suggestion.setVisible(False)
+        decidable = bool(item.get("finding_id")) and item.get("decidable", True)
+        # 按钮文字与提示跟着界面语言走；已有控件原地换文案（setText 相同即 no-op）。
+        self._keep.setText(i18n.tr('保留译文'))
+        self._keep.setToolTip(i18n.tr('确认当前译文没有问题，记录为人工决定'))
+        self._accept.setText(i18n.tr('采用建议'))
+        self._accept.setToolTip(i18n.tr('把建议译文写入这一段'))
+        self._accept.setVisible(bool(suggestion))
+        self._actions.setVisible(decidable)
+        self.setToolTip(i18n.tr(_SEVERITY_LABELS.get(severity, "提示")))
+        self.setVisible(True)
+        return summary
+
+
+class _DecisionRow(QWidget):
+    """一条翻译决策痕迹：创建一次，按当前条目原地更新（#456）。"""
+
+    locateRequested = Signal(dict)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._decision: dict = {}
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        row = QHBoxLayout()
+        column.addLayout(row)
+        row.setSpacing(theme_module.SPACE["xs"])
+        row.addWidget(icons.IconLabel("sparkles", 14, "text-muted"), 0,
+                      Qt.AlignmentFlag.AlignTop)
+        self._text = _wrapped("", "decisionText")
+        row.addWidget(self._text, 1)
+        self._locate = QPushButton("")
+        self._locate.setObjectName("termChip")
+        self._locate.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._locate.setMinimumWidth(1)
+        self._locate.clicked.connect(
+            lambda _checked=False: self.locateRequested.emit(dict(self._decision)))
+        self._locate.setVisible(False)
+        column.addWidget(self._locate)
+
+    def update_decision(self, decision: dict) -> str:
+        self._decision = decision
+        label = str(decision.get("label") or decision.get("decision_type") or "")
+        reason = str(decision.get("reason") or "")
+        text = f"{label}：{reason}" if reason else label
+        self._text.setText(text)
+        # 证据：原文与译文里对应的片段（逐字摘录，模型给不出准确片段的条目已被丢弃）。
+        source_span = str(decision.get("source_span") or "")
+        target_span = str(decision.get("target_span") or "")
+        if source_span or target_span:
+            evidence = " → ".join(part for part in (
+                f"“{source_span}”" if source_span else "",
+                f"“{target_span}”" if target_span else "") if part)
+            self._locate.setText(i18n.tr('标出 {v0}', v0=evidence))
+            self._locate.setToolTip(i18n.tr('在原文和译文里标出对应位置'))
+            self._locate.setVisible(True)
+        else:
+            self._locate.setVisible(False)
+        self.setVisible(True)
+        return text
+
+
 class AttentionList(QWidget):
     """本段需要注意的地方：检查项（可直接处置）+ 翻译决策痕迹。"""
 
@@ -81,6 +210,18 @@ class AttentionList(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(theme_module.SPACE["sm"])
         self._texts: list[str] = []
+        # 控件池：换段只原位更新，不再拆掉重建（#456）。池只增不减；多出来的
+        # 行隐藏——隐藏不占布局空间，也不会像拆掉重建那样留下待显示的游离窗口。
+        self._cards: list[_FindingCard] = []
+        self._decisions: list[_DecisionRow] = []
+        self._empty_hint = _wrapped(i18n.tr('没有需要注意的地方。'), "hint")
+        self._empty_hint.setVisible(False)
+        self._resolved_hint = _wrapped("", "hint")
+        self._resolved_hint.setVisible(False)
+        self._layout.addWidget(self._empty_hint)
+        self._layout.addWidget(self._resolved_hint)
+        self._analyze: QPushButton | None = None
+        self.analyze_button: QPushButton | None = None
 
     def texts(self) -> list[str]:
         """当前列出的每一条（测试与无障碍用）。"""
@@ -89,112 +230,71 @@ class AttentionList(QWidget):
     def set_items(self, findings: list[dict], decisions: list[dict],
                   resolved_count: int = 0, *, can_analyze: bool = False,
                   analyzing: bool = False) -> None:
-        _clear(self._layout)
+        findings = list(findings or [])
+        decisions = list(decisions or [])
         self._texts = []
         self.analyze_button = None
-        for item in findings:
-            self._add_finding(item)
-        for decision in decisions:
-            self._add_decision(decision)
+        for index, item in enumerate(findings):
+            self._texts.append(self._card_at(index).update_item(item))
+        for index, decision in enumerate(decisions):
+            self._texts.append(self._decision_at(index).update_decision(decision))
+        for card in self._cards[len(findings):]:
+            card.setVisible(False)
+        for row in self._decisions[len(decisions):]:
+            row.setVisible(False)
         if not findings and not decisions:
             text = i18n.tr('没有需要注意的地方。')
-            self._layout.addWidget(_wrapped(text, "hint"))
+            self._empty_hint.setText(text)
+            self._empty_hint.setVisible(True)
             self._texts.append(text)
+        else:
+            self._empty_hint.setVisible(False)
         if resolved_count:
             text = i18n.tr('本段另有 {v0} 项已解决。', v0=resolved_count)
-            self._layout.addWidget(_wrapped(text, "hint"))
+            self._resolved_hint.setText(text)
+            self._resolved_hint.setVisible(True)
             self._texts.append(text)
+        else:
+            self._resolved_hint.setVisible(False)
         if can_analyze:
-            button = QPushButton(i18n.tr('正在审视…') if analyzing
-                                 else i18n.tr('进一步审视本段'))
-            style_module.set_button(button, "plain")
-            button.setIcon(icons.icon("sparkles", 14, "accent"))
+            button = self._analyze_button()
+            button.setText(i18n.tr('正在审视…') if analyzing
+                           else i18n.tr('进一步审视本段'))
             button.setToolTip(i18n.tr('让模型找出这一段值得注意的翻译取舍（一次模型调用；只说明，不改写）'))
             button.setEnabled(not analyzing)
+            button.setVisible(True)
+            self.analyze_button = button
+        elif self._analyze is not None:
+            self._analyze.setVisible(False)
+
+    def _card_at(self, index: int) -> _FindingCard:
+        """取第 ``index`` 张卡片；不够就新建一张插在已有卡片之后。"""
+        while len(self._cards) <= index:
+            card = _FindingCard()
+            card.preserveRequested.connect(self.preserveRequested.emit)
+            card.acceptRequested.connect(self.acceptRequested.emit)
+            self._layout.insertWidget(len(self._cards), card)
+            self._cards.append(card)
+        return self._cards[index]
+
+    def _decision_at(self, index: int) -> _DecisionRow:
+        """取第 ``index`` 条决策行；不够就新建一条插在已有决策行之后。"""
+        while len(self._decisions) <= index:
+            row = _DecisionRow()
+            row.locateRequested.connect(self.locateRequested.emit)
+            self._layout.insertWidget(len(self._cards) + len(self._decisions), row)
+            self._decisions.append(row)
+        return self._decisions[index]
+
+    def _analyze_button(self) -> QPushButton:
+        if self._analyze is None:
+            button = QPushButton(i18n.tr('进一步审视本段'))
+            style_module.set_button(button, "plain")
+            button.setIcon(icons.icon("sparkles", 14, "accent"))
             button.clicked.connect(self.analyzeRequested.emit)
             self._layout.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
-            self.analyze_button = button
-
-    def _add_finding(self, item: dict) -> None:
-        severity = str(item.get("severity") or "informational")
-        # 检查项的摘要多数是模型写的自由文本，不能改写；但交付完整性、确定性检查
-        # 这类固定措辞要跟界面语言走。tr_dynamic 只做目录精确匹配，命中不了就
-        # 原样返回——模型文案不会进目录，这就是安全边界。
-        summary = i18n.tr_dynamic(
-            str(item.get("summary") or item.get("reason") or ""))
-        card = QWidget()
-        card.setObjectName("attentionItem")
-        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(theme_module.SPACE["sm"], theme_module.SPACE["xs"],
-                                  theme_module.SPACE["sm"], theme_module.SPACE["xs"])
-        layout.setSpacing(theme_module.SPACE["xs"])
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        head = QHBoxLayout()
-        layout.addLayout(head)
-        head.setSpacing(theme_module.SPACE["xs"])
-        tone = "danger" if severity == "blocking" else (
-            "warning" if severity == "actionable" else "text-muted")
-        head.addWidget(icons.IconLabel("alert" if severity != "informational" else "info",
-                                       14, tone), 0, Qt.AlignmentFlag.AlignTop)
-        label = _wrapped(summary, "attentionText")
-        head.addWidget(label, 1)
-        self._texts.append(summary)
-        suggestion = str(item.get("suggested_target") or "").strip()
-        if suggestion:
-            layout.addWidget(_wrapped(i18n.tr('建议：{v0}', v0=suggestion), "hint"))
-        decidable = bool(item.get("finding_id")) and item.get("decidable", True)
-        if decidable:
-            actions = QHBoxLayout()
-            layout.addLayout(actions)
-            actions.setSpacing(theme_module.SPACE["xs"])
-            actions.addStretch(1)
-            keep = QPushButton(i18n.tr('保留译文'))
-            style_module.set_button(keep, "plain")
-            keep.setToolTip(i18n.tr('确认当前译文没有问题，记录为人工决定'))
-            keep.clicked.connect(lambda _checked=False, data=dict(item):
-                                 self.preserveRequested.emit(data))
-            actions.addWidget(keep)
-            if suggestion:
-                accept = QPushButton(i18n.tr('采用建议'))
-                accept.setToolTip(i18n.tr('把建议译文写入这一段'))
-                accept.clicked.connect(lambda _checked=False, data=dict(item):
-                                       self.acceptRequested.emit(data))
-                actions.addWidget(accept)
-        card.setToolTip(i18n.tr(_SEVERITY_LABELS.get(severity, "提示")))
-        self._layout.addWidget(card)
-
-    def _add_decision(self, decision: dict) -> None:
-        label = str(decision.get("label") or decision.get("decision_type") or "")
-        reason = str(decision.get("reason") or "")
-        holder = QWidget()
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(2)
-        row = QHBoxLayout()
-        column.addLayout(row)
-        row.setSpacing(theme_module.SPACE["xs"])
-        row.addWidget(icons.IconLabel("sparkles", 14, "text-muted"), 0,
-                      Qt.AlignmentFlag.AlignTop)
-        text = f"{label}：{reason}" if reason else label
-        row.addWidget(_wrapped(text, "decisionText"), 1)
-        # 证据：原文与译文里对应的片段（逐字摘录，模型给不出准确片段的条目已被丢弃）。
-        source_span = str(decision.get("source_span") or "")
-        target_span = str(decision.get("target_span") or "")
-        if source_span or target_span:
-            evidence = " → ".join(part for part in (
-                f"“{source_span}”" if source_span else "",
-                f"“{target_span}”" if target_span else "") if part)
-            locate = QPushButton(i18n.tr('标出 {v0}', v0=evidence))
-            locate.setObjectName("termChip")
-            locate.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            locate.setMinimumWidth(1)
-            locate.setToolTip(i18n.tr('在原文和译文里标出对应位置'))
-            locate.clicked.connect(lambda _checked=False, data=dict(decision):
-                                   self.locateRequested.emit(data))
-            column.addWidget(locate)
-        self._layout.addWidget(holder)
-        self._texts.append(text)
+            self._analyze = button
+        return self._analyze
 
 
 class TermChip(QFrame):
@@ -397,11 +497,15 @@ class TermList(QWidget):
 
 
 class _ContextRow(QWidget):
-    """一行前后文：标题 + 原文 + 译文，各自按宽度省略，点一下跳过去。"""
+    """一行前后文：标题 + 原文 + 译文，各自按宽度省略，点一下跳过去。
+
+    行控件只建一次，换段/换邻居时原地换文字（#456）。以前每次选段都新建两行，
+    单是 ``QBoxLayout.addWidget`` 就占掉 ``select_segment`` 的一半耗时。
+    """
 
     clicked = Signal()
 
-    def __init__(self, title: str, source: str, target: str) -> None:
+    def __init__(self, title: str = "", source: str = "", target: str = "") -> None:
         super().__init__()
         self.setObjectName("contextRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -410,13 +514,23 @@ class _ContextRow(QWidget):
         layout.setContentsMargins(theme_module.SPACE["sm"], theme_module.SPACE["xs"],
                                   theme_module.SPACE["sm"], theme_module.SPACE["xs"])
         layout.setSpacing(0)
-        heading = QLabel(title)
-        heading.setObjectName("hint")
-        layout.addWidget(heading)
-        for text, name in ((source, "contextSource"), (target or "—", "contextTarget")):
-            label = style_module.ElideLabel(text)
-            label.setObjectName(name)
-            layout.addWidget(label)
+        self.heading = QLabel(title)
+        self.heading.setObjectName("hint")
+        layout.addWidget(self.heading)
+        self.source_label = style_module.ElideLabel(source)
+        self.source_label.setObjectName("contextSource")
+        layout.addWidget(self.source_label)
+        self.target_label = style_module.ElideLabel(target or "—")
+        self.target_label.setObjectName("contextTarget")
+        layout.addWidget(self.target_label)
+        self.index: int | None = None
+        self._text = f"{title}\n{source}\n{target}"
+
+    def set_content(self, title: str, source: str, target: str) -> None:
+        if self.heading.text() != title:
+            self.heading.setText(title)
+        self.source_label.setText(source)   # ElideLabel 对相同文字是 no-op
+        self.target_label.setText(target or "—")
         self._text = f"{title}\n{source}\n{target}"
 
     def text(self) -> str:
@@ -439,29 +553,42 @@ class ContextView(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(theme_module.SPACE["xs"])
         self.rows: dict[str, _ContextRow] = {}
-        self._key = None
+        # 固定两行（上一段 / 下一段）：没有邻居时隐藏，不拆控件。
+        self._pool: dict[str, _ContextRow] = {}
+        for key in ("previous", "next"):
+            row = _ContextRow()
+            row.clicked.connect(lambda _checked=False, k=key: self._jump(k))
+            row.setVisible(False)
+            self._layout.addWidget(row)
+            self._pool[key] = row
+        self._hint = _wrapped(i18n.tr('没有相邻段落。'), "hint")
+        self._hint.setVisible(False)
+        self._layout.addWidget(self._hint)
+
+    def _jump(self, key: str) -> None:
+        row = self._pool.get(key)
+        if row is not None and row.index is not None:
+            self.jumpRequested.emit(row.index)
 
     def set_context(self, context: dict) -> None:
-        # 轮询每秒都会用同样的前后文再调一次：没变就不重建（重建会让检查器重排、整窗重绘）。
-        key = repr({k: (v.get("index"), v.get("source"), v.get("target"))
-                    for k, v in (context or {}).items()
-                    if k in ("previous", "next") and isinstance(v, dict)})
-        if key == self._key:
-            return
-        self._key = key
-        _clear(self._layout)
-        self.rows = {}
+        context = context if isinstance(context, dict) else {}
         for key, label in (("previous", i18n.tr('上一段')), ("next", i18n.tr('下一段'))):
-            item = (context or {}).get(key)
-            if not item:
+            item = context.get(key)
+            row = self._pool[key]
+            if not isinstance(item, dict) or not item:
+                row.setVisible(False)
+                row.index = None
+                self.rows.pop(key, None)
                 continue
-            row = _ContextRow(f"{label} #{item['index'] + 1}", item["source"], item["target"])
-            row.setToolTip(i18n.tr('跳到第 {v0} 段', v0=item["index"] + 1))
-            row.clicked.connect(lambda index=item["index"]: self.jumpRequested.emit(index))
-            self._layout.addWidget(row)
+            row.index = item["index"]
+            row.set_content(f"{label} #{item['index'] + 1}", item["source"], item["target"])
+            tooltip = i18n.tr('跳到第 {v0} 段', v0=item["index"] + 1)
+            if row.toolTip() != tooltip:
+                row.setToolTip(tooltip)
+            row.setVisible(True)
             self.rows[key] = row
-        if not self.rows:
-            self._layout.addWidget(_wrapped(i18n.tr('没有相邻段落。'), "hint"))
+        self._hint.setText(i18n.tr('没有相邻段落。'))
+        self._hint.setVisible(not self.rows)
 
 
 class AskAgentBox(QWidget):
