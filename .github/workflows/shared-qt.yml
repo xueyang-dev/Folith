@@ -20,7 +20,10 @@ jobs:
   qt-platforms:
     name: Shared Qt (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The selftest step starts late (+1102 s on Windows in run 48972958583);
+    # with its 180 s child budget, 120 s probe and 20 s kill grace, a 20-minute
+    # job could cancel the step before the driver times out.  Keep headroom.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -111,14 +114,14 @@ jobs:
       # otherwise uses the source entry; one round is enough to catch a missing
       # flag or a broken driver.  The nightly release job runs the multi-round
       # stress on the actual frozen artifact.
-      # #900: this step starts ~885 s into the 20-minute job on Windows, so the
-      # child budget (150 s) + probe (120 s) + kill grace (20 s) must fit in the
-      # ~315 s left; otherwise GitHub cancels the job before the driver can
-      # kill the child and split the logs.
+      # #900: the step started at +1102 s on Windows in run 48972958583, so
+      # the 20-minute job had only ~98 s left.  The child budget (180 s) +
+      # probe (120 s) + kill grace (20 s) need the 30-minute job above, or
+      # GitHub could cancel the step before the driver kills/splits.
       - name: Discover and smoke the repeatable selftest entry
         run: >-
           python scripts/qt_selftest_rounds_ci.py --rounds 1
-          --timeout-seconds 150
+          --timeout-seconds 180
           --out ${{ runner.temp }}/selftest-rounds
       - name: Upload selftest round diagnostics
         if: failure()

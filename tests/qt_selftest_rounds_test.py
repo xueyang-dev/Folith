@@ -528,9 +528,9 @@ def test_windowed_child_progress_file_still_produces_round_logs(
 def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
     """#900 r2 B2: probe + pre-step + child budget + kill grace < job timeout.
 
-    Pre-step budgets are the measured worst cases from the runs cited in the r1
-    review: frozen-rounds Windows 336 s / macOS 207 s; the shared-qt rounds step
-    starts ~885 s into its 20-minute job.
+    Pre-step budgets are measured worst cases: frozen-rounds Windows 336 s /
+    macOS 207 s; the shared-qt rounds step started at +1102 s on Windows in run
+    48972958583, so its job was raised to 30 minutes.
     """
     import re
 
@@ -560,10 +560,11 @@ def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
               ).read_text(encoding="utf-8")
     job_minutes = int(re.search(r"timeout-minutes:\s*(\d+)",
                                shared).group(1))
-    assert job_minutes == 20
-    assert "--timeout-seconds 150" in shared
-    # The Windows step starts ~885 s into the 1200 s job.
-    total = 900 + driver.PROBE_TIMEOUT_S + 150 + driver.KILL_BUDGET_S
+    assert job_minutes == 30
+    assert "--timeout-seconds 180" in shared
+    # The Windows step started at +1102 s in run 48972958583; budget a full
+    # 20-minute pre-step so a slow dependency/test phase cannot invalidate it.
+    total = 1200 + driver.PROBE_TIMEOUT_S + 180 + driver.KILL_BUDGET_S
     assert total < job_minutes * 60, (total, job_minutes * 60)
 
 
