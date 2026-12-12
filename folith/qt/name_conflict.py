@@ -1,8 +1,9 @@
 """同一个专名在不同段译法不一：选一个统一，或保持原样——抽屉与审校页共用这一个部件。
 
-每种观察到的译法一个单选项（「统一为「X」（改 N 段）」，下面是可点的段号），再加
-「其他：[输入框]」与「保持原样（各自符合语境）」，一个「确认」按钮；选中统一类选项时
-显示改动预览（逐段前后对照）。
+每种观察到的译法一个单选项（「统一为「X」（将改 N 段）」，下面单独列出
+「已出现在第 … 段」的可点段号），再加「其他：[输入框]」与
+「保持原样（各自符合语境）」，一个「确认」按钮；选中统一类选项时显示改动预览
+（逐段前后对照）。
 
 只做展示与发信号：``previewRequested`` / ``repairRequested`` / ``acceptRequested``
 沿用原来抽屉的信号与适配器路径，写状态的仍是窗口层调用的适配器。
@@ -50,11 +51,14 @@ def variant_groups(item: dict) -> list[dict]:
     for target, indexes in sorted(by_variant.items(), key=lambda pair: -len(pair[1])):
         if not target:
             continue
-        changes = sum(
-            1 for row in rows
+        relevant = [
+            row for row in rows
             if any(str(v).strip().casefold() != target.casefold()
-                   for v in row.get("variants") or []))
-        groups.append({"target": target, "indexes": indexes, "changes": changes})
+                   for v in row.get("variants") or [])]
+        changes = sum(1 for row in relevant if not row.get("readonly"))
+        locked = sum(1 for row in relevant if row.get("readonly"))
+        groups.append({"target": target, "indexes": indexes, "changes": changes,
+                       "locked": locked})
     return groups
 
 
@@ -66,7 +70,7 @@ def segment_links(indexes: list[int]) -> str:
     links = "、".join(f"<a href='seg:{index}'>{index + 1}</a>" for index in shown)
     more = i18n.tr(' 等 {v0} 处', v0=len(indexes)) if len(indexes) > 8 else ""
     where = _escape(i18n.tr('第 {v0} 段', v0="\x00")).replace("\x00", links)
-    return where + _escape(more)
+    return i18n.tr('已出现在{v0}', v0=where + _escape(more))
 
 
 class NameConflictWidget(QWidget):
@@ -174,19 +178,30 @@ class NameConflictWidget(QWidget):
         self.group.blockSignals(False)
         self._selection_changed(wanted, True)
 
+    @staticmethod
+    def _option_text(option: dict) -> str:
+        kind = option["kind"]
+        if kind == VARIANT:
+            text = i18n.tr('统一为「{v0}」（将改 {v1} 段）',
+                           v0=option["target"], v1=option["changes"])
+            if option.get("locked"):
+                text += " " + i18n.tr('另有 {v0} 个锁定段会跳过。',
+                                      v0=option["locked"])
+            return text
+        if kind == CUSTOM:
+            return i18n.tr('其他：')
+        return i18n.tr('保持原样（各自符合语境）')
+
     def _build_row(self, position: int, option: dict) -> QWidget:
         kind = option["kind"]
         row = QWidget()
         layout = QVBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        if kind == VARIANT:
-            text = i18n.tr('统一为「{v0}」（改 {v1} 段）', v0=option["target"], v1=option["changes"])
-        elif kind == CUSTOM:
-            text = i18n.tr('其他：')
-        else:
-            text = i18n.tr('保持原样（各自符合语境）')
+        text = self._option_text(option)
         radio = style_module.RadioButton(text)
+        if kind == VARIANT and not option.get("changes") and option.get("locked"):
+            radio.setEnabled(False)
         self.group.addButton(radio, position)
         if kind == CUSTOM:
             # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
@@ -290,6 +305,7 @@ class NameConflictWidget(QWidget):
                 and preview:
             return
         self._preview = list(preview or [])
+        self._sync_preview_count()
         tokens = theme_module.tokens(style_module.current_theme())
         rows = []
         for change in self._preview:
@@ -298,13 +314,37 @@ class NameConflictWidget(QWidget):
                 f"<br><span style='color:{tokens['danger']}'>− {_escape(change.get('before'))}</span>"
                 f"<br><span style='color:{tokens['success']}'>+ {_escape(change.get('after'))}</span></p>")
         self.preview_view.setHtml("".join(rows))
-        self.preview_hint.setText(
-            i18n.tr('将修改 {v0} 段；确认后记录人工译名，并使受影响段落的审校和标注失效。',
-                    v0=len(self._preview)) if self._preview else "")
+        editable = sum(1 for change in self._preview
+                       if not change.get("readonly"))
+        locked = len(self._preview) - editable
+        hint = (i18n.tr(
+            '将修改 {v0} 段；确认后记录人工译名，并使受影响段落的审校和标注失效。',
+            v0=editable) if self._preview else "")
+        if hint and locked:
+            hint += " " + i18n.tr('另有 {v0} 个锁定段会跳过。', v0=locked)
+        self.preview_hint.setText(hint)
         self.preview_hint.setVisible(bool(self.preview_hint.text()))
         self.preview_view.setVisible(bool(self._preview))
         self._fit_preview()
         self._sync_confirm()
+
+    def _sync_preview_count(self) -> None:
+        """The loaded preview is the exact change count; use it on the option."""
+        if self._requested is None:
+            return
+        target = str(self._requested[1] or "")
+        editable = sum(1 for change in self._preview if not change.get("readonly"))
+        locked = len(self._preview) - editable
+        for position, option in enumerate(self._options):
+            if option.get("kind") != VARIANT or option.get("target") != target:
+                continue
+            option["changes"] = editable
+            option["locked"] = locked
+            button = self.group.button(position)
+            if button is not None:
+                button.setText(self._option_text(option))
+                button.setEnabled(bool(editable) or not locked)
+            return
 
     def _preview_document_height(self) -> int:
         """The height this preview needs at its current viewport width."""
@@ -342,7 +382,7 @@ class NameConflictWidget(QWidget):
         if kind == KEEP:
             ready = bool(self.source())
         else:
-            ready = bool(self._preview)
+            ready = any(not change.get("readonly") for change in self._preview)
         self.confirm_button.setEnabled(ready and not self._busy)
 
     def set_busy(self, busy: bool) -> None:

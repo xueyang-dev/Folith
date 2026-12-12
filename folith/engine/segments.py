@@ -18,6 +18,16 @@ from folith.engine._link import core as _c
 from folith.storage.atomic_file import replace_file
 
 
+def _clear_entity_exceptions_after_edit(state, indexes, actor):
+    """Entity exceptions are positional; a text/structure edit invalidates them."""
+    from folith import entity_exceptions
+    entity_exceptions.clear_segments(state, indexes)
+    # Even when there was no stored exception, an edit can reopen a resolved
+    # card (the live queue is the authority); always refresh.
+    from folith.engine.glossary_ops import refresh_entity_consistency
+    refresh_entity_consistency(state, actor=actor)
+
+
 def _reconcile_translation_failures(state):
     """Keep failure history while recording recovery proved by current pairs."""
     pairs = state.get("pairs") or []
@@ -2377,6 +2387,8 @@ def mutate_translation_segments(
     })
     state["segment_structure_history"] = history[-50:]
 
+    _clear_entity_exceptions_after_edit(
+        state, ({index} if operation == "source_edit" else None), actor)
     # 结构操作会成片清掉 `reviewed`（或把它留给恢复的那一段），计数必须跟着重算，
     # 否则报告模板里的 "已审校段落" 与段落本身脱节。
     _recount_reviewed_segments(state)
@@ -2533,6 +2545,7 @@ def undo_translation_segment_structure(job_id, *, actor="user"):
     undo_log.append({**record, "undone_at": _finalization.now_iso(),
                      "undone_by": actor})
     state["segment_structure_undo_log"] = undo_log[-20:]
+    _clear_entity_exceptions_after_edit(state, None, actor)
     # 恢复的段落失去了 `reviewed`，计数必须跟着降下来。
     _recount_reviewed_segments(state)
 
@@ -2592,6 +2605,7 @@ def restore_translation_edit(job_id, index, actor="user"):
             pair[key] = value
         else:
             pair.pop(key, None)
+    _clear_entity_exceptions_after_edit(state, {index}, actor)
     _c._recount_reviewed_segments(state)
 
     _c._mark_translation_truth_changed(

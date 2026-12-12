@@ -8405,7 +8405,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         (item.get("type"), item.get("segment_index"), item.get("source"))
         for item in findings_all
     }
-    for conflict in registry.consistency_findings(pairs, state.get("concept_decisions")):
+    for conflict in entity_consistency_queue(state):
         key = (conflict.get("type"), conflict.get("segment_index"),
                conflict.get("source"))
         if key not in existing_entity_conflicts:
@@ -15213,16 +15213,14 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
             raise ValueError("译文已变化，请重新查看修改预览")
         registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
         record = registry._find(source_form)
+        reviewed = registry.reviewed_indexes(record, state.get("pairs") or [])
         record["accepted_variants"] = []
         registry.lock(source_form, consistency.spelling(target), entity_type=record["entity_type"])
         state["entity_registry"] = registry.to_list()
         skipped_indexes = {change["index"] for change in current
                            if state["pairs"][change["index"]].get("readonly")}
         if skipped_indexes:
-            # Concept decisions can suppress the ordinary consistency queue. Do
-            # not claim this repair succeeded unless every skipped occurrence
-            # remains visible as a conflict after the editable changes. Check
-            # before the truth-change helper touches annotation sidecars.
+            # Skipped read-only rows must stay visible as conflicts (#522).
             simulated = copy.deepcopy(state)
             for change in current:
                 if change["index"] not in skipped_indexes:
@@ -15258,7 +15256,9 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
                 actor=actor, action="entity_consistency_repair")
         else:
             _invalidate_final_delivery_state(state)
-        _refresh_entity_consistency(state, actor=actor)
+        _refresh_entity_consistency(state, actor=actor, unified=source_form,
+                                    unified_reviewed=reviewed,
+                                    unified_skipped=skipped_indexes)
         _recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
         save_job_state(job_id, state)
         return state, indexes, skipped
