@@ -1,5 +1,7 @@
 """Sentence-sized CAT segmentation regression tests."""
 
+import pytest
+
 import core
 from folith import segmentation, state_migration
 
@@ -225,6 +227,58 @@ def test_german_ordinal_periods_stay_inside_their_noun_phrase():
         "Das 21. Jahrhundert begann mit einem Knall.",
         "Im 18. Jahrhundert.",
     ]
+
+
+def test_german_sentence_final_small_number_before_a_noun_still_splits():
+    """A real sentence-final ``2.`` before a capitalized noun is not an ordinal."""
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Die Sitzung dauerte 2. Brot war alle.",
+         "Die Sitzung dauerte 2. Niemand ging."],
+        mode="sentence", source_lang="Deutsch")
+    assert segments == [
+        "Die Sitzung dauerte 2.",
+        "Brot war alle.",
+        "Die Sitzung dauerte 2.",
+        "Niemand ging.",
+    ]
+
+
+@pytest.mark.parametrize("language", [
+    "de-DE", "de_DE", "German (Germany)", "Deutsch (Deutschland)",
+])
+def test_language_tag_variants_keep_the_ordinal_rule(language):
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Er belegte 3. Platz für die Mannschaft.",
+         "Sie erreichte 7. Stelle bei der Meisterschaft."],
+        mode="sentence", source_lang=language)
+    assert segments == [
+        "Er belegte 3. Platz für die Mannschaft.",
+        "Sie erreichte 7. Stelle bei der Meisterschaft.",
+    ]
+
+
+def test_vgl_abbreviation_does_not_split_before_an_ordinal():
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Vgl. 3. Auflage. Danach folgt der Text."],
+        mode="sentence", source_lang="Deutsch")
+    assert segments == [
+        "Vgl. 3. Auflage.",
+        "Danach folgt der Text.",
+    ]
+
+
+def test_ocr_space_before_ordinal_period_is_kept():
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Am 3 . Mai 1990 begann alles."],
+        mode="sentence", source_lang="Deutsch")
+    assert segments == ["Am 3 . Mai 1990 begann alles."]
+
+
+def test_ocr_space_does_not_hide_an_english_sentence_end():
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["He scored 3 . The crowd cheered."],
+        mode="sentence", source_lang="English")
+    assert segments == ["He scored 3 .", "The crowd cheered."]
 
 
 def test_english_sentence_final_numbers_still_end_the_sentence():

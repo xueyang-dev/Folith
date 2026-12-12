@@ -42,7 +42,7 @@ _ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "asap", "approx", "dept", "dr", "e.g", "etc", "fig", "i.e", "inc", "jan",
     "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
     "nov", "dec", "jr", "misc", "mr", "mrs", "ms", "prof", "sr", "st",
-    "vs", "no", "pvt", "co", "corp", "bros", "ibid", "u.s", "u.k",
+    "vs", "no", "pvt", "co", "corp", "bros", "ibid", "u.s", "u.k", "vgl",
 }
 _NON_TERMINAL_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "approx", "dept", "dr", "e.g", "fig", "i.e", "inc", "jan", "feb", "mar",
@@ -50,7 +50,7 @@ _NON_TERMINAL_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "misc", "mr", "mrs", "ms", "prof", "sr", "st", "vs", "no",
     # 公司名中段：``Replika Press Pvt. Ltd.`` / ``Smith & Co. Ltd.`` 后面跟的大写
     # 是公司名的下半截，不是新句子。
-    "pvt", "co", "corp", "bros",
+    "pvt", "co", "corp", "bros", "vgl",
 }
 _CLOSING_CHARS = set('"\'”’»)]}】》」』〉〕）］〗〙〛')
 # Arabic ``؟`` and Urdu ``۔`` are sentence terminals; the Arabic comma ``،``
@@ -98,19 +98,30 @@ _DOT_ORDINAL_CONTEXT_WORDS = frozenset({
     "im", "vom", "zum", "zur", "seit", "ab", "bis", "nach", "vor",
     "mitte", "ende", "anfang", "jahr", "jahre", "jahren",
 })
-# 已知语言放宽后仍要保留真正的句末：数字后若紧跟这些德文句首虚词，说明它更
-# 可能是「... dauerte 2. Die Leute gingen.」而不是序数名词短语。
-_DOT_ORDINAL_SENTENCE_STARTERS = frozenset({
-    "der", "die", "das", "den", "dem", "des", "er", "sie", "es", "wir",
-    "ihr", "ich", "danach", "dann", "aber", "doch", "jedoch", "deshalb",
-    "denn", "nun", "jetzt", "später", "heute", "gestern", "morgen",
-})
 _DOT_ORDINAL_FOLLOWING_WORDS = frozenset({
     "jahrhundert", "jahrhunderts", "jahrtausend", "jahrtausends",
     "jahrzehnt", "jahrzehnts", "jahr", "jahres", "jahre", "jahren",
     "weltkrieg", "weltkriegs",
     "januar", "februar", "märz", "april", "mai", "juni", "juli",
     "august", "september", "oktober", "november", "dezember",
+    # Common German ordinal nouns.  A capitalized noun outside this list is
+    # treated as a new sentence (``2. Brot war alle.``), not as an ordinal.
+    "platz", "plätze", "stelle", "stellen", "rang", "position",
+    "stock", "stockwerk", "stockwerke", "preis", "preise",
+    "runde", "runden", "sitzung", "sitzungen", "tag", "tage", "tagen",
+    "woche", "wochen", "monat", "monate", "monaten", "mal",
+    "auflage", "auflagen", "kapitel", "kapiteln", "band", "bände", "bänden",
+    "jahrgang", "jahrgänge", "teil", "teile", "teilen",
+    "abschnitt", "abschnitte", "klasse", "klassen", "stufe", "stufen",
+    "artikel", "artikels", "paragraph", "paragraphen",
+    "punkt", "punkte", "satz", "sätze", "absatz", "absätze",
+    "these", "thesen", "frage", "fragen", "problem", "probleme",
+    "beispiel", "beispiele", "fall", "fälle",
+    "person", "personen", "kind", "kinder", "familie", "familien",
+    "gruppe", "gruppen", "reihe", "reihen", "folge", "folgen",
+    "werk", "werke", "ausgabe", "ausgaben", "lieferung", "lieferungen",
+    "heft", "hefte", "nummer", "nummern", "nr",
+    "generation", "generationen", "version", "versionen", "seite", "seiten",
 })
 _OPENING_PAIRS = {"‘": "’", "“": "”", "«": "»", "「": "」", "『": "』"}
 
@@ -207,11 +218,22 @@ def _token_before(text: str, index: int) -> str:
 
 
 def _word_before_number(text: str, index: int) -> str:
-    """Return the word before the digit run ending at ``index`` (casefolded)."""
+    """Return the word before the digit run ending at ``index`` (casefolded).
+
+    OCR sometimes puts a space between the digits and the period (``3 . Mai``);
+    skip that space before looking for the digit run.  The prefix is bounded so
+    a paragraph with thousands of numbered lines does not scan O(n²).
+    """
     end = index
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    digit_end = end
     while end > 0 and text[end - 1].isdigit():
         end -= 1
-    match = re.search(r"([^\W\d_]+)$", text[:end].rstrip())
+    if end == digit_end:
+        return ""
+    prefix = text[max(0, end - 64):end].rstrip()
+    match = re.search(r"([^\W\d_]+)$", prefix)
     return match.group(1).casefold() if match else ""
 
 
@@ -220,8 +242,19 @@ def _word_after(text: str, index: int) -> str:
     pos = index + 1
     while pos < len(text) and text[pos].isspace():
         pos += 1
-    match = re.match(r"[^\W\d_](?:[^\W\d_]|['’\-])*", text[pos:])
+    match = re.match(r"[^\W\d_](?:[^\W\d_]|['’\-])*", text[pos:pos + 80])
     return match.group(0) if match else ""
+
+
+def _dot_ordinal_language(language: Any) -> bool:
+    """Normalize ``de-DE`` / ``de_DE`` / ``German (Germany)`` etc."""
+    key = str(language or "").strip().casefold().replace("_", "-")
+    if not key:
+        return False
+    if key in _DOT_ORDINAL_LANGUAGES:
+        return True
+    token = re.split(r"[\s()\-]+", key, maxsplit=1)[0]
+    return token in _DOT_ORDINAL_LANGUAGES
 
 
 def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
@@ -230,10 +263,13 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
     Only 1–2 digit numbers are considered: three/four digit tokens are much
     more likely to be years (``in 2021.``), which must keep their boundary.
     """
-    start = index
+    end = index
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    start = end
     while start > 0 and text[start - 1].isdigit():
         start -= 1
-    digits = text[start:index]
+    digits = text[start:end]
     if not digits or len(digits) > _DOT_ORDINAL_MAX_DIGITS:
         return False
     if index + 1 >= len(text) or not text[index + 1].isspace():
@@ -241,10 +277,19 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
     next_word = _word_after(text, index)
     if not next_word:
         return False
-    if str(language or "").strip().casefold() in _DOT_ORDINAL_LANGUAGES:
-        return next_word.casefold() not in _DOT_ORDINAL_SENTENCE_STARTERS
-    return (_word_before_number(text, index) in _DOT_ORDINAL_CONTEXT_WORDS
-            or next_word.casefold() in _DOT_ORDINAL_FOLLOWING_WORDS)
+    folded = next_word.casefold()
+    # A known ordinal noun is a safe collocation for any language.  A
+    # lowercase continuation is ordinal in languages that write ordinals this
+    # way (``3. beste``); a capitalized *unknown* noun is usually a new
+    # sentence (``2. Brot war alle.``).
+    if folded in _DOT_ORDINAL_FOLLOWING_WORDS:
+        return True
+    known_language = _dot_ordinal_language(language)
+    if known_language and next_word[:1].islower():
+        return True
+    if known_language:
+        return False
+    return _word_before_number(text, index) in _DOT_ORDINAL_CONTEXT_WORDS
 
 
 def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
