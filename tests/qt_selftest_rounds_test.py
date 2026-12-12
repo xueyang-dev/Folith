@@ -468,8 +468,6 @@ def test_split_round_logs_uses_the_progress_file_when_stdout_is_empty(tmp_path):
 def test_windowed_child_progress_file_still_produces_round_logs(
         tmp_path, monkeypatch):
     """End-to-end B1: the child writes progress only; rounds.log stays empty."""
-    import subprocess
-
     from scripts import qt_selftest_rounds_ci as driver
 
     out = tmp_path / "out"
