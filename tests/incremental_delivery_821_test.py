@@ -205,6 +205,16 @@ def test_incremental_reconciliation_matches_full_after_random_edits():
             (full_state.get("delivery_validation") or {}).get("blocking")
 
 
+def test_derived_cache_does_not_change_frozen_state_identity():
+    from folith import snapshots
+
+    state = _state(10)
+    before = snapshots.state_identity(state)
+    inc.validate_delivery_translation_state_incremental(state, [0])
+    assert inc.CACHE_KEY in state
+    assert snapshots.state_identity(state) == before
+
+
 def test_save_translation_edit_uses_incremental_cache_and_keeps_gate_equivalent(tmp_path):
     old_output = core.OUTPUT_DIR
     core.OUTPUT_DIR = tmp_path

@@ -241,9 +241,10 @@ def _entity_involvement(
                 recorded.add(index)
         for observation in record.get("observations") or []:
             if isinstance(observation, dict):
-                index = observation.get("segment_id")
-                if isinstance(index, int) and not isinstance(index, bool):
-                    recorded.add(index)
+                for key in ("segment_id", "segment_index"):
+                    index = observation.get(key)
+                    if isinstance(index, int) and not isinstance(index, bool):
+                        recorded.add(index)
         first = record.get("first_seen_segment")
         if isinstance(first, int) and not isinstance(first, bool):
             recorded.add(first)
