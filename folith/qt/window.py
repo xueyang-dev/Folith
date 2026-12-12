@@ -1189,8 +1189,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._later(0, lambda: self._fly_back(returning, origin))
 
     def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        generation = self._home_generation
+        generation = self._home_generation = getattr(self, "_home_generation", 0) + 1
+        self.home.begin_loading()
 
         def read():
             return adapter.list_jobs(), adapter.project_options()
@@ -1581,11 +1581,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
     #: grid takes long enough on the UI thread for the window to look frozen.
     LOADING_SEGMENTS = 300
 
-    def _show_loading(self, message: str, *, paint_now: bool = False) -> None:
+    def _show_loading(self, message: str, *, paint_now: bool = False, skeleton: str = "") -> None:
         overlay = getattr(self, "_loading_overlay", None)
         if overlay is None:
             overlay = self._loading_overlay = components.LoadingOverlay(self.stack)
-        overlay.present(message, paint_now=paint_now)
+        overlay.present(message, paint_now=paint_now, skeleton=skeleton)
 
     def _hide_loading(self) -> None:
         overlay = getattr(self, "_loading_overlay", None)
@@ -1612,7 +1612,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._opening_job_id = job_id
         self.workbench.setEnabled(False)
         self._sync_menu_state()
-        self._show_loading(i18n.tr('正在打开任务…'))
+        self._show_loading(i18n.tr('正在打开任务…'), skeleton="workbench")
         timing = _PhaseLog(self._log, "open_job", job_id)
         config = dataclasses.replace(self.config)
 

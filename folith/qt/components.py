@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import math
 import sys
+import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF,
+                            QSize, Qt, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QKeySequence, QLinearGradient,
                            QIcon, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout,
@@ -1965,6 +1967,249 @@ PROGRESS_TONES = {
 }
 
 
+# --------------------------------------------------------------------------
+# Skeleton loading (issue #516)
+# --------------------------------------------------------------------------
+#: 页面骨架布局：每行 ``(行高, ((宽度占比, 圆角), ...))``，宽度占比相对内容宽度。
+#: 页面只描述自己的骨架，不各自实现绘制、断点、主题与减少动态效果。
+SkeletonSpec = tuple[tuple[int, tuple[tuple[float, int], ...]], ...]
+
+#: 任务库首次加载：筛选条 + 五张任务卡的占位块，尺寸贴近真实卡片/表格行。
+HOME_LIST_SKELETON: SkeletonSpec = (
+    (30, ((0.28, 6), (0.12, 6))),
+    (72, ((0.58, 8), (0.14, 8), (0.10, 8))),
+    (72, ((0.52, 8), (0.16, 8), (0.10, 8))),
+    (72, ((0.61, 8), (0.12, 8), (0.09, 8))),
+    (72, ((0.48, 8), (0.18, 8), (0.11, 8))),
+    (72, ((0.56, 8), (0.13, 8), (0.10, 8))),
+)
+
+#: 工作台首次加载：顶栏 + 步骤条 + 双语段行 + 右栏的近似占位。
+WORKBENCH_SKELETON: SkeletonSpec = (
+    (34, ((0.20, 6), (0.09, 6), (0.07, 6))),
+    (40, ((1.0, 10),)),
+    (26, ((0.40, 5), (0.34, 5))),
+    (30, ((0.40, 5), (0.34, 5))),
+    (30, ((0.42, 5), (0.32, 5))),
+    (30, ((0.39, 5), (0.35, 5))),
+    (30, ((0.41, 5), (0.33, 5))),
+    (30, ((0.38, 5), (0.36, 5))),
+    (30, ((0.40, 5), (0.34, 5))),
+)
+
+SKELETON_SPECS = {"home-list": HOME_LIST_SKELETON, "workbench": WORKBENCH_SKELETON}
+
+#: 占位块颜色：中性语义 token，日间/夜间各自成立；不写死灰色。
+_SKELETON_TOKEN = "border-subtle"
+
+
+class SkeletonView(QWidget):
+    """Neutral placeholder blocks for a page whose data is still loading.
+
+    ``spec`` describes the page's real layout; the painting, breathing and
+    reduced-motion behaviour live here once.  Breathing is a slow 0.55 <-> 1.0
+    opacity pulse (1.2 s, ease-in-out); there is no shimmer sweep.  With
+    ``motion.reduced()`` the blocks are static.
+    """
+
+    SHOW_DELAY_MS = 150
+    MIN_VISIBLE_MS = 300
+    FADE_MS = 200
+
+    def __init__(self, spec: SkeletonSpec, parent: QWidget | None = None,
+                 *, accessible_name: str = "",
+                 accessible_description: str = "") -> None:
+        super().__init__(parent)
+        self._spec = tuple(spec)
+        self._pulse = 1.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # The skeleton is one painted widget (no child placeholder widgets).
+        # Give screen readers the page's loading sentence instead of an
+        # unnamed blank widget; the page supplies the already-translated text.
+        if accessible_name:
+            self.setAccessibleName(str(accessible_name))
+        if accessible_description:
+            self.setAccessibleDescription(str(accessible_description))
+        self._breath = QVariantAnimation(self)
+        self._breath.setDuration(1200)
+        self._breath.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._breath.setKeyValueAt(0.0, 0.55)
+        self._breath.setKeyValueAt(0.5, 1.0)
+        self._breath.setKeyValueAt(1.0, 0.55)
+        self._breath.setLoopCount(-1)
+        self._breath.valueChanged.connect(self._set_pulse)
+
+    def _set_pulse(self, value) -> None:
+        self._pulse = float(value)
+        self.update()
+
+    def block_colour(self) -> QColor:
+        """Current placeholder colour, read from the active theme's tokens."""
+        return theme_module.qcolor(_tokens()[_SKELETON_TOKEN])
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
+        if not self._spec:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setOpacity(max(0.0, min(1.0, self._pulse)))
+        colour = self.block_colour()
+        painter.setBrush(colour)
+        painter.setPen(Qt.PenStyle.NoPen)
+        pad = theme_module.SPACE["lg"]
+        gap = theme_module.SPACE["md"]
+        available = max(0, self.width() - 2 * pad)
+        y = pad
+        for row_height, blocks in self._spec:
+            x = float(pad)
+            for fraction, radius in blocks:
+                width = max(2.0, available * float(fraction))
+                painter.drawRoundedRect(QRectF(x, float(y), width,
+                                               float(row_height)), float(radius),
+                                        float(radius))
+                x += width + gap
+            y += row_height + gap
+            if y > self.height():
+                break
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        if motion.reduced():
+            self._breath.stop()
+            self._pulse = 1.0
+            self.update()
+        else:
+            self._breath.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._breath.stop()
+        super().hideEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        # Theme switch while the skeleton is static: repaint with the new tokens.
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self.update()
+        super().changeEvent(event)
+
+
+class _SkeletonGhost(QWidget):
+    """A fading snapshot of the skeleton, so the content underneath is revealed
+    without keeping the loading widget visible (tests assert the overlay hides)."""
+
+    def __init__(self, parent: QWidget, pixmap: QPixmap, rect: QRect) -> None:
+        super().__init__(parent)
+        self._pixmap = pixmap
+        self._opacity = 1.0
+        self.setGeometry(rect)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._fade = QVariantAnimation(self)
+        self._fade.setDuration(SkeletonView.FADE_MS)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade.valueChanged.connect(self._set_opacity)
+        self._fade.finished.connect(self.deleteLater)
+
+    def _set_opacity(self, value) -> None:
+        self._opacity = float(value)
+        self.update()
+
+    def start(self) -> None:
+        self.show()
+        self.raise_()
+        if motion.reduced():
+            self.hide()
+            self.deleteLater()
+            return
+        self._fade.start()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
+        painter = QPainter(self)
+        painter.setOpacity(max(0.0, min(1.0, self._opacity)))
+        painter.drawPixmap(0, 0, self._pixmap)
+
+
+class SkeletonPanel(QObject):
+    """Page-level loading state: delay before showing, minimum visible time,
+    then a short cross-fade to the content.
+
+    Pages call :meth:`begin` when a read starts and :meth:`finish` after the
+    data has been applied.  Loads shorter than ``SHOW_DELAY_MS`` never flash a
+    skeleton; once shown, it stays at least ``MIN_VISIBLE_MS``.  A reduced
+    motion preference switches without the fade (and without breathing).
+    All timers run on the GUI thread but do no data work.
+    """
+
+    SHOW_DELAY_MS = SkeletonView.SHOW_DELAY_MS
+    MIN_VISIBLE_MS = SkeletonView.MIN_VISIBLE_MS
+    FADE_MS = SkeletonView.FADE_MS
+
+    def __init__(self, host: QWidget, spec: SkeletonSpec,
+                 parent: QObject | None = None, *, accessible_name: str = "",
+                 accessible_description: str = "") -> None:
+        super().__init__(parent or host)
+        self._host = host
+        self._view = SkeletonView(
+            spec, host, accessible_name=accessible_name,
+            accessible_description=accessible_description)
+        self._view.hide()
+        host.installEventFilter(self)
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.timeout.connect(self._show)
+        self._shown_at = 0.0
+        self._generation = 0
+        self._ghost: _SkeletonGhost | None = None
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if watched is self._host and event.type() == QEvent.Type.Resize                 and self._view.isVisible():
+            self._view.setGeometry(self._host.rect())
+        return False
+
+    def visible(self) -> bool:
+        return self._view.isVisible()
+
+    def begin(self) -> None:
+        """A read started. Show the skeleton only if it outlives the delay."""
+        self._generation += 1
+        if self._view.isVisible():
+            return
+        self._delay.start(self.SHOW_DELAY_MS)
+
+    def finish(self) -> None:
+        """Data has been applied: fade out respecting the minimum visible time."""
+        self._delay.stop()
+        if not self._view.isVisible():
+            return
+        elapsed_ms = (time.monotonic() - self._shown_at) * 1000
+        remaining = max(0, int(self.MIN_VISIBLE_MS - elapsed_ms))
+        generation = self._generation
+        QTimer.singleShot(remaining, self, lambda: self._hide(generation))
+
+    def _show(self) -> None:
+        if self._view.isVisible():
+            return
+        self._view.setGeometry(self._host.rect())
+        self._view.raise_()
+        self._view.show()
+        self._shown_at = time.monotonic()
+
+    def _hide(self, generation: int) -> None:
+        if generation != self._generation or not self._view.isVisible():
+            return
+        if motion.reduced():
+            self._view.hide()
+            return
+        pixmap = self._view.grab()
+        rect = self._view.geometry()
+        self._view.hide()
+        self._ghost = _SkeletonGhost(self._host, pixmap, rect)
+        self._ghost.start()
+
+
 class LoadingOverlay(QWidget):
     """Covers a page during background loading, with actual phase progress.
 
@@ -1977,9 +2222,11 @@ class LoadingOverlay(QWidget):
         self.setObjectName("loadingOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.hide()
-        column = QVBoxLayout(self)
+        self._column = column = QVBoxLayout(self)
         column.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.setSpacing(theme_module.SPACE["sm"])
+        self._skeleton: SkeletonView | None = None
+        self._skeleton_name = ""
         self._icon = icons.IconLabel("clock", 22, "accent")
         self._label = QLabel("")
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1990,7 +2237,8 @@ class LoadingOverlay(QWidget):
         column.addWidget(self._label, 0, Qt.AlignmentFlag.AlignHCenter)
         column.addWidget(self._track, 0, Qt.AlignmentFlag.AlignHCenter)
 
-    def present(self, message: str, *, paint_now: bool = False) -> None:
+    def present(self, message: str, *, paint_now: bool = False,
+                skeleton: str = "") -> None:
         """Show over the whole parent; the event loop paints the frame by default.
 
         A forced ``repaint()`` here runs *inside* whatever call stack asked for it.
@@ -2020,6 +2268,7 @@ class LoadingOverlay(QWidget):
         if parent is None:
             return
         self.setGeometry(parent.rect())
+        self._apply_skeleton(skeleton)
         self.raise_()
         self.show()
         if paint_now:
@@ -2027,12 +2276,48 @@ class LoadingOverlay(QWidget):
         else:
             self.update()
 
+    def _apply_skeleton(self, name: str) -> None:
+        """Render the target page's skeleton instead of the generic wait column."""
+        spec = SKELETON_SPECS.get(str(name or ""))
+        if spec is None:
+            if self._skeleton is not None:
+                self._skeleton.hide()
+            self._skeleton_name = ""
+            self._icon.show()
+            self._column.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._column.setContentsMargins(0, 0, 0, 0)
+            return
+        if self._skeleton is None or self._skeleton_name != name:
+            if self._skeleton is not None:
+                self._skeleton.deleteLater()
+            self._skeleton = SkeletonView(
+                spec, self, accessible_name=i18n.tr('正在打开任务…'),
+                accessible_description=i18n.tr('正在打开任务…'))
+            self._skeleton_name = str(name)
+        self._skeleton.setGeometry(self.rect().adjusted(0, 0, 0, -76))
+        self._skeleton.lower()
+        self._skeleton.show()
+        # Progress and the "opening" caption stay readable under the skeleton.
+        self._icon.hide()
+        self._column.setAlignment(Qt.AlignmentFlag.AlignBottom |
+                                  Qt.AlignmentFlag.AlignHCenter)
+        self._column.setContentsMargins(theme_module.SPACE["xl"], 0,
+                                        theme_module.SPACE["xl"],
+                                        theme_module.SPACE["lg"])
+
     def dismiss(self) -> None:
+        if self._skeleton is not None:
+            self._skeleton.hide()
         self.hide()
 
     def set_progress(self, completed: int, total: int) -> None:
         self._track.setRange(0, total)
         self._track.setValue(completed)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if self._skeleton is not None:
+            self._skeleton.setGeometry(self.rect().adjusted(0, 0, 0, -76))
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
         painter = QPainter(self)
