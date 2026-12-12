@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
 from . import theme as theme_module
+from folith import model_family
 from folith.model_connections import effective_config
+from .model_family_hint import ReviewFamilyHint
 
 
 class _EffortComboBox(style.ComboBox):
@@ -162,6 +164,10 @@ class ConnectionLibrary(QWidget):
             warning.setVisible(False)
             column.addWidget(warning)
             self.capability_warnings[role] = warning
+        if role == "reviewer":
+            # #473: a same-family reviewer is a courtesy warning, not a gate.
+            self.review_family_hint = ReviewFamilyHint()
+            column.addWidget(self.review_family_hint)
         row = components.FormRow(title, value=holder)
         row.title_label.setFixedWidth(SETTING_LABEL_WIDTH)
         row.title_label.setWordWrap(True)
@@ -750,6 +756,7 @@ class ConnectionLibrary(QWidget):
             box.currentTextChanged.connect(lambda _v: self._update_vision_hint())
         # #258：换模型时刷新该用途的能力警告（视觉由 _update_vision_hint 处理）。
         box.currentTextChanged.connect(lambda _v, r=role: self._update_capability_warning(r))
+        box.currentTextChanged.connect(lambda _v: self._update_review_family_hint())
         self.model_selectors[role] = box
         return box
 
@@ -776,6 +783,7 @@ class ConnectionLibrary(QWidget):
         box.setVisible(True)
         box.blockSignals(False)
         self._update_capability_warning(role)
+        self._update_review_family_hint()
         self.update_level_selector(role)
 
     def _update_vision_hint(self):
@@ -836,6 +844,45 @@ class ConnectionLibrary(QWidget):
         text = capability_warning(role, str(self.role_models.get(role) or ""))
         warning.set_status(text, "attention")
         warning.setVisible(bool(text))
+
+    def _review_family_target(self, role):
+        """Current connection/model for one role, or ``None`` when inherited."""
+        profile = next((p for p in self.profiles
+                        if p["id"] == self.roles.get(role)), None)
+        if profile is None:
+            return None
+        return {
+            "provider": str(profile.get("provider") or ""),
+            "model": str(self.role_models.get(role) or profile.get("model") or ""),
+            "base_url": str(profile.get("base_url") or ""),
+        }
+
+    def _review_family_candidates(self):
+        candidates = []
+        for profile in self.profiles:
+            provider = str(profile.get("provider") or "")
+            base_url = str(profile.get("base_url") or "")
+            label = str(profile.get("name") or provider)
+            models = [profile.get("model"), *(profile.get("models") or [])]
+            for model in dict.fromkeys(str(item or "").strip() for item in models):
+                if model:
+                    candidates.append({"provider": provider, "model": model,
+                                       "base_url": base_url, "label": label})
+        return candidates
+
+    def _update_review_family_hint(self):
+        """#473: warn only when both families are known and identical."""
+        hint = getattr(self, "review_family_hint", None)
+        if hint is None:
+            return
+        translator = self._review_family_target("translation")
+        reviewer = self._review_family_target("reviewer")
+        if translator is None:
+            hint.clear()
+            return
+        hint.set_hint(model_family.review_family_hint(
+            translator, reviewer or translator, self._review_family_candidates(),
+            reviewer_inherited=reviewer is None))
 
     def select(self, role):
         box = self.selectors.get(role) if role != "vision" else self.dialog.vision_connection_box

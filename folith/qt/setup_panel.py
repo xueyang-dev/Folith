@@ -46,7 +46,9 @@ from . import icons
 from .delivery_selector import (DeliverySelector, apply_remembered_selection,
                                 remember_selection, source_reasons)
 from .delivery_summary import DeliverySummaryRow
+from .model_family_hint import ReviewFamilyHint
 from .setup_overview import CompactOverview
+from folith import model_family
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
 from .style import Card
@@ -574,6 +576,9 @@ class TaskSetupPanel(QWidget):
                                          theme_module.SPACE["lg"], theme_module.SPACE["md"])
         footer_column.setSpacing(theme_module.SPACE["sm"])
         footer_column.addWidget(_hairline())
+        # #473: a same-family reviewer is a courtesy hint above the start button.
+        self.review_family_hint = ReviewFamilyHint()
+        footer_column.addWidget(self.review_family_hint)
         footer_column.addWidget(self._build_footer())
         root.addWidget(self.footer_host)
 
@@ -1152,6 +1157,10 @@ class TaskSetupPanel(QWidget):
         self._sync_profile_row()
         # 失败降级的"通用风格"不是推荐，不给「接受」
         self.style_accept_button.setVisible(not failed)
+
+    def set_review_family_hint(self, config) -> None:
+        """#473: non-blocking same-family reviewer hint for the current config."""
+        self.review_family_hint.set_hint(model_family.hint_for_config(config))
 
     def set_connection_problem(self, problem: str) -> None:
         """模型连接的问题（空 = 可用）：开始翻译需要它。"""
