@@ -59,7 +59,7 @@ from . import style as style_module
 from .status_text import stalled_minutes as _stalled_minutes
 from .status_text import start_button_label
 from . import theme as theme_module
-from . import segment_assist
+from . import segment_assist, segment_lock_ui
 from . import segment_editor
 from . import tm_propagation
 from .segment_table import SegmentTableModel
@@ -145,7 +145,7 @@ def _tone_color(tokens: dict, tone: str) -> str:
 
 #: 界面标签 -> 核心 `translation_visible_indexes` 认识的取值。
 #: 界面写 "待审校"，核心只认 "待审"；传错标签不会报错，只是**静默不过滤**。
-STATUS_FILTER_VALUES = {"全部": "全部", "待审校": "待审", "已审校": "已审校"}
+STATUS_FILTER_VALUES = {"全部": "全部", "待审校": "待审", "已审校": "已审校", "已锁定": "已锁定"}
 
 
 #: 状态措辞的唯一出口（2026-11-04 审校 F4）。两张表和判定都搬到了
@@ -2436,6 +2436,7 @@ class WorkbenchView(QWidget):
     qaFactToggled = Signal(str, bool)
     restoreRequested = Signal(int)             # 恢复人工修改之前的译文
     structureRequested = Signal(str, int)     # 操作名（见 adapter.STRUCTURE_OPERATIONS / "undo"）, 段索引
+    lockRequested = Signal(int)               # 锁定 / 解锁当前段（#151 AC3）
     deliverRequested = Signal()
     deliverWithRiskRequested = Signal()        # 接受剩余风险后交付
     privacyBadgeClicked = Signal()
@@ -2786,14 +2787,11 @@ class WorkbenchView(QWidget):
             QLineEdit.ActionPosition.LeadingPosition)
         self.search_edit.setObjectName("searchField")
 
-        # 分段控件（Web 界面的"全部/待审校/已审校"）：保留 status_buttons 映射，
-        # 因为 set_status_filter() 仍然按名字设置选中态。
         self.status_segments = style_module.SegmentedControl(
-            [("全部", i18n.tr("全部")), ("待审校", i18n.tr("待审校")),
-             ("已审校", i18n.tr("已审校"))])
+            [(name, i18n.tr(name)) for name in STATUS_FILTER_VALUES])
         self.status_segments.changed.connect(self.set_status_filter)
         self.status_buttons: dict[str, QPushButton] = {
-            name: self.status_segments.button(name) for name in ("全部", "待审校", "已审校")}
+            name: self.status_segments.button(name) for name in STATUS_FILTER_VALUES}
 
         # 筛选收进一个菜单：六个条件同时放在工具条上放不下，也读不过来。
         # 勾选多个时取交集（"含项目术语"且"原文质量问题"……）。
@@ -3292,6 +3290,7 @@ class WorkbenchView(QWidget):
         self.exclude_button.setParent(self)
         self.exclude_button.setVisible(False)
         self.segment_more_button.setMenu(more_menu)
+        segment_lock_ui.install(self)
         components.enable_menu_enter(self.segment_more_button)
         self.segment_more_button.setToolTip(i18n.tr('更多段落操作'))
         tm_propagation.install(self)
@@ -5907,7 +5906,7 @@ class WorkbenchView(QWidget):
 
     # ================= 过滤（复用核心语义） =================
     def set_status_filter(self, name: str) -> None:
-        self._status_filter = name if name in ("全部", "待审校", "已审校") else "全部"
+        self._status_filter = name if name in STATUS_FILTER_VALUES else "全部"
         for key, button in self.status_buttons.items():
             button.setChecked(key == self._status_filter)
         self._filters_changed()
@@ -6850,6 +6849,7 @@ class WorkbenchView(QWidget):
             return
         position = self._pos_by_index.get(row.index, -1)
         readonly = adapter.segment_is_readonly(self._state, row.index)
+        segment_lock_ui.sync_action(self, row)
         editable = not row.excluded and not readonly
         self.target_edit.setReadOnly(readonly)
         self.submit_button.setEnabled(editable)
