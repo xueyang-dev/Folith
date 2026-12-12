@@ -188,6 +188,14 @@ def test_finding_scalar_index_is_canonical_not_double_mapped():
     assert report.flagged[0].segment_id == 4
 
 
+def test_id_only_finding_maps_by_segment_id_not_index():
+    pairs = [_pair(segment_id=42)]
+    pairs.extend(_pair(segment_id=100 + i) for i in range(1, 44))
+    finding = _finding(segment_index=None, segment_id=42, severity="blocking")
+    report = risk.assess_segments(pairs, findings=[finding])
+    assert [item.index for item in report.flagged] == [0]
+
+
 def test_finding_explicit_multi_segment_list_is_used():
     pairs = [_pair(segment_id=4 + i) for i in range(5)]
     finding = _finding(segment_indexes=[1, 3], segment_id=4,

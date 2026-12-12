@@ -219,54 +219,79 @@ def _is_source_quality_finding(finding: Mapping[str, Any]) -> bool:
     return str(finding.get("type") or "") == "source_quality_gate"
 
 
-def _finding_indexes(finding: Mapping[str, Any]) -> List[int]:
-    """Return one canonical index set for a finding.
+def _as_index(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
-    ``segment_index`` is the page's positional identity and wins when it is
-    present.  ``segment_id`` is only a fallback for findings that do not carry
-    an index (review/evidence findings).  Explicit ``segment_indexes`` /
-    ``affected_segment_ids`` are the multi-segment form.  Never add both scalar
-    fields: a finding with ``segment_index=0, segment_id=4`` belongs to index 0
-    only, not to a second pair whose index happens to equal segment_id 4.
+
+def _same_number(value: Any, keys: Sequence[int]) -> bool:
+    number = _as_index(value)
+    return number is not None and number in keys
+
+
+def _finding_key(finding: Mapping[str, Any]) -> Tuple[str, List[int]]:
+    """Return ``(kind, keys)`` for one finding's canonical location.
+
+    Explicit multi-segment lists are index keys.  A scalar ``segment_index`` is
+    an index key; only findings without one fall back to a ``segment_id`` key.
+    The two scalar fields are never both emitted (#471 R4-10).
     """
-    indexes: List[int] = []
+    keys: List[int] = []
 
     def add(value: Any) -> None:
         if isinstance(value, bool):
             return
         if isinstance(value, int):
-            if value not in indexes:
-                indexes.append(value)
+            if value not in keys:
+                keys.append(value)
             return
         try:
             number = int(value)
         except (TypeError, ValueError):
             return
-        if number not in indexes:
-            indexes.append(number)
+        if number not in keys:
+            keys.append(number)
 
-    for key in ("segment_indexes", "affected_segment_ids"):
-        values = finding.get(key)
+    for field in ("segment_indexes", "affected_segment_ids"):
+        values = finding.get(field)
         if isinstance(values, (list, tuple)):
             for value in values:
                 add(value)
-    if indexes:
-        return indexes
+    if keys:
+        return "index", keys
     add(finding.get("segment_index"))
-    if not indexes:
-        add(finding.get("segment_id"))
-    return indexes
+    if keys:
+        return "index", keys
+    add(finding.get("segment_id"))
+    if keys:
+        return "segment_id", keys
+    return "", []
 
 
-def _findings_by_index(
+def _finding_indexes(finding: Mapping[str, Any]) -> List[int]:
+    """Compatibility view: every canonical key for a finding."""
+    return list(_finding_key(finding)[1])
+
+
+def _findings_by_key(
     findings: Iterable[Mapping[str, Any]],
-) -> Dict[int, List[Mapping[str, Any]]]:
-    result: Dict[int, List[Mapping[str, Any]]] = {}
+) -> Dict[str, Dict[int, List[Mapping[str, Any]]]]:
+    result: Dict[str, Dict[int, List[Mapping[str, Any]]]] = {
+        "index": {}, "segment_id": {}}
     for finding in findings:
         if not isinstance(finding, Mapping) or not _is_active(finding):
             continue
-        for index in _finding_indexes(finding):
-            result.setdefault(index, []).append(finding)
+        kind, keys = _finding_key(finding)
+        if kind not in result:
+            continue
+        for key in keys:
+            result[kind].setdefault(key, []).append(finding)
     return result
 
 
@@ -469,12 +494,14 @@ def assess_segment(
     if skipped:
         return SegmentRisk(index=index, segment_id=segment_id, score=0.0,
                            flagged=False, skipped=skipped)
-    own_findings = [
-        finding for finding in findings
-        if isinstance(finding, Mapping) and _is_active(finding)
-        and (index in _finding_indexes(finding)
-             or segment_id in _finding_indexes(finding))
-    ]
+    own_findings = []
+    for finding in findings:
+        if not isinstance(finding, Mapping) or not _is_active(finding):
+            continue
+        kind, keys = _finding_key(finding)
+        if (kind == "index" and index in keys) or (
+                kind == "segment_id" and _same_number(segment_id, keys)):
+            own_findings.append(finding)
     signals = _segment_signals(
         pair, index=index, findings=own_findings,
         glossary=list(glossary), difficulty=difficulty)
@@ -501,14 +528,15 @@ def assess_segments(
     ``difficulty`` may be a mapping keyed by segment index, a sequence in pair
     order, or a single value applied to all pairs (tests and future provenance).
     """
-    raw_by_id = _findings_by_index(findings)
+    keyed = _findings_by_key(findings)
     by_index: Dict[int, List[Mapping[str, Any]]] = {}
     for index, pair in enumerate(pairs):
-        own = list(raw_by_id.get(index, ()))
+        own = list(keyed["index"].get(index, ()))
         if isinstance(pair, Mapping):
             segment_id = pair.get("segment_id")
-            if segment_id != index:
-                for finding in raw_by_id.get(segment_id, ()):
+            sid = _as_index(segment_id)
+            if sid is not None:
+                for finding in keyed["segment_id"].get(sid, ()):
                     if finding not in own:
                         own.append(finding)
         by_index[index] = own
