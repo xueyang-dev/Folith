@@ -1,0 +1,79 @@
+"""Pure projection of the task's ``llm_usage`` ledger for the overview (#878).
+
+The overview used to read only ``total_tokens`` and an all-or-nothing
+``estimated`` flag.  That could not answer the question the trial asked: *did the
+provider report these tokens, and how much of the number is a character guess?*
+This module keeps that classification in one pure function so the Qt adapter
+stays a thin call, the panel has stable field names, and the cost report and the
+ledger can be compared without parsing display text.
+
+Provider-reported fields (prompt/completion/cached/reasoning) are trusted as-is;
+a missing optional field is "not reported", never zero.  A call is exact only
+when the provider reported prompt and completion tokens; anything else adds to
+``estimated_total_tokens`` and keeps ``estimated=True`` for mixed tasks.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+#: 用量账本里的角色 → 界面标签（目录键）。
+USAGE_ROLE_LABELS = {"translation": "翻译", "vision": "视觉（读页）",
+                     "review": "审校", "auxiliary": "辅助（画像、理解、标注）"}
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def usage_view(ledger: Dict[str, Any]) -> Dict[str, Any]:
+    """Build the overview's usage dict from ``state["llm_usage"]``."""
+    ledger = ledger if isinstance(ledger, dict) else {}
+    calls = _as_int(ledger.get("calls"))
+    exact_calls = _as_int(ledger.get("exact_token_calls"))
+    roles = []
+    for key, slot in (ledger.get("by_role") or {}).items():
+        if isinstance(slot, dict) and _as_int(slot.get("calls")):
+            roles.append({"role": str(key), "label": USAGE_ROLE_LABELS.get(str(key), str(key)),
+                          "calls": _as_int(slot.get("calls")),
+                          "failures": _as_int(slot.get("failures")),
+                          "tokens": _as_int(slot.get("total_tokens"))})
+    roles.sort(key=lambda item: list(USAGE_ROLE_LABELS).index(item["role"])
+               if item["role"] in USAGE_ROLE_LABELS else 99)
+    models = []
+    for key, slot in (ledger.get("by_provider_model") or {}).items():
+        if isinstance(slot, dict) and _as_int(slot.get("calls")):
+            provider, _, model = str(key).partition("::")
+            models.append({"label": " · ".join(part for part in (provider, model)
+                                                if part and part != "unknown") or str(key),
+                           "calls": _as_int(slot.get("calls")),
+                           "tokens": _as_int(slot.get("total_tokens"))})
+    models.sort(key=lambda item: -item["tokens"])
+    cached_tokens = _as_int(ledger.get("cached_tokens"))
+    reasoning_tokens = _as_int(ledger.get("reasoning_tokens"))
+    cached_calls = _as_int(ledger.get("cached_token_calls"))
+    reasoning_calls = _as_int(ledger.get("reasoning_token_calls"))
+    return {
+        "available": calls > 0,
+        "calls": calls,
+        "failures": _as_int(ledger.get("failures")),
+        "seconds": round(float(ledger.get("latency_seconds") or 0.0), 1),
+        "total_tokens": _as_int(ledger.get("total_tokens")),
+        "prompt_tokens": _as_int(ledger.get("prompt_tokens")),
+        "completion_tokens": _as_int(ledger.get("completion_tokens")),
+        # 缓存/推理是提供方可选回报的字段：只统计明确回报过的调用。
+        "cached_tokens": cached_tokens,
+        "cached_available": bool(cached_calls or cached_tokens),
+        "reasoning_tokens": reasoning_tokens,
+        "reasoning_available": bool(reasoning_calls or reasoning_tokens),
+        "exact_calls": exact_calls,
+        "estimated_calls": max(0, calls - exact_calls),
+        "estimated_tokens": _as_int(ledger.get("estimated_total_tokens")),
+        # 全部调用都有提供方回报的 token 才算"精确"；只要有一次是估算就整体标为估算。
+        "exact": calls > 0 and exact_calls == calls,
+        "estimated": calls > 0 and exact_calls < calls,
+        "roles": roles,
+        "models": models,
+    }

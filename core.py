@@ -2906,7 +2906,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                 # Escape hatch: without a pool nobody owns the client, so this
                 # request must release it instead of leaking one per call.
                 _llm_transport.close_client(client)
-        return out_text
+        return _usage.capture_provider_usage(out_text, usage)
 
     # OpenAI 官方与所有 OpenAI 兼容接口共用 SDK 路由
     resolved_base, client = _acquire_openai_compat_client(cfg, provider, api_key, base_url)
@@ -2982,7 +2982,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
             # Escape hatch: without a pool nobody owns the client, so this
             # request must release it instead of leaking one per call.
             _llm_transport.close_client(client)
-    return out_text
+    return _usage.capture_provider_usage(out_text, usage)
 
 
 

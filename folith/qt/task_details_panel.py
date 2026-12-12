@@ -180,11 +180,33 @@ class TaskDetailsPanel(QWidget):
         has_usage, has_reuse = bool(usage.get("available")), bool(reuse.get("available"))
         self.usage_card.setVisible(has_usage or has_reuse)
         if has_usage:
+            calls = int(usage.get("calls") or 0)
             tokens = format(int(usage.get("total_tokens") or 0), ",")
+            prompt = format(int(usage.get("prompt_tokens") or 0), ",")
+            completion = format(int(usage.get("completion_tokens") or 0), ",")
             minutes = float(usage.get("seconds") or 0.0) / 60.0
-            text = i18n.tr('共调用模型 {v0} 次，约 {v1} token，模型累计耗时 {v2} 分钟。',
-                           v0=format(int(usage.get("calls") or 0), ","), v1=tokens,
-                           v2=f"{minutes:.1f}")
+            exact_calls = int(usage.get("exact_calls") or 0)
+            estimated_calls = int(usage.get("estimated_calls")
+                                  or max(0, calls - exact_calls))
+            if usage.get("exact"):
+                text = i18n.tr(
+                    '共调用模型 {v0} 次，{v1} token（输入 {v2} / 输出 {v3}），模型累计耗时 {v4} 分钟。',
+                    v0=format(calls, ","), v1=tokens, v2=prompt, v3=completion,
+                    v4=f"{minutes:.1f}")
+            elif exact_calls:
+                text = i18n.tr(
+                    '共调用模型 {v0} 次，{v1} token（输入 {v2} / 输出 {v3}；{v4} 次为字符估算），模型累计耗时 {v5} 分钟。',
+                    v0=format(calls, ","), v1=tokens, v2=prompt, v3=completion,
+                    v4=format(estimated_calls, ","), v5=f"{minutes:.1f}")
+            else:
+                text = i18n.tr('共调用模型 {v0} 次，约 {v1} token，模型累计耗时 {v2} 分钟。',
+                               v0=format(calls, ","), v1=tokens, v2=f"{minutes:.1f}")
+            if usage.get("cached_available"):
+                text += " " + i18n.tr('缓存命中 {v0} token。',
+                                      v0=format(int(usage.get("cached_tokens") or 0), ","))
+            if usage.get("reasoning_available"):
+                text += " " + i18n.tr('推理 {v0} token。',
+                                      v0=format(int(usage.get("reasoning_tokens") or 0), ","))
             if usage.get("failures"):
                 text += " " + i18n.tr('其中 {v0} 次失败（已重试或记入失败批次）。', v0=usage["failures"])
             self.usage_summary.setText(text)
@@ -210,10 +232,20 @@ class TaskDetailsPanel(QWidget):
             reuse_parts.append(i18n.tr('相同原文复用已有译文 {v0} 次', v0=reuse["cache_hits"]))
         self.reuse_label.setText(("；".join(reuse_parts) + "。") if reuse_parts else "")
         self.reuse_label.setVisible(bool(reuse_parts))
-        self.usage_note.setText(
-            i18n.tr('token 数在提供方没有回报时按字符估算（约 4 个字符 1 个 token），用于比较不同设置，不是账单。')
-            if usage.get("estimated") else i18n.tr('token 数来自模型提供方的回报。'))
-        self.usage_summary.setToolTip(self.usage_note.text() if has_usage else "")
+        exact_calls = int(usage.get("exact_calls") or 0)
+        estimated_calls = int(usage.get("estimated_calls")
+                              or max(0, int(usage.get("calls") or 0) - exact_calls))
+        if usage.get("estimated") and exact_calls:
+            note = i18n.tr(
+                'token 数来自提供方回报与字符估算的混合：{v0} 次为真实回报，{v1} 次为估算（约 4 个字符 1 个 token），用于比较不同设置，不是账单。',
+                v0=format(exact_calls, ","), v1=format(estimated_calls, ","))
+        elif usage.get("estimated"):
+            note = i18n.tr(
+                'token 数在提供方没有回报时按字符估算（约 4 个字符 1 个 token），用于比较不同设置，不是账单。')
+        else:
+            note = i18n.tr('token 数来自模型提供方的回报。')
+        self.usage_note.setText(note)
+        self.usage_summary.setToolTip(note if has_usage else "")
 
     def apply(self, groups: list[dict], profile: dict, profile_text: str) -> None:
         self.profile_label.setText(
