@@ -495,6 +495,42 @@ def preserve_entries(
 # QA
 # ---------------------------------------------------------------------------
 
+_TARGET_LATIN_RE = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
+_TARGET_PAREN_RE = re.compile(r"[（(][^（）()]{1,100}[)）]")
+
+
+def _stem_related(left: str, right: str) -> bool:
+    """Whether two Latin forms are the same word or a clear inflection."""
+    a = re.sub(r"[^a-z]", "", str(left or "").casefold())
+    b = re.sub(r"[^a-z]", "", str(right or "").casefold())
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    prefix = 0
+    for first, second in zip(a, b):
+        if first != second:
+            break
+        prefix += 1
+    return prefix >= max(4, min(len(a), len(b)) - 2)
+
+
+def _locate_rewritten_span(source_text: str, target: str) -> str:
+    """Locate the parenthetical/Latin token that rewrote a protected source span."""
+    source_tokens = _TARGET_LATIN_RE.findall(str(source_text or ""))
+    if not source_tokens:
+        return ""
+    for match in _TARGET_PAREN_RE.finditer(str(target or "")):
+        inner = match.group(0)
+        for token in _TARGET_LATIN_RE.findall(inner):
+            if any(_stem_related(token, source) for source in source_tokens):
+                return inner
+    for match in _TARGET_LATIN_RE.finditer(str(target or "")):
+        if any(_stem_related(match.group(0), source) for source in source_tokens):
+            return match.group(0)
+    return ""
+
+
 def check_metalinguistic_preservation(
     src: str,
     tgt: str,
@@ -543,6 +579,7 @@ def check_metalinguistic_preservation(
         if text in target:
             continue
         kind = str(candidate.get("kind") or "quoted_term")
+        target_span = _locate_rewritten_span(text, target) or None
         findings.append({
             "segment_index": segment_index,
             "segment_id": segment_index,
@@ -551,7 +588,7 @@ def check_metalinguistic_preservation(
             "category": "translation_completion",
             "summary": f"元语言片段「{text}」在译文中缺失或被改写",
             "source_span": text,
-            "target_span": None,
+            "target_span": target_span,
             "explanation": (
                 f"原文把「{text}」作为语言证据（{kind}）；"
                 "译文必须保留原形，必要时可用括号补充译义。"

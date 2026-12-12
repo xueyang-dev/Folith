@@ -339,3 +339,44 @@ def test_quality_rules_and_core_batch_run_metalinguistic_qa_when_enabled():
         item.get("kind") == "metalinguistic_dropped"
         for item in core.check_translation_batch(
             [src], [tgt], [], "简体中文", document_profile=off_profile))
+
+
+def _literary_meta_profile():
+    return models.normalize_document_profile({
+        "domain": "文学", "genre": "长篇小说",
+        "metalinguistic_protection": True,
+        "metalinguistic": [
+            {"text": "serendipity", "kind": "quoted_term", "segment_index": 0},
+        ],
+    })
+
+
+def test_meta_drop_wins_over_the_same_literary_english_gloss():
+    src = "She called it the word “serendipity.”"
+    tgt = "她称之为“机缘巧合”（serendipitous）。"
+    findings = qt.check_quality_rules(
+        src, tgt, "简体中文", 0, document_profile=_literary_meta_profile())
+    meta_findings = [f for f in findings if f.get("kind") == "metalinguistic_dropped"]
+    gloss_findings = [f for f in findings if f.get("kind") == "literary_english_gloss"]
+    assert len(meta_findings) == 1
+    assert meta_findings[0]["target_span"] == "（serendipitous）"
+    assert not gloss_findings
+
+
+def test_kept_meta_term_does_not_suppress_an_unrelated_literary_gloss():
+    src = "She called it the word “serendipity.”"
+    tgt = "她称之为“serendipity”的机缘巧合（benders）。"
+    findings = qt.check_quality_rules(
+        src, tgt, "简体中文", 0, document_profile=_literary_meta_profile())
+    assert not any(f.get("kind") == "metalinguistic_dropped" for f in findings)
+    gloss = [f for f in findings if f.get("kind") == "literary_english_gloss"]
+    assert len(gloss) == 1
+    assert gloss[0]["target_span"] == "（benders）"
+
+
+def test_a_real_extra_english_gloss_is_still_reported():
+    findings = qt.check_quality_rules(
+        "天气很好。", "天气很好（benders）。", "简体中文", 0,
+        document_profile=_literary_meta_profile())
+    assert [f.get("kind") for f in findings] == ["literary_english_gloss"]
+    assert findings[0]["target_span"] == "（benders）"
