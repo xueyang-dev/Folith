@@ -395,6 +395,23 @@ def _mask_protected(text: str, terms: Sequence[str] = ()) -> str:
     return "".join(chars)
 
 
+def _effective_protected_terms(
+    terms: Sequence[str], guide: Mapping[str, Any],
+) -> List[str]:
+    """A banned word always wins over term/entity protection.
+
+    Protecting a glossary source is a reader-facing exception, not a license
+    to lose a deliberately banned word: if the same form is in
+    ``banned_words``, it remains checkable.
+    """
+    banned = {str(word or "").strip().casefold()
+              for word in guide.get("banned_words") or []}
+    if not banned:
+        return list(terms)
+    return [term for term in terms
+            if str(term or "").strip().casefold() not in banned]
+
+
 def _protected_terms_from_state(state: Any) -> List[str]:
     """Registered glossary terms and entity/proper-name forms to protect."""
     if not isinstance(state, Mapping):
@@ -417,11 +434,10 @@ def _protected_terms_from_state(state: Any) -> List[str]:
             continue
         for key in ("source", "preferred", "target"):
             add(entry.get(key))
-        for key in ("forbidden", "aliases"):
-            values = entry.get(key)
-            if isinstance(values, (list, tuple)):
-                for value in values:
-                    add(value)
+        # ``forbidden`` is the opposite of a protected term: it is a banned
+        # translation that must stay visible to the style checks.
+        for alias in entry.get("aliases") or []:
+            add(alias)
     registry = state.get("entity_registry") or []
     if isinstance(registry, Mapping):
         registry = registry.get("records") or registry.get("entities") or []
@@ -472,7 +488,8 @@ def check_style_guide(
     target = str(tgt or "")
     if not target:
         return []
-    protected = _mask_protected(target, protected_terms)
+    protected = _mask_protected(
+        target, _effective_protected_terms(protected_terms, guide))
     findings: List[Dict[str, Any]] = []
     for word in list(guide.get("banned_words") or [])[:MAX_CHECK_FINDINGS]:
         hits = _banned_hits(word, protected)

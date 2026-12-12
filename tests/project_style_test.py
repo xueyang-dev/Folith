@@ -200,7 +200,7 @@ def test_banned_word_still_flags_plain_body_text():
 
 
 def test_registered_terms_and_entity_names_are_protected():
-    guide = style.normalize_style_guide({"banned_words": ["Apple", "Gatsby"]})
+    guide = style.normalize_style_guide({"banned_words": ["Apple"]})
     # Unregistered body use is still a real finding.
     assert style.check_style_guide(
         "...", "Apple 发布了产品。", guide)
@@ -302,3 +302,67 @@ def test_new_review_records_skips_open_duplicates_but_keeps_new_spans():
     resolved = [{**records[0], "resolved": True}]
     assert len(style.new_review_records(
         first, resolved, lambda item: dict(item))) == 1
+
+
+# ---------------------------------------------------------------------------
+# Glossary forbidden is not protection; banned word wins (R2-22 B1)
+# ---------------------------------------------------------------------------
+
+def _state_with_forbidden():
+    return {
+        "project_memory": {"style_guide": {"banned_words": ["坏词"]}},
+        "glossary": [{
+            "source": "good", "target": "好", "preferred": "好",
+            "forbidden": ["坏词"], "status": "locked",
+        }],
+    }
+
+
+def test_glossary_forbidden_is_not_a_protected_term():
+    terms = style._protected_terms_from_state(_state_with_forbidden())
+    assert "good" in terms
+    assert "坏词" not in terms
+
+
+def test_forbidden_and_banned_word_still_reports_from_state_batch():
+    findings = style.check_state_batch(
+        ["Good."], ["这里用了坏词。"], _state_with_forbidden())
+    assert [f["kind"] for f in findings] == ["project_style_banned_word"]
+    assert findings[0]["target_span"] == "坏词"
+
+
+def test_forbidden_and_banned_word_still_reports_from_direct_check():
+    guide = {"banned_words": ["坏词"]}
+    findings = style.check_style_guide(
+        "Good.", "这里用了坏词。", guide,
+        protected_terms=style._protected_terms_from_state(_state_with_forbidden()))
+    assert [f["kind"] for f in findings] == ["project_style_banned_word"]
+    # Batch and direct paths agree.
+    assert style.check_state_batch(
+        ["Good."], ["这里用了坏词。"], _state_with_forbidden()) == findings
+
+
+def test_glossary_source_that_is_also_a_banned_word_reports():
+    state = {
+        "project_memory": {"style_guide": {"banned_words": ["坏词"]}},
+        "glossary": [{
+            "source": "坏词", "target": "好词", "preferred": "好词",
+            "status": "locked",
+        }],
+    }
+    findings = style.check_state_batch(["坏词"], ["这里用了坏词。"], state)
+    assert [f["kind"] for f in findings] == ["project_style_banned_word"]
+
+
+def test_allowed_glossary_forms_and_aliases_remain_protected():
+    state = {
+        "project_memory": {"style_guide": {"banned_words": ["坏词"]}},
+        "glossary": [{
+            "source": "good", "target": "好", "preferred": "良好",
+            "aliases": ["佳"], "forbidden": ["坏词"], "status": "locked",
+        }],
+    }
+    findings = style.check_state_batch(
+        ["good"], ["这里用了良好、佳和坏词。"], state)
+    assert [f["kind"] for f in findings] == ["project_style_banned_word"]
+    assert findings[0]["target_span"] == "坏词"
