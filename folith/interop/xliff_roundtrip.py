@@ -1368,9 +1368,13 @@ def _resolve_state_units(source_bytes: bytes,
                          state: Dict[str, Any]) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     units, manifest = extract_xliff_units(source_bytes)
     pairs = state.get("pairs") or []
-    # Import and write-back use the same unit set: every segment is a task row,
-    # including empty, whitespace-only and placeholder-only sources.
-    imported_units = units
+    # 2.0 keeps every segment as a task row, including empty/whitespace-only and
+    # placeholder-only sources. 1.2 / SDLXLIFF / MQXLIFF retain their historical
+    # non-empty pair set so tasks created by older builds still export.
+    if manifest["xliff_version"] == "2.0":
+        imported_units = units
+    else:
+        imported_units = [unit for unit in units if unit.source_plain.strip()]
     if len(pairs) != len(imported_units):
         raise XliffRoundtripError("任务段数与 XLIFF 单元不一致，无法安全写回。")
     for unit in units:

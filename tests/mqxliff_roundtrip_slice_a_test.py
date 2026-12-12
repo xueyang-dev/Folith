@@ -163,6 +163,7 @@ def test_slice_b_unlocks_core_mqxliff_roundtrip_and_keeps_spoof_readonly(tmp_pat
                 "reviewed": u.reviewed,
             }
             for idx, u in enumerate(units)
+            if u.source_plain.strip()
         ]
     }
     out3, report3 = build_roundtrip_xliff(state, source_bytes)

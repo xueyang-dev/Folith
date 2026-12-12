@@ -7,6 +7,8 @@ import pytest
 
 import core
 from folith.interop.xliff_roundtrip import verify_roundtrip_xliff
+from folith.interop.mqxliff import MQ_NS
+from folith.interop.sdlxliff import SDL_NS
 from folith.qt import xliff_io
 
 SYNTHETIC_XLIFF = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -434,24 +436,66 @@ def test_xliff20_empty_whitespace_and_inline_only_segments_are_task_rows(
     ]
 
 
-def test_xliff12_roundtrip_keeps_empty_source_rows_like_kernel(outputs, tmp_path):
-    source = """<?xml version="1.0" encoding="utf-8"?>
-<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
-  <file original="empty.docx" source-language="en" target-language="zh-CN"
-        datatype="plaintext"><body>
-    <trans-unit id="empty"><source></source><target>old</target></trans-unit>
-    <trans-unit id="spaces"><source>   </source><target>old2</target></trans-unit>
-    <trans-unit id="inline"><source><ph id="1"/></source>
-      <target><ph id="1"/>old3</target></trans-unit>
-  </body></file>
-</xliff>
-""".encode("utf-8")
-    src_path = tmp_path / "empty-12.xlf"
-    src_path.write_bytes(source)
+_LEGACY_BODY = (
+    '<trans-unit id="empty"><source></source><target>old</target></trans-unit>'
+    '<trans-unit id="spaces"><source>   </source><target>old2</target></trans-unit>'
+    '<trans-unit id="inline"><source><ph id="1"/></source>'
+    '<target><ph id="1"/>old3</target></trans-unit>'
+    '<trans-unit id="normal"><source>Hello</source><target>Bonjour</target></trans-unit>'
+)
+
+
+def _legacy_doc(root_attrs: str = "") -> bytes:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2"'
+        f'{root_attrs}>'
+        '<file original="legacy.docx" source-language="en" target-language="fr" '
+        'datatype="plaintext">'
+        f'<body>{_LEGACY_BODY}</body></file></xliff>'
+    ).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "label,root_attrs,dialect",
+    [
+        ("xliff12", "", "xliff12"),
+        ("mqxliff", f' xmlns:mq="{MQ_NS}"', "mqxliff"),
+        ("sdlxliff", f' xmlns:sdl="{SDL_NS}" sdl:version="1.0"', "sdlxliff"),
+    ],
+)
+def test_legacy_nonempty_pair_tasks_still_export(
+    outputs, tmp_path, label, root_attrs, dialect,
+):
+    """B3: tasks created by older builds only stored non-empty pairs."""
+    src_path = tmp_path / f"legacy-{label}.xlf"
+    src_path.write_bytes(_legacy_doc(root_attrs))
     imported = xliff_io.import_file(str(src_path), roundtrip=True)
+    assert imported["dialect"] == dialect
     state = core.load_job_state(imported["job_id"])
-    assert len(state["pairs"]) == 3
-    assert len(state["xliff"]["report"]["accepted"]) == 3
+    # Historical pair policy: the three empty/whitespace/inline-only units are
+    # not task rows, exactly like the old build that created such a task.
+    assert [pair["xliff_instance_id"] for pair in state["pairs"]] == [
+        "legacy.docx::normal",
+    ]
+
+    core.save_translation_edit(imported["job_id"], 0, "Changed")
+    out = tmp_path / f"legacy-{label}-out.xlf"
+    result = core.export_xliff_task(
+        imported["job_id"], out, write_targets=True)
+    assert result["changed_count"] == 1
+    assert result["verification"]["ok"] is True
+    assert result["verification"]["unexpected"] == []
+    from lxml import etree
+
+    ns = "{urn:oasis:names:tc:xliff:document:1.2}"
+    root = etree.fromstring(out.read_bytes())
+    sources = [element.text for element in root.iter(ns + "source")]
+    targets = [element.text for element in root.iter(ns + "target")]
+    assert sources == [None, "   ", None, "Hello"]
+    assert targets[:2] == ["old", "old2"]
+    assert targets[3] == "Changed"
+    assert "old3" in out.read_text(encoding="utf-8")
 
 
 def test_xliff20_missing_trglang_requires_explicit_target(outputs, tmp_path):

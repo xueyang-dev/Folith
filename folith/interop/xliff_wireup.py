@@ -106,16 +106,21 @@ def _pairs_from_units(
     units: List[Any],
     document: Any = None,
     file_keys: Optional[Dict[int, str]] = None,
+    *,
+    include_empty: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Map extracted units to task pairs; 2.0 has no kernel document to consult."""
+    """Map extracted units to task pairs; 2.0 has no kernel document to consult.
+
+    ``include_empty`` is the 2.0 policy: every segment is a task row.  The 1.2 /
+    SDLXLIFF / MQXLIFF round-trip paths keep their historical policy of storing
+    only non-empty source pairs, so tasks created by older builds still export.
+    """
     keys = file_keys if file_keys is not None else (
         _doc_file_keys(document) if document is not None else {})
     pairs: List[Dict[str, Any]] = []
     for unit in units:
-        # Every XLIFF segment is one task row, including an empty/whitespace-only
-        # source or a placeholder-only source.  The 1.2 kernel keeps those rows
-        # too; dropping them here would make the 2.0 import silently lose
-        # segments and disagree with report.accepted.
+        if not include_empty and not unit.source_plain.strip():
+            continue
         anchor = unit.source_anchor
         unit_id = str(anchor.get("unit_id") or "")
         doc_unit = (
@@ -154,7 +159,8 @@ def _roundtrip_pairs(
     document: Any = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     units, manifest = _rt.extract_xliff_units(payload)
-    return _pairs_from_units(units, document), manifest
+    return _pairs_from_units(
+        units, document, include_empty=manifest.get("xliff_version") == "2.0"), manifest
 
 
 def _declared_version(payload: bytes) -> Optional[str]:
@@ -216,7 +222,7 @@ def _import_xliff20(
         source_lang=source_lang,
     )
     digest = hashlib.sha256(payload).hexdigest()
-    pairs = _pairs_from_units(units)
+    pairs = _pairs_from_units(units, include_empty=True)
     report = interop.build_import_report(
         accepted=[str(unit.instance_id) for unit in units]).to_json()
     excluded: List[Any] = []
