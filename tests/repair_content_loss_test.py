@@ -336,3 +336,45 @@ def test_review_suggestion_guard_rejects_overlay_and_keeps_formal():
     assert evaluated["status"] == "rejected"
     assert evaluated["rejection"] == "repair_guard"
     assert repair.promoted_targets(evaluated) == [formal]
+
+
+def test_review_suggestion_deleting_example_never_reaches_final_target(
+    tmp_path, monkeypatch,
+):
+    source = "She explained the example “a happiness blooms.” in class."
+    formal = "她解释说，例句 “a happiness blooms.” 里的 a 表示一种状态。"
+    suggested = "她解释说，例句里的 a 表示一种状态。"
+    finding = {
+        "segment_id": 0, "category": "semantic_accuracy",
+        "severity": "actionable", "summary": "例句说明不完整",
+        "source_span": None, "target_span": None,
+        "explanation": "译文没有完整保留例句。",
+        "recommendation": "保留例句并补足说明。",
+        "confidence": 0.9, "detector": "Semantic QA",
+        "suggested_target": suggested,
+    }
+
+    def fake_llm(provider, key, model, system, user, temperature=0.1, **kwargs):
+        if "翻译流知识抽取器" in system:
+            return "[]"
+        if "翻译审校专家" in system or "盲审" in system:
+            return json.dumps({"findings": [finding], "evidence_requests": []},
+                              ensure_ascii=False)
+        return json.dumps([formal], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", fake_llm)
+    monkeypatch.setattr(core, "reset_tm_dir_cache", lambda: None)
+    state = core.new_job_state("review-suggestion-857.docx")
+    state.update(paras=[source], target_lang="简体中文", use_tm=False)
+    core.save_job_state("review-suggestion-857", state)
+    result = core.translate_stage(
+        state, "review-suggestion-857", [], "DeepSeek", "k", "m",
+        "简体中文", "", enable_review=True, use_tm=False, batch_size=1,
+        translation_concurrency=1, knowledge_feedback=False,
+        review_mode="always", use_translation_cache=False)
+    assert result["pairs"][0]["target"] == formal
+    guarded = [overlay for overlay in result.get("repair_overlays") or []
+               if overlay.get("rejection") == "repair_guard"]
+    assert guarded and guarded[0]["guard_blocked"] is True
+    assert guarded[0]["repair_decisions"][0]["reason"] == "quoted_span_removed"
