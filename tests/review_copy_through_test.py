@@ -316,9 +316,15 @@ def test_frozen_preserve_entry_is_an_explicit_marker():
 @pytest.mark.parametrize("text", [
     "Albert Einstein",
     "World Health Organization",
+    "The European Space Agency",
+    "University of Oxford",
+    "Ludwig van Beethoven",
+    "iPhone",
+    "NASA",
     "print(x)",
     "getValue()",
     "foo_bar",
+    "x = y",
 ])
 def test_proper_names_and_code_are_not_copy_through(text):
     """B1: a kept proper name/code segment is not a missed translation."""
@@ -346,6 +352,13 @@ def test_proper_names_and_code_are_not_copy_through(text):
     "European Space Agency coordinates European space activities.",
     "A full English reference title stays as it is.",
     "A Full English Reference Title Stays As It Is",
+    "This Study Has Limitations.",
+    "IMPORTANT NOTICE",
+    "This Is A Test",
+    "The Cat Sat",
+    "A Short English Title",
+    "The ratio a/b = 2.",
+    "WORLD HEALTH ORGANIZATION",
 ])
 def test_true_copied_sentence_still_blocks(text):
     """B1: narrowing the guard must not exempt a real copied sentence."""
@@ -381,3 +394,55 @@ def test_copy_through_guard_is_target_language_aware(target_lang, source, target
     # Same-script content is not claimed as copy-through by this guard.
     assert copy_through.is_copy_through_pair(
         {"source": "Hello world.", "target": "Hello world."}, "English") is False
+
+
+def test_all_caps_phrase_in_glossary_is_explicitly_allowed():
+    """The all-caps rule has one explicit override: a whole glossary term."""
+    from folith import copy_through
+
+    source = "IMPORTANT NOTICE"
+    entries = [{
+        "source": source,
+        "target": "重要通知",
+        "preferred": "重要通知",
+        "behavior": "translate",
+        "status": "locked",
+    }]
+    state = {
+        "target_lang": "简体中文",
+        "pairs": [{"source": source, "target": source}],
+        "glossary_frozen": {"entries": entries},
+        "findings": [{
+            "segment_index": 0,
+            "severity": "actionable",
+            "category": "translation_completion",
+            "status": "open",
+        }],
+    }
+    finding = state["findings"][0]
+    assert copy_through.is_copy_through_pair(
+        state["pairs"][0], "简体中文", glossary_entries=entries) is False
+    assert copy_through.is_unresolved_copy_through(state, finding) is False
+    assert delivery.unresolved_blocking(state) == []
+
+
+def test_sentence_shaped_capitalization_is_not_a_proper_noun():
+    """Short Title Case / all-caps sentences must not bypass the delivery block."""
+    from folith import copy_through
+
+    for text in ("This Study Has Limitations.", "This Is A Test",
+                 "The Cat Sat", "IMPORTANT NOTICE"):
+        pair = {"source": text, "target": text}
+        assert copy_through.is_copy_through_pair(pair, "简体中文") is True, text
+        state = {
+            "target_lang": "简体中文",
+            "pairs": [pair],
+            "findings": [{
+                "segment_index": 0,
+                "severity": "actionable",
+                "category": "translation_completion",
+                "status": "open",
+            }],
+        }
+        blockers = delivery.unresolved_blocking(state)
+        assert blockers and blockers[0].get("delivery_blocker") == "copy_through", text
