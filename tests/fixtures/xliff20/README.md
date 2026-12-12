@@ -11,6 +11,7 @@
 | `reject-missing-source.xliff` | 结构可解析但 `<segment>` 缺 `<source>`，必须带行号拒绝 |
 | `reject-unknown-state.xliff` | `segment@state="custom"` 不在有界映射内，必须拒绝 |
 | `reject-missing-srclang.xliff` | 根 `<xliff>` 缺 `srcLang`，无法确定源语言，必须拒绝 |
+| `reject-missing-trglang.xliff` | 根 `<xliff>` 缺 `trgLang`，且调用方未指定目标语言，公开导入必须拒绝 |
 
 ## OASIS XLIFF 2.0 XSD
 

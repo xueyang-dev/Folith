@@ -369,6 +369,105 @@ def test_xliff20_fixture_unsafe_node_is_refused_through_public_import(
     assert not (tmp_path / "outputs").exists()
 
 
+EMPTY_SOURCE_20 = """<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0"
+       srcLang="en" trgLang="zh-CN">
+  <file id="empty" original="empty.docx">
+    <unit id="u">
+      <segment id="empty"><source></source><target>旧空段</target></segment>
+      <segment id="spaces"><source>   </source><target>旧空白段</target></segment>
+      <segment id="inline"><source><ph id="p" dataRef="d"/></source>
+        <target><ph id="p" dataRef="d"/>旧占位段</target></segment>
+    </unit>
+  </file>
+</xliff>
+""".encode("utf-8")
+
+
+def test_xliff20_empty_whitespace_and_inline_only_segments_are_task_rows(
+    outputs, tmp_path,
+):
+    """B1: every 2.0 segment stays a row, like the 1.2 kernel path."""
+    src_path = tmp_path / "empty-source.xlf"
+    src_path.write_bytes(EMPTY_SOURCE_20)
+    imported = xliff_io.import_file(str(src_path))
+    assert imported["created"] is True
+    job_id = imported["job_id"]
+    state = core.load_job_state(job_id)
+    assert len(state["pairs"]) == 3
+    assert state["paras"] == ["", "   ", "⟦1⟧"]
+    assert [pair["xliff_instance_id"] for pair in state["pairs"]] == [
+        "empty::u#empty", "empty::u#spaces", "empty::u#inline",
+    ]
+    assert len(state["xliff"]["report"]["accepted"]) == 3
+
+    noop = tmp_path / "noop.xlf"
+    noop_result = core.export_xliff_task(job_id, noop, write_targets=True)
+    assert noop_result["changed_count"] == 0
+    assert noop_result["verification"]["ok"] is True
+    assert noop_result["verification"]["unexpected"] == []
+    from lxml import etree
+
+    ns = "{urn:oasis:names:tc:xliff:document:2.0}"
+    noop_root = etree.fromstring(noop.read_bytes())
+    assert [source.text for source in noop_root.iter(ns + "source")] == [
+        None, "   ", None,
+    ]
+
+    core.save_translation_edit(job_id, 0, "空段译文")
+    core.save_translation_edit(job_id, 1, "空白段译文")
+    core.save_translation_edit(job_id, 2, "⟦1⟧占位译文")
+    out = tmp_path / "filled.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["changed_count"] == 3
+    assert result["verification"]["ok"] is True
+    assert result["verification"]["unexpected"] == []
+    text = out.read_text(encoding="utf-8")
+    assert "空段译文" in text and "空白段译文" in text and "占位译文" in text
+    assert '<ph id="p" dataRef="d"/>' in text
+
+    reopened = xliff_io.import_file(str(out))
+    re_state = core.load_job_state(reopened["job_id"])
+    assert [pair["source"] for pair in re_state["pairs"]] == ["", "   ", "⟦1⟧"]
+    assert [pair["target"] for pair in re_state["pairs"]] == [
+        "空段译文", "空白段译文", "⟦1⟧占位译文",
+    ]
+
+
+def test_xliff12_roundtrip_keeps_empty_source_rows_like_kernel(outputs, tmp_path):
+    source = """<?xml version="1.0" encoding="utf-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="empty.docx" source-language="en" target-language="zh-CN"
+        datatype="plaintext"><body>
+    <trans-unit id="empty"><source></source><target>old</target></trans-unit>
+    <trans-unit id="spaces"><source>   </source><target>old2</target></trans-unit>
+    <trans-unit id="inline"><source><ph id="1"/></source>
+      <target><ph id="1"/>old3</target></trans-unit>
+  </body></file>
+</xliff>
+""".encode("utf-8")
+    src_path = tmp_path / "empty-12.xlf"
+    src_path.write_bytes(source)
+    imported = xliff_io.import_file(str(src_path), roundtrip=True)
+    state = core.load_job_state(imported["job_id"])
+    assert len(state["pairs"]) == 3
+    assert len(state["xliff"]["report"]["accepted"]) == 3
+
+
+def test_xliff20_missing_trglang_requires_explicit_target(outputs, tmp_path):
+    source = (FIXTURE20 / "reject-missing-trglang.xliff").read_bytes()
+    src_path = tmp_path / "missing-trglang.xlf"
+    src_path.write_bytes(source)
+    with pytest.raises(ValueError, match="trgLang"):
+        xliff_io.import_file(str(src_path))
+
+    imported = core.import_xliff_task(
+        src_path.name, source, target_lang="zh-CN")
+    assert imported["dialect"] == "xliff20"
+    state = core.load_job_state(imported["job_id"])
+    assert state["target_lang"] == "zh-CN"
+
+
 def test_xliff20_cannot_disable_safe_roundtrip(outputs, tmp_path):
     src_path = tmp_path / "mixed.xlf"
     src_path.write_bytes((FIXTURE20 / "mixed-inline-notes.xliff").read_bytes())

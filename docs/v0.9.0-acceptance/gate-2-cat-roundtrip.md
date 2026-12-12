@@ -49,18 +49,18 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
   tests/xliff_roundtrip_test.py tests/xliff_wireup_test.py -k "xliff_20 or xliff20"
 ```
 
-30 passed，63 deselected，0 skipped，0.96s，退出码 0（2026-12-12，darwin）。
+34 passed，64 deselected，0 skipped，0.99s，退出码 0（2026-12-12，darwin）。
 
-夹具在 `tests/fixtures/xliff20/`：`mixed-inline-notes.xliff` 是两 `<file>`、多 `segment`、三级 `notes`、`translate="no"` 继承、`ph` / `pc` / `sc`+`ec` / `sm`+`em`、未知命名空间内联负载、`skeleton` / `originalData` 的合成样本；`reject-*.xliff` 分别覆盖未知命名空间容器、损坏 XML、缺 `<source>`、未知 `state`、缺 `srcLang`。夹具来源与边界写在 `tests/fixtures/xliff20/README.md`。
+夹具在 `tests/fixtures/xliff20/`：`mixed-inline-notes.xliff` 是两 `<file>`、多 `segment`、三级 `notes`、`translate="no"` 继承、`ph` / `pc` / `sc`+`ec` / `sm`+`em`、未知命名空间内联负载、`skeleton` / `originalData` 的合成样本；`reject-*.xliff` 分别覆盖未知命名空间容器、损坏 XML、缺 `<source>`、未知 `state`、缺 `srcLang`、缺 `trgLang`。夹具来源与边界写在 `tests/fixtures/xliff20/README.md`。
 
 未改文件（`write_targets=False`）经公开导出后与输入字节相同。核心层未改往返的 `structural_diff == []`；改译至少 5 个 segment 后，`verify_roundtrip_xliff(...)["unexpected"] == []`，白名单差异只落在 target 子树或 `segment@state`。`translate="no"`（含 file/group/unit 继承）不写入；`notes` / `skeleton` / `originalData` 与未改 unit 原样保留；同一源字节重导入的 `xliff_instance_id` 不变。
 
 已覆盖的安全边界：
 
-- 多 `<file>`、单 `<unit>` 多 `<segment>` 都有对位；`file@id` 是身份的一部分。
+- 多 `<file>`、单 `<unit>` 多 `<segment>` 都有对位；`file@id` 是身份的一部分。空源文、纯空白、纯 inline 的 segment 也各占一行，`pairs` / `paras` / `report.accepted` 三者一致。
 - inline `ph` / `cp` / `pc` / `sc/ec` / `sm/em` 用编号占位符；target 代码按 `id`/`startRef` 绑定回源代码，缺占位符按 Tag QA 拒绝。
 - target 含 XML 注释/处理指令时未改往返保留，编辑或清空显式拒绝（与 1.2 同一规则）。
-- 显式拒绝：`<file>` 缺 `id` 或 id 重复、`<ignorable>`、未知容器命名空间、`segment@state` 不在 `initial/translated/reviewed/final`、编辑带 `subState` 或其他未映射状态属性的 segment、`ec/em` 的 `startRef` 找不到开始标记、以及 `version` 不是字面 `2.0` 的 2.x 文件。
+- 显式拒绝：`<file>` 缺 `id` 或 id 重复、根缺 `trgLang` 且调用方未指定目标语言、`<ignorable>`、未知容器命名空间（含根）、DOCTYPE/DTD、`segment@state` 不在 `initial/translated/reviewed/final`、编辑带 `subState` 或其他未映射状态属性的 segment、`ec/em` 的 `startRef` 找不到开始标记、以及 `version` 不是字面 `2.0` 的 2.x 文件；错误含原因与行号。
 - 失败在写目标文件前发生；公开导出的临时文件 + replace 保证已有目标字节不被半写覆盖。
 
 未验范围（不能冒领）：

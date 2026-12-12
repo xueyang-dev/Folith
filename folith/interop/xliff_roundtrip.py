@@ -144,17 +144,23 @@ def _parse_document(source_bytes: bytes, where: str = "XLIFF 文件"):
             f"{where} XML 解析失败：{exc}（{location}）。文件可能已损坏。") from exc
     except (ValueError, OSError) as exc:
         raise XliffStructureError(f"{where} 无法读取：{exc}") from exc
+    root = tree.getroot()
+    root_line = getattr(root, "sourceline", None)
+    location = f"（第 {root_line} 行前）" if root_line else "（位置未知）"
     doctype = str(getattr(tree.docinfo, "doctype", "") or "")
     if doctype:
         raise XliffStructureError(
-            f"{where} 含 DOCTYPE/DTD（{doctype[:120]}）；出于安全原因拒绝解析。")
-    root = tree.getroot()
+            f"{where} 含 DOCTYPE/DTD（{doctype[:120]}）{location}；"
+            "出于安全原因拒绝解析。")
     for node in root.iter():
         if isinstance(node.tag, str):
             continue
         if node.tag is LET.Entity:
+            node_line = getattr(node, "sourceline", None)
+            node_location = f"（第 {node_line} 行）" if node_line else "（位置未知）"
             raise XliffStructureError(
-                f"{where} 含 XML 实体引用（{node.text or ''}）；出于安全原因拒绝解析。")
+                f"{where} 含 XML 实体引用（{node.text or ''}）{node_location}；"
+                "出于安全原因拒绝解析。")
     return tree
 
 
@@ -568,19 +574,21 @@ def _classify_xliff_root(root: LET._Element) -> str:
     """Return ``"1.2"``/``"2.0"`` only for a declared, consistent XLIFF root."""
     root_ns = _ns_of(root.tag)
     root_local = _local(root.tag)
+    root_line = f"（第 {root.sourceline} 行）" if getattr(root, "sourceline", None) else ""
     if root_local != "xliff" or root_ns not in (NS12, NS20):
         raise XliffVersionError(
             f"不是受支持的 XLIFF 文件：根元素为 '{root_local}'"
-            f"（命名空间 '{root_ns or '无'}'）。"
+            f"（命名空间 '{root_ns or '无'}'）{root_line}。"
             "Folith 支持 XLIFF 1.2 与 2.0（SDLXLIFF / MQXLIFF 方言另有专门支持）。")
 
     version_attr = str(root.get("version") or "").strip()
     if root_ns == NS12 and not version_attr.startswith("1."):
         raise XliffVersionError(
-            f"XLIFF 命名空间为 1.2 但 version 属性是 '{version_attr}'，无法安全处理。")
+            f"XLIFF 命名空间为 1.2 但 version 属性是 '{version_attr}'{root_line}，"
+            "无法安全处理。")
     if root_ns == NS20 and version_attr != "2.0":
         raise XliffVersionError(
-            f"XLIFF 2.0 命名空间的 version 属性是 '{version_attr}'；"
+            f"XLIFF 2.0 命名空间的 version 属性是 '{version_attr}'{root_line}；"
             "本切片只证明 2.0 结构，无法安全处理其他 2.x 版本。")
     return "1.2" if root_ns == NS12 else "2.0"
 
@@ -1360,7 +1368,9 @@ def _resolve_state_units(source_bytes: bytes,
                          state: Dict[str, Any]) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     units, manifest = extract_xliff_units(source_bytes)
     pairs = state.get("pairs") or []
-    imported_units = [unit for unit in units if unit.source_plain.strip()]
+    # Import and write-back use the same unit set: every segment is a task row,
+    # including empty, whitespace-only and placeholder-only sources.
+    imported_units = units
     if len(pairs) != len(imported_units):
         raise XliffRoundtripError("任务段数与 XLIFF 单元不一致，无法安全写回。")
     for unit in units:
@@ -1559,9 +1569,19 @@ def _rebind_units(source_bytes: bytes,
         if fresh is None:
             raise XliffRoundtripError(
                 f"源文件里不存在单元 '{unit.instance_id}'；源文件与任务不匹配。")
-        promote = bool(unit.state.get("promote_reviewed")) or (
-            bool(unit.reviewed) and not fresh.reviewed
-        )
+        # 2.0 keeps a reviewed/final segment if the caller re-confirms it after
+        # editing; the dict path already does this. 1.2 and dialects keep the
+        # original "only promote a previously unreviewed unit" rule.
+        if manifest["xliff_version"] == "2.0":
+            # An empty/whitespace target is not a re-confirmation: the write
+            # path must revoke the old reviewed/final state back to initial.
+            promote = bool(unit.state.get("promote_reviewed")) or (
+                bool(unit.reviewed) and bool((unit.target or "").strip())
+            )
+        else:
+            promote = bool(unit.state.get("promote_reviewed")) or (
+                bool(unit.reviewed) and not fresh.reviewed
+            )
         unit.source = fresh.source
         unit.tags = fresh.tags
         unit.target_payloads = fresh.target_payloads

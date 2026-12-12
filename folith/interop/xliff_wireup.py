@@ -112,8 +112,10 @@ def _pairs_from_units(
         _doc_file_keys(document) if document is not None else {})
     pairs: List[Dict[str, Any]] = []
     for unit in units:
-        if not unit.source_plain.strip():
-            continue
+        # Every XLIFF segment is one task row, including an empty/whitespace-only
+        # source or a placeholder-only source.  The 1.2 kernel keeps those rows
+        # too; dropping them here would make the 2.0 import silently lose
+        # segments and disagree with report.accepted.
         anchor = unit.source_anchor
         unit_id = str(anchor.get("unit_id") or "")
         doc_unit = (
@@ -195,6 +197,10 @@ def _import_xliff20(
     source_lang = str(manifest.get("source_language") or "")
     declared = str(manifest.get("target_language") or "")
     explicit = str(target_lang or "").strip()
+    if not declared and not explicit:
+        raise ValueError(
+            "XLIFF 2.0 文件没有声明 trgLang，且调用方未指定目标语言；"
+            "无法建立双语任务。请在导入时指定目标语言，或在来源工具补齐 trgLang。")
     if explicit and declared:
         from folith.textual import language_tag
 

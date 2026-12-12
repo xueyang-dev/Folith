@@ -384,7 +384,9 @@ def test_xliff_20_modified_roundtrip_is_whitelist_only_and_reimports_stable():
     modified[5]["target"] = "第五译好了。"
     output, report = write_roundtrip_xliff(XLIFF20_MULTI, modified)
     assert report["modified_units"] == 5
-    assert report["promoted_review_units"] == 1
+    # The already-reviewed segment is edited and passed back as reviewed; the
+    # list path now mirrors the production dict path and keeps it reviewed.
+    assert report["promoted_review_units"] == 2
     verification = verify_roundtrip_xliff(XLIFF20_MULTI, output)
     assert verification["ok"], verification["unexpected"]
     assert verification["whitelisted"]
@@ -406,9 +408,9 @@ def test_xliff_20_modified_roundtrip_is_whitelist_only_and_reimports_stable():
     ]
     assert reimported[0].locked is True
     assert reimported[1].reviewed is False
-    # Editing an already-reviewed segment revokes it; an explicitly promoted
-    # segment becomes reviewed in the same export.
-    assert reimported[2].reviewed is False
+    # An edited already-reviewed segment stays reviewed when the caller passes
+    # reviewed=True; an explicitly promoted initial segment becomes reviewed.
+    assert reimported[2].reviewed is True
     assert reimported[3].reviewed is True
     assert reimported[4].reviewed is False
     assert reimported[4].state["target_state"] == "translated"
@@ -625,7 +627,7 @@ def test_xliff_20_fixture_modified_roundtrip_is_whitelist_only_and_reimports():
     modified[5]["target"] = "外来 ⟦1⟧ 内联改。"
     output, report = write_roundtrip_xliff(source, modified)
     assert report["modified_units"] == 5
-    assert report["promoted_review_units"] == 1
+    assert report["promoted_review_units"] == 2
     verification = verify_roundtrip_xliff(source, output)
     assert verification["ok"], verification["unexpected"]
     assert verification["whitelisted"]
@@ -645,7 +647,7 @@ def test_xliff_20_fixture_modified_roundtrip_is_whitelist_only_and_reimports():
         "已是最终。", "组锁定", "另一个文件。",
     ]
     assert [unit.reviewed for unit in reimported] == [
-        False, False, False, True, False, False, True, False, False,
+        False, False, True, True, False, False, True, False, False,
     ]
     assert reimported[0].locked is True and reimported[7].locked is True
     assert reimported[4].notes == ["unit note"]
@@ -688,6 +690,53 @@ def test_xliff_20_missing_srclang_cannot_become_a_task_language():
     """2.0 根缺 srcLang 时拒绝，避免导入空语言任务。"""
     with pytest.raises(XliffStructureError, match="srcLang"):
         extract_xliff_units(_fixture20("reject-missing-srclang.xliff"))
+
+
+def test_xliff_20_root_doctype_and_version_errors_report_location():
+    bad_root = (
+        b'<?xml version="1.0"?>\n'
+        b'<xliff xmlns="urn:example:evil" version="2.0">\n'
+        b'</xliff>\n'
+    )
+    with pytest.raises(XliffVersionError) as excinfo:
+        extract_xliff_units(bad_root)
+    assert "第 2 行" in str(excinfo.value)
+
+    doctype = (
+        b'<?xml version="1.0"?>\n'
+        b'<!DOCTYPE xliff>\n'
+        b'<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" '
+        b'version="2.0" srcLang="en"><file id="f"><unit id="u">'
+        b'<segment id="s"><source>A</source></segment></unit></file></xliff>\n'
+    )
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(doctype)
+    message = str(excinfo.value)
+    assert "DOCTYPE/DTD" in message and "第 3 行前" in message
+
+    wrong_version = (
+        b'<?xml version="1.0"?>\n'
+        b'<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.1">\n'
+        b'</xliff>\n'
+    )
+    with pytest.raises(XliffVersionError) as excinfo:
+        extract_xliff_units(wrong_version)
+    assert "2.1" in str(excinfo.value)
+    assert re.search(r"第 \d+ 行", str(excinfo.value))
+
+
+def test_xliff_20_list_path_keeps_reviewed_on_nonempty_edit():
+    """N3: list path matches the production dict path for 2.0 re-review."""
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s" state="reviewed">'
+        '<source>Alpha</source><target>甲</target></segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    edited = units[0].to_dict()
+    edited["target"] = "乙"
+    output, _report = write_roundtrip_xliff(source, [edited])
+    reimported, _ = extract_xliff_units(output)
+    assert reimported[0].target == "乙"
+    assert reimported[0].reviewed is True
 
 
 def test_xliff_20_fixture_is_not_silently_mistaken_for_12():

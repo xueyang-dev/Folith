@@ -38,7 +38,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
 | Gate 2 · XLIFF 1.2 四个文件 | 68 passed，7.25s，12 warnings | 13 + 28 + 17 + 10 = 68 passed，0 skipped |
 | Gate 2 · SDLXLIFF 三个文件 | 29 passed，1.27s，5 warnings | 9 + 17 + 3 = 29 passed，0 skipped |
 | Gate 2 · MQXLIFF 四个文件 | 无单独合并进程（避免和 XLIFF 2.0 混计） | 9 + 11 + 2 + 10 = 32 passed，0 skipped |
-| Gate 2 · XLIFF 2.0 | 2026-12-12 Q-2：30 passed，63 deselected，0.96s（`f7243c91`） | 同左。合成夹具上的受限往返，未经 Trados/memoQ 回读 |
+| Gate 2 · XLIFF 2.0 | 2026-12-12 Q-3：34 passed，64 deselected，0.99s（`f7243c91` + r1） | 同左。合成夹具上的受限往返，未经 Trados/memoQ 回读 |
 | Gate 3 八个文件 | 169 passed，0 skipped，17 warnings，31.15s | 35+14+25+8+10+7+7+63 = 169 passed，0 skipped |
 | Gate 4 六个文件 | 87 passed，20 skipped，5 warnings，40.37s | 4+36+9+14+18+6 = 87 passed；跳过 20 只在 `state_journal_test.py` |
 
