@@ -26,6 +26,7 @@ from . import adapter
 from . import bootstrap
 from . import components
 from . import icons
+from . import preferences
 from . import prompts
 from . import style as style_module
 from .style import Card
@@ -1057,6 +1058,26 @@ class EngineDialog(QDialog):
         hint_row.addWidget(privacy_hint)
         privacy_group.add_row(hint_holder)
         page_layout.addWidget(privacy_group)
+
+        # #518: the launch update check is disclosed and switchable, not an
+        # invisible background request.  Saving applies it from the next launch.
+        update_group = components.FormGroup()
+        self.update_check_switch = components.Switch()
+        self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
+        self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
+        self.update_check_switch.setChecked(preferences.update_check_on_launch())
+        update_group.add_row(_setting_row(i18n.tr('启动时检查更新'), self.update_check_switch))
+        update_hint = QLabel(
+            i18n.tr('启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。'))
+        update_hint.setObjectName("hint")
+        update_hint.setWordWrap(True)
+        update_holder = QWidget()
+        update_row = QHBoxLayout(update_holder)
+        update_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
+                                      theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        update_row.addWidget(update_hint)
+        update_group.add_row(update_holder)
+        page_layout.addWidget(update_group)
         page_layout.addStretch(1)
         return page
 
@@ -1245,6 +1266,7 @@ class EngineDialog(QDialog):
             self.theme_box.currentData() or theme_module.FOLLOW_SYSTEM)
         self.language_preference = str(
             self.language_box.currentData() or i18n.DEFAULT_LANGUAGE)
+        preferences.set_update_check_on_launch(self.update_check_switch.isChecked())
         self._defaults_timer.stop()
         self.preferencesChanged.emit()
         self.connectionApplied.emit()
