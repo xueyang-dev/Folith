@@ -171,7 +171,12 @@ def test_panel_flow_for_a_conflicting_name(qapp, job):
     assert [o["kind"] for o in options] == [VARIANT, VARIANT, CUSTOM, KEEP]
     assert {o["target"] for o in options if o["kind"] == VARIANT} == {"莉迪亚", "莉迪娅"}
     texts = [button.text() for button in conflict.group.buttons()]
-    assert "统一为「莉迪亚」（改 1 段）" in texts and "统一为「莉迪娅」（改 1 段）" in texts
+    assert ("统一为「莉迪亚」（将改 1 段）" in texts
+            and "统一为「莉迪娅」（将改 1 段）" in texts)
+    from PySide6.QtWidgets import QLabel
+
+    evidence = " ".join(label.text() for label in conflict.findChildren(QLabel))
+    assert "已出现在第" in evidence and "seg:0" in evidence
     # 默认选中当前定名的译法，并为它请求预览；没有预览就不能确认。
     assert conflict.selected_option()["target"] == "莉迪亚"
     assert previews[-1] == ("Lydia", "莉迪亚")

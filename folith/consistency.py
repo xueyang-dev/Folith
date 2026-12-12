@@ -1,6 +1,7 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
 
+from . import entity_exceptions
 from .terminology import term_matches
 
 
@@ -201,7 +202,7 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
-def current_occurrences(record, pairs):
+def current_occurrences(record, pairs, *, include_exceptions=True):
     variants = {spelling(item.get('target')) for item in record.get('observations') or []}
     variants.add(spelling(record.get('preferred_target')))
     pattern = _pattern(variants)
@@ -212,14 +213,24 @@ def current_occurrences(record, pairs):
     recorded_indexes = set(record.get('occurrences') or []) | {
         item.get('segment_id') for item in record.get('observations') or []}
     recorded_indexes.add(record.get('first_seen_segment'))
-    indexes = sorted(index for index in recorded_indexes
-                     if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(pairs))
-    for index in indexes or range(len(pairs)):
+    recorded = sorted(index for index in recorded_indexes
+                      if isinstance(index, int) and not isinstance(index, bool)
+                      and 0 <= index < len(pairs))
+    # A human decision (locked entity) may reveal a new bare variant in a segment
+    # that was not recorded at import time; undecided entities keep the old scope.
+    indexes = range(len(pairs)) if record.get('status') == 'locked' \
+        else (recorded or range(len(pairs)))
+    excused_by_segment = (entity_exceptions.exception_index(record)
+                          if include_exceptions else {})
+    for index in indexes:
         pair = pairs[index]
         if pair.get('excluded') or not any(term_matches(source, pair.get('source') or '') for source in sources if source):
             continue
         target = pair.get('target') or ''
-        matched = list(dict.fromkeys(match.group() for match in pattern.finditer(target)))
+        excused = excused_by_segment.get(index, set())
+        matched = list(dict.fromkeys(
+            match.group() for match in pattern.finditer(target)
+            if spelling(match.group()).casefold() not in excused))
         if matched:
             rows.append({'index': index, 'source': pair.get('source') or '',
                          'target': target, 'variants': matched})

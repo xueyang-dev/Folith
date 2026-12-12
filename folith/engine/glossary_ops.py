@@ -9,6 +9,7 @@ import hashlib
 import json
 from datetime import datetime
 from datetime import timezone
+from folith import entity_exceptions as _entity_exceptions
 from folith import entity_registry as _entity_registry
 from folith import finalization as _finalization
 from folith import knowledge as _knowledge
@@ -734,6 +735,8 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
         raise ValueError("译文已变化，请重新查看修改预览")
     registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
     record = registry._find(source_form)
+    reviewed = {row["index"] for row in consistency.current_occurrences(
+        record, state.get("pairs") or [], include_exceptions=False)}
     record["accepted_variants"] = []
     registry.lock(source_form, consistency.spelling(target), entity_type=record["entity_type"])
     state["entity_registry"] = registry.to_list()
@@ -756,7 +759,8 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
             f"人工统一实体译名：{source_form} → {target}", actor=actor, action="entity_consistency_repair")
     else:
         _c._invalidate_final_delivery_state(state)
-    _refresh_entity_consistency(state, actor=actor)
+    _refresh_entity_consistency(state, actor=actor, unified=source_form,
+                                unified_reviewed=reviewed)
     _c._recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
     _c.save_job_state(job_id, state)
     return state, indexes
@@ -776,6 +780,7 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
         value for row in consistency.current_occurrences(record, state.get("pairs") or [])
         for value in row["variants"]})
     record["status"] = "human_accepted"
+    record["segment_exceptions"] = []
     state["entity_registry"] = registry.to_list()
     state.setdefault("human_actions", []).append({
         "action": "entity_variants_accepted", "finding_id": f"entity:{record['id']}",
@@ -787,15 +792,37 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
     return state
 
 
-def _refresh_entity_consistency(state, *, actor="system"):
-    active = {item["source"] for item in entity_consistency_queue(state)}
+def _refresh_entity_consistency(state, *, actor="system", unified=None,
+                                unified_reviewed=None, unified_skipped=()):
+    if unified:
+        registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
+        record = registry._find(unified)
+        if record is not None:
+            _entity_exceptions.record_residual_exceptions(
+                record, state.get("pairs") or [],
+                reviewed_indexes=unified_reviewed, skip_indexes=unified_skipped)
+            state["entity_registry"] = registry.to_list()
+    live = {item["source"]: item for item in entity_consistency_queue(state)}
     for finding in state.get("findings") or []:
-        if finding.get("type") == "entity_conflict" and not finding.get("resolved") \
-                and finding.get("source") not in active:
+        if finding.get("type") != "entity_conflict" or finding.get("resolved"):
+            continue
+        current = live.get(finding.get("source"))
+        if current is None:
             finding["resolved"] = True
             finding["resolution"] = {"action": "entity_consistency_rechecked",
                 "note": "当前译文已统一或语境变体已人工确认", "actor": actor,
                 "timestamp": _finalization.now_iso()}
+            continue
+        # A card that stays open must describe the current queue, never the
+        # decision-time snapshot (#522), including a decision that skipped a
+        # read-only segment.
+        for key in ("preferred_target", "observed_targets", "occurrences",
+                    "segment_indexes", "segment_index", "segment_id", "reason",
+                    "detector", "inherited_preferred", "concept_card_id"):
+            if key in current:
+                finding[key] = current[key]
+            else:
+                finding.pop(key, None)
     # A concept decision or an accepted variant may settle what is still open.
     from folith import finding_triage
     finding_triage.apply_deterministic(state)
