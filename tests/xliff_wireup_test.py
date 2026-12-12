@@ -340,6 +340,21 @@ def test_xliff20_fixture_public_noop_export_and_reopen(outputs, tmp_path):
         [pair["xliff_instance_id"] for pair in state["pairs"]]
 
 
+def test_xliff20_fixture_locked_segment_edit_is_refused(outputs, tmp_path):
+    source = (FIXTURE20 / "mixed-inline-notes.xliff").read_bytes()
+    src_path = tmp_path / "locked.xlf"
+    src_path.write_bytes(source)
+    job_id = xliff_io.import_file(str(src_path))["job_id"]
+    state = core.load_job_state(job_id)
+    state["pairs"][0]["target"] = "恶意覆盖"
+    core.save_job_state(job_id, state)
+    out = tmp_path / "out.xlf"
+    out.write_bytes(b"keep-existing")
+    with pytest.raises(ValueError, match="锁定段"):
+        core.export_xliff_task(job_id, out, write_targets=True)
+    assert out.read_bytes() == b"keep-existing"
+
+
 def test_xliff20_fixture_unsafe_node_is_refused_through_public_import(
     outputs, tmp_path,
 ):

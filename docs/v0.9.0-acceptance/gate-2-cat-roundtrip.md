@@ -49,7 +49,7 @@ QT_QPA_PLATFORM=offscreen venv/bin/python -m pytest -p no:cacheprovider -q --tb=
   tests/xliff_roundtrip_test.py tests/xliff_wireup_test.py -k "xliff_20 or xliff20"
 ```
 
-29 passed，63 deselected，0 skipped，1.45s，退出码 0（2026-12-12，darwin）。
+30 passed，63 deselected，0 skipped，0.96s，退出码 0（2026-12-12，darwin）。
 
 夹具在 `tests/fixtures/xliff20/`：`mixed-inline-notes.xliff` 是两 `<file>`、多 `segment`、三级 `notes`、`translate="no"` 继承、`ph` / `pc` / `sc`+`ec` / `sm`+`em`、未知命名空间内联负载、`skeleton` / `originalData` 的合成样本；`reject-*.xliff` 分别覆盖未知命名空间容器、损坏 XML、缺 `<source>`、未知 `state`、缺 `srcLang`。夹具来源与边界写在 `tests/fixtures/xliff20/README.md`。
 
