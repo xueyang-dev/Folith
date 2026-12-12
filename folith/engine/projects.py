@@ -573,13 +573,13 @@ def _new_delete_stop_stats():
 _DELETE_STOP_STATS = _new_delete_stop_stats()
 
 #: Cancel requests still in flight (see :data:`DELETE_CANCEL_REQUEST_SECONDS`).
-#: Live threads only; finished ones are dropped when the list is read.
-_DELETE_CANCEL_THREADS: list = []
+#: Track which task directories each live request could still write to.
+_DELETE_CANCEL_THREADS: dict[threading.Thread, frozenset[str]] = {}
 _DELETE_CANCEL_THREADS_LOCK = threading.Lock()
 
 
-def _pending_delete_cancels():
-    """Whether a cancel request has not finished writing yet.
+def _pending_delete_cancels(job_ids=None):
+    """Whether a cancel request for these tasks has not finished writing yet.
 
     A request still in flight is the one state the caller must not ignore: it
     cannot prove the engine was asked to stop, and a *late* ``runtime_state``
@@ -588,13 +588,15 @@ def _pending_delete_cancels():
     ``delete_project`` guards against.
     """
     with _DELETE_CANCEL_THREADS_LOCK:
-        _DELETE_CANCEL_THREADS[:] = [t for t in _DELETE_CANCEL_THREADS
-                                     if t.is_alive()]
-        return bool(_DELETE_CANCEL_THREADS)
+        for thread in list(_DELETE_CANCEL_THREADS):
+            if not thread.is_alive():
+                del _DELETE_CANCEL_THREADS[thread]
+        return any(job_ids is None or not pending.isdisjoint(job_ids)
+                   for pending in _DELETE_CANCEL_THREADS.values())
 
 
 def _deliver_cancel(job_ids, deadline):
-    """Ask every task to stop, waiting for the request only until ``deadline``.
+    """Ask running tasks to stop, waiting for delivery only until ``deadline``.
 
     ``core.request_job_cancel`` is a state write under the bounded
     ``.runtime-write.lock`` (E-6t: two seconds, then ``JobLockTimeout``).  A
@@ -620,11 +622,9 @@ def _deliver_cancel(job_ids, deadline):
 
     worker = threading.Thread(target=send, name="folith-delete-cancel",
                               daemon=True)
-    worker.start()
     with _DELETE_CANCEL_THREADS_LOCK:
-        _DELETE_CANCEL_THREADS[:] = [t for t in _DELETE_CANCEL_THREADS
-                                     if t.is_alive()]
-        _DELETE_CANCEL_THREADS.append(worker)
+        worker.start()
+        _DELETE_CANCEL_THREADS[worker] = frozenset(job_ids)
     worker.join(max(0.0, deadline - time.monotonic()))
     return failures
 
@@ -667,8 +667,6 @@ def stop_job_for_delete(job_id):
     immediately.  A task that is still running at the deadline stays in place —
     the caller must not delete it (the return value is False).
     """
-    if not _job_still_running(job_id):
-        return True
     still_running = _stop_jobs_for_delete([job_id])
     conflict = _DELETE_STOP_STATS.get("cancel_error")
     if still_running and conflict:
@@ -684,18 +682,11 @@ def stop_job_for_delete(job_id):
 
 
 def _stop_jobs_for_delete(job_ids):
-    """Ask every task to stop, then wait a bounded time for them to do it.
+    """Cancel tasks with live execution evidence and wait for them to stop.
 
-    Returns the tasks that are still running at the deadline.  The cancel is
-    unconditional: asking a task that is already idle is harmless (it just
-    publishes the terminal state), while gating it on a local-thread probe is
-    exactly the bug that let a running engine be deleted without any notice.
-
-    One deadline covers the asking *and* the waiting (M-1).  The request itself
-    is a cross-process state write whose lock is taken blocking — on Windows it
-    retries in whole seconds — so treating it as "free" is what let a 3 s bound
-    report 7.06 s.  It gets :data:`DELETE_CANCEL_REQUEST_SECONDS` at most, and a
-    request that misses that cap keeps running on its own thread.
+    One deadline covers both delivery and settling. An idle or finished task
+    needs no runtime write, while a pending cancel for a target still prevents
+    removal until its writer returns.
     """
     deadline = time.monotonic() + DELETE_CANCEL_SETTLE_SECONDS
     stats = _new_delete_stop_stats()
@@ -708,15 +699,18 @@ def _stop_jobs_for_delete(job_ids):
             stats["probe_seconds"] += time.monotonic() - began
             stats["probes"] += 1
 
-    began = time.monotonic()
-    cancel_failures = _deliver_cancel(
-        job_ids, min(deadline, began + DELETE_CANCEL_REQUEST_SECONDS))
-    stats["cancel_seconds"] = time.monotonic() - began
-    if cancel_failures:
-        stats["cancel_error"] = cancel_failures[0]
+    running = [job_id for job_id in job_ids if probe(job_id)]
+    if running:
+        began = time.monotonic()
+        cancel_failures = _deliver_cancel(
+            running, min(deadline, began + DELETE_CANCEL_REQUEST_SECONDS))
+        stats["cancel_seconds"] = time.monotonic() - began
+        if cancel_failures:
+            stats["cancel_error"] = cancel_failures[0]
 
     settle_began = time.monotonic()
-    running = [job_id for job_id in job_ids if probe(job_id)]
+    if running:
+        running = [job_id for job_id in job_ids if probe(job_id)]
     while running and time.monotonic() < deadline:
         time.sleep(min(DELETE_CANCEL_POLL_SECONDS,
                        max(0.0, deadline - time.monotonic())))
@@ -724,7 +718,7 @@ def _stop_jobs_for_delete(job_ids):
     stats["settle_seconds"] = time.monotonic() - settle_began
     stats["deadline_hit"] = bool(running)
 
-    if not running and _pending_delete_cancels():
+    if _pending_delete_cancels(job_ids) and not running:
         # The request is still writing.  Two things follow, and both say "do not
         # remove the directory": we cannot prove the engine was ever asked to
         # stop, and a late ``runtime_state`` write would re-create the directory
@@ -735,9 +729,7 @@ def _stop_jobs_for_delete(job_ids):
             # E-6u: with the bounded lock the request can also be stuck behind a
             # foreign writer.  Say so, so the refusal is actionable ("retry
             # later") instead of reading as "the task ignored the cancel".
-            stats["cancel_error"] = (
-                "另一个 Folith 进程正在写这个任务的状态，取消请求一直在等状态锁"
-                "（最多 2 秒）；")
+            stats["cancel_error"] = "取消请求尚未写完，可能仍在等待状态锁（锁等待上限 2 秒）；"
 
     stats["still_running"] = list(running)
     _DELETE_STOP_STATS.update(stats)

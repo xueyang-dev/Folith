@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 import time
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -167,6 +168,53 @@ def test_tm_shortcut_only_edits_the_visible_editor(bench):
     assert drafts["s0"]["text"] == "手工草稿"
     committed = adapter.load_state(job_id)["pairs"][0]["target"]
     assert committed == "旧译文"
+
+
+def test_candidate_refresh_keeps_the_gui_loop_running(bench, monkeypatch):
+    """#151 C5: a slow TM fetch runs off the GUI thread and does not stall it."""
+    from folith.engine import tm_store
+
+    view, app, _job_id = bench
+    assert view._tm_runner.wait_for_done(5000)
+    _pump(app, 0.05)
+
+    started = threading.Event()
+    release = threading.Event()
+    worker_threads = []
+
+    def slow_candidates(*_args, **_kwargs):
+        worker_threads.append(threading.current_thread())
+        started.set()
+        release.wait(2)
+        return []
+
+    monkeypatch.setattr(tm_store, "tm_candidates", slow_candidates)
+    ticks = []
+    timer = QTimer()
+    timer.setInterval(10)
+    timer.timeout.connect(lambda: ticks.append(time.monotonic()))
+    timer.start()
+    elapsed = None
+    try:
+        begin = time.monotonic()
+        view._refresh_tm_candidates(1)
+        elapsed = time.monotonic() - begin
+        assert started.wait(2), "candidate fetch never reached the worker"
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+    finally:
+        timer.stop()
+        release.set()
+        assert view._tm_runner.wait_for_done(5000)
+        _pump(app, 0.05)
+
+    assert elapsed is not None and elapsed < 0.5, (
+        f"_refresh_tm_candidates blocked the GUI thread for {elapsed:.2f}s")
+    assert worker_threads and worker_threads[0] is not threading.main_thread()
+    assert len(ticks) >= 5, (
+        f"GUI timer ticked only {len(ticks)} times during the slow fetch")
 
 
 def test_propagation_preview_uses_replaceable_and_excluded_counts():

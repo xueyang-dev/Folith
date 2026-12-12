@@ -59,7 +59,7 @@ def test_bilingual_extensions_are_accepted_for_drop():
     assert not views.HomeView._importable("sample.invalid")
 
 
-def test_delivery_offers_writeback_only_for_generic(app):
+def test_delivery_offers_writeback_only_for_verified_formats(app):
     panel = delivery_panel.DeliveryWorkspace()
     panel.show()
     panel.set_bilingual_dialect("xliff12")
@@ -67,6 +67,13 @@ def test_delivery_offers_writeback_only_for_generic(app):
     assert panel.bilingual_original.isVisible()
     assert panel.bilingual_targets.isVisible()
     assert panel.bilingual_reason.text() == ""
+
+    panel.set_bilingual_dialect("xliff20", roundtrip=True)
+    app.processEvents()
+    assert panel.bilingual_original.isVisible()
+    assert panel.bilingual_targets.isVisible()
+    assert "未经 Trados / memoQ 实机回读" in panel.bilingual_reason.text()
+    assert "只支持原样导出" not in panel.bilingual_reason.text()
 
     panel.set_bilingual_dialect("sdlxliff", roundtrip=True)
     app.processEvents()
@@ -81,7 +88,8 @@ def test_delivery_offers_writeback_only_for_generic(app):
     assert "经样本验证的受限双向兼容，未经 memoQ 实机验证" in panel.bilingual_reason.text()
     assert "只支持原样导出" not in panel.bilingual_reason.text()
 
-    for args in (("sdlxliff", None), ("sdlxliff", False), ("mqxliff", None), ("mqxliff", False)):
+    for args in (("xliff20", None), ("xliff20", False), ("sdlxliff", None),
+                 ("sdlxliff", False), ("mqxliff", None), ("mqxliff", False)):
         panel.set_bilingual_dialect(args[0], roundtrip=args[1])
         assert panel.bilingual_original.isVisible()
         assert panel.bilingual_targets.isHidden()
@@ -265,6 +273,8 @@ def test_mqxliff_writeback_matches_roundtrip_flag_and_real_namespace(tmp_path, m
     assert xliff_io.confirmed_roundtrip(spoof_state, spoof_job["job_id"]) is False
 
     assert xliff_io.can_write_targets({"xliff": {"dialect": "xliff12"}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "xliff20", "roundtrip": True}}) is True
+    assert xliff_io.can_write_targets({"xliff": {"dialect": "xliff20"}}) is False
     assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff", "roundtrip": True}}) is True
     assert xliff_io.can_write_targets({"xliff": {"dialect": "sdlxliff"}}) is False
     assert xliff_io.can_write_targets({"xliff": {"dialect": "mqxliff", "roundtrip": True}}) is False
