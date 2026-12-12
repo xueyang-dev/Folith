@@ -52,28 +52,53 @@ def _ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000
 
 
-def test_pdf_preview_steps_are_bounded_and_measurable(tmp_path, monkeypatch, capsys):
+def test_pdf_preview_steps_are_enqueued_without_gui_work(tmp_path, monkeypatch, capsys):
+    """Print timings, but gate on deterministic ordering/cache facts only.
+
+    R4-17: no millisecond assertions in the committed test (slow CI runners must
+    not flake).  The contract is "the GUI call only enqueues": no render, page
+    count or locate function runs on the GUI thread, and the base cache is hit
+    when only the highlight changes.
+    """
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     pdf_preview.clear_preview_caches()
     _build_pdf(tmp_path)
     assert pdf_preview.get_pdf_page_count(JOB) == PAGES
 
+    from PySide6.QtCore import QThread
     from PySide6.QtWidgets import QApplication
+    from folith.qt import adapter
     from folith.qt.pdf_panel import PdfPanel
 
     app = QApplication.instance() or QApplication([])
+    main_thread = app.thread()
+    calls: list[tuple[str, bool]] = []
+    for name in ("pdf_page_count", "pdf_page_render", "segment_pdf_location"):
+        real = getattr(adapter, name)
+
+        def wrapper(*args, _name=name, _real=real, **kwargs):
+            calls.append((_name, QThread.currentThread() is main_thread))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(adapter, name, wrapper)
+
     panel = PdfPanel()
     panel.show()
     app.processEvents()
 
-    # 1) load only enqueues the page count; it must return immediately.
+    # 1) load() only enqueues: count is not applied synchronously and no data
+    #    function runs on the GUI thread.
     start = time.perf_counter()
     panel.load(JOB)
     enqueue_ms = _ms(start)
-    assert enqueue_ms < 100, f"panel.load blocked the GUI for {enqueue_ms:.1f} ms"
+    assert panel._pages == 0 and panel._source.isNull()
+    assert not [name for name, on_gui in calls if on_gui], calls
     assert panel.wait_for_idle()
+    assert panel._pages == PAGES
+    assert ("pdf_page_count", False) in calls
+    assert not [name for name, on_gui in calls if on_gui], calls
 
-    # 2) first base image is cached; changing only the highlight does not re-render.
+    # 2) changing only the highlight keeps the base cache untouched.
     misses_after_first = pdf_preview._IMAGE_CACHE_METRICS["misses"]
     show_times = []
     real_show = panel._show_render
@@ -84,21 +109,29 @@ def test_pdf_preview_steps_are_bounded_and_measurable(tmp_path, monkeypatch, cap
         show_times.append(_ms(before))
 
     monkeypatch.setattr(panel, "_show_render", timed_show)
+    calls.clear()
     start = time.perf_counter()
     panel.goto(0, [[60, 70, 400, 90]])
     highlight_enqueue_ms = _ms(start)
+    assert not [name for name, on_gui in calls if on_gui], calls
     assert panel.wait_for_idle()
     assert pdf_preview._IMAGE_CACHE_METRICS["misses"] == misses_after_first, \
         "changing the highlight must hit the base cache"
-    assert highlight_enqueue_ms < 50
+    assert not [name for name, on_gui in calls if on_gui], calls
 
-    # 3) a cold locate is enqueued quickly and completes on the meta pool.
+    # 3) locate() is asynchronous: the page does not move before the worker
+    #    result arrives, and the cold search never runs on the GUI thread.
+    calls.clear()
+    before_page = panel.current_page()
     start = time.perf_counter()
     panel.locate(PAGES - 1)
     locate_enqueue_ms = _ms(start)
-    assert locate_enqueue_ms < 100, f"locate blocked the GUI for {locate_enqueue_ms:.1f} ms"
+    assert panel.current_page() == before_page, "locate must not jump inline"
+    assert not [name for name, on_gui in calls if on_gui], calls
     assert panel.wait_for_idle()
     assert panel.current_page() == PAGES - 1
+    assert ("segment_pdf_location", False) in calls
+    assert not [name for name, on_gui in calls if on_gui], calls
 
     print(f"PDF831 pages={PAGES} load_enqueue={enqueue_ms:.2f}ms "
           f"highlight_enqueue={highlight_enqueue_ms:.2f}ms "
