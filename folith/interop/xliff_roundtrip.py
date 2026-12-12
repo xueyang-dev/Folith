@@ -1,17 +1,17 @@
-"""Folith XLIFF round-trip core (slice 1 of #144): XLIFF 1.2 only.
+"""Folith XLIFF round-trip core (#144): XLIFF 1.2 and a bounded XLIFF 2.0 slice.
 
 Port of the contract accepted in PR #217 (``docs/xliff-contract-v1.md``), reduced
 to the parts the current main can accept without touching ``core.py`` /
 ``views.py`` / ``adapter.py`` / ``window.py``:
 
-1. TU boundary is the segmentation boundary: one ``<trans-unit>`` (split per
-   ``<seg-source>/<mrk>`` when present) is one Folith segment pair; after import
-   the task is locked to paragraph segmentation and is never re-segmented.
-2. Identity: ``file(original)+unit(id)+seg(mid)``; write-back keeps it stable.
-3. Status: 1.2 ``approved`` / ``target@state`` maps only through the bounded
-   table in :mod:`folith.interop.tu_contract`; review acceptance writes back
-   through the promotion whitelist.
-4. Locked units (``translate="no"`` or explicit lock attributes) stay untouched.
+1. TU/segment boundary is the segmentation boundary: one ``<trans-unit>`` (split
+   per ``<seg-source>/<mrk>`` when present) or one 2.0 ``<segment>`` is one Folith
+   segment pair; after import the task is locked to paragraph segmentation.
+2. Identity: ``file+unit(id)+segment/mid``; write-back keeps it stable.
+3. Status: 1.2 ``approved`` / ``target@state`` and 2.0 ``segment@state`` map only
+   through the bounded table in :mod:`folith.interop.tu_contract`; review
+   acceptance writes back through the promotion whitelist.
+4. Locked units (``translate="no"`` inherited from file/group/unit) stay untouched.
 5. Inline tags are shown as numbered placeholders ``⟦n⟧`` / ``⟦/n⟧``; payloads
    are carried back verbatim (unknown inline namespaces included).
 6. Structural integrity is checked by deterministic XML tree comparison:
@@ -22,8 +22,11 @@ to the parts the current main can accept without touching ``core.py`` /
    placeholder characters in text) are rejected with a reason and a location —
    never half-written.
 
-XLIFF 2.0 is parsed only in the later slice; this module raises
-:class:`XliffVersionError` for a 2.0 root until then.
+XLIFF 2.0 support is deliberately bounded: multiple ``<file>`` elements and one
+``<unit>`` with multiple ``<segment>`` children are covered.  ``<file>`` without
+an ``id``, ``<ignorable>``, unmapped ``segment/@state``/``@subState`` and unknown
+container namespaces are refused instead of guessed.  This is an automated
+round-trip only; it is not a claim of independent CAT-tool validation.
 """
 from __future__ import annotations
 
@@ -61,6 +64,11 @@ _INLINE_CLOSE_ONLY_12 = {"ept", "ex"}
 _INLINE_CONTAINER_20 = {"pc"}
 _INLINE_OPEN_ONLY_20 = {"ph", "cp", "sc", "sm"}
 _INLINE_CLOSE_ONLY_20 = {"ec", "em"}
+
+# XLIFF 2.0 segment@state 的有界映射；表外值不能安全推导 Folith 审校状态。
+_STATES_20 = frozenset({"initial", "translated", "reviewed", "final"})
+# 写回后可能过期的状态属性（2.0 仅 segment/@state 是白名单）。
+_STATUS_ATTRS = frozenset({"approved", "state", "status", "state-qualifier", "subState"})
 
 # 1.2 trans-unit 允许携带、且写回时原样保留的子元素。
 _TRANS_UNIT_CHILDREN_12 = {
@@ -136,17 +144,23 @@ def _parse_document(source_bytes: bytes, where: str = "XLIFF 文件"):
             f"{where} XML 解析失败：{exc}（{location}）。文件可能已损坏。") from exc
     except (ValueError, OSError) as exc:
         raise XliffStructureError(f"{where} 无法读取：{exc}") from exc
+    root = tree.getroot()
+    root_line = getattr(root, "sourceline", None)
+    location = f"（第 {root_line} 行前）" if root_line else "（位置未知）"
     doctype = str(getattr(tree.docinfo, "doctype", "") or "")
     if doctype:
         raise XliffStructureError(
-            f"{where} 含 DOCTYPE/DTD（{doctype[:120]}）；出于安全原因拒绝解析。")
-    root = tree.getroot()
+            f"{where} 含 DOCTYPE/DTD（{doctype[:120]}）{location}；"
+            "出于安全原因拒绝解析。")
     for node in root.iter():
         if isinstance(node.tag, str):
             continue
         if node.tag is LET.Entity:
+            node_line = getattr(node, "sourceline", None)
+            node_location = f"（第 {node_line} 行）" if node_line else "（位置未知）"
             raise XliffStructureError(
-                f"{where} 含 XML 实体引用（{node.text or ''}）；出于安全原因拒绝解析。")
+                f"{where} 含 XML 实体引用（{node.text or ''}）{node_location}；"
+                "出于安全原因拒绝解析。")
     return tree
 
 
@@ -301,7 +315,8 @@ def _content_items(elem: LET._Element, ns: str, where: str,
     open_paired: Dict[str, List[Tuple[int, Optional[Tuple[str, str]]]]] = {
         "bpt": [], "bx": [],
     }
-    open_stack: List[int] = []
+    # 2.0 sc/ec、sm/em 的开始编号与可选 id，用于按 startRef 校验配对。
+    open_stack: List[Tuple[int, str]] = []
     anchors: List[Dict[str, Any]] = []
 
     def next_number() -> int:
@@ -400,7 +415,7 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                 if tag_local in ("bpt", "bx"):
                     open_paired[tag_local].append((number, pair_key))
                 elif tag_local in ("sc", "sm"):
-                    open_stack.append(number)
+                    open_stack.append((number, str(child.get("id") or "")))
                 # Nested children (e.g. 1.2 <sub>) stay in the payload verbatim.
             elif tag_local in close_only:
                 if tag_local in ("ept", "ex"):
@@ -420,12 +435,24 @@ def _content_items(elem: LET._Element, ns: str, where: str,
                     tag_by_index[number]["close"] = _serialize(child)
                     _record_nested_meta(child, number)
                     parts.append(f"⟦/{number}⟧")
-                else:  # ec / em: pair with the innermost open sc / sm
+                else:  # ec / em: pair with sc / sm by startRef, else innermost
                     if not open_stack:
                         raise XliffStructureError(
                             f"XLIFF {version} 内联标签 <{tag_local}> 没有可配对的开始标记"
                             f"（{_location(child, where)}）。")
-                    number = open_stack.pop()
+                    start_ref = str(child.get("startRef") or "")
+                    matched = None
+                    if start_ref:
+                        for idx in range(len(open_stack) - 1, -1, -1):
+                            if open_stack[idx][1] == start_ref:
+                                matched = idx
+                                break
+                        if matched is None:
+                            raise XliffStructureError(
+                                f"XLIFF {version} 内联标签 <{tag_local} startRef={start_ref!r}> "
+                                f"找不到同 id 的开始标记（{_location(child, where)}）。")
+                    number = open_stack.pop(
+                        matched if matched is not None else len(open_stack) - 1)[0]
                     tag_by_index[number]["close"] = _serialize(child)
                     _record_nested_meta(child, number)
                     parts.append(f"⟦/{number}⟧")
@@ -543,34 +570,43 @@ def _bind_target_placeholders(source_tags: List[Dict[str, Any]],
 # 提取入口
 # ---------------------------------------------------------------------------
 
-def extract_xliff_units(source_bytes: bytes) -> Tuple[List[XliffUnit], Dict[str, Any]]:
-    """把 XLIFF 1.2 / 2.0 文件解析成翻译项列表与 manifest。"""
-    root = _parse_document(source_bytes).getroot()
-
+def _classify_xliff_root(root: LET._Element) -> str:
+    """Return ``"1.2"``/``"2.0"`` only for a declared, consistent XLIFF root."""
     root_ns = _ns_of(root.tag)
     root_local = _local(root.tag)
+    root_line = f"（第 {root.sourceline} 行）" if getattr(root, "sourceline", None) else ""
     if root_local != "xliff" or root_ns not in (NS12, NS20):
         raise XliffVersionError(
             f"不是受支持的 XLIFF 文件：根元素为 '{root_local}'"
-            f"（命名空间 '{root_ns or '无'}'）。"
+            f"（命名空间 '{root_ns or '无'}'）{root_line}。"
             "Folith 支持 XLIFF 1.2 与 2.0（SDLXLIFF / MQXLIFF 方言另有专门支持）。")
 
-    version_attr = str(root.get("version") or "")
+    version_attr = str(root.get("version") or "").strip()
     if root_ns == NS12 and not version_attr.startswith("1."):
         raise XliffVersionError(
-            f"XLIFF 命名空间为 1.2 但 version 属性是 '{version_attr}'，无法安全处理。")
-    if root_ns == NS20 and not version_attr.startswith("2."):
+            f"XLIFF 命名空间为 1.2 但 version 属性是 '{version_attr}'{root_line}，"
+            "无法安全处理。")
+    if root_ns == NS20 and version_attr != "2.0":
         raise XliffVersionError(
-            f"XLIFF 命名空间为 2.0 但 version 属性是 '{version_attr}'，无法安全处理。")
+            f"XLIFF 2.0 命名空间的 version 属性是 '{version_attr}'{root_line}；"
+            "本切片只证明 2.0 结构，无法安全处理其他 2.x 版本。")
+    return "1.2" if root_ns == NS12 else "2.0"
 
+
+def detect_xliff_version(source_bytes: bytes) -> str:
+    """Cheap public probe used by task IO before choosing the 1.2/2.0 path."""
+    return _classify_xliff_root(_parse_document(source_bytes).getroot())
+
+
+def extract_xliff_units(source_bytes: bytes) -> Tuple[List[XliffUnit], Dict[str, Any]]:
+    """把 XLIFF 1.2 / 2.0 文件解析成翻译项列表与 manifest。"""
+    root = _parse_document(source_bytes).getroot()
+    version = _classify_xliff_root(root)
     source_hash = hashlib.sha256(source_bytes).hexdigest()
-    if root_ns == NS20:
-        # Slice 1 of #144 delivers the XLIFF 1.2 round-trip first.  2.0 parsing
-        # and dialect acceptance land in a later slice; refusing here keeps the
-        # contract honest instead of shipping an untested write-back.
-        raise XliffVersionError(
-            "XLIFF 2.0 往返将在 #144 的后续切片提供；当前请使用 XLIFF 1.2。")
-    units, manifest = _extract_12(root)
+    if version == "2.0":
+        units, manifest = _extract_20(root)
+    else:
+        units, manifest = _extract_12(root)
     for unit in units:
         unit.source_version = source_hash
     identities = [unit.instance_id for unit in units]
@@ -896,28 +932,91 @@ def _extract_trans_unit_12(tu: LET._Element, file_key: str, inherited_locked: bo
 # 2.0 提取
 # ---------------------------------------------------------------------------
 
+def _iter_files_with_key_20(root: LET._Element) -> List[Tuple[str, LET._Element]]:
+    """Return ``(file@id, element)``; 2.0 requires a unique file id."""
+    items: List[Tuple[str, LET._Element]] = []
+    seen: set[str] = set()
+    for file_elem in (
+        child for child in root if _local(child.tag) == "file"
+    ):
+        file_id = str(file_elem.get("id") or "").strip()
+        if not file_id:
+            raise XliffStructureError(
+                f"XLIFF 2.0 <file> 缺少 id 属性（第 {file_elem.sourceline} 行）；"
+                "没有文件身份的单元无法安全写回。")
+        if file_id in seen:
+            raise XliffStructureError(
+                f"XLIFF 2.0 <file> id '{file_id}' 重复（第 {file_elem.sourceline} 行）；"
+                "单元身份会冲突。")
+        seen.add(file_id)
+        items.append((file_id, file_elem))
+    return items
+
+
+def _iter_units_20(container: LET._Element) -> List[LET._Element]:
+    """Return only structural group/unit descendants, never skeleton payloads."""
+    units: List[LET._Element] = []
+    for child in container:
+        if _is_comment(child) or _is_pi(child) or _ns_of(child.tag) != NS20:
+            continue
+        local = _local(child.tag)
+        if local == "group":
+            units.extend(_iter_units_20(child))
+        elif local == "unit":
+            units.append(child)
+    return units
+
+
+def _languages_20(root: LET._Element, files: List[LET._Element]) -> Tuple[str, str]:
+    """Read one unambiguous 2.0 language pair from xliff/file overrides.
+
+    XLIFF 2.0 requires ``srcLang`` on the root element; a file may override it.
+    One task can only carry one source language, so conflicting overrides are
+    refused instead of silently picking one.  ``trgLang`` is optional.
+    """
+    if not str(root.get("srcLang") or "").strip():
+        raise XliffStructureError(
+            f"XLIFF 2.0 根 <xliff> 缺少 srcLang 属性（第 {root.sourceline} 行）；"
+            "没有源语言无法安全导入。")
+    values: Dict[str, List[str]] = {"srcLang": [], "trgLang": []}
+    for element in [root, *files]:
+        for key in values:
+            values[key].append(str(element.get(key) or "").strip())
+    result: Dict[str, str] = {}
+    for key, languages in values.items():
+        known = {value.casefold() for value in languages if value}
+        if len(known) > 1:
+            raise XliffStructureError(
+                f"XLIFF 2.0 的 {key} 在 <xliff>/<file> 间不一致"
+                f"（{', '.join(sorted(known))}，第 {root.sourceline} 行起）；"
+                "无法确定任务语言。")
+        result[key] = next((value for value in languages if value), "")
+    return result["srcLang"], result["trgLang"]
+
+
 def _extract_20(root: LET._Element) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     manifest = _new_manifest("2.0")
     units: List[XliffUnit] = []
     preserved = manifest["preserved"]
 
-    files = [child for child in root if _local(child.tag) == "file"]
+    files = _iter_files_with_key_20(root)
     if not files:
         raise XliffStructureError(
             f"XLIFF 2.0 文件里没有 <file> 元素（第 {root.sourceline} 行）。")
     manifest["file_count"] = len(files)
+    manifest["source_language"], manifest["target_language"] = _languages_20(
+        root, [file_elem for _file_id, file_elem in files])
     for child in root:
-        if _local(child.tag) != "file" and _ns_of(child.tag) != NS20:
-            raise XliffStructureError(
-                f"<xliff> 下出现未知命名空间节点 <{_local(child.tag)}>"
-                f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，已显式拒绝。")
+        if _is_comment(child) or _is_pi(child):
+            preserved.append("XLIFF 2.0 文档级注释/处理指令原样保留")
+            continue
+        if _local(child.tag) == "file" and _ns_of(child.tag) == NS20:
+            continue
+        raise XliffStructureError(
+            f"<xliff> 下出现未知命名空间节点 <{_local(child.tag)}>"
+            f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，已显式拒绝。")
 
-    for file_ordinal, file_elem in enumerate(files, start=1):
-        file_id = str(file_elem.get("id") or "").strip()
-        if not file_id:
-            file_id = f"f{file_ordinal}"
-            preserved.append(
-                f"file（第 {file_elem.sourceline} 行）缺少 id，按序号 '{file_id}' 对位")
+    for file_id, file_elem in files:
         _walk_container_20(file_elem,
                            str(file_elem.get("translate") or "yes").lower() == "no",
                            f"file '{file_id}'", units, manifest, preserved)
@@ -930,6 +1029,9 @@ def _walk_container_20(container: LET._Element, locked: bool, container_path: st
                        units: List[XliffUnit], manifest: Dict[str, Any],
                        preserved: List[str]) -> None:
     for child in container:
+        if _is_comment(child) or _is_pi(child):
+            preserved.append(f"'{container_path}' 的注释/处理指令原样保留")
+            continue
         local = _local(child.tag)
         child_ns = _ns_of(child.tag)
         if child_ns and child_ns != NS20:
@@ -944,12 +1046,17 @@ def _walk_container_20(container: LET._Element, locked: bool, container_path: st
         elif local == "unit":
             _extract_unit_20(child, container_path, locked,
                              units, manifest, preserved)
-        elif local in ("notes", "skeleton", "original-data"):
+        elif local in ("notes", "skeleton", "originalData"):
             preserved.append(f"'{container_path}' 的 <{local}> 原样保留")
         else:
             raise XliffStructureError(
                 f"'{container_path}' 下出现无法映射的节点 <{local}>"
-                f"（第 {child.sourceline} 行）。")
+                f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，已显式拒绝。")
+
+
+def _collect_notes_20(node: LET._Element) -> List[str]:
+    return [(note.text or "").strip()
+            for note in node.iter(f"{{{NS20}}}note")]
 
 
 def _extract_unit_20(unit_elem: LET._Element, container_path: str,
@@ -963,52 +1070,88 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
     where = f"{container_path}，unit '{unit_id}'"
     translate_no = inherited_locked or \
         str(unit_elem.get("translate") or "yes").lower() == "no"
-    notes: List[str] = []
+    unit_notes: List[str] = []
+    segments: List[LET._Element] = []
     for child in unit_elem:
-        if _local(child.tag) == "note":
-            notes.append((child.text or "").strip())
+        if _is_comment(child) or _is_pi(child):
+            preserved.append(f"{where} 的注释/处理指令原样保留")
+            continue
+        local = _local(child.tag)
+        child_ns = _ns_of(child.tag)
+        if child_ns and child_ns != NS20:
+            raise XliffStructureError(
+                f"{where} 下出现未知命名空间节点 <{local}>"
+                f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，已显式拒绝。")
+        if local == "segment":
+            segments.append(child)
+        elif local == "notes":
+            unit_notes.extend(_collect_notes_20(child))
+            preserved.append(f"{where} 的 <notes> 原样保留")
+        elif local == "originalData":
+            preserved.append(f"{where} 的 <originalData> 原样保留")
+        else:
+            raise XliffStructureError(
+                f"{where} 下出现无法映射的节点 <{local}>"
+                f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，已显式拒绝。")
 
-    segments = [child for child in unit_elem if _local(child.tag) == "segment"]
     if not segments:
         raise XliffStructureError(
             f"{where} 没有 <segment>（第 {unit_elem.sourceline} 行）。")
     for seg_ordinal, seg in enumerate(segments, start=1):
         seg_id = str(seg.get("id") or "").strip() or f"s{seg_ordinal}"
         seg_where = f"{where}，segment '{seg_id}'"
+        # Unit notes apply to every segment; a segment note stays on its segment.
+        notes = list(unit_notes)
         source_elem = None
         target_elem = None
         for child in seg:
+            if _is_comment(child) or _is_pi(child):
+                preserved.append(f"{seg_where} 的注释/处理指令原样保留")
+                continue
             local = _local(child.tag)
-            if local == "source" and source_elem is None:
-                source_elem = child
-            elif local == "target" and target_elem is None:
-                target_elem = child
-            elif local == "note":
-                notes.append((child.text or "").strip())
-            elif _ns_of(child.tag) != NS20:
+            child_ns = _ns_of(child.tag)
+            if child_ns and child_ns != NS20:
                 raise XliffStructureError(
                     f"{seg_where} 下出现未知命名空间节点 <{local}>"
                     f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，"
                     "已显式拒绝。")
+            if local == "source" and source_elem is None:
+                source_elem = child
+            elif local == "target" and target_elem is None:
+                target_elem = child
+            elif local == "notes":
+                notes.extend(_collect_notes_20(child))
+                preserved.append(f"{seg_where} 的 <notes> 原样保留")
             else:
                 raise XliffStructureError(
                     f"{seg_where} 下出现无法映射的节点 <{local}>"
-                    f"（第 {child.sourceline} 行）。")
+                    f"（第 {child.sourceline} 行）；Folith 无法证明其往返安全，"
+                    "已显式拒绝。")
         if source_elem is None:
             raise XliffStructureError(
                 f"{seg_where} 缺少 <source>（第 {seg.sourceline} 行）。")
         seg_locked = translate_no or \
             str(seg.get("translate") or "yes").lower() == "no"
         raw_state = str(seg.get("state") or "")
+        if raw_state and raw_state not in _STATES_20:
+            raise XliffStructureError(
+                f"{seg_where} 的 state='{raw_state}'（第 {seg.sourceline} 行）"
+                f"不在可映射范围（{', '.join(sorted(_STATES_20))}）；"
+                "无法证明状态写回安全，已显式拒绝。")
         seg_text, seg_tags, _anchors_20 = _content_items(
             source_elem, NS20, f"{seg_where} 的 source", preserved)
         seg_target = ""
+        target_payloads: Dict[int, Dict[str, Any]] = {}
+        target_anchors: List[Dict[str, Any]] = []
         if target_elem is not None:
-            seg_target, _target_tags_20, _ = _content_items(
+            raw_target, target_tags, target_anchors = _content_items(
                 target_elem, NS20, f"{seg_where} 的 target", preserved)
+            seg_target, target_payloads, target_anchors = _bind_target_placeholders(
+                seg_tags, raw_target, target_tags, target_anchors)
+        file_key = _file_key_of(container_path)
         units.append(XliffUnit(
-            instance_id=f"{_file_key_of(container_path)}::{unit_id}#{seg_id}",
-            source_anchor={"file_key": _file_key_of(container_path),
+            instance_id=f"{file_key}::{unit_id}#{seg_id}",
+            source_anchor={"file_key": file_key,
                            "unit_id": unit_id, "seg": seg_id,
                            "kind": "segment"},
             source_version="",
@@ -1016,6 +1159,8 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
             target=seg_target,
             source_plain=strip_tokens(seg_text),
             tags=seg_tags,
+            target_payloads=target_payloads,
+            target_anchors=target_anchors,
             state={"translate_no": seg_locked, "target_state": raw_state,
                    "reviewed": raw_state in ("reviewed", "final")},
             notes=list(notes),
@@ -1048,10 +1193,10 @@ def _finish_manifest(manifest: Dict[str, Any], units: List[XliffUnit],
         ]
     else:
         manifest["supported"] = [
-            "XLIFF 2.0 翻译单元（unit/segment 按 segment 对位）",
+            "XLIFF 2.0 翻译单元（多 file；unit 内多 segment 按 segment 对位）",
             "inline 标签：ph、cp、pc、sc/ec、sm/em（编号占位符 + 负载保全）",
-            "locked 段（继承的 translate=\"no\"）原样保留",
-            "注释 notes 原样保留",
+            "locked 段（file/group/unit 继承的 translate=\"no\"）原样保留",
+            "元数据 notes / skeleton / originalData 原样保留",
         ]
 
 
@@ -1223,7 +1368,13 @@ def _resolve_state_units(source_bytes: bytes,
                          state: Dict[str, Any]) -> Tuple[List[XliffUnit], Dict[str, Any]]:
     units, manifest = extract_xliff_units(source_bytes)
     pairs = state.get("pairs") or []
-    imported_units = [unit for unit in units if unit.source_plain.strip()]
+    # 2.0 keeps every segment as a task row, including empty/whitespace-only and
+    # placeholder-only sources. 1.2 / SDLXLIFF / MQXLIFF retain their historical
+    # non-empty pair set so tasks created by older builds still export.
+    if manifest["xliff_version"] == "2.0":
+        imported_units = units
+    else:
+        imported_units = [unit for unit in units if unit.source_plain.strip()]
     if len(pairs) != len(imported_units):
         raise XliffRoundtripError("任务段数与 XLIFF 单元不一致，无法安全写回。")
     for unit in units:
@@ -1238,8 +1389,14 @@ def _resolve_state_units(source_bytes: bytes,
         if str(pair.get("source") or "").replace("\n", " ") != unit.source.replace("\n", " "):
             raise XliffRoundtripError(f"单元 '{unit.instance_id}' 的源文已变化，无法安全写回。")
         unit.target = str(pair.get("target") or "")
-        unit.state["promote_reviewed"] = bool(
-            pair.get("reviewed") or pair.get("human_accepted")) and not unit.reviewed
+        confirmed = bool(pair.get("reviewed") or pair.get("human_accepted"))
+        # 2.0 的 reviewed/final 在改译后可以被人工重新确认；不能再要求
+        # “文件原本未审”，否则重新确认会被 _revoke_reviewed 覆盖回 translated。
+        # 1.2 与方言保持原有的“只对未审单元做提升”语义。
+        unit.state["promote_reviewed"] = (
+            confirmed if manifest["xliff_version"] == "2.0"
+            else confirmed and not unit.reviewed
+        )
     return units, manifest
 
 
@@ -1303,7 +1460,13 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         file_target = str(unit.state.get("file_target") or "")
         edited = desired != file_target
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
-        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        confirm = bool(unit.state.get("promote_reviewed"))
+        # 2.0 允许改译后重新确认 reviewed/final；未改的已审单元不因导入时的
+        # pair.reviewed 被计为 promote。1.2 与方言保持原判定。
+        promote = (
+            bool(confirm and (edited or not orig_reviewed))
+            if ns == NS20 else bool(not orig_reviewed and confirm)
+        )
         if edited or promote:
             if sdl_mode:
                 _sdl.check_mixed_sdl_status(node, unit.instance_id, NS12, _raise_structure)
@@ -1311,6 +1474,8 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
                 _mq.check_mixed_mq_status(node, unit.instance_id, NS12, _raise_structure)
             elif ns == NS12:
                 _check_unmapped_status_12(node, unit.instance_id, NS12, checked_tus=checked_tus)
+            else:
+                _check_unmapped_status_20(node, unit.instance_id)
         if edited:
             target_node = (
                 target_mrks.get(unit.instance_id)
@@ -1345,7 +1510,11 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
                                target_mrks=target_mrks)
             modified += 1
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
-        promote = bool(not orig_reviewed and unit.state.get("promote_reviewed"))
+        confirm = bool(unit.state.get("promote_reviewed"))
+        promote = (
+            bool(confirm and (edited or not orig_reviewed))
+            if ns == NS20 else bool(not orig_reviewed and confirm)
+        )
         if sdl_mode:
             orig_conf = str(unit.state.get("sdl_conf") or "")
             if _sdl.update_sdl_seg_conf(
@@ -1372,7 +1541,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
             _promote_reviewed(node, ns)
             promoted += 1
         elif edited:
-            _revoke_reviewed(node, ns)
+            _revoke_reviewed(node, ns, desired)
 
     output = LET.tostring(tree, encoding="utf-8", xml_declaration=True)
     report = {
@@ -1404,9 +1573,19 @@ def _rebind_units(source_bytes: bytes,
         if fresh is None:
             raise XliffRoundtripError(
                 f"源文件里不存在单元 '{unit.instance_id}'；源文件与任务不匹配。")
-        promote = bool(unit.state.get("promote_reviewed")) or (
-            bool(unit.reviewed) and not fresh.reviewed
-        )
+        # 2.0 keeps a reviewed/final segment if the caller re-confirms it after
+        # editing; the dict path already does this. 1.2 and dialects keep the
+        # original "only promote a previously unreviewed unit" rule.
+        if manifest["xliff_version"] == "2.0":
+            # An empty/whitespace target is not a re-confirmation: the write
+            # path must revoke the old reviewed/final state back to initial.
+            promote = bool(unit.state.get("promote_reviewed")) or (
+                bool(unit.reviewed) and bool((unit.target or "").strip())
+            )
+        else:
+            promote = bool(unit.state.get("promote_reviewed")) or (
+                bool(unit.reviewed) and not fresh.reviewed
+            )
         unit.source = fresh.source
         unit.tags = fresh.tags
         unit.target_payloads = fresh.target_payloads
@@ -1445,11 +1624,8 @@ def _index_units(root: LET._Element, ns: str) -> Dict[str, LET._Element]:
                             mid = str(seg.get("mid") or "").strip() or f"s{seg_ordinal}"
                             nodes[f"{file_key}::{tu_id}#{mid}"] = seg
     else:
-        for file_elem in root:
-            if _local(file_elem.tag) != "file":
-                continue
-            file_key = str(file_elem.get("id") or "").strip()
-            for unit_elem in file_elem.iter(f"{{{NS20}}}unit"):
+        for file_key, file_elem in _iter_files_with_key_20(root):
+            for unit_elem in _iter_units_20(file_elem):
                 unit_id = unit_elem.get("id") or ""
                 for seg_ordinal, seg in enumerate(
                         unit_elem.findall(f"{{{NS20}}}segment"), start=1):
@@ -1500,7 +1676,11 @@ def _write_unit_target(node: LET._Element, unit: XliffUnit, ns: str,
         target_elem = node.find(f"{prefix}target")
         if target_elem is None:
             target_elem = LET.Element(f"{prefix}target")
-            node.append(target_elem)
+            source_elem = node.find(f"{prefix}source")
+            if source_elem is not None:
+                source_elem.addnext(target_elem)
+            else:
+                node.insert(0, target_elem)
         _render_content(target_elem, unit.target, tag_table, unit.target_anchors)
         return
     # 1.2 整个 trans-unit 对位。
@@ -1595,6 +1775,36 @@ def _check_unmapped_status_12(
             )
 
 
+def _check_unmapped_status_20(node: LET._Element, instance_id: str) -> None:
+    """Refuse 2.0 status attributes that would become stale after an edit.
+
+    Only unnamespaced ``segment/@state`` is mapped by the promotion/revocation
+    whitelist.  ``subState`` (and any status-looking attribute elsewhere in the
+    unit or target subtree) cannot be proven safe, so editing refuses before any
+    mutation.
+    """
+    candidates: List[LET._Element] = []
+    ancestor = node
+    while ancestor is not None:
+        candidates.append(ancestor)
+        ancestor = ancestor.getparent()
+    target_elem = node.find(f"{{{NS20}}}target")
+    if target_elem is not None:
+        candidates.extend(target_elem.iter())
+    for elem in candidates:
+        if not isinstance(elem.tag, str):
+            continue
+        for attr_name, attr_val in elem.attrib.items():
+            attr_local = _local(attr_name)
+            if attr_local not in _STATUS_ATTRS:
+                continue
+            if elem is node and attr_name == "state":
+                continue
+            raise XliffStructureError(
+                f"单元 '{instance_id}' 的 <{_local(elem.tag)}> 含未映射状态属性 "
+                f"{attr_local}={attr_val!r}；修改译文或审校状态后会过期，已拒绝写回。")
+
+
 def _promote_reviewed(node: LET._Element, ns: str) -> None:
     """审校提升（白名单）：1.2 设 trans-unit@approved="yes"；2.0 设 state="reviewed"。"""
     if ns == NS12:
@@ -1611,8 +1821,9 @@ def _promote_reviewed(node: LET._Element, ns: str) -> None:
             node.set("state", "reviewed")
 
 
-def _revoke_reviewed(node: LET._Element, ns: str) -> None:
-    """改译后未重新审校时撤销核准：1.2 降为 approved='no' / state='needs-review-translation'；2.0 降为 translated。"""
+def _revoke_reviewed(node: LET._Element, ns: str,
+                     desired_target: str = "") -> None:
+    """改译后未重新审校时撤销核准：1.2 降为 approved='no' / state='needs-review-translation'；2.0 按空/非空译文降为 initial/translated。"""
     if ns == NS12:
         tu = _trans_unit_for(node)
         if tu is not None:
@@ -1623,8 +1834,12 @@ def _revoke_reviewed(node: LET._Element, ns: str) -> None:
                 if target_elem.get("state") != "needs-review-translation":
                     target_elem.set("state", "needs-review-translation")
     else:
-        if _local(node.tag) == "segment" and node.get("state") in ("reviewed", "final"):
-            node.set("state", "translated")
+        if _local(node.tag) == "segment":
+            # 2.0 的 state 描述译文本身：清空回到 initial，改译后为 translated；
+            # 原先已审的 reviewed/final 必须降级，否则状态会与译文不符。
+            state = "initial" if not str(desired_target or "").strip() else "translated"
+            if node.get("state") != state:
+                node.set("state", state)
 
 
 def build_roundtrip_xliff(state: Dict[str, Any],
@@ -1780,7 +1995,10 @@ def _compare_nodes(a: Optional[LET._Element], b: Optional[LET._Element],
         if a.get(attr) != b.get(attr):
             attr_inside = (
                 child_inside
-                or (attr in ("approved", "state") and local in ("trans-unit", "segment"))
+                or (attr == "approved" and local == "trans-unit"
+                    and _ns_of(a.tag) == NS12)
+                or (attr == "state" and local == "segment"
+                    and _ns_of(a.tag) == NS20)
                 or (attr == "conf" and local == "seg" and _ns_of(a.tag) == _sdl.SDL_NS)
                 or (
                     attr in (f"{{{_mq.MQ_NS}}}status", f"{{{_mq.MQ_NS}}}segmentproofread")

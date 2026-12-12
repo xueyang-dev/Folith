@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0"
+       version="2.0" srcLang="en">
+  <file id="missing-trglang" original="missing-trglang.docx">
+    <unit id="u1">
+      <segment id="s1">
+        <source>No target language declared.</source>
+        <target>没有声明目标语言。</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>

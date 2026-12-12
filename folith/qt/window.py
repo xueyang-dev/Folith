@@ -1484,7 +1484,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         job_id = self._current_job_id
         state = self._cached_state or {}
         dialect = (state.get("xliff") or {}).get("dialect", "")
-        if not job_id or dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
+        if not job_id or dialect not in {"xliff12", "xliff20", "sdlxliff", "mqxliff"}:
             return
         if write_targets and not xliff_io.can_write_targets(state, job_id):
             return
