@@ -20,10 +20,27 @@ import core
 from folith.ocr_cache import OCRPageCache
 
 
-# Cache rendered page images in memory (LRU) to prevent expensive re-rendering
-# on every Streamlit interaction. (key -> PNG bytes)
+# Cache rendered page images in memory (LRU).  The key is
+# ``(job_id, source_signature, page_index, dpi)``: highlights are **not** part
+# of it, so changing the selected segment reuses the same base raster (#831).
 _IMAGE_CACHE_MAX_ENTRIES = 128
-_IMAGE_CACHE: collections.OrderedDict[Tuple[Any, ...], bytes] = collections.OrderedDict()
+_IMAGE_CACHE: collections.OrderedDict[Tuple[Any, ...], Tuple[bytes, float, float, int]] = \
+    collections.OrderedDict()
+_IMAGE_CACHE_METRICS: Dict[str, int] = {"hits": 0, "misses": 0}
+
+# Cache page counts and segment locations by source signature so a re-imported
+# source invalidates them without leaking old pages into the new document.
+_PAGE_COUNT_CACHE: Dict[Tuple[Any, ...], int] = {}
+
+
+def source_signature(job_id: str) -> Tuple[Any, ...]:
+    """Cheap identity of the job's current ``source.bin`` (mtime, size)."""
+    try:
+        stat = (core.job_dir(job_id) / "source.bin").stat()
+    except OSError:
+        return ()
+    return (int(stat.st_mtime_ns), int(stat.st_size))
+
 
 # Cache segment -> (page_index, rects) mapping
 _SEGMENT_PAGE_CACHE: Dict[Tuple[Any, ...], Tuple[Optional[int], List[Any]]] = {}
@@ -66,14 +83,23 @@ def open_pdf_doc(job_id: str):
 
 
 def get_pdf_page_count(job_id: str) -> int:
-    """Return the total number of pages in the job's PDF source document."""
+    """Return the total number of pages in the job's PDF source document.
+
+    Cached by source signature: opening a 20–50 MB scan on every panel load was
+    a synchronous read on the GUI thread (issue #831).
+    """
+    key = (job_id, source_signature(job_id))
+    if key in _PAGE_COUNT_CACHE:
+        return _PAGE_COUNT_CACHE[key]
     doc = open_pdf_doc(job_id)
     if doc is None:
         return 0
     try:
-        return doc.page_count
+        count = int(doc.page_count)
     finally:
         doc.close()
+    _PAGE_COUNT_CACHE[key] = count
+    return count
 
 
 def _candidate_search_queries(text: str) -> List[str]:
@@ -269,7 +295,8 @@ def get_cached_segment_location(
         stamp = manifest.stat().st_mtime_ns
     except OSError:
         stamp = None
-    cache_key = (job_id, segment_index, (segment_text or "").strip(), stamp)
+    cache_key = (job_id, source_signature(job_id), segment_index,
+                 (segment_text or "").strip(), stamp)
     if cache_key in _SEGMENT_PAGE_CACHE:
         return _SEGMENT_PAGE_CACHE[cache_key]
     location = find_segment_page_and_rects(job_id, segment_text, start_page_hint)
@@ -278,25 +305,48 @@ def get_cached_segment_location(
     return location
 
 
-def render_pdf_page_image(
-    job_id: str,
-    page_index: int,
-    highlight_rects: Optional[Sequence[Any]] = None,
-    dpi: int = 150,
-) -> Optional[bytes]:
-    """Render a PDF page to high-definition PNG bytes with optional highlight rects."""
+def display_rects(rects: Sequence[Any], rotation: int,
+                  width: float, height: float) -> List[List[float]]:
+    """Map search rectangles from page space to the rasterised (rotated) page.
+
+    PyMuPDF's ``search_for`` returns coordinates in the unrotated page space
+    while ``get_pixmap`` applies ``/Rotate``.  The panel draws highlights over
+    the cached base image, so the rectangles must be rotated first; otherwise
+    a 90° scan highlights the wrong edge (issue #831).
+    """
+    rotation = int(rotation or 0) % 360
+    result: List[List[float]] = []
+    for r in rects or []:
+        if len(r) != 4:
+            continue
+        x0, y0, x1, y1 = (float(value) for value in r)
+        if rotation == 90:
+            box = (width - y1, x0, width - y0, x1)
+        elif rotation == 180:
+            box = (width - x1, height - y1, width - x0, height - y0)
+        elif rotation == 270:
+            box = (y0, height - x1, y1, height - x0)
+        else:
+            box = (x0, y0, x1, y1)
+        result.append([round(value, 2) for value in box])
+    return result
+
+
+def _render_page(job_id: str, page_index: int, dpi: int) -> Optional[dict]:
+    """Render one page (no highlights) and report its rotated geometry."""
     if not fitz or not job_id:
         return None
-    norm_rects = tuple(
-        tuple(round(float(coord), 2) for coord in r)
-        for r in (highlight_rects or [])
-        if len(r) == 4
-    )
-    cache_key = (job_id, page_index, norm_rects, dpi)
-    if cache_key in _IMAGE_CACHE:
+    signature = source_signature(job_id)
+    cache_key = (job_id, signature, int(page_index), int(dpi))
+    cached = _IMAGE_CACHE.get(cache_key)
+    if cached is not None:
         _IMAGE_CACHE.move_to_end(cache_key)
-        return _IMAGE_CACHE[cache_key]
-
+        _IMAGE_CACHE_METRICS["hits"] += 1
+        png, width, height, rotation = cached
+        return {"png": png, "width": width, "height": height,
+                "rotation": rotation, "page": int(page_index), "dpi": int(dpi),
+                "signature": signature}
+    _IMAGE_CACHE_METRICS["misses"] += 1
     doc = open_pdf_doc(job_id)
     if doc is None:
         return None
@@ -304,46 +354,80 @@ def render_pdf_page_image(
         if page_index < 0 or page_index >= doc.page_count:
             return None
         page = doc[page_index]
-
-        # Draw highlight boxes on the page before rasterizing
-        if highlight_rects:
-            for r in highlight_rects:
-                if len(r) == 4:
-                    rect = fitz.Rect(r[0], r[1], r[2], r[3])
-                    # Semi-transparent warm yellow fill with darker golden border
-                    page.draw_rect(
-                        rect,
-                        color=(0.90, 0.65, 0.05),
-                        fill=(1.0, 0.90, 0.20),
-                        fill_opacity=0.38,
-                        width=1.8,
-                    )
-
-        pix = page.get_pixmap(dpi=dpi, alpha=False)
-        png_bytes = pix.tobytes("png")
-        if png_bytes:
-            _IMAGE_CACHE[cache_key] = png_bytes
-            if len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ENTRIES:
-                _IMAGE_CACHE.popitem(last=False)
-
-        # Pre-render adjacent clean pages into memory cache while doc is open
-        for adj_idx in (page_index + 1, page_index - 1):
-            if 0 <= adj_idx < doc.page_count:
-                adj_key = (job_id, adj_idx, (), dpi)
-                if adj_key not in _IMAGE_CACHE:
-                    try:
-                        adj_page = doc[adj_idx]
-                        adj_pix = adj_page.get_pixmap(dpi=dpi, alpha=False)
-                        adj_bytes = adj_pix.tobytes("png")
-                        if adj_bytes:
-                            _IMAGE_CACHE[adj_key] = adj_bytes
-                            if len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ENTRIES:
-                                _IMAGE_CACHE.popitem(last=False)
-                    except Exception:
-                        pass
-
-        return png_bytes
+        pix = page.get_pixmap(dpi=int(dpi), alpha=False)
+        png = pix.tobytes("png")
+        if not png:
+            return None
+        rect = page.rect
+        width, height, rotation = float(rect.width), float(rect.height), int(page.rotation or 0)
+        _IMAGE_CACHE[cache_key] = (png, width, height, rotation)
+        while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ENTRIES:
+            _IMAGE_CACHE.popitem(last=False)
+        return {"png": png, "width": width, "height": height,
+                "rotation": rotation, "page": int(page_index), "dpi": int(dpi),
+                "signature": signature}
     except Exception:
         return None
     finally:
         doc.close()
+
+
+def render_pdf_page(job_id: str, page_index: int, dpi: int = 150) -> Optional[dict]:
+    """Render a page for the preview panel, reusing the base image by signature.
+
+    Returns ``{png, width, height, rotation, page, dpi}``.  Highlights are not
+    baked into the PNG: the panel draws them over the cached base so a segment
+    change never re-renders the page (#831).
+    """
+    return _render_page(job_id, page_index, dpi)
+
+
+def render_pdf_page_image(
+    job_id: str,
+    page_index: int,
+    highlight_rects: Optional[Sequence[Any]] = None,
+    dpi: int = 150,
+) -> Optional[bytes]:
+    """Return the base page PNG; ``highlight_rects`` is accepted for callers but
+    no longer part of the cache key or the raster (see :func:`render_pdf_page`)."""
+    _ = highlight_rects  # Highlights are drawn by the caller over the base image.
+    result = _render_page(job_id, page_index, dpi)
+    return result["png"] if result else None
+
+
+def segment_pdf_location(job_id: str, index: int, state: Optional[dict] = None,
+                         current_page: int = 0) -> dict:
+    """``{page, rects, hint}`` for a segment (adapter delegates here, #831)."""
+    from folith.storage.cold_state import ColdStateError
+
+    state = state if state is not None else core.load_job_state(job_id)
+    pairs = (state or {}).get("pairs") or []
+    paras = (state or {}).get("paras") or []
+    text = ""
+    if 0 <= index < len(pairs):
+        text = str(pairs[index].get("source") or "")
+    elif 0 <= index < len(paras):
+        text = str(paras[index] or "")
+    if not text:
+        return {"page": None, "rects": [], "hint": "这一段没有原文，无法定位。"}
+    try:
+        locations = get_segment_source_locations(job_id, index, state=state)
+    except ColdStateError as exc:
+        return {"page": None, "rects": [], "hint": str(exc)}
+    current = next((loc for loc in locations if loc[0] == current_page), None)
+    page, rects = current or get_cached_segment_location(
+        job_id, index, text, start_page_hint=current_page)
+    if page is None:
+        return {"page": None, "rects": [], "hint": "没能在 PDF 里定位这一段。"}
+    return {"page": int(page), "rects": [list(r) for r in rects or []],
+            "hint": ("已高亮" if rects else "在本页（仅定位页面，没有行级坐标，不画高亮）")}
+
+
+def clear_preview_caches(job_id: str = "") -> None:
+    """Drop cached rasters/counts/locations (tests and source replacement)."""
+    for cache in (_IMAGE_CACHE, _PAGE_COUNT_CACHE, _SEGMENT_PAGE_CACHE):
+        if job_id:
+            for key in [k for k in cache if k and k[0] == job_id]:
+                cache.pop(key, None)
+        else:
+            cache.clear()

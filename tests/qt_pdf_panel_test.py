@@ -72,8 +72,10 @@ def test_page_count_and_rendering(pdf_job):
     png = adapter.pdf_page_png(pdf_job, 0)
     assert png and png.startswith(b"\x89PNG")
     assert adapter.pdf_page_png(pdf_job, 99) is None, "页越界不能崩溃"
+    # #831: highlights are composed over the cached base, not baked into the
+    # expensive raster.  The adapter returns the same base for both calls.
     highlighted = adapter.pdf_page_png(pdf_job, 0, [[60, 85, 400, 110]])
-    assert highlighted != png, "高亮必须真的画在页上"
+    assert highlighted == png, "底图缓存不能因为高亮变化而失效"
 
 
 def test_segment_location_finds_the_right_page(pdf_job):
@@ -105,11 +107,14 @@ def test_panel_shows_pages_and_navigates(qapp, pdf_job):
     from folith.qt.pdf_panel import PdfPanel
 
     panel = PdfPanel()
+    panel.show()
     panel.load(pdf_job)
+    assert panel.wait_for_idle()
     assert panel.total_label.text() == "/ 2"
     assert panel.image.pixmap() is not None and not panel.image.pixmap().isNull()
     assert not panel.prev_button.isEnabled() and panel.next_button.isEnabled()
     panel.next_button.click()
+    assert panel.wait_for_idle()
     assert panel.current_page() == 1 and panel.page_box.text() == "2"
     assert not panel.next_button.isEnabled()
     panel.goto(50)
@@ -120,10 +125,13 @@ def test_panel_locates_and_highlights_a_segment(qapp, pdf_job):
     from folith.qt.pdf_panel import PdfPanel
 
     panel = PdfPanel()
+    panel.show()
     panel.load(pdf_job)
+    assert panel.wait_for_idle()
     assert not panel.locate_button.isEnabled(), "没有选中段落时不能定位"
     panel.set_segment(1)
     panel.locate_button.click()
+    assert panel.wait_for_idle()
     assert panel.current_page() == 1
     assert "第 2 段" in panel.hint.text() and "高亮" in panel.hint.text()
     panel.zoom_box.setCurrentIndex(2)           # 缩放重画不丢高亮页
@@ -148,7 +156,9 @@ def test_the_page_box_is_a_styled_field_not_a_native_spin_box(qapp, pdf_job):
     from folith.qt.pdf_panel import PdfPanel
 
     panel = PdfPanel()
+    panel.show()
     panel.load(pdf_job)
+    assert panel.wait_for_idle()
     assert isinstance(panel.page_box, QLineEdit)
     assert not isinstance(panel.page_box, QAbstractSpinBox), "原生微调框没有主题样式"
     assert panel.page_box.text() == "1"
@@ -160,7 +170,9 @@ def test_typing_a_page_number_moves_to_it_and_bad_input_cannot_blank_the_box(qap
     from folith.qt.pdf_panel import PdfPanel
 
     panel = PdfPanel()
+    panel.show()
     panel.load(pdf_job)
+    assert panel.wait_for_idle()
     panel.goto(1)
     panel.page_box.setText("1")
     panel.page_box.returnPressed.emit()
@@ -202,6 +214,7 @@ def test_view_source_button_jumps_to_the_segment(qapp, pdf_job):
                adapter.segment_rows(pdf_job, state), [])
     bench.select_segment(1)
     bench.view_source_button.click()
+    bench.pdf_panel.wait_for_idle()
     # 在工作台左侧展开，网格仍在旁边（acceptance-feedback D2）。
     assert bench.source_open()
     assert bench.tabs.currentWidget() is bench._pages["translate"]
@@ -217,10 +230,11 @@ def test_show_defers_render_until_column_transition_settles(qapp, pdf_job, monke
     started = []
     monkeypatch.setattr(panel._pool, "start", lambda task: started.append(task))
     panel.set_render_deferred(True)
-    panel.load(pdf_job)
     panel.show()
-    qapp.processEvents()
+    panel.load(pdf_job)
+    assert panel.wait_for_idle()
     panel.locate(1, state=adapter.load_state(pdf_job))
+    assert panel.wait_for_idle()
     assert not started and panel._render_pending
     panel.set_render_deferred(False)
     assert len(started) == 1 and started[0].args[2] == 1
@@ -232,10 +246,11 @@ def test_changing_job_invalidates_old_render_even_while_deferred(qapp, pdf_job, 
     from folith.qt.pdf_panel import PdfPanel
 
     panel = PdfPanel()
+    panel.show()
     panel.load(pdf_job)
     generation = panel._generation
     shown = []
-    monkeypatch.setattr(panel, "_show_png", lambda png: shown.append(png))
+    monkeypatch.setattr(panel, "_show_render", lambda png: shown.append(png))
     panel.set_render_deferred(True)
     panel.load("")
     panel._rendered(generation, b"old job image")

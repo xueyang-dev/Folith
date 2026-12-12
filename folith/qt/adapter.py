@@ -2317,9 +2317,29 @@ def pdf_page_count(job_id: str) -> int:
 
 def pdf_page_png(job_id: str, page: int, rects: Sequence[Sequence[float]] | None = None,
                  dpi: int = 150) -> bytes | None:
+    """Base page PNG; highlights are composed by the panel on top (#831)."""
     from folith import pdf_preview
 
     return pdf_preview.render_pdf_page_image(job_id, int(page), list(rects or []), dpi=int(dpi))
+
+
+def pdf_page_render(job_id: str, page: int, dpi: int = 150) -> dict | None:
+    """Page raster plus its rotated geometry for the preview panel (#831)."""
+    from folith import pdf_preview
+
+    return pdf_preview.render_pdf_page(job_id, int(page), dpi=int(dpi))
+
+
+def pdf_source_signature(job_id: str) -> tuple:
+    from folith import pdf_preview
+
+    return pdf_preview.source_signature(job_id)
+
+
+def pdf_display_rects(rects, rotation: int, width: float, height: float) -> list:
+    from folith import pdf_preview
+
+    return pdf_preview.display_rects(rects, rotation, width, height)
 
 
 def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
@@ -2327,29 +2347,8 @@ def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
     """某一段在 PDF 里的位置：``{page, rects, hint}``（找不到时 page 为 None）。"""
     from folith import pdf_preview
 
-    state = state if state is not None else load_state(job_id)
-    pairs = state.get("pairs") or []
-    paras = state.get("paras") or []
-    text = ""
-    if 0 <= index < len(pairs):
-        text = str(pairs[index].get("source") or "")
-    elif 0 <= index < len(paras):
-        text = str(paras[index] or "")
-    if not text:
-        return {"page": None, "rects": [], "hint": "这一段没有原文，无法定位。"}
-    from folith.storage.cold_state import ColdStateError
-
-    try:
-        locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
-    except ColdStateError as exc:
-        return {"page": None, "rects": [], "hint": str(exc)}
-    current = next((loc for loc in locations if loc[0] == current_page), None)
-    page, rects = current or pdf_preview.get_cached_segment_location(
-        job_id, index, text, start_page_hint=current_page)
-    if page is None:
-        return {"page": None, "rects": [], "hint": "没能在 PDF 里定位这一段。"}
-    return {"page": int(page), "rects": [list(r) for r in rects or []],
-            "hint": ("已高亮" if rects else "在本页（仅定位页面，没有行级坐标，不画高亮）")}
+    return pdf_preview.segment_pdf_location(job_id, index, state=state,
+                                            current_page=current_page)
 
 
 # ================= 流式源的原位置上下文（#61） =================
