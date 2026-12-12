@@ -923,11 +923,46 @@ def select_glossary_for_segments(
     # They are appended after normal selection, never persisted to the project
     # glossary, and never enter ``injected_ids`` (the durable-term guard).
     if protection_on:
-        candidates = _meta.candidates_from_profile(document_profile)
+        ids = (list(segment_ids) if segment_ids is not None
+               else list(range(len(segments))))
+        # Scope candidates to this batch's global segment ids.  A profile
+        # candidate is attached to the segment where its metalinguistic frame
+        # occurred; a normal same-word segment later in the batch must not
+        # receive that preserve entry.
+        candidates = [
+            item for item in _meta.candidates_from_profile(document_profile)
+            if int(item.get("segment_index", -1)) in (-1, *ids)
+        ]
         batch_candidates = _meta.matching_candidates(candidates, segments)
         if not batch_candidates:
-            batch_candidates = _meta.matching_candidates(
-                _meta.candidates_for_paragraphs(segments), segments)
+            fallback = []
+            for item in _meta.candidates_for_paragraphs(segments):
+                local = int(item.get("segment_index", -1))
+                if 0 <= local < len(ids):
+                    item = dict(item)
+                    item["segment_index"] = ids[local]
+                fallback.append(item)
+            batch_candidates = [
+                item for item in fallback
+                if int(item.get("segment_index", -1)) in (-1, *ids)
+            ]
+            batch_candidates = _meta.matching_candidates(batch_candidates, segments)
+        # If the same protected text also appears in a non-candidate segment
+        # of this batch, a batch-wide preserve entry would leak onto that
+        # ordinary occurrence.  Skip it here (the candidate QA still reports a
+        # dropped protected span) rather than corrupting the normal sentence.
+        filtered = []
+        for item in batch_candidates:
+            seg = int(item.get("segment_index", -1))
+            if seg >= 0:
+                occurrence_ids = [
+                    ids[index] for index, segment in enumerate(segments)
+                    if _meta.preserved_form_present(str(item.get("text") or ""), segment)
+                ]
+                if any(actual != seg for actual in occurrence_ids):
+                    continue
+            filtered.append(item)
+        batch_candidates = filtered
         existing_sources = {str(e.get("source") or "") for e in selected}
         for entry in _meta.preserve_entries(batch_candidates):
             if entry["source"] in existing_sources:

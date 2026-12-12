@@ -189,6 +189,35 @@ _PURE_MARKUP_RE = re.compile(r"^[\W_]+$")
 # Helpers
 # ---------------------------------------------------------------------------
 
+def preserved_form_present(text: str, haystack: str, *, casefold: bool = False) -> bool:
+    """Whether a protected form occurs in *haystack* on a word/token boundary.
+
+    A plain ``text in target`` treats ``banker`` as keeping ``bank`` and
+    ``Swinging`` as keeping ``Swing``.  The protected unit is a word/phrase, so
+    require non-word boundaries around it; whitespace inside a multi-word span
+    may vary.  Case is significant by default (case_contrast) and can be
+    relaxed for source-residue checks.
+    """
+    protected = str(text or "").strip()
+    target = str(haystack or "")
+    if not protected or not target:
+        return False
+    parts = [re.escape(part) for part in re.split(r"\s+", protected) if part]
+    if not parts:
+        return False
+    pattern = r"\s+".join(parts)
+    flags = re.IGNORECASE if casefold else 0
+    # A protected English/Latin term can sit directly beside Chinese text
+    # (``话题标签#MeToo改变``), so CJK must not count as a word boundary.
+    # Only block an adjacent Latin letter/digit/underscore (or a hashtag
+    # embedded after a Latin word); Han-adjacent spans remain valid.
+    protected_raw = str(text or "").strip()
+    left = (r"(?<![A-Za-z0-9_])"
+            if protected_raw[:1].isalnum() or protected_raw.startswith("#") else "")
+    right = (r"(?![A-Za-z0-9_])" if protected_raw[-1:].isalnum() else "")
+    return bool(re.search(left + pattern + right, target, flags))
+
+
 def _strip_quotes(text: str) -> str:
     value = str(text or "").strip()
     changed = True
@@ -428,7 +457,7 @@ def matching_candidates(
         text = str((candidate or {}).get("text") or "")
         if not text or text in seen:
             continue
-        if any(text in segment for segment in texts):
+        if any(preserved_form_present(text, segment) for segment in texts):
             seen.add(text)
             results.append(candidate)
     return results
@@ -540,7 +569,7 @@ def check_metalinguistic_preservation(
         if not text or text in seen or text not in source:
             continue
         seen.add(text)
-        if text in target:
+        if preserved_form_present(text, target):
             continue
         kind = str(candidate.get("kind") or "quoted_term")
         findings.append({

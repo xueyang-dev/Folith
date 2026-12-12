@@ -274,6 +274,52 @@ def test_opt_in_adds_ephemeral_preserve_entries_to_selected_glossary():
     assert durable == []
 
 
+def test_meta_preserve_is_scoped_to_the_candidate_segment():
+    profile = _enabled_profile(["bank"], segment_index=0)
+    candidate = "The word “bank” means a financial institution."
+    ordinary = "I sat on the bank."
+
+    selected, _ = terminology.select_glossary_for_segments(
+        [candidate], [], profile, segment_ids=[0])
+    assert [entry["source"] for entry in selected] == ["bank"]
+
+    selected, _ = terminology.select_glossary_for_segments(
+        [ordinary], [], profile, segment_ids=[1])
+    assert selected == []
+
+    # Mixed batch: a batch-wide preserve entry would also hit the ordinary
+    # occurrence; the selector must not leak it onto that segment.
+    selected, _ = terminology.select_glossary_for_segments(
+        [candidate, ordinary], [], profile, segment_ids=[0, 1])
+    assert selected == []
+
+
+def test_qa_does_not_accept_a_protected_word_inside_a_longer_word():
+    profile = _enabled_profile(["bank"])
+    src = "She called it the word “bank.”"
+    assert meta.check_metalinguistic_preservation(
+        src, "她称之为“banker”。", "简体中文", 0,
+        document_profile=profile)[0]["source_span"] == "bank"
+    assert meta.check_metalinguistic_preservation(
+        src, "她称之为“bank”（银行）。", "简体中文", 0,
+        document_profile=profile) == []
+    assert not meta.preserved_form_present("bank", "banker")
+    assert meta.preserved_form_present("bank", "银行 bank 一词")
+    assert meta.preserved_form_present("#MeToo", "话题标签#MeToo改变")
+
+
+def test_qa_case_contrast_is_not_satisfied_by_another_inflection():
+    profile = _enabled_profile(["Swing", "swing"])
+    src = 'The poem uses "Swing" with a capital S, not swing.'
+    findings = meta.check_metalinguistic_preservation(
+        src, "Swinging and swings.", "简体中文", 0,
+        document_profile=profile)
+    assert {item["source_span"] for item in findings} == {"Swing", "swing"}
+    assert meta.check_metalinguistic_preservation(
+        src, "Swing and swing.", "简体中文", 0,
+        document_profile=profile) == []
+
+
 def test_opt_in_falls_back_to_batch_detection_when_profile_has_no_candidates():
     src = "The hashtag #MeToo changed the conversation."
     profile = _enabled_profile([])
