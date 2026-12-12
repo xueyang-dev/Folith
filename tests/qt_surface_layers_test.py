@@ -1,6 +1,6 @@
 """E 层次 v2 的设计基础：三层表面、投影、文字角色、统一状态点。
 
-画布「Folith 层次 · 全界面」定下的约定：卡片不画描边、层级只靠投影；同一种信息
+画布「Folith 层次 · 全界面」定下的约定：中性面板自绘细边线，QSS 不重复占用边距；同一种信息
 （文件名、元信息、时间、状态）处处同一个样子；状态只有"圆点 + 同色文字"一种。
 """
 from __future__ import annotations
@@ -75,6 +75,28 @@ def test_form_group_is_a_surface(app):
     group = components.FormGroup()
     assert isinstance(group, style.Surface)
     assert group.objectName() == "settingsGroup"
+
+
+def test_settings_separators_follow_visible_rows(app):
+    group = components.FormGroup()
+    rows = [group.add_row(components.FormRow(title)) for title in ("A", "B", "C")]
+    group.resize(360, group.sizeHint().height())
+    group.show()
+    try:
+        rows[1].hide()
+        app.processEvents()
+        assert rows[2].y() - rows[0].geometry().bottom() == 2
+        image = group.grab().toImage()
+        scale = image.devicePixelRatio()
+        y = int((rows[2].y() - 1) * scale)
+        assert image.pixelColor(int(180 * scale), y) != image.pixelColor(int(355 * scale), y)
+        rows[2].hide()
+        app.processEvents()
+        single = components.FormGroup()
+        single.add_row(components.FormRow("A"))
+        assert group.sizeHint().height() == single.sizeHint().height()
+    finally:
+        group.close()
 
 
 def test_status_label_uses_one_dot_and_one_colour(app):
