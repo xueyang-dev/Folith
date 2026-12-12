@@ -169,10 +169,19 @@ class SegmentRiskReport:
     scored: int = 0
     skipped: int = 0
 
-    def by_segment(self) -> Dict[Any, SegmentRisk]:
+    def by_segment(self) -> Dict[int, SegmentRisk]:
+        """Canonical lookup by pair index only (#471 R7-6).
+
+        ``segment_id`` is not mixed into this dict: an index can legitimately
+        equal another segment's id, and the workbench keys queue items by
+        index.  Use :meth:`by_segment_id` for an explicit id lookup.
+        """
+        return {item.index: item for item in self.flagged}
+
+    def by_segment_id(self) -> Dict[Any, SegmentRisk]:
+        """Lookup by persisted ``segment_id``, kept separate from the index map."""
         result: Dict[Any, SegmentRisk] = {}
         for item in self.flagged:
-            result[item.index] = item
             try:
                 result[item.segment_id] = item
             except TypeError:
