@@ -17,9 +17,12 @@ probe and the five-round run used pipes (``capture_output``); a child that
 never returns, or a grandchild that keeps a pipe handle open, then blocks
 ``communicate()`` until the job's two-hour timeout, with no log at all.  The
 probe is now bounded by :func:`folith.subprocess_bounds.run_bounded` (temp
-files, killed process tree), and the round child writes straight to
-``out/rounds.log``; the product's per-round progress lines split that file into
-``round-<nn>.log`` so a hang names its round.
+files, killed process tree).  The round child writes its output straight to
+``out/rounds.log`` (never a pipe) and its per-round progress to
+``out/rounds.progress``, which the driver tails to stderr and splits into
+``round-<nn>.log``; that path does not depend on the application having a
+stdout.  The driver's own timeout is below the job's, so a hang is killed and
+split here rather than canceled by GitHub first (#900 review B1/B2).
 """
 from __future__ import annotations
 
@@ -29,13 +32,14 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from folith.subprocess_bounds import run_bounded  # noqa: E402
+from folith.subprocess_bounds import kill_process_tree, run_bounded  # noqa: E402
 from scripts.qt_desktop_probe import StubEndpoint  # noqa: E402
 
 CANDIDATES = (
@@ -46,8 +50,14 @@ CANDIDATES = (
 #: The probe may start a GUI that never exits; a bound is the only difference
 #: between a readable failure and a two-hour silent job cancellation.
 PROBE_TIMEOUT_S = 120
-#: Keep the nightly's existing round budget; the job timeout is the outer bound.
-ROUNDS_TIMEOUT_S = 5400
+#: Must stay below the frozen-rounds job timeout (macOS 20 / Windows 45 min) so
+#: a hang is killed here, the logs are split, and the step fails readably
+#: instead of GitHub canceling the job first (#900 review B2).
+ROUNDS_TIMEOUT_BY_PLATFORM = {"darwin": 15 * 60, "win32": 40 * 60}
+ROUNDS_TIMEOUT_S = ROUNDS_TIMEOUT_BY_PLATFORM.get(sys.platform, 40 * 60)
+#: Shared with ``folith.qt.selftest_rounds.PROGRESS_ENV``.  The product writes
+#: one line per round here, so the driver never depends on the app's stdout.
+PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"
 #: Printed by ``folith.qt.selftest_rounds.print_round_start``.
 ROUND_START_RE = re.compile(r"^selftest-rounds: round (\d+)/(\d+) start\b")
 
@@ -86,12 +96,14 @@ def probe_entry(prefix: list[str], *,
     return False, "--help output did not show --selftest-rounds (windowed build?)"
 
 
-def split_round_logs(text: str, out: Path, rounds: int) -> list[Path]:
-    """Split the round child's combined output into ``round-<nn>.log`` files.
+def split_round_logs(text: str, out: Path, rounds: int,
+                     progress_text: str = "") -> list[Path]:
+    """Split the child's output into ``round-<nn>.log`` files.
 
-    Everything before the first progress line (startup noise) stays only in
-    ``rounds.log``.  A child that never reached round 1 therefore produces no
-    round file, which itself is the evidence of where it stopped.
+    Round boundaries come from the product's progress file as well as from its
+    stdout copy.  A windowed build has no stdout (#900 review B1), but the
+    driver still gets one file per round; that file names the round even when
+    the application wrote no output at all.
     """
     buckets: dict[int, list[str]] = {}
     current: int | None = None
@@ -105,6 +117,18 @@ def split_round_logs(text: str, out: Path, rounds: int) -> list[Path]:
                 continue
         if current is not None:
             buckets[current].append(line)
+
+    progress_lines: dict[int, str] = {}
+    for line in progress_text.splitlines(keepends=True):
+        match = ROUND_START_RE.match(line)
+        if match:
+            number = int(match.group(1))
+            if 1 <= number <= rounds:
+                progress_lines.setdefault(
+                    number, line if line.endswith("\n") else line + "\n")
+    for number, line in progress_lines.items():
+        buckets.setdefault(number, [line])
+
     written: list[Path] = []
     for number in sorted(buckets):
         path = out / f"round-{number:02d}.log"
@@ -114,41 +138,88 @@ def split_round_logs(text: str, out: Path, rounds: int) -> list[Path]:
     return written
 
 
+def _forward_progress(path: Path, offset: int) -> int:
+    """Copy new progress-file bytes to the driver's stderr; return new offset."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            handle.seek(offset)
+            chunk = handle.read()
+            offset = handle.tell()
+    except OSError:
+        return offset
+    if chunk:
+        print(chunk, file=sys.stderr, end="", flush=True)
+    return offset
+
+
+def _pump_progress(path: Path, stop: threading.Event) -> None:
+    """Tail the product's progress file while the child runs.
+
+    A windowed build has no stdout for the driver to read; this makes the
+    per-round line visible in the job log even if the job is canceled later.
+    """
+    offset = 0
+    while not stop.wait(0.2):
+        offset = _forward_progress(path, offset)
+    _forward_progress(path, offset)
+
+
 def run_round_child(command: list[str], *, out: Path, env: dict[str, str],
                     rounds: int, timeout: float = ROUNDS_TIMEOUT_S
                     ) -> tuple[int, bool, str]:
-    """Run the app with its output in a file, never in a pipe (#898).
+    """Run the app with its output in files, never in a pipe (#898).
 
     A grandchild that inherits the log handle cannot delay ``wait()`` the way
-    it delays a pipe's ``communicate()``.  The product prints a progress line
-    before every round, so the file also survives a killed job.
+    it delays a pipe's ``communicate()``.  On timeout the whole child tree is
+    killed first, then the logs are split, then this returns ``timed_out`` so
+    the caller still fails the step (#900 review B2).
     """
     log_path = out / "rounds.log"
+    progress_path = out / "rounds.progress"
+    progress_path.write_text("", encoding="utf-8")
+    child_env = dict(env)
+    child_env[PROGRESS_ENV] = str(progress_path)
     print(json.dumps({"event": "rounds-start", "rounds": rounds,
-                      "command": command, "log": str(log_path)},
+                      "timeout_s": timeout, "command": command,
+                      "log": str(log_path),
+                      "progress": str(progress_path)},
                      ensure_ascii=False), flush=True)
+    stop = threading.Event()
+    pump = threading.Thread(target=_pump_progress,
+                            args=(progress_path, stop), daemon=True)
+    pump.start()
     timed_out = False
-    with log_path.open("w", encoding="utf-8", errors="replace") as log:
-        process = subprocess.Popen(command, cwd=str(ROOT), env=env,
-                                   stdout=log, stderr=subprocess.STDOUT)
-        try:
-            exit_code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            process.kill()
+    try:
+        with log_path.open("w", encoding="utf-8", errors="replace") as log:
+            popen_kwargs: dict = {"cwd": str(ROOT), "env": child_env,
+                                  "stdout": log,
+                                  "stderr": subprocess.STDOUT}
+            if os.name != "nt":
+                # Make the child a process-group leader so a timeout can tear
+                # down a GUI tree, not only the direct child.
+                popen_kwargs["start_new_session"] = True
+            process = subprocess.Popen(command, **popen_kwargs)
             try:
-                process.wait(timeout=60)
+                exit_code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                pass
-            exit_code = (process.returncode
-                         if process.returncode is not None else -1)
+                timed_out = True
+                kill_process_tree(process)
+                exit_code = (process.returncode
+                             if process.returncode is not None else -1)
+    finally:
+        stop.set()
+        pump.join(timeout=2)
     text = log_path.read_text(encoding="utf-8", errors="replace")
-    round_logs = split_round_logs(text, out, rounds)
+    progress_text = progress_path.read_text(encoding="utf-8",
+                                            errors="replace")
+    round_logs = split_round_logs(text, out, rounds, progress_text)
     print(json.dumps({"event": "rounds-finished", "exit_code": exit_code,
                       "timed_out": timed_out, "log": str(log_path),
+                      "progress": str(progress_path),
                       "round_logs": [str(path) for path in round_logs],
-                      "log_tail": text[-2000:]}, ensure_ascii=False),
-          flush=True)
+                      "log_tail": text[-2000:],
+                      "progress_tail": progress_text[-1000:]},
+                     ensure_ascii=False), flush=True)
     return exit_code, timed_out, text
 
 

@@ -184,19 +184,34 @@ class RssSampler:
         }
 
 
-def print_round_start(number: int, rounds: int) -> None:
-    """Announce a round on stdout before it starts (ASCII, flushed).
+#: The driver points this at a file inside the run's output directory.  A
+#: windowed frozen build can have no stdout/stderr at all (#898), so the
+#: per-round progress line must not depend on a console stream.
+PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"
 
-    #898: a frozen windowed build can hang inside a round.  Without a line per
-    round the CI log only shows that the whole five-round process never
-    returned.  The driver splits this line into ``round-<nn>.log``.
+
+def print_round_start(number: int, rounds: int) -> None:
+    """Announce a round before it starts, to a progress file and stdout.
+
+    #898: a frozen windowed build can hang inside a round, and it may have no
+    ``sys.stdout`` to print to.  The driver sets :data:`PROGRESS_ENV` and tails
+    that file into the CI log; the driver also splits it into ``round-<nn>.log``
+    so a hang names its round without reading the application's stdout.
     """
-    # A windowed frozen build can have no console stream at all; progress is
-    # diagnostic and must never be the reason a round does not start.
+    line = f"selftest-rounds: round {number}/{rounds} start pid={os.getpid()}"
+    progress = os.environ.get(PROGRESS_ENV)
+    if progress:
+        try:
+            with open(progress, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+                handle.flush()
+        except OSError:
+            # The file is diagnostic; never stop a round because it is missing.
+            pass
     try:
-        print(f"selftest-rounds: round {number}/{rounds} start pid={os.getpid()}",
-              flush=True)
+        print(line, flush=True)
     except (AttributeError, OSError, ValueError):
+        # A windowed frozen build may have no console stream at all.
         pass
 
 
