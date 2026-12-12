@@ -176,3 +176,67 @@ def qapp():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize("action,expected", [
+    ("review_queue_all", "all"),
+    ("review_queue_must", review_queues.MUST_REVIEW),
+    ("review_queue_spot", review_queues.SPOT_CHECK),
+    ("review_queue_low", review_queues.LOW_RISK),
+])
+def test_queue_shortcuts_respond_to_real_key_presses(qapp, action, expected):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from folith.qt import platform_ui
+    from folith.qt.review_panel import ReviewPanel
+
+    view = {
+        "queue_items": [{"id": "must", "kind": "finding", "list_group": "must",
+                         "segment_index": 0,
+                         "review_queue": review_queues.MUST_REVIEW}],
+        "handled_items": [], "filter_counts": {},
+        "readiness": {"label": "待审校", "detail": ""},
+        "review_queues": {"counts": {"all": 1, review_queues.MUST_REVIEW: 1,
+                                     review_queues.SPOT_CHECK: 0,
+                                     review_queues.LOW_RISK: 0}},
+    }
+    panel = ReviewPanel()
+    panel.apply(view)
+    panel.show()
+    panel.activateWindow()
+    panel.setFocus()
+    qapp.processEvents()
+    try:
+        start = review_queues.LOW_RISK if expected == "all" else "all"
+        panel._select_queue(start)
+        combo = platform_ui.shortcut(action)[0]
+        QTest.keyClick(panel, combo.key(), combo.keyboardModifiers())
+        qapp.processEvents()
+        assert panel._queue_filter == expected
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="macOS keycap labels")
+def test_macos_queue_keycaps_use_command_and_shift_symbols():
+    from folith.qt import platform_ui
+
+    for action, _label in platform_ui.REVIEW_QUEUE_ACTIONS:
+        text = platform_ui.shortcut_text(action)
+        assert "⌘" in text and "⇧" in text, (action, text)
+        assert text.endswith(tuple("0123")), (action, text)
+
+
+def test_source_quality_flag_segment_is_must_review_and_all_is_complete():
+    state = _state(3)
+    state["source_quality_gate"] = {
+        "flags": [{"segment_index": 1, "text": "fragment"}]}
+    routes = _queues(state)
+    assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["segments"]["1"]["reasons"] == ["source_quality_flag"]
+    assert routes["counts"]["all"] == len(state["pairs"]) == 3
+    assert routes["counts"]["all"] == sum(
+        routes["counts"][queue] for queue in review_queues.QUEUE_ORDER)
+    assert set(routes["segments"]) == {"0", "1", "2"}

@@ -134,13 +134,22 @@ def classify(state: Mapping[str, Any],
                     if isinstance(pair, Mapping) and not pair.get("excluded")
                     and str(pair.get("target") or "").strip()}
     failed_segments = _failed_segments(state)
+    findings = _risk_findings(state)
+    # Risk findings (including source-quality flags) are review obligations even
+    # when readiness excluded the segment (e.g. a source-quality blocked row).
+    # Add their indexes before the queue partition; the all-queue invariant is
+    # therefore "every displayed segment appears exactly once".
+    for finding in findings:
+        if not isinstance(finding, Mapping):
+            continue
+        expected.update(_indexes(finding.get("segment_index")))
+        expected.update(_indexes(finding.get("segment_indexes")))
     expected.update(failed_segments)
     if readiness.get("required"):
         expected.update(index for index, pair in enumerate(pairs)
                         if isinstance(pair, Mapping) and not pair.get("excluded")
                         and not str(pair.get("target") or "").strip())
     expected = {index for index in expected if 0 <= index < len(pairs)}
-    findings = _risk_findings(state)
     glossary = _glossary(state)
     difficulty = state.get("editorial_difficulty")
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
@@ -206,6 +215,10 @@ def classify(state: Mapping[str, Any],
     counts = {queue: sum(row["queue"] == queue for row in segments.values())
               for queue in QUEUE_ORDER}
     counts["all"] = len(segments)
+    # Invariant: all is exactly the union of the three disjoint queues.  A
+    # finding-only segment must never disappear from the projection (R3-17 B2).
+    assert counts["all"] == len(expected)
+    assert counts["all"] == sum(counts[queue] for queue in QUEUE_ORDER)
     return {"counts": counts, "segments": segments, "rule_version": RULE_VERSION,
             "spot_rate": SPOT_SAMPLE_RATE}
 
