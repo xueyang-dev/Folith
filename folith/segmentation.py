@@ -67,61 +67,37 @@ _SENTENCE_CHARS = set(".!?。！？؟۔")
 # 白名单越长越会误杀，所以这里只留最窄的一种。
 _NON_TERMINAL_ARTICLES = {"the", "a", "an"}
 
-# 序数句点守卫（#890）。德文、波兰文、土耳其文等把序数写成「数字 + 句点」：
+# 序数句点守卫（#890）。德文把序数写成「数字 + 句点」：
 # ``21. Jahrhundert``、``am 3. Mai``、``der 2. Weltkrieg``。这个句点属于同一个
 # 名词短语，切开会把 ``Jahrhundert`` 单独送进模型，译文丢掉「世纪」（2026-12-11
 # Run 002 的 Critical）。真正的句末数字（``in 2021.``）是 3–4 位年份，仍按原规则
 # 切分；因此这里只压制 1–2 位数字后的边界。
 #
-# 语言无关的判据只取高精度线索：数字前是德语冠词/介词，或数字后是月份/世纪类
-# 名词。已知原文属于「数字 + 句点」序数语言时，才放宽到任意后续名词——英文
-# ``He scored 3. The crowd…`` 这类小数字句末因此保持原样。词表刻意不做大：与
-# 冠词守卫一样，扩表会误杀合法句末。
+# 判据只对德语启用，且只接受两种高精度上下文：数字前是德语限定词/介词
+# （``die 3. Etage`` / ``im 3. Stock`` / ``das 21. Jahrhundert``），或数字后是
+# 德语月份（``am 3. Mai``）。不再使用语言无关的序数名词词表：``dauerte 2.
+# Kinder`` 这类真句末，以及 English ``3. April`` / French ``3. mai`` 都按 main
+# 的规则切分。
 _DOT_ORDINAL_MAX_DIGITS = 2
-_DOT_ORDINAL_LANGUAGES = frozenset({
-    "deutsch", "german", "de", "deu",
-    "polski", "polish", "pl", "pol",
-    "türkçe", "turkish", "tr", "tur",
-    # 同类语言（旧状态可能保存英文名/代码而非目录里的自称）
-    "dansk", "danish", "da", "dan",
-    "norsk", "norwegian", "no", "nor", "nb", "nn",
-    "suomi", "finnish", "fi", "fin",
-    "čeština", "czech", "cs", "ces",
-    "magyar", "hungarian", "hu", "hun",
-    "hrvatski", "croatian", "hr", "hrv",
-    "slovenščina", "slovenian", "sl", "slv",
-    "slovenčina", "slovak", "sk", "slk",
-    "srpski", "serbian", "sr", "srp",
+#: German language identifiers: ``de``/``de-*``/``de_*``/``ger*``/``German*``.
+#: Only German gets the ordinal-period guard; other languages keep their main
+#: behaviour byte for byte.
+_GERMAN_LANGUAGE_TOKENS = frozenset({"de", "deu", "ger", "deutsch", "german"})
+#: German determiners/contracted prepositions that reliably introduce an
+#: ordinal noun phrase (``die 3. Etage``, ``im 3. Stock``, ``das 21. Jahrhundert``).
+#: A number after a verb (``dauerte 2. Kinder``) is not in this set, so the
+#: sentence still splits.
+_GERMAN_ORDINAL_PREV = frozenset({
+    "der", "die", "das", "dem", "den", "des",
+    "ein", "eine", "einer", "eines", "einem", "einen",
+    "am", "im", "zum", "zur", "vom", "beim", "seit", "bis", "ab", "um",
+    # Citation abbreviations whose following number is a structural ordinal
+    # (``Vgl. 3. Auflage``); they do not end a sentence either.
+    "vgl", "cf",
 })
-_DOT_ORDINAL_CONTEXT_WORDS = frozenset({
-    "der", "die", "das", "den", "dem", "des",
-    "im", "vom", "zum", "zur", "seit", "ab", "bis", "nach", "vor",
-    "mitte", "ende", "anfang", "jahr", "jahre", "jahren",
-})
-_DOT_ORDINAL_FOLLOWING_WORDS = frozenset({
-    "jahrhundert", "jahrhunderts", "jahrtausend", "jahrtausends",
-    "jahrzehnt", "jahrzehnts", "jahr", "jahres", "jahre", "jahren",
-    "weltkrieg", "weltkriegs",
+_GERMAN_MONTHS = frozenset({
     "januar", "februar", "märz", "april", "mai", "juni", "juli",
     "august", "september", "oktober", "november", "dezember",
-    # Common German ordinal nouns.  A capitalized noun outside this list is
-    # treated as a new sentence (``2. Brot war alle.``), not as an ordinal.
-    "platz", "plätze", "stelle", "stellen", "rang", "position",
-    "stock", "stockwerk", "stockwerke", "preis", "preise",
-    "runde", "runden", "sitzung", "sitzungen", "tag", "tage", "tagen",
-    "woche", "wochen", "monat", "monate", "monaten", "mal",
-    "auflage", "auflagen", "kapitel", "kapiteln", "band", "bände", "bänden",
-    "jahrgang", "jahrgänge", "teil", "teile", "teilen",
-    "abschnitt", "abschnitte", "klasse", "klassen", "stufe", "stufen",
-    "artikel", "artikels", "paragraph", "paragraphen",
-    "punkt", "punkte", "satz", "sätze", "absatz", "absätze",
-    "these", "thesen", "frage", "fragen", "problem", "probleme",
-    "beispiel", "beispiele", "fall", "fälle",
-    "person", "personen", "kind", "kinder", "familie", "familien",
-    "gruppe", "gruppen", "reihe", "reihen", "folge", "folgen",
-    "werk", "werke", "ausgabe", "ausgaben", "lieferung", "lieferungen",
-    "heft", "hefte", "nummer", "nummern", "nr",
-    "generation", "generationen", "version", "versionen", "seite", "seiten",
 })
 _OPENING_PAIRS = {"‘": "’", "“": "”", "«": "»", "「": "」", "『": "』"}
 
@@ -233,7 +209,8 @@ def _word_before_number(text: str, index: int) -> str:
     if end == digit_end:
         return ""
     prefix = text[max(0, end - 64):end].rstrip()
-    match = re.search(r"([^\W\d_]+)$", prefix)
+    # Keep the word even when abbreviation punctuation follows it (``Vgl. 3.``).
+    match = re.search(r"([^\W\d_]+)[^\w]*$", prefix)
     return match.group(1).casefold() if match else ""
 
 
@@ -247,14 +224,12 @@ def _word_after(text: str, index: int) -> str:
 
 
 def _dot_ordinal_language(language: Any) -> bool:
-    """Normalize ``de-DE`` / ``de_DE`` / ``German (Germany)`` etc."""
+    """True only for German, including ``de-DE`` / ``de_DE`` / ``ger*`` / ``German*``."""
     key = str(language or "").strip().casefold().replace("_", "-")
     if not key:
         return False
-    if key in _DOT_ORDINAL_LANGUAGES:
-        return True
-    token = re.split(r"[\s()\-]+", key, maxsplit=1)[0]
-    return token in _DOT_ORDINAL_LANGUAGES
+    token = re.split(r"[\s()\[\]{},;\-_.]+", key, maxsplit=1)[0]
+    return token in _GERMAN_LANGUAGE_TOKENS
 
 
 def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
@@ -274,22 +249,19 @@ def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
         return False
     if index + 1 >= len(text) or not text[index + 1].isspace():
         return False
+    if not _dot_ordinal_language(language):
+        return False
     next_word = _word_after(text, index)
     if not next_word:
         return False
-    folded = next_word.casefold()
-    # A known ordinal noun is a safe collocation for any language.  A
-    # lowercase continuation is ordinal in languages that write ordinals this
-    # way (``3. beste``); a capitalized *unknown* noun is usually a new
-    # sentence (``2. Brot war alle.``).
-    if folded in _DOT_ORDINAL_FOLLOWING_WORDS:
+    if next_word.casefold() in _GERMAN_MONTHS:
         return True
-    known_language = _dot_ordinal_language(language)
-    if known_language and next_word[:1].islower():
+    before = _word_before_number(text, index)
+    if not before:
+        # A number at the very start of the text/line cannot be the end of a
+        # previous sentence; ``3. Etage`` is an ordinal heading.
         return True
-    if known_language:
-        return False
-    return _word_before_number(text, index) in _DOT_ORDINAL_CONTEXT_WORDS
+    return before in _GERMAN_ORDINAL_PREV
 
 
 def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:

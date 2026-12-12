@@ -217,7 +217,7 @@ def test_german_ordinal_periods_stay_inside_their_noun_phrase():
         "Der 2. Weltkrieg endete 1945.",
         "Das 21. Jahrhundert begann mit einem Knall.",
         "Im 18. Jahrhundert.",
-    ])
+    ], mode="sentence", source_lang="Deutsch")
 
     assert segments == [
         "Antisemitismus im 21. Jahrhundert.",
@@ -248,12 +248,12 @@ def test_german_sentence_final_small_number_before_a_noun_still_splits():
 ])
 def test_language_tag_variants_keep_the_ordinal_rule(language):
     segments, _metadata = segmentation.segment_paragraphs(
-        ["Er belegte 3. Platz für die Mannschaft.",
-         "Sie erreichte 7. Stelle bei der Meisterschaft."],
+        ["Er belegte den 3. Platz für die Mannschaft.",
+         "Sie erreichte die 7. Stelle bei der Meisterschaft."],
         mode="sentence", source_lang=language)
     assert segments == [
-        "Er belegte 3. Platz für die Mannschaft.",
-        "Sie erreichte 7. Stelle bei der Meisterschaft.",
+        "Er belegte den 3. Platz für die Mannschaft.",
+        "Sie erreichte die 7. Stelle bei der Meisterschaft.",
     ]
 
 
@@ -281,6 +281,110 @@ def test_ocr_space_does_not_hide_an_english_sentence_end():
     assert segments == ["He scored 3 .", "The crowd cheered."]
 
 
+def test_german_context_ordinals_and_heading_start_stay_together():
+    """Determiner/preposition/month context is the only ordinal gate."""
+    segments, _metadata = segmentation.segment_paragraphs([
+        "Das war der 3. Buch in der Reihe.",
+        "Das war die 3. Etage des Hauses.",
+        "Er wohnt im 3. Stock.",
+        "Das 21. Jahrhundert begann mit einem Knall.",
+        "Am 3. Mai 1990 begann alles.",
+        "3. Etage",
+        "3. April",
+    ], mode="sentence", source_lang="Deutsch")
+    assert segments == [
+        "Das war der 3. Buch in der Reihe.",
+        "Das war die 3. Etage des Hauses.",
+        "Er wohnt im 3. Stock.",
+        "Das 21. Jahrhundert begann mit einem Knall.",
+        "Am 3. Mai 1990 begann alles.",
+        "3. Etage",
+        "3. April",
+    ]
+
+
+def test_german_true_sentence_before_common_nouns_still_splits():
+    """A verb before ``2.`` means a sentence end, even before a common noun."""
+    segments, _metadata = segmentation.segment_paragraphs([
+        "Die Sitzung dauerte 2. Kinder spielten draußen.",
+        "Die Sitzung dauerte 2. Tage vergingen.",
+        "Die Sitzung dauerte 2. Personen warteten.",
+        "Die Sitzung dauerte 2. Jahre vergingen.",
+        "Die Sitzung dauerte 2. Monate vergingen.",
+        "Die Sitzung dauerte 2. Wochen vergingen.",
+        "Die Sitzung dauerte 2. Fragen blieben offen.",
+    ], mode="sentence", source_lang="Deutsch")
+    assert segments == [
+        "Die Sitzung dauerte 2.", "Kinder spielten draußen.",
+        "Die Sitzung dauerte 2.", "Tage vergingen.",
+        "Die Sitzung dauerte 2.", "Personen warteten.",
+        "Die Sitzung dauerte 2.", "Jahre vergingen.",
+        "Die Sitzung dauerte 2.", "Monate vergingen.",
+        "Die Sitzung dauerte 2.", "Wochen vergingen.",
+        "Die Sitzung dauerte 2.", "Fragen blieben offen.",
+    ]
+
+
+def test_german_context_covers_common_ordinal_nouns():
+    """The context gate is not a noun whitelist, so the missing common nouns work."""
+    segments, _metadata = segmentation.segment_paragraphs([
+        "Das war die 3. Stunde des Kurses.",
+        "Das war die 3. Minute des Videos.",
+        "Das war die 3. Zeile des Gedichts.",
+        "Das war der 3. Akt des Stücks.",
+        "Das war die 3. Szene des Films.",
+        "Das war das 3. Spiel der Saison.",
+        "Das war die 3. Strophe des Gedichts.",
+        "Das war der 3. Vers des Liedes.",
+        "Das war der 3. Sohn der Familie.",
+        "Das war die 3. Tochter der Familie.",
+        "Das war der 3. Mann im Team.",
+        "Das war das 3. Reich.",
+        "Das war der 3. Golfkrieg.",
+        "Das war das 3. Semester.",
+        "Das war das 3. Quartal.",
+    ], mode="sentence", source_lang="Deutsch")
+    assert len(segments) == 15
+    assert all("3." in segment for segment in segments)
+
+
+@pytest.mark.parametrize("language", [
+    "de-DE", "de_DE", "German (Germany)", "Deutsch (Deutschland)",
+    "ger", "ger-DE", "deu", "deu-DE", "de.UTF-8",
+])
+def test_german_language_codes_use_the_context_gate(language):
+    """Normalization must be observable, not just true for a whitelist noun."""
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Das war die 3. Etage des Hauses."],
+        mode="sentence", source_lang=language)
+    assert segments == ["Das war die 3. Etage des Hauses."]
+
+
+def test_other_languages_small_number_before_months_still_split():
+    """English months and Fall are ordinary new sentences after ``3.``."""
+    english, _metadata = segmentation.segment_paragraphs([
+        "The count reached 3. April arrived.",
+        "The count reached 3. August arrived.",
+        "He counted 3. September arrived.",
+        "He counted 3. November arrived.",
+        "The temperature dropped 3. Fall came early.",
+    ], mode="sentence", source_lang="English")
+    assert english == [
+        "The count reached 3.", "April arrived.",
+        "The count reached 3.", "August arrived.",
+        "He counted 3.", "September arrived.",
+        "He counted 3.", "November arrived.",
+        "The temperature dropped 3.", "Fall came early.",
+    ]
+
+    # Parisian ``3. mai`` is already one segment on main because the lowercase
+    # fragment is merged by the sentence gate; the fix must not change it.
+    french, _metadata = segmentation.segment_paragraphs(
+        ["Il a compté 3. mai est arrivé."], mode="sentence",
+        source_lang="French")
+    assert french == ["Il a compté 3. mai est arrivé."]
+
+
 def test_english_sentence_final_numbers_still_end_the_sentence():
     """#890 反例：英文小数字年份/计数句末仍是句末，不能被序数守卫吞掉。"""
     segments, _metadata = segmentation.segment_paragraphs([
@@ -299,21 +403,21 @@ def test_english_sentence_final_numbers_still_end_the_sentence():
     ]
 
 
-def test_dot_ordinal_language_keeps_arbitrary_nouns_together():
-    """已知原文使用「数字 + 句点」序数（德文等）时，任意后续名词都不切分。"""
+def test_dot_ordinal_language_keeps_contextual_ordinals_together():
+    """German ordinals are kept only with a determiner/preposition or a month."""
     segments, _metadata = segmentation.segment_paragraphs(
-        ["Er belegte 3. Platz für die Mannschaft, die am Ende der Saison "
+        ["Er belegte den 3. Platz für die Mannschaft, die am Ende der Saison "
          "nicht abgestiegen ist.",
-         "Sie erreichte 7. Stelle bei der Meisterschaft, die im Sommer stattfand."],
+         "Sie erreichte die 7. Stelle bei der Meisterschaft, die im Sommer stattfand."],
         mode="sentence", source_lang="Deutsch")
 
     assert segments == [
-        "Er belegte 3. Platz für die Mannschaft, die am Ende der Saison "
+        "Er belegte den 3. Platz für die Mannschaft, die am Ende der Saison "
         "nicht abgestiegen ist.",
-        "Sie erreichte 7. Stelle bei der Meisterschaft, die im Sommer stattfand.",
+        "Sie erreichte die 7. Stelle bei der Meisterschaft, die im Sommer stattfand.",
     ]
 
-    # 已知语言的放宽不能吞掉真正的句末：数字后是德文句首虚词时仍然切分。
+    # The context rule must not swallow a real sentence end after a verb.
     sentence_ends, _metadata = segmentation.segment_paragraphs(
         ["Die Sitzung dauerte 2. Die Leute gingen."],
         mode="sentence", source_lang="Deutsch")
