@@ -184,6 +184,37 @@ class RssSampler:
         }
 
 
+#: The driver points this at a file inside the run's output directory.  A
+#: windowed frozen build can have no stdout/stderr at all (#898), so the
+#: per-round progress line must not depend on a console stream.
+PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"
+
+
+def print_round_start(number: int, rounds: int) -> None:
+    """Announce a round before it starts, to a progress file and stdout.
+
+    #898: a frozen windowed build can hang inside a round, and it may have no
+    ``sys.stdout`` to print to.  The driver sets :data:`PROGRESS_ENV` and tails
+    that file into the CI log; the driver also splits it into ``round-<nn>.log``
+    so a hang names its round without reading the application's stdout.
+    """
+    line = f"selftest-rounds: round {number}/{rounds} start pid={os.getpid()}"
+    progress = os.environ.get(PROGRESS_ENV)
+    if progress:
+        try:
+            with open(progress, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+                handle.flush()
+        except OSError:
+            # The file is diagnostic; never stop a round because it is missing.
+            pass
+    try:
+        print(line, flush=True)
+    except (AttributeError, OSError, ValueError):
+        # A windowed frozen build may have no console stream at all.
+        pass
+
+
 def write_summary(summary: dict[str, Any], report_path: Path | None) -> None:
     """Persist one aggregate report and print an ASCII console copy."""
     text = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
@@ -294,6 +325,7 @@ def run_rounds(*, rounds: int, out_dir: Path, argv: list[str],
         round_dir = out_dir / f"round-{number:02d}"
         child = dict(child_env)
         child["FOLITH_QT_SELFTEST_ROUND"] = str(number)
+        print_round_start(number, rounds)
         round_started = time.monotonic()
         exit_code, payload, tail = runner(number, round_dir, list(argv), child)
         row: dict[str, Any] = {
@@ -360,6 +392,7 @@ def run_rounds_in_process(*, rounds: int, out_dir: Path, report_path: Path,
         for number in range(1, rounds + 1):
             round_dir = dirs["out"] / f"round-{number:02d}"
             round_dir.mkdir(parents=True, exist_ok=True)
+            print_round_start(number, rounds)
             round_started = time.monotonic()
             window = None
             round_fixtures: list[Path] = []
