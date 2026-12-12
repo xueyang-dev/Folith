@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from defusedxml import ElementTree as ET
 from pathlib import Path
 from folith import models as _models
+from folith import list_markers as _list_markers
 from folith.engine import migration_report
 from folith.engine import link_integrity as _links
 from folith.engine._link import core as _c
@@ -1920,8 +1921,28 @@ def check_tag_structure(src, tgt, segment_index=0):
     return findings
 
 
+def check_list_marker_structure(src, tgt, segment_index=0, target_lang=""):
+    """Report list/number prefixes the translation invented (#889)."""
+    added = _list_markers.added_markers(src, tgt, target_lang)
+    if not added:
+        return []
+    shown = "、".join(f"「{marker}」" for marker in added[:4])
+    if len(added) > 4:
+        shown += f" 等 {len(added)} 个"
+    return [_deterministic_finding(
+        segment_index, "actionable", "format_integrity",
+        "译文新增了原文没有的编号或列表标记",
+        f"原文该段没有列表/编号前缀，译文却新增了 {shown}。这是交付文本里凭空多出的结构内容，"
+        "可能与原文的著录格式或章节编号冲突。",
+        "删除译文中新增的编号/列表标记，保持与原文一致；原文已有编号时按原编号和格式保留。",
+        target_span=added[0], kind="added_list_marker",
+        detected_text=added[0],
+        reason=f"译文新增列表标记 {shown}")]
+
+
 def check_token_structure(src, tgt, target_lang, segment_index=0):
     """All #101 deterministic structure checks for one segment."""
     return (check_number_structure(src, tgt, target_lang, segment_index)
             + check_unit_structure(src, tgt, target_lang, segment_index)
-            + check_tag_structure(src, tgt, segment_index))
+            + check_tag_structure(src, tgt, segment_index)
+            + check_list_marker_structure(src, tgt, segment_index, target_lang))
