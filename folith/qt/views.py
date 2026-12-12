@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from . import i18n, open_deferral, platform_ui, update_pill
 from . import adapter, xliff_io, locate_guard, render_guard
+from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
 from . import components
 from . import motion
@@ -2569,6 +2570,7 @@ class WorkbenchView(QWidget):
         self._tm_runner = TaskRunner(self, max_threads=1)
         self._tm_request_key = None
         self._tm_pending = None
+        self._tm_snapshot = tm_snapshot.TmSnapshotCache()
         self._term_count_pending = False
         self._terms_generation = 0
         self._terms_dialog = None
@@ -7584,10 +7586,8 @@ class WorkbenchView(QWidget):
         self._tm_pending = None
 
         def read():
-            from folith.engine.tm_store import tm_candidates
-
-            return tm_candidates(
-                adapter.core.load_tm(project), source, language,
+            return self._tm_snapshot.candidates(
+                project, language, source,
                 previous_source=previous, next_source=following, limit=5)
 
         def finish(items=None, error=False):

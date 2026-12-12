@@ -362,3 +362,35 @@ def test_adopting_a_candidate_into_a_readonly_segment_is_refused(tmp_path, monke
     assert result["conflict"] == candidates.CONFLICT_READONLY
     after = core.load_job_state(job_id)
     assert after["pairs"][0]["target"] == "只读译文"
+
+
+def test_switching_segments_reuses_the_project_tm_snapshot(bench, monkeypatch):
+    """#819: one load + one index build covers repeated segment switches."""
+    view, app, _job_id = bench
+    from folith.engine import tm_store
+
+    counts = {"loads": 0, "builds": 0}
+    original_load = view._tm_snapshot.__class__._build
+
+    def counted_build(cache, project_id, target_lang, path):
+        counts["loads"] += 1
+        return original_load(cache, project_id, target_lang, path)
+
+    original_index = tm_store.tm_candidate_index
+
+    def counted_index(tm, target_lang=None):
+        counts["builds"] += 1
+        return original_index(tm, target_lang)
+
+    monkeypatch.setattr(view._tm_snapshot.__class__, "_build", counted_build)
+    monkeypatch.setattr(tm_store, "tm_candidate_index", counted_index)
+    view._tm_snapshot.invalidate()
+    view._tm_snapshot.reset_stats()
+
+    for index in (1, 0, 1, 0):
+        view._select_only(index)
+        _pump(app)
+
+    assert counts == {"loads": 1, "builds": 1}, counts
+    assert view._tm_snapshot.stats()["hits"] >= 2
+    assert view.tm_box.candidates(), "the reused index must still return the seeded TM entry"
