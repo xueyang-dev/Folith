@@ -123,7 +123,7 @@ from folith import usage as _usage
 from folith import llm_transport as _llm_transport
 from folith import request_control as _request_control
 from folith import workflow_errors as _workflow_errors
-from folith import numerals as _numerals
+from folith import numerals as _numerals, partial_leak as _partial_leak
 from folith import job_lock as _job_lock
 from folith import store_lock as _store_lock
 from folith import review_scheduler as _review_scheduler
@@ -2985,7 +2985,6 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
     return out_text
 
 
-
 def _proxy_hint(provider, base_url, exc):
     """连不上且系统开着代理时，点明代理可能是原因（502 / 407 / 代理错误）。"""
     proxy = _llm_transport.system_proxy()
@@ -3367,6 +3366,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                 source_span=residual if residual in src else None,
                 target_span=residual, reason=f"疑似残留源语片段「{residual}」",
                 kind="source_residue", detected_text=residual))
+        findings.extend(_partial_leak.findings_for_segment(i, src, tgt, target_lang, glossary=normalized_glossary))
         # #101: numbers / units / markup tags are mechanical structure checks.
         # They only add findings; grouping and handling live in finding_groups.
         findings.extend(check_token_structure(src, tgt, target_lang, i))
