@@ -804,3 +804,19 @@ def test_check_translation_batch_document_profile_is_keyword_only_and_last():
         document_profile=LITERARY_PROFILE,
     )
     assert any(f.get("kind") == "literary_english_gloss" for f in findings)
+
+
+def test_validate_translation_pairs_forwards_document_profile():
+    from folith.engine import delivery_state
+
+    report = delivery_state.validate_translation_pairs(
+        [{
+            "source": "The Strip is another tideline.",
+            "target": "条带区（Strip）是另一种潮线",
+        }],
+        [], "简体中文", document_profile=LITERARY_PROFILE,
+    )
+    assert any(
+        f.get("kind") == "literary_english_gloss"
+        for f in report.get("qa_findings") or []
+    )
