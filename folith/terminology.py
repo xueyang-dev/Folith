@@ -968,6 +968,11 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     locked_translate = [e for e in translate
                         if e["status"] == "locked" and unambiguous(e)]
     preserve = [e for e in entries if e["behavior"] == "preserve"]
+    # #867: opt-in metalinguistic spans keep their original form, but a short
+    # parenthetical gloss is allowed and often needed for the reader.
+    meta_preserve = [e for e in preserve
+                     if str(e.get("note") or "").startswith("metalinguistic:")]
+    preserve = [e for e in preserve if e not in meta_preserve]
     provisional = [e for e in translate
                    if e["status"] != "locked" and unambiguous(e)]
     lines = []
@@ -985,6 +990,11 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
             for e in preserve)
         lines.append("【必须保留原文的术语/名称】：" + ids)
+    if meta_preserve:
+        ids = "、".join(
+            f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
+            for e in meta_preserve)
+        lines.append("【必须保留原形的元语言片段（可在括号内补充译义）】：" + ids)
     if provisional:
         lines.append("【建议术语（仅供参考，请优先采用）】：")
         for e in provisional:

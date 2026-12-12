@@ -264,7 +264,9 @@ def test_opt_in_adds_ephemeral_preserve_entries_to_selected_glossary():
     assert entry["status"] == "locked"
     assert entry["source"] == "serendipity"
     assert entry["id"].startswith("meta-")
-    assert "serendipity" in terminology.glossary_block(selected)
+    prompt_block = terminology.glossary_block(selected)
+    assert "serendipity" in prompt_block
+    assert "括号内补充译义" in prompt_block
 
     # The durable glossary argument is not mutated.
     durable = []
