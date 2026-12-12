@@ -297,6 +297,11 @@ def excluded_segments_manifest(state):
     if (state or {}).get("warnings"):
         parse_failures["warnings"] = [str(item) for item in state["warnings"]]
     manifest["parse_failures"] = parse_failures
+    # #875：代码块/文学引文既不翻译也不丢弃，交付清单要如实说明它们去了哪里。
+    from folith.verbatim_blocks import summary as _verbatim_summary
+    verbatim = _verbatim_summary(report)
+    if verbatim["count"]:
+        manifest["verbatim_blocks"] = verbatim
     return manifest
 
 
@@ -329,6 +334,14 @@ def _excluded_segments_md(manifest):
         for item in failures.get("unsupported") or []:
             lines.append(f"- {item.get('kind') or '未知内容'}：{item.get('count')} 处"
                          "（保留在源文件里，未进入译文）")
+    verbatim = manifest.get("verbatim_blocks") or {}
+    if verbatim.get("count"):
+        labels = verbatim.get("labels") or {}
+        kinds = "、".join(f"{labels.get(kind, kind)} {count} 个"
+                         for kind, count in (verbatim.get("kinds") or {}).items())
+        lines += ["", "## 原样保留（不翻译，不是排除）", "",
+                  f"- {kinds or verbatim['count']}：按原文写入译文 DOCX、双语 DOCX、"
+                  "译文 EPUB 与译文 PDF，缩进和换行不变。"]
     lines.append("")
     return "\n".join(lines)
 

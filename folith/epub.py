@@ -775,6 +775,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
     paragraphs: list[str] = []
     media: dict[str, tuple[bytes, str]] = {}
     positions: dict[int, list[str]] = collections.defaultdict(list)
+    verbatim_at: dict[int, list[dict]] = collections.defaultdict(list)
     warnings: list[str] = []
     seen: dict[str, str] = {}
     heading_levels: dict[int, int] = {}
@@ -805,6 +806,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             headings: list[dict] = []
             anchors: dict[str, int] = {}
             text_owners: list[set] = []
+            verbatim_blocks: list[dict] = []
             stylesheets = list(_epub_stylesheets(book, path, content, encrypted, css_cache))
             rules, css_targets = _epub_background_rules(path, stylesheets, background_cache)
             css_targets_all |= css_targets
@@ -818,8 +820,12 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 content, headings=headings, anchors=anchors, images=images,
                 decorations=decorations, text_owners=text_owners,
                 hidden=hidden, hidden_anchors=hidden_anchor_names,
-                anchor_spans=anchor_spans)
+                anchor_spans=anchor_spans, verbatim=verbatim_blocks)
             offset = len(paragraphs)
+            for block in verbatim_blocks:
+                if block.get("hidden"):
+                    continue  # never re-show what the source hides (CX-47)
+                verbatim_at[offset + int(block["at"])].append(block)
             first_visible = None
             for ref, owners in enumerate(text_owners, offset):
                 if owners and all(hidden(element) for element in owners):
@@ -936,6 +942,9 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
         warnings.append(f"EPUB 有 {skipped_count} 处图片未纳入译文：{details}。")
     nodes: list[dict] = []
     for index in range(len(paragraphs) + 1):
+        for block in verbatim_at.get(index, ()):
+            nodes.append({"kind": "verbatim", "text": block["text"],
+                          "verbatim_kind": block["kind"]})
         for name in positions.get(index, ()):
             nodes.append({"kind": "image", "name": name})
         if index < len(paragraphs):
@@ -1410,10 +1419,10 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
             paragraphs, nodes, media, warnings, cover = _epub_source(source, stats=stats)
         elif filename.lower().endswith((".txt", ".md", ".markdown")):
             from .text_import import extract_text_source
-            paragraphs, omitted, _facts = extract_text_source(filename, source)
+            from . import verbatim_blocks as _verbatim
+            paragraphs, omitted, facts = extract_text_source(filename, source)
             paragraphs = [_text(text) for text in paragraphs]
-            nodes = [{"kind": "text", "ref": index, "role": "body"}
-                     for index in range(len(paragraphs))]
+            nodes = _verbatim.text_nodes(len(paragraphs), facts)
             media, cover = {}, None
             warnings = ["TXT / Markdown 来源导出为重建的纯文字 EPUB；"
                         "不保留源书排版，Markdown 图片与音视频未纳入译文。"]
@@ -1534,6 +1543,12 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         elif node["kind"] == "image":
             alt = f"原文插图 {list(media).index(node['name']) + 1}"
             current_parts.append(f'<figure><img src="{node["name"]}" alt="{alt}"/></figure>')
+        elif node["kind"] == "verbatim":
+            # #875: a code fence or a <pre> epigraph is carried byte-for-byte;
+            # pre-wrap keeps the newlines and indentation it was written with.
+            current_parts.append(
+                f'<pre class="verbatim">{escape(_text(node["text"]))}</pre>')
+            current_size += len(node["text"])
         else:
             caption_direction = text_direction(node["text"], state.get("source_lang"))
             current_parts.append(f'<p class="caption" lang="und" dir="{caption_direction}">{_markup(node["text"])}</p>')
@@ -1590,7 +1605,7 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
     if cover:
         toc += f'<nav epub:type="landmarks" hidden="hidden"><ol><li><a epub:type="cover" href="cover.xhtml">{_markup(cover_label)}</a></li></ol></nav>'
     files["nav.xhtml"] = _xhtml(toc_heading, toc, language, direction)
-    files["style.css"] = b'body { margin: 0 5%; line-height: 1.6; } p { margin: 0.7em 0; } h1,h2 { line-height: 1.3; } figure { margin: 1em 0; text-align: center; break-inside: avoid; } img { max-width: 100%; height: auto; } .caption { text-align: center; font-size: 0.9em; } .cover { text-align: center; margin: 0; padding: 0; } .cover img { max-height: 95vh; object-fit: contain; }'
+    files["style.css"] = b'body { margin: 0 5%; line-height: 1.6; } p { margin: 0.7em 0; } h1,h2 { line-height: 1.3; } pre.verbatim { white-space: pre-wrap; font-family: monospace; font-size: 0.9em; line-height: 1.4; margin: 0.8em 0; } figure { margin: 1em 0; text-align: center; break-inside: avoid; } img { max-width: 100%; height: auto; } .caption { text-align: center; font-size: 0.9em; } .cover { text-align: center; margin: 0; padding: 0; } .cover img { max-height: 95vh; object-fit: contain; }'
     manifest = ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
                 '<item id="css" href="style.css" media-type="text/css"/>',
                 '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>']

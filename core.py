@@ -11570,7 +11570,7 @@ def _original_format_docx_notes(report):
 
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
-    from folith import assets as _assets
+    from folith import assets as _assets, verbatim_blocks as _verbatim
     from folith import report_evidence as _report_evidence
 
     renderer_notes: list = []
@@ -11601,7 +11601,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             configured, enable_report=state.get("report_enabled", False),
             enable_annotate=state.get("enable_annotate", False))
         bundle = {}
-        pairs = state.get("pairs") or []
+        pairs = _verbatim.delivery_pairs(state)
         glossary = state.get("glossary") or []
         # Requested artifacts that cannot exist for this source.  Initialised
         # outside the translation branch because the delivery manifest is built
@@ -11773,7 +11773,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         bundle["auto_terms.xlsx"] = _bytes(dict_to_excel(state["auto_terms"]))
     if state.get("p2_done") and state.get("pairs"):
         bundle["stage2_bilingual.docx"] = _bytes(pairs_to_word(
-            state["pairs"], annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
+            _verbatim.delivery_pairs(state), annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
             source_lang=state.get("source_lang"), target_lang=state.get("target_lang") or target_lang))
     if state.get("p3_md"):
         report_docx = report_docx_bytes(job_id, state)
