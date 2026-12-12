@@ -40,7 +40,8 @@ DEFAULT_REVIEW_MODE = REVIEW_MODE_RISK_SELECTIVE
 SKIPPED_LOW_RISK = "skipped_low_risk"
 
 #: Findings in these categories report source text still sitting in the target.
-#: Even an *informational* one must never let a batch count as low risk (#883).
+#: Only an actionable/blocking one forces review (#883); informational rows
+#: (e.g. capitalized proper-noun residue) must not inflate TM review volume.
 COMPLETENESS_CATEGORIES = frozenset({
     "translation_completion",
     "source_language_residue",
@@ -112,9 +113,11 @@ def batch_risk_signals(
                    if isinstance(f, Mapping) and f.get("severity") == "blocking")
     actionable = sum(1 for f in findings
                      if isinstance(f, Mapping) and f.get("severity") == "actionable")
-    completeness = sum(1 for f in findings
-                       if isinstance(f, Mapping)
-                       and str(f.get("category") or "") in COMPLETENESS_CATEGORIES)
+    completeness = sum(
+        1 for f in findings
+        if isinstance(f, Mapping)
+        and str(f.get("category") or "") in COMPLETENESS_CATEGORIES
+        and str(f.get("severity") or "") in {"actionable", "blocking"})
     return {
         "blocking_findings": blocking,
         "actionable_findings": actionable,

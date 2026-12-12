@@ -169,15 +169,42 @@ def _copy_through_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# The gate must never call a completion finding "low risk"
+# The gate must not let informational residue inflate TM review volume
 # ---------------------------------------------------------------------------
-def test_an_informational_completion_finding_forces_review():
+def test_an_informational_completion_finding_does_not_force_review():
     signals = _gate.batch_signals_from_context(
         findings=[{"severity": "informational", "category": "translation_completion"}],
-        batch_pairs=[{"target": "同形汉字段", "from_tm": False}],
+        batch_pairs=[{"target": "同形汉字段", "from_tm": True}],
         segment_ids=[0])
+    assert signals["completeness_findings"] == 0
     assert _gate.should_run_independent_review(signals) == (
-        True, "deterministic completion or source-language residue finding in batch")
+        False, "already_reviewed_tm")
+
+
+def test_informational_proper_name_residue_does_not_force_tm_review():
+    """B2: an informational capitalized name is not a copy-through signal."""
+    from folith.engine.glossary_checks import find_residuals
+
+    residuals = find_residuals("Einstein", "Einstein", "简体中文")
+    assert residuals == [("Einstein", "informational")]
+    signals = _gate.batch_signals_from_context(
+        findings=[{"severity": "informational",
+                   "category": "source_language_residue"}],
+        batch_pairs=[{"target": "Einstein", "from_tm": True}],
+        segment_ids=[0])
+    assert signals["completeness_findings"] == 0
+    assert _gate.should_run_independent_review(signals) == (
+        False, "already_reviewed_tm")
+
+
+def test_an_actionable_completion_finding_still_forces_review():
+    signals = _gate.batch_signals_from_context(
+        findings=[{"severity": "actionable", "category": "translation_completion"}],
+        batch_pairs=[{"target": "Space has become important.", "from_tm": False}],
+        segment_ids=[0])
+    assert signals["completeness_findings"] == 1
+    assert _gate.should_run_independent_review(signals) == (
+        True, "actionable deterministic finding in batch")
 
 
 def test_tm_served_copy_through_is_not_skipped_as_reviewed():
@@ -284,6 +311,62 @@ def test_frozen_preserve_entry_is_an_explicit_marker():
                "category": "translation_completion", "status": "open"}
     assert copy_through.is_copy_through_pair(state["pairs"][0], "简体中文") is True
     assert copy_through.is_unresolved_copy_through(state, finding) is False
+
+
+@pytest.mark.parametrize("text", [
+    "Albert Einstein",
+    "World Health Organization",
+    "print(x)",
+    "getValue()",
+    "foo_bar",
+])
+def test_proper_names_and_code_are_not_copy_through(text):
+    """B1: a kept proper name/code segment is not a missed translation."""
+    from folith import copy_through
+
+    assert copy_through.is_copy_through_pair(
+        {"source": text, "target": text}, "简体中文") is False
+    state = {
+        "target_lang": "简体中文",
+        "pairs": [{"source": text, "target": text}],
+        "findings": [{
+            "segment_index": 0,
+            "severity": "actionable",
+            "category": "translation_completion",
+            "status": "open",
+        }],
+    }
+    finding = state["findings"][0]
+    assert copy_through.is_unresolved_copy_through(state, finding) is False
+    assert delivery.unresolved_blocking(state) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Space has become an important component of economic development.",
+    "European Space Agency coordinates European space activities.",
+    "A full English reference title stays as it is.",
+    "A Full English Reference Title Stays As It Is",
+])
+def test_true_copied_sentence_still_blocks(text):
+    """B1: narrowing the guard must not exempt a real copied sentence."""
+    from folith import copy_through
+
+    assert copy_through.is_copy_through_pair(
+        {"source": text, "target": text}, "简体中文") is True
+    state = {
+        "target_lang": "简体中文",
+        "pairs": [{"source": text, "target": text}],
+        "findings": [{
+            "segment_index": 0,
+            "severity": "actionable",
+            "category": "translation_completion",
+            "status": "open",
+        }],
+    }
+    finding = state["findings"][0]
+    assert copy_through.is_unresolved_copy_through(state, finding) is True
+    blockers = delivery.unresolved_blocking(state)
+    assert blockers and blockers[0].get("delivery_blocker") == "copy_through"
 
 
 @pytest.mark.parametrize("target_lang,source,target", [
