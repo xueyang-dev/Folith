@@ -215,7 +215,7 @@ def test_setup_deliverable_matrix_shows_unavailable_reasons(qapp, source):
     # Every backend output still has a control somewhere (matrix cell or chip).
     assert set(selector.buttons) == set(DELIVERY_OUTPUT_KEYS)
     # Cells without a backend capability have no checkbox, only a reason.
-    for cell_key in (("bilingual", "PDF"), ("bilingual", "EPUB"),
+    for cell_key in (("bilingual", "PDF"),
                      ("annotate", "PDF"), ("annotate", "EPUB"),
                      ("original", "EPUB")):
         cell = selector.cells[cell_key]

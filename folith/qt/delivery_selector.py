@@ -41,6 +41,7 @@ _CELL_KEYS: dict[tuple[str, str], str] = {
     ("plain", "PDF"): "deliver_pdf",
     ("plain", "EPUB"): "deliver_epub",
     ("bilingual", "DOCX"): "deliver_bilingual_docx",
+    ("bilingual", "EPUB"): "deliver_bilingual_epub",
     ("annotate", "DOCX"): "enable_annotate",
     ("original", "DOCX"): "deliver_original_docx",
     ("original", "PDF"): "deliver_original_pdf",
@@ -49,11 +50,13 @@ _CELL_KEYS: dict[tuple[str, str], str] = {
 #: Format-only reasons for cells with no backend capability at all.
 _CELL_REASONS: dict[tuple[str, str], str] = {
     ("bilingual", "PDF"): "双语 PDF 暂无导出能力。",
-    ("bilingual", "EPUB"): "双语 EPUB 计划在 #760 之后提供。",
     ("annotate", "PDF"): "术语与难点标注目前只在双语 DOCX 中提供。",
     ("annotate", "EPUB"): "术语与难点标注目前只在双语 DOCX 中提供。",
     ("original", "EPUB"): "暂不支持写回 EPUB 原格式；可导出纯译文 EPUB。",
 }
+
+#: Experimental matrix cells carry a visible hint and stay off by default.
+_EXPERIMENTAL_KEYS: frozenset[str] = frozenset({"deliver_bilingual_epub"})
 
 #: Language assets: one chip per format the backend can produce.
 _ASSETS = (
@@ -64,7 +67,7 @@ _ASSETS = (
 )
 
 _ALL_KEYS = ("deliver_plain_docx", "deliver_pdf", "deliver_epub",
-             "deliver_bilingual_docx", "enable_annotate",
+             "deliver_bilingual_docx", "deliver_bilingual_epub", "enable_annotate",
              "deliver_original_docx", "deliver_original_pdf",
              "deliver_terms_xlsx", "deliver_tbx", "deliver_tmx", "deliver_jsonl")
 
@@ -110,6 +113,11 @@ class _Cell(QWidget):
         column.setSpacing(0)
         column.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.check: style.CheckBox | None = None
+        self.badge = QLabel("")
+        self.badge.setObjectName("hint")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.hide()
+        column.addWidget(self.badge)
         self.reason = QLabel("")
         self.reason.setObjectName("hint")
         self.reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -258,7 +266,10 @@ class DeliverySelector(QWidget):
             check.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             check.setCursor(Qt.CursorShape.PointingHandCursor)
             row_title = dict(_CONTENT_ROWS)[content]
-            check.setAccessibleName(i18n.tr('{v0}（{v1}）', v0=i18n.tr(row_title), v1=fmt))
+            check.setAccessibleName(
+                i18n.tr('{v0}（{v1} · 实验）', v0=i18n.tr(row_title), v1=fmt)
+                if key in _EXPERIMENTAL_KEYS
+                else i18n.tr('{v0}（{v1}）', v0=i18n.tr(row_title), v1=fmt))
             check.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
             cell.layout().insertWidget(0, check, 0, Qt.AlignmentFlag.AlignCenter)
             cell.check = check
@@ -351,6 +362,7 @@ class DeliverySelector(QWidget):
             if check is None:
                 # No backend capability at all: a compact "unavailable" mark; the
                 # full reason is the hover text (and the accessibility description).
+                cell.badge.hide()
                 cell.reason.setText(i18n.tr('不可用'))
                 cell.reason.setVisible(bool(structural))
                 if structural:
@@ -364,7 +376,11 @@ class DeliverySelector(QWidget):
                 cell.reason.setMinimumHeight(line if structural else 0)
                 continue
             reason = structural or reasons.get(key, "")
-            accessible = i18n.tr('{v0}（{v1}）', v0=i18n.tr(cell._title), v1=fmt)
+            experimental = key in _EXPERIMENTAL_KEYS
+            accessible = (
+                i18n.tr('{v0}（{v1} · 实验）', v0=i18n.tr(cell._title), v1=fmt)
+                if experimental
+                else i18n.tr('{v0}（{v1}）', v0=i18n.tr(cell._title), v1=fmt))
             if structural:
                 # #759/CX-93: a cell this *source* cannot produce is not a grey
                 # checkbox — no checkbox, "不可用", full reason on hover.
@@ -374,6 +390,7 @@ class DeliverySelector(QWidget):
                 # sneak an unsupported product into the payload.
                 check.setEnabled(False)
                 check.setVisible(False)
+                cell.badge.hide()
                 cell.reason.setText(i18n.tr('不可用'))
                 cell.reason.setVisible(True)
                 cell.reason.setAccessibleName(f"{accessible} · {structural}")
@@ -397,6 +414,14 @@ class DeliverySelector(QWidget):
                 item = self._items.get(key, {})
                 check.setToolTip(i18n.tr(str(item.get("detail") or "")))
                 check.setAccessibleDescription(accessible)
+            if experimental and key:
+                cell.badge.setText(i18n.tr('实验'))
+                cell.badge.setToolTip(check.toolTip())
+                cell.badge.setAccessibleName(accessible)
+                cell.badge.setVisible(True)
+            else:
+                cell.badge.setText("")
+                cell.badge.hide()
             # Disabled cells say why on hover only; the grid stays flat and calm.
             cell.reason.setText("")
             cell.reason.hide()

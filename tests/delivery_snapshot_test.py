@@ -274,7 +274,9 @@ def test_configured_delivery_builds_every_selected_format_and_nothing_else():
         assets = core.delivery_snapshot_assets(job_id, 1)
         expected = {
             "translation.docx", "bilingual.docx", "translation.pdf",
-            "translation.epub", "epub_export_report.json", "docx_export_report.json",
+            "translation.epub", "epub_export_report.json",
+            "bilingual.epub", "bilingual_epub_export_report.json",
+            "docx_export_report.json",
                 "original_format.docx", "original_format_report.json",
             "annotated_bilingual.docx", "terms.xlsx", "terms.tbx",
             "memory.tmx", "bilingual.jsonl", "segment_evidence.jsonl",
@@ -291,6 +293,9 @@ def test_configured_delivery_builds_every_selected_format_and_nothing_else():
         with ZipFile(BytesIO(assets["translation.docx"])) as docx:
             assert "word/document.xml" in docx.namelist()
         with ZipFile(BytesIO(assets["translation.epub"])) as epub:
+            assert epub.read("mimetype") == b"application/epub+zip"
+            assert "EPUB/content.opf" in epub.namelist()
+        with ZipFile(BytesIO(assets["bilingual.epub"])) as epub:
             assert epub.read("mimetype") == b"application/epub+zip"
             assert "EPUB/content.opf" in epub.namelist()
         with ZipFile(BytesIO(assets["terms.xlsx"])) as workbook:
