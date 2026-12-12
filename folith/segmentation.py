@@ -42,7 +42,7 @@ _ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "asap", "approx", "dept", "dr", "e.g", "etc", "fig", "i.e", "inc", "jan",
     "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
     "nov", "dec", "jr", "misc", "mr", "mrs", "ms", "prof", "sr", "st",
-    "vs", "no", "pvt", "co", "corp", "bros", "ibid", "u.s", "u.k", "vgl",
+    "vs", "no", "pvt", "co", "corp", "bros", "ibid", "u.s", "u.k",
 }
 _NON_TERMINAL_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "approx", "dept", "dr", "e.g", "fig", "i.e", "inc", "jan", "feb", "mar",
@@ -50,7 +50,7 @@ _NON_TERMINAL_ABBREVIATIONS = _REFERENCE_ABBREVIATIONS | {
     "misc", "mr", "mrs", "ms", "prof", "sr", "st", "vs", "no",
     # 公司名中段：``Replika Press Pvt. Ltd.`` / ``Smith & Co. Ltd.`` 后面跟的大写
     # 是公司名的下半截，不是新句子。
-    "pvt", "co", "corp", "bros", "vgl",
+    "pvt", "co", "corp", "bros",
 }
 _CLOSING_CHARS = set('"\'”’»)]}】》」』〉〕）］〗〙〛')
 # Arabic ``؟`` and Urdu ``۔`` are sentence terminals; the Arabic comma ``،``
@@ -283,6 +283,10 @@ def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
             and after and not after.isspace():
         return False
     word = _token_before(text, index).casefold().rstrip(".")
+    # ``Vgl.`` is a German citation abbreviation; keep the special case scoped
+    # to German so other languages keep main's exact behaviour.
+    if word == "vgl" and _dot_ordinal_language(language):
+        return False
     if word in _ABBREVIATIONS:
         if word in _NON_TERMINAL_ABBREVIATIONS:
             return False
