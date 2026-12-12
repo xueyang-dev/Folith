@@ -134,7 +134,7 @@ class EngineDialog(QDialog):
 
     * **非模态**：打开设置时仍可操作主窗口；⌘, 再按一次只是把它带到前面。
     * 顶部是带图标的页签（通用 / 模型 / 视觉与识别 / 任务默认值 / 存储 / 关于），
-      窗口标题跟着当前页走，窗口高度随页内容伸缩。
+      窗口标题跟着当前页走。各页独立滚动，切换时保留用户调整的窗口尺寸。
     * **普通选项改了立即生效**（主题、语言、工作模式、任务默认值）——没有「保存 / 取消」。
       只有改错会让任务失败的「模型」「视觉与识别」两页保留「应用」，应用前先自动测试连接。
 
@@ -163,8 +163,15 @@ class EngineDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, platform_ui.is_macos())
         self.setModal(False)
         self.setWindowTitle(i18n.tr('设置'))
-        self.setMinimumWidth(640)
-        self.resize(720, 600)
+        # 只在创建时选择尺寸。切换页签或异步更新内容都不改变窗口几何。
+        self.setMinimumSize(720, 480)
+        screen = parent.screen() if parent is not None else self.screen()
+        initial = QSize(800, 560)
+        if screen:
+            available = screen.availableGeometry()
+            initial = initial.boundedTo(QSize(available.width() - 40,
+                                               int(available.height() * 0.9)))
+        self.resize(initial)
         self.config = dataclasses.replace(config, connections=[dict(c) for c in config.connections],
                                           connection_roles=dict(config.connection_roles),
                                           connection_models=dict(config.connection_models))
@@ -223,6 +230,7 @@ class EngineDialog(QDialog):
             button.setCheckable(True)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setAccessibleName(i18n.tr(label))
+            button.setToolTip(i18n.tr(label))
             button.clicked.connect(lambda _checked=False, value=key: self.show_page(value))
             group.addButton(button)
             bar.addWidget(button)
@@ -279,13 +287,6 @@ class EngineDialog(QDialog):
         # 首次显示时窗口管理器可能已把它放到了靠下的位置：只在这里居中一次。
         self._clamp_to_screen(recenter=not self._centered_once)
         self._centered_once = True
-        # 页面 sizeHint 要等第一次布局才算得准：构造期 _fit_height 拿到的是旧值，
-        # 会按偏矮的内容把窗口定死，「用途」因此要滚动才看得见。布局完成后再量一次。
-        QTimer.singleShot(0, self, self._refit_after_show)
-
-    def _refit_after_show(self) -> None:
-        if self.isVisible():
-            self._fit_height()
 
     def show_page(self, key: str) -> None:
         if key not in self.pages:
@@ -298,12 +299,15 @@ class EngineDialog(QDialog):
             self.sync_models_primary_button()
             if hasattr(self, "connection_library") and hasattr(self.connection_library, "local_models_panel"):
                 self.connection_library.local_models_panel.ensure_detected()
+        if any(button.hasFocus() for button in self.tab_buttons.values()):
+            self.tab_buttons[key].setFocus()
         label = next(text for value, _icon, text in self.PAGES if value == key)
         self.setWindowTitle(i18n.tr(label))
         if key == "storage":
             self.storage_page.refresh()
         _set_status(self._status, "")
-        self._fit_height()
+        if not self.isVisible():
+            self._clamp_to_screen()
 
     def current_page(self) -> str:
         widget = self.stack.currentWidget()
@@ -313,46 +317,6 @@ class EngineDialog(QDialog):
         """把整窗夹进当前屏幕的可用区域（C-35）：统一 helper，所有页共用。"""
         from .dialog_fit import fit_to_screen
         fit_to_screen(self, recenter=recenter)
-
-    def _fit_height(self) -> None:
-        """窗口高度随当前页的内容伸缩（macOS 设置窗口的行为），不超出屏幕。
-
-        `resize()` 从当前顶边往下长：窗口若原本开得靠下，底部（含「测试并保存」）
-        就会被 Dock / 任务栏挡住。所以每次高度变化后都夹回可用区域；居中只在
-        首次显示做一次，之后顶边不动，避免切换页面时窗口上下跳。
-        """
-        page = self.stack.currentWidget()
-        inner = page.widget() if isinstance(page, QScrollArea) else page
-        wanted = inner.sizeHint().height() + 120
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry() if screen is not None else None
-        # C-35：不再用 85% / 820 的猜测。窗口取内容所需高度，但不超过可用区域；
-        # 超出时页面自己的 QScrollArea 滚动，标题和底栏固定。
-        from .dialog_fit import MARGIN as _FIT_MARGIN, max_client_height
-
-        max_height = max_client_height(self) if area is not None else 820
-        if self.isVisible() and area is not None and isinstance(page, QScrollArea):
-            # 窗口已显示且当前页自带滚动区时，向下伸展以不顶动顶边为上限（#533），
-            # 剩余高度由滚动区承接，避免切页时窗口整体往上跳。
-            frame = self.frameGeometry()
-            extra_h = max(0, frame.height() - self.geometry().height())
-            below_top = area.bottom() - frame.top() - _FIT_MARGIN + 1 - extra_h
-            if below_top >= 360:
-                max_height = min(max_height, below_top)
-        target = max(360, min(wanted, max_height))
-        from . import motion
-
-        def set_height(value: float) -> None:
-            self.resize(self.width(), round(value))
-            self._clamp_to_screen()
-
-        start = self.height()
-        if not self.isVisible():
-            set_height(target)
-            return
-        if not hasattr(self, "_motion"):
-            self._motion = motion.Motion(self)
-        self._motion.animate("settings-height", start, target, set_height, kind="panel")
 
     # -- 立即生效的选项 -------------------------------------------------------
     #: 改错会让任务失败、因而要「应用」并先测试的字段；其余展示的字段改了立即生效。
@@ -623,16 +587,12 @@ class EngineDialog(QDialog):
         self._sync_reasoning()
         self._sync_thinking()
         self.connection_library = ConnectionLibrary(self)
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.connection_library)
-        return page
+        return self.connection_library
 
     def _build_vision_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["sm"])
         layout.addWidget(self._build_scan_group())
         layout.addStretch(1)
@@ -671,7 +631,7 @@ class EngineDialog(QDialog):
         """
         page = QWidget()
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(theme_module.SPACE["md"])
 
         # 文案与「译前准备 · 翻译设置」逐字一致（同一个开关在两个面上必须同名）。
@@ -1011,7 +971,7 @@ class EngineDialog(QDialog):
         """
         page = QWidget()
         page_layout = QVBoxLayout(page)
-        page_layout.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(theme_module.SPACE["sm"])
         self.theme_box = style_module.ComboBox(page)
         for name in (theme_module.FOLLOW_SYSTEM, "light", "dark"):

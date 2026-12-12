@@ -172,6 +172,16 @@ def test_sidebar_projects_follow_and_drive_the_project_filter(home):
     assert buttons["p1"].isChecked()
 
 
+def test_recent_projects_preserve_distinguishing_suffix_and_full_name(home):
+    names = ["R&D 技术专著本地化 · 第六章修订版 " + suffix for suffix in ("01", "02")]
+    home._rebuild_project_nav([{"project_id": key, "name": name}
+                               for key, name in zip(("p1", "p2"), names)])
+    for button, name in zip(home._project_nav_buttons.values(), names):
+        assert button.toolTip() == button.accessibleName() == name
+        assert button.text().startswith("R&&D") and button.text().endswith(name[-2:])
+        assert button.shortcut().isEmpty()
+
+
 def test_project_tabs_replace_the_dropdown(home):
     """任务列表上方是一排项目标签（全部 / 每个项目 + 任务数），下拉框只是数据模型。"""
     tabs = home.project_tabs
