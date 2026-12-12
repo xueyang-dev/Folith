@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import re
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
@@ -23,14 +24,66 @@ from folith.ocr_cache import OCRPageCache
 # Cache rendered page images in memory (LRU).  The key is
 # ``(job_id, source_signature, page_index, dpi)``: highlights are **not** part
 # of it, so changing the selected segment reuses the same base raster (#831).
+#
+# One lock covers every preview cache and its metrics: the current-page pool
+# and the neighbour-warm pool call this module from two threads, so
+# ``get -> move_to_end -> insert/evict`` must be atomic (#831 r2 / B2).
+_PREVIEW_LOCK = threading.RLock()
 _IMAGE_CACHE_MAX_ENTRIES = 128
+#: 150-dpi scans are large; entries alone used to allow hundreds of MB (#831 r2).
+_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_IMAGE_CACHE_BYTES = 0
 _IMAGE_CACHE: collections.OrderedDict[Tuple[Any, ...], Tuple[bytes, float, float, int]] = \
     collections.OrderedDict()
 _IMAGE_CACHE_METRICS: Dict[str, int] = {"hits": 0, "misses": 0}
 
 # Cache page counts and segment locations by source signature so a re-imported
 # source invalidates them without leaking old pages into the new document.
-_PAGE_COUNT_CACHE: Dict[Tuple[Any, ...], int] = {}
+_PAGE_COUNT_CACHE_MAX = 128
+_PAGE_COUNT_CACHE: "collections.OrderedDict[Tuple[Any, ...], int]" = collections.OrderedDict()
+_SEGMENT_PAGE_CACHE_MAX = 512
+
+
+def _image_cache_put(key: Tuple[Any, ...], value: Tuple[bytes, float, float, int]) -> None:
+    global _IMAGE_CACHE_BYTES
+    with _PREVIEW_LOCK:
+        previous = _IMAGE_CACHE.pop(key, None)
+        if previous is not None:
+            _IMAGE_CACHE_BYTES -= len(previous[0])
+        _IMAGE_CACHE[key] = value
+        _IMAGE_CACHE_BYTES += len(value[0])
+        while _IMAGE_CACHE and (len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ENTRIES
+                                or _IMAGE_CACHE_BYTES > _IMAGE_CACHE_MAX_BYTES):
+            _old_key, old = _IMAGE_CACHE.popitem(last=False)
+            _IMAGE_CACHE_BYTES -= len(old[0])
+
+
+def _image_cache_get(key: Tuple[Any, ...]):
+    with _PREVIEW_LOCK:
+        value = _IMAGE_CACHE.get(key)
+        if value is not None:
+            _IMAGE_CACHE.move_to_end(key)
+        return value
+
+
+def prune_stale_source_caches(job_id: str) -> None:
+    """Drop caches for a replaced source; keep only the current signature.
+
+    Re-imports create a new signature, so old entries can never be hit again;
+    without this they stayed in memory until a test called the clear helper.
+    """
+    global _IMAGE_CACHE_BYTES
+    if not job_id:
+        return
+    current = source_signature(job_id)
+    with _PREVIEW_LOCK:
+        for cache in (_IMAGE_CACHE, _PAGE_COUNT_CACHE, _SEGMENT_PAGE_CACHE):
+            stale = [key for key in cache
+                     if key and key[0] == job_id and key[1] != current]
+            for key in stale:
+                value = cache.pop(key, None)
+                if cache is _IMAGE_CACHE and value is not None:
+                    _IMAGE_CACHE_BYTES -= len(value[0])
 
 
 def source_signature(job_id: str) -> Tuple[Any, ...]:
@@ -43,7 +96,8 @@ def source_signature(job_id: str) -> Tuple[Any, ...]:
 
 
 # Cache segment -> (page_index, rects) mapping
-_SEGMENT_PAGE_CACHE: Dict[Tuple[Any, ...], Tuple[Optional[int], List[Any]]] = {}
+_SEGMENT_PAGE_CACHE: "collections.OrderedDict[Tuple[Any, ...], Tuple[Optional[int], List[Any]]]" = \
+    collections.OrderedDict()
 
 
 #: PDF 文件头（`%PDF-1.x`）。判断格式只需要这几个字节。
@@ -88,9 +142,13 @@ def get_pdf_page_count(job_id: str) -> int:
     Cached by source signature: opening a 20–50 MB scan on every panel load was
     a synchronous read on the GUI thread (issue #831).
     """
+    prune_stale_source_caches(job_id)
     key = (job_id, source_signature(job_id))
-    if key in _PAGE_COUNT_CACHE:
-        return _PAGE_COUNT_CACHE[key]
+    with _PREVIEW_LOCK:
+        cached = _PAGE_COUNT_CACHE.get(key)
+        if cached is not None:
+            _PAGE_COUNT_CACHE.move_to_end(key)
+            return cached
     doc = open_pdf_doc(job_id)
     if doc is None:
         return 0
@@ -98,7 +156,10 @@ def get_pdf_page_count(job_id: str) -> int:
         count = int(doc.page_count)
     finally:
         doc.close()
-    _PAGE_COUNT_CACHE[key] = count
+    with _PREVIEW_LOCK:
+        _PAGE_COUNT_CACHE[key] = count
+        while len(_PAGE_COUNT_CACHE) > _PAGE_COUNT_CACHE_MAX:
+            _PAGE_COUNT_CACHE.popitem(last=False)
     return count
 
 
@@ -295,13 +356,20 @@ def get_cached_segment_location(
         stamp = manifest.stat().st_mtime_ns
     except OSError:
         stamp = None
+    prune_stale_source_caches(job_id)
     cache_key = (job_id, source_signature(job_id), segment_index,
                  (segment_text or "").strip(), stamp)
-    if cache_key in _SEGMENT_PAGE_CACHE:
-        return _SEGMENT_PAGE_CACHE[cache_key]
+    with _PREVIEW_LOCK:
+        cached = _SEGMENT_PAGE_CACHE.get(cache_key)
+        if cached is not None:
+            _SEGMENT_PAGE_CACHE.move_to_end(cache_key)
+            return cached
     location = find_segment_page_and_rects(job_id, segment_text, start_page_hint)
     if location[0] is not None:
-        _SEGMENT_PAGE_CACHE[cache_key] = location
+        with _PREVIEW_LOCK:
+            _SEGMENT_PAGE_CACHE[cache_key] = location
+            while len(_SEGMENT_PAGE_CACHE) > _SEGMENT_PAGE_CACHE_MAX:
+                _SEGMENT_PAGE_CACHE.popitem(last=False)
     return location
 
 
@@ -336,17 +404,19 @@ def _render_page(job_id: str, page_index: int, dpi: int) -> Optional[dict]:
     """Render one page (no highlights) and report its rotated geometry."""
     if not fitz or not job_id:
         return None
+    prune_stale_source_caches(job_id)
     signature = source_signature(job_id)
     cache_key = (job_id, signature, int(page_index), int(dpi))
-    cached = _IMAGE_CACHE.get(cache_key)
+    cached = _image_cache_get(cache_key)
     if cached is not None:
-        _IMAGE_CACHE.move_to_end(cache_key)
-        _IMAGE_CACHE_METRICS["hits"] += 1
+        with _PREVIEW_LOCK:
+            _IMAGE_CACHE_METRICS["hits"] += 1
         png, width, height, rotation = cached
         return {"png": png, "width": width, "height": height,
                 "rotation": rotation, "page": int(page_index), "dpi": int(dpi),
                 "signature": signature}
-    _IMAGE_CACHE_METRICS["misses"] += 1
+    with _PREVIEW_LOCK:
+        _IMAGE_CACHE_METRICS["misses"] += 1
     doc = open_pdf_doc(job_id)
     if doc is None:
         return None
@@ -360,9 +430,7 @@ def _render_page(job_id: str, page_index: int, dpi: int) -> Optional[dict]:
             return None
         rect = page.rect
         width, height, rotation = float(rect.width), float(rect.height), int(page.rotation or 0)
-        _IMAGE_CACHE[cache_key] = (png, width, height, rotation)
-        while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ENTRIES:
-            _IMAGE_CACHE.popitem(last=False)
+        _image_cache_put(cache_key, (png, width, height, rotation))
         return {"png": png, "width": width, "height": height,
                 "rotation": rotation, "page": int(page_index), "dpi": int(dpi),
                 "signature": signature}
@@ -424,10 +492,18 @@ def segment_pdf_location(job_id: str, index: int, state: Optional[dict] = None,
 
 
 def clear_preview_caches(job_id: str = "") -> None:
-    """Drop cached rasters/counts/locations (tests and source replacement)."""
-    for cache in (_IMAGE_CACHE, _PAGE_COUNT_CACHE, _SEGMENT_PAGE_CACHE):
-        if job_id:
-            for key in [k for k in cache if k and k[0] == job_id]:
-                cache.pop(key, None)
-        else:
-            cache.clear()
+    """Drop cached rasters/counts/locations (tests, task close or re-import)."""
+    global _IMAGE_CACHE_BYTES
+    with _PREVIEW_LOCK:
+        for cache in (_IMAGE_CACHE, _PAGE_COUNT_CACHE, _SEGMENT_PAGE_CACHE):
+            if job_id:
+                for key in [k for k in cache if k and k[0] == job_id]:
+                    value = cache.pop(key, None)
+                    if cache is _IMAGE_CACHE and value is not None:
+                        _IMAGE_CACHE_BYTES -= len(value[0])
+            else:
+                cache.clear()
+        if not job_id:
+            _IMAGE_CACHE_BYTES = 0
+            _IMAGE_CACHE_METRICS["hits"] = 0
+            _IMAGE_CACHE_METRICS["misses"] = 0

@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from folith import pdf_preview
+
 from . import adapter
 from . import i18n
 from . import icons
@@ -248,6 +250,10 @@ class PdfPanel(QWidget):
         signature = adapter.pdf_source_signature(job_id) if job_id else ()
         if job_id == self.job_id and signature == self._source_signature:
             return
+        previous = self.job_id
+        if previous and previous != job_id:
+            # A different task (or closing the task) releases its preview caches.
+            pdf_preview.clear_preview_caches(previous)
         self.job_id = job_id
         self._source_signature = signature
         self._generation += 1  # invalidate a render from the previously attached task
@@ -256,6 +262,9 @@ class PdfPanel(QWidget):
         self._rects = []
         self._page = 0
         self._segment = -1
+        self._queued_goto = None
+        self._render_pending = False
+        self._meta_tasks.clear()
         self._source = QPixmap()
         self._geometry = None
         self._base_key = None
@@ -351,8 +360,15 @@ class PdfPanel(QWidget):
     def _start_meta(self, task, slot) -> None:
         """Run page count / locate on the meta pool so a render never queues behind it."""
         task.setAutoDelete(False)
-        if slot is not None:
-            task.signals.done.connect(slot)
+
+        def finished(*args) -> None:
+            # Locate tasks can carry the whole task state: keep the list bounded.
+            if task in self._meta_tasks:
+                self._meta_tasks.remove(task)
+            if slot is not None:
+                slot(*args)
+
+        task.signals.done.connect(finished)
         self._pending += 1
         self._meta_tasks.append(task)
         self._meta_pool.start(task)
@@ -565,6 +581,19 @@ class PdfPanel(QWidget):
         super().showEvent(event)
         if self._render_pending:
             self._render()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        # A hidden panel must not keep warming neighbours or applying a late locate.
+        self._warm_token = object()
+        self._locate_token = object()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._warm_token = object()
+        self._locate_token = object()
+        if self.job_id:
+            pdf_preview.clear_preview_caches(self.job_id)
+        super().closeEvent(event)
 
     def _sync(self) -> None:
         self.prev_button.setEnabled(self._page > 0)

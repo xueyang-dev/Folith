@@ -212,6 +212,7 @@ def test_view_source_button_jumps_to_the_segment(qapp, pdf_job):
     state = adapter.load_state(pdf_job)
     bench.load(pdf_job, adapter.EngineConfig(target_lang="简体中文"), state,
                adapter.segment_rows(pdf_job, state), [])
+    bench.pdf_panel.wait_for_idle()
     bench.select_segment(1)
     bench.view_source_button.click()
     bench.pdf_panel.wait_for_idle()

@@ -287,3 +287,143 @@ def test_panel_composes_highlights_on_a_rotated_page(qapp, tmp_path, monkeypatch
     panel.close()
     panel.deleteLater()
     pdf_preview.clear_preview_caches()
+
+
+def test_switching_task_drops_old_queued_page_and_rects(qapp, tmp_path, monkeypatch):
+    """B1: a queued page/highlight from task A must not jump inside task B."""
+    from folith.qt.pdf_panel import PdfPanel
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    pdf_preview.clear_preview_caches()
+    first, second = "switch831a", "switch831b"
+    for job, pages in ((first, 4), (second, 3)):
+        core.save_source(job, _pdf(pages))
+        state = core.new_job_state(f"{job}.pdf")
+        state.update(p1_done=True, p2_done=True, paras=[TEXT],
+                     pairs=[{"source": TEXT, "target": "翻译"}])
+        core.save_job_state(job, state)
+    panel = PdfPanel()
+    panel.show()
+    panel.load(first)
+    assert panel.wait_for_idle()
+    # The old task queued a page + highlight before its page count arrived.
+    panel._queued_goto = (2, [[10, 10, 100, 100]])
+    panel._rects = [[10, 10, 100, 100]]
+    panel.load(second)
+    assert panel._queued_goto is None
+    assert panel._rects == []
+    assert panel.wait_for_idle()
+    assert panel.current_page() == 0, "新任务必须停在第 0 页"
+    assert panel._rects == [], "旧任务的高亮不能套到新页"
+    panel.close()
+    panel.deleteLater()
+    pdf_preview.clear_preview_caches()
+
+
+def test_concurrent_current_and_warm_cache_access_is_thread_safe(tmp_path, monkeypatch):
+    """B2: current-page and neighbour pools hit the shared cache concurrently."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "concurrent831"
+    core.save_source(job, _pdf(12))
+    pdf_preview.clear_preview_caches()
+    monkeypatch.setattr(pdf_preview, "_IMAGE_CACHE_MAX_ENTRIES", 2)
+    monkeypatch.setattr(pdf_preview, "_IMAGE_CACHE_MAX_BYTES", 10 ** 9)
+
+    def render(page):
+        return pdf_preview.render_pdf_page(job, page % 12, dpi=72)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(render, list(range(48))))
+    assert all(result and result.get("png") for result in results)
+    assert len(pdf_preview._IMAGE_CACHE) <= 2
+    metrics = pdf_preview._IMAGE_CACHE_METRICS
+    assert metrics["hits"] + metrics["misses"] == 48
+    assert pdf_preview._IMAGE_CACHE_BYTES <= pdf_preview._IMAGE_CACHE_MAX_BYTES
+    pdf_preview.clear_preview_caches()
+
+
+def test_meta_task_list_is_released_after_count_and_locate(qapp, pdf_job):
+    """B3: count/locate tasks (and their state) must not accumulate per click."""
+    from folith.qt.pdf_panel import PdfPanel
+
+    panel = PdfPanel()
+    panel.show()
+    panel.load(pdf_job)
+    assert panel.wait_for_idle()
+    assert panel._meta_tasks == [], "页数任务完成后必须从列表移除"
+    for _ in range(20):
+        panel.locate(0)
+    assert panel.wait_for_idle()
+    assert panel._meta_tasks == [], "定位任务完成后必须从列表移除"
+    panel.close()
+    panel.deleteLater()
+    pdf_preview.clear_preview_caches()
+
+
+def test_image_cache_has_a_byte_budget(tmp_path, monkeypatch):
+    """B4: entry limit alone allowed hundreds of MB of scanned pages."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "bytebudget831"
+    core.save_source(job, _pdf(4))
+    pdf_preview.clear_preview_caches()
+    monkeypatch.setattr(pdf_preview, "_IMAGE_CACHE_MAX_ENTRIES", 100)
+    monkeypatch.setattr(pdf_preview, "_IMAGE_CACHE_MAX_BYTES", 150_000)
+    for page in range(4):
+        assert pdf_preview.render_pdf_page(job, page, dpi=72)
+    assert pdf_preview._IMAGE_CACHE_BYTES <= 150_000
+    assert len(pdf_preview._IMAGE_CACHE) <= 4
+    pdf_preview.clear_preview_caches()
+    assert pdf_preview._IMAGE_CACHE_BYTES == 0
+
+
+def test_page_count_and_segment_caches_are_bounded(tmp_path, monkeypatch):
+    """B4: page-count and segment-location caches need their own limits."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    pdf_preview.clear_preview_caches()
+    monkeypatch.setattr(pdf_preview, "_PAGE_COUNT_CACHE_MAX", 2)
+    monkeypatch.setattr(pdf_preview, "_SEGMENT_PAGE_CACHE_MAX", 2)
+    for index in range(4):
+        job = f"bounded831{index}"
+        core.save_source(job, _pdf(2))
+        assert pdf_preview.get_pdf_page_count(job) == 2
+        # unique text forces a fresh cold search entry per job
+        text = f"{TEXT} uniq {index}"
+        pdf_preview.get_cached_segment_location(job, 0, text)
+    assert len(pdf_preview._PAGE_COUNT_CACHE) <= 2
+    assert len(pdf_preview._SEGMENT_PAGE_CACHE) <= 2
+    pdf_preview.clear_preview_caches()
+
+
+def test_reimport_prunes_old_signature_entries(tmp_path, monkeypatch):
+    """B4: a replaced source must release its old caches, not just miss them."""
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "prune831"
+    core.save_source(job, _pdf(2))
+    pdf_preview.clear_preview_caches()
+    old_signature = pdf_preview.source_signature(job)
+    assert pdf_preview.get_pdf_page_count(job) == 2
+    assert pdf_preview.render_pdf_page(job, 0, dpi=72)
+    core.save_source(job, _pdf(3))
+    assert pdf_preview.get_pdf_page_count(job) == 3
+    for cache in (pdf_preview._IMAGE_CACHE, pdf_preview._PAGE_COUNT_CACHE,
+                  pdf_preview._SEGMENT_PAGE_CACHE):
+        assert not [key for key in cache
+                    if key and key[0] == job and key[1] == old_signature]
+    pdf_preview.clear_preview_caches()
+
+
+def test_closing_the_panel_releases_the_task_caches(qapp, pdf_job):
+    """B4: closing the task should not keep its rasters/counts in memory."""
+    from folith.qt.pdf_panel import PdfPanel
+
+    panel = PdfPanel()
+    panel.show()
+    panel.load(pdf_job)
+    assert panel.wait_for_idle()
+    assert any(key[0] == pdf_job for key in pdf_preview._IMAGE_CACHE)
+    panel.close()
+    qapp.processEvents()
+    assert not any(key[0] == pdf_job for key in pdf_preview._IMAGE_CACHE)
+    pdf_preview.clear_preview_caches()
