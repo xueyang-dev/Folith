@@ -44,11 +44,13 @@ def _checker(calls, result):
 
 
 def _write_cache(directory: Path, *, state: str, latest: str, age: float,
-                 now: float = 1000.0) -> None:
+                 now: float = 1000.0, notes: str = "changes", date: str = "",
+                 dismissed: str = "") -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "update-notice.json").write_text(json.dumps({
         "checked_at": now - age, "state": state, "latest": latest,
-        "url": "https://example.invalid/r", "notes": "changes",
+        "url": "https://example.invalid/r", "notes": notes, "date": date,
+        "dismissed": dismissed,
     }), encoding="utf-8")
 
 
@@ -161,6 +163,20 @@ def test_newer_cache_is_shown_on_a_warm_launch_without_requests(tmp_path, update
         support.check_for_update = original
 
 
+def test_an_offline_cold_launch_stays_silent(tmp_path, update_enabled, monkeypatch):
+    """Acceptance: offline shows no pill and no error (the failure is only logged)."""
+    def offline(_current):
+        raise OSError("offline")
+
+    monkeypatch.setattr("folith.qt.support.check_for_update", offline)
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_enabled.start(window, runner)
+    assert window.home.update_pill.isHidden()
+    cached = json.loads((tmp_path / "updates" / "update-notice.json").read_text())
+    assert cached["state"] == "failed"
+
+
 def test_cold_launch_shows_the_pill_after_the_background_result(tmp_path, update_enabled,
                                                                monkeypatch):
     calls = []
@@ -227,13 +243,43 @@ def test_manual_check_syncs_the_pill_and_the_cache(tmp_path, update_enabled):
     window = _fake_window(tmp_path)
     controller = _Controller()
     controller.state, controller.latest = "newer", "9.8.7"
-    controller.url, controller.notes = "https://example.invalid/r", "notes"
+    controller.url, controller.notes = "https://example.invalid/r", "## Highlights\n- **New** thing"
+    controller.date = "2026-12-10"
     update_enabled.sync_controller(window, controller)
     controller.changed.emit()
     assert "9.8.7" in window.home.update_pill.text()
     assert not window.home.update_pill.isHidden()
+    # The pill must carry the same sanitized notes/date/url as a launch check.
+    state = window.home._update_state
+    assert state["date"] == "2026-12-10"
+    assert state["url"] == "https://example.invalid/r"
+    assert "New thing" in state["notes"] and "**" not in state["notes"]
     cached = json.loads((tmp_path / "updates" / "update-notice.json").read_text())
     assert cached["state"] == "newer" and cached["latest"] == "9.8.7"
+    assert cached["date"] == "2026-12-10"
+
+
+def test_a_manual_check_also_respects_later(tmp_path, update_enabled):
+    """「稍后」 is per version, whichever path learned about it last."""
+    from PySide6.QtCore import QObject, Signal
+
+    class _Controller(QObject):
+        changed = Signal()
+
+    window = _fake_window(tmp_path)
+    controller = _Controller()
+    controller.state, controller.latest = "newer", "9.8.7"
+    controller.url, controller.notes, controller.date = "u", "- x", "2026-12-10"
+    notice = UpdateNotice(tmp_path, now=lambda: 1000.0)
+    notice.dismiss("9.8.7")
+    update_enabled.sync_controller(window, controller, notice=notice)
+    controller.changed.emit()
+    assert window.home.update_pill.isHidden(), "the manual check must not undo 「稍后」"
+
+    controller.latest = "9.8.8"           # a genuinely newer release overrides it
+    controller.changed.emit()
+    assert not window.home.update_pill.isHidden()
+    assert "9.8.8" in window.home.update_pill.text()
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +377,7 @@ def test_disable_value_semantics(monkeypatch):
     from folith.qt import update_check
 
     _interactive(monkeypatch)
+    monkeypatch.setattr("folith.qt.preferences.update_check_on_launch", lambda: True)
     assert update_check.requested() is None
     assert update_check.disabled() is False, "an interactive launch checks by default"
     for value in ("0", "false", "no", "off", " FALSE "):
@@ -461,3 +508,101 @@ def test_term_workflow_evidence_keeps_real_dialogs_and_zero_update_requests(
     assert evidence["verdict"] == "pass"
     steps = [item for item in evidence["steps"] if isinstance(item, dict)]
     assert len(steps) >= 8, "the dialog-driven steps must actually run"
+
+
+# ---------------------------------------------------------------------------
+# #518 round 3: pre-releases, "Later" and the General switch
+# ---------------------------------------------------------------------------
+def test_prerelease_tags_are_never_offered_as_an_update():
+    from folith.qt import support
+
+    assert _newer("0.9.0-rc1", "0.8.7") is False
+    assert _newer("0.9.0.dev1", "0.8.7") is False
+    assert _newer("0.9.0", "0.8.7") is True
+    # A stable release still supersedes the RC it replaces.
+    assert _newer("0.9.0", "0.9.0-rc1") is True
+
+    def opener(payload):
+        import io
+        return lambda *_a, **_k: io.BytesIO(json.dumps(payload).encode())
+
+    prerelease = support.check_for_update(
+        "0.8.7", opener=opener({"tag_name": "v0.9.0-rc1"}))
+    assert prerelease["state"] == "current", "the stable channel ignores the RC"
+
+    stable = support.check_for_update("0.8.7", opener=opener({
+        "tag_name": "v0.9.0", "published_at": "2026-12-10T09:41:00Z"}))
+    assert stable["state"] == "newer"
+    assert stable["date"] == "2026-12-10"
+
+
+def test_later_suppresses_that_version_across_relaunches(tmp_path):
+    _write_cache(tmp_path, state="newer", latest="9.9.9", age=10)
+    calls = []
+    notice = UpdateNotice(tmp_path, now=lambda: 1000.0,
+                          checker=_checker(calls, {"state": "newer", "latest": "9.9.9"}))
+    assert notice.cached("0.8.6") is True
+    notice.dismiss("9.9.9")
+    payload = json.loads((tmp_path / "update-notice.json").read_text())
+    assert payload["dismissed"] == "9.9.9"
+    assert payload["state"] == "newer", "the dismissal leaves the cached result intact"
+
+    # A relaunch with a warm cache must neither show the pill nor ask GitHub.
+    again = UpdateNotice(tmp_path, now=lambda: 1000.0,
+                         checker=_checker(calls, {"state": "newer", "latest": "9.9.9"}))
+    assert again.cached("0.8.6") is False
+    assert again.check("0.8.6") is False
+    assert calls == [], "a dismissed version is not re-checked"
+
+    # A genuinely newer release overrides "Later".
+    _write_cache(tmp_path, state="newer", latest="9.9.10", age=10,
+                 dismissed="9.9.9")
+    newer = UpdateNotice(tmp_path, now=lambda: 1000.0)
+    assert newer.cached("0.8.6") is True
+
+
+def test_a_fresh_check_does_not_resurrect_a_dismissed_version(tmp_path):
+    calls = []
+    notice = UpdateNotice(tmp_path, now=lambda: 1000.0,
+                          checker=_checker(calls, {
+                              "state": "newer", "latest": "9.9.9",
+                              "url": "u", "notes": "## Highlights\n- x"}))
+    notice.dismiss("9.9.9")
+    assert notice.check("0.8.6") is False
+    assert calls == ["0.8.6"], "the check still ran, but its result stays hidden"
+    assert json.loads((tmp_path / "update-notice.json").read_text())["dismissed"] == "9.9.9"
+
+
+def test_cached_release_notes_are_sanitized_for_the_pill(tmp_path):
+    _write_cache(tmp_path, state="newer", latest="9.9.9", age=10,
+                 notes="## Highlights\n- **Faster** review <b>x</b>\n<script>alert(1)</script>",
+                 date="2026-12-10")
+    notice = UpdateNotice(tmp_path, now=lambda: 1000.0)
+    assert notice.cached("0.8.6") is True
+    assert "Faster review" in notice.notes
+    assert "**" not in notice.notes and "<b>" not in notice.notes
+    assert "alert(" not in notice.notes
+    assert notice.date == "2026-12-10"
+
+
+def test_the_general_switch_disables_the_launch_check(tmp_path, monkeypatch):
+    from folith.qt import preferences, update_check
+
+    for name in (update_check.NONINTERACTIVE_ENV, "FOLITH_SELFTEST",
+                 update_check.DISABLE_ENV, "PYTEST_CURRENT_TEST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setattr(update_check, "scripted_context", lambda: False)
+
+    assert update_check.disabled() is False, "the launch check is on by default"
+    preferences.set_update_check_on_launch(False)
+    assert update_check.disabled() is True, "the user's switch wins without an env var"
+
+    window = _fake_window(tmp_path)
+    runner = _Runner()
+    update_check.start(window, runner)
+    assert runner.labels == [], "a disabled launch check queues no background task"
+    assert window.home.update_pill.isHidden()
+
+    preferences.set_update_check_on_launch(True)
+    assert update_check.disabled() is False

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import support, update_notice, update_pill
+from . import support, update_notes, update_notice, update_pill
 
 #: Explicit off switch for scripted runs and soak loops.
 DISABLE_ENV = "FOLITH_DISABLE_UPDATE_CHECK"
@@ -71,13 +71,16 @@ def disabled() -> bool:
 
     An explicit ``0/false`` allows the check only for interactive launches; a
     scripted context always disables it.  This keeps smoke runs independent of
-    whatever disable value the caller happens to inherit.
+    whatever disable value the caller happens to inherit.  The user's
+    "Check for updates on launch" preference (#518, on by default) is the last
+    word: turning it off needs no environment variable.
     """
     if requested() is True:
         return True
     if scripted_context():
         return True
-    return False
+    from . import preferences
+    return not preferences.update_check_on_launch()
 
 
 def scripted_entry(kind: str = "") -> None:
@@ -135,7 +138,14 @@ def _show(window: Any, notice) -> None:
     home = getattr(window, "home", None)
     if home is None:  # window torn down before the callback arrived
         return
-    update_pill.show(home, notice.latest, notice.url, notice.notes)
+    update_pill.show(home, notice.latest, notice.url, notice.notes,
+                     date=getattr(notice, "date", ""),
+                     on_dismiss=lambda version: _dismiss(notice, version))
+
+
+def _dismiss(notice, version: str) -> None:
+    """「稍后」 persisted by the notice (the pill hides itself)."""
+    notice.dismiss(version)
 
 
 def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
@@ -157,8 +167,14 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
             return
         seen.remember({"state": "newer", "latest": latest,
                        "url": str(getattr(controller, "url", "") or ""),
-                       "notes": str(getattr(controller, "notes", "") or "")})
+                       "notes": str(getattr(controller, "notes", "") or ""),
+                       "date": str(getattr(controller, "date", "") or "")})
         seen.latest = latest
+        seen.url = str(getattr(controller, "url", "") or "")
+        seen.notes = update_notes.highlights(getattr(controller, "notes", "") or "")
+        seen.date = str(getattr(controller, "date", "") or "")
+        if seen.dismisses(latest):
+            return  # 「稍后」 also covers a manual check of the same version
         _show(window, seen)
 
     controller.changed.connect(changed)
