@@ -21,8 +21,10 @@ The default cache keeps **one** index (the current project's) and refuses to
 cache an index whose conservative estimate exceeds :data:`DEFAULT_MAX_INDEX_BYTES`
 (64 MiB).  An oversized or continuously-changing file is still queried through
 the direct path, just not retained.  ``estimate_index_bytes`` is a deterministic
-estimate (per-entry object overhead + UTF-8 text bytes), not tracemalloc; the
-50k prose fixture measures ~60.9 MB, below the default cap.
+estimate (per-entry overhead + UTF-8 text bytes) calibrated in tests against
+tracemalloc-measured cache retention; 50k short sources estimate ~45 MB (actual
+~42 MB) and 50k prose ~93 MB (actual ~86 MB), so the former is cached and the
+latter intentionally is not.
 
 Race policy
 -----------
@@ -45,14 +47,18 @@ from folith.textual import normalize_language
 
 #: Default cache keeps the current project only (B3 ruling).
 DEFAULT_MAX_ENTRIES = 1
-#: Per-snapshot budget measured in bytes actually retained by the index build.
-#: Over this the query stays on the direct path (no cache); see ``_measure_build``.
+#: Per-snapshot budget for the conservative retained-bytes estimate.  Over this
+#: the query stays on the direct path (no cache); see ``_measure_build``.
 DEFAULT_MAX_INDEX_BYTES = 64 * 1024 * 1024
 #: A file that changes during every read is retried this many times, then not cached.
 MAX_BUILD_ATTEMPTS = 3
-#: Per-entry object/dict/list overhead used by :func:`estimate_index_bytes`.
-_ENTRY_OVERHEAD_BYTES = 384
-_TEXT_OVERHEAD_FACTOR = 1.15
+#: Per-entry overhead (record dict, list/dict slots, small ints, by_normalized
+#: bucket) and UTF-8 text factor used by :func:`estimate_index_bytes`.
+#: Calibrated against tracemalloc on 50k short and 50k prose fixtures so the
+#: estimate is >= the bytes the cache actually retains (including the TM record
+#: dicts the index references), with a safety margin.
+_ENTRY_OVERHEAD_BYTES = 768
+_TEXT_OVERHEAD_FACTOR = 1.5
 
 
 class _Entry:
@@ -189,32 +195,15 @@ class TmSnapshotCache:
             return index, "cached"
 
     def _measure_build(self, project_id, target_lang):
-        """Load the TM, build one index, and return ``(index, retained bytes)``.
+        """Build one index and return ``(index, conservative retained-byte estimate)``.
 
-        ``tracemalloc`` starts **after** ``load_tm`` so the measurement covers
-        the index the cache retains, not the whole decoded TM (the reviewer's
-        50k reference measures the index the same way).  If tracing is already
-        on, do not stop it; fall back to the conservative estimator when the
-        counter is unavailable/zero.
+        No tracemalloc in production (R2-20): it is process-global and made the
+        cold build ~3.5x slower.  The estimator is calibrated in tests against
+        tracemalloc-measured cache retention; it includes the TM record dicts
+        the index references, not only the index containers.
         """
-        import core
-        import tracemalloc
-
-        tm = core.load_tm(project_id)
-        with self._lock:
-            self._stats["loads"] += 1
-        started = not tracemalloc.is_tracing()
-        if started:
-            tracemalloc.start()
-        before = tracemalloc.get_traced_memory()[0]
-        try:
-            index = self._build(project_id, target_lang, tm=tm)
-        finally:
-            after = tracemalloc.get_traced_memory()[0]
-            if started:
-                tracemalloc.stop()
-        measured = max(0, int(after) - int(before))
-        return index, measured if measured else estimate_index_bytes(index)
+        index = self._build(project_id, target_lang)
+        return index, estimate_index_bytes(index)
 
     def _build(self, project_id, target_lang, *, tm=None):
         # Imported lazily: this module lives under ``folith.engine`` and the
@@ -249,11 +238,12 @@ class TmSnapshotCache:
 def estimate_index_bytes(index: Any) -> int:
     """Conservative deterministic estimate of an index snapshot's memory.
 
-    Per entry: one record dict + the list/dict slots and small ints (~384 B).
-    Text: the scope keys, sources, normalized strings and targets as UTF-8
-    bytes, times 1.15 for the string object overhead.  This is deliberately
-    conservative and cheap; it is a budget gate, not an allocator measurement.
-    The 50k prose fixture estimates ~60.9 MB.
+    Per entry: one record dict, list/dict slots, small ints and the
+    ``by_normalized`` bucket (~768 B).  Text: the scope keys, sources, normalized
+    strings and targets as UTF-8 bytes, times 1.5 for string/object overhead.
+    This deliberately over-estimates the bytes the cache retains (including the
+    TM record dicts referenced by the index); the 50k short fixture estimates
+    ~45 MB (actual retention ~42 MB) and 50k prose ~93 MB (actual ~86 MB).
     """
     entries = len(index)
     if not entries:

@@ -94,6 +94,13 @@ def _percentile(values, fraction):
     return ordered[min(len(ordered) - 1, int(len(ordered) * fraction))]
 
 
+def _short_tm(count: int) -> dict:
+    """50k short-source TM: retained index fits the 64 MiB cache budget."""
+    return {f"{TARGET_LANG}\u241fSource paragraph {i}.": {
+                "target": f"t{i}", "reviewed": True, "target_lang": TARGET_LANG}
+            for i in range(count)}
+
+
 def _time_queries(tm, index, queries, *, limit=None):
     latencies = []
     best_scores = []
@@ -251,7 +258,7 @@ def test_candidate_snapshot_reuse_latency(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     project = "tm-snapshot-benchmark"
     lang = TARGET_LANG
-    tm = _build_tm(ENTRY_COUNT, _prose_sentence)
+    tm = _short_tm(ENTRY_COUNT)
     core.save_tm(tm, project)
     index = tm_store.tm_candidate_index(tm, lang)
     rng = random.Random(SEED + 819)
@@ -295,7 +302,7 @@ def test_candidate_snapshot_reuse_latency(tmp_path, monkeypatch):
     }, ensure_ascii=False)
     print("\n#819 TM snapshot benchmark"
           f"\n  platform={platform.platform()}  python={platform.python_version()}"
-          f"\n  entries={len(index)}  warmup=1  queries={len(queries)}"
+          f"\n  fixture=short_50k  entries={len(index)}  warmup=1  queries={len(queries)}"
           f"  seed={SEED + 819}  mutation=one_word  limit=5  language={lang}"
           f"\n  direct (load+build+query)  p50={p(direct, .5):.1f} ms"
           f"  p95={p(direct, .95):.1f} ms  loads={len(queries)}/builds={len(queries)}"

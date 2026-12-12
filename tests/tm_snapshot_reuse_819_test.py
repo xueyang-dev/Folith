@@ -16,6 +16,7 @@ contract:
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import threading
 from pathlib import Path
 import sys
@@ -319,23 +320,52 @@ def test_undo_after_a_terminology_replacement_rebuilds_the_snapshot(monkeypatch)
     assert cache.stats()["loads"] == loads + 3
 
 
-def test_actual_50k_short_tm_stays_below_the_default_cap():
-    """B3: the cap is on retained bytes measured by tracemalloc, not a text guess."""
-    sys.path.insert(0, str(ROOT / "tests"))
+def _short_50k_tm():
+    return {tm_scope_key(LANG, f"Source paragraph {i}."):
+            tm_record(f"t{i}", LANG) for i in range(50_000)}
+
+
+def test_shared_cache_retains_short_50k_within_the_budget():
+    """B3 r3: measure the bytes the shared cache actually retains, not index-only."""
     import tracemalloc
 
-    tm = {tm_scope_key(LANG, f"Source paragraph {i}."):
-          tm_record(f"t{i}", LANG) for i in range(50_000)}
+    project = "short-50k-project"
+    _write_tm(project, [])  # ensure the project directory exists
+    core.save_tm(_short_50k_tm(), project)
+    tm_snapshot.reset_shared_cache()
+    cache = tm_snapshot.shared_cache()
     tracemalloc.start()
     try:
-        index = tm_store.tm_candidate_index(tm, LANG)
+        cache.candidates(project, LANG, "Source paragraph 0.")
+        gc.collect()
         actual, _peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert len(index) == 50_000
-    assert actual < tm_snapshot.DEFAULT_MAX_INDEX_BYTES, actual
-    # The estimator is a fallback/label, not the gate; it must be positive.
-    assert tm_snapshot.estimate_index_bytes(index) > 0
+    stats = cache.stats()
+    assert stats["entries"] == 1
+    assert actual <= tm_snapshot.DEFAULT_MAX_INDEX_BYTES, actual
+    assert stats["bytes"] >= actual, (stats["bytes"], actual)
+
+
+def test_estimate_covers_actual_retained_prose_50k_and_it_exceeds_the_cap():
+    """The long-prose index (with referenced TM records) is over the 64 MiB cap."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import tracemalloc
+
+    import tm_fuzzy_performance_test as perf
+
+    tracemalloc.start()
+    try:
+        tm = perf._build_tm(50_000, perf._prose_sentence)
+        index = tm_store.tm_candidate_index(tm, perf.TARGET_LANG)
+        del tm
+        gc.collect()
+        actual, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    estimate = tm_snapshot.estimate_index_bytes(index)
+    assert estimate >= actual, (estimate, actual)
+    assert actual > tm_snapshot.DEFAULT_MAX_INDEX_BYTES, actual
 
 
 def test_oversize_index_is_not_cached():
