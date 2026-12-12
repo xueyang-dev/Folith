@@ -37,6 +37,7 @@ from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
 from folith import snapshots as _snapshots
+from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
 from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
@@ -767,13 +768,11 @@ def _readonly_error() -> AdapterError:
 
 
 def _pair_status(pair: dict) -> str:
-    """一段的状态标签（界面文案，走语言包）。
-
-    这些词原来直接写死中文，外语界面里会原样露出中文；现在按当前界面语言给出，
-    语气判断（:func:`views._segment_status_tone`）也用同一份文案比对。
-    """
+    """一段的状态标签（界面文案，走语言包）；语气判断用同一份文案。"""
     from . import i18n
 
+    if _segment_locks.is_unlocked_imported(pair):
+        return i18n.tr("已解锁（原锁定）")
     if pair.get("readonly"):
         return i18n.tr("已锁定")
     if pair.get("excluded"):

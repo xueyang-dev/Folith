@@ -10,6 +10,7 @@ import re
 from datetime import datetime
 from datetime import timezone
 from folith import finalization as _finalization
+from folith import segment_locks as _segment_locks
 from folith import translation_evidence as _translation_evidence
 from folith.engine.locks import _serialized_job_mutation, job_state_mutation_lock
 from folith.engine.source_quality import _source_quality_dispositions
@@ -1916,6 +1917,8 @@ def translation_visible_indexes(state, search="", status_filter="全部",
         if status_filter == "待审" and pair.get("reviewed"):
             continue
         if status_filter == "已审校" and not pair.get("reviewed"):
+            continue
+        if status_filter == "已锁定" and not _segment_locks.is_readonly_for_filter(pair):
             continue
         if filter_terms and not translation_terms_for_pair(state, pair):
             continue

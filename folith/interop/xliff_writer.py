@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 from xml.etree import ElementTree as ET
 
+from folith import segment_locks as _segment_locks
 from folith.interop import tu_contract
 from folith.textual import language_tag
 
@@ -242,7 +243,9 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
         if not isinstance(pair, Mapping):
             continue
         locked, locked_attribute = _locked(pair)
-        if locked:
+        locked = locked or _segment_locks.imported_locked(pair)
+        unlocked_original = _segment_locks.explicitly_unlocked(pair)
+        if locked and not unlocked_original:
             hint = f"（{locked_attribute}）" if locked_attribute else ""
             problems.append(
                 f"段 {index + 1} 在原始双语文件中被锁定{hint}：生成 XLIFF 无法保留"
@@ -289,7 +292,11 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
         if pair_excluded:
             included = False
         attrs = {"id": uid}
-        if not included:
+        locked = _segment_locks.imported_locked(item)
+        unlocked_original = _segment_locks.explicitly_unlocked(item)
+        if not included or (locked and unlocked_original):
+            # An explicitly unlocked imported lock keeps its lock semantics in the
+            # generated file as XLIFF 1.2's own translate="no".
             attrs["translate"] = "no"
         unit = ET.SubElement(body, f"{{{NS}}}trans-unit", attrs)
         source_text = str(item.get("source") or "")
@@ -375,4 +382,6 @@ def export_task(job_id: str, destination: str, *, output_dir: Any = None) -> dic
         raise
     return {"path": str(output), "bytes": len(payload),
             "units": len(state.get("pairs") or [])
-            + len(state.get("excluded_segments") or [])}
+            + len(state.get("excluded_segments") or []),
+            "modified_locked_count": _segment_locks.modified_original_locked_count(
+                state.get("pairs") or [])}

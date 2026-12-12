@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from folith import segment_locks as _segment_locks
 from folith.interop.structural_diff import (
     DIFF_ADDED,
     DIFF_CHANGED,
@@ -136,7 +137,8 @@ def plan_export(
         if desired == current:
             unchanged.append(external_id)
             continue
-        if document_refusal is not None or pair_readonly:
+        if (document_refusal is not None or pair_readonly) and not (
+                _segment_locks.explicitly_unlocked(pair)):
             reason = (document_refusal.readonly_reason if document_refusal is not None
                       else str(pair.get("readonly_reason") or "locked"))
             detail = (document_refusal.detail if document_refusal is not None
