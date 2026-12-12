@@ -159,6 +159,7 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_original_pdf": False,
     "deliver_original_docx": False,
     "deliver_epub": False,
+    "deliver_bilingual_epub": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -11685,21 +11686,10 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                         ).encode("utf-8")
                         renderer_notes.extend(_original_layout_notes(
                             rendered.report))
-            if config["deliver_epub"]:
-                from folith.epub import EpubExportError, build_translation_epub
-                try:
-                    epub_bytes, epub_report = build_translation_epub(
-                        state, source, job_id=job_id)
-                except EpubExportError as exc:
-                    # The source map can change after a failed-page re-read;
-                    # skip the reflow EPUB with a manifest note rather than
-                    # blocking the translated DOCX and the rest of the bundle.
-                    skipped_assets["translation.epub"] = str(exc)
-                else:
-                    bundle["translation.epub"] = epub_bytes
-                    bundle["epub_export_report.json"] = (
-                        json.dumps(epub_report, ensure_ascii=False, indent=2) + "\n"
-                    ).encode("utf-8")
+            if config["deliver_epub"] or config["deliver_bilingual_epub"]:
+                from folith.engine.document_export import append_epub_delivery_assets
+                append_epub_delivery_assets(
+                    bundle, skipped_assets, config, state, source, job_id=job_id)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),
@@ -14660,30 +14650,10 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 
     if _runtime_cancel_requested(job_id):
         raise RuntimeError("任务已请求取消")
-    legacy_auto = [{"source": k, "target": v, "behavior": "translate",
-                    "status": "provisional"}
-                   for k, v in (state["auto_terms"] or {}).items()]
-    auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
-    user_entries = normalize_glossary(list(user_glossary or []))
-    if not strict_terminology_governance:
-        for e in auto_entries:
-            if e["status"] == "candidate":
-                e["status"] = "provisional"
-    working = normalize_glossary(state.get("glossary") or [])
-    if not working:
-        # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
-        working = normalize_glossary(user_entries + auto_entries)
-    else:
-        # 新上传/新抽取的术语若不在已保存审核表中，追加（不覆盖人工审核结果）
-        known = {e["source"].casefold() for e in working}
-        for e in user_entries + auto_entries:
-            if e["source"].casefold() not in known:
-                working.append(e)
-    if not strict_terminology_governance:
-        for e in working:
-            if e["status"] == "candidate":
-                e["status"] = "provisional"
-    state["glossary"] = working
+    from folith.engine.glossary_ops import prepare_working_glossary
+    working = prepare_working_glossary(
+        job_id, state, user_glossary,
+        strict_terminology_governance=strict_terminology_governance)
     glossary = working
     final_termbase = glossary_to_terms(glossary)
 

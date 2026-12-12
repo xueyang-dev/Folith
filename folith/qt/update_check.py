@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import support, update_notice, update_pill
+from . import support, update_notes, update_notice, update_pill
 
 #: Explicit off switch for scripted runs and soak loops.
 DISABLE_ENV = "FOLITH_DISABLE_UPDATE_CHECK"
@@ -66,18 +66,30 @@ def scripted_context() -> bool:
     return "pytest" in entry.name
 
 
+def environment_disabled() -> bool:
+    """The explicit/scripted gates, without the user's launch preference.
+
+    ``sync_controller`` uses this one: the preference switches off the
+    *automatic launch* check only, while an About-page manual check must still
+    mirror its result into the pill and the cache (CX-16) exactly as it does
+    when the preference is on.
+    """
+    return requested() is True or scripted_context()
+
+
 def disabled() -> bool:
-    """The single gate every entry consults: may this process check for updates?
+    """The single gate every launch entry consults: check for updates now?
 
     An explicit ``0/false`` allows the check only for interactive launches; a
     scripted context always disables it.  This keeps smoke runs independent of
-    whatever disable value the caller happens to inherit.
+    whatever disable value the caller happens to inherit.  The user's
+    "Check for updates on launch" preference (#518, on by default) is the last
+    word: turning it off needs no environment variable.
     """
-    if requested() is True:
+    if environment_disabled():
         return True
-    if scripted_context():
-        return True
-    return False
+    from . import preferences
+    return not preferences.update_check_on_launch()
 
 
 def scripted_entry(kind: str = "") -> None:
@@ -135,7 +147,14 @@ def _show(window: Any, notice) -> None:
     home = getattr(window, "home", None)
     if home is None:  # window torn down before the callback arrived
         return
-    update_pill.show(home, notice.latest, notice.url, notice.notes)
+    update_pill.show(home, notice.latest, notice.url, notice.notes,
+                     date=getattr(notice, "date", ""),
+                     on_dismiss=lambda version: _dismiss(notice, version))
+
+
+def _dismiss(notice, version: str) -> None:
+    """「稍后」 persisted by the notice (the pill hides itself)."""
+    notice.dismiss(version)
 
 
 def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
@@ -145,7 +164,7 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
     sidebar (CX-16: ``show_manual_result`` had no production caller).  A newer
     result is also remembered so the next launch needs no request.
     """
-    if disabled():
+    if environment_disabled():
         return
     seen = notice or _notice(window)
 
@@ -157,16 +176,29 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
             return
         seen.remember({"state": "newer", "latest": latest,
                        "url": str(getattr(controller, "url", "") or ""),
-                       "notes": str(getattr(controller, "notes", "") or "")})
+                       "notes": str(getattr(controller, "notes", "") or ""),
+                       "date": str(getattr(controller, "date", "") or "")})
         seen.latest = latest
+        seen.url = str(getattr(controller, "url", "") or "")
+        seen.notes = update_notes.highlights(getattr(controller, "notes", "") or "")
+        seen.date = str(getattr(controller, "date", "") or "")
+        if seen.dismisses(latest):
+            return  # 「稍后」 also covers a manual check of the same version
         _show(window, seen)
 
     controller.changed.connect(changed)
 
 
 def attach(window: Any, runner: Any) -> None:
-    """Wire the launch check plus the manual-check sync (one call from window)."""
-    start(window, runner)
+    """Wire the launch check plus the manual-check sync (one call from window).
+
+    Both paths must share one :class:`UpdateNotice` instance: the instance
+    caches ``dismissed`` in memory when it is constructed, so a second instance
+    would persist its stale empty value over a 「稍后」 the user just chose
+    (launch pill → Later → manual check of the same release resurrected it).
+    """
+    notice = _notice(window)
+    start(window, runner, notice=notice)
     controller = getattr(window, "updates", None)
     if controller is not None:
-        sync_controller(window, controller)
+        sync_controller(window, controller, notice=notice)
