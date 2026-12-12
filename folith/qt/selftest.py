@@ -681,6 +681,7 @@ def engine_from_env(adapter, base=None):
         # This probe checks scanned text and bundled language packs, so its
         # delivery must not request formats that need a native text source.
         connection["deliver_epub"] = False
+        connection["deliver_bilingual_epub"] = False
         connection["deliver_original_pdf"] = False
     if base is None:
         return adapter.EngineConfig(**connection)

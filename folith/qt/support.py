@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import fnmatch
 import json
 import os
@@ -16,11 +17,11 @@ import re
 import shutil
 import urllib.parse
 import urllib.request
-from packaging.version import InvalidVersion, Version
 import zipfile
 from pathlib import Path
 
 from folith import model_roles as _model_roles
+from folith import release_version
 from folith.credential_files import (
     CREDENTIAL_COPY_PATTERNS,
     CREDENTIAL_FILE_NAMES,
@@ -871,13 +872,27 @@ def check_for_update(current: str, *, timeout: float = 8.0, opener=None) -> dict
     url = str(payload.get("html_url") or PROJECT_URL + "/releases")
     if not latest:
         return {"state": "failed", "latest": "", "url": url, "message": "还没有发布的版本。"}
-    try:
-        newer = Version(latest) > Version(current)
-    except InvalidVersion:
+    if release_version.parse(latest) is None or release_version.parse(current) is None:
         return {"state": "failed", "latest": latest, "url": url, "message": "无法识别版本号。"}
-    if newer:
-        return {"state": "newer", "latest": latest.lstrip("v"), "url": url,
+    tag = latest.lstrip("vV")
+    # #518: the stable channel ignores GitHub pre-releases (0.9.0-rc1 is not an
+    # update for a 0.8.7 install), and reports the release date for the popover.
+    if release_version.is_newer_release(latest, current):
+        return {"state": "newer", "latest": tag, "url": url,
                 "notes": str(payload.get("body") or ""),
-                "message": f"有新版本 {latest.lstrip('v')}。"}
-    return {"state": "current", "latest": latest.lstrip("v"), "url": url,
+                "date": _release_date(payload.get("published_at")),
+                "message": f"有新版本 {tag}。"}
+    return {"state": "current", "latest": tag, "url": url,
             "message": "已经是最新版本。"}
+
+
+def _release_date(value: object) -> str:
+    """``2026-12-10T09:41:00Z`` → ``2026-12-10`` ("" when absent/invalid)."""
+    text = str(value or "").strip()
+    if len(text) < 10:
+        return ""
+    candidate = text[:10]
+    try:
+        return datetime.date.fromisoformat(candidate).isoformat()
+    except ValueError:
+        return ""

@@ -651,6 +651,20 @@ QFrame#sidebarFooter {{
     border-top: 1px solid {t['border-sidebar']};
 }}
 QFrame#sidebarFooter QLabel {{ background: transparent; }}
+/* #518：侧栏更新胶囊（设置行上方）。浅 accent 底 + 发丝边，展开的亮点由
+   Popover 承载，所以这里只给一个紧凑的按钮面。 */
+QToolButton#updatePill {{
+    background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
+    border-radius: {r['sm']}px; padding: {sp['xs']}px {sp['sm']}px;
+    color: {t['accent']}; font-size: {f['caption']}px; font-weight: 600;
+    text-align: left;
+}}
+QToolButton#updatePill:hover {{ background: {t['accent-soft-hover']}; }}
+QTextBrowser#updateHighlights {{
+    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-faint']};
+    border-radius: {r['md']}px; padding: {sp['sm']}px;
+    color: {t['text-primary']}; min-height: 150px;
+}}
 /* 引擎状态点：8px 圆点。属性名同样避开 chip 的 `tone`（原因见统计条那段注释）。 */
 QLabel#engineDot {{ border-radius: 4px; }}
 QLabel#engineDot[state="ok"] {{ background: {t['success']}; }}
