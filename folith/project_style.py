@@ -422,7 +422,10 @@ def _protected_terms_from_state(state: Any) -> List[str]:
             if isinstance(values, (list, tuple)):
                 for value in values:
                     add(value)
-    for record in state.get("entity_registry") or []:
+    registry = state.get("entity_registry") or []
+    if isinstance(registry, Mapping):
+        registry = registry.get("records") or registry.get("entities") or []
+    for record in registry:
         if not isinstance(record, Mapping):
             continue
         for key in ("source_form", "preferred_target", "observed_target"):
