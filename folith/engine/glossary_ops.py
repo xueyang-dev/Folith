@@ -660,6 +660,136 @@ def unfreeze_glossary(job_id):
     return state
 
 
+AUTO_FREEZE_MIN_OCCURRENCES = 3
+_USER_EVIDENCE_TYPES = frozenset({"user", "local_termbase", "project_override"})
+
+
+def auto_freeze_core_glossary(
+    job_id,
+    state,
+    working,
+    paras,
+    *,
+    strict_terminology_governance=False,
+    min_occurrences=AUTO_FREEZE_MIN_OCCURRENCES,
+):
+    """非严格术语治理模式下，将高频自动抽取的核心术语预冻结为 locked。
+
+    触发条件全部满足才执行（保守防回归）：
+    1. 非严格术语治理模式（``not strict_terminology_governance``）；
+    2. 任务尚未冻结、未绕过冻结、未完成翻译且尚无已译段落（防老任务重开被虚假冻结）；
+    3. 当前工作术语表中不存在人工/用户锁定词条（已有用户锁定词条时保持 ``glossary_frozen`` 原样）；
+    4. 存在满足门槛的 ``provisional`` 自动翻译术语：单一明确译名（无 ``/`` 歧义、不与原文同形、
+       非同源歧义）、具备专名证据（CJK、含大写字母或多词短语，排除小写普通名词）、
+       正文中没有小写/非原样大小写的同名用法（专名与普通词同形时留给人工）、
+       译名不带书名号（作品名级术语不自动冻结），
+       且按词形变体在 ``paras`` 中命中段数 ``>= min_occurrences``（默认 3）。
+    """
+    from folith import terminology as _terminology
+
+    entries = normalize_glossary(working or [])
+    if strict_terminology_governance or not entries or not paras:
+        return entries
+    if state.get("glossary_frozen") or state.get("p2_done") or state.get("quality_bypass"):
+        return entries
+    if any(str((p or {}).get("target") or "").strip() for p in state.get("pairs") or []):
+        return entries
+    if any(e.get("status") == "locked" and e.get("origin") != "auto_frozen"
+           for e in entries):
+        return entries
+
+    targets_by_source = {}
+    for e in entries:
+        if e.get("status") == "rejected" or e.get("behavior") != "translate":
+            continue
+        pref = str(e.get("preferred") or e.get("target") or "").strip()
+        if pref:
+            targets_by_source.setdefault(e["source"].casefold(), set()).add(pref.casefold())
+    ambiguous_sources = {src for src, tgts in targets_by_source.items() if len(tgts) > 1}
+
+    matcher = _terminology.segment_matcher(entries)
+    seg_hits = [matcher.matching_terms(str(p or "")) for p in paras]
+    threshold = max(1, int(min_occurrences))
+    promoted = False
+    for e in entries:
+        if e.get("status") != "provisional" or e.get("behavior") != "translate":
+            continue
+        if any(ev.get("evidence_type") in _USER_EVIDENCE_TYPES
+               for ev in e.get("evidence") or []):
+            continue
+        source = str(e.get("source") or "").strip()
+        preferred = str(e.get("preferred") or e.get("target") or "").strip()
+        if not source or not preferred:
+            continue
+        # 作品名级译名（书名号包裹）不自动冻结：刊物名/书名与普通词同形时，
+        # 冻结会把作品名译法强加给普通用法（PR #851 返修回归）。
+        if _terminology.is_work_title_entry(e):
+            continue
+        if "/" in preferred or "／" in preferred:
+            continue
+        if source.casefold() == preferred.casefold():
+            continue
+        if source.casefold() in ambiguous_sources:
+            continue
+        # 专名证据：小写普通名词（city/poetry 之类）不自动冻结，留给人工确认。
+        if not _terminology.has_proper_noun_evidence(e):
+            continue
+        forms = set(_terminology.matching_source_forms(e))
+        occ = [idx for idx, hits in enumerate(seg_hits) if hits & forms]
+        if len(occ) < threshold:
+            continue
+        # 专名与普通词同形：正文出现非原样大小写用法时不自动冻结。
+        # 只需检查已命中段（大小写不敏感的命中是必要条件）。
+        if _terminology.has_ordinary_case_usage(e, [paras[i] for i in occ]):
+            continue
+        e["status"] = "locked"
+        e["preferred"] = preferred
+        e["target"] = preferred
+        e["origin"] = "auto_frozen"
+        e["occurrences"] = sorted(set(e.get("occurrences") or []) | set(occ))
+        promoted = True
+
+    if not promoted:
+        return entries
+    _freeze_glossary_state(job_id, state, entries, frozen_by="auto")
+    return state["glossary"]
+
+
+def prepare_working_glossary(job_id, state, user_glossary, *,
+                             strict_terminology_governance=False):
+    """装配本轮工作术语表，并在非严格模式下按需预冻结高频自动抽取核心术语。"""
+    legacy_auto = [
+        {"source": k, "target": v, "behavior": "translate", "status": "provisional"}
+        for k, v in (state.get("auto_terms") or {}).items()
+    ]
+    auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
+    user_entries = normalize_glossary(list(user_glossary or []))
+    if not strict_terminology_governance:
+        for e in auto_entries:
+            if e["status"] == "candidate":
+                e["status"] = "provisional"
+    working = normalize_glossary(state.get("glossary") or [])
+    if not working:
+        # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
+        working = normalize_glossary(user_entries + auto_entries)
+    else:
+        # 新上传/新抽取的术语若不在已保存审核表中，追加（不覆盖人工审核结果）
+        known = {e["source"].casefold() for e in working}
+        for e in user_entries + auto_entries:
+            if e["source"].casefold() not in known:
+                working.append(e)
+    if not strict_terminology_governance:
+        for e in working:
+            if e["status"] == "candidate":
+                e["status"] = "provisional"
+    state["glossary"] = working
+    if not strict_terminology_governance:
+        working = auto_freeze_core_glossary(
+            job_id, state, working, state.get("paras") or [],
+            strict_terminology_governance=False)
+    return working
+
+
 @_serialized_job_mutation
 def save_document_profile(job_id, profile):
     """人工填写/修改文档画像后保存。"""
@@ -1174,7 +1304,8 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
         for item in terminology.check_glossary_compliance(
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
-                entries=entries, matcher=matcher):
+                entries=entries, matcher=matcher,
+                target_lang=state_target_lang(state)):
             item['segment_index'] = index
             detected[delivery.finding_id(item)] = item
     existing = {}

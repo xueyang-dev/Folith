@@ -819,3 +819,41 @@ def markdown_to_word(md_text, theory):
     doc.save(doc_io)
     doc_io.seek(0)
     return doc_io
+
+
+def append_epub_delivery_assets(
+    bundle: dict,
+    skipped_assets: dict,
+    config: dict,
+    state: dict,
+    source: bytes | None,
+    *,
+    job_id: str = "",
+) -> None:
+    """Append requested plain and/or experimental bilingual EPUB outputs to a delivery bundle."""
+    import json
+    from folith.epub import (
+        EpubExportError,
+        build_bilingual_epub,
+        build_translation_epub,
+    )
+
+    targets = (
+        ("deliver_epub", "translation.epub", "epub_export_report.json", build_translation_epub),
+        ("deliver_bilingual_epub", "bilingual.epub", "bilingual_epub_export_report.json", build_bilingual_epub),
+    )
+    for flag, epub_name, report_name, builder in targets:
+        if not config.get(flag):
+            continue
+        try:
+            epub_bytes, epub_report = builder(state, source, job_id=job_id)
+        except EpubExportError as exc:
+            # The source map can change after a failed-page re-read;
+            # skip the reflow EPUB with a manifest note rather than
+            # blocking the translated DOCX and the rest of the bundle.
+            skipped_assets[epub_name] = str(exc)
+        else:
+            bundle[epub_name] = epub_bytes
+            bundle[report_name] = (
+                json.dumps(epub_report, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8")
