@@ -29,6 +29,13 @@
 不满（``ceil(S/C) * C / S`` 的额外耗时）。实测（合成文档、固定 mock 延迟）：
 12 章 / 24 章与窗口预提交持平，6 章 / 并发 4 时 +20 %～+36 %，这是「章节内
 顺序执行」换来的确定性，不是调度器额外开销。
+
+**2026-12-12（#657 第一刀）**：lane 不再预分配，空闲 lane 从共享游标领下一章；
+章节长度不齐（最长 ≥ 平均 1.5×）时在途窗口从 ``并发 × 3`` 放宽到 ``并发 × 6``。
+请求内容不变（仍是「冻结基线 + 本章节前批译文」，章节间不互相看），只减少
+「长章节占着 lane、短章节等提交游标」的空转：120 段、六章 10/7/5/4/3/2 批、
+并发 4、每批 200 ms 的端到端中位从 3.47 s 降到 2.19 s（−37%）；均匀章节的
+窗口保持 ``× 3``（同一基准 C4 0.609 → 0.601 s），不改变原来的取舍。
 """
 from __future__ import annotations
 
@@ -44,11 +51,22 @@ _EMPTY_PAIR: Dict[str, Any] = {}
 #: ``plan_section_groups`` 的「还没有分组」哨兵（``None`` 是合法分组键）。
 _UNSET = object()
 
-#: 默认窗口 = ``concurrency * 3`` 个在途批次。比旧实现的 ``concurrency * 2``
-#: 宽一档：章节边界处所有 lane 会同时想开始下一节，窗口太窄时它们要等提交游标
-#: 腾位（实测 12 章 / 并发 4：窗口 8 → 3.2 s，窗口 12 → 2.85 s，窗口预提交
-#: 2.83 s）。在途 bundle 只是内存里的批次结果，不影响落盘顺序或崩溃窗口。
+#: 默认窗口 = ``concurrency * 3`` 个在途批次。旧实现是 ``concurrency * 2``，
+#: 上一轮调到 ``* 3``（12 章 / 并发 4：窗口 8 → 3.2 s，窗口 12 → 2.85 s）。
+#: 在途 bundle 只是内存里的批次结果，不影响落盘顺序或崩溃窗口。
 _WINDOW_PER_CONCURRENCY = 3
+
+#: 章节长度不齐时的窗口 = ``concurrency * 6``（#657）。2026-12-12 实测
+#: （120 段、六章 10/7/5/4/3/2 批、并发 4、每批 200 ms）：``* 3`` 时最长章节要
+#: 顺序跑 10 批，窗口先被前面的在途 bundle 占满，靠后的短章节只能等提交腾位，
+#: 尾部一两个 lane 在跑 → 3.47 s；``* 6`` 让短章节提前装配、提交时直接使用 →
+#: 2.21 s（−36%）。继续放宽到 ``* 9`` 无进一步收益（2.18–2.23 s）。均匀章节仍
+#: 用 ``* 3``：同样的六章/并发 4，``* 6`` 的 C4 只从 0.605 s 变成 0.633 s，
+#: 属于噪声级差异，但没有理由为它多压内存。
+_WINDOW_PER_CONCURRENCY_UNEVEN = 6
+
+#: 最长章节超过平均章节的这个倍数就算「长度不齐」，启用宽窗口。
+_WINDOW_UNEVEN_RATIO = 1.5
 
 #: 条件变量轮询间隔：取消/失败要能及时传到正在等窗口的 lane。
 _POLL_SECONDS = 0.05
@@ -226,7 +244,8 @@ class SectionBatchPipeline:
         self._prepare = prepare
         self._commit = commit
         self._concurrency = max(1, int(concurrency or 1))
-        self._window = max(1, int(window or self._concurrency * _WINDOW_PER_CONCURRENCY))
+        self._window = (max(1, int(window)) if window is not None
+                        else self._default_window())
         self._pair_context = pair_context
         self._pause_check = pause_check
         self._cancel_check = cancel_check
@@ -239,6 +258,10 @@ class SectionBatchPipeline:
         self._in_flight = 0
         self._max_in_flight = 0
         self._active_lanes = 0
+        #: 共享章节游标：空闲 lane 直接领下一章，而不是等预先分给它的章节。
+        #: 章节长度不齐时，轮转分派会让一个 lane 压着大半工作量、其它 lane
+        #: 早早收工（2026-12-12：10/7/5/4/3/2 批、并发 4 → lane 负载 13/9/5/4）。
+        self._group_cursor = 0
 
     # -- public -----------------------------------------------------------
     @property
@@ -258,11 +281,11 @@ class SectionBatchPipeline:
             return self.stats()
         start, stop = min(indexes), max(indexes) + 1
         self._next_commit = start
-        lanes = self._plan_lanes()
+        lane_count = self._lane_count()
         threads = [
-            threading.Thread(target=self._run_lane, args=(lane,),
+            threading.Thread(target=self._run_lane,
                              name=f"ft-section-{number + 1}", daemon=True)
-            for number, lane in enumerate(lanes)
+            for number in range(lane_count)
         ]
         with self._cond:
             self._active_lanes = len(threads)
@@ -286,7 +309,7 @@ class SectionBatchPipeline:
         return {
             "mode": "section_pipeline",
             "sections": len(self._groups),
-            "lanes": len(self._plan_lanes()) if self._groups else 0,
+            "lanes": self._lane_count() if self._groups else 0,
             "batches": sum(len(group.batch_indexes) for group in self._groups),
             "window": self._window,
             "concurrency": self._concurrency,
@@ -294,23 +317,43 @@ class SectionBatchPipeline:
         }
 
     # -- scheduling -------------------------------------------------------
-    def _plan_lanes(self) -> List[List[SectionGroup]]:
-        """lane 数 = 并发数：每个 lane 同时只发一个请求，章节按轮转分配。
+    def _default_window(self) -> int:
+        """在途批次上限：均匀章节 ``* 3``，长度不齐 ``* 6``（#657）。"""
+        base = self._concurrency * _WINDOW_PER_CONCURRENCY
+        sizes = [len(group.batch_indexes) for group in self._groups]
+        if sizes and max(sizes) >= _WINDOW_UNEVEN_RATIO * (sum(sizes) / len(sizes)):
+            base = self._concurrency * _WINDOW_PER_CONCURRENCY_UNEVEN
+        return max(1, base)
+
+    def _lane_count(self) -> int:
+        """lane 数 = min(章节数, 并发数)。
 
         lane 多于并发数会让「靠近提交游标的 lane」和其它 lane 抢并发额度，
         提交游标反而被拖慢（实测 12 章 / 并发 4 时吞吐掉到一半）。lane 与
         并发一一对应时，每个 lane 都能稳定拿到一次请求额度，游标按章节顺序
         前进。
-        """
-        lane_count = max(1, min(len(self._groups), self._concurrency))
-        lanes: List[List[SectionGroup]] = [[] for _ in range(lane_count)]
-        for position, group in enumerate(self._groups):
-            lanes[position % lane_count].append(group)
-        return lanes
 
-    def _run_lane(self, groups: Sequence[SectionGroup]) -> None:
+        章节不预先轮转分派：#657 实测 10/7/5/4/3/2 批的六章、并发 4 时，
+        轮转得到 13/9/5/4 的 lane 负载，最长 lane 决定墙钟，短 lane 提前
+        空闲。改为共享游标后由空闲 lane 直接领下一章（章节内仍严格顺序）。
+        """
+        return max(1, min(len(self._groups), self._concurrency))
+
+    def _claim_group(self) -> Optional[SectionGroup]:
+        """取下一章；没有剩余章节时返回 ``None``（空闲 lane 直接退出）。"""
+        with self._cond:
+            if self._group_cursor >= len(self._groups):
+                return None
+            group = self._groups[self._group_cursor]
+            self._group_cursor += 1
+            return group
+
+    def _run_lane(self) -> None:
         try:
-            for group in groups:
+            while True:
+                group = self._claim_group()
+                if group is None:
+                    return
                 staged: List[Tuple[int, List[Mapping[str, Any]]]] = []
                 for bi in group.batch_indexes:
                     if not self._acquire_window(bi):
