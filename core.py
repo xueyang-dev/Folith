@@ -85,6 +85,7 @@ from folith import models as _models
 from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
 from folith import context as _context
+from folith import delivery as _delivery
 from folith import knowledge as _knowledge
 from folith import repair as _repair
 from folith import privacy_mode as _privacy_mode
@@ -2935,7 +2936,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
             session_id = str(uuid.uuid4())
             _LLM_CTX.opencode_session = session_id
         request["extra_headers"] = {
-            "User-Agent": "Folith/0.8.6",
+            "User-Agent": "Folith/0.8.6.1",
             "x-opencode-session": str(session_id),
         }
     if provider == "Local Gateway" and not api_key:
@@ -8441,10 +8442,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         "snapshots": _snapshot_stats["taken"],
         "deferred_batches": _snapshot_stats["deferred"],
     }
-    stats["blocking"] = sum(1 for f in findings_all if f["severity"] == "blocking")
-    stats["actionable"] = sum(1 for f in findings_all if f["severity"] == "actionable")
-    stats["informational"] = sum(1 for f in findings_all if f["severity"] == "informational")
-    state["has_blocking"] = stats["blocking"] > 0
+    _delivery.record_finding_counts(state, findings_all, stats)
 
     # Runtime-telemetry cost for this run: how much wall time the (now
     # coalesced) runtime persistence actually consumed.  Recorded as a stage so
@@ -12968,7 +12966,6 @@ def mark_findings_resolved(job_id, finding_ids, action, note="", actor="user"):
 
     前两种会结束问题；第三种只写一条人工记录，finding 保持 open，门禁照旧。
     """
-    from folith import delivery as _delivery
     state = load_job_state(job_id)
     if state is None:
         return None
@@ -13003,8 +13000,7 @@ def mark_findings_resolved(job_id, finding_ids, action, note="", actor="user"):
         state, _confirmed = _delivery.record_finding_confirmation(
             state, legacy_confirmations, note, actor)
     _recount_reviewed_segments(state)
-    state["has_blocking"] = bool(_delivery.unresolved_blocking(state))
-    state["delivery_status"] = _delivery.compute_delivery_status(state)
+    _delivery.refresh_review_state(state)
     save_job_state(job_id, state)
     _write_tm_promotions(promotions)
     return state
@@ -14484,6 +14480,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         # 模型调用之前就移出工作列表，不产生付费调用。
         apply_scope_exclusion_plan(job_id, state)
         segments = state.get("paras") or []
+        from folith.source_update.anchors import record_segment_source_anchors
+        record_segment_source_anchors(state, filename, file_bytes, segments)
         state["source_cleanup"].update({
             "paragraph_count": len(cleaned_paragraphs),
             "segment_count": len(segments),

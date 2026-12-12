@@ -185,6 +185,41 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def unresolved_counts(state: Dict[str, Any]) -> Dict[str, int]:
+    """The one UI/aggregation count: unresolved findings by severity.
+
+    ``review_stats`` can be stale (a finding resolved by a later action, a
+    severity changed by a migration), so every surface that says "must fix N"
+    must derive N from the findings list through this function.  Missing-text
+    findings keep their documented delivery-notice downgrade in
+    ``_delivery_findings``; every other unresolved blocking finding is counted
+    as blocking.
+    """
+    counts = {"blocking": 0, "actionable": 0, "informational": 0}
+    for finding in review_queue_findings(state):
+        severity = str(finding.get("severity") or "")
+        if severity in counts:
+            counts[severity] += 1
+    return counts
+
+
+def record_finding_counts(state: Dict[str, Any], findings: Iterable[Dict[str, Any]],
+                          stats: Dict[str, int]) -> None:
+    """Record unresolved severity counts and the blocking flag on ``state``."""
+    unresolved = [f for f in findings if not f.get("resolved")]
+    stats["blocking"] = sum(1 for f in unresolved if f["severity"] == "blocking")
+    stats["actionable"] = sum(1 for f in unresolved if f["severity"] == "actionable")
+    stats["informational"] = sum(1 for f in unresolved if f["severity"] == "informational")
+    state["has_blocking"] = stats["blocking"] > 0
+
+
+def refresh_review_state(state: Dict[str, Any]) -> None:
+    """Refresh review_stats, has_blocking and delivery_status from findings."""
+    state.setdefault("review_stats", {}).update(unresolved_counts(state))
+    state["has_blocking"] = bool(unresolved_blocking(state))
+    state["delivery_status"] = compute_delivery_status(state)
+
+
 def review_queue_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """所有未解决发现的审查视图（含 informational），同实例合并。"""
     return _merge_unresolved_findings(

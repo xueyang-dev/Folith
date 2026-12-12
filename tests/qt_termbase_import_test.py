@@ -67,7 +67,7 @@ def test_tbx_termbase_attaches_as_locked(job, tmp_path):
     path.write_text(
         '<?xml version="1.0"?><martif><text><body><termEntry>'
         '<langSet xml:lang="en"><tig><term>Skopos</term></tig></langSet>'
-        '<langSet xml:lang="zh"><tig><term>目的论</term></tig></langSet>'
+        '<langSet xml:lang="zh"><tig><term>目的论</term><termNote type="termStatus">locked</termNote></tig></langSet>'
         '</termEntry></body></text></martif>', encoding="utf-8")
     adapter.attach_termbase(job, str(path))
     entry = adapter.load_state(job)["glossary"][0]
