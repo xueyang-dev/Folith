@@ -350,6 +350,82 @@ def check_partial_copy_through(
     return []
 
 
+def check_preserved_tokens(
+    src: str,
+    tgt: str,
+    target_lang: str,
+    segment_index: int,
+    *,
+    source_links: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Report preserved tokens (placeholders, URLs, emails, DOIs, citations) lost in *tgt*.
+
+    ``source_links`` is the extraction report's source-link metadata (EPUB
+    ``<a href>``).  When present, URL checks compare against the real
+    destination instead of the visible text; neither string is rewritten.
+    """
+    from folith.engine import link_integrity as _link_integrity
+    from folith.engine._link import core as _c
+    from folith.engine.glossary_checks import _deterministic_finding
+
+    findings: List[Dict[str, Any]] = []
+    preserved_tokens = _c.extract_preserved_tokens(src)
+    if _link_integrity.is_bare_url(src):
+        # A whole segment that is only a domain/URL is a machine identifier.
+        # #860: allow it to stay as-is, but keep a changed link visible.
+        preserved_tokens.setdefault(src.strip(), "url")
+    for token, kind in preserved_tokens.items():
+        if kind == "url":
+            # With real href metadata, compare against the destination the EPUB
+            # actually points at; otherwise ignore soft line-break characters.
+            hrefs = _link_integrity.hrefs_for_token(token, source_links, src)
+            if hrefs:
+                if any(_link_integrity.url_kept(href, tgt) for href in hrefs):
+                    continue
+            elif _link_integrity.url_kept(token, tgt):
+                continue
+        elif token in tgt:
+            continue
+        # A citation [٣] that a Chinese / English translation writes as [3]
+        # is kept; identifiers must match character for character.
+        elif kind not in _c._VERBATIM_PRESERVE_KINDS and _c._numerals.fold_digits(
+                token, target_lang) in _c._numerals.fold_digits(tgt, target_lang):
+            continue
+        severity = _c.PRESERVE_SEVERITY.get(kind, "actionable")
+        findings.append(_deterministic_finding(
+            segment_index, severity, "format_integrity",
+            f"译文遗漏必须保留的{kind}「{token}」",
+            f"原文包含必须保留的 {kind}「{token}」，但当前译文中找不到该内容。",
+            "补回该保留项后重新检查占位符、链接或引用格式，确认其余译文未被破坏。",
+            source_span=token, target_span="",
+            reason=f"保留项 {kind}「{token}」在译文中丢失", kind=kind))
+    return findings
+
+
+def check_source_residuals(
+    src: str,
+    tgt: str,
+    target_lang: str,
+    segment_index: int,
+    document_profile: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Wrap ``find_residuals`` matches as deterministic findings."""
+    from folith.engine._link import core as _c
+    from folith.engine.glossary_checks import _deterministic_finding
+
+    findings: List[Dict[str, Any]] = []
+    for residual, sev in _c.find_residuals(
+            src, tgt, target_lang, document_profile):
+        findings.append(_deterministic_finding(
+            segment_index, sev, "source_language_residue", f"译文残留源语片段「{residual}」",
+            "当前译文仍包含原文语言片段，可能意味着该部分未完成翻译，或未经确认地保留了源语。",
+            "确认该片段是否为有意保留的专名或术语；若不是，请翻译后检查术语和上下文一致性。",
+            source_span=residual if residual in src else None,
+            target_span=residual, reason=f"疑似残留源语片段「{residual}」",
+            kind="source_residue", detected_text=residual))
+    return findings
+
+
 def check_quality_rules(
     src: str,
     tgt: str,
@@ -363,13 +439,13 @@ def check_quality_rules(
     glossary: Optional[Sequence[Dict[str, Any]]] = None,
     literary: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
-    """Run the existing report-only checks plus opted-in metalinguistic QA.
+    """Run deterministic segment quality checks plus opted-in metalinguistic QA.
 
-    Kept here (not in ``core.py``) so the four giant files do not grow.  The
-    signature leaves room for the #793 Chinese literary rules to join the same
-    orchestration once that branch lands.
+    Kept here (not in ``core.py``) so the four giant files do not grow.  #793
+    Chinese literary QA and #867 metalinguistic QA share this orchestration.
     """
     from folith import metalinguistic as _meta
+    from folith import zh_literary_qa as _zh_qa
 
     findings: List[Dict[str, Any]] = []
     findings.extend(check_quote_preservation(src, tgt, target_lang, segment_index))
@@ -378,6 +454,15 @@ def check_quality_rules(
     findings.extend(_meta.check_metalinguistic_preservation(
         src, tgt, target_lang, segment_index,
         document_profile=document_profile))
+    findings.extend(_zh_qa.check_zh_literary_qa(
+        src, tgt, target_lang, segment_index,
+        section_profile=section_profile,
+        document_profile=document_profile,
+        whole_source_preserved=whole_source_preserved,
+        glossary=glossary,
+        preserve_re=preserve_re,
+        literary=literary,
+    ))
     return findings
 
 
