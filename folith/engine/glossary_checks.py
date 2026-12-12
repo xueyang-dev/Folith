@@ -845,9 +845,9 @@ def find_residuals(src, tgt, target_lang, document_profile=None):
     protected = ([item["text"] for item in _meta.extract_candidates(src or "")]
                  if _meta.protection_enabled(document_profile) else [])
     def is_protected(text):
-        folded = str(text or "").casefold()
+        folded = str(text or "")
         return bool(folded) and any(
-            item.casefold() in folded or folded in item.casefold()
+            _meta.preserved_form_present(item, folded, casefold=True)
             for item in protected)
     tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
     if is_english_language(target_lang):
