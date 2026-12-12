@@ -15,6 +15,7 @@ rounds actually failed rather than stopping at the first one.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -69,6 +70,25 @@ def force_isolation(target: dict[str, str], dirs: dict[str, Path]) -> None:
     target.update(isolation_env(dirs))
 
 
+#: ``PROCESS_MEMORY_COUNTERS`` in the order Windows defines it.  It is
+#: declared at module scope so a cross-platform test can pin the full layout:
+#: the Windows reader previously omitted ``QuotaPeakNonPagedPoolUsage``,
+#: reported a 64-byte struct where Windows expects 72, and silently returned
+#: None (frozen rounds then failed "rss was not measured").
+class _WindowsMemoryCounters(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+
 def current_rss_mb() -> float | None:
     """RSS of this process in MB, or None where the platform refuses the read.
 
@@ -96,19 +116,8 @@ def current_rss_mb() -> float | None:
             pass
     elif sys.platform == "win32":
         try:
-            import ctypes
             from ctypes import wintypes
 
-            class Counters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD),
-                            ("PageFaultCount", wintypes.DWORD),
-                            ("PeakWorkingSetSize", ctypes.c_size_t),
-                            ("WorkingSetSize", ctypes.c_size_t),
-                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                            ("PagefileUsage", ctypes.c_size_t),
-                            ("PeakPagefileUsage", ctypes.c_size_t)]
             # GetProcessMemoryInfo lives in psapi.dll, not kernel32: calling
             # it on kernel32 raised AttributeError here, so Windows rounds
             # silently reported "RSS not measured" (CX-104).
@@ -117,10 +126,11 @@ def current_rss_mb() -> float | None:
             kernel32.GetCurrentProcess.restype = ctypes.c_void_p
             kernel32.GetCurrentProcess.argtypes = []
             psapi.GetProcessMemoryInfo.argtypes = [
-                ctypes.c_void_p, ctypes.POINTER(Counters), wintypes.DWORD]
+                ctypes.c_void_p, ctypes.POINTER(_WindowsMemoryCounters),
+                wintypes.DWORD]
             psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-            counters = Counters()
-            counters.cb = ctypes.sizeof(Counters)
+            counters = _WindowsMemoryCounters()
+            counters.cb = ctypes.sizeof(_WindowsMemoryCounters)
             ok = psapi.GetProcessMemoryInfo(
                 kernel32.GetCurrentProcess(), ctypes.byref(counters),
                 wintypes.DWORD(counters.cb))
