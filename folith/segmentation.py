@@ -18,10 +18,10 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-RULES_VERSION = 8
+RULES_VERSION = 10
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
-SUPPORTED_MODES = ("sentence", "paragraph")
+SUPPORTED_MODES = ("sentence", "paragraph", "lines")
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _LIST_RE = re.compile(
@@ -56,6 +56,7 @@ _CLOSING_CHARS = set('"\'”’»)]}】》」』〉〕）］〗〙〛')
 # Arabic ``؟`` and Urdu ``۔`` are sentence terminals; the Arabic comma ``،``
 # and semicolon ``؛`` are not (they never split a sentence).
 _SENTENCE_CHARS = set(".!?。！？؟۔")
+_SENTENCE_END_RE = re.compile(r"[.!?。！？؟۔][\"'”’»)\]}】》」』〉〕）］]*$")
 # 坏掉的 PDF 文本层会在句中留下孤立句点（``…finds herself in the. Midnight
 # Library…``），把一句话切成 ``…in the.`` + ``Midnight Library…``。冠词在英文里
 # **不可能**结束句子，所以只拒绝这三个词。
@@ -119,6 +120,155 @@ def _starts_sentence(value: str) -> bool:
 def _normalise_spaces(value: Any) -> str:
     text = str(value or "").replace("\u00a0", " ")
     return re.sub(r"\s+", " ", text).strip()
+
+
+def normalise_line_breaks(value: Any) -> str:
+    """Normalise CRLF/CR to LF, keep indentation and trim trailing blanks per line."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.rstrip() for line in text.split("\n"))
+
+
+#: Median line length above which a paragraph is treated as prose layout.  A
+#: single long line in a poem is allowed; a paragraph where most lines fill a
+#: text column is prose (see :func:`structured_line_text`).
+STRUCTURED_LINE_MEDIAN_CHARS = 48
+
+#: Function words that commonly end a wrapped prose line.  A break after one of
+#: them is evidence of layout wrapping, not a verse line boundary.
+_CONTINUATION_WORDS = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "from",
+    "and", "or", "but", "as", "that", "which", "who", "whom", "whose",
+    "where", "when", "while", "because", "although", "if", "so", "than",
+    "into", "over", "under", "between", "through", "during", "without",
+    "within", "with",
+})
+
+
+def _visible_lines(text: str) -> list[str]:
+    return [line for line in text.split("\n") if line.strip()]
+
+
+def _last_word(line: str) -> str:
+    words = re.findall(r"[A-Za-z\u00c0-\u024f']+", line)
+    return words[-1].lower() if words else ""
+
+
+def _looks_like_prose_wrap(lines: list[str]) -> bool:
+    """Evidence that short lines are a wrapped prose column, not verse.
+
+    Lower-case continuation lines ("and ...", "which ...") and hyphenated
+    splits are the strongest signals.  A line ending on a function word is
+    weaker, but still counts.  A two-line paragraph is never split this way:
+    one enjambed lowercase line is not enough evidence.
+    """
+    if len(lines) < 3:
+        return False
+    lower_starts = sum(
+        1 for line in lines[1:] if line.lstrip()[:1].islower())
+    hyphen_splits = sum(
+        2 for line in lines[:-1] if line.rstrip().endswith(("-", "‐", "–")))
+    function_endings = sum(
+        1 for line in lines[:-1] if _last_word(line) in _CONTINUATION_WORDS)
+    return lower_starts + hyphen_splits + function_endings >= 2
+
+
+def _paragraph_text(value: Any) -> str:
+    """Paragraph text with edge newlines removed, indentation of the first line kept."""
+    text = normalise_line_breaks(value).strip("\n")
+    return text if text.strip() else ""
+
+
+def _trim_edge_blank_lines(text: str) -> str:
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def structured_line_text(value: Any) -> str | None:
+    """Return the paragraph with its line breaks when they are structural.
+
+    Verse, song lyrics and address blocks are recognised by layout evidence,
+    not by one length cap: the median line is short, the paragraph is not a
+    list/heading, and there is no wrapped-prose evidence (lower-case
+    continuation, hyphenated split, or a line ending on a function word).  A
+    minority of long lines is allowed, so free verse with one long line is not
+    rejected.  ``None`` means ordinary text.
+    """
+    text = normalise_line_breaks(value)
+    if "\n" not in text:
+        return None
+    lines = _visible_lines(text)
+    if len(lines) < 2:
+        return None
+    visible = [line.strip() for line in lines]
+    lengths = sorted(len(line) for line in visible)
+    if lengths[len(lengths) // 2] > STRUCTURED_LINE_MEDIAN_CHARS:
+        return None
+    if _looks_like_heading(visible[0]):
+        return None
+    if sum(1 for line in visible if _LIST_RE.match(line)) >= 2:
+        return None
+    if all(_SENTENCE_END_RE.search(line) for line in visible):
+        # A complete sentence on every line is the ordinary prose contract,
+        # including a narrow column of short sentences.  Period-terminated
+        # poems use the explicit ``lines`` import option instead: the automatic
+        # heuristic is deliberately conservative so prose is never turned into
+        # hard-broken poem lines by accident (R5-6 B1/B2 ruling).
+        return None
+    if _looks_like_prose_wrap(visible):
+        return None
+    return "\n".join(lines)
+
+
+def source_line_text(value: Any, *, preserve_lines: bool = False) -> str:
+    """Source text for one translation unit: structural lines stay, prose reflows.
+
+    ``preserve_lines`` carries the explicit TXT import option through the
+    pipeline: the caller already decided this is verse/lyrics/stage text, so do
+    not let the conservative auto detector fold it back into prose.
+    """
+    if preserve_lines:
+        return _trim_edge_blank_lines(normalise_line_breaks(value))
+    structured = structured_line_text(value)
+    if structured is not None:
+        return structured
+    return normalise_line_breaks(value).replace("\n", " ")
+
+
+def target_line_text(source: Any, value: Any, *,
+                     preserve_lines: bool = False) -> str:
+    """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
+    if preserve_lines or structured_line_text(source) is not None:
+        return _trim_edge_blank_lines(normalise_line_breaks(value))
+    return normalise_line_breaks(value).replace("\n", " ")
+
+
+def line_structure_mismatch(source: Any, target: Any) -> bool:
+    """A multi-line source whose target collapsed to one visible line.
+
+    The pipeline never guesses how to redistribute a single-line translation
+    over poem lines; callers use this to keep the segment review-required.
+    """
+    source_lines = _visible_lines(normalise_line_breaks(source))
+    if len(source_lines) < 2:
+        return False
+    target_lines = _visible_lines(normalise_line_breaks(target))
+    return len(target_lines) == 1
+
+
+def mark_line_break_review(pair: Dict[str, Any],
+                           reason: str = "换行结构与原文不一致") -> None:
+    """Mark a pair review-required without reflowing its single-line target."""
+    if not isinstance(pair, dict):
+        return
+    pair["reviewed"] = False
+    pair["review_status"] = "review_required"
+    pair["review_reason"] = reason
+    pair["line_break_review_required"] = True
+    pair.pop("accepted_target", None)
 
 
 def _preserved_list_or_table_parts(raw: str, text: str) -> List[str] | None:
@@ -430,8 +580,8 @@ def segment_paragraphs(
     a second copy of every segment in ``state.json``.
     """
     resolved = resolve_mode(mode)
-    values = [str(item or "").strip() for item in paragraphs]
-    if resolved == "paragraph":
+    values = [_paragraph_text(item) for item in paragraphs]
+    if resolved in {"paragraph", "lines"}:
         segments = values
         ranges = [
             {"paragraph_index": index, "start": index, "end": index + 1}
@@ -442,6 +592,27 @@ def segment_paragraphs(
         ranges = []
         for paragraph_index, paragraph in enumerate(values):
             start = len(segments)
+            structured = structured_line_text(paragraph)
+            if structured is not None:
+                # Verse / address block: the line breaks are the structure the
+                # translator and the DOCX writer must reproduce.  Keeping the
+                # paragraph atomic also avoids turning one stanza into prose
+                # sentences joined by spaces.
+                segments.append(structured)
+                ranges.append({
+                    "paragraph_index": paragraph_index,
+                    "start": start,
+                    "end": start + 1,
+                    "gate": {
+                        "status": "passed",
+                        "reason": "structural_line_breaks",
+                        "characters_exact": _characters_exact([structured], paragraph),
+                        "whitespace_exact": structured == paragraph,
+                        "separators_recorded": True,
+                    },
+                    "separators": [],
+                })
+                continue
             raw_parts = _split_sentences(paragraph)
             parts, gate = _gate_sentence_parts(paragraph, raw_parts)
             separators, exact = _locate_parts(paragraph, parts)
@@ -672,5 +843,7 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
 
 
 __all__ = ["DEFAULT_MODE", "MIGRATION_VERSION", "RULES_VERSION", "SUPPORTED_MODES",
-           "migrate_legacy_state", "reconstruct_source_paragraph", "resolve_mode",
-           "segment_paragraphs"]
+           "line_structure_mismatch", "mark_line_break_review",
+           "migrate_legacy_state", "normalise_line_breaks",
+           "reconstruct_source_paragraph", "resolve_mode", "segment_paragraphs",
+           "source_line_text", "structured_line_text", "target_line_text"]

@@ -98,7 +98,7 @@ from folith import request_control as _request_control
 from folith import model_roles as _model_roles
 from folith import pdf_ingestion as _pdf_ingestion
 from folith import source_cleanup as _source_cleanup
-from folith import segmentation as _segmentation
+from folith import segmentation as _segmentation, line_break_review as _line_break
 from folith import source_quality as _source_quality
 from folith import document_ir as _document_ir
 from folith import translation_protocol as _translation_protocol
@@ -5664,6 +5664,7 @@ def _execute_batch_review(
 
     Operates strictly on snapshot data; performs zero shared state mutations.
     """
+    preserve_lines = _line_break.preserve_lines(snapshot.state_ref)
     _llm_before = llm_thread_stats()
     started_at = time.perf_counter()
     if not enable_review:
@@ -5808,7 +5809,7 @@ def _execute_batch_review(
                 and idx not in snapshot.blocked_local_indexes
                 and not snapshot.batch_pairs[idx].get("from_tm")
             ):
-                suggested = clean_xml_chars(rf["suggested_target"]).replace("\n", " ").strip()
+                suggested = _segmentation.target_line_text(snapshot.source_texts[idx], clean_xml_chars(rf["suggested_target"]), preserve_lines=preserve_lines).strip()
                 if suggested:
                     old_target = snapshot.generated_targets[idx]
                     overlay = _repair.create_overlay(
@@ -5896,7 +5897,8 @@ def _execute_batch_review(
                     })
                     if overlay["status"] == "accepted":
                         accepted_suggestions[idx] = suggested
-                        if blind_trace:
+                        if not _line_break.is_mismatch(
+                                snapshot.source_texts[idx], suggested) and blind_trace:
                             promoted_review_events.append((
                                 blind_trace,
                                 f"translation-review-{job_id}-{snapshot.batch_index}-suggested-"
@@ -5977,6 +5979,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     温度与窗口（CX-49）；新任务记录 0.8.5，之后续跑沿用它。
     """
     legacy_policy = _translation_policy(state) == "0.8.4"
+    preserve_lines = _line_break.preserve_lines(state)
     if not legacy_policy and not str(state.get("translation_policy") or ""):
         state["translation_policy"] = "0.8.5"
     # 上一轮的批次计划（含调度方式）。续跑时据此保持批次划分与调度：
@@ -6771,7 +6774,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
             _locked_guard = _locked_terms.LockedTermGuard(glossary)
             for i, para in enumerate(batch):
-                clean_src = para.replace('\n', ' ')
+                clean_src = _segmentation.source_line_text(para, preserve_lines=preserve_lines)
                 source_index = offset + i
                 source_flag = blocked_source_indexes.get(source_index)
                 if source_flag is not None:
@@ -6805,29 +6808,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     hit, tm_match = None, "miss"
                 if hit and tm_match in {"exact", "normalized"} and \
                         _locked_guard.allows_tm_hit(clean_src, hit["target"], source_index, section_profile):
-                    batch_pairs[i] = {"source": clean_src, "target": hit["target"],
-                                      "initial_target": hit["target"],
-                                      "accepted_target": hit["target"],
-                                      "target_provenance": "tm_approved",
-                                      "reviewed": True, "review_status": "tm_approved",
-                                      "from_tm": True, "tm_match": tm_match}
+                    pair = _line_break.tm_approved_pair(
+                        clean_src, hit["target"], tm_match,
+                        preserve_lines=preserve_lines)
+                    batch_pairs[i] = pair
                     with commit_lock:
-                        state["tm_used_count"] = state.get("tm_used_count", 0) + 1
+                        key = ("tm_line_break_review_count"
+                               if pair.get("line_break_review_required") else "tm_used_count")
+                        state[key] = int(state.get(key) or 0) + 1
                 elif hit and tm_match == "context_conflict":
                     # 原文相同、语境不同：把记忆译文当作**建议**预填，绝不
                     # 以"已审校"复用。reviewed=False + 明确原因，让它进入
                     # 人工确认路径（审查队列里的待审校项）。
-                    batch_pairs[i] = {
-                        "source": clean_src, "target": hit["target"],
-                        "initial_target": hit["target"],
-                        "target_provenance": "tm_suggested",
-                        "reviewed": False,
-                        "review_status": "tm_context_conflict",
-                        "from_tm": False,
-                        "tm_match": "context_conflict",
-                        "tm_context_conflict": True,
-                        "tm_review_reason": "same_source_different_context",
-                    }
+                    batch_pairs[i] = _line_break.tm_context_pair(
+                        clean_src, hit["target"], preserve_lines=preserve_lines)
                     with commit_lock:
                         state["tm_conflict_count"] = state.get("tm_conflict_count", 0) + 1
                 elif not has_textual_content(clean_src):
@@ -7004,12 +6998,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
                 for (i, src), tgt in zip(to_translate, targets):
-                    cleaned_tgt = clean_xml_chars(tgt).replace('\n', ' ')
-                    batch_pairs[i] = {"source": src, "target": cleaned_tgt,
-                                      "initial_target": cleaned_tgt,
-                                      "target_provenance": "generated",
-                                      "reviewed": False, "review_status": "not_reviewed",
-                                      "from_tm": False}
+                    batch_pairs[i] = _line_break.generated_pair(
+                        src, clean_xml_chars(tgt), preserve_lines=preserve_lines)
 
             batch_sources = [p["source"] for p in batch_pairs]
             batch_targets = [p["target"] for p in batch_pairs]
@@ -7085,8 +7075,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             p = batch_pairs[j]
                             if (not p["from_tm"] and repaired[position]
                                     and repaired[position].strip()):
-                                candidate = clean_xml_chars(
-                                    repaired[position]).replace('\n', ' ')
+                                candidate = _segmentation.target_line_text(batch_sources[j], clean_xml_chars(repaired[position]), preserve_lines=preserve_lines)
                                 if is_incomplete_translation(batch_sources[j], candidate) \
                                         and not is_incomplete_translation(batch_sources[j], formal_targets[j]):
                                     continue
@@ -7165,6 +7154,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         for j, p in enumerate(batch_pairs):
                             if not p["from_tm"]:
                                 p["target"] = promoted[j]
+                                _line_break.mark_if_mismatch(
+                                    p, batch_sources[j], p["target"])
                     batch_targets = [p["target"] for p in batch_pairs]
                     findings = [
                         finding for finding in check_translation_batch(
@@ -7295,7 +7286,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if sev == "actionable" and rf.get("suggested_target") \
                                 and idx not in blocked_local_indexes:
                             with _critical_path.phase("reviewer_suggestion_overlay"):
-                                suggested = clean_xml_chars(rf["suggested_target"]).replace('\n', ' ').strip()
+                                suggested = _segmentation.target_line_text(batch_sources[idx], clean_xml_chars(rf["suggested_target"]), preserve_lines=preserve_lines).strip()
                                 if suggested:
                                     old_target = batch_pairs[idx]["target"]
                                     overlay = _repair.create_overlay(
@@ -7356,7 +7347,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     })
                                     if overlay["status"] == "accepted":
                                         _locked_terms.apply_reviewer_target(batch_pairs[idx], suggested)
-                                        if blind_trace:
+                                        if not _line_break.mark_if_mismatch(
+                                                batch_pairs[idx], batch_sources[idx],
+                                                suggested) and blind_trace:
                                             promoted_review_events.append((
                                                 blind_trace,
                                                 f"translation-review-{job_id}-{bi}-suggested-"
@@ -7909,6 +7902,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 for j, p in enumerate(batch_pairs):
                     if j in blocked_local_indexes:
                         continue
+                    if _line_break.status_guard(p, p.get("source"), p.get("target")):
+                        continue
                     segment_id = offset + j
                     prev_src = (paras[segment_id - 1].replace('\n', ' ')
                                 if segment_id > 0 else None)
@@ -8203,7 +8198,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
                 if rev_res.accepted_suggestions:
                     for idx, suggested in rev_res.accepted_suggestions.items():
-                        bundle["batch_pairs"][idx]["target"] = suggested
+                        pair = bundle["batch_pairs"][idx]
+                        pair["target"] = suggested
+                        _line_break.mark_if_mismatch(
+                            pair, bundle["batch_sources"][idx], suggested)
 
                 bundle["timings"]["translation_semantic_review"] = (
                     rev_res.started_at_s, rev_res.finished_at_s
@@ -12699,6 +12697,8 @@ def review_translation_segments(
         for segment_id, source, target in zip(ids, prepared["sources"],
                                               prepared["targets"]):
             pair = pairs[segment_id]
+            if _line_break.status_guard(pair, source, target):
+                continue
             # The reviewer only accepts findings that name a segment of this
             # batch, so attribution by segment_id is exact.
             own = [item for item in [*prepared["deterministic"], *records]

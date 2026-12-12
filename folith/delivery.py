@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import translation_target, workflow_errors
+from . import segmentation as _segmentation, translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
@@ -804,6 +804,9 @@ def _retranslation_request(state: Dict[str, Any], index: int,
         "context_prev": paras[max(0, index - 2):index],
         "context_next": paras[index + 1:index + 3],
         "source_links": _link_integrity.source_links_from_state(state) or None,
+        # Explicit TXT poem mode must survive the retranslation candidate path.
+        "preserve_lines": str(
+            (state.get("segmentation") or {}).get("mode") or "") == "lines",
     }
 
 
@@ -884,12 +887,14 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     import core
 
     source = request["source"]
+    preserve_lines = bool(request.get("preserve_lines"))
     source_links = request.get("source_links") or None
     target = core.translate_batch(
         [source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
         context_packet=context_packet)[0]
-    target = core.clean_xml_chars(target).replace("\n", " ")
+    target = _segmentation.target_line_text(
+        source, core.clean_xml_chars(target), preserve_lines=preserve_lines)
     findings = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links, document_profile=document_profile)
@@ -901,7 +906,9 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                                      api_key, model)
         if repaired and repaired[0].strip() \
                 and not core.is_incomplete_translation(source, repaired[0]):
-            target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
+            target = _segmentation.target_line_text(
+                source, core.clean_xml_chars(repaired[0]),
+                preserve_lines=preserve_lines)
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links, document_profile=document_profile)

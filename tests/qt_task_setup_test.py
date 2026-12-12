@@ -1603,3 +1603,35 @@ def _isolate_qt_settings(tmp_path, monkeypatch):
     """CX-94: importing a task opens the prepare page, which seeds the delivery
     selection from client preferences — keep every test off the real QSettings."""
     monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+
+
+def test_txt_line_break_option_is_explicit_and_txt_only(data_env, qt_app):
+    from folith.qt.setup_panel import TaskSetupPanel
+
+    job_txt = cmd.import_document(
+        "poem.txt", "Roses are red.\nViolets are blue.\n".encode("utf-8"),
+        SettingsSources(explicit={"target_lang": "简体中文"})).job_id
+    config = adapter.EngineConfig()
+    panel = TaskSetupPanel()
+    panel.set_choices(adapter.setup_choices())
+    try:
+        panel.load(adapter.task_setup_view(config, job_txt))
+        lines = panel.seg_mode_seg.button("lines")
+        assert lines is not None
+        assert not lines.isHidden(), "TXT tasks must expose the explicit lines option"
+        assert panel.seg_mode_seg.value() == "sentence", "the option defaults to off"
+        lines.click()
+        assert panel.seg_mode_seg.value() == "lines"
+
+        cmd.apply_task_setup(
+            job_txt, SettingsSources(explicit={"segmentation_mode": "lines"}),
+            target_lang="简体中文")
+        assert core.load_job_state(job_txt)["segmentation_mode"] == "lines"
+
+        job_docx = _new_task(data_env)
+        panel.load(adapter.task_setup_view(config, job_docx))
+        assert panel.seg_mode_seg.button("lines").isHidden()
+        assert panel.seg_mode_seg.value() != "lines"
+    finally:
+        panel.deleteLater()
+        QApplication.processEvents()
