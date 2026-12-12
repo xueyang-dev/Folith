@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
-STYLE_GUIDE_SCHEMA = "foliothread-project-style-v1"
+STYLE_GUIDE_SCHEMA = "folith-project-style-v1"
 STYLE_GUIDE_FIELDS: Tuple[str, ...] = (
     "register", "person", "punctuation", "numbers_units", "citation",
 )
