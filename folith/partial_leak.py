@@ -41,7 +41,15 @@ _QUOTE = re.compile(r"“([^”]+)”|「([^」]+)」|『([^』]+)』|"
 _PRESERVED_FRAGMENT = re.compile(
     r"⟦/?\d+⟧|https?://\S+|www\.\S+|"
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
-_LATIN_SPAN = re.compile(r"[A-Za-z][A-Za-z0-9'’\-_]*(?:\s+[A-Za-z][A-Za-z0-9'’\-_]*)*")
+_NAME_RUN = re.compile(
+    r"[A-Z][A-Za-z0-9'’\-_]*(?:\s+[A-Z][A-Za-z0-9'’\-_]*)*")
+_LATIN_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9'’\-_]*")
+
+
+_SCRIPT_PREFERENCE = (
+    "han", "kana", "hangul", "cyrillic", "arabic", "hebrew",
+    "devanagari", "thai", "greek", "bopomofo", "latin",
+)
 
 _SECTION_WORDS = frozenset({
     "chapter", "section", "part", "introduction", "conclusion", "appendix",
@@ -53,12 +61,6 @@ _SECTION_WORDS = frozenset({
     "case", "step", "box", "listing", "algorithm", "definition", "theorem",
     "lemma", "proof", "remark",
 })
-
-_SCRIPT_PREFERENCE = (
-    "han", "kana", "hangul", "cyrillic", "arabic", "hebrew",
-    "devanagari", "thai", "greek", "bopomofo", "latin",
-)
-
 
 def _normal(value: Any) -> str:
     return _NORMALIZE.sub(" ", str(value or "")).strip()
@@ -144,34 +146,43 @@ def _line_has_text(line: str) -> bool:
     return True
 
 
-def _looks_like_preserved_span(span: str) -> bool:
-    if _looks_like_code(span) or _looks_like_proper_noun(span):
-        return True
-    words = _WORD.findall(span)
-    if not words or len(words) > 6 or span.rstrip().endswith((".", "!", "?", "。", "！", "？")):
+
+def _is_preserved_name_span(span: str) -> bool:
+    words = _LATIN_TOKEN.findall(span)
+    if not words or any(word.casefold() in _SECTION_WORDS for word in words):
         return False
-    # Model names / product names: OpenAI GPT-4o mini, iPhone, NASA.
-    return any(
-        any(char.isdigit() for char in word)
-        or (not word.isupper() and any(char.isupper() for char in word[1:]))
-        for word in words
-    )
+    return _looks_like_proper_noun(span) or _looks_like_code(span)
+
+
+def _is_preserved_token(token: str) -> bool:
+    if _looks_like_code(token):
+        return True
+    if any(char.isdigit() for char in token):
+        return True
+    # camelCase / brand / model token (OpenAI, iPhone); all-caps acronyms are
+    # covered by the name-run branch, not this per-token branch.
+    return (not token.isupper()
+            and any(char.isupper() for char in token[1:]))
 
 
 def _strip_inline_preserved_spans(source: str, target: str) -> str:
-    """Remove inline proper-name/model/code spans that are kept from the source."""
+    """Remove only inline proper/model/code names, never their following clause."""
     source_folded = _normal(source).casefold()
     residual = target
-    for match in list(_LATIN_SPAN.finditer(residual)):
+    for match in list(_NAME_RUN.finditer(residual)):
         span = match.group(0)
-        words = re.findall(r"[A-Za-z0-9'’\-_]+", span)
-        if not words:
+        words = _LATIN_TOKEN.findall(span)
+        if not words or not all(word.casefold() in source_folded for word in words):
             continue
-        if not all(word.casefold() in source_folded for word in words):
-            continue
-        if not _looks_like_preserved_span(span):
+        if not _is_preserved_name_span(span):
             continue
         residual = residual.replace(span, " ", 1)
+    for token in _LATIN_TOKEN.findall(residual):
+        if token.casefold() not in source_folded:
+            continue
+        if not _is_preserved_token(token):
+            continue
+        residual = residual.replace(token, " ", 1)
     return residual
 
 

@@ -234,3 +234,20 @@ def test_source_counts_below_minimum_line_letters_is_not_ratio_flagged():
     source = "abc"
     target = "中文 xxxxxxxxxxxxxxxxxxxx"
     assert _find(source, target) == []
+
+
+def test_model_name_does_not_hide_the_following_untranslated_clause():
+    cases = (
+        ("The team said OpenAI GPT-4o mini was released.",
+         "团队说 OpenAI GPT-4o mini was released."),
+        ("The team said OpenAI released today.",
+         "团队说 OpenAI released today."),
+        ("The team said the iPhone app crashed today.",
+         "团队说 the iPhone app crashed today."),
+        ("The OpenAI GPT-4o mini was released.",
+         "这是中文。OpenAI GPT-4o mini was released."),
+    )
+    for source, target in cases:
+        findings = _partial(_find(source, target))
+        assert findings, (source, target)
+        assert findings[0]["severity"] == "actionable"
