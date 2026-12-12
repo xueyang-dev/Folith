@@ -57,10 +57,95 @@ def _indexes(value) -> list[int]:
             if isinstance(item, int) and not isinstance(item, bool)]
 
 
-def _risk_findings(state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Findings for the one risk score, including source-quality flags."""
-    findings = [item for item in state.get("findings") or []
-                if isinstance(item, Mapping)]
+def _as_index(value) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _index_by_segment_id(pairs) -> dict[int, int]:
+    """Map persisted segment ids to the canonical pair index."""
+    result: dict[int, int] = {}
+    for index, pair in enumerate(pairs or ()):
+        if not isinstance(pair, Mapping):
+            continue
+        segment_id = _as_index(pair.get("segment_id"))
+        if segment_id is not None:
+            result.setdefault(segment_id, index)
+    return result
+
+
+def _canonical_indexes(finding: Mapping[str, Any], pairs,
+                       by_segment_id: Mapping[int, int]) -> list[int]:
+    """Resolve one finding to canonical pair indexes (#471/#474).
+
+    Mirrors ``segment_risk._finding_key``: explicit multi-segment lists first,
+    then ``segment_index``, then ``segment_id``.  ``affected_segment_ids`` is a
+    segment-id list (the workbench also writes indexes); map it through
+    ``by_segment_id`` and fall back to a valid pair index for legacy rows.
+    """
+    keys: list[int] = []
+
+    def add(value) -> None:
+        number = _as_index(value)
+        if number is not None and number not in keys:
+            keys.append(number)
+
+    for value in finding.get("segment_indexes") or ():
+        add(value)
+    for value in finding.get("affected_segment_ids") or ():
+        number = _as_index(value)
+        if number is None:
+            continue
+        mapped = by_segment_id.get(number)
+        if mapped is not None:
+            add(mapped)
+        elif 0 <= number < len(pairs or ()):
+            add(number)
+    if keys:
+        return keys
+    add(finding.get("segment_index"))
+    if keys:
+        return keys
+    mapped = by_segment_id.get(_as_index(finding.get("segment_id")))
+    if mapped is not None:
+        add(mapped)
+        return keys
+    number = _as_index(finding.get("segment_id"))
+    if number is not None and 0 <= number < len(pairs or ()):
+        pair = pairs[number]
+        # #924 treats a missing pair.segment_id as its index; mirror that
+        # legacy default so a segment-id-only finding is not lost.
+        if isinstance(pair, Mapping) and _as_index(pair.get("segment_id")) is None:
+            add(number)
+    return keys
+
+
+def _risk_findings(state: Mapping[str, Any], pairs) -> list[Mapping[str, Any]]:
+    """Active findings for the one risk score, canonicalized by pair index.
+
+    Resolved/dismissed findings are not obligations.  Every located finding is
+    copied with a canonical ``segment_indexes`` list so the risk authority and
+    the queue projection agree on the same segment (R7-5 B1).
+    """
+    by_segment_id = _index_by_segment_id(pairs)
+    findings: list[Mapping[str, Any]] = []
+    for item in state.get("findings") or []:
+        if not isinstance(item, Mapping) or not segment_risk._is_active(item):
+            continue
+        canonical = _canonical_indexes(item, pairs, by_segment_id)
+        if not canonical:
+            findings.append(item)
+            continue
+        finding = dict(item)
+        finding.pop("affected_segment_ids", None)
+        finding["segment_indexes"] = canonical
+        findings.append(finding)
     for flag in (state.get("source_quality_gate") or {}).get("flags") or []:
         if not isinstance(flag, Mapping) or flag.get("confirmed") \
                 or flag.get("resolved"):
@@ -69,6 +154,7 @@ def _risk_findings(state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         if isinstance(index, int) and not isinstance(index, bool):
             findings.append({"type": "source_quality_gate",
                              "severity": "actionable", "segment_index": index,
+                             "segment_indexes": [index],
                              "reason": str(flag.get("text") or "")})
     return findings
 
@@ -134,15 +220,15 @@ def classify(state: Mapping[str, Any],
                     if isinstance(pair, Mapping) and not pair.get("excluded")
                     and str(pair.get("target") or "").strip()}
     failed_segments = _failed_segments(state)
-    findings = _risk_findings(state)
+    findings = _risk_findings(state, pairs)
     # Risk findings (including source-quality flags) are review obligations even
     # when readiness excluded the segment (e.g. a source-quality blocked row).
-    # Add their indexes before the queue partition; the all-queue invariant is
-    # therefore "every displayed segment appears exactly once".
+    # _risk_findings canonicalizes segment_id/affected_segment_ids to pair
+    # indexes, so the all-queue invariant is "every displayed segment appears
+    # exactly once" and a located risk segment cannot fall out (R7-5 B1).
     for finding in findings:
         if not isinstance(finding, Mapping):
             continue
-        expected.update(_indexes(finding.get("segment_index")))
         expected.update(_indexes(finding.get("segment_indexes")))
     expected.update(failed_segments)
     if readiness.get("required"):

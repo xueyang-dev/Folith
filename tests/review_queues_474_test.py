@@ -239,3 +239,68 @@ def test_source_quality_flag_segment_is_must_review_and_all_is_complete():
     assert routes["counts"]["all"] == sum(
         routes["counts"][queue] for queue in review_queues.QUEUE_ORDER)
     assert set(routes["segments"]) == {"0", "1", "2"}
+
+
+def _excluded_middle_state():
+    state = _state(3, required=False)
+    state["pairs"][1]["target"] = ""
+    state["pairs"][1]["segment_id"] = 42
+    return state
+
+
+@pytest.mark.parametrize("location", [
+    {"segment_id": 42},
+    {"affected_segment_ids": [42]},
+])
+def test_segment_id_and_affected_id_findings_keep_the_excluded_segment(location):
+    state = _excluded_middle_state()
+    state["findings"] = [{
+        "severity": "blocking", "type": "check",
+        "category": "semantic_accuracy", "status": "open",
+        "summary": "problem", **location,
+    }]
+    routes = _queues(state)
+    assert "1" in routes["segments"], routes["counts"]
+    assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["counts"]["all"] == len(state["pairs"]) == 3
+    assert routes["counts"]["all"] == sum(
+        routes["counts"][queue] for queue in review_queues.QUEUE_ORDER)
+
+
+def test_affected_index_legacy_form_still_keeps_the_segment():
+    state = _state(3, required=False)
+    state["pairs"][1]["target"] = ""
+    state["findings"] = [{
+        "affected_segment_ids": [1], "severity": "blocking",
+        "type": "check", "status": "open", "summary": "problem",
+    }]
+    routes = _queues(state)
+    assert "1" in routes["segments"]
+    assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["counts"]["all"] == 3
+
+
+def test_resolved_finding_does_not_resurrect_an_excluded_segment():
+    state = _excluded_middle_state()
+    state["findings"] = [{
+        "segment_id": 42, "severity": "blocking", "type": "check",
+        "status": "resolved", "resolved": True, "summary": "closed",
+    }]
+    routes = _queues(state)
+    assert "1" not in routes["segments"], routes["counts"]
+    assert routes["counts"]["all"] == 2
+    assert routes["counts"]["all"] == sum(
+        routes["counts"][queue] for queue in review_queues.QUEUE_ORDER)
+
+
+def test_segment_id_only_legacy_default_matches_pair_index():
+    state = _state(3, required=False)
+    state["pairs"][1]["target"] = ""
+    state["findings"] = [{
+        "segment_id": 1, "severity": "blocking", "type": "check",
+        "status": "open", "summary": "problem",
+    }]
+    routes = _queues(state)
+    assert "1" in routes["segments"]
+    assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["counts"]["all"] == 3
