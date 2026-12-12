@@ -1,6 +1,8 @@
 """Integration tests for slice 2 of #144: wiring xliff_roundtrip into .xlf/.xliff IO."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import core
@@ -301,6 +303,62 @@ def test_xliff20_tag_qa_refusal_leaves_destination_untouched(outputs, tmp_path):
     with pytest.raises(ValueError, match="占位符"):
         xliff_io.export_file(job_id, str(out), write_targets=True)
     assert out.read_bytes() == b"existing"
+
+
+FIXTURE20 = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "xliff20"
+
+
+def test_xliff20_fixture_public_noop_export_and_reopen(outputs, tmp_path):
+    """The checked-in 2.0 fixture also flows through the public task route."""
+    source = (FIXTURE20 / "mixed-inline-notes.xliff").read_bytes()
+    src_path = tmp_path / "mixed-inline-notes.xlf"
+    src_path.write_bytes(source)
+
+    imported = xliff_io.import_file(str(src_path))
+    assert imported["created"] is True
+    assert imported["dialect"] == "xliff20"
+    assert imported["roundtrip"] is True
+    job_id = imported["job_id"]
+    state = core.load_job_state(job_id)
+    assert len(state["pairs"]) == 9
+    assert state["pairs"][0]["readonly"] is True
+    assert state["pairs"][7]["readonly"] is True
+
+    no_write = tmp_path / "no-write.xlf"
+    assert core.export_xliff_task(job_id, no_write)["changed_count"] == 0
+    assert no_write.read_bytes() == source
+    assert xliff_io.import_file(str(no_write))["created"] is False
+
+    noop_write = tmp_path / "noop-write.xlf"
+    result = core.export_xliff_task(job_id, noop_write, write_targets=True)
+    assert result["changed_count"] == 0
+    assert result["verification"]["ok"] is True
+    assert result["verification"]["unexpected"] == []
+    reopened = xliff_io.import_file(str(noop_write))
+    assert [pair["xliff_instance_id"] for pair in
+            core.load_job_state(reopened["job_id"])["pairs"]] == \
+        [pair["xliff_instance_id"] for pair in state["pairs"]]
+
+
+def test_xliff20_fixture_unsafe_node_is_refused_through_public_import(
+    outputs, tmp_path,
+):
+    source = (FIXTURE20 / "reject-unknown-namespace.xliff").read_bytes()
+    src_path = tmp_path / "unsafe.xlf"
+    src_path.write_bytes(source)
+    with pytest.raises(ValueError) as excinfo:
+        xliff_io.import_file(str(src_path))
+    text = str(excinfo.value)
+    assert "未知命名空间" in text and "第 6 行" in text
+    # Refusal happens before a task directory is created.
+    assert not (tmp_path / "outputs").exists()
+
+
+def test_xliff20_cannot_disable_safe_roundtrip(outputs, tmp_path):
+    src_path = tmp_path / "mixed.xlf"
+    src_path.write_bytes((FIXTURE20 / "mixed-inline-notes.xliff").read_bytes())
+    with pytest.raises(ValueError, match="只支持安全往返"):
+        xliff_io.import_file(str(src_path), roundtrip=False)
 
 
 @pytest.mark.parametrize(

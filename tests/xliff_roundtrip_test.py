@@ -8,6 +8,7 @@ locked 段保护、确定性 Tag QA、1000 TU 性能。
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -558,6 +559,135 @@ def test_xliff_20_edit_refuses_unmapped_sub_state():
     edited["target"] = "乙"
     with pytest.raises(XliffStructureError, match="未映射状态属性"):
         write_roundtrip_xliff(source, [edited])
+
+
+FIXTURE20 = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "xliff20"
+
+
+def _fixture20(name: str) -> bytes:
+    return (FIXTURE20 / name).read_bytes()
+
+
+def test_xliff_20_fixture_noop_roundtrip_has_empty_structural_diff():
+    """合成夹具：inline、notes、未知命名空间、skeleton、originalData 全部原样。"""
+    source = _fixture20("mixed-inline-notes.xliff")
+    units, manifest = extract_xliff_units(source)
+    assert manifest["xliff_version"] == "2.0"
+    assert manifest["source_language"] == "en"
+    assert manifest["target_language"] == "zh-CN"
+    assert manifest["file_count"] == 2
+    assert [unit.instance_id for unit in units] == [
+        "chapter-one::locked-by-unit#s1",
+        "chapter-one::mixed#s1",
+        "chapter-one::mixed#s2",
+        "chapter-one::mixed#s3",
+        "chapter-one::mixed#s4",
+        "chapter-one::mixed#s5",
+        "chapter-one::mixed#s6",
+        "chapter-two::grouped#s1",
+        "chapter-two::plain#s1",
+    ]
+    assert [unit.locked for unit in units] == [
+        True, False, False, False, False, False, False, True, False,
+    ]
+    assert units[4].notes == ["unit note"]
+    assert units[5].notes == ["unit note", "segment note"]  # 段注释只属于本段
+    assert units[6].notes == ["unit note"]
+    assert units[2].source == "Second ⟦1⟧bold⟦/1⟧."  # pc 容器
+    assert units[3].source == "A ⟦1⟧middle⟦/1⟧ B."  # sc/ec 按 startRef
+    assert units[4].source == "A ⟦1⟧span⟦/1⟧ B."  # sm/em 按 startRef
+    assert any("originalData" in item for item in manifest["preserved"])
+    assert any("skeleton" in item for item in manifest["preserved"])
+
+    output, report = write_roundtrip_xliff(source, [unit.to_dict() for unit in units])
+    assert report["modified_units"] == 0
+    assert report["locked_units"] == 2
+    assert structural_diff(source, output) == []
+    text = output.decode("utf-8")
+    for preserved in (
+        "file-level note", "unit note", "segment note",
+        "skeleton payload", "original data payload",
+        '<ext:marker flag="1">payload</ext:marker>',
+    ):
+        assert preserved in text
+
+
+def test_xliff_20_fixture_modified_roundtrip_is_whitelist_only_and_reimports():
+    source = _fixture20("mixed-inline-notes.xliff")
+    units, _manifest = extract_xliff_units(source)
+    modified = [unit.to_dict() for unit in units]
+    modified[1]["target"] = "访问 ⟦1⟧ 现在改。"
+    modified[2]["target"] = "第二 ⟦1⟧加粗⟦/1⟧。"
+    modified[3]["target"] = "A ⟦1⟧中间⟦/1⟧ B。"
+    modified[3]["state"] = dict(modified[3]["state"], promote_reviewed=True)
+    modified[4]["target"] = "A ⟦1⟧跨⟦/1⟧ B。"
+    modified[5]["target"] = "外来 ⟦1⟧ 内联改。"
+    output, report = write_roundtrip_xliff(source, modified)
+    assert report["modified_units"] == 5
+    assert report["promoted_review_units"] == 1
+    verification = verify_roundtrip_xliff(source, output)
+    assert verification["ok"], verification["unexpected"]
+    assert verification["whitelisted"]
+    for diff in verification["whitelisted"]:
+        assert diff["inside_target"] is True
+
+    text = output.decode("utf-8")
+    assert "<target>不要动</target>" in text  # unit 锁定段不写
+    assert "file-level note" in text and "original data payload" in text
+
+    reimported, manifest = extract_xliff_units(output)
+    assert [unit.instance_id for unit in reimported] == \
+        [unit.instance_id for unit in units]
+    assert [unit.target for unit in reimported] == [
+        "不要动", "访问 ⟦1⟧ 现在改。", "第二 ⟦1⟧加粗⟦/1⟧。",
+        "A ⟦1⟧中间⟦/1⟧ B。", "A ⟦1⟧跨⟦/1⟧ B。", "外来 ⟦1⟧ 内联改。",
+        "已是最终。", "组锁定", "另一个文件。",
+    ]
+    assert [unit.reviewed for unit in reimported] == [
+        False, False, False, True, False, False, True, False, False,
+    ]
+    assert reimported[0].locked is True and reimported[7].locked is True
+    assert reimported[4].notes == ["unit note"]
+    assert reimported[5].notes == ["unit note", "segment note"]
+    assert reimported[6].notes == ["unit note"]
+
+
+@pytest.mark.parametrize(
+    "name,message,line",
+    [
+        ("reject-unknown-namespace.xliff", "未知命名空间", 6),
+        ("reject-corrupt-xml.xliff", "解析失败", 7),
+        ("reject-missing-source.xliff", "缺少 <source>", 6),
+        ("reject-unknown-state.xliff", "state='custom'", 6),
+        ("reject-missing-srclang.xliff", "缺少 srcLang", 3),
+    ],
+)
+def test_xliff_20_fixture_unsafe_nodes_are_refused_with_reason_and_line(
+    name, message, line,
+):
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(_fixture20(name))
+    text = str(excinfo.value)
+    assert message in text
+    assert f"第 {line} 行" in text, text
+
+
+def test_xliff_20_fixture_corrupt_xml_reports_the_parse_line():
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(_fixture20("reject-corrupt-xml.xliff"))
+    assert "解析失败" in str(excinfo.value)
+
+
+def test_xliff_20_missing_srclang_cannot_become_a_task_language():
+    """2.0 根缺 srcLang 时拒绝，避免导入空语言任务。"""
+    with pytest.raises(XliffStructureError, match="srcLang"):
+        extract_xliff_units(_fixture20("reject-missing-srclang.xliff"))
+
+
+def test_xliff_20_fixture_is_not_silently_mistaken_for_12():
+    units, manifest = extract_xliff_units(_fixture20("mixed-inline-notes.xliff"))
+    assert manifest["xliff_version"] == "2.0"
+    assert all(unit.source_anchor["kind"] == "segment" for unit in units)
 
 
 

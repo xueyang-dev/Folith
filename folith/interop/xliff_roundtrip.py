@@ -960,7 +960,16 @@ def _iter_units_20(container: LET._Element) -> List[LET._Element]:
 
 
 def _languages_20(root: LET._Element, files: List[LET._Element]) -> Tuple[str, str]:
-    """Read one unambiguous 2.0 language pair from xliff/file overrides."""
+    """Read one unambiguous 2.0 language pair from xliff/file overrides.
+
+    XLIFF 2.0 requires ``srcLang`` on the root element; a file may override it.
+    One task can only carry one source language, so conflicting overrides are
+    refused instead of silently picking one.  ``trgLang`` is optional.
+    """
+    if not str(root.get("srcLang") or "").strip():
+        raise XliffStructureError(
+            f"XLIFF 2.0 根 <xliff> 缺少 srcLang 属性（第 {root.sourceline} 行）；"
+            "没有源语言无法安全导入。")
     values: Dict[str, List[str]] = {"srcLang": [], "trgLang": []}
     for element in [root, *files]:
         for key in values:
@@ -970,7 +979,9 @@ def _languages_20(root: LET._Element, files: List[LET._Element]) -> Tuple[str, s
         known = {value.casefold() for value in languages if value}
         if len(known) > 1:
             raise XliffStructureError(
-                f"XLIFF 2.0 的 {key} 在 <xliff>/<file> 间不一致，无法确定任务语言。")
+                f"XLIFF 2.0 的 {key} 在 <xliff>/<file> 间不一致"
+                f"（{', '.join(sorted(known))}，第 {root.sourceline} 行起）；"
+                "无法确定任务语言。")
         result[key] = next((value for value in languages if value), "")
     return result["srcLang"], result["trgLang"]
 
@@ -1051,7 +1062,7 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
     where = f"{container_path}，unit '{unit_id}'"
     translate_no = inherited_locked or \
         str(unit_elem.get("translate") or "yes").lower() == "no"
-    notes: List[str] = []
+    unit_notes: List[str] = []
     segments: List[LET._Element] = []
     for child in unit_elem:
         if _is_comment(child) or _is_pi(child):
@@ -1066,7 +1077,7 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
         if local == "segment":
             segments.append(child)
         elif local == "notes":
-            notes.extend(_collect_notes_20(child))
+            unit_notes.extend(_collect_notes_20(child))
             preserved.append(f"{where} 的 <notes> 原样保留")
         elif local == "originalData":
             preserved.append(f"{where} 的 <originalData> 原样保留")
@@ -1081,6 +1092,8 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
     for seg_ordinal, seg in enumerate(segments, start=1):
         seg_id = str(seg.get("id") or "").strip() or f"s{seg_ordinal}"
         seg_where = f"{where}，segment '{seg_id}'"
+        # Unit notes apply to every segment; a segment note stays on its segment.
+        notes = list(unit_notes)
         source_elem = None
         target_elem = None
         for child in seg:
@@ -1114,8 +1127,9 @@ def _extract_unit_20(unit_elem: LET._Element, container_path: str,
         raw_state = str(seg.get("state") or "")
         if raw_state and raw_state not in _STATES_20:
             raise XliffStructureError(
-                f"{seg_where} 的 state='{raw_state}' 不在可映射范围"
-                f"（{', '.join(sorted(_STATES_20))}）；无法证明状态写回安全，已显式拒绝。")
+                f"{seg_where} 的 state='{raw_state}'（第 {seg.sourceline} 行）"
+                f"不在可映射范围（{', '.join(sorted(_STATES_20))}）；"
+                "无法证明状态写回安全，已显式拒绝。")
         seg_text, seg_tags, _anchors_20 = _content_items(
             source_elem, NS20, f"{seg_where} 的 source", preserved)
         seg_target = ""
