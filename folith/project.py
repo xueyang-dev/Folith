@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from . import models
+from . import project_style as _style_guide
 from . import translation_memory as _tm_scope
 from .translation_core import memory as _core_memory
 
@@ -245,6 +246,7 @@ def empty_project(project_id: str, name: str, *,
         "term_origins": {},
         "glossary_versions": [],
         "style_rules": [],
+        "style_guide": _style_guide.empty_style_guide(),
         "human_decisions": [],
         "promotion_log": [],
         # 导入时发现的冲突：不是报告里的临时信息，而是**待人工决定**的持久条目。
@@ -453,6 +455,8 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
         })
     project["glossary_versions"] = versions
     project["style_rules"] = _confirmed_style_rules(raw.get("style_rules") or [])
+    project["style_guide"] = _style_guide.normalize_style_guide(
+        raw.get("style_guide") or {})
     project["human_decisions"] = _human_records(raw.get("human_decisions") or [])
     project["promotion_log"] = [
         dict(item) for item in raw.get("promotion_log") or []
@@ -866,7 +870,11 @@ def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
         str(rule.get("rule") or rule.get("text") or "").strip()
         for rule in project["style_rules"][:max(0, style_limit)]
         if str(rule.get("rule") or rule.get("text") or "").strip())
+    guide_text = _style_guide.prompt_block(project.get("style_guide"))
+    if guide_text:
+        rules = f"{guide_text}\n{rules}".strip()
     return {"glossary": entries, "style_rules": rules,
+            "style_guide": dict(project["style_guide"]),
             "glossary_version": (latest_glossary_version(project) or {}).get("version"),
             "glossary_hash": (latest_glossary_version(project) or {}).get(
                 "glossary_hash", "")}
