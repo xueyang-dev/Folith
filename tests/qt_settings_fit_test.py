@@ -1,4 +1,4 @@
-"""#517：设置窗口适配屏幕、固定操作、模型页紧凑折叠。
+"""#517：设置窗口适配屏幕、固定操作、模型页独立滚动。
 
 这些用例钉住的是几何与结构，不是像素：任何把操作按钮放回滚动区、让窗口往下
 长出屏幕、或者把十条连接全摊开的改动都会在这里变红。
@@ -88,8 +88,8 @@ def test_first_show_centres_a_window_opened_below_the_screen(app, monkeypatch):
         dialog.close()
 
 
-def test_height_change_keeps_the_top_edge_when_the_screen_fits(app, monkeypatch):
-    """#533 返修：切到更高的页时窗口顶边不动，只有底边往下长。"""
+def test_page_change_keeps_window_geometry_when_the_screen_fits(app, monkeypatch):
+    """#533 返修：切到更高的页时窗口顶边不动，底边也不动。"""
     dialog = _dialog(connections=0)
     monkeypatch.setattr(dialog, "screen", lambda: _FakeScreen(AREA))
     try:
@@ -107,7 +107,7 @@ def test_height_change_keeps_the_top_edge_when_the_screen_fits(app, monkeypatch)
         library.refresh()
         dialog.show_page("models")
         app.processEvents()
-        assert dialog.height() > height_before, (height_before, dialog.height())
+        assert dialog.height() == height_before, (height_before, dialog.height())
         assert dialog.frameGeometry().top() == top_before
         assert AREA.contains(dialog.frameGeometry())
     finally:
@@ -141,13 +141,14 @@ def _connection_rows(library):
             if label.property("textRole") == "name"]
 
 
-def test_long_connection_list_collapses_and_expands(app):
+def test_long_connection_list_scrolls_in_place(app):
     dialog = _dialog(connections=10)
     try:
         library = dialog.connection_library
-        assert len(_connection_rows(library)) == library.COLLAPSE_AFTER
-        assert library.show_all_button.text() == "显示全部 (10)"
-        library.show_all_button.click()
+        dialog.show_page("models")
+        dialog.show()
+        app.processEvents()
+        assert library.list_scroll.verticalScrollBar().maximum() > 0
         assert len(_connection_rows(library)) == 10
         assert not [button for button in library.list_group.findChildren(QPushButton)
                     if button.text().startswith("显示全部")]

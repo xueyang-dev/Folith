@@ -420,3 +420,26 @@ def test_record_refuses_verified_safe_without_producing_evidence(qapp):
     with pytest.raises(ValueError):
         ft.record(state, finding, disposition=ft.VERIFIED_SAFE, actor_type="rule",
                   evidence=[{"kind": ft.STRUCTURAL_REPAIR, "ref": "c", "detail": "d"}])
+
+
+def test_blocking_item_prefers_edit_and_keeps_last_record_accessible(qapp):
+    panel = rp.ReviewPanel()
+    item = _finding("f", severity="blocking", group="pending", target="漂移")
+    panel.apply(_view(queue_items=[item], group_counts={"must": 1}))
+    assert panel.edit_button.property("kind") == "primary"
+    assert panel.confirm_button.property("kind") != "primary"
+    assert "不会修改译文" in panel.hint.text()
+    assert panel._hint_cells["review_apply"].isHidden()
+    panel.apply(_view(handled_items=[dict(item, handled=True, decision_label="已解决")],
+                      group_counts={"reference": 1}))
+    assert panel.selected_item()["id"] == "f"
+    assert panel.edit_button.isVisibleTo(panel)
+    assert "已解决" in panel.evidence_body.toPlainText()
+    assert panel.item_chip.text() == "已处理"
+    assert panel.confirm_button.isHidden()
+    assert panel._hint_cells["review_confirm"].isHidden()
+    requests = []
+    panel.reviewRequested.connect(requests.append)
+    panel.review_button.click()
+    assert requests == [[0]]
+    panel.close()
