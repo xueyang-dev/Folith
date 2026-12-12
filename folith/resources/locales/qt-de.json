@@ -3017,5 +3017,19 @@
   "；收进 {v0} 条术语": "; {v0} Begriffe aufgenommen",
   "；该段审校状态已刷新": "; Überprüfungsstatus des Segments aktualisiert",
   "；还需处理：{v0}": "; noch zu bearbeiten: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} blockierende(r) Punkt(e): {v1}"
+  "；阻断 {v0} 项：{v1}": "; {v0} blockierende(r) Punkt(e): {v1}",
+  "审校风险提示：{v0} 段带有风险信号": "Prüfrisiko: {v0} Segment(e) mit Risikosignal",
+  "「{v0}」触发审校风险（权重 {v1}）": "„{v0}“ löste Prüfrisiko aus (Gewicht {v1})",
+  "风险原因": "Risikogründe",
+  "另有 {v0} 段": "{v0} weitere Segmente",
+  "确定性检查：存在阻断问题": "Deterministische Prüfung: blockierendes Problem",
+  "确定性检查：存在可修正问题": "Deterministische Prüfung: behebbares Problem",
+  "术语违例": "Terminologieverstoß",
+  "实体冲突": "Entitätskonflikt",
+  "翻译记忆：上下文冲突": "Translation Memory: Kontextkonflikt",
+  "翻译记忆：模糊匹配": "Translation Memory: unscharfe Übereinstimmung",
+  "质量评估分偏低": "Niedriger Qualitätsbewertungswert",
+  "审校模型提出问题": "Prüfmodell meldet ein Problem",
+  "原文质量标记": "Markierung der Quellqualität",
+  "文本难度偏高": "Hohe Textschwierigkeit"
 }

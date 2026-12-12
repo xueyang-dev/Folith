@@ -3016,5 +3016,19 @@
   "；收进 {v0} 条术语": "; {v0} terms added",
   "；该段审校状态已刷新": "; its review status was refreshed",
   "；还需处理：{v0}": "; still to fix: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}"
+  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}",
+  "审校风险提示：{v0} 段带有风险信号": "Review risk: {v0} segment(s) carry a risk signal",
+  "「{v0}」触发审校风险（权重 {v1}）": "“{v0}” raised review risk (weight {v1})",
+  "风险原因": "Risk reasons",
+  "另有 {v0} 段": "{v0} more segment(s)",
+  "确定性检查：存在阻断问题": "Deterministic check: blocking issue",
+  "确定性检查：存在可修正问题": "Deterministic check: fixable issue",
+  "术语违例": "Terminology violation",
+  "实体冲突": "Entity conflict",
+  "翻译记忆：上下文冲突": "Translation memory: context conflict",
+  "翻译记忆：模糊匹配": "Translation memory: fuzzy match",
+  "质量评估分偏低": "Low quality-estimation score",
+  "审校模型提出问题": "Reviewer model raised an issue",
+  "原文质量标记": "Source-quality flag",
+  "文本难度偏高": "High text difficulty"
 }

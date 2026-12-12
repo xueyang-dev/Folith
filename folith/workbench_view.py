@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from . import delivery, translation_evidence
 from . import finding_groups as _finding_groups
 from . import finding_triage as _finding_triage
+from . import segment_risk as _segment_risk
 
 
 #: 左栏三组（xueyang-dev/Folith#102）：必须处理 / 建议 / 已处理 · 仅供参考。
@@ -996,6 +997,17 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         exceptions=_finding_groups.normalize_exceptions(
             state.get(_finding_groups.EXCEPTIONS_KEY)))
         if _finding_groups.enabled(state) else [])
+    risk_report = _segment_risk.assess_segments(
+        state.get("pairs") or [],
+        findings=state.get("findings") or [],
+        glossary=state.get("glossary") or (),
+    )
+    risks_by_segment = risk_report.by_segment()
+    for item in items + handled:
+        segment_index = item.get("segment_index")
+        item_risk = risks_by_segment.get(segment_index)
+        if item_risk is not None:
+            item["risk"] = item_risk.to_dict()
     result: Dict[str, Any] = {
         "finding_groups": _finding_groups.group_summaries(groups),
         "readiness": {**readiness, "label": label, "detail": detail, "tone": tone},
@@ -1011,6 +1023,7 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         "delivery": _delivery_copy(readiness, counts),
         "nav": _nav_copy(readiness, counts),
         "risk_acceptance": _risk_acceptance(state, readiness),
+        "segment_risk": risk_report.to_dict(),
     }
     if _finding_triage.enabled(state):
         # 开关关闭时下面这些键**不存在**——投影与今天逐字段相等（golden 钉住）。
