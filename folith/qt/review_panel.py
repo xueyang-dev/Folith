@@ -30,6 +30,7 @@ from . import adapter
 from . import components
 from . import i18n
 from . import platform_ui
+from folith import review_queues
 from . import theme as theme_module
 from . import icons
 from . import pdf_panel as pdf_panel_module
@@ -39,6 +40,7 @@ from . import style as style_module
 from .followup_panel import IssueCard
 from .name_conflict import NameConflictWidget
 from .style import Card
+from folith import segment_risk as _segment_risk
 
 #: 左栏分组（xueyang-dev/Folith#102）：必须处理展开，其余默认收起。
 #: #289 新增「自动处理（审计）」组：只在 QA triage 开关打开且有项时出现，
@@ -212,6 +214,50 @@ def _coverage_texts(view: dict) -> tuple[str, str]:
     return label, detail
 
 
+def _risk_reason_line(reason: dict) -> str:
+    """Localized "signal (weight)" line from the stable risk code."""
+    code = str(reason.get("code") or "")
+    label = i18n.tr(_segment_risk.signal_label(code))
+    try:
+        weight = float(reason.get("weight") or 0.0)
+    except (TypeError, ValueError):
+        weight = 0.0
+    return i18n.tr("「{v0}」触发审校风险（权重 {v1}）",
+                   v0=label, v1=f"{weight:.2f}")
+
+
+def _risk_summary_text(view: dict) -> str:
+    """Top-N risk lines for the review page header; empty without a signal."""
+    flagged = list((view.get("segment_risk") or {}).get("flagged") or [])
+    if not flagged:
+        return ""
+    lines = [i18n.tr("审校风险提示：{v0} 段带有风险信号", v0=len(flagged))]
+    for item in flagged[:3]:
+        number = int(item.get("segment_index") or 0) + 1
+        reasons = _list_separator().join(
+            _risk_reason_line(reason)
+            for reason in list(item.get("reasons") or [])[:3])
+        lines.append(f"{i18n.tr('第 {v0} 段', v0=number)} · {reasons}")
+    if len(flagged) > 3:
+        lines.append(i18n.tr("另有 {v0} 段", v0=len(flagged) - 3))
+    return "\n".join(lines)
+
+
+def _risk_tooltip(view: dict) -> str:
+    flagged = list((view.get("segment_risk") or {}).get("flagged") or [])
+    if not flagged:
+        return ""
+    lines = []
+    for item in flagged[:20]:
+        number = int(item.get("segment_index") or 0) + 1
+        reasons = _list_separator().join(
+            _risk_reason_line(reason) for reason in item.get("reasons") or [])
+        lines.append(f"{i18n.tr('第 {v0} 段', v0=number)} · {reasons}")
+    if len(flagged) > 20:
+        lines.append(i18n.tr("另有 {v0} 段", v0=len(flagged) - 20))
+    return "\n".join(lines)
+
+
 def _localized_finding_copy(item: dict, key: str) -> str:
     """发现项里的一行文案，按当前界面语言取词。
 
@@ -379,6 +425,11 @@ class ReviewPanel(QWidget):
         self.detail = QLabel("")
         self.detail.setWordWrap(True)
         self.detail.setProperty("role", "muted")
+        self.risk_hint = QLabel("")
+        self.risk_hint.setObjectName("reviewRiskHint")
+        self.risk_hint.setWordWrap(True)
+        self.risk_hint.setProperty("role", "muted")
+        self.risk_hint.setVisible(False)
         self.review_all_button = button(i18n.tr('审校全部段落'), "shield-check")
         self.review_all_button.clicked.connect(self.reviewAllRequested.emit)
         self.concept_button = button(i18n.tr('概念决策'), "list")
@@ -432,6 +483,7 @@ class ReviewPanel(QWidget):
         controls_row.addLayout(text_column, 1)
         text_column.addWidget(self.headline)
         text_column.addWidget(self.detail)
+        text_column.addWidget(self.risk_hint)
         # 顶栏那排按钮改成可折行的 FlowRow：四颗按钮在长语言里横排会把这页的
         # 最小宽度撑到 1000+，窗口因此拒绝缩到 980 逻辑 px（S3-04）。折行后
         # 最小宽度只取决于最宽的那一颗，按钮文字仍然完整。
@@ -493,6 +545,33 @@ class ReviewPanel(QWidget):
                 lambda _checked=False, name=key: self._focus_group(name))
             chip_row.addWidget(chip)
             self._filter_chips[key] = chip
+        self._queue_filter = "all"
+        self.queue_filter = components.FilterChips([
+            ("all", i18n.tr("全部")),
+            (review_queues.MUST_REVIEW, i18n.tr("必审")),
+            (review_queues.SPOT_CHECK, i18n.tr("抽查")),
+            (review_queues.LOW_RISK, i18n.tr("低风险")),
+        ])
+        self.queue_filter.changed.connect(self._queue_filter_changed)
+        self.queue_filter.setAccessibleName(i18n.tr('审校队列筛选'))
+        self._queue_shortcuts: dict[str, QShortcut] = {}
+        for action, label in platform_ui.REVIEW_QUEUE_ACTIONS:
+            key = action.removeprefix("review_queue_")
+            key = "all" if key == "all" else (
+                review_queues.MUST_REVIEW if key == "must" else
+                review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
+            chip_button = self.queue_filter.button(key)
+            hint = platform_ui.shortcut_text(action)
+            if chip_button is not None:
+                chip_button.setAccessibleName(i18n.tr(label))
+                chip_button.setAccessibleDescription(
+                    i18n.tr('切换到{v0}队列', v0=i18n.tr(label)))
+                chip_button.setToolTip(
+                    i18n.tr('{v0}（{v1}）', v0=i18n.tr(label), v1=hint))
+            shortcut = QShortcut(platform_ui.shortcut(action), self)
+            shortcut.activated.connect(lambda k=key: self._select_queue(k))
+            self._queue_shortcuts[key] = shortcut
+        queue_layout.addWidget(self.queue_filter)
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
@@ -918,6 +997,11 @@ class ReviewPanel(QWidget):
         # 显示前过一遍 tr_dynamic，外语界面才不会露中文。
         self.headline.setText(i18n.tr_dynamic(headline))
         self.detail.setText(detail)
+        risk_text = _risk_summary_text(self._view)
+        self.risk_hint.setText(risk_text)
+        self.risk_hint.setToolTip(_risk_tooltip(self._view))
+        self.risk_hint.setAccessibleName(risk_text)
+        self.risk_hint.setVisible(bool(risk_text))
         counts = self._group_counts()
         self._sync_overview(counts)
         self._sync_filter_chips(counts)
@@ -937,6 +1021,7 @@ class ReviewPanel(QWidget):
                     # 数量很大时仍保持收起，避免一打开就构建几百张卡片。
                     self._expanded = {key: key == "auto" for key in GROUP_ORDER}
         self._rebuild_list()
+        self._sync_review_queues()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
 
@@ -1029,6 +1114,25 @@ class ReviewPanel(QWidget):
                 separator.setVisible(visible)
         cell.setVisible(visible)
 
+    def _sync_review_queues(self) -> None:
+        routes = self._view.get("review_queues") or {}
+        counts = routes.get("counts") or {}
+        for key, label in (("all", "全部"), (review_queues.MUST_REVIEW, "必审"),
+                           (review_queues.SPOT_CHECK, "抽查"),
+                           (review_queues.LOW_RISK, "低风险")):
+            button = self.queue_filter.button(key)
+            if button is not None:
+                button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
+
+    def _queue_filter_changed(self, key: str) -> None:
+        self._queue_filter = key or "all"
+        self._rebuild_list()
+
+    def _select_queue(self, key: str) -> None:
+        button = self.queue_filter.button(key)
+        if button is not None:
+            button.click()
+
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
         if group in GROUP_ORDER:
@@ -1050,13 +1154,19 @@ class ReviewPanel(QWidget):
 
     def _rebuild_list(self) -> None:
         wanted = self._selected_id
+        queue_filter = getattr(self, "_queue_filter", "all")
+        items = [item for item in self._items
+                 if queue_filter == "all"
+                 or item.get("review_queue") == queue_filter]
+        handled = [] if queue_filter != "all" else self._handled
+        audit = [] if queue_filter != "all" else self._auto
         buckets: dict[str, list[dict]] = {key: [] for key in GROUP_ORDER}
-        for item in self._items:
+        for item in items:
             buckets[self._group_of(item)].append(item)
-        for item in self._handled:
+        for item in handled:
             buckets["reference"].append(item)
         # #289: 审计组保持投影给出的顺序（按记录创建时间），不再按优先级重排。
-        buckets["auto"] = list(self._auto)
+        buckets["auto"] = list(audit)
         for key, rows in buckets.items():
             if key != "auto":
                 buckets[key] = self._sorted(rows)
@@ -1094,9 +1204,11 @@ class ReviewPanel(QWidget):
             self._reset_explanation()
         self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and self._auto))
+            self._expanded["auto"] and audit))
         self.empty_label.setText(
-            i18n.tr('展开分组查看其中的项目。')
+            i18n.tr('这一队没有项目。')
+            if queue_filter != "all"
+            else i18n.tr('展开分组查看其中的项目。')
             if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
@@ -1806,6 +1918,15 @@ class ReviewPanel(QWidget):
                 problem_parts.append(
                     f'<p style="font-size:12px;color:{muted};line-height:140%">'
                     f"<b>{_escape(i18n.tr(label))}{sep}</b>{_escape(value)}</p>")
+        item_risk = item.get("risk") or {}
+        risk_reasons = list(item_risk.get("reasons") or [])
+        if risk_reasons:
+            muted = style_module.html_color("text-secondary", over="bg-surface")
+            reason_lines = "<br/>".join(
+                _escape(_risk_reason_line(reason)) for reason in risk_reasons)
+            problem_parts.append(
+                f'<p style="font-size:12px;color:{muted};line-height:140%">'
+                f"<b>{_escape(i18n.tr('风险原因'))}{sep}</b>{reason_lines}</p>")
         # Keep the concise finding first, then prioritize bilingual reading;
         # the complete explanation remains available below it in the same view.
         summary = problem_parts[:1]

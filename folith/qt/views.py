@@ -2476,11 +2476,9 @@ class WorkbenchView(QWidget):
     setupTermbaseRemoveRequested = Signal()
     setupLiteratureAddRequested = Signal()
     setupLiteratureRemoveRequested = Signal()
-    # 审校页：人工处置（由窗口层调用适配器写状态）
     findingResolveRequested = Signal(list, str, str)    # finding_ids, action, note
     suggestionApplyRequested = Signal(dict, str)        # queue item, note
     sourceConfirmRequested = Signal(int, str)           # segment index, note
-    # #289: 审计列表的撤销（由窗口层调用适配器 → 既有核心函数；面板不写状态）
     reviewRevokeRequested = Signal(str)                 # triage record key
     reviewTriageToggleRequested = Signal(bool)          # 本任务的自动处理开关
     # 术语页（暂存修改 / 冻结 / 逐条修订）

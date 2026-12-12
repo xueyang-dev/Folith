@@ -36,6 +36,7 @@ from folith.desktop import exit_flow
 from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
+from folith import review_queues as _review_queues
 from folith import snapshots as _snapshots
 from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
@@ -2143,7 +2144,9 @@ def review_queue(job_id: str, state: dict | None = None) -> dict:
     state = state if state is not None else load_state(job_id)
     from folith.qt import _review_view
 
-    view = _review_view.review_workbench_view(source_review_projection(state), job_id)
+    projected = source_review_projection(state)
+    view = _review_view.review_workbench_view(projected, job_id)
+    _review_queues.attach(view, projected, job_id=job_id)
     # 名字译法不一的发现项在审校页上按「名字」处理（选一个统一 / 保持原样），
     # 选项数据与「检查与修复」抽屉同源。
     if any(item.get("entity_source") for item in view.get("queue_items") or []):
@@ -2157,14 +2160,7 @@ def review_queue(job_id: str, state: dict | None = None) -> dict:
 
 def resolve_findings(job_id: str, finding_ids: Sequence[str], action: str,
                      note: str = "") -> dict:
-    """人工处置发现项（确认问题存在 / 确认已解决 / 保留当前译文）。
-
-    核心的 ``mark_findings_resolved`` 会把 Translation Core 的发现项转成
-    HumanDecision，旧式发现项走 delivery.mark_findings——两种都在这一个入口里。
-
-    "确认问题存在"与"确认已解决"是两件事：前者只记录人的判断，发现项仍待处理、
-    仍挡住交付；后者才结束它。界面不能把它们合成一个含混的按钮。
-    """
+    """人工处置发现项：确认问题存在 / 确认已解决 / 保留当前译文。"""
     if action not in (RESOLVE_CONFIRMED, RESOLVE_PRESERVED, RESOLVE_CONFIRMED_OPEN):
         raise AdapterError(f"不支持的处置动作：{action}")
     ids = [str(item) for item in finding_ids if str(item or "").strip()]

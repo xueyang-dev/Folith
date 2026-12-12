@@ -73,6 +73,16 @@ REVIEW_ACTIONS = (
 )
 
 
+#: Review-queue filter actions (#474).  Binding and visible keycap hint read
+#: this one table, exactly like REVIEW_ACTIONS.
+REVIEW_QUEUE_ACTIONS = (
+    ("review_queue_all", "全部"),
+    ("review_queue_must", "必审"),
+    ("review_queue_spot", "抽查"),
+    ("review_queue_low", "低风险"),
+)
+
+
 _CUSTOM = {
     "settings": "Ctrl+,",  # Qt has no Preferences binding on some platforms.
     "home": "Ctrl+Shift+H",
@@ -98,6 +108,10 @@ _CUSTOM = {
     "review_confirm": "C",
     "review_keep": "K",
     "review_edit": "E",
+    "review_queue_all": "Ctrl+Shift+0",
+    "review_queue_must": "Ctrl+Shift+1",
+    "review_queue_spot": "Ctrl+Shift+2",
+    "review_queue_low": "Ctrl+Shift+3",
 }
 
 

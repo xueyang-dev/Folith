@@ -21,6 +21,7 @@ from defusedxml.ElementTree import fromstring as safe_xml_fromstring
 
 from . import delivery as _delivery
 from . import model_roles
+from . import review_queues
 from . import models
 from . import translation_target
 from .textual import language_tag
@@ -271,6 +272,7 @@ def build_delivery_manifest(
 
     counts = _delivery.unresolved_counts(state)
     readiness = translation_review_readiness(state)
+    review_routes = review_queues.summary(state, readiness, job_id=job_id)
     delivery_review = _delivery.delivery_review_required(state)
     delivery_status = state.get("delivery_status") or "draft"
     if delivery_review["required"] and delivery_status in ("approved", "final"):
@@ -320,6 +322,7 @@ def build_delivery_manifest(
             "skipped": int(readiness.get("skipped_count") or 0),
             "skipped_reasons": dict(readiness.get("skipped_reason_counts") or {}),
         },
+        "review_queues": dict(review_routes["counts"]),
         "unresolved_findings": [
             {
                 "finding_id": _delivery.finding_id(f),

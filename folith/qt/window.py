@@ -507,7 +507,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.revealLogRequested.connect(
             lambda job_id: self.reveal_path(adapter.technical_log_path(job_id)))
         self.workbench.findingResolveRequested.connect(self.resolve_findings)
-        # #289: 审计列表的撤销信号 → 适配器 → 既有核心函数。
         self.workbench.reviewRevokeRequested.connect(self.revoke_auto_handling)
         self.workbench.reviewTriageToggleRequested.connect(self.set_auto_handling)
         self.workbench.glossaryDraftRequested.connect(self.save_glossary_draft)
