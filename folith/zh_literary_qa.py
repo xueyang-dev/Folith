@@ -12,9 +12,12 @@ Rules implemented:
    ``Tidelines（潮线）——``) or leave an English heading untranslated with only
    added punctuation/dashes (e.g. ``Easy jets ——``).
 3. ``literary_english_gloss`` — extraneous English parenthetical glosses after
-   Chinese words/phrases in literary/narrative prose (including nested
-   parentheses), strictly gated on literary genre and exempted for source
-   parentheticals, acronyms, standard codes, units, and citations.
+   Chinese words/phrases in literary fiction (including nested parentheses),
+   strictly gated on literary genre and exempted for source parentheticals,
+   work titles, quoted originals, acronyms, standard codes, units, and
+   citations.  Memoir/essay/biography and other nonfiction genres suppress this
+   rule: there the glosses are reader-facing apparatus (names, works, the
+   author's own terms), not pollution (#849).
 4. ``zh_curly_single_quote`` — outer-level English curly single quote pairs
    ``‘...’`` (U+2018…U+2019) not nested inside ``“...”`` (or ``「...」``/``『...』``),
    while exempting legitimate nested single quotes and English apostrophes.
@@ -70,6 +73,15 @@ _NON_LITERARY_PROFILE_MARKERS = (
 _NON_LITERARY_STYLE_IDS = frozenset({
     "academic", "technical", "legal", "professional", "publicity",
 })
+#: Nonfiction genres where an English parenthetical is useful reader-facing
+#: apparatus (a first-occurrence name, a work's original title, a term the
+#: author is discussing), not translation pollution (#849).
+_NONFICTION_GLOSS_MARKERS = (
+    "回忆录", "自传", "传记", "纪实", "非虚构", "散文", "随笔", "游记",
+    "报告文学", "新闻特稿",
+    "memoir", "autobiography", "biography", "nonfiction", "non-fiction",
+    "essay", "travelogue", "reportage", "literary journalism",
+)
 
 
 def is_chinese_target(target_lang: str) -> bool:
@@ -152,6 +164,48 @@ def is_literary_context(
     if doc_verdict is not None:
         return doc_verdict
     return False
+
+
+def _profile_nonfiction_verdict(profile: Any) -> Optional[bool]:
+    """Classify a profile as nonfiction prose (memoir/essay/biography), if stated."""
+    if not isinstance(profile, dict) or not profile:
+        return None
+    if isinstance(profile.get("nonfiction"), bool):
+        return profile["nonfiction"]
+    primary = " ".join(
+        str(profile.get(key) or "").strip().casefold()
+        for key in ("genre", "style", "role")
+    )
+    if primary.strip() and any(
+            marker in primary for marker in _NONFICTION_GLOSS_MARKERS):
+        return True
+    domain = str(profile.get("domain") or "").strip().casefold()
+    if domain and any(
+            marker in domain for marker in ("非虚构", "nonfiction", "non-fiction")):
+        return True
+    return None
+
+
+def is_english_gloss_context(
+    document_profile: Optional[Dict[str, Any]] = None,
+    section_profile: Optional[Dict[str, Any]] = None,
+    *,
+    literary: Optional[bool] = None,
+) -> bool:
+    """Return True only for literary fiction, where an English gloss is pollution.
+
+    Nonfiction literary genres (memoir, essay, biography, travelogue, reportage)
+    keep English parentheticals for reader-facing names, work titles and the
+    author's own terms; they must not enter automatic repair (#849).
+    """
+    if not is_literary_context(
+            document_profile, section_profile, literary=literary):
+        return False
+    if _profile_nonfiction_verdict(section_profile):
+        return False
+    if _profile_nonfiction_verdict(document_profile):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -638,6 +692,22 @@ def check_untranslated_heading(
 # Rule 3: extraneous English parenthetical glosses in literary Chinese prose
 # ---------------------------------------------------------------------------
 
+def _is_quoted_original(text: str) -> bool:
+    """Return True when a parenthetical repeats the original in quotation marks."""
+    s = text.strip()
+    for opener, closer in (("“", "”"), ("‘", "’"), ('"', '"'), ("'", "'")):
+        if len(s) >= 2 and s.startswith(opener) and s.endswith(closer):
+            inner = s[len(opener):-len(closer)].strip()
+            if inner and _ascii_letter_count(inner) > 0:
+                return True
+    return False
+
+
+def _preceded_by_work_title(tgt: str, index: int) -> bool:
+    """Return True for ``《译名》（Original Title）`` style work-title glosses."""
+    return tgt[:index].rstrip().endswith(("》", "」", "』"))
+
+
 def _paren_depth_before(text: str, index: int) -> int:
     depth = 0
     for ch in text[:index]:
@@ -677,7 +747,8 @@ def check_literary_english_gloss(
     """Detect extraneous English parenthetical glosses in literary Chinese prose."""
     if not is_chinese_target(target_lang):
         return []
-    if not is_literary_context(document_profile, section_profile, literary=literary):
+    if not is_english_gloss_context(
+            document_profile, section_profile, literary=literary):
         return []
     src_s = str(src or "").strip()
     tgt_s = str(tgt or "").strip()
@@ -699,6 +770,13 @@ def check_literary_english_gloss(
         if preserve_re is not None and preserve_re.fullmatch(inner):
             continue
         if _is_exempt_english_token(inner):
+            continue
+
+        if _is_quoted_original(match.group("inner")):
+            # （“Original Title”） is a citation of the original wording.
+            continue
+        if _preceded_by_work_title(tgt_s, match.start()):
+            # 《译名》（Original Title） is standard bilingual work-title apparatus.
             continue
 
         tgt_depth = _paren_depth_before(tgt_s, match.start()) + 1

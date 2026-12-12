@@ -16,6 +16,8 @@ from folith.engine import quality_tuning as qt  # noqa: E402
 
 LITERARY_PROFILE = {"domain": "文学", "genre": "长篇小说"}
 MEMOIR_PROFILE = {"domain": "自然文学", "genre": "回忆录"}
+ESSAY_PROFILE = {"domain": "文学", "genre": "散文随笔"}
+BIOGRAPHY_PROFILE = {"domain": "文学", "genre": "人物传记"}
 ACADEMIC_PROFILE = {"domain": "计算机科学", "genre": "学术论文"}
 TECHNICAL_PROFILE = {"domain": "软件工程", "genre": "技术手册"}
 LEGAL_PROFILE = {"domain": "法学", "genre": "法律合同"}
@@ -249,9 +251,109 @@ def test_literary_english_gloss_supports_section_profile_and_explicit_flag():
         document_profile=LITERARY_PROFILE,
         section_profile={"style": "academic"},
     ) == []
-    # Memoir profile also counts as literary.
+    # Memoir/essay/biography are literary but nonfiction: explanatory glosses
+    # for names, works and the author's own terms are legitimate there (#849).
+    for profile in (MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE):
+        assert zqa.check_literary_english_gloss(
+            src, tgt, "简体中文", 0, document_profile=profile,
+        ) == []
+
+
+#: #849 review evidence: an offline replay of ``check_literary_english_gloss``
+#: over a real nonfiction manuscript (memoir/essay, 3,347 segments) reported
+#: these 15 parenthetical glosses, and a proofread revision kept every one of
+#: them: person names, work titles, theoretical terms and the author's own
+#: quoted wording are useful apparatus for nonfiction readers.  The rule must
+#: stay silent here instead of sending them to automatic repair.
+REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES = [
+    ('I thought of my father’s story when I watched the viral video of David Dao being dragged out of a crowded United Airlines plane by a security guard.',
+     '我看到戴维·陶（David Dao）被一名安保人员从拥挤的联合航空客机上拖下来的疯传视频时，想起了我父亲的这个故事。',
+     '（David Dao）'),
+    ('In the mid-aughts, there was even a short-lived movement called New Sincerity, where artists and writers thought that it would be a radical idea to feel.',
+     '在2000年代中期，甚至有过一场短命的“新真诚”（New Sincerity）运动，艺术家和作家认为，“去感受”会是一种激进的想法。',
+     '（New Sincerity）'),
+    ('Like a de Chirico painting, it was an austere open space, with no trees, interrupted only by the stark sundialed shadows cast by the handball board and tetherball poles, which I avoided because the taller kids whipped the untouchable balls high into the air.',
+     '它像一幅德·基里科（de Chirico）的画，是一片冷峻开阔的空地，没有树木，只有手球板和绳球杆投下的清晰如日晷的影子将其打破；我避开那块地方，因为高个子孩子会把碰不得的球高高抽到空中。',
+     '（de Chirico）'),
+    ('I wrote a companion poem to Coleridge’s “Kubla Khan” as a salesman’s pitch; wrote an epic narrative poem in my own invented pidgin.',
+     '我把柯勒律治《忽必烈汗》（“Kubla Khan”）的伴诗写成推销员的说辞；用我自创的皮钦语写了一首史诗叙事诗。',
+     '（“Kubla Khan”）'),
+    ('Eventually, she ran away, riding north atop a freight train nicknamed “the Beast,” so called because untold numbers of stowaways had been maimed or killed falling off it.',
+     '最终，她逃走了，坐在一列绰号“野兽”（the Beast）的货运列车顶上向北而去；它之所以得名，是因为不计其数的偷乘者从车上摔下，落得伤残或丧命。',
+     '（the Beast）'),
+    ('The local women at first feel out of place, overwhelmed by these cool queers whose idea of camp is avant-garde rather than old-school glamour, but then they grow to love Wildness.',
+     '当地女性起初觉得自己格格不入，被这些很酷的酷儿弄得不知所措——他们心目中的坎普（camp）是先锋的，而非老派魅力——但后来她们渐渐爱上了Wildness。',
+     '（camp）'),
+    ('In Cruising Utopia: The Then and There of Queer Futurity, José Esteban Muñoz wrote, “We must enact new and better pleasures, other ways of being in this world. Queerness is a longing that propels us onward, beyond romances of the negative and toiling in the present.”',
+     '在《巡游乌托邦：酷儿未来的此时此地》（Cruising Utopia: The Then and There of Queer Futurity）中，何塞·埃斯特班·穆尼奥斯写道：“我们必须创造新的、更好的愉悦，创造在这个世界上存在的其他方式。酷儿性是一种渴望，推动我们向前，超越对否定性的浪漫想象，也超越在当下的苦熬。”',
+     '（Cruising Utopia: The Then and There of Queer Futurity）'),
+    ('Art is to dream, however temporarily, of this not-yet.',
+     '艺术就是去梦想这个“尚未”（not-yet），哪怕只是暂时地。',
+     '（not-yet）'),
+    ('In his book White Flights, the writer Jess Row says that “America’s great and possibly catastrophic failure is its failure to imagine what it means to live together.”',
+     '作家杰斯·罗（Jess Row）在他的《白色航班》一书中说：“美国的一大失败，或许还是灾难性的失败，就是它未能想象共同生活意味着什么。”',
+     '（Jess Row）'),
+    ('As Helen and Erin were pontificating about Dasein, I thought, We have no clue what any of this means.',
+     '海伦和Erin高谈阔论着此在（Dasein），我心想：我们根本不知道这些到底是什么意思。',
+     '（Dasein）'),
+    ('The critic, schooled in the post-structural pieties of separating text from author, has been careful to emphasize that Dictee is a rejection of autobiography, a manuscript of missives washed up on the shore for her dissection.',
+     '这位批评家受过后结构主义把文本与作者分离的正统观念熏陶，一直小心翼翼地强调，《听写》（Dictee）是对自传的拒斥，是一叠被冲上岸供她解剖的书信手稿。',
+     '（Dictee）'),
+    ('This lack of coverage, I suspect, is because she was—as the police described her—“an Oriental Jane Doe.”',
+     '我猜想，缺乏报道是因为她——如警方所描述——是“一个东方无名女尸”（Oriental Jane Doe）。',
+     '（Oriental Jane Doe）'),
+    ('Specificity is the hallmark of good writing except when too much detail becomes lurid, gratuitous, and turns Cha, after years of dedicated labor by her critics and curators, back into “Oriental Jane Doe.”',
+     '具体性是优秀写作的标志，除非过多细节变得耸动骇人、毫无必要，并在她的批评者和策展人多年尽心竭力之后，又把Cha变回“东方无名女尸”（Oriental Jane Doe）。',
+     '（Oriental Jane Doe）'),
+    ('In the chapter “Melpomene/Tragedy,” Cha gives a dramatic account of the mass demonstration in April 1960 when South Koreans rose up against the authoritarian leader Syngman Rhee, who was appointed by the United States after Japan lost control over Korea.',
+     '在“Melpomene/Tragedy”一章中，Cha戏剧性地叙述了1960年4月的大规模示威，当时韩国人奋起反抗独裁领导人李承晚（Syngman Rhee）；日本失去对朝鲜的控制后，美国扶植了他。',
+     '（Syngman Rhee）'),
+    ('At my sister’s, when we were already drunk, they proposed a drinking game and I suggested we play “Never Have I Ever.”',
+     '在姐姐家，我们已经喝醉了，他们提议玩喝酒游戏，我便建议玩“我从未”（Never Have I Ever）。',
+     '（Never Have I Ever）'),
+]
+
+
+@pytest.mark.parametrize("src,tgt,would_be_span", REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES)
+def test_literary_english_gloss_silent_on_real_nonfiction_manuscript(src, tgt, would_be_span):
+    # The reviewed manuscript is memoir/essay nonfiction (#849).  Each example
+    # is a real gloss finding that the proofread revision deliberately kept.
+    assert would_be_span in tgt
+    for profile in (MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE):
+        assert zqa.check_literary_english_gloss(
+            src, tgt, "简体中文", 0, document_profile=profile,
+        ) == []
+
+
+def test_core_check_translation_batch_silent_on_real_nonfiction_manuscript():
+    sources = [src for src, _tgt, _span in REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES]
+    targets = [tgt for _src, tgt, _span in REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES]
+    findings = core.check_translation_batch(
+        sources, targets, [], "简体中文", document_profile=MEMOIR_PROFILE,
+    )
+    assert not any(
+        f.get("kind") == "literary_english_gloss" for f in findings)
+
+
+def test_literary_english_gloss_exempts_work_title_and_quoted_original_in_fiction():
+    # A Chinese title followed by the original title in parentheses is standard
+    # nonfiction/fiction apparatus, not an extraneous gloss.
+    assert zqa.check_literary_english_gloss(
+        "In Dictee, Cha rejects autobiography.",
+        "在《听写》（Dictee）中，车拒绝自传。",
+        "简体中文", 0, document_profile=LITERARY_PROFILE,
+    ) == []
+    # A parenthesized quotation of the original wording is a citation.
+    assert zqa.check_literary_english_gloss(
+        "He read “Kubla Khan” aloud.",
+        "他朗读了《忽必烈汗》（“Kubla Khan”）。",
+        "简体中文", 0, document_profile=LITERARY_PROFILE,
+    ) == []
+    # The #793 true positives remain actionable in fiction.
     assert len(zqa.check_literary_english_gloss(
-        src, tgt, "简体中文", 0, document_profile=MEMOIR_PROFILE,
+        "The Strip is another tideline.",
+        "条带区（Strip）是另一种潮线",
+        "简体中文", 0, document_profile=LITERARY_PROFILE,
     )) == 1
 
 
