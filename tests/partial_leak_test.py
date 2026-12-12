@@ -1,6 +1,8 @@
 """#572 D2/D3: partial line/sentence leaks inside a translated segment."""
 from __future__ import annotations
 
+import pytest
+
 import core
 from folith import review_gate
 from folith.partial_leak import findings_for_segment
@@ -251,3 +253,24 @@ def test_model_name_does_not_hide_the_following_untranslated_clause():
         findings = _partial(_find(source, target))
         assert findings, (source, target)
         assert findings[0]["severity"] == "actionable"
+
+
+# ---------------------------------------------------------------------------
+# Known limitation (Q-15): Title Case ordinary titles are indistinguishable
+# from proper names without a glossary/entity table, so partial_leak currently
+# does not report them.  strict=True so fixing it later turns into an XPASS
+# failure and forces this limitation note/test to be removed consciously.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Title Case ordinary title is treated as a proper name; needs glossary/entity evidence (known limitation, Q-15)")
+@pytest.mark.parametrize("title", (
+    "The Grand Design",
+    "The Budget Review",
+    "The Committee Approved",
+))
+def test_title_case_ordinary_titles_are_a_known_partial_leak_limitation(title):
+    source = f"The team said {title}."
+    target = f"团队说 {title}."
+    assert _partial(_find(source, target))
