@@ -1321,7 +1321,7 @@ def exclude_translation_scope(job_id, keys, *, actor="user"):
         job_id, state, remaining_indexes, reason, actor=actor,
         action="scope_exclude")
     _recheck_delivery_invariants_for_segments(
-        state, remaining_indexes, actor=actor)
+        state, remaining_indexes, actor=actor, job_id=job_id)
     _c._append_runtime_technical_log(
         job_id, f"translation scope: excluded {len(records)} segment(s) "
         f"by scope ({labels[:80]}), "
@@ -1462,7 +1462,7 @@ def restore_translation_scope(job_id, excluded_ids, *, actor="user"):
         job_id, state, list(range(len(pairs))), reason, actor=actor,
         action="scope_include")
     _recheck_delivery_invariants_for_segments(
-        state, list(range(len(pairs))), actor=actor)
+        state, list(range(len(pairs))), actor=actor, job_id=job_id)
     _c._append_runtime_technical_log(
         job_id, f"translation scope: restored {len(restored)} excluded "
         f"segment(s), {len(pairs) or len(paras)} segment(s) now in scope")
@@ -1930,7 +1930,8 @@ def translation_visible_indexes(state, search="", status_filter="全部",
     return visible
 
 
-def _recheck_delivery_invariants_for_segments(state, indexes, *, actor="user"):
+def _recheck_delivery_invariants_for_segments(state, indexes, *, actor="user",
+                                              job_id=None):
     """Refresh deterministic target blockers after a working-text edit.
 
     A target invariant describes the text that existed when it was recorded.
@@ -1950,7 +1951,7 @@ def _recheck_delivery_invariants_for_segments(state, indexes, *, actor="user"):
     from folith import incremental_delivery as _incremental
 
     report = _incremental.validate_delivery_translation_state_incremental(
-        state, indexes)
+        state, indexes, job_id=job_id)
     _c._record_delivery_validation_findings(state, report, actor=actor)
     state["delivery_status"] = _delivery.compute_delivery_status(state)
     return report
@@ -2392,7 +2393,7 @@ def mutate_translation_segments(
         job_id, state, trust_indexes, reason, actor=actor,
         action=f"segment_{operation}")
     _recheck_delivery_invariants_for_segments(
-        state, all_new_indexes, actor=actor)
+        state, all_new_indexes, actor=actor, job_id=job_id)
     _c.save_job_state(job_id, state)
     return state
 
@@ -2542,7 +2543,8 @@ def undo_translation_segment_structure(job_id, *, actor="user"):
         job_id, state, all_indexes,
         "撤销了最近一次段落结构操作；恢复的译文需要重新审校",
         actor=actor, action="segment_undo")
-    _recheck_delivery_invariants_for_segments(state, all_indexes, actor=actor)
+    _recheck_delivery_invariants_for_segments(
+        state, all_indexes, actor=actor, job_id=job_id)
     _c.save_job_state(job_id, state)
     return state
 

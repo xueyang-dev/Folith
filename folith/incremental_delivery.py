@@ -2,29 +2,43 @@
 
 A human rewrite changes one target string, but the delivery gate used to
 re-run deterministic QA for every segment and then reconcile the whole
-findings list.  This module keeps a per-segment result cache in state and only
+findings list.  This module keeps a per-segment result cache and only
 revalidates segments whose ``(source, target, target_is_json)`` signature
 changed.  Document-level dependencies are handled explicitly:
 
-* glossary / target language / source links change → full validation;
-* pair count changes → full validation (indices may have shifted);
-* source text or scan metadata changes → re-audit source quality;
+* glossary / target language / source links / document profile change → full;
+* pair count changes → full (indices may have shifted);
+* source text, scan/cleanup metadata, document-IR geometry or source-quality
+  confirmations change → re-audit source quality;
 * an edit that touches a segment recorded by an entity, or a registry/decision
   change, → recompute entity consistency;
 * the final delivery path still calls the full validator.
 
-The public entry point returns exactly the report shape of
-:func:`folith.engine.delivery_state.validate_delivery_translation_state`; the
-equivalence tests compare it to the full result after random edits.
+The cache is **not** stored in state.json.  State keeps only a small reference
+(``version``/``ref``/``fingerprint``/``size``); the payload lives in a
+same-directory sidecar written atomically, or in memory when no job directory
+is available.  Task-list/state loading never reads the sidecar.  A missing,
+oversized, malformed or nested-corrupt payload is discarded and the full gate
+runs; cache use never raises into the save path.
 """
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import os
+import tempfile
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 CACHE_KEY = "delivery_validation_cache"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
+CACHE_FILENAME = ".delivery-validation-cache.json"
+#: A 10k-segment cache measured 15.8 MB; 24 MiB leaves headroom while making
+#: 100k-segment books fall back to the full gate instead of carrying >100 MB.
+MAX_CACHE_BYTES = 24 * 1024 * 1024
+_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
+_MEMORY_CACHE_LIMIT = 32
 
 _LAST_RUN: Dict[str, Any] = {}
 
@@ -33,6 +47,10 @@ def last_run_stats() -> Dict[str, Any]:
     """Return counters from the most recent incremental validation."""
     return dict(_LAST_RUN)
 
+
+# ---------------------------------------------------------------------------
+# Signatures
+# ---------------------------------------------------------------------------
 
 def _sig(value: Any) -> str:
     text = "" if value is None else str(value)
@@ -76,9 +94,50 @@ def _source_links(state: Dict[str, Any]) -> Any:
     return (state.get("extraction_report") or {}).get("source_links") or None
 
 
+@lru_cache(maxsize=1)
+def _rules_fingerprint() -> str:
+    """Fingerprint the deterministic rule modules that produce cached results.
+
+    Includes the explicit source-quality version plus the bytes of the QA /
+    target / entity rule modules, so a code upgrade invalidates old caches even
+    if a maintainer forgets to bump :data:`CACHE_VERSION`.
+    """
+    modules = (
+        "folith.source_quality",
+        "folith.engine.source_quality",
+        "folith.engine.glossary_checks",
+        "folith.engine.quality_tuning",
+        "folith.translation_target",
+        "folith.entity_registry",
+        "folith.consistency",
+        "folith.zh_literary_qa",
+    )
+    parts = [f"cache={CACHE_VERSION}"]
+    try:
+        from folith import source_quality as _source_quality
+        parts.append(f"source-quality-version={_source_quality.VERSION}")
+    except Exception:  # pragma: no cover - defensive import fallback
+        parts.append("source-quality-version=unknown")
+    for name in modules:
+        digest = "missing"
+        try:
+            module = importlib.import_module(name)
+            path = getattr(module, "__file__", None)
+            if path and os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    digest = hashlib.blake2b(
+                        handle.read(), digest_size=8).hexdigest()
+        except Exception:  # pragma: no cover - frozen/partial installs
+            digest = "unreadable"
+        parts.append(f"{name}:{digest}")
+    return hashlib.blake2b(
+        "|".join(parts).encode("utf-8"), digest_size=16).hexdigest()
+
+
 def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return {
         "version": CACHE_VERSION,
+        "rules": _rules_fingerprint(),
         "target_lang": str(state.get("target_lang") or "简体中文"),
         "glossary": _glossary_signature(state),
         "source_links": _json_sig(_source_links(state)),
@@ -87,7 +146,12 @@ def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]
     }
 
 
+def _cache_fingerprint(context: Dict[str, Any]) -> str:
+    return _sig(json.dumps(context, ensure_ascii=False, sort_keys=True))
+
+
 def _source_quality_context(state: Dict[str, Any], pairs: Sequence[Any]) -> Dict[str, Any]:
+    extraction = state.get("extraction_report") or {}
     return {
         "filename": str(state.get("filename") or ""),
         "paras": _sequence_sig(state.get("paras") or []),
@@ -95,10 +159,17 @@ def _source_quality_context(state: Dict[str, Any], pairs: Sequence[Any]) -> Dict
         "source_paragraphs": _sequence_sig(state.get("source_paragraphs") or []),
         "source_cleanup": _json_sig(state.get("source_cleanup")),
         "segmentation": _json_sig(state.get("segmentation")),
-        "semantic_source": _json_sig(
-            (state.get("extraction_report") or {}).get("semantic_source")),
+        "semantic_source": _json_sig(extraction.get("semantic_source")),
+        # Admissions read block text/bbox and derive the body column from the
+        # whole IR; a geometry-only edit must re-audit even when text is same.
+        "document_ir": _json_sig(extraction.get("document_ir")),
         "confirmations": _json_sig(state.get("source_quality_confirmations")),
         "quality_bypass": bool(state.get("quality_bypass")),
+        "segment_source_spans": _json_sig(state.get("segment_source_spans")),
+        "pair_spans": _json_sig([
+            pair.get("source_spans") if isinstance(pair, dict) else None
+            for pair in pairs
+        ]),
         "uids": _sequence_sig(
             pair.get("segment_uid") if isinstance(pair, dict) else None
             for pair in pairs),
@@ -114,6 +185,10 @@ def _entity_context(state: Dict[str, Any]) -> Dict[str, Any]:
         "decisions": _json_sig(state.get("concept_decisions")),
     }
 
+
+# ---------------------------------------------------------------------------
+# Per-segment validation
+# ---------------------------------------------------------------------------
 
 def _segment_result(
     index: int,
@@ -184,12 +259,13 @@ def _build_full_cache(
             return None
         index = issue.get("segment_index")
         if not isinstance(index, int) or isinstance(index, bool):
-            # Document-level issues (pair count / missing source pages) are
-            # re-added by the final validator on every pass.
+            # Document-level issues are re-added by the final validator.
             continue
         issues_by_index.setdefault(index, []).append(issue)
     qa_by_index: Dict[int, List[Dict[str, Any]]] = {}
     for finding in report.get("qa_findings") or []:
+        if not isinstance(finding, dict):
+            return None
         index = finding.get("segment_index")
         if not isinstance(index, int) or isinstance(index, bool):
             return None
@@ -221,16 +297,174 @@ def _full_report(state: Dict[str, Any]) -> Dict[str, Any]:
     return delivery_state.validate_delivery_translation_state(state)
 
 
+# ---------------------------------------------------------------------------
+# Sidecar persistence (state keeps only a reference/fingerprint)
+# ---------------------------------------------------------------------------
+
+def cache_path(job_id: str):
+    """Return the sidecar path for *job_id* (used by the benchmark/tests)."""
+    from folith.engine._link import core as _c
+
+    return _c.job_dir(job_id) / CACHE_FILENAME
+
+
+def _drop_cache(state: Dict[str, Any], job_id: Optional[str]) -> None:
+    ref = state.pop(CACHE_KEY, None)
+    token = ref.get("ref") if isinstance(ref, dict) else None
+    if isinstance(token, str):
+        _MEMORY_CACHE.pop(token, None)
+    if job_id:
+        try:
+            cache_path(job_id).unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001 - job dir may be gone
+            pass
+
+
+def _read_cache_payload(state: Dict[str, Any], job_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    ref = state.get(CACHE_KEY)
+    if not isinstance(ref, dict) or "segments" in ref:
+        return None
+    if ref.get("version") != CACHE_VERSION:
+        return None
+    token = ref.get("ref")
+    if not isinstance(token, str) or not token:
+        return None
+    if job_id:
+        try:
+            path = cache_path(job_id)
+        except Exception:  # noqa: BLE001 - no job dir => no sidecar
+            return None
+        try:
+            if path.stat().st_size > MAX_CACHE_BYTES:
+                return None
+            raw = path.read_bytes()
+        except OSError:
+            return None
+        if len(raw) > MAX_CACHE_BYTES:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+    return _MEMORY_CACHE.get(token)
+
+
+def _write_cache(state: Dict[str, Any], cache: Dict[str, Any],
+                 job_id: Optional[str]) -> bool:
+    try:
+        payload = json.dumps(
+            cache, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        _drop_cache(state, job_id)
+        return False
+    if len(payload) > MAX_CACHE_BYTES:
+        _drop_cache(state, job_id)
+        return False
+    if job_id:
+        try:
+            path = cache_path(job_id)
+        except Exception:  # noqa: BLE001 - no job dir => no sidecar
+            _drop_cache(state, None)
+            return False
+        tmp = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                prefix=CACHE_FILENAME + ".", suffix=".tmp", dir=str(path.parent))
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+            os.replace(tmp, path)
+            tmp = None
+        except OSError:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            _drop_cache(state, job_id)
+            return False
+        token = CACHE_FILENAME
+    else:
+        token = "memory:" + hashlib.blake2b(
+            payload, digest_size=8).hexdigest()
+        _MEMORY_CACHE[token] = cache
+        while len(_MEMORY_CACHE) > _MEMORY_CACHE_LIMIT:
+            _MEMORY_CACHE.pop(next(iter(_MEMORY_CACHE)))
+    state[CACHE_KEY] = {
+        "version": CACHE_VERSION,
+        "ref": token,
+        "size": len(payload),
+        "fingerprint": _cache_fingerprint(cache["context"]),
+    }
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Deep shape validation: any malformed nesting discards the whole cache
+# ---------------------------------------------------------------------------
+
+def _all_dicts(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _valid_source_gate(gate: Any) -> bool:
+    if not isinstance(gate, dict):
+        return False
+    if not isinstance(gate.get("flags", []), list):
+        return False
+    if not _all_dicts(gate.get("flags", [])):
+        return False
+    clusters = gate.get("clusters", [])
+    if not isinstance(clusters, list) or not all(
+            isinstance(cluster, list) for cluster in clusters):
+        return False
+    return True
+
+
+def _cache_usable(
+    cache: Any,
+    context: Dict[str, Any],
+    pair_sigs: Sequence[Sequence[Any]],
+) -> bool:
+    if not isinstance(cache, dict):
+        return False
+    if cache.get("version") != CACHE_VERSION:
+        return False
+    if cache.get("context") != context:
+        return False
+    segments = cache.get("segments")
+    if not isinstance(segments, list) or len(segments) != len(pair_sigs):
+        return False
+    for index, row in enumerate(segments):
+        if not isinstance(row, dict):
+            return False
+        sig = row.get("sig")
+        if not isinstance(sig, list) or len(sig) != 3:
+            return False
+        if not isinstance(sig[0], str) or not isinstance(sig[1], str):
+            return False
+        if not isinstance(sig[2], bool):
+            return False
+        if not _all_dicts(row.get("issues")):
+            return False
+        if not _all_dicts(row.get("qa")):
+            return False
+    if not _valid_source_gate(cache.get("source_quality_gate")):
+        return False
+    if not isinstance(cache.get("source_context"), dict):
+        return False
+    if not isinstance(cache.get("entity_context"), dict):
+        return False
+    if not _all_dicts(cache.get("entity_findings")):
+        return False
+    return True
+
+
 def _entity_involvement(
     state: Dict[str, Any], changed_indexes: Iterable[int],
 ) -> bool:
-    """Whether a changed index can affect any entity-consistency finding.
-
-    ``consistency.current_occurrences`` only reads recorded indexes
-    (occurrences / observation segment_ids / first_seen_segment), or scans the
-    whole document for a record with no recorded index.  Therefore an edit
-    outside those indexes cannot change entity findings.
-    """
+    """Whether a changed index can affect any entity-consistency finding."""
     changed = {int(index) for index in changed_indexes}
     if not changed:
         return False
@@ -255,38 +489,20 @@ def _entity_involvement(
     return False
 
 
-def _cache_usable(
-    cache: Any,
-    context: Dict[str, Any],
-    pair_sigs: Sequence[Sequence[Any]],
-) -> bool:
-    if not isinstance(cache, dict):
-        return False
-    if cache.get("version") != CACHE_VERSION:
-        return False
-    if cache.get("context") != context:
-        return False
-    segments = cache.get("segments")
-    if not isinstance(segments, list) or len(segments) != len(pair_sigs):
-        return False
-    for index, row in enumerate(segments):
-        if not isinstance(row, dict):
-            return False
-        if not isinstance(row.get("issues"), list) or not isinstance(row.get("qa"), list):
-            return False
-        if not isinstance(row.get("sig"), list) or len(row["sig"]) != 3:
-            return False
-    return True
-
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 
 def validate_delivery_translation_state_incremental(
     state: Dict[str, Any], indexes: Optional[Iterable[int]] = None,
+    *, job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate after a working-text edit, reusing unchanged segment results.
 
     ``indexes`` documents which edits triggered the pass, but correctness does
-    not depend on it: every changed pair signature is revalidated.  A cache
-    that cannot be trusted falls back to the full gate.
+    not depend on it: every changed pair signature is revalidated.  A missing,
+    oversized, malformed or nested-corrupt cache is discarded and the full gate
+    runs; cache use never raises into the save path.
     """
     global _LAST_RUN
     from folith.engine import delivery_state
@@ -295,22 +511,30 @@ def validate_delivery_translation_state_incremental(
     pairs = state.get("pairs") or []
     pair_sigs = [_pair_signature(pair) for pair in pairs]
     context = _context_signature(state, pair_sigs)
-    cache = state.get(CACHE_KEY)
+    current_fingerprint = _cache_fingerprint(context)
 
+    ref = state.get(CACHE_KEY)
+    cache = None
+    if (isinstance(ref, dict) and ref.get("version") == CACHE_VERSION
+            and ref.get("fingerprint") == current_fingerprint
+            and "segments" not in ref):
+        try:
+            cache = _read_cache_payload(state, job_id)
+        except Exception:  # noqa: BLE001 - corrupted derived data falls back
+            cache = None
     if (not isinstance(cache, dict)
-            or cache.get("version") != CACHE_VERSION
-            or cache.get("context") != context
             or any(row[0] == "invalid" for row in pair_sigs)
-            or not _cache_usable(cache, context, pair_sigs)
-            or len(cache.get("segments") or []) != len(pairs)):
+            or not _cache_usable(cache, context, pair_sigs)):
+        _drop_cache(state, job_id)
         report = _full_report(state)
         built = _build_full_cache(state, pairs, pair_sigs, report)
         if built is not None:
-            state[CACHE_KEY] = built
+            _write_cache(state, built, job_id)
         _LAST_RUN = {
             "cache_hit": False, "full_fallback": True,
             "segments_revalidated": len(pairs), "segments_reused": 0,
             "entity_recomputed": True, "source_quality_recomputed": True,
+            "cache_bytes": int((state.get(CACHE_KEY) or {}).get("size") or 0),
         }
         return report
 
@@ -319,21 +543,6 @@ def validate_delivery_translation_state_incremental(
     for index, row in enumerate(previous):
         if row.get("sig") != pair_sigs[index]:
             changed.append(index)
-    if not changed:
-        # Nothing textual changed: reuse the whole cached report but still
-        # rebuild the final shape (cheap and keeps status/issues current).
-        _LAST_RUN = {
-            "cache_hit": True, "full_fallback": False,
-            "segments_revalidated": 0, "segments_reused": len(pairs),
-            "entity_recomputed": False, "source_quality_recomputed": False,
-        }
-        return delivery_state.validate_delivery_translation_state(
-            state,
-            pairs_report=_segments_report(previous, len(pairs)),
-            source_quality_gate=cache.get("source_quality_gate") or {},
-            entity_findings=cache.get("entity_findings") or [],
-        )
-
     glossary = state.get("glossary") or []
     target_lang = str(state.get("target_lang") or "简体中文")
     source_links = _source_links(state)
@@ -350,11 +559,8 @@ def validate_delivery_translation_state_incremental(
     source_quality_gate = cache.get("source_quality_gate") or {}
     source_quality_recomputed = source_context != cache.get("source_context")
     if source_quality_recomputed:
-        # Source text / scan metadata changed: the source audit is document-wide
-        # by nature.  This is the same call the full gate makes.
         from folith.engine._link import core as _c
         source_quality_gate = _c._audit_source_quality_for_state(state)
-        source_quality_recomputed = True
 
     entity_context = _entity_context(state)
     entity_findings = list(cache.get("entity_findings") or [])
@@ -373,7 +579,7 @@ def validate_delivery_translation_state_incremental(
         source_quality_gate=source_quality_gate,
         entity_findings=entity_findings,
     )
-    state[CACHE_KEY] = {
+    updated = {
         "version": CACHE_VERSION,
         "context": context,
         "segments": segments,
@@ -382,13 +588,27 @@ def validate_delivery_translation_state_incremental(
         "entity_context": entity_context,
         "entity_findings": entity_findings,
     }
-    _LAST_RUN = {
-        "cache_hit": True,
-        "full_fallback": False,
-        "segments_revalidated": len(changed),
-        "segments_reused": len(pairs) - len(changed),
-        "entity_recomputed": entity_recomputed,
-        "source_quality_recomputed": source_quality_recomputed,
-        "changed_indexes": changed,
-    }
+    if _write_cache(state, updated, job_id):
+        _LAST_RUN = {
+            "cache_hit": True,
+            "full_fallback": False,
+            "segments_revalidated": len(changed),
+            "segments_reused": len(pairs) - len(changed),
+            "entity_recomputed": entity_recomputed,
+            "source_quality_recomputed": source_quality_recomputed,
+            "changed_indexes": changed,
+            "cache_bytes": int((state.get(CACHE_KEY) or {}).get("size") or 0),
+        }
+    else:
+        _LAST_RUN = {
+            "cache_hit": True,
+            "full_fallback": False,
+            "segments_revalidated": len(changed),
+            "segments_reused": len(pairs) - len(changed),
+            "entity_recomputed": entity_recomputed,
+            "source_quality_recomputed": source_quality_recomputed,
+            "changed_indexes": changed,
+            "cache_bytes": 0,
+            "cache_dropped": True,
+        }
     return report

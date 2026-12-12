@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import random
 import sys
 from pathlib import Path
@@ -232,7 +233,8 @@ def test_save_translation_edit_uses_incremental_cache_and_keeps_gate_equivalent(
         job_id = "incremental-821"
         state = _state(40)
         core.save_job_state(job_id, state)
-        inc.validate_delivery_translation_state_incremental(state, [0])
+        inc.validate_delivery_translation_state_incremental(
+            state, [0], job_id=job_id)
         core._record_delivery_validation_findings(state, _full(state))
         core.save_job_state(job_id, state)
 
@@ -250,3 +252,185 @@ def test_save_translation_edit_uses_incremental_cache_and_keeps_gate_equivalent(
         assert "delivery_validation_cache" in edited
     finally:
         core.OUTPUT_DIR = old_output
+
+def _populate(state, job_id=None):
+    inc.validate_delivery_translation_state_incremental(
+        state, [0], job_id=job_id)
+
+
+def _sidecar(job_id):
+    return inc.cache_path(job_id)
+
+
+def _rewrite_sidecar(job_id, mutate):
+    path = _sidecar(job_id)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mutate(data)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_geometry_only_change_recomputes_source_quality(monkeypatch):
+    state = _state(20)
+    state["extraction_report"] = {
+        "document_ir": {"blocks": [{"block_id": "b1", "bbox": [0, 0, 10, 10]}]}}
+
+    def fake_audit(current):
+        bbox = (((current.get("extraction_report") or {}).get("document_ir") or {})
+                .get("blocks") or [{}])[0].get("bbox")
+        return {"version": 1, "status": "passed", "flags": [], "clusters": [],
+                "marker": json.dumps(bbox)}
+
+    monkeypatch.setattr(core, "_audit_source_quality_for_state", fake_audit)
+    _populate(state)
+    assert inc.last_run_stats()["full_fallback"] is True
+
+    state["extraction_report"]["document_ir"]["blocks"][0]["bbox"] = [0, 0, 20, 20]
+    report = inc.validate_delivery_translation_state_incremental(state, [])
+    stats = inc.last_run_stats()
+    assert stats["full_fallback"] is False
+    assert stats["source_quality_recomputed"] is True
+    assert report["source_quality_gate"]["marker"] == "[0, 0, 20, 20]"
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
+def test_nested_corrupt_sidecar_falls_back_without_raising(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "corrupt-821"
+
+    def corrupt_gate(data):
+        data["source_quality_gate"] = "broken"
+
+    def corrupt_qa(data):
+        data["segments"][1]["qa"].append(None)
+
+    def corrupt_issues(data):
+        data["segments"][1]["issues"].append(None)
+
+    def corrupt_entities(data):
+        data["entity_findings"] = "broken"
+
+    def corrupt_sig(data):
+        data["segments"][2]["sig"] = [1, 2, 3]
+
+    for number, mutate in enumerate((corrupt_gate, corrupt_qa, corrupt_issues,
+                                     corrupt_entities, corrupt_sig)):
+        job_id = f"corrupt-821-{number}"
+        state = _state(20)
+        core.save_job_state(job_id, state)
+        _populate(state, job_id=job_id)
+        assert _sidecar(job_id).is_file()
+        _rewrite_sidecar(job_id, mutate)
+        report = inc.validate_delivery_translation_state_incremental(
+            state, [], job_id=job_id)
+        assert inc.last_run_stats()["full_fallback"] is True
+        assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
+def test_missing_sidecar_falls_back_and_is_recreated(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "missing-821"
+    state = _state(20)
+    core.save_job_state(job_id, state)
+    _populate(state, job_id=job_id)
+    _sidecar(job_id).unlink()
+    report = inc.validate_delivery_translation_state_incremental(
+        state, [], job_id=job_id)
+    assert inc.last_run_stats()["full_fallback"] is True
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+    assert _sidecar(job_id).is_file()
+
+
+def test_task_load_does_not_read_the_sidecar(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "load-ref-821"
+    state = _state(20)
+    core.save_job_state(job_id, state)
+    _populate(state, job_id=job_id)
+    core.save_job_state(job_id, state)
+    _sidecar(job_id).unlink()
+    core._job_repo.invalidate_cache()
+    loaded = core.load_job_state(job_id)
+    assert inc.CACHE_KEY in loaded
+    assert "segments" not in loaded[inc.CACHE_KEY]
+
+
+def test_rule_fingerprint_change_invalidates_cache(monkeypatch):
+    state = _state(20)
+    monkeypatch.setattr(inc, "_rules_fingerprint", lambda: "rules-a")
+    _populate(state)
+    monkeypatch.setattr(inc, "_rules_fingerprint", lambda: "rules-b")
+    report = inc.validate_delivery_translation_state_incremental(state, [])
+    assert inc.last_run_stats()["full_fallback"] is True
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
+def test_glossary_locked_behavior_and_scope_changes_fall_back():
+    state = _state(20)
+    state["glossary"] = [{
+        "source": "river", "target": "河流", "preferred": "河流",
+        "behavior": "translate", "status": "locked", "scope": "document",
+    }]
+    _populate(state)
+    for key, value in (("status", "provisional"),
+                       ("behavior", "preserve"),
+                       ("scope", "global")):
+        state["glossary"][0][key] = value
+        report = inc.validate_delivery_translation_state_incremental(state, [])
+        assert inc.last_run_stats()["full_fallback"] is True
+        assert report == core.validate_delivery_translation_state(
+            copy.deepcopy(state))
+
+
+def test_source_links_and_target_is_json_changes_are_equivalent():
+    state = _state(20)
+    state["extraction_report"] = {"source_links": {"a": "https://a.example"}}
+    _populate(state)
+    state["extraction_report"]["source_links"]["a"] = "https://b.example"
+    report = inc.validate_delivery_translation_state_incremental(state, [])
+    assert inc.last_run_stats()["full_fallback"] is True
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+    state = _state(20)
+    _populate(state)
+    state["pairs"][3]["target_is_json"] = True
+    report = inc.validate_delivery_translation_state_incremental(state, [3])
+    assert inc.last_run_stats()["full_fallback"] is False
+    assert inc.last_run_stats()["segments_revalidated"] == 1
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
+def test_paragraph_reorder_is_equivalent():
+    state = _state(20)
+    _populate(state)
+    state["pairs"][0], state["pairs"][1] = state["pairs"][1], state["pairs"][0]
+    state["paras"][0], state["paras"][1] = state["paras"][1], state["paras"][0]
+    report = inc.validate_delivery_translation_state_incremental(state, [0, 1])
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
+def test_oversize_cache_is_not_persisted(monkeypatch):
+    state = _state(20)
+    monkeypatch.setattr(inc, "MAX_CACHE_BYTES", 64)
+    report = inc.validate_delivery_translation_state_incremental(state, [0])
+    assert inc.CACHE_KEY not in state
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+    again = inc.validate_delivery_translation_state_incremental(state, [0])
+    assert inc.last_run_stats()["full_fallback"] is True
+    assert again == report
+
+
+def test_state_stores_only_a_small_cache_reference(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "ref-821"
+    state = _state(20)
+    core.save_job_state(job_id, state)
+    _populate(state, job_id=job_id)
+    ref = state[inc.CACHE_KEY]
+    assert isinstance(ref, dict)
+    assert "segments" not in ref
+    assert ref["ref"] == inc.CACHE_FILENAME
+    assert len(json.dumps(ref, ensure_ascii=False)) < 500
+    assert _sidecar(job_id).is_file()
+    leftovers = [path.name for path in _sidecar(job_id).parent.iterdir()
+                 if path.name.startswith(inc.CACHE_FILENAME + ".")]
+    assert leftovers == []
