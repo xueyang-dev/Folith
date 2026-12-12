@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from folith import interop
+from folith import segment_locks as _segment_locks
 from folith.interop import mqxliff as _mq
 from folith.interop import sdlxliff as _sdl
 from folith.interop import xliff_roundtrip as _rt
@@ -520,7 +521,8 @@ def _export_roundtrip(
             or pair.get("source") != original.get("source")
         ):
             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
-        if original.get("readonly") and pair.get("target") != original.get("target"):
+        if (original.get("readonly") and pair.get("target") != original.get("target")
+                and not _segment_locks.writable_after_unlock(pair)):
             raise ValueError(
                 f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
             )
@@ -567,7 +569,8 @@ def _export_roundtrip_20(
             or pair.get("source") != original.get("source")
         ):
             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
-        if original.get("readonly") and pair.get("target") != original.get("target"):
+        if (original.get("readonly") and pair.get("target") != original.get("target")
+                and not _segment_locks.writable_after_unlock(pair)):
             raise ValueError(
                 f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
             )
@@ -619,6 +622,7 @@ def export_xliff_task(
         if payload is None or hashlib.sha256(payload).hexdigest() != meta.get("source_sha256"):
             raise ValueError("任务内原始 XLIFF 文件缺失或已损坏。")
         changed = 0
+        modified_locked = 0
         result = payload
         if _declared_version(payload) == "2.0":
             if meta.get("dialect") != "xliff20":
@@ -665,7 +669,8 @@ def export_xliff_task(
                             or pair.get("source") != original.get("source")
                         ):
                             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
-                        if original.get("readonly") and pair.get("target") != original.get("target"):
+                        if (original.get("readonly") and pair.get("target") != original.get("target")
+                                and not _segment_locks.writable_after_unlock(pair)):
                             raise ValueError(
                                 f"锁定段 {original['external_segment']['external_id']} 的译文已变，不能写回。"
                             )
@@ -684,6 +689,7 @@ def export_xliff_task(
                             f"XLIFF 导出保全校验失败：{verification['unexpected'][:1]}"
                         )
                     changed = len(plan.changed_ids)
+                    modified_locked = _segment_locks.modified_original_locked_count(pairs)
     # A same-directory temporary file plus replace leaves an existing destination
     # untouched if planning, writing or replacement fails.
     fd, temporary = tempfile.mkstemp(prefix=".folith-xliff-", suffix=".tmp", dir=output.parent)
@@ -695,10 +701,14 @@ def export_xliff_task(
         _c._atomic_file.replace_file(Path(temporary), output)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    if roundtrip_report is not None:
+        modified_locked = int(
+            roundtrip_report.get("modified_original_locked_units") or 0)
     response: Dict[str, Any] = {
         "path": str(output),
         "dialect": dialect,
         "changed_count": changed,
+        "modified_locked_count": modified_locked if write_targets else 0,
     }
     if verification is not None:
         response["verification"] = verification
