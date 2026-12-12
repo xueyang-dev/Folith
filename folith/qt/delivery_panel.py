@@ -1000,7 +1000,7 @@ class DeliveryWorkspace(QWidget):
         self._supplement_keys = [item["key"] for item in view["offered"] if chosen.get(item["key"])]
         self.supplement_button.setEnabled(bool(self._supplement_keys))
         self.supplement_header.set_content(
-            i18n.tr('补生成交付文件'),
+            i18n.tr('添加导出格式'),
             i18n.tr('不用重新翻译：从已完成的译文生成，交付会更新为新版本，原有文件保持不变。'),
             i18n.tr('已选 {count} 个补生成文件', count=len(self._supplement_keys)),
             "package")

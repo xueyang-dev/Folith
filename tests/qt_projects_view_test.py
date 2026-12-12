@@ -592,3 +592,93 @@ def test_task_rows_have_a_menu_with_open_move_and_delete(env, app):  # noqa: F81
     for action in [a for a in menu.actions() if not a.isSeparator()]:
         action.trigger()
     assert seen == {"open": [jobs[0]], "move": [[jobs[0]]], "delete": [[jobs[0]]]}
+
+
+def test_project_rows_keep_one_selected_and_support_keyboard(env, app):  # noqa: F811
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    _, ids, view, requests = _view(env, app)
+    view.show()
+    app.processEvents()
+    try:
+        group = view._nav_group
+        old = group.checkedButton()
+        assert old.key == ids["device"] and old.marker.isVisible()
+        first = view.unsorted_slot.itemAt(0).widget()
+        QTest.mouseClick(first, Qt.MouseButton.LeftButton)
+        assert view.selected_key() == "unsorted" and first.marker.isVisible()
+        assert not old.isChecked() and old.marker.isHidden()
+        first.setFocus()
+        QTest.keyClick(first, Qt.Key.Key_Down)
+        current = group.checkedButton()
+        assert current is not first and current.hasFocus()
+        assert requests[-1][0] == current.key == view.selected_key()
+        assert [row for row in group.buttons() if row.marker.isVisible()] == [current]
+        QTest.keyClick(current, Qt.Key.Key_Space)
+        assert current.isChecked()
+        view.search.setText("no-matching-project")
+        assert current.isHidden() and group.checkedButton() is None
+        view.search.clear()
+        assert group.checkedButton().key == view.selected_key()
+    finally:
+        view.close()
+
+
+def test_long_project_name_keeps_actions_and_full_name_accessible(env, app):  # noqa: F811
+    adapter, ids, view, _ = _view(env, app)
+    view.resize(980, 650)
+    name = "2026 年度 <b>技术文档</b> 版本 " * 9
+    data = adapter.projects_overview()
+    project = next(p for p in data["projects"] if p["project_id"] == ids["device"])
+    project["name"] = name
+    view.apply_overview(data)
+    detail = adapter.project_detail(ids["device"])
+    detail["project"]["name"] = name
+    view.apply_detail(detail)
+    view.show()
+    app.processEvents()
+    try:
+        row = view._nav_group.checkedButton()
+        assert row.accessibleName() == row.title.fullText() == name
+        assert row.title.text() != name and row.title.width() > 0
+        assert view.title.toolTip() == name
+        assert view.title.width() > 0 and view.title.text() != name
+        assert view.content.rect().contains(view.more_button.geometry())
+    finally:
+        view.close()
+
+
+def test_many_projects_scroll_without_clipping_names_or_losing_selection(app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from folith.qt.projects_view import ProjectsView
+
+    view = ProjectsView()
+    view.resize(980, 530)
+    projects = [
+        {"project_id": str(i), "name": f"技术专著本地化 · 第六章修订版 {i:02d}",
+         "direction_label": "英 → 中", "pending": 23 if i == 14 else 0, "job_count": i + 1}
+        for i in range(15)
+    ]
+    view.apply_overview({"projects": projects, "unsorted": {"job_count": 1}})
+    app.processEvents()  # 项目页尚未打开时就收到列表。
+    view.show()
+    app.processEvents()
+    try:
+        group = view._nav_group
+        current = group.checkedButton()
+        assert current.title.text().endswith("14")
+        assert current.visibleRegion().boundingRect() == current.rect()
+        assert current.height() >= current.layout().minimumSize().height()
+        current.setFocus()
+        for _ in range(10):
+            QTest.keyClick(group.checkedButton(), Qt.Key.Key_Up)
+            app.processEvents()
+        current = group.checkedButton()
+        assert current.key == view.selected_key() == "4"
+        assert current.visibleRegion().boundingRect() == current.rect()
+        assert current.title.text().endswith("04")
+    finally:
+        view.close()

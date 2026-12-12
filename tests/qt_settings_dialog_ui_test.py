@@ -168,12 +168,21 @@ def test_every_settings_tab_page_paints_its_own_background(app):
 
     dialog = _dialog(app)
     try:
-        areas = dialog.findChildren(QScrollArea)
-        assert areas, "设置页应当有滚动区"
+        areas = list(dialog.pages.values()) + [dialog.connection_library.editor_scroll]
         for area in areas:
+            assert isinstance(area, QScrollArea)
             page = area.widget()
             assert page is not None
             assert page.objectName() == "pageCanvas", "页面缺底色会在浅色下露黑"
+        # 嵌在连接面板里的滚动列表沿用面板底色。
+        dialog.show_page("models")
+        app.processEvents()
+        library = dialog.connection_library
+        image = library.list_group.grab().toImage()
+        y = library.list_scroll.geometry().center().y()
+        assert image.pixelColor(int(8 * image.devicePixelRatio()),
+                                int(y * image.devicePixelRatio())) == theme.qcolor(
+                                    theme.tokens("light")["bg-surface"])
     finally:
         dialog.close()
 
@@ -224,5 +233,20 @@ def test_diagnostics_buttons_carry_icons(app):
         for button in (dialog.export_button, dialog.reveal_button,
                        dialog.copy_button):
             assert not button.icon().isNull(), button.text()
+    finally:
+        dialog.close()
+
+
+def test_untested_connection_has_visible_status_text(app):
+    from folith.qt import components
+
+    dialog = _dialog(app, provider="DeepSeek", model="deepseek-v4-flash", api_key="demo")
+    try:
+        dialog.show_page("models")
+        app.processEvents()
+        statuses = dialog.connection_library.findChildren(components.StatusLabel)
+        assert any(state.isVisible() and state.label.text() == "未测试"
+                   and state.label.width() >= state.label.fontMetrics().horizontalAdvance("未测试")
+                   for state in statuses)
     finally:
         dialog.close()

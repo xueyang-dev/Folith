@@ -2815,6 +2815,9 @@ class ModeCard(OptionCard):
         #: 工作流步骤（键是**已翻译**的步骤名）：悬停提示与面板的一句话说明都读它，
         #: 卡片上不画小图标——模式的差别用细节行说，不用图标表。
         self.steps: dict[str, bool] = {label: bool(on) for _icon, label, on in steps}
+        self._review_summary = next(
+            (label if on else i18n.tr("不含{v0}", v0=label)
+             for icon, label, on in steps if icon == "review"), "")
         # 旧调用点/测试读 ``_title`` / ``_description``：保留同名别名，避免为了换个外观
         # 去改一圈无关代码。
         self._title = self.title_label
@@ -2840,7 +2843,7 @@ class ModeCard(OptionCard):
         成本写在**卡片自己的细节行**里，所以下面那句总结不再重复同样的数字（F18）。
         """
         self._estimate_text = " · ".join(part for part in (calls, tokens, duration) if part)
-        self.set_detail(self._estimate_text)
+        self.set_detail("<br>".join(filter(None, (self._review_summary, self._estimate_text))))
         self.setToolTip("\n".join(part for part in (
             self._base_tooltip, self._estimate_text) if part))
         self.setAccessibleDescription(self.toolTip())
@@ -2969,8 +2972,8 @@ class ModeCards(QWidget):
         for key, button in self._options.items():
             tokens, duration, calls = texts.get(key, ("", "", ""))
             button.set_estimate(tokens, duration, calls)
-        self._row.activate()
-        self.updateGeometry()
+        # 预估异步返回后，细节会由一行变成多行，立即按新内容重算高度。
+        self._invalidate_ancestors()
 
     def value(self) -> str:
         return self._value
@@ -3110,29 +3113,37 @@ class FormRow(QWidget):
 class FormGroup(style_module.Surface):
     """macOS「系统设置」式的圆角分组：一列 :class:`FormRow`，行间是从标题起的缩进发丝线。
 
-    分组本身是一张卡片（:class:`style.Surface`，投影代替外框）。
+    分组外侧用统一细边线，内部只分隔相邻行。
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent, object_name="settingsGroup")
+        super().__init__(parent, object_name="settingsGroup", elevation="flat")
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 2, 0, 2)
-        self._layout.setSpacing(0)
-        self._count = 0
+        self._layout.setSpacing(1)
 
     def add_row(self, widget: QWidget) -> QWidget:
-        if self._count:
-            holder = QWidget()
-            line = QHBoxLayout(holder)
-            line.setContentsMargins(getattr(widget, "inset", FORM_ROW_INSET), 0, 0, 0)
-            rule = QFrame()
-            rule.setObjectName("rowRule")
-            rule.setFixedHeight(1)
-            line.addWidget(rule)
-            self._layout.addWidget(holder)
         self._layout.addWidget(widget)
-        self._count += 1
         return widget
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        # 分隔线只画在可见行之间的布局间隙。隐藏可选项时，不留下双线或贴边的尾线。
+        painter = QPainter(self)
+        color = theme_module.qcolor(_tokens()["border-divider"])
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        first = True
+        for i in range(self._layout.count()):
+            row = self._layout.itemAt(i).widget()
+            if row.isHidden() or not row.height():
+                continue
+            if not first:
+                inset = getattr(row, "inset", FORM_ROW_INSET_PLAIN)
+                end = theme_module.SPACE["md"]
+                painter.fillRect(end if rtl else inset, row.y() - 1,
+                                 self.width() - inset - end, 1, color)
+            first = False
+        painter.end()
 
     def clear(self) -> None:
         while self._layout.count():
@@ -3142,7 +3153,6 @@ class FormGroup(style_module.Surface):
                 widget.hide()  # before detaching (see segment_assist._clear)
                 widget.setParent(None)
                 widget.deleteLater()
-        self._count = 0
 
 
 class CountBadge(QWidget):

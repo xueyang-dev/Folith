@@ -20,7 +20,7 @@ from collections import OrderedDict, defaultdict
 
 from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins,
                             QRect, QRectF, QSize, QTimer, Qt, Signal)
-from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence, QPainter,
+from PySide6.QtGui import (QAction, QFontMetrics, QKeySequence, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
@@ -252,42 +252,6 @@ def library_run_view(row) -> tuple[str, str]:
     return tone, line or i18n.tr_dynamic(row.status_label)
 
 
-def _stage_line(row) -> str:
-    """「✓ 准备 — 翻译 79/128 — 审校 — 交付」：从列表行里**确实有**的字段推出走到哪一步。
-
-    列表行读不到审校与译文状态，所以只做保守判断：没开始 → 准备；跑到一半 → 翻译
-    （带段数）；100% → 翻译已完成、轮到交付（审校是否启用在工作台里才知道，这里不下结论，
-    灰着）；已冻结 → 全部完成。
-    """
-    tokens = theme_module.tokens(current_theme())
-    ok, accent, muted = tokens["success"], tokens["accent"], tokens["text-muted"]
-    runtime = getattr(row, "runtime", None) or {}
-    percent = _row_percent(row)
-    done_n, total_n = runtime.get("progress_completed"), runtime.get("progress_total")
-    labels = [i18n.tr(name) for name in ("准备", "翻译", "审校", "交付")]
-    if getattr(row, "snapshot_version", None):
-        states = ["done", "done", "done", "done"]
-    elif percent is None or (percent == 0 and not row.active and not done_n):
-        states = ["current", "todo", "todo", "todo"]
-    elif percent >= 100:
-        states = ["done", "done", "todo", "current"]
-    else:
-        states = ["done", "current", "todo", "todo"]
-    if states[1] == "current" and total_n:
-        labels[1] = f"{labels[1]} {int(done_n or 0)}/{int(total_n)}"
-    elif states[1] == "current" and percent is not None:
-        labels[1] = f"{labels[1]} {percent}%"
-    spans = []
-    for label, state in zip(labels, states):
-        if state == "done":
-            spans.append(f"<span style='color:{ok}'>✓ {label}</span>")
-        elif state == "current":
-            spans.append(f"<span style='color:{accent}'><b>{label}</b></span>")
-        else:
-            spans.append(f"<span style='color:{muted}'>{label}</span>")
-    return f" <span style='color:{muted}'>—</span> ".join(spans)
-
-
 def translation_source_label(pair, *, human_edited: bool):
     """Describe where the current translation came from (#107).
 
@@ -354,14 +318,9 @@ def _card_signature(row: adapter.JobRow) -> tuple:
 
 
 class _TaskCard(QFrame):
-    """任务库里的一张任务：没有卡片外框，文档本身就是卡片（2026-10-15 效果图定稿）。
+    """封面、文件名和状态组成一张任务卡。悬停只抬起纸页，文字保持原位。
 
-    书面（:class:`components.CoverArt`）铺满整张卡；底部一层从下往上渐隐的磨砂玻璃，
-    文件名、格式与段数、更新时间、状态与进度浮在玻璃上。层次只靠文档自己的投影；
-    悬停时书面抬起、投影变大变柔，按下时略微下沉。单击选中（强调色描边）、双击打开。
-
-    与表格共用同一份选中状态（卡片只是把表格行"画"成卡片），因此底部动作
-    （打开/移动/删除）在两种视图下语义一致，不需要第二套选择逻辑。
+    卡片与表格共用选择状态，单击选中、双击打开。
     """
 
     clicked = Signal(str)
@@ -483,15 +442,16 @@ class _TaskCard(QFrame):
 
     # ---- 尺寸与摆放 -------------------------------------------------------
     #: 纸页与下方文字之间的间距。
-    TEXT_GAP = 6
+    TEXT_GAP = 10
     #: 文件名最多显示的行数（F8：两行折行，不再省略成头尾几个字符）。
     TITLE_LINES = 2
     #: 纸页下方文字块的估算高度（两行标题 + 元信息 + 状态行 + 两处间距）。
     #: 卡片按高度收窄时要把它算进去，否则"第一排整张看见"会被文字块顶掉。
     TEXT_BLOCK = 68
 
-    def _paper_height(self, inner: int) -> int:
-        return round(max(40, inner) * self.ASPECT)
+    @classmethod
+    def _paper_height(cls, inner: int) -> int:
+        return round(max(40, inner) * cls.ASPECT)
 
     def _text_height(self) -> int:
         layout = self.text_panel.layout()
@@ -558,15 +518,9 @@ class _TaskCard(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self._cover_rect())
         lift = max(0.0, self._lift)
-        dark = style_module.night_mode()
         radius = self.paper.radius()
-        painter.setPen(Qt.PenStyle.NoPen)
-        for spread, alpha in ((16, 5), (10, 8), (5, 12), (1.5, 20)):
-            grow = spread * (1 + 0.5 * lift)
-            offset = 1.5 + 3.5 * lift
-            painter.setBrush(QColor(10, 15, 25, int(alpha * (1.6 if dark else 1.0))))
-            painter.drawRoundedRect(rect.adjusted(-grow / 3, grow / 4 + offset, grow / 3,
-                                                  grow / 3 + offset), radius + grow / 4, radius + grow / 4)
+        style_module.paint_elevation(painter, rect.translated(0, 2 * lift), radius,
+                                     "cover", strength=1.0 + 0.35 * lift)
         if self._selected or self.hasFocus():
             style_module.paint_selection_ring(painter, rect, radius)
         painter.end()
@@ -1041,11 +995,12 @@ class HomeView(QWidget):
 
         # ---- 拖入文档格：卡片末尾的虚线格；整个页面都接收拖放 ---------------
         self.setAcceptDrops(True)
+        # .md 和 .markdown 共用一个标记。分成两行，避免 MD 被单独挤到下一行。
+        formats = list(dict.fromkeys(
+            "MD" if suffix == ".markdown" else suffix.lstrip(".").upper()
+            for suffix in adapter.SOURCE_SUFFIXES))
         self.drop_tile = components.DropTile(
-            # .md 与 .markdown 是同一种格式：只写一次 MD（试用截图里出现过「MD · MARKDOWN」）。
-            " · ".join(dict.fromkeys([
-                *("MD" if suffix == ".markdown" else suffix.lstrip(".").upper()
-                  for suffix in adapter.SOURCE_SUFFIXES), "XLIFF"])))
+            "\n".join(" · ".join(formats[i:i + 3]) for i in range(0, len(formats), 3)))
         self.drop_tile.clicked.connect(self.importRequested.emit)
         self.drop_tile.attentionNeeded.connect(self._reveal_drop_tile)
         # 虚线格装在一个与任务卡**外框一样大**的格子里，四周留出与卡片相同的投影留白：
@@ -1263,6 +1218,7 @@ class HomeView(QWidget):
         """继续上次的工作：一行高（缩略图 · 名称 / 元信息 + 阶段 · 按钮），阶段 1 画布。"""
         card = Card()
         card.setObjectName("continueCard")
+        card.set_elevation("flat")
         row = QHBoxLayout(card)
         row.setContentsMargins(theme_module.SPACE["md"] + 2, theme_module.SPACE["sm"] + 2,
                                theme_module.SPACE["lg"], theme_module.SPACE["sm"] + 2)
@@ -1299,7 +1255,7 @@ class HomeView(QWidget):
         detail.addWidget(self.continue_stage, 0)
         detail.addStretch(1)
         text.addStretch(1)
-        self.continue_button = QPushButton(i18n.tr('继续'))
+        self.continue_button = QPushButton(i18n.tr('打开任务'))
         style_module.set_button(self.continue_button, "primary")
         self.continue_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.continue_button.clicked.connect(
@@ -1355,8 +1311,7 @@ class HomeView(QWidget):
         progress = i18n.tr_dynamic(row.progress_label) if row.progress_label else ""
         parts = [part for part in (status, progress if progress != status else "") if part]
         self.continue_status.setText(" · ".join(parts))
-        self.continue_stage.setText(_stage_line(row))
-        self.continue_button.setText(i18n.tr('继续'))
+        self.continue_stage.setText(stage_line(row, _row_percent(row)))
 
     # -- data --------------------------------------------------------------
     def set_rows(self, rows: list[adapter.JobRow]) -> None:
@@ -1436,8 +1391,10 @@ class HomeView(QWidget):
             button.setIcon(icons.icon("dot", 16, "text-muted", color_on="accent"))
             button.setIconSize(QSize(16, 16))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(name)
-            style_module.fit_button(button, max_width=168)
+            button.setAccessibleName(name)
+            style_module.fit_button(button, max_width=168, mode=Qt.TextElideMode.ElideMiddle)
+            # 项目名中的 & 是正文，避免按钮把它当成助记键前缀。
+            button.setText(button.text().replace("&", "&&"))
             components.glass_selection(button)
             button.clicked.connect(
                 lambda _checked=False, pid=project_id: self._pick_project_from_nav(pid))
@@ -1803,14 +1760,13 @@ class HomeView(QWidget):
         self._schedule_materialize()
 
     def _size_drop_holder(self) -> None:
-        """虚线格的外框 = 任务卡的外框（卡片换宽度时跟着换）。"""
-        sample = next(iter(self._cards.values()), None)
-        if sample is not None and self.drop_holder.size() != sample.size():
-            self.drop_holder.setFixedSize(sample.size())
-            return
+        """虚线格只对齐纸页，不把文件名、状态和可选进度条算进高度。"""
         slot = next(iter(self._card_slots.values()), None)
-        if slot is not None and self.drop_holder.size() != slot["container"].size():
-            self.drop_holder.setFixedSize(slot["container"].size())
+        if slot is not None:
+            pad = _TaskCard.PAD
+            width = slot["container"].width()
+            height = _TaskCard._paper_height(width - pad.left() - pad.right())
+            self.drop_holder.setFixedSize(width, height + pad.top() + pad.bottom())
 
     def _project_label(self, project_id: str) -> str:
         if not project_id:
@@ -1866,6 +1822,14 @@ class HomeView(QWidget):
         # every task on each refresh.  Record the intended top from the known
         # grid metrics instead; visibility then never depends on layout timing.
         gap, y = theme_module.SPACE["lg"], theme_module.SPACE["md"]
+        # 所有任务和导入格放得下一排时，让小项目并排，标题仍与自己的卡片对齐。
+        compact = len(groups) > 1 and len(rows) + 1 <= columns
+        if compact:
+            strip = QWidget()
+            strip_layout = QHBoxLayout(strip)
+            strip_layout.setContentsMargins(0, 0, 0, 0)
+            strip_layout.setSpacing(theme_module.SPACE["lg"])
+            self.card_layout.addWidget(strip)
         for project_id, items in groups.items():
             section = QWidget()
             section_layout = QVBoxLayout(section)
@@ -1876,7 +1840,8 @@ class HomeView(QWidget):
                 heading_row = QHBoxLayout()
                 section_layout.addLayout(heading_row)
                 heading_row.setSpacing(theme_module.SPACE["sm"])
-                heading = QLabel(self._project_label(project_id))
+                heading_row.setContentsMargins(_TaskCard.PAD.left(), 0, 0, 0)
+                heading = style_module.PreferredElideLabel(self._project_label(project_id))
                 heading.setObjectName("groupHeading")
                 heading_row.addWidget(heading)
                 count = QLabel(i18n.tr_n('{v0} 个任务', len(items), v0=len(items)))
@@ -1914,7 +1879,12 @@ class HomeView(QWidget):
             for column in range(columns):
                 grid.setColumnStretch(column, 0)
             grid.setColumnStretch(columns, 1)     # 多出来的宽度留在右侧，卡片保持紧凑
-            self.card_layout.addWidget(section)
+            if compact:
+                strip_layout.addWidget(section, 0, Qt.AlignmentFlag.AlignTop)
+            else:
+                self.card_layout.addWidget(section)
+        if compact:
+            strip_layout.addStretch(1)
         for stale in previous_cards.values():
             stale.deleteLater()
         if groups:
@@ -2372,7 +2342,7 @@ def run_status_view(runtime: dict, *, note: str, running: bool, completed: int,
 
 
 from .status_widgets import (CheckStatusButton, ClickableLabel,
-                             RoundTab, RunStatusGroup)
+                             RoundTab, RunStatusGroup, stage_line)
 
 class WorkbenchView(QWidget):
     """多段工作台：就地编辑的双语网格 + 右侧操作栏 + 交付标签页。
@@ -3447,6 +3417,9 @@ class WorkbenchView(QWidget):
         self.word_selection_label.setObjectName("hint")
         self.word_selection_label.setWordWrap(True)
         word_layout.addWidget(self.word_total_label)
+        self.word_pending_label = QLabel()
+        self.word_pending_label.setObjectName("hint")
+        word_layout.addWidget(self.word_pending_label)
         word_layout.addStretch(1)
         translation_layout.addWidget(self.word_bar)
         self._word_count_key: tuple = ()
@@ -3660,6 +3633,7 @@ class WorkbenchView(QWidget):
         self.terms_panel.conflictsRequested.connect(self._open_terminology_conflicts)
         self.terms_panel.mergeRequested.connect(self.terminologyMergeRequested.emit)
         self.review_panel = ReviewPanel()
+        self.review_panel.selectionChanged.connect(self._sync_stage_action)
         self.review_panel.styleRuleRequested.connect(self.styleRuleRequested.emit)
         self.review_panel.resolveRequested.connect(self.findingResolveRequested.emit)
         self.review_panel.applySuggestionRequested.connect(self.suggestionApplyRequested.emit)
@@ -5332,6 +5306,10 @@ class WorkbenchView(QWidget):
         on_its_page = bool(action) and action.get("kind") == "deliver" and on_deliver
         # 有阻断项时交付页的「去处理 N 个必须处理的问题」才是主位；头部再放一个
         # 「继续处理 N 个…」就是两个蓝色主按钮说同一件事（2026-11-04 复审）。
+        if (action and action.get("kind") == "handle_finding"
+                and self.current_page_id() == "review"
+                and self.review_panel.selected_item().get("id") == action.get("item_id")):
+            on_its_page = True
         if on_deliver and not self.fix_button.isHidden():
             on_its_page = True
         self.stage_action_button.setVisible(bool(action) and not on_its_page)
@@ -5397,6 +5375,8 @@ class WorkbenchView(QWidget):
         """用审校投影、交付预检与运行视图重算阶段步骤条与"下一步"。"""
         loading = self._projections_loading
         blocking = None if loading else self.blocking_count()
+        self.word_pending_label.setText(
+            i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
             state=self._state, review={} if loading else self.review_panel.view(),
@@ -6202,7 +6182,7 @@ class WorkbenchView(QWidget):
             return
         self.word_bar.setVisible(True)
         self.word_total_label.setText(prefix + i18n.tr(
-            '原文 {v0} 词 · 已译 {v1}% · 已审校 {v2}%',
+            '原文 {v0} 词 · 已译 {v1}% · 已检查 {v2}%',
             v0=f"{count.total.words:,}", v1=count.percent(count.translated),
             v2=count.percent(count.reviewed)))
 

@@ -169,6 +169,9 @@ def test_check_icon_tones(app):
     assert button.tone() == "warning" and button.badge.text() == "2"
     button.set_count(1, "danger")
     assert button.tone() == "danger" and "1 项待处理" in button.toolTip()
+    button.set_count(12345, "danger")
+    assert button.badge.text() == "99+"
+    assert "12345" in button.accessibleDescription() == button.toolTip()
 
 
 def test_every_workbench_tool_button_has_a_designed_style(app):

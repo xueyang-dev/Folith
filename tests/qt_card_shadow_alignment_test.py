@@ -87,3 +87,35 @@ def test_the_shadow_only_falls_below_the_card(app):
     assert below_card.lightness() < page.lightness(), (
         below_card.name(), page.name())
     host.deleteLater()
+
+
+@pytest.mark.parametrize("mode", theme.THEME_ORDER)
+@pytest.mark.parametrize("fill", ["bg-surface", "bg-surface-subtle"])
+def test_flat_panels_have_an_inside_edge_without_shadow(app, mode, fill):
+    host = QWidget()
+    try:
+        style.apply_theme(app, mode)
+        tokens = theme.tokens(mode)
+        host.setStyleSheet(f"background: {tokens['bg-page']};")
+        host.resize(260, 120)
+        card = style.Surface(host, elevation="flat", fill=fill)
+        card.setGeometry(20, 10, 220, 90)
+        host.show()
+        app.processEvents()
+        image = host.grab().toImage()
+        scale = image.devicePixelRatio()
+
+        def pixel(x, y):
+            return image.pixelColor(int(x * scale), int(y * scale)).name()
+
+        bottom = 10 + card.paper_rect().height()
+        assert pixel(120, 40) == tokens[fill].lower()
+        for x, y in [(20, 40), (239, 40), (120, 10), (120, bottom - 1)]:
+            assert pixel(x, y) not in (pixel(120, 40), pixel(0, 0))
+        assert pixel(19, 40) == pixel(120, bottom + 2) == pixel(0, 0)
+        card.set_fill("none")
+        blank = host.grab().toImage()
+        assert blank.pixelColor(int(20 * scale), int(40 * scale)).name() == pixel(0, 0)
+    finally:
+        host.close()
+        style.apply_theme(app, "light")
