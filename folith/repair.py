@@ -320,6 +320,21 @@ def repair_candidate_guard(
                         False, "needs_review", "foreign_tokens_removed",
                         {"missing_tokens": sorted(missing_latin)[:8],
                          "finding_type": str((finding or {}).get("type") or "")})
+        else:
+            # Latin target: allowed is {"latin"}.  A candidate in another
+            # writing system is a wrong-language replacement, not an edit.
+            formal_counts = script_leak.script_counts(formal)
+            candidate_counts = script_leak.script_counts(candidate)
+            unexpected = {
+                script: count for script, count in candidate_counts.items()
+                if script not in allowed
+            }
+            if unexpected:
+                return _guard_result(
+                    False, "rejected", "unexpected_target_script",
+                    {"unexpected_scripts": dict(unexpected)})
+            if formal_counts.get("latin") and not candidate_counts.get("latin"):
+                return _guard_result(False, "rejected", "target_script_removed")
 
     return _guard_result(True, "accepted", "")
 
@@ -436,6 +451,7 @@ def create_overlay(
             item["segment_id"] = segment_id
             item.pop("segment_index", None)
     decisions = [dict(item) for item in repair_decisions or ()]
+    guard_blocked = False
     if repair_decisions is None and sources \
             and len(sources) == len(formal) == len(shadow):
         for index, (source, old, new) in enumerate(zip(sources, formal, shadow)):
@@ -443,6 +459,7 @@ def create_overlay(
             if result["accepted"]:
                 continue
             shadow[index] = old
+            guard_blocked = True
             decisions.append({
                 "segment_index": index, "status": result["status"],
                 "reason": result["reason"], **(
@@ -464,6 +481,7 @@ def create_overlay(
         }),
         "candidate_hash": _content_hash(shadow),
         "repair_decisions": decisions,
+        "guard_blocked": guard_blocked,
     }
 
 
@@ -493,6 +511,9 @@ def evaluate_overlay(
     elif not identity_matches:
         overlay["status"] = "rejected"
         overlay["rejection"] = "blind_review_identity_mismatch"
+    elif overlay.get("guard_blocked"):
+        overlay["status"] = "rejected"
+        overlay["rejection"] = "repair_guard"
     elif any(severe(item) for item in deterministic_findings):
         overlay["status"] = "rejected"
         overlay["rejection"] = "deterministic_qa"

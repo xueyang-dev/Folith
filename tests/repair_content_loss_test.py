@@ -311,3 +311,28 @@ def test_bare_foreign_residue_can_be_translated_when_not_an_example():
         "At dusk, the iGhetti ship landed near the harbor.",
         formal, candidate, finding=_ALERT, target_lang="简体中文")
     assert decision["accepted"] is True
+
+
+def test_latin_target_cannot_be_replaced_by_non_latin_script():
+    formal = "The committee approved the plan."
+    for lang in ("English", "Deutsch", "Français"):
+        for candidate in ("اعتمدت اللجنة الاقتراح.",
+                          "委员会批准了该提案。"):
+            decision = repair.repair_candidate_guard(
+                "The committee approved the proposal.",
+                formal, candidate, finding=_ALERT, target_lang=lang)
+            assert decision["accepted"] is False, (lang, candidate)
+            assert decision["reason"] in {
+                "unexpected_target_script", "target_script_removed"}
+
+
+def test_review_suggestion_guard_rejects_overlay_and_keeps_formal():
+    formal = "她解释说，例句 “a happiness blooms.” 里的 a 表示一种状态。"
+    suggested = "她解释说，例句里的 a 表示一种状态。"
+    overlay = repair.create_overlay(
+        [formal], [suggested], [_ALERT], "review_suggested",
+        sources=["She explained the example “a happiness blooms.”"])
+    evaluated = repair.evaluate_overlay(overlay, [], [])
+    assert evaluated["status"] == "rejected"
+    assert evaluated["rejection"] == "repair_guard"
+    assert repair.promoted_targets(evaluated) == [formal]
