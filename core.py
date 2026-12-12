@@ -11057,7 +11057,7 @@ def save_translation_edit(job_id, index, target, actor="user"):
     _mark_translation_truth_changed(
         job_id, state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
         actor=actor, action="translation_edit")
-    _recheck_delivery_invariants_for_segments(state, [index], actor=actor)
+    _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
     save_job_state(job_id, state)
@@ -15259,6 +15259,6 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
         else:
             _invalidate_final_delivery_state(state)
         _refresh_entity_consistency(state, actor=actor)
-        _recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
+        _recheck_delivery_invariants_for_segments(state, indexes, actor=actor, job_id=job_id)
         save_job_state(job_id, state)
         return state, indexes, skipped
