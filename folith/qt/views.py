@@ -4120,8 +4120,6 @@ class WorkbenchView(QWidget):
         background batch commit.  When they are absent the view computes them
         itself, exactly as before.
         """
-        # Preview labels are per-task decoration: never let a task switch carry
-        # the previous task's live preview into the next card.
         if getattr(self, "_status_cache_job", None) != job_id:
             status_voice.clear_effective_status_cache()
             self._status_cache_job = job_id
