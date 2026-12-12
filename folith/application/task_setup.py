@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, Mapping, Tuple
 __all__ = [
     "BATCH_PROFILES",
     "BATCH_PROFILE_LABELS",
+    "CLIENT_DELIVERY_DEFAULT_KEYS",
     "DELIVERY_ASSET_ITEMS",
     "DELIVERY_OUTPUT_KEYS",
     "DELIVERY_PRESETS",
@@ -46,6 +47,7 @@ __all__ = [
     "delivery_config_for_outputs",
     "delivery_items_for_source",
     "delivery_preset_for",
+    "expected_delivery_asset_names",
     "research_outputs_visible",
     "strategy_preset_for",
 ]
@@ -159,10 +161,46 @@ def default_delivery_config() -> Dict[str, Any]:
 DELIVERY_OUTPUT_KEYS: Tuple[str, ...] = (
     "enable_annotate", "enable_report", "deliver_plain_docx",
     "deliver_bilingual_docx", "deliver_pdf", "deliver_original_pdf",
-    "deliver_original_docx", "deliver_epub", "deliver_terms_xlsx",
+    "deliver_original_docx", "deliver_epub", "deliver_bilingual_epub",
+    "deliver_terms_xlsx",
     "deliver_tbx", "deliver_tmx", "deliver_jsonl", "deliver_evidence",
     "deliver_cases", "deliver_academic_workspace", "deliver_review_report",
 )
+
+#: Delivery switches persisted as client-level defaults in the desktop settings.
+CLIENT_DELIVERY_DEFAULT_KEYS: Tuple[str, ...] = (
+    "deliver_plain_docx", "deliver_bilingual_docx",
+    "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
+    "deliver_epub", "deliver_bilingual_epub",
+    "deliver_terms_xlsx",
+    "deliver_evidence", "deliver_review_report",
+)
+
+
+def expected_delivery_asset_names(
+    configured: Mapping[str, Any],
+    *,
+    include_original_docx: bool = True,
+) -> list[str]:
+    """Preview asset filenames promised by a normalized ``delivery_config``."""
+    names: list[str] = []
+    mapping = (
+        ("deliver_plain_docx", "translation.docx"),
+        ("deliver_bilingual_docx", "bilingual.docx"),
+        ("deliver_pdf", "translation.pdf"),
+        ("deliver_original_pdf", "original_layout.pdf"),
+        ("deliver_original_docx", "original_format.docx"),
+        ("deliver_epub", "translation.epub"),
+        ("deliver_bilingual_epub", "bilingual.epub"),
+        ("deliver_terms_xlsx", "terms.xlsx"),
+        ("deliver_evidence", "segment_evidence.jsonl"),
+    )
+    for key, asset_name in mapping:
+        if key == "deliver_original_docx" and not include_original_docx:
+            continue
+        if configured.get(key):
+            names.append(asset_name)
+    return names
 
 #: The research-only products: additional products, never invisible extras
 #: hidden behind an ordinary translation bundle.
@@ -231,6 +269,7 @@ DELIVERY_PRESET_CONFIGS: Dict[str, Dict[str, Any]] = {
 DELIVERY_WIDGET_KEYS: Tuple[str, ...] = (
     "deliver_plain_docx", "deliver_bilingual_docx", "deliver_pdf",
     "deliver_original_pdf", "deliver_original_docx", "deliver_epub",
+    "deliver_bilingual_epub",
     "output_annotate", "deliver_terms_xlsx", "deliver_tmx", "deliver_tbx",
     "deliver_jsonl", "output_report", "deliver_evidence", "deliver_cases",
     "deliver_academic_workspace", "deliver_review_report",
@@ -302,6 +341,13 @@ DELIVERY_TRANSLATION_ITEMS: Tuple[Dict[str, Any], ...] = (
         "detail": "保留原图与段落顺序，支持阅读器调整字号；适用于 EPUB、普通 PDF / DOCX"
                   "（TXT、Markdown 为纯文字重建）。",
         "file_units": (("EPUB", 1),),
+    },
+    {
+        "key": "deliver_bilingual_epub", "title": "双语电子书（实验）", "format": "EPUB",
+        "detail": "实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；"
+                  "默认关闭，尚未经实机阅读器验收。",
+        "file_units": (("EPUB", 1),),
+        "experimental": True,
     },
 )
 DELIVERY_ASSET_ITEMS: Tuple[Dict[str, Any], ...] = (
