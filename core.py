@@ -6088,6 +6088,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
     # #108：TM 没有参与，和"参与了但没命中"是两件事。关闭、语言无法证明都
     # 只在运行级别记录一次原因，并且**不再**为每段伪造一条 miss。
     _tm_legacy_index = set()
+    _tm_prompt_index = None
     if not use_tm:
         trace.record_tm_lookup(hit_type="disabled", job_id=job_id)
         state["tm_status"] = "disabled"
@@ -6122,6 +6123,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             save_tm(tm, _tm_project)
             state["tm_recovered_count"] = state.get("tm_recovered_count", 0) + pending_events
             save_job_state(job_id, state)
+        _tm_prompt_index = _context.build_tm_prompt_index(
+            tm, _tm_lang, state.get("pipeline_config"))
     # Exact execution cache.  Separate from TM on purpose: TM is reviewed
     # linguistic memory, this is "the same request was already paid for".
     # Losing it costs API calls, never correctness, so it fails open and is
@@ -6889,16 +6892,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             _term_dur_ms = (time.perf_counter() - _term_t0) * 1000.0
             trace.record_terminology_lookup(matches=len(selected), duration_ms=_term_dur_ms, job_id=job_id)
             glossary_text = _glossary_block(selected)
-            # Experimental-selector bookkeeping; stays inert for `fixed`.
             _dynamic_batch_record = None
             _dynamic_batch_started = 0.0
             with trace.span("translation", operation="context_build", job_id=job_id, items_in=len(texts)):
                 if effective_context_mode == _dynamic_context.EXPERIMENTAL_CONTEXT_MODE:
-                    # EXPERIMENTAL / RESEARCH / OPT-IN ONLY (not promoted, not
-                    # extended).  Same packet shape, same renderer, same
-                    # batch/protocol downstream; only *which* context is injected
-                    # differs.  The production branch below is byte-identical to
-                    # the accepted baseline.
+                    # EXPERIMENTAL / RESEARCH / OPT-IN ONLY (not promoted):
+                    # same packet shape/renderer/protocol; only the injected
+                    # context differs.
                     context_packet = _dynamic_context.build_dynamic_packet(
                         current_batch=texts,
                         offset=offset,
@@ -6934,9 +6934,6 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         state, bi, offset, len(texts), context_packet)
                     _dynamic_batch_started = time.perf_counter()
                 else:
-                    # PRODUCTION PATH (context_mode = "fixed", the default).
-                    # Unchanged from the accepted baseline; the experimental
-                    # selector is never consulted here.
                     context_packet = _context.compile_context_packet(
                         document_profile=document_profile,
                         document_synopsis=document_synopsis,
@@ -6949,6 +6946,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         style_rules=style_rules,
                         entity_hints=entity_hints,
                         context_budget_chars=max(5200, min(12000, effective_max_chars * 3)),
+                        glossary_entries=selected, tm=tm, tm_index=_tm_prompt_index,
+                        tm_segment_indexes=[offset + i for i, _ in to_translate],
+                        target_lang=_tm_lang, pipeline_config=state.get("pipeline_config"),
                     )
                     if segment_paragraph is not None:
                         # 按自然段组批：告诉模型哪些句子同属一段（渲染时分段显示）。
