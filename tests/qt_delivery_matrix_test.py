@@ -33,13 +33,15 @@ def qapp():
     yield instance
 
 
-def _panel(qapp, *, filename="book.docx", is_pdf=False, is_docx=True, delivery=None):
+def _panel(qapp, *, filename="book.docx", is_pdf=False, is_docx=True,
+           is_markdown=False, delivery=None):
     from folith.qt import adapter
     from folith.qt.setup_panel import TaskSetupPanel
 
     panel = TaskSetupPanel()
     panel.set_choices(adapter.setup_choices())
-    view = {"filename": filename, "is_pdf": is_pdf, "is_docx": is_docx}
+    view = {"filename": filename, "is_pdf": is_pdf, "is_docx": is_docx,
+            "is_markdown": is_markdown}
     if delivery is not None:
         view["delivery"] = delivery
     panel.load(view)
@@ -69,7 +71,7 @@ def test_matrix_rows_and_columns_are_the_redesigned_ones(qapp):
 
     assert [title for _key, title in _CONTENT_ROWS] == [
         "纯译文", "双语对照", "标记术语与翻译难点", "保留原格式"]
-    assert _FORMATS == ("DOCX", "PDF", "EPUB")
+    assert _FORMATS == ("DOCX", "PDF", "EPUB", "MD")
 
 
 def test_plain_translation_can_be_epub_but_bilingual_cannot(qapp):
@@ -357,4 +359,35 @@ def test_delivery_is_always_expanded_and_prioritized_above_secondary_settings(qa
         assert y_of(panel.doc_section) < y_of(panel.advanced_section)
     finally:
         panel.close()
+        panel.deleteLater()
+
+
+def test_markdown_source_offers_the_markdown_cell(qapp):
+    from folith.qt.delivery_selector import _structural_reason
+
+    panel = _panel(qapp, filename="doc.md", is_pdf=False, is_docx=False,
+                   is_markdown=True)
+    try:
+        selector = panel.delivery_selector
+        cell = selector.cells[("original", "MD")]
+        assert cell.check is not None and cell.check.isEnabled()
+        assert not cell.check.isHidden()
+        assert not _structural_reason(
+            "original", "MD", is_pdf=False, is_docx=False, is_markdown=True)
+        cell.check.click()
+        assert panel.payload()["delivery"]["deliver_markdown"] is True
+    finally:
+        panel.deleteLater()
+
+
+def test_non_markdown_source_hides_the_markdown_cell_with_a_reason(qapp):
+    panel = _panel(qapp, filename="book.docx", is_pdf=False, is_docx=True,
+                   is_markdown=False)
+    try:
+        cell = panel.delivery_selector.cells[("original", "MD")]
+        assert cell.check is not None and cell.check.isHidden()
+        assert cell.reason.text() == "不可用"
+        assert not cell.reason.isHidden()
+        assert "Markdown" in cell.reason.accessibleDescription()
+    finally:
         panel.deleteLater()

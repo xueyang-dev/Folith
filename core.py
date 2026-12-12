@@ -117,6 +117,7 @@ from folith import concordance as _concordance
 from folith import retrospective as _retrospective
 from folith import finding_groups as _finding_groups
 from folith import review_export as _review_export
+from folith.delivery_notes import _original_format_docx_notes, _original_layout_notes
 from folith import translation_cache as _translation_cache
 from folith import knowledge_cache as _knowledge_cache_module
 from folith import usage as _usage
@@ -160,6 +161,7 @@ DELIVERY_CONFIG_DEFAULTS = {
     "deliver_original_docx": False,
     "deliver_epub": False,
     "deliver_bilingual_epub": False,
+    "deliver_markdown": False,
     "deliver_terms_xlsx": True,
     "deliver_tbx": False,
     "deliver_tmx": False,
@@ -11494,63 +11496,11 @@ def report_docx_bytes(job_id, state=None, frozen_assets=None):
     return _bytes(markdown_to_word(report, state.get("theory") or ""))
 
 
-
-def _original_layout_notes(report) -> list:
-    """把原排版 PDF 渲染报告里的缺口翻译成给用户看的一句话提示。
-
-    这些缺口在 PDF 里都有记录（original_layout_report.json），但没人会去翻
-    交付包里的 JSON：缺字形、未完成区域这类"产物已生成但有已知损失"的情况，
-    必须出现在交付清单和冻结通知里，而不是静默交给用户。
-    """
-    totals = report.get("totals") or {}
-    notes = []
-    missing_slots = totals.get("missing_glyph_slots") or 0
-    if missing_slots:
-        notes.append(
-            f"原排版 PDF：{missing_slots} 个段落在系统字体中找不到目标文字的字形，"
-            "这些文字可能显示为空框（详见 original_layout_report.json 的 missing_glyphs）。")
-    unfinished = totals.get("unfinished") or 0
-    if unfinished:
-        notes.append(
-            f"原排版 PDF：{unfinished} 处源文位置未能完成替换，已在页面原处标注"
-            "（详见 original_layout_report.json 的 unfinished）。")
-    overflow = totals.get("overflow") or 0
-    if overflow:
-        notes.append(
-            f"原排版 PDF：{overflow} 处译文超出源文位置的范围，可能挤到相邻内容"
-            "（详见 original_layout_report.json 的 pages[].overflow）。")
-    return notes
-
-
-def _original_format_docx_notes(report):
-    """Content the write-back kept but did not translate, in plain words.
-
-    Preserved objects (text boxes, comments, formulas, ...) and units that had
-    no translation are shown in the delivery manifest and freeze notice rather
-    than left for the user to discover in Word.
-    """
-    notes = []
-    for item in report.get("preserved") or []:
-        if item.get("kind") in ("textbox", "comment", "formula"):
-            notes.append(
-                f"原格式 DOCX：{item.get('count')} 处{item.get('label')}原样保留、"
-                "未翻译（详见 original_format_report.json 的 preserved）。")
-    untranslated = report.get("untranslated_units") or []
-    if untranslated:
-        notes.append(
-            f"原格式 DOCX：{len(untranslated)} 个单元没有译文，保留了原文"
-            "（详见 original_format_report.json 的 untranslated_units）。")
-    for item in report.get("rejected") or []:
-        notes.append(
-            f"原格式 DOCX：{item.get('label') or item.get('kind')}未处理"
-            "（详见 original_format_report.json 的 rejected）。")
-    return notes
-
-
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
     from folith import assets as _assets
     from folith import report_evidence as _report_evidence
+    from folith.markdown_export import append_delivery_assets as _append_markdown
 
     renderer_notes: list = []
     validation = validate_delivery_translation_state(state)
@@ -11668,6 +11618,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
                     bundle, skipped_assets, config, state, source, job_id=job_id)
+            if config["deliver_markdown"]:
+                _append_markdown(bundle, skipped_assets, config, state, source)
             if config["enable_annotate"]:
                 bundle["annotated_bilingual.docx"] = _bytes(pairs_to_word(
                     pairs, annotations=state.get("annotations"),

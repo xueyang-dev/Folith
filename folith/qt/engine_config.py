@@ -50,6 +50,7 @@ class EngineConfig:
     deliver_original_docx: bool = False
     deliver_epub: bool = False
     deliver_bilingual_epub: bool = False
+    deliver_markdown: bool = False
     deliver_terms_xlsx: bool = True
     deliver_evidence: bool = True
     deliver_review_report: bool = False
