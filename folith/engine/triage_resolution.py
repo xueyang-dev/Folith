@@ -134,7 +134,8 @@ def _detector_still_fires(state: Mapping[str, Any], finding: Mapping[str, Any],
     try:
         rerun = _c.check_translation_batch(
             [source], [target], glossary, target_lang,
-            source_links=(state.get("extraction_report") or {}).get("source_links") or None)
+            source_links=(state.get("extraction_report") or {}).get("source_links") or None,
+            document_profile=state.get("document_profile"))
     except Exception:  # noqa: BLE001 - if we cannot verify, treat as still firing
         return True
     for item in rerun or []:

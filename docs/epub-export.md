@@ -51,3 +51,12 @@ EPUB、TXT、Markdown 来源也可选择 EPUB 交付。它们生成重建的纯�
 PDF 图片区域、图注、矢量绘图和 DOCX 表格、文本框、外链及复杂图片格式的范围与上述 EPUB 一致；图片内文字不翻译，PDF 图注保留原文。来源关联不可靠时明确停止导出，不猜测图片位置。没有可用源文件的旧任务仍可导出纯文字译文，范围报告会说明无法恢复图片。
 
 交付包及交付快照包含 `docx_export_report.json`，记录保留的图片数量、位置规则和范围说明。EPUB、TXT、Markdown 来源的译文 DOCX 仍是纯文字重建；双语对照 DOCX 暂不包含图片。
+
+## 实验性双语对照 EPUB（`bilingual.epub`）
+
+`deliver_bilingual_epub`（默认关闭、不进入任何默认预设）可将 EPUB / DOCX / PDF / TXT / Markdown 任务导出为原文段与译文段交替排列的流式双语电子书 `bilingual.epub`，同时写出范围报告 `bilingual_epub_export_report.json`。
+
+- **排版顺序与标题规则**：正文每段按「原文在上（`.bilingual-source`）、译文在下（`.bilingual-target`）」交替输出；章节目录导航（`nav.xhtml`）与 `toc.ncx` 仅保留译文标题防目录冗长，章节正文大标题 `<hN id="unit-N">` 下方附一行小号原文标题（`.bilingual-heading-source`），当原文与译文规范化后完全相同时不重复输出。OPF 标题带双语标识，元数据按 EPUB 3 规范声明目标语言与可识别的源语言，标识符与 `translation.epub` 区分以免阅读器书库冲突。
+- **语言与方向标注**：原文段依据 `source_lang` 解析 BCP-47 语言码（缺失或无法识别时使用 `und`）并标注 `lang`、`xml:lang`、`dir`；译文段依据 `target_lang` 标注 `lang`、`xml:lang`、`dir`。所有正文文本经 XML 转义并保持严格良构 XHTML。
+- **亮暗阅读模式样式**：`.bilingual-source` 与 `.bilingual-heading-source` 使用 `0.92em` 字号、弱化透明度、温和次级色与逻辑侧边细竖线（`border-inline-start: 2px solid currentColor`），并配合 `@media (prefers-color-scheme: dark)`，不写死纯黑/纯白底色。
+- **边界与验收状态**：该能力标记为「实验」，内部沿用现有章节切分、内嵌图片、书内链接与缺译占位规则，尚未经 Apple Books / KOReader / Calibre / Kindle 等实机阅读器验收。
