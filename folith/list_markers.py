@@ -20,12 +20,15 @@ from __future__ import annotations
 import re
 from typing import List, Sequence, Tuple
 
+from . import script_leak
+
 Marker = Tuple[Tuple[str, str], str]
 """``((kind, identity), display_text)`` for one line-start marker."""
 
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _BULLETS = "•·▪◦‣●○◆◇"
 _ROMAN = "ivxlcdm"
+_CJK_SCRIPTS = frozenset({"han", "kana", "hangul"})
 
 #: ``1.`` / ``1)`` / ``1、`` / ``1．`` / ``1:`` / ``1 ``.  ``1.5`` is not a marker.
 _NUMBER = re.compile(r"^\s*(\d{1,3})(?:[\.\)、．:：](?!\d)|\s+)\s*")
@@ -48,7 +51,13 @@ def _identity_numeric(value: str) -> Tuple[str, str]:
     return ("num", str(int(value)))
 
 
-def _line_markers(line: str) -> List[Marker]:
+def _is_cjk_target(target_lang: str) -> bool:
+    """True for Han/Kana/Hangul targets (Chinese/Japanese/Korean)."""
+    allowed = script_leak.allowed_scripts(str(target_lang or ""))
+    return bool(allowed and allowed & _CJK_SCRIPTS)
+
+
+def _line_markers(line: str, target_lang: str = "") -> List[Marker]:
     """Every marker that starts ``line`` (there is normally at most one)."""
     markers: List[Marker] = []
     match = _BRACKET.match(line)
@@ -60,6 +69,14 @@ def _line_markers(line: str) -> List[Marker]:
             identity = ("han", value)
         elif len(value) == 1:
             identity = ("letter", value.casefold())
+            markers.append((identity, match.group(0).strip()))
+            # ``(i)``/``(v)`` are ambiguous: a one-letter list item and a
+            # single Roman numeral are the same glyph.  Keep both identities
+            # so a delimiter-only change ``i.`` <-> ``(i)`` is not “new”.
+            if value.casefold() in _ROMAN:
+                markers.append((("roman", value.casefold()),
+                                match.group(0).strip()))
+            return markers
         else:
             identity = ("roman", value.casefold())
         markers.append((identity, match.group(0).strip()))
@@ -71,8 +88,14 @@ def _line_markers(line: str) -> List[Marker]:
         return markers
     match = _ROMAN_MARKER.match(line)
     if match:
-        markers.append((("roman", match.group(1).casefold()),
+        value = match.group(1)
+        markers.append((("roman", value.casefold()),
                         match.group(0).strip()))
+        # A single Roman glyph (``i.``) is also a plausible letter item; keep
+        # both identities so ``(i)`` <-> ``i.`` is a delimiter-only change.
+        if len(value) == 1:
+            markers.append((("letter", value.casefold()),
+                            match.group(0).strip()))
         return markers
     match = _LETTER.match(line)
     if match:
@@ -89,34 +112,41 @@ def _line_markers(line: str) -> List[Marker]:
         return markers
     match = _BULLET.match(line)
     if match:
+        # In Chinese/Japanese, ``——``/``—`` at the start of a line is a
+        # dialogue or poetry dash, not a list bullet.  Keep Western
+        # ``-``/``*``/``•`` bullets detectable.
+        if _is_cjk_target(target_lang) and match.group(1) in "—–":
+            return markers
         markers.append((("bullet", "*"), match.group(0).strip()))
     return markers
 
 
-def line_markers(text: str) -> List[Marker]:
+def line_markers(text: str, target_lang: str = "") -> List[Marker]:
     """All line-start list markers in ``text``, in document order."""
     return [marker for line in str(text or "").splitlines()
-            for marker in _line_markers(line)]
+            for marker in _line_markers(line, target_lang)]
 
 
-def added_markers(source: str, target: str) -> List[str]:
+def added_markers(source: str, target: str, target_lang: str = "") -> List[str]:
     """Display forms of target markers whose identity the source never uses.
 
     Identities are compared, not raw strings: a source ``1.`` and a target
     ``1)`` carry the same number, so changing the delimiter is not "inventing"
     numbering.  The returned list is deduplicated in target order.
     """
-    source_ids = {identity for identity, _display in line_markers(source)}
+    source_ids = {identity for identity, _display in line_markers(source, target_lang)}
     added: List[str] = []
     seen = set()
-    for identity, display in line_markers(target):
-        if identity in source_ids or identity in seen:
+    seen_display = set()
+    for identity, display in line_markers(target, target_lang):
+        if identity in source_ids or identity in seen or display in seen_display:
             continue
         seen.add(identity)
+        seen_display.add(display)
         added.append(display)
     return added
 
 
-def markers_present(text: str) -> Sequence[Tuple[str, str]]:
+def markers_present(text: str, target_lang: str = "") -> Sequence[Tuple[str, str]]:
     """Identities present in ``text`` (used by tests and diagnostics)."""
-    return [identity for identity, _display in line_markers(text)]
+    return [identity for identity, _display in line_markers(text, target_lang)]

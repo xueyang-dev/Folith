@@ -40,6 +40,12 @@ def _added(source: str, target: str) -> List[str]:
     return list_markers.added_markers(source, target)
 
 
+def _added_lang(source: str, target: str, target_lang: str) -> List[str]:
+    from folith import list_markers
+
+    return list_markers.added_markers(source, target, target_lang)
+
+
 # ---------------------------------------------------------------------------
 # The detector
 # ---------------------------------------------------------------------------
@@ -62,6 +68,47 @@ def test_arabic_number_added_to_an_unnumbered_reference_is_detected():
 ])
 def test_other_list_marker_shapes_are_detected(target):
     assert _added(REFERENCE, target), target
+
+
+def test_single_roman_marker_is_reported_once():
+    assert _added(REFERENCE, "I. 史密斯（2019）。事物研究。") == ["I."]
+
+
+def test_chinese_dialogue_dash_is_not_a_bullet():
+    assert _added_lang("——你好。", "— 你好。", "简体中文") == []
+    assert _added_lang("——你好。", "——你好。", "简体中文") == []
+
+
+def test_japanese_poetry_dash_is_not_a_bullet():
+    assert _added_lang("春眠不觉晓", "— 春眠不觉晓", "日本語") == []
+
+
+def test_chinese_target_still_detects_a_real_added_western_bullet():
+    assert _added_lang("你好。", "- 你好。", "简体中文") == ["-"]
+    assert _added_lang("你好。", "* 你好。", "简体中文") == ["*"]
+    assert _added_lang("你好。", "• 你好。", "简体中文") == ["•"]
+
+
+def test_normal_numbered_and_bulleted_lists_are_not_flagged():
+    assert _added_lang("- item\n- item", "- item\n- item", "简体中文") == []
+    assert _added_lang("1. item", "1) item", "简体中文") == []
+    assert _added_lang("1. item", "1. item", "简体中文") == []
+
+
+@pytest.mark.parametrize("source,target", [
+    ("(i) item", "i. item"),
+    ("i. item", "(i) item"),
+    ("(I) item", "I. item"),
+    ("(v) item", "v. item"),
+])
+def test_single_roman_bracket_delimiter_is_not_added(source, target):
+    assert _added_lang(source, target, "简体中文") == []
+
+
+def test_chinese_dialogue_does_not_reach_the_batch_finding():
+    findings = core.check_translation_batch(
+        ["——你好。"], ["— 你好。"], [], "简体中文")
+    assert not [f for f in findings if f.get("kind") == "added_list_marker"]
 
 
 def test_a_source_that_already_has_numbering_is_not_flagged():

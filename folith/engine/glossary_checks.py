@@ -1919,9 +1919,9 @@ def check_tag_structure(src, tgt, segment_index=0):
     return findings
 
 
-def check_list_marker_structure(src, tgt, segment_index=0):
+def check_list_marker_structure(src, tgt, segment_index=0, target_lang=""):
     """Report list/number prefixes the translation invented (#889)."""
-    added = _list_markers.added_markers(src, tgt)
+    added = _list_markers.added_markers(src, tgt, target_lang)
     if not added:
         return []
     shown = "、".join(f"「{marker}」" for marker in added[:4])
@@ -1943,4 +1943,4 @@ def check_token_structure(src, tgt, target_lang, segment_index=0):
     return (check_number_structure(src, tgt, target_lang, segment_index)
             + check_unit_structure(src, tgt, target_lang, segment_index)
             + check_tag_structure(src, tgt, segment_index)
-            + check_list_marker_structure(src, tgt, segment_index))
+            + check_list_marker_structure(src, tgt, segment_index, target_lang))
