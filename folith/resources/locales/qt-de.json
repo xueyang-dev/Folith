@@ -675,6 +675,7 @@
   "另存文件副本…": "Dateikopie speichern…",
   "另有 {v0} 个单元按「不翻译」排除，不会进入工作台。": "Weitere {v0} Segment(e) wurden als „nicht übersetzen“ ausgeschlossen und erscheinen nicht im Arbeitsbereich.",
   "另有 {v0} 个锁定段会跳过。": "Weitere gesperrte Segmente werden übersprungen: {v0}.",
+  "另有 {v0} 个非正文单元（表格/页眉/页脚）不参与对齐；更新后保留新版源文，不沿用旧译文，也不自动翻译。": "There are {v0} non-body units (tables, headers, footers) that are not aligned; the updated source text is kept as-is, and old translations are neither reused nor auto-translated.",
   "另有 {v0} 条项目里已有译法，不覆盖": "Weitere {v0} haben bereits eine Übersetzung im Projekt und werden nicht überschrieben",
   "另有 {v0} 段未列出": "{v0} weitere Segmente nicht aufgeführt",
   "另选一个文件夹，把冻结交付里的文件逐个复制过去（不会改动原交付）": "Wählen Sie einen anderen Ordner und kopieren Sie jede Datei der eingefrorenen Lieferung dorthin (die ursprüngliche Lieferung bleibt unverändert)",

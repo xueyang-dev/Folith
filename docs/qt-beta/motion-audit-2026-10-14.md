@@ -1,5 +1,7 @@
 # Folith 动效系统审计（2026-10-14）
 
+复跑导航基准时，向 `motion_nav.py` 传入你自己的任务 ID 和数据目录。
+
 范围：Qt Widgets 桌面客户端（`folith/qt/`），当前工作树为 `codex/beta-freeze-0.5.0` 分支，HEAD 是 `0b8afdf`，另有未提交的「运行事实」相关改动。**本轮只做审计，没有修改任何实现。**
 
 依据的原则：Calm Precision Motion。动效只用来表达反馈、空间关系和状态变化；正文和长文档阅读时保持稳定；动画不能拖慢响应、不能打断焦点和编辑，必须支持减少动画。
@@ -9,7 +11,7 @@
 - **源码审查**：本文所有结论都标了文件、函数和行号，行号以当前工作树为准。
 - **真实窗口实测**：macOS 27.0.1，PySide6 / Qt 6.11.2，Cocoa 平台插件（不是 offscreen），窗口 1440×900。测量用的是你本机三个任务的**副本**，复制到临时目录里跑，原数据没有改动：
   - 验收样本.docx：3 段；
-  - arxiv-attention.pdf：353 段 / 107 条审校记录；
+  - DOC-07.pdf：353 段 / 107 条审校记录；
   - The Midnight Library.pdf：3856 段 / 981 条审校记录，state 约 23 MB。
 - **测量脚本**：[`acceptance-feedback-2026-10-14-tools/motion_*.py`](acceptance-feedback-2026-10-14-tools/)（`motion_seg_switch.py`、`motion_row_jump.py`、`motion_nav.py`、`motion_save.py`、`motion_stray.py`、`motion_busy.py`、`motion_focus_probe.py`）。用法：`venv/bin/python -I <脚本> <任务目录>`；脚本会先复制任务，不改动原数据。
 - **边界**：

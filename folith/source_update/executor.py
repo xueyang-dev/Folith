@@ -168,7 +168,9 @@ def assert_protection_invariants(
         is_reviewed = bool(old_pair.get("reviewed") or old_pair.get("review_status") == "reviewed")
         is_locked = bool(old_pair.get("locked") or locked_protection(old_pair))
 
-        if is_reviewed or is_locked:
+        is_human_edited = bool(old_pair.get("human_edited")
+                               or str(old_pair.get("target_provenance") or "") == "human_edit")
+        if is_reviewed or is_locked or is_human_edited:
             v2_idx = entry.v2_index
             assert v2_idx is not None and v2_idx < len(after_pairs), (
                 f"未变保护段 v1_idx={v1_idx} 未能找到对应的 v2 段落"
@@ -373,7 +375,7 @@ def apply_source_update_plan(
         elif effective_cls == Classification.CHANGED:
             # Marked for retranslation, inherit TM and terminology context
             old_pair = entry.v1_pair or {}
-            if entry.v1_reviewed or entry.v1_locked:
+            if entry.v1_reviewed or entry.v1_locked or entry.v1_human_edited:
                 # Keep the human translation and lock. Generation may offer a
                 # candidate later, but never replaces this pair automatically.
                 pair = copy.deepcopy(old_pair)
@@ -382,6 +384,9 @@ def apply_source_update_plan(
                             review_status="needs_retranslation", reviewed=False)
                 if entry.v1_reviewed:
                     pair["human_accepted"] = True
+                if entry.v1_human_edited:
+                    pair["human_edited"] = True
+                    pair["source_update_conflict"] = True
                 new_pairs[j] = pair
                 continue
             pair = {

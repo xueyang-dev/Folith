@@ -158,7 +158,9 @@ def _sorted_placeholder_templates(code: str, catalog: dict) -> tuple:
                               key=lambda key: len(_re.sub(r"\{v\d\}", "", key)),
                               reverse=True))
         _PLACEHOLDER_ORDER_CACHE[code] = cached
-    return ((key, catalog[key]) for key in cached)
+    # A per-language cache can outlive a test's or a plugin's catalog swap.
+    # Never KeyError on a template the current catalog does not contain.
+    return ((key, catalog[key]) for key in cached if key in catalog)
 
 
 def tr_dynamic(value: str) -> str:

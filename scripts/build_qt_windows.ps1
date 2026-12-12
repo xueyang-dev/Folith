@@ -192,8 +192,10 @@ if ($PortableOnly) {
     throw "makensis was not found; install NSIS or pass -PortableOnly explicitly"
 } else {
     Write-Host "using makensis $($Makensis.Source)"
+    $ViVersion = (& $Python -c "import re, sys; parts = [str(int(m)) for m in re.findall(r'\d+', sys.argv[1])][:4]; print('.'.join((parts + ['0']*4)[:4]))" $Version).Trim()
+    if (-not $ViVersion) { throw "Could not derive 4-part VI_VERSION from $Version" }
     if (Test-Path -LiteralPath $Installer) { Remove-Item -LiteralPath $Installer -Force }
-    & $Makensis.Source -V2 "-DAPP_VERSION=$Version" "-DBASE=$Root" "-DOUT_FILE=$Installer" `
+    & $Makensis.Source -V2 "-DAPP_VERSION=$Version" "-DVI_VERSION=$ViVersion" "-DBASE=$Root" "-DOUT_FILE=$Installer" `
         (Join-Path $Root "packaging\folith-windows.nsi")
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed" }
     if (-not (Test-Path -LiteralPath $Installer)) { throw "the installer was not created" }

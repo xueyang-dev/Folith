@@ -106,7 +106,7 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
     else:
         notes.append("导出是**重建的译文文档**，不是原文件的格式保真输出："
                      "排版、表格、图片与样式不还原。")
-    return {
+    report = {
         "version": _c.EXTRACTION_REPORT_VERSION,
         "format": ext.lstrip("."),
         "filename": str(filename or ""),
@@ -126,6 +126,10 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
         "warnings": [str(item) for item in warnings or []],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+    if (facts or {}).get("source_links"):
+        report["source_links"] = [dict(item) for item in facts["source_links"]
+                                  if isinstance(item, dict)]
+    return report
 
 
 def extract_document_paragraphs(filename, file_bytes, *, ocr_max_pages=3,

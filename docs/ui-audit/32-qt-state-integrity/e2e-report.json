@@ -1,6 +1,6 @@
 {
   "PDF": {
-    "job_id": "201d3acaeb3b946e",
+    "job_id": "TASK-01",
     "pairs": 0,
     "translated": 0,
     "p1": true,
@@ -10,7 +10,7 @@
     "ui_consistent": false
   },
   "DOCX": {
-    "job_id": "256c5c2b64cf4f1e",
+    "job_id": "TASK-02",
     "pairs": 0,
     "translated": 0,
     "p1": true,

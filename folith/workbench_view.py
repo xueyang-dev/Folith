@@ -819,9 +819,14 @@ def _primary_action(
         return {"kind": "review_segments", "label": f"审校尚未完成的 {missing} 段",
                 "segment_ids": list(readiness["missing_segment_ids"])}
     if actionable:
-        first = next(item for item in items if item.get("severity") == "actionable")
-        return {"kind": "handle_finding", "label": f"检查 {actionable} 个建议",
-                "item_id": first["id"]}
+        suggestions = [item for item in items if item.get("severity") == "actionable"]
+        if suggestions:
+            return {"kind": "handle_finding", "label": f"检查 {actionable} 个建议",
+                    "item_id": suggestions[0]["id"]}
+        # The count now covers every unresolved finding, including ones the
+        # review queue does not materialise (no review receipt).  Do not
+        # StopIteration on a count the queue cannot show.
+        return {"kind": "delivery", "label": f"还有 {actionable} 个建议需检查"}
     return {"kind": "delivery", "label": "前往交付"}
 
 
@@ -949,16 +954,18 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
     """
     readiness = translation_evidence.translation_review_readiness(state)
     items, auto_items = _queue_items(state, readiness)
-    counts = {
-        severity: sum(item.get("kind") == "finding" and item.get("severity") == severity
-                      for item in items)
-        for severity in delivery.SEVERITY_LABELS
-    }
+    # One count for every surface: unresolved findings, not the queue projection
+    # and not the possibly-stale review_stats.  The queue can omit a blocking
+    # glossary/legacy finding that has no review receipt; the old max() covered
+    # blocking only, leaving actionable/informational splits.
     try:
-        blocking_total = len(delivery.unresolved_blocking(dict(state)))
+        counts = delivery.unresolved_counts(dict(state))
     except Exception:  # noqa: BLE001 - 只读投影，坏了不该拖垮界面
-        blocking_total = 0
-    counts["blocking"] = max(counts["blocking"], blocking_total)
+        counts = {
+            severity: sum(item.get("kind") == "finding" and item.get("severity") == severity
+                          for item in items)
+            for severity in delivery.SEVERITY_LABELS
+        }
     filter_counts = {
         name: sum(item.get("filter_group") == name for item in items)
         for name in ("pending", "rereview", "skipped", "suggested", "reference")
@@ -969,6 +976,9 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         name: sum(item.get("list_group") == name for item in items + handled)
         for name in ("must", "suggested", "reference")
     }
+    # A blocking finding without a review receipt is still blocking.  The review
+    # page's "必须处理" group must not show fewer rows than the delivery gate.
+    group_counts["must"] = max(group_counts["must"], counts["blocking"])
     label, detail, tone = _coverage_copy(readiness, counts["blocking"])
     progress = {
         "total": len(readiness.get("expected_segment_ids") or []),

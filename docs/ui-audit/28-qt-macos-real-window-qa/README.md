@@ -1,5 +1,7 @@
 # Qt 桌面客户端 · 真实 macOS 窗口视觉 QA — 2026-10-08
 
+公开版中的替换截图使用合成任务，仅作界面示意。历史结论和测量沿用原始记录。
+
 上一轮（`27-qt-macos-dark-graphite`）把夜间主题从「冷色日间主题的再着色」改成中性
 graphite。本轮**不做主题重构**，只做两件事：
 
@@ -7,8 +9,8 @@ graphite。本轮**不做主题重构**，只做两件事：
 2. 对复核中确认存在的两个问题做**最小微调**。
 
 改动范围：`folith/qt/style.py` 一个文件、两个主题门控（`theme == "dark"`）的块。
-`before/` 与 `after/` 是**同一份夹具、同一次几何**下采集的（见 `geometry.json`），
-两组的窗口位置尺寸逐字段相同，可直接叠图比对。
+`before/` 与 `after/` 的历史原件是在**同一份夹具、同一次几何**下采集的（见 `geometry.json`），
+两组原件的窗口位置尺寸逐字段相同，当时可直接叠图比对。
 
 ## 复现
 
@@ -66,7 +68,7 @@ venv/bin/python tmp/qa_crop.py <png> <out_dir> name:l,t,w,h   # 最近邻放大�
 
 token 写 `rgba(130,172,255,.18)`，真实窗口渲出来是 **`#495b82`（等效 alpha ≈ .44）**——
 Qt 对 `::item:selected` 的背景叠加了三层：QSS 规则 + 基样式 + `selection-background-color`。
-选中行因此变成一块饱和蓝，比主行动按钮还抢眼（`crops/selected-row--before.png`）。
+选中行因此变成一块饱和蓝，比主行动按钮还抢眼。该原件的公开替代图为 `crops/selected-row--before.png`（合成示意）。
 
 只要留 `selection-background-color` 那一层（`::item:selected { background: transparent; }`），
 就渲成 token 精确的 **`#2e3546`**（逐通道误差 ≤1）。
@@ -76,15 +78,15 @@ Qt 对 `::item:selected` 的背景叠加了三层：QSS 规则 + 基样式 + `se
 
 ### D′. 悬停只有一格亮
 
-`::item:hover` 是**格**级选择器。实测（`02-home-row-hover.png` 与 `01` 的差异包围盒）：
+`::item:hover` 是**格**级选择器。原件实测（历史 `02-home-row-hover.png` 与 `01` 的差异包围盒）：
 
 | | 差异包围盒（device px） | 覆盖范围 | 悬停处颜色 | 行内其余 |
 |---|---|---|---|---|
 | before | `(1126,948)-(1705,1027)` | 580×80 = **恰好一列** × 一行 | `#313133` | `#1c1c1e` |
 | after | `(544,948)-(2289,1027)` | 1745×80 = **整个视口宽** × 一行 | `#282829` | `#282829` |
 
-即 before 是「鼠标停在状态列时，只有那一格亮起一块方块」（`crops/hover-row--before.png`），
-after 是整行均匀（`crops/hover-row--after.png`）。做法：夜间把格级 hover 置 `transparent`，
+历史原件中，before 是「鼠标停在状态列时，只有那一格亮起一块方块」，after 是整行均匀。
+公开替代图为 `crops/hover-row--before.png` 和 `crops/hover-row--after.png`（均为合成示意）。做法：夜间把格级 hover 置 `transparent`，
 改由 `RowDelegate` 按行铺（`_hover_row` 由 view 的 `entered` 信号 +
 viewport `Leave` 事件过滤器维护）。浅色 / 纸面不参与（`night_mode()` 门控）。
 
@@ -98,7 +100,7 @@ viewport `Leave` 事件过滤器维护）。浅色 / 纸面不参与（`night_mo
 ## 一个「看见但按约束不动」的观察
 
 首页工具条右侧是 `[表格 | 卡片]` + 独立标签「项目」+ `[全部项目]` 两个分段控件。
-在整窗截图（`after/01-home-table-selected.png`）里，「项目」夹在两个胶囊中间，
+在历史整窗截图中，「项目」夹在两个胶囊中间，
 读起来像**一个四段控件的破损中段**。这是信息架构 / 排版问题，不属于材质范围，
 本轮约束明确禁止改 layout / typography，故**只记录不改**。
-（放大裁切 `crops/segmented--after.png` 里两个控件各自独立是清楚的。）
+（原始放大裁切 `crops/segmented--after.png` 中两个控件各自独立。原整窗图的公开替代图为 `after/01-home-table-selected.png`，仅作合成示意。）

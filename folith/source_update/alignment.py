@@ -89,7 +89,11 @@ def _format_anchor_key(anchor: Any) -> Optional[str]:
     if isinstance(anchor, str):
         return anchor
     if isinstance(anchor, dict):
-        # Stable sort of keys
+        # A Word paragraph id is stable across moves; the positional index is
+        # not.  Prefer the stable identity, then fall back to the full anchor.
+        for key in ("para_id", "fingerprint"):
+            if anchor.get(key):
+                return f"{key}:{anchor[key]}"
         parts = []
         for k in sorted(anchor.keys()):
             parts.append(f"{k}:{anchor[k]}")
@@ -115,6 +119,12 @@ def align_source_paragraphs(
 
     norm_v1 = [tm_normalize(p) for p in paras_v1]
     norm_v2 = [tm_normalize(p) for p in paras_v2]
+    # A repeated paragraph has no positional identity.  Do not let the LCS or
+    # the "moved" pass pair its copies by order; anchors decide, otherwise the
+    # planner reports an ambiguity instead of guessing.
+    count_v1 = {n: norm_v1.count(n) for n in set(norm_v1)}
+    count_v2 = {n: norm_v2.count(n) for n in set(norm_v2)}
+    ambiguous_norms = {n for n in count_v1 if n and (count_v1[n] > 1 or count_v2.get(n, 0) > 1)}
 
     aligned_results: List[AlignedSegment] = []
     matched_v1: Set[int] = set()
@@ -130,6 +140,8 @@ def align_source_paragraphs(
         for d in range(block.size):
             i = block.a + d
             j = block.b + d
+            if norm_v1[i] in ambiguous_norms:
+                continue
             matched_v1.add(i)
             matched_v2.add(j)
             p1 = paras_v1[i]
@@ -171,6 +183,8 @@ def align_source_paragraphs(
 
     for i in list(unmatched_v1):
         target_norm = norm_v1[i]
+        if target_norm in ambiguous_norms:
+            continue
         if target_norm in norm_map_v2 and norm_map_v2[target_norm]:
             j = norm_map_v2[target_norm].pop(0)
             matched_v1.add(i)

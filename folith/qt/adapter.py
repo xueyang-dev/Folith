@@ -63,6 +63,7 @@ from folith.application.settings import (
 import core
 
 from . import review_role
+from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
 
 # Kept as an alias so the window can ask "is this job still working?" without
 # importing a second copy of the product's status vocabulary.
@@ -657,42 +658,17 @@ def load_state(job_id: str) -> dict:
     return state
 
 
-def prepare_source_update(job_id: str, path: str) -> dict:
-    """Read and align a new revision without changing the task."""
-    import hashlib
-    from pathlib import Path
-    from folith.source_update import create_source_update_plan
-
-    state = load_state(job_id)
-    if core.load_translation_drafts(job_id):
-        raise AdapterError("任务有未提交的草稿，请先保存或放弃所有草稿。")
-    if not state.get("p2_done") or not state.get("pairs"):
-        raise AdapterError("请先完成当前任务的翻译，再更新源文。")
-    new_path = Path(path)
-    old_suffix = Path(str(state.get("filename") or "")).suffix.lower()
-    if old_suffix not in {".txt", ".md", ".docx", ".epub"} or new_path.suffix.lower() != old_suffix:
-        raise AdapterError("请选择与当前任务相同格式的 TXT、Markdown、DOCX 或 EPUB 文件。")
-    data = new_path.read_bytes()
-    previous_source = core.load_source(job_id)
-    if not previous_source:
-        raise AdapterError("当前任务缺少源文件，无法创建安全快照。")
-    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(new_path.name, data)
-    if report.get("status") == "failed" or not paragraphs:
-        raise AdapterError(str(report.get("error") or "新源文件没有可翻译内容。"))
-    segments, segmentation = core.segment_source_paragraphs(paragraphs, state=state)
-    anchors = []
-    if old_suffix == ".docx":
-        from folith.docx_roundtrip import extract_roundtrip_units
-        units, _ = extract_roundtrip_units(data)
-        if [u.source_plain for u in units] != segments:
-            raise AdapterError("此 DOCX 的结构与任务分段不能安全对齐，请使用段落分段或重新导入。")
-        anchors = [u.source_anchor for u in units]
-    plan = create_source_update_plan(state, segments, anchors_v2=anchors or None, job_id=job_id)
-    return {"job_id": job_id, "filename": new_path.name, "bytes": data, "plan": plan,
-            "context": {"sha256": hashlib.sha256(data).hexdigest(),
-                        "previous_sha256": hashlib.sha256(previous_source).hexdigest(),
-                        "paragraphs": list(paragraphs), "segments": list(segments),
-                        "segmentation": segmentation, "report": report, "anchors": anchors}}
+def source_update_summary_line(payload: dict) -> str:
+    """User-facing note for units that the update will not translate."""
+    counts = ((payload or {}).get("context") or {}).get("non_body_units") or {}
+    total = int(counts.get("total") or 0)
+    if not total:
+        return ""
+    from . import i18n
+    return i18n.tr(
+        "另有 {v0} 个非正文单元（表格/页眉/页脚）不参与对齐；"
+        "更新后保留新版源文，不沿用旧译文，也不自动翻译。",
+        v0=total)
 
 
 def execute_source_update(job_id: str, payload: dict) -> dict:
@@ -6219,8 +6195,15 @@ def task_setup_view(config: EngineConfig, job_id: str,
     }
 
 
-def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
-    """把面板选择写回任务；已开始的任务由核心拒绝（转成 AdapterError）。"""
+def apply_task_setup(config: EngineConfig, job_id: str, setup: dict, *,
+                     persist_delivery: bool = True,
+                     persist_strategy: bool = True) -> None:
+    """把面板选择写回任务；已开始的任务由核心拒绝（转成 AdapterError）。
+
+    ``persist_delivery=False`` is used by the top-start path when the user
+    edited project/strategy only: the imported delivery declaration must not
+    be replaced by panel defaults.
+    """
     strategy = dict(setup.get("strategy") or {})
     # `enable_report` / `enable_annotate` 在契约里是**顶层**设置：核心的
     # `normalize_delivery_config(..., enable_report=, enable_annotate=)` 会用顶层
@@ -6270,7 +6253,9 @@ def apply_task_setup(config: EngineConfig, job_id: str, setup: dict) -> None:
         _commands.apply_task_setup(
             job_id, _SettingsSources(explicit=explicit),
             target_lang=explicit["target_lang"],
-            project_id=setup.get("project_id"))
+            project_id=setup.get("project_id"),
+            persist_delivery=persist_delivery,
+            persist_strategy=persist_strategy)
     except _commands.ApplicationError as exc:
         raise AdapterError(str(exc)) from exc
 

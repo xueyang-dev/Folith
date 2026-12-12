@@ -543,9 +543,9 @@ def test_open_path_never_adds_or_reopens_current_blockers(tmp_path):
     core.OUTPUT_DIR = tmp_path
     try:
         job_id = "gate-blocker-0001"
-        source = "At thirty-six, he was still renting in L.A. with his wife."
+        source = "He rented a flat in L.A. He lived with his wife. They could not afford a house."
         truncated = "三十六岁了，他和妻子仍在洛杉矶租房住。"
-        reason = "疑似漏译/截断：原文 58 字符/3 句，译文仅 19 字符/1 句"
+        reason = f"疑似漏译/截断：原文 {len(source)} 字符/3 句，译文仅 {len(truncated)} 字符/1 句"
         state = core.new_job_state("Bad Words.docx")
         state.update(
             p1_done=True, p2_done=True, report_enabled=False, target_lang="简体中文",
@@ -586,9 +586,9 @@ def test_review_action_reopens_deterministic_blocker_and_open_clears_it_when_fix
     core.OUTPUT_DIR = tmp_path
     try:
         job_id = "gate-blocker-0002"
-        source = "At thirty-six, he was still renting in L.A. with his wife."
+        source = "He rented a flat in L.A. He lived with his wife. They could not afford a house."
         truncated = "三十六岁了，他和妻子仍在洛杉矶租房住。"
-        reason = "疑似漏译/截断：原文 58 字符/3 句，译文仅 19 字符/1 句"
+        reason = f"疑似漏译/截断：原文 {len(source)} 字符/3 句，译文仅 {len(truncated)} 字符/1 句"
         state = core.new_job_state("Bad Words.docx")
         state.update(
             p1_done=True, p2_done=True, report_enabled=False, target_lang="简体中文",
