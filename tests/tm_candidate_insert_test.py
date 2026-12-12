@@ -372,9 +372,9 @@ def test_switching_segments_reuses_the_project_tm_snapshot(bench, monkeypatch):
     counts = {"loads": 0, "builds": 0}
     original_load = view._tm_snapshot.__class__._build
 
-    def counted_build(cache, project_id, target_lang, path):
+    def counted_build(cache, project_id, target_lang, *, tm=None):
         counts["loads"] += 1
-        return original_load(cache, project_id, target_lang, path)
+        return original_load(cache, project_id, target_lang, tm=tm)
 
     original_index = tm_store.tm_candidate_index
 

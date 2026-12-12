@@ -215,9 +215,9 @@ def test_race_during_first_build_rebuilds_and_caches_the_stable_snapshot(monkeyp
     original_build = tm_snapshot.TmSnapshotCache._build
     builds = {"count": 0}
 
-    def build(self, project_id, target_lang, path):
+    def build(self, project_id, target_lang, *, tm=None):
         builds["count"] += 1
-        index = original_build(self, project_id, target_lang, path)
+        index = original_build(self, project_id, target_lang, tm=tm)
         if builds["count"] == 1:
             # External write after the load+build, before the post-read stat.
             _write_tm(project, [("Old source.", "旧译。"),
@@ -242,14 +242,18 @@ def test_a_file_changing_on_every_build_is_never_cached(monkeypatch):
     original_build = tm_snapshot.TmSnapshotCache._build
     builds = {"count": 0}
 
-    def build(self, project_id, target_lang, path):
+    def build(self, project_id, target_lang, *, tm=None):
         builds["count"] += 1
-        index = original_build(self, project_id, target_lang, path)
+        index = original_build(self, project_id, target_lang, tm=tm)
         _write_tm(project, [(f"Source {builds['count']}.", f"译文 {builds['count']}。")])
         return index
 
     monkeypatch.setattr(tm_snapshot.TmSnapshotCache, "_build", build)
-    cache.candidates(project, LANG, "Source 0.")
+    # The unstable build holds Source 0, but the direct fallback must query the
+    # current file (Source 3) instead of returning that stale index.
+    found = cache.candidates(project, LANG, "Source 0.")
+    assert found and all(item["source"] != "Source 0." for item in found)
+    assert any(item["source"].startswith("Source 3.") for item in found)
     assert builds["count"] == 3
     assert cache.stats()["unstable"] == 1
     assert cache.stats()["entries"] == 0
@@ -315,28 +319,63 @@ def test_undo_after_a_terminology_replacement_rebuilds_the_snapshot(monkeypatch)
     assert cache.stats()["loads"] == loads + 3
 
 
-def test_memory_estimate_for_50k_is_below_the_default_cap():
+def test_actual_50k_short_tm_stays_below_the_default_cap():
+    """B3: the cap is on retained bytes measured by tracemalloc, not a text guess."""
     sys.path.insert(0, str(ROOT / "tests"))
-    import tm_fuzzy_performance_test as perf
+    import tracemalloc
 
-    tm = perf._build_tm(50_000, perf._prose_sentence)
-    index = tm_store.tm_candidate_index(tm, perf.TARGET_LANG)
-    estimated = tm_snapshot.estimate_index_bytes(index)
-    assert 50 * 1024 * 1024 < estimated < tm_snapshot.DEFAULT_MAX_INDEX_BYTES, estimated
+    tm = {tm_scope_key(LANG, f"Source paragraph {i}."):
+          tm_record(f"t{i}", LANG) for i in range(50_000)}
+    tracemalloc.start()
+    try:
+        index = tm_store.tm_candidate_index(tm, LANG)
+        actual, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(index) == 50_000
+    assert actual < tm_snapshot.DEFAULT_MAX_INDEX_BYTES, actual
+    # The estimator is a fallback/label, not the gate; it must be positive.
+    assert tm_snapshot.estimate_index_bytes(index) > 0
 
 
-def test_oversize_index_is_not_cached(monkeypatch):
+def test_oversize_index_is_not_cached():
     project = "oversize-project"
     _write_tm(project, [("Oversize source.", "超大。")])
-    cache = tm_snapshot.TmSnapshotCache()
-    monkeypatch.setattr(tm_snapshot, "estimate_index_bytes",
-                        lambda _index: tm_snapshot.DEFAULT_MAX_INDEX_BYTES + 1)
+    cache = tm_snapshot.TmSnapshotCache(max_bytes=1)
     assert cache.candidates(project, LANG, "Oversize source.")
     assert cache.stats()["oversize"] == 1
     assert cache.stats()["entries"] == 0
     # Direct path still answers, but it is not reused.
     assert cache.candidates(project, LANG, "Oversize source.")
     assert cache.stats()["loads"] == 2
+
+
+def test_hit_path_rechecks_the_signature_before_returning_an_entry(monkeypatch):
+    """B1a r2: a write after the signature read but before the locked hit."""
+    project = "hit-race-project"
+    _write_tm(project, [("Old source.", "旧译。")])
+    cache = tm_snapshot.TmSnapshotCache()
+    assert cache.candidates(project, LANG, "Old source.")[0]["target"] == "旧译。"
+    cache.reset_stats()
+
+    original_signature = tm_snapshot._signature
+    calls = {"count": 0}
+
+    def racing_signature(path):
+        value = original_signature(path)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # The caller's first stat succeeded on S1; write S2 before it can
+            # return the S1 entry from the lock.
+            _write_tm(project, [("Old source.", "旧译。"),
+                                ("New source.", "新译。")])
+        return value
+
+    monkeypatch.setattr(tm_snapshot, "_signature", racing_signature)
+    found = cache.candidates(project, LANG, "New source.")
+    assert found and found[0]["target"] == "新译。"
+    assert cache.stats()["hits"] == 0
+    assert cache.stats()["misses"] >= 1
 
 
 def test_public_snapshot_getter_uses_the_process_cache():
