@@ -268,6 +268,7 @@ def build_delivery_manifest(
 ) -> Dict[str, Any]:
     """生成交付清单（统计与任务状态一致）。"""
     from .translation_evidence import translation_review_readiness
+    from . import verbatim_blocks as _verbatim
 
     counts = _delivery.unresolved_counts(state)
     readiness = translation_review_readiness(state)
@@ -343,6 +344,11 @@ def build_delivery_manifest(
             "entity_conflicts": list(delivery_review.get("entity_conflicts") or [])[:20],
         },
         "generated_assets": list(generated_assets or []),
+        # #875: code blocks and literary <pre> text are not translation units,
+        # but they are part of the delivery.  Name them here (with their
+        # source text) so a reviewer can check what was carried verbatim.
+        "verbatim_blocks": (_verbatim.summary(state)
+                            if _verbatim.blocks(state) else None),
         # A requested artifact that cannot exist for this source must say so
         # here rather than quietly disappearing from the bundle.
         "skipped_assets": dict(skipped_assets or {}),

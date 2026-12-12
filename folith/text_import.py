@@ -14,6 +14,60 @@ from markdown_it import MarkdownIt
 
 BODY_MEDIA_TYPES = frozenset({"application/xhtml+xml", "text/html"})
 
+#: ``<pre>`` children/classes that identify execution or configuration examples.
+#: A plain ``<pre>`` without them is literary text (an epigraph, a poem) whose
+#: line breaks are meaningful; both are carried verbatim, but the report names
+#: them differently so a reviewer can see what was kept out of translation.
+_CODE_HINTS = ("language-", "lang-", "code", "source", "highlight",
+               "programlisting", "syntax")
+
+
+def _pre_text(element) -> str:
+    """The literal text of a ``<pre>`` block, indentation and breaks intact.
+
+    ``<br/>`` becomes a newline because that is what it renders as.  HTML
+    renderers ignore one newline right after the opening tag, so an indented
+    ``<pre>`` in a pretty-printed XHTML file does not gain a blank first line.
+    Exactly one trailing newline is removed: the Markdown renderer appends it
+    to the fenced block, and keeping it would add a blank line the source never
+    had.
+    """
+    parts: list[str] = []
+    # The HTML parser ignores one newline immediately after ``<pre>``; a
+    # newline that belongs to a child ``<code>`` is real content.
+    strip_leading = bool(element.text and element.text.startswith("\n"))
+
+    def collect(node) -> None:
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            if not isinstance(child.tag, str):
+                if child.tail:
+                    parts.append(child.tail)
+                continue
+            if _tag_name(child) == "br":
+                parts.append("\n")
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(element)
+    text = "".join(parts).replace("\r\n", "\n").replace("\r", "\n")
+    if strip_leading and text.startswith("\n"):
+        text = text[1:]
+    return text[:-1] if text.endswith("\n") else text
+
+
+def _pre_kind(element) -> str:
+    """``code`` for fences/executable examples, ``quote`` for literary ``<pre>``."""
+    if any(_tag_name(node) == "code" for node in element.iter()):
+        return "code"
+    classes = " ".join(
+        str(value) for key, value in element.attrib.items()
+        if str(key).lower().split(":")[-1] == "class").lower()
+    return "code" if any(hint in classes for hint in _CODE_HINTS) else "quote"
+
 
 def decode_text(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -84,7 +138,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      decorations=None, *, text_owners: list[set] | None = None,
                      hidden=None, hidden_anchors: set | None = None,
                      anchor_spans: dict | None = None,
-                     links: list | None = None):
+                     links: list | None = None,
+                     verbatim: list | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -104,7 +159,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
 
     传入 ``links`` 列表时，每个带 ``href`` 的链接追加一条
     ``{"text": 显示文字, "href": 原始地址, "paragraph": 段落下标}``。链接文字
-    不会从段落中删除，也不会被改写；这次记录只给导出/QA 提供真实目标。"""
+    不会从段落中删除，也不会被改写；这次记录只给导出/QA 提供真实目标。
+
+    传入 ``verbatim`` 列表时，``<pre>`` 块不再丢弃，也不进入可翻译段落：它
+    按原文追加一条 ``{"kind": "code"|"quote", "text": 原文, "at": 段落边界}``。
+    ``at`` 是块之前的完整段落数；块内换行和缩进逐字符保留（#875）。
+    """
     if isinstance(markup, bytes):
         markup = decode_text(markup)
     root = html.fromstring(markup)
@@ -112,7 +172,7 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     keep_images = images is not None
     for element in list(root.iter()):
         tag = _tag_name(element)
-        drop = tag in {"head", "script", "style", "pre", "audio", "video"}
+        drop = tag in {"head", "script", "style", "audio", "video"}
         if not keep_images and tag in {"img", "svg"}:
             drop = True
         if not drop:
@@ -173,6 +233,26 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
 
     def walk(node):
         tag = _tag_name(node)
+        if tag == "pre":
+            # A fenced example or a literary epigraph: kept out of the
+            # translation units and carried verbatim by the deliverables.
+            flush()
+            if verbatim is None:
+                # Callers that do not collect verbatim blocks (structure
+                # helpers) still get the historical "code was skipped" count.
+                omitted["code"] = omitted.get("code", 0) + 1
+            else:
+                text = _pre_text(node)
+                if text.strip():
+                    record = {"kind": _pre_kind(node), "text": text,
+                              "at": len(paragraphs)}
+                    if hidden is not None:
+                        try:
+                            record["hidden"] = bool(hidden(node))
+                        except Exception:  # noqa: BLE001 - a broken rule never drops text
+                            record["hidden"] = False
+                    verbatim.append(record)
+            return
         block = tag in blocks
         if block:
             flush()
@@ -342,15 +422,37 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             paragraphs = []
             chapters = 0
             source_links: list[dict] = []
-            for _item, _path, content in epub_spine_entries(
+            verbatim_blocks: list[dict] = []
+            # Hidden blocks are excluded from every delivery format, not only
+            # from the EPUB rebuild (CX-47).  The same CSS resolver the EPUB
+            # exporter uses is applied here so the extraction report can say a
+            # block was hidden instead of claiming it was preserved.
+            from .epub import _epub_hidden_resolver, _epub_stylesheets
+            css_cache: dict = {}
+            display_cache: dict = {}
+            for _item, path, content in epub_spine_entries(
                     book, package_path, manifest, spine, encrypted):
                 if content is None:
                     omitted["non_body"] = omitted.get("non_body", 0) + 1
                     continue
+                if isinstance(content, bytes):
+                    content = decode_text(content)
                 chapter_links: list[dict] = []
-                chapter, missing = _html_paragraphs(content, links=chapter_links)
+                chapter_verbatim: list[dict] = []
+                stylesheets = list(_epub_stylesheets(
+                    book, path, content, encrypted, css_cache))
+                hidden = _epub_hidden_resolver(path, stylesheets, display_cache)
+                chapter, missing = _html_paragraphs(
+                    content, links=chapter_links, verbatim=chapter_verbatim,
+                    hidden=hidden)
                 offset = len(paragraphs)
                 paragraphs.extend(chapter)
+                for block in chapter_verbatim:
+                    record = {"kind": block["kind"], "text": block["text"],
+                              "at": offset + int(block["at"])}
+                    if block.get("hidden"):
+                        record["hidden"] = True
+                    verbatim_blocks.append(record)
                 for link in chapter_links:
                     link["paragraph"] = offset + int(link.get("paragraph") or 0)
                     source_links.append(link)
@@ -365,9 +467,15 @@ def extract_text_source(filename: str, data: bytes, *, per_chapter: bool = False
             facts["chapters"] = chapters
             if source_links:
                 facts["source_links"] = source_links
+            if verbatim_blocks:
+                facts["verbatim_blocks"] = verbatim_blocks
     elif lower.endswith((".md", ".markdown")):
         markup = MarkdownIt("commonmark").enable("table").render(decode_text(data))
-        paragraphs, omitted = _html_paragraphs(markup) if markup.strip() else ([], {})
+        verbatim_blocks: list[dict] = []
+        paragraphs, omitted = (_html_paragraphs(markup, verbatim=verbatim_blocks)
+                               if markup.strip() else ([], {}))
+        if verbatim_blocks:
+            facts["verbatim_blocks"] = verbatim_blocks
     else:
         text = decode_text(data)
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]

@@ -9,6 +9,7 @@ import io
 import re
 from folith.lazy_imports import LazyAttribute, LazyModule
 from folith.textual import text_direction
+from folith import verbatim_blocks as _verbatim
 from html import escape as html_escape
 from folith.engine._link import core as _c
 
@@ -271,7 +272,10 @@ def paragraphs_to_word(paragraphs, source_lang=None):
     return out
 
 
-def translations_to_word(pairs, target_lang=None):
+def translations_to_word(pairs, target_lang=None, *, state=None):
+    """纯译文 DOCX。传入 ``state`` 时把代码块/引文按原文插回段落之间（#875）。"""
+    if state is not None:
+        pairs = _verbatim.delivery_pairs(state) or list(pairs or [])
     doc = Document()
     _apply_doc_fonts(doc)
     doc.add_heading("译文", 0)
@@ -355,7 +359,7 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
     if not source or not filename.endswith((".pdf", ".docx", ".epub")):
         report["warnings"] = ["缺少原始文件，无法恢复图片。" if not source else
                               "此来源的译文 DOCX 为纯文字重建，不保留源文件图片。"]
-        return translations_to_word(pairs, state.get("target_lang")), report
+        return translations_to_word(pairs, state.get("target_lang"), state=state), report
     try:
         if filename.endswith(".docx"):
             paragraphs, nodes, media, warnings, cover = _docx_source(source)
@@ -376,13 +380,13 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
         if not media:
             if is_epub:
                 report["warnings"].append("源 EPUB 没有可保留的图片，按纯文字重建。")
-            return translations_to_word(pairs, state.get("target_lang")), report
+            return translations_to_word(pairs, state.get("target_lang"), state=state), report
         groups, groups_by_ref = _translation_groups(state, paragraphs)
     except ImageOnlySourceError as exc:
         # 扫描件没有可关联的文本：退回纯文字重建（加图片之前的行为），不阻断交付。
         report.update(image_count=0, warnings=[
             str(exc).replace("EPUB", "译文 DOCX") + " 已改为纯文字重建，不保留图片。"])
-        return translations_to_word(pairs, state.get("target_lang")), report
+        return translations_to_word(pairs, state.get("target_lang"), state=state), report
     except EpubExportError as exc:
         message = str(exc)
         if is_epub:
@@ -400,7 +404,7 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
             report["warnings"].append(
                 message + " 已改为纯文字重建，不保留图片。")
             report.update(image_count=0, image_reference_count=0)
-            return translations_to_word(pairs, state.get("target_lang")), report
+            return translations_to_word(pairs, state.get("target_lang"), state=state), report
         if "来源不一致" not in message:
             raise RuntimeError(message.replace("EPUB", "译文 DOCX")) from exc
         # After re-reading failed pages the source paragraph mapping can no
@@ -412,7 +416,7 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
             message.replace("EPUB", "译文 DOCX")
             + " 已改为纯文字重建，不保留图片。")
         report.update(image_count=0, image_reference_count=0)
-        return translations_to_word(pairs, state.get("target_lang")), report
+        return translations_to_word(pairs, state.get("target_lang"), state=state), report
     except Exception as exc:
         raise RuntimeError(f"译文 DOCX 无法读取源文件：{exc}") from exc
 
@@ -440,6 +444,10 @@ def build_translation_docx(state, source, *, roundtrip: bool = False):
                              if target and node["role"] == "heading"
                              else doc.add_paragraph(target))
                 _apply_paragraph_direction(paragraph, state.get("target_lang"))
+        elif node["kind"] == "verbatim":
+            # #875: literal source block, line breaks preserved by Run.text.
+            paragraph = doc.add_paragraph(node["text"])
+            _apply_paragraph_direction(paragraph, state.get("source_lang"))
         elif node["kind"] == "image":
             picture_data = _docx_image_bytes(media[node["name"]][0])
             if picture_data is None:
@@ -504,6 +512,9 @@ def translations_to_pdf(pairs, target_lang=None):
     # (about 37% of a six-page paragraph was lost). ``width: 100%`` keeps the
     # start-edge alignment that the table cell previously provided.
     paragraphs = "".join(
+        f'<pre class="verbatim">'
+        f'{html_escape(str(pair.get("target") or pair.get("source") or ""))}</pre>'
+        if (pair or {}).get("verbatim") else
         f'<p class="entry" dir="{text_direction(pair.get("target"), target_lang)}" '
         'style="text-align: start">'
         f'{html_escape(str(pair.get("target") or ""))}</p>'
@@ -513,7 +524,9 @@ def translations_to_pdf(pairs, target_lang=None):
         "@page { size: A4; } "
         "body { font-family: sans-serif; font-size: 11pt; line-height: 1.65; "
         "color: #1f2937; } h1 { font-size: 20pt; margin: 0 0 20pt; "
-        "color: #111827; } p.entry { width: 100%; margin: 0 0 10pt; }"
+        "color: #111827; } p.entry { width: 100%; margin: 0 0 10pt; } "
+        "pre.verbatim { white-space: pre-wrap; font-family: monospace; "
+        "font-size: 9.5pt; line-height: 1.4; margin: 0 0 10pt; }"
     )
     story = fitz.Story(html=html, user_css=css, em=11)
     page_rect = fitz.paper_rect("a4")
@@ -683,7 +696,8 @@ def pairs_to_word(pairs, annotations=None, colors=None, *, source_lang=None, tar
     table.style = 'Table Grid'
     table.rows[0].cells[0].text = "原文"
     table.rows[0].cells[1].text = "译文"
-    annot = _c._clean_annotations(annotations, pairs) if annotations else {}
+    annot = _c._clean_annotations(
+        _verbatim.shift_annotations(annotations, pairs), pairs) if annotations else {}
     for i, pair in enumerate(pairs):
         row = table.add_row().cells
         seg_annot = annot.get(i) or []

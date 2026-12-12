@@ -2642,13 +2642,11 @@ def extraction_report_view(state: dict) -> dict:
         return {"available": False}
     extracted = report.get("extracted") or {}
     ocr = report.get("ocr") or {}
-    if ocr.get("ocr_used") is False:
-        ocr = {}
-    pages = extracted.get("pages")
+    ocr = {} if ocr.get("ocr_used") is False else ocr
     return {
         "available": True,
         "paragraphs": int(extracted.get("paragraphs") or 0),
-        "pages": pages if isinstance(pages, int) else None,
+        "pages": extracted.get("pages") if isinstance(extracted.get("pages"), int) else None,
         "ocr_used": bool(extracted.get("ocr_used")),
         "ocr_engine": str(ocr.get("actual_engine") or ocr.get("model") or ""),
         "pages_incomplete": bool(ocr) and not ocr.get("all_pages_completed", True),
@@ -2660,6 +2658,8 @@ def extraction_report_view(state: dict) -> dict:
         "warnings": [str(item) for item in report.get("warnings") or [] if str(item).strip()
                      and not _UNDERSTANDING_WARNING.search(str(item))
                      and not _PROFILE_WARNING.search(str(item))],
+        "verbatim_blocks": [dict(item) for item in report.get("verbatim_blocks") or [] if isinstance(item, dict)],
+        "notes": [str(item) for item in report.get("notes") or [] if str(item).strip()],
     }
 
 
