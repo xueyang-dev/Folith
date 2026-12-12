@@ -16,13 +16,65 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "runtime_baseline_runner.py"
+EVIDENCE_DIR = ROOT / ".regression-logs"
+
+
+def _g3_p95(g3: dict | None) -> str:
+    rows = (g3 or {}).get("operations") or {}
+    parts = []
+    for name, row in rows.items():
+        value = (row or {}).get("p95_ms")
+        if isinstance(value, (int, float)):
+            value = round(float(value), 1)
+        parts.append(f"{name}={value}")
+    return ",".join(parts)
+
+
+def _g3_brief(g3: dict | None) -> str:
+    """One short line naming what failed; pytest truncates object messages (#899).
+
+    The old ``assert g3["ok"] is True, g3`` was cut at ~240 characters, after
+    which ``over_budget``/``failures``/p95 were unrecoverable.  Keep this under
+    ``tests/...``'s 240-character budget: verdict, over_budget, missing, one
+    failure, and every operation's p95.
+    """
+    if not isinstance(g3, dict):
+        return f"g3 is not a report: {g3!r}"[:200]
+    failures = [str(item) for item in (g3.get("failures") or [])]
+    failure_text = repr(failures[0][:30]) if failures else "[]"
+    if len(failures) > 1:
+        failure_text += f" (+{len(failures) - 1} more)"
+    message = (f"g3 verdict={g3.get('verdict')!r} "
+               f"over={g3.get('over_budget')} "
+               f"missing={g3.get('missing')} failures={failure_text} "
+               f"p95_ms={_g3_p95(g3)}")
+    # Last resort for a pathological report (many missing + over + failure
+    # text): the evidence copy has the full JSON, this line must stay readable.
+    return message if len(message) < 240 else message[:236] + "..."
+
+
+def _copy_evidence(report_path: Path) -> Path | None:
+    """Keep the full report for the CI artifact when the g3 verdict fails."""
+    try:
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+        target = EVIDENCE_DIR / f"{Path(__file__).stem}-{report_path.name}"
+        shutil.copyfile(report_path, target)
+        return target
+    except OSError as exc:  # a read-only checkout must not hide the real failure
+        print(f"could not copy {report_path} to {EVIDENCE_DIR}: {exc}",
+              file=sys.stderr)
+        return None
+
 
 
 def _module():
@@ -128,13 +180,15 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["scenario"] == "S5" and report["implemented"] is True
     g3 = report["g3"]
-    assert g3 is not None and g3["ok"] is True, g3
-    assert g3["missing"] == [] and g3["over_budget"] == [], g3
+    if g3 is None or g3.get("ok") is not True:
+        _copy_evidence(report_path)
+        pytest.fail(_g3_brief(g3), pytrace=False)
+    assert g3["missing"] == [] and g3["over_budget"] == [], _g3_brief(g3)
     assert set(g3["operations"]) == {"scroll", "select_segment", "type_echo",
                                      "page_switch", "open_panel"}
     for name, row in g3["operations"].items():
-        assert row["p95_ms"] is not None, row
-        assert row["within_budget"] is True, (name, row)
+        assert row["p95_ms"] is not None, f"{name} has no p95: {_g3_p95(g3)}"
+        assert row["within_budget"] is True, _g3_brief(g3)
     # The task is built before measuring: its segment count is reported, and the
     # operations were driven on it (not on an empty window).
     assert report["translation"]["build"]["segments"] >= 1
@@ -150,3 +204,43 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     names = {check["check"] for check in verdict["checks"]}
     assert {"g3_table_present", "all_five_operations_reported",
             "budget_verdict_recorded"} <= names
+
+
+# ---------------------------------------------------------------------------
+# #899: a failure must be readable in the log and keep the full report
+# ---------------------------------------------------------------------------
+
+def test_g3_failure_message_names_the_numbers_within_the_truncation_budget():
+    g3 = {
+        "ok": False,
+        "verdict": "fail:over:select_segment",
+        "over_budget": ["select_segment", "open_panel"],
+        "missing": [],
+        "failures": ["panel(activity_popover): RuntimeError: " + "x" * 200],
+        "operations": {
+            "scroll": {"p95_ms": 51.25},
+            "select_segment": {"p95_ms": 212.5},
+            "type_echo": {"p95_ms": 12.25},
+            "page_switch": {"p95_ms": 88.0},
+            "open_panel": {"p95_ms": None},
+        },
+    }
+    message = _g3_brief(g3)
+    assert len(message) < 240, message
+    assert "fail:over:select_segment" in message
+    assert "over=['select_segment', 'open_panel']" in message
+    assert "select_segment=212.5" in message
+    assert "open_panel=None" in message
+    assert "more)" not in message
+
+
+def test_copy_evidence_writes_the_full_report_into_the_artifact_dir(
+        tmp_path, monkeypatch):
+    report = tmp_path / "runtime-baseline.json"
+    report.write_text(json.dumps({"g3": {"ok": False, "verdict": "fail:"}}),
+                      encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "EVIDENCE_DIR",
+                        tmp_path / ".regression-logs")
+    target = _copy_evidence(report)
+    assert target is not None and target.is_file()
+    assert json.loads(target.read_text(encoding="utf-8"))["g3"]["ok"] is False
