@@ -14,7 +14,10 @@ Two different locks share the read-only gate on a pair:
 Unlocking an imported segment records the target that was on disk when the
 gate was lifted (``lock_baseline_target``).  Export uses that baseline to count
 "how many originally locked segments were modified" honestly, without guessing
-from the current target.
+from the current target.  Re-locking keeps the baseline and the edited target:
+the lock only closes the editing gate, it does not roll back the edit.  Such a
+row stays exportable and countable as an originally locked segment that was
+modified.
 
 This module is Qt-free and never imports :mod:`core` at module import time.
 """
@@ -96,6 +99,24 @@ def explicitly_unlocked(pair) -> bool:
                 and not is_locked(pair))
 
 
+def modified_original_lock(pair) -> bool:
+    """True when an imported lock's target was changed while the gate was lifted.
+
+    The baseline survives a re-lock, so this deliberately does not require the
+    row to be currently unlocked: an edit made during the unlocked window stays
+    an "originally locked segment that was modified" after the user locks it
+    again.  A row that was never unlocked has no baseline and never counts.
+    """
+    if not imported_locked(pair) or LOCK_BASELINE not in pair:
+        return False
+    return str(pair.get("target") or "") != str(pair.get(LOCK_BASELINE) or "")
+
+
+def writable_after_unlock(pair) -> bool:
+    """Export guard for the current unlock window or an edit kept across re-lock."""
+    return explicitly_unlocked(pair) or modified_original_lock(pair)
+
+
 def lock_marker(pair) -> str:
     """Stable marker token used by the UI to translate the visible status."""
     if is_unlocked_imported(pair):
@@ -145,7 +166,7 @@ def unlock_segment(job_id: str, index: int) -> dict:
 
 
 def lock_segment(job_id: str, index: int) -> dict:
-    """Lock a segment again; imported lock provenance is retained."""
+    """Lock a segment again; imported lock provenance and the edit baseline stay."""
 
     def change(pair):
         if is_locked(pair):
@@ -154,6 +175,8 @@ def lock_segment(job_id: str, index: int) -> dict:
             pair[IMPORTED_LOCKED] = True
             pair[LOCK_UNLOCKED] = False
             pair[READONLY_REASON] = "locked"
+            # LOCK_BASELINE deliberately survives: an edit made during the
+            # unlocked window remains exportable and countable after this lock.
         else:
             pair[USER_LOCKED] = True
             pair[LOCK_UNLOCKED] = False
@@ -164,13 +187,13 @@ def lock_segment(job_id: str, index: int) -> dict:
 
 
 def modified_original_locked_count(pairs) -> int:
-    """Originally locked rows whose target differs from the unlock baseline."""
+    """Originally locked rows whose target differs from the unlock baseline.
+
+    A row re-locked after editing still counts: locking closes the editing
+    gate, it does not revert the target.
+    """
     total = 0
     for pair in pairs or []:
-        if not isinstance(pair, dict) or not explicitly_unlocked(pair):
-            continue
-        if LOCK_BASELINE not in pair:
-            continue
-        if str(pair.get("target") or "") != str(pair.get(LOCK_BASELINE) or ""):
+        if isinstance(pair, dict) and modified_original_lock(pair):
             total += 1
     return total

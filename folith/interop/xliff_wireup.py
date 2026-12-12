@@ -522,7 +522,7 @@ def _export_roundtrip(
         ):
             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
         if (original.get("readonly") and pair.get("target") != original.get("target")
-                and not _segment_locks.explicitly_unlocked(pair)):
+                and not _segment_locks.writable_after_unlock(pair)):
             raise ValueError(
                 f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
             )
@@ -570,7 +570,7 @@ def _export_roundtrip_20(
         ):
             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
         if (original.get("readonly") and pair.get("target") != original.get("target")
-                and not _segment_locks.explicitly_unlocked(pair)):
+                and not _segment_locks.writable_after_unlock(pair)):
             raise ValueError(
                 f"锁定段 {original['xliff_instance_id']} 的译文已变，不能写回。"
             )
@@ -670,7 +670,7 @@ def export_xliff_task(
                         ):
                             raise ValueError("段落身份、源文或锁定信息已变，无法安全导出。")
                         if (original.get("readonly") and pair.get("target") != original.get("target")
-                                and not _segment_locks.explicitly_unlocked(pair)):
+                                and not _segment_locks.writable_after_unlock(pair)):
                             raise ValueError(
                                 f"锁定段 {original['external_segment']['external_id']} 的译文已变，不能写回。"
                             )

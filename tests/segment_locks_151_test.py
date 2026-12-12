@@ -105,6 +105,13 @@ def test_unlock_enables_editing_marker_and_relock_restores_the_gate(env):
     assert relocked["readonly_reason"] == "locked"
     assert relocked["lock_unlocked"] is False
     assert adapter.segment_rows(job_id)[1].status == "已锁定"
+    # R5-3: re-locking closes the editing gate but does not erase the edit made
+    # while unlocked; it stays an "originally locked segment modified" for
+    # export and for the user-facing count.
+    assert segment_locks.modified_original_lock(relocked) is True
+    assert segment_locks.writable_after_unlock(relocked) is True
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 1
     with pytest.raises(adapter.AdapterError):
         adapter.submit_edit(job_id, 1, "no")
 
@@ -218,6 +225,140 @@ def test_generated_xliff_keeps_lock_semantics_and_counts_modifications(env):
     assert b"Dos generado" in data
     reopened = xliff_io.import_file(str(out), roundtrip=True)
     assert _pair(reopened["job_id"], 1)["readonly"] is True
+
+
+def test_modified_original_lock_ignores_the_current_lock_state():
+    relocked = {
+        "readonly": True, "readonly_reason": "locked",
+        "imported_locked": True, "lock_unlocked": False,
+        "lock_baseline_target": "Dos", "target": "Dos nuevo",
+        "external_segment": {"locked": True},
+    }
+    unchanged = dict(relocked, target="Dos")
+    assert segment_locks.modified_original_lock(relocked) is True
+    assert segment_locks.writable_after_unlock(relocked) is True
+    assert segment_locks.modified_original_locked_count([relocked]) == 1
+    assert segment_locks.modified_original_lock(unchanged) is False
+    assert segment_locks.writable_after_unlock(unchanged) is False
+    assert segment_locks.modified_original_locked_count([unchanged]) == 0
+
+
+def test_relocked_xliff_roundtrip_export_writes_target_and_counts(env):
+    job_id = _import(env)
+    segment_locks.unlock_segment(job_id, 1)
+    adapter.submit_edit(job_id, 1, "Dos re-locked")
+    segment_locks.lock_segment(job_id, 1)
+    relocked = _pair(job_id, 1)
+    assert relocked["readonly"] is True
+    assert relocked["lock_unlocked"] is False
+    assert relocked["lock_baseline_target"] == "Dos"
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 1
+
+    out = env / "relocked-roundtrip.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["modified_locked_count"] == 1
+    assert result["report"]["modified_original_locked_units"] == 1
+    data = out.read_bytes()
+    assert b'translate="no"' in data
+    assert b"<target>Dos re-locked</target>" in data
+    reopened = xliff_io.import_file(str(out), roundtrip=True)
+    reopened_pair = _pair(reopened["job_id"], 1)
+    assert reopened_pair["readonly"] is True
+    assert reopened_pair["target"] == "Dos re-locked"
+
+
+def test_relocked_xliff_plan_export_writes_target_and_counts(env):
+    job_id = core.import_xliff_task(
+        "attr.xlf", LOCKED_ATTR, roundtrip=False)["job_id"]
+    segment_locks.unlock_segment(job_id, 1)
+    adapter.submit_edit(job_id, 1, "Dos plan re-locked")
+    segment_locks.lock_segment(job_id, 1)
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 1
+
+    out = env / "relocked-plan.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["modified_locked_count"] == 1
+    data = out.read_bytes()
+    assert b'locked="true"' in data
+    assert b"Dos plan re-locked" in data
+
+
+@pytest.mark.parametrize("name,fixture,attribute", [
+    ("mqxliff", "mqxliff/locked.mqxliff", 'mq:locked="locked"'),
+    ("sdlxliff", "sdlxliff/QuotesSample.docx.sdlxliff", 'locked="true"'),
+])
+def test_sdl_and_mq_relocked_edit_still_writes_and_counts(env, name, fixture, attribute):
+    payload = (FIXTURES / fixture).read_bytes()
+    job_id = core.import_xliff_task(Path(fixture).name, payload)["job_id"]
+    state = core.load_job_state(job_id)
+    index = next(i for i, pair in enumerate(state["pairs"])
+                 if pair.get("readonly_reason") == "locked")
+    original = str(state["pairs"][index]["target"])
+    segment_locks.unlock_segment(job_id, index)
+    adapter.submit_edit(job_id, index, original + " Re-locked")
+    segment_locks.lock_segment(job_id, index)
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 1
+
+    out = env / f"relocked.{name}"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["modified_locked_count"] == 1
+    data = out.read_bytes()
+    assert attribute.encode() in data
+    assert b" Re-locked" in data
+    reopened = core.import_xliff_task(Path(fixture).name, data)["job_id"]
+    reopened_pair = _pair(reopened, index)
+    assert reopened_pair["readonly"] is True
+    assert reopened_pair["target"].endswith(" Re-locked")
+
+
+def test_relocked_generated_xliff_writes_target_and_counts(env):
+    job_id = _import(env)
+    segment_locks.unlock_segment(job_id, 1)
+    adapter.submit_edit(job_id, 1, "Dos generado re-locked")
+    segment_locks.lock_segment(job_id, 1)
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 1
+
+    out = env / "relocked-generated.xlf"
+    result = xliff_io.export_any_file(job_id, str(out))
+    assert result["modified_locked_count"] == 1
+    data = out.read_bytes()
+    assert b'translate="no"' in data
+    assert b"Dos generado re-locked" in data
+    reopened = xliff_io.import_file(str(out), roundtrip=True)
+    reopened_pair = _pair(reopened["job_id"], 1)
+    assert reopened_pair["readonly"] is True
+    assert reopened_pair["target"] == "Dos generado re-locked"
+
+
+def test_relocked_without_edit_counts_zero_and_does_not_rewrite(env):
+    job_id = _import(env)
+    segment_locks.unlock_segment(job_id, 1)
+    segment_locks.lock_segment(job_id, 1)
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(job_id)["pairs"]) == 0
+
+    out = env / "relocked-no-edit.xlf"
+    result = core.export_xliff_task(job_id, out, write_targets=True)
+    assert result["modified_locked_count"] == 0
+    data = out.read_bytes()
+    assert b'translate="no"' in data
+    assert b"<target>Dos</target>" in data
+
+    plan_job = core.import_xliff_task(
+        "attr.xlf", LOCKED_ATTR, roundtrip=False)["job_id"]
+    segment_locks.unlock_segment(plan_job, 1)
+    segment_locks.lock_segment(plan_job, 1)
+    assert segment_locks.modified_original_locked_count(
+        core.load_job_state(plan_job)["pairs"]) == 0
+    plan_out = env / "relocked-plan-no-edit.xlf"
+    plan_result = core.export_xliff_task(plan_job, plan_out, write_targets=True)
+    assert plan_result["modified_locked_count"] == 0
+    assert b'locked="true"' in plan_out.read_bytes()
+    assert b"<target>Dos</target>" in plan_out.read_bytes()
 
 
 def test_toggle_lock_confirms_first_and_persists_the_choice(env):

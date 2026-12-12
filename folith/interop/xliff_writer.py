@@ -244,7 +244,7 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
             continue
         locked, locked_attribute = _locked(pair)
         locked = locked or _segment_locks.imported_locked(pair)
-        unlocked_original = _segment_locks.explicitly_unlocked(pair)
+        unlocked_original = _segment_locks.writable_after_unlock(pair)
         if locked and not unlocked_original:
             hint = f"（{locked_attribute}）" if locked_attribute else ""
             problems.append(
@@ -293,7 +293,7 @@ def build_xliff(job: Mapping[str, Any], *, open_findings: Iterable[int] = ()) ->
             included = False
         attrs = {"id": uid}
         locked = _segment_locks.imported_locked(item)
-        unlocked_original = _segment_locks.explicitly_unlocked(item)
+        unlocked_original = _segment_locks.writable_after_unlock(item)
         if not included or (locked and unlocked_original):
             # An explicitly unlocked imported lock keeps its lock semantics in the
             # generated file as XLIFF 1.2's own translate="no".

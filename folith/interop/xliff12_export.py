@@ -138,7 +138,7 @@ def plan_export(
             unchanged.append(external_id)
             continue
         if (document_refusal is not None or pair_readonly) and not (
-                _segment_locks.explicitly_unlocked(pair)):
+                _segment_locks.writable_after_unlock(pair)):
             reason = (document_refusal.readonly_reason if document_refusal is not None
                       else str(pair.get("readonly_reason") or "locked"))
             detail = (document_refusal.detail if document_refusal is not None

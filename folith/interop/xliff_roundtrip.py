@@ -1390,7 +1390,7 @@ def _resolve_state_units(source_bytes: bytes,
         if str(pair.get("source") or "").replace("\n", " ") != unit.source.replace("\n", " "):
             raise XliffRoundtripError(f"单元 '{unit.instance_id}' 的源文已变化，无法安全写回。")
         unit.target = str(pair.get("target") or "")
-        if _segment_locks.explicitly_unlocked(pair):
+        if _segment_locks.writable_after_unlock(pair):
             # The user lifted an imported lock in this task.  Write the new
             # target, but never rewrite the file's own lock attribute.
             unit.state["original_locked"] = True
