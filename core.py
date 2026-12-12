@@ -5839,7 +5839,7 @@ def _execute_batch_review(
                 and idx not in snapshot.blocked_local_indexes
                 and not snapshot.batch_pairs[idx].get("from_tm")
             ):
-                suggested = clean_xml_chars(rf["suggested_target"]).replace("\n", " ").strip()
+                suggested = _segmentation.target_line_text(snapshot.source_texts[idx], clean_xml_chars(rf["suggested_target"])).strip()
                 if suggested:
                     old_target = snapshot.generated_targets[idx]
                     overlay = _repair.create_overlay(
@@ -6835,9 +6835,9 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     hit, tm_match = None, "miss"
                 if hit and tm_match in {"exact", "normalized"} and \
                         _locked_guard.allows_tm_hit(clean_src, hit["target"], source_index, section_profile):
-                    batch_pairs[i] = {"source": clean_src, "target": hit["target"],
-                                      "initial_target": hit["target"],
-                                      "accepted_target": hit["target"],
+                    batch_pairs[i] = {"source": clean_src, "target": _segmentation.target_line_text(clean_src, hit["target"]),
+                                      "initial_target": _segmentation.target_line_text(clean_src, hit["target"]),
+                                      "accepted_target": _segmentation.target_line_text(clean_src, hit["target"]),
                                       "target_provenance": "tm_approved",
                                       "reviewed": True, "review_status": "tm_approved",
                                       "from_tm": True, "tm_match": tm_match}
@@ -6848,8 +6848,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     # 以"已审校"复用。reviewed=False + 明确原因，让它进入
                     # 人工确认路径（审查队列里的待审校项）。
                     batch_pairs[i] = {
-                        "source": clean_src, "target": hit["target"],
-                        "initial_target": hit["target"],
+                        "source": clean_src, "target": _segmentation.target_line_text(clean_src, hit["target"]),
+                        "initial_target": _segmentation.target_line_text(clean_src, hit["target"]),
                         "target_provenance": "tm_suggested",
                         "reviewed": False,
                         "review_status": "tm_context_conflict",
@@ -7113,8 +7113,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             p = batch_pairs[j]
                             if (not p["from_tm"] and repaired[position]
                                     and repaired[position].strip()):
-                                candidate = clean_xml_chars(
-                                    repaired[position]).replace('\n', ' ')
+                                candidate = _segmentation.target_line_text(batch_sources[j], clean_xml_chars(repaired[position]))
                                 if is_incomplete_translation(batch_sources[j], candidate) \
                                         and not is_incomplete_translation(batch_sources[j], formal_targets[j]):
                                     continue
@@ -7319,7 +7318,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         if sev == "actionable" and rf.get("suggested_target") \
                                 and idx not in blocked_local_indexes:
                             with _critical_path.phase("reviewer_suggestion_overlay"):
-                                suggested = clean_xml_chars(rf["suggested_target"]).replace('\n', ' ').strip()
+                                suggested = _segmentation.target_line_text(batch_sources[idx], clean_xml_chars(rf["suggested_target"])).strip()
                                 if suggested:
                                     old_target = batch_pairs[idx]["target"]
                                     overlay = _repair.create_overlay(

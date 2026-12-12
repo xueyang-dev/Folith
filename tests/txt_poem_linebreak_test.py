@@ -29,6 +29,24 @@ PROSE = (
     "in a narrow editor even though it is one continuous piece of text and\n"
     "it should keep reflowing instead of gaining hard line breaks."
 )
+NARROW_PROSE = (
+    "The committee met on Tuesday,\n"
+    "and reviewed the proposal,\n"
+    "which had been drafted by a small team.\n"
+    "They approved it."
+)
+PUNCTUATED_POEM = (
+    "Roses are red.\n"
+    "Violets are blue.\n"
+    "Sugar is sweet.\n"
+    "And so are you."
+)
+LONG_LINE_POEM = (
+    "Roses are red and the evening light falls across the quiet garden.\n"
+    "Violets are blue.\n"
+    "Sugar is sweet."
+)
+INDENTED_POEM = "    Roses are red\n    Violets are blue"
 
 
 def _poem_paragraphs():
@@ -112,6 +130,20 @@ def test_pure_translation_docx_keeps_poem_lines():
     assert any(paragraph.text == TARGET_STANZA for paragraph in document.paragraphs)
 
 
+def test_multi_stanza_translation_docx_keeps_each_stanza():
+    from docx import Document
+
+    data = translations_to_word([
+        {"source": STANZA, "target": TARGET_STANZA},
+        {"source": CLOSING, "target": TARGET_CLOSING},
+    ], "简体中文").read()
+    document = Document(io.BytesIO(data))
+    texts = [paragraph.text for paragraph in document.paragraphs]
+    assert TARGET_STANZA in texts
+    assert TARGET_CLOSING in texts
+    assert texts.index(TARGET_STANZA) < texts.index(TARGET_CLOSING)
+
+
 def test_bilingual_docx_keeps_poem_lines():
     from docx import Document
 
@@ -134,3 +166,190 @@ def test_retranslation_candidate_keeps_poem_lines(monkeypatch):
          "source_links": None},
         "DeepSeek", "k", "m", "简体中文", "", "", [], None)
     assert result["candidate_target"] == TARGET_STANZA
+
+
+def test_narrow_wrapped_prose_is_not_mistaken_for_a_poem():
+    segments, meta = segmentation.segment_paragraphs([NARROW_PROSE], mode="sentence")
+    assert len(segments) > 1, "a short-line prose column must still be sentence-split"
+    assert all("\n" not in segment for segment in segments)
+    assert segmentation.source_line_text(NARROW_PROSE) == NARROW_PROSE.replace("\n", " ")
+    assert segmentation.target_line_text(NARROW_PROSE, "甲\n乙") == "甲 乙"
+    assert meta["output_segment_count"] == len(segments)
+
+
+def test_poem_whose_lines_all_end_with_punctuation_is_kept_atomic():
+    segments, _meta = segmentation.segment_paragraphs([PUNCTUATED_POEM], mode="sentence")
+    assert segments == [PUNCTUATED_POEM]
+    assert segments[0].count("\n") == 3
+
+
+def test_poem_with_one_long_line_is_kept_atomic():
+    segments, _meta = segmentation.segment_paragraphs([LONG_LINE_POEM], mode="sentence")
+    assert segments == [LONG_LINE_POEM]
+    assert segments[0].count("\n") == 2
+
+
+def test_poem_indentation_is_preserved():
+    assert segmentation.structured_line_text(INDENTED_POEM) == INDENTED_POEM
+    segments, _meta = segmentation.segment_paragraphs([INDENTED_POEM], mode="sentence")
+    assert segments == [INDENTED_POEM]
+    assert segments[0].startswith("    Roses")
+
+
+def test_crlf_is_normalised_and_target_edge_blank_lines_are_dropped():
+    assert segmentation.structured_line_text("Roses are red\r\nViolets are blue") == (
+        "Roses are red\nViolets are blue")
+    assert segmentation.target_line_text(
+        "Roses are red\nViolets are blue", "甲\n乙\r\n\n") == "甲\n乙"
+
+
+REVIEW_TARGET = "玫瑰红得像燃烧的火焰。\n紫罗兰蓝得像深夜的天空。\n糖儿甜得像蜂蜜一样。\n你也是这样的美好。"
+
+
+def test_reviewer_suggestion_keeps_poem_line_breaks(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    core.OUTPUT_DIR = tmp_path
+    prompts = []
+    review_calls = []
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs):
+        if "独立的翻译审校专家" in (system_prompt or ""):
+            prompts.append(("review", user_prompt))
+            review_calls.append(user_prompt)
+            if len(review_calls) > 1:
+                return json.dumps({"findings": [], "evidence_requests": []},
+                                  ensure_ascii=False)
+            return json.dumps({"findings": [{
+                "segment_id": 0,
+                "category": "format_integrity",
+                "severity": "actionable",
+                "summary": "诗行被合并",
+                "explanation": "译文缺少换行",
+                "recommendation": "保留诗行",
+                "source_span": None,
+                "target_span": None,
+                "confidence": 0.9,
+                "detector": "test",
+                "suggested_target": REVIEW_TARGET,
+            }], "evidence_requests": []}, ensure_ascii=False)
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        prompts.append(("translate", user_prompt))
+        return json.dumps(["初译。"], ensure_ascii=False)
+
+    core.call_llm = fake_llm
+    try:
+        state = core.new_job_state("poem-review.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "target_lang": "简体中文",
+            "review_mode": "always",
+            "p1_done": True,
+            "p2_done": False,
+        })
+        result = core.translate_stage(
+            state, "txt-poem-review-876", [], "DeepSeek", "k", "m", "简体中文", "",
+            enable_review=True, use_tm=False, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.reset_tm_dir_cache()
+
+    assert any(kind == "review" for kind, _ in prompts), prompts
+    assert len(review_calls) >= 2, "the suggestion must be re-reviewed before adoption"
+    assert result["pairs"][0]["target"] == REVIEW_TARGET
+
+
+def test_tm_hit_normalises_poem_line_breaks(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    core.OUTPUT_DIR = tmp_path
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        return json.dumps(["不应调用模型"], ensure_ascii=False)
+
+    core.call_llm = fake_llm
+    try:
+        state = core.new_job_state("poem-tm.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "target_lang": "简体中文",
+            "p1_done": True,
+            "p2_done": False,
+            "project_id": "poem-tm-876",
+        })
+        tm = {}
+        core.tm_put(tm, PUNCTUATED_POEM.replace("\n", " "),
+                    "甲\r\n乙\r\n丙\r\n丁", "简体中文")
+        # `translate_stage` reconciles TM from reviewed pairs; inject the
+        # seeded memory directly so the lookup path under test is exercised.
+        monkeypatch.setattr(core, "load_tm", lambda _project=None: dict(tm))
+        monkeypatch.setattr(core, "save_tm", lambda *_a, **_k: None)
+        result = core.translate_stage(
+            state, "txt-poem-tm-876", [], "DeepSeek", "k", "m", "简体中文", "",
+            enable_review=False, use_tm=True, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.reset_tm_dir_cache()
+
+    pair = result["pairs"][0]
+    assert pair["from_tm"] is True
+    assert pair["target"] == "甲\n乙\n丙\n丁"
+
+
+def test_deterministic_repair_candidate_keeps_poem_line_breaks(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    old_check = core.check_translation_batch
+    old_repair = core.repair_batch
+    core.OUTPUT_DIR = tmp_path
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        return json.dumps(["初译。"], ensure_ascii=False)
+
+    checks = []
+
+    def fake_check(sources, targets, *_args, **_kwargs):
+        checks.append(list(targets))
+        if len(checks) == 1:
+            return [{
+                "segment_index": 0,
+                "severity": "actionable",
+                "category": "format_integrity",
+                "summary": "诗行被合并",
+                "explanation": "译文缺少换行",
+                "recommendation": "保留诗行",
+                "source_span": None,
+                "target_span": None,
+            }]
+        return []
+
+    core.call_llm = fake_llm
+    core.check_translation_batch = fake_check
+    core.repair_batch = lambda *_args, **_kwargs: [REVIEW_TARGET]
+    try:
+        state = core.new_job_state("poem-repair.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "target_lang": "简体中文",
+            "p1_done": True,
+            "p2_done": False,
+        })
+        result = core.translate_stage(
+            state, "txt-poem-repair-876", [], "DeepSeek", "k", "m", "简体中文", "",
+            enable_review=False, use_tm=False, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.check_translation_batch = old_check
+        core.repair_batch = old_repair
+        core.reset_tm_dir_cache()
+
+    assert len(checks) >= 2, "the repair candidate must be rechecked"
+    assert result["pairs"][0]["target"] == REVIEW_TARGET

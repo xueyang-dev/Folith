@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-RULES_VERSION = 8
+RULES_VERSION = 9
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
 SUPPORTED_MODES = ("sentence", "paragraph")
@@ -123,39 +123,100 @@ def _normalise_spaces(value: Any) -> str:
 
 
 def normalise_line_breaks(value: Any) -> str:
-    """Normalise CRLF/CR to LF and trim each line, keeping the line structure."""
+    """Normalise CRLF/CR to LF, keep indentation and trim trailing blanks per line."""
     text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
-    return "\n".join(line.strip() for line in text.split("\n"))
+    return "\n".join(line.rstrip() for line in text.split("\n"))
 
 
-#: A paragraph whose lines are all at most this long is treated as verse-like:
-#: its line breaks are structure, not the layout wrapping of a prose column.
-#: Manual prose wraps at a normal text width are longer, so they keep the old
-#: sentence-splitting/reflow behaviour.
-STRUCTURED_LINE_MAX_CHARS = 48
+#: Median line length above which a paragraph is treated as prose layout.  A
+#: single long line in a poem is allowed; a paragraph where most lines fill a
+#: text column is prose (see :func:`structured_line_text`).
+STRUCTURED_LINE_MEDIAN_CHARS = 48
+
+#: Function words that commonly end a wrapped prose line.  A break after one of
+#: them is evidence of layout wrapping, not a verse line boundary.
+_CONTINUATION_WORDS = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "from",
+    "and", "or", "but", "as", "that", "which", "who", "whom", "whose",
+    "where", "when", "while", "because", "although", "if", "so", "than",
+    "into", "over", "under", "between", "through", "during", "without",
+    "within", "with",
+})
+
+
+def _visible_lines(text: str) -> list[str]:
+    return [line for line in text.split("\n") if line.strip()]
+
+
+def _last_word(line: str) -> str:
+    words = re.findall(r"[A-Za-z\u00c0-\u024f']+", line)
+    return words[-1].lower() if words else ""
+
+
+def _looks_like_prose_wrap(lines: list[str]) -> bool:
+    """Evidence that short lines are a wrapped prose column, not verse.
+
+    Lower-case continuation lines ("and ...", "which ...") and hyphenated
+    splits are the strongest signals.  A line ending on a function word is
+    weaker, but still counts.  A two-line paragraph is never split this way:
+    one enjambed lowercase line is not enough evidence.
+    """
+    if len(lines) < 3:
+        return False
+    lower_starts = sum(
+        1 for line in lines[1:] if line.lstrip()[:1].islower())
+    hyphen_splits = sum(
+        2 for line in lines[:-1] if line.rstrip().endswith(("-", "‐", "–")))
+    function_endings = sum(
+        1 for line in lines[:-1] if _last_word(line) in _CONTINUATION_WORDS)
+    return lower_starts + hyphen_splits + function_endings >= 2
+
+
+def _paragraph_text(value: Any) -> str:
+    """Paragraph text with edge newlines removed, indentation of the first line kept."""
+    text = normalise_line_breaks(value).strip("\n")
+    return text if text.strip() else ""
+
+
+def _trim_edge_blank_lines(text: str) -> str:
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
 
 
 def structured_line_text(value: Any) -> str | None:
     """Return the paragraph with its line breaks when they are structural.
 
-    Only short-line paragraphs (verses, song lyrics, address blocks) qualify.
-    The result drops blank lines; the TXT importer already uses blank lines as
-    stanza separators, so a blank line inside one paragraph is not expected.
-    ``None`` means "ordinary text": callers keep collapsing the whitespace.
+    Verse, song lyrics and address blocks are recognised by layout evidence,
+    not by one length cap: the median line is short, the paragraph is not a
+    list/heading, and there is no wrapped-prose evidence (lower-case
+    continuation, hyphenated split, or a line ending on a function word).  A
+    minority of long lines is allowed, so free verse with one long line is not
+    rejected.  ``None`` means ordinary text.
     """
     text = normalise_line_breaks(value)
     if "\n" not in text:
         return None
-    lines = [line for line in text.split("\n") if line]
+    lines = _visible_lines(text)
     if len(lines) < 2:
         return None
-    if any(len(line) > STRUCTURED_LINE_MAX_CHARS for line in lines):
+    visible = [line.strip() for line in lines]
+    lengths = sorted(len(line) for line in visible)
+    if lengths[len(lengths) // 2] > STRUCTURED_LINE_MEDIAN_CHARS:
         return None
-    if all(_LIST_RE.match(line) for line in lines):
+    if _looks_like_heading(visible[0]):
         return None
-    # A paragraph whose every line ends a sentence is prose that happens to be
-    # one sentence per line; the sentence splitter and its separators own that.
-    if all(_SENTENCE_END_RE.search(line) for line in lines):
+    if sum(1 for line in visible if _LIST_RE.match(line)) >= 2:
+        return None
+    if len(visible) <= 2 and all(_SENTENCE_END_RE.search(line) for line in visible):
+        # Two complete sentences on two lines are the common prose case (and
+        # the existing newline-separator contract); a longer one-sentence-per-
+        # line block is treated as verse below.
+        return None
+    if _looks_like_prose_wrap(visible):
         return None
     return "\n".join(lines)
 
@@ -163,14 +224,16 @@ def structured_line_text(value: Any) -> str | None:
 def source_line_text(value: Any) -> str:
     """Source text for one translation unit: structural lines stay, prose reflows."""
     structured = structured_line_text(value)
-    return structured if structured is not None else str(value or "").replace("\n", " ")
+    if structured is not None:
+        return structured
+    return normalise_line_breaks(value).replace("\n", " ")
 
 
 def target_line_text(source: Any, value: Any) -> str:
     """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
     if structured_line_text(source) is not None:
-        return normalise_line_breaks(value)
-    return str(value or "").replace("\n", " ")
+        return _trim_edge_blank_lines(normalise_line_breaks(value))
+    return normalise_line_breaks(value).replace("\n", " ")
 
 
 def _preserved_list_or_table_parts(raw: str, text: str) -> List[str] | None:
@@ -482,7 +545,7 @@ def segment_paragraphs(
     a second copy of every segment in ``state.json``.
     """
     resolved = resolve_mode(mode)
-    values = [str(item or "").strip() for item in paragraphs]
+    values = [_paragraph_text(item) for item in paragraphs]
     if resolved == "paragraph":
         segments = values
         ranges = [
