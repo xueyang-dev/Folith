@@ -118,20 +118,40 @@ def test_chinese_dialogue_does_not_reach_the_batch_finding():
     ("1） item", "(1) item"),
     ("a） item", "(a) item"),
     ("一） item", "（一） item"),
+    # Chinese list numbering is normally written without a space after the
+    # fullwidth delimiter; the same identity must survive both directions.
+    ("i）史密斯（2019）。", "（i）史密斯（2019）。"),
+    ("（i）史密斯（2019）。", "i）史密斯（2019）。"),
+    ("i）史密斯（2019）。", "i） 史密斯（2019）。"),
+    ("a）项目。", "(a) 项目。"),
+    ("i．史密斯（2019）。", "(i) 史密斯（2019）。"),
 ])
 def test_fullwidth_delimiters_are_equivalent(source, target):
     assert _added_lang(source, target, "简体中文") == []
 
 
-@pytest.mark.parametrize("target", [
-    "i） item",
-    "i． item",
-    "1） item",
-    "a） item",
-    "一） item",
+@pytest.mark.parametrize("target,expected", [
+    ("i） item", "i）"),
+    ("i． item", "i．"),
+    ("1） item", "1）"),
+    ("a） item", "a）"),
+    ("一） item", "一）"),
+    ("i）史密斯（2019）。", "i）"),
+    ("i．史密斯（2019）。", "i．"),
+    ("a）项目。", "a）"),
+    ("（i）史密斯（2019）。", "（i）"),
 ])
-def test_fullwidth_markers_are_detected(target):
-    assert _added_lang(REFERENCE, target, "简体中文") == [target.split(" ", 1)[0]]
+def test_fullwidth_markers_are_detected(target, expected):
+    assert _added_lang(REFERENCE, target, "简体中文") == [expected]
+
+
+@pytest.mark.parametrize("target", [
+    "i.e. the example",
+    "a.m. the morning",
+    "i.e., the example",
+])
+def test_ascii_abbreviation_is_not_a_list_marker(target):
+    assert _added_lang(REFERENCE, target, "简体中文") == []
 
 
 @pytest.mark.parametrize("source,target", [

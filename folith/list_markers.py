@@ -44,9 +44,12 @@ _NUMBER_SPACE = re.compile(r"^\s*(\d{1,3})\s+(?=[A-Za-z])")
 _BRACKET = re.compile(
     r"^\s*[\[\(（【]\s*(\d{1,3}|[ivxlcdmIVXLCDM]{1,6}|[A-Za-z]|[一二三四五六七八九十百零〇]+)\s*[\]\)）】]\s*")
 #: ``i.`` / ``iv)`` / ``i）`` / ``i．`` — Roman numerals with any delimiter style.
-_ROMAN_MARKER = re.compile(r"^\s*([ivxlcdmIVXLCDM]{1,6})[\.\)）．]\s+")
+#: Fullwidth delimiters are common in CJK text without a following space
+#: (``i）史密斯``); ASCII ``.``/``)`` still require whitespace so ``i.e.`` and
+#: ``a.m.`` are not read as list markers.
+_ROMAN_MARKER = re.compile(r"^\s*([ivxlcdmIVXLCDM]{1,6})(?:[）．]\s*|[\.\)]\s+)")
 #: ``a.`` / ``b)`` / ``a）`` / ``a．`` — lettered list.
-_LETTER = re.compile(r"^\s*([A-Za-z])[\.\)）．]\s+")
+_LETTER = re.compile(r"^\s*([A-Za-z])(?:[）．]\s*|[\.\)]\s+)")
 #: ``一、`` / ``二．`` / ``一）`` — Han numbering.
 _HAN = re.compile(r"^\s*([一二三四五六七八九十百零〇]+)[、\.．）]\s*")
 #: ``①`` — circled numbers.
