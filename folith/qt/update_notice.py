@@ -6,19 +6,26 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from packaging.version import InvalidVersion, Version
+from folith import release_version
+
+from . import update_notes
 
 CACHE_SECONDS = 6 * 60 * 60
 RETRY_SECONDS = 15 * 60
 _STATES = ("newer", "current", "failed")
 
+#: Release bodies are arbitrary; keep the cache small (the popover shows at most
+#: 900 characters of it anyway).
+MAX_STORED_NOTES = 20_000
+
+
+def _stored_notes(value) -> str:
+    return str(value or "")[:MAX_STORED_NOTES]
+
 
 def _newer(latest: str, current: str) -> bool:
     """Same comparison the online path uses (``support.check_for_update``)."""
-    try:
-        return Version(str(latest or "").lstrip("v")) > Version(str(current or "").lstrip("v"))
-    except InvalidVersion:
-        return False
+    return release_version.is_newer_release(latest, current)
 
 
 class UpdateNotice:
@@ -35,6 +42,10 @@ class UpdateNotice:
         self.latest = ""
         self.url = ""
         self.notes = ""
+        self.date = ""
+        #: #518: the version the user put off ("Later"); it stays hidden until a
+        #: newer release appears.  Persisted next to the check cache.
+        self._dismissed = str(self._load().get("dismissed") or "")
 
     # -- cache ----------------------------------------------------------
     def _load(self) -> dict:
@@ -81,8 +92,19 @@ class UpdateNotice:
             return False
         self.latest = latest
         self.url = str(payload.get("url", ""))
-        self.notes = str(payload.get("notes", ""))
+        self.notes = update_notes.highlights(payload.get("notes", ""))
+        self.date = str(payload.get("date", ""))
+        # #518 "Later": the same release stays hidden across relaunches; only a
+        # genuinely newer tag brings the pill back.
+        if self.dismisses(latest):
+            return False
         return True
+
+    def dismisses(self, latest: str) -> bool:
+        """True when ``latest`` was put off with 「稍后」 and must stay hidden."""
+        if not self._dismissed:
+            return False
+        return not _newer(latest, self._dismissed)
 
     def remember(self, result: dict) -> None:
         """Persist a manual-check result so the next launch needs no request."""
@@ -92,7 +114,21 @@ class UpdateNotice:
         self._write({"checked_at": self._now(), "state": state,
                      "latest": str(result.get("latest", "")),
                      "url": str(result.get("url", "")),
-                     "notes": str(result.get("notes", ""))})
+                     "notes": _stored_notes(result.get("notes")),
+                     "date": str(result.get("date", "")),
+                     "dismissed": self._dismissed})
+
+    def dismiss(self, version: str) -> None:
+        """「稍后」: hide this release until a newer one is published (#518).
+
+        The dismissal is stored beside the check cache, so a relaunch (or a hot
+        cache) does not resurrect the pill for the same version.  A newer tag
+        overrides it; nothing else clears it.
+        """
+        self._dismissed = str(version or "")
+        payload = self._load()
+        payload["dismissed"] = self._dismissed
+        self._write(payload)
 
     def _write(self, payload: dict) -> None:
         try:
@@ -129,11 +165,16 @@ class UpdateNotice:
         payload = {"checked_at": self._now(), "state": state,
                    "latest": str(result.get("latest", "")),
                    "url": str(result.get("url", "")),
-                   "notes": str(result.get("notes", ""))}
+                   "notes": _stored_notes(result.get("notes")),
+                   "date": str(result.get("date", "")),
+                   "dismissed": self._dismissed}
         self._write(payload)
         if state != "newer":
             return False
         self.latest = str(payload["latest"])
         self.url = str(payload["url"])
-        self.notes = str(payload["notes"])
+        self.notes = update_notes.highlights(payload["notes"])
+        self.date = str(payload["date"])
+        if self.dismisses(self.latest):
+            return False
         return bool(self.latest)
