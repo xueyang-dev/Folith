@@ -4995,7 +4995,9 @@ def export_current_assets(job_id: str, destination: str | os.PathLike[str],
                           expected_revision: int | None = None,
                           expected_names: Sequence[str] | None = None,
                           expected_conflicts: Sequence[str] | None = None,
+                          optional_names: Sequence[str] | None = None,
                           plan: dict | None = None,
+                          cancel_check: Any = None,
                           ) -> list[Path]:
     """Build the current copy once in the worker and write it out.
 
@@ -5009,7 +5011,9 @@ def export_current_assets(job_id: str, destination: str | os.PathLike[str],
             job_id, state, destination, config,
             overwrite=overwrite, expected_revision=expected_revision,
             expected_names=expected_names,
-            expected_conflicts=expected_conflicts, plan=plan)
+            expected_conflicts=expected_conflicts,
+            optional_names=optional_names, plan=plan,
+            cancel_check=cancel_check)
     except _export_flow.ExportError as exc:
         raise AdapterError(str(exc)) from exc
 
