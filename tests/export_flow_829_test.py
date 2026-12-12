@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -283,4 +284,152 @@ def test_cancel_after_build_writes_nothing(job, monkeypatch):
             job_id, dest, None, plan=plan,
             cancel_check=lambda: cancelled["value"])
     assert "已取消" in str(error.value)
+    assert not dest.exists() or not any(dest.iterdir())
+
+def test_selected_epub_missing_is_rejected(job, monkeypatch):
+    job_id, state, tmp = job
+    config = dict(state.get("delivery_config") or {})
+    config["deliver_epub"] = True
+    state["delivery_config"] = core.normalize_delivery_config(config)
+    core.save_job_state(job_id, state)
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    plan = adapter.export_plan(job_id, dest, None)
+    assert "book_translation.epub" in plan["names"]
+    with pytest.raises(adapter.AdapterError) as error:
+        adapter.export_current_assets(job_id, dest, None, plan=plan)
+    assert "计划内" in str(error.value)
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_plan_missing_reports_selected_inapplicable_format(job, monkeypatch):
+    job_id, state, tmp = job
+    state["filename"] = "book.txt"
+    config = dict(state.get("delivery_config") or {})
+    config["deliver_original_docx"] = True
+    state["delivery_config"] = core.normalize_delivery_config(config)
+    core.save_job_state(job_id, state)
+    plan = adapter.export_plan(job_id, tmp / "dest", None)
+    assert "book_original_format.docx" in plan["missing"]
+
+
+def test_build_owned_revision_write_is_allowed(job, monkeypatch):
+    job_id, _state, tmp = job
+    bundle = {
+        "translation.docx": b"x", "docx_export_report.json": b"r",
+        "bilingual.docx": b"b", "terms.xlsx": b"t",
+        "segment_evidence.jsonl": b"e", "delivery_manifest.json": b"m",
+    }
+
+    def build(job, state=None, **kwargs):
+        # Simulate report rendering saving its own metadata on the build state.
+        core.save_job_state(job, state)
+        return dict(bundle)
+
+    monkeypatch.setattr(core, "build_delivery_assets", build)
+    dest = tmp / "dest"
+    plan = adapter.export_plan(job_id, dest, None)
+    written = adapter.export_current_assets(job_id, dest, None, plan=plan)
+    assert len(written) == len(bundle)
+
+
+def test_findings_only_change_during_build_is_rejected(job, monkeypatch):
+    job_id, _state, tmp = job
+
+    def build(job, **kwargs):
+        core.mutate_job_state(
+            job, lambda current: current.setdefault("findings", []).append({
+                "type": "check", "severity": "actionable",
+                "segment_index": 0, "reason": "build-time finding"}))
+        return {"translation.docx": b"x", "docx_export_report.json": b"r",
+                "bilingual.docx": b"b", "terms.xlsx": b"t",
+                "segment_evidence.jsonl": b"e", "delivery_manifest.json": b"m"}
+
+    monkeypatch.setattr(core, "build_delivery_assets", build)
+    dest = tmp / "dest"
+    plan = adapter.export_plan(job_id, dest, None)
+    with pytest.raises(adapter.AdapterError) as error:
+        adapter.export_current_assets(job_id, dest, None, plan=plan)
+    assert "构建期间" in str(error.value)
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+def test_recovery_failure_reports_backup_path_and_keeps_it(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    dest.mkdir()
+    originals = {
+        "book_translation.docx": b"orig-translation",
+        "book_docx_export_report.json": b"orig-report",
+        "book_bilingual.docx": b"orig-bilingual",
+        "book_terms.xlsx": b"orig-terms",
+        "book_segment_evidence.jsonl": b"orig-evidence",
+        "book_delivery_manifest.json": b"orig-manifest",
+    }
+    for name, data in originals.items():
+        (dest / name).write_bytes(data)
+    plan = adapter.export_plan(job_id, dest, None)
+    real_replace = os.replace
+
+    def fail_replace(source, target):
+        source_name = Path(source).name
+        target_name = Path(target).name
+        if target_name == "book_bilingual.docx" and (
+                source_name.endswith(".part") or source_name.endswith(".bak")):
+            raise OSError("target is locked")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(export_flow.os, "replace", fail_replace)
+    with pytest.raises(adapter.AdapterError) as error:
+        adapter.export_current_assets(job_id, dest, None, overwrite=True, plan=plan)
+    message = str(error.value)
+    assert "手动恢复" in message and ".bak" in message
+    assert (dest / "book_translation.docx").read_bytes() == originals["book_translation.docx"]
+    backups = [path for path in dest.iterdir() if path.suffix == ".bak"]
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == originals["book_bilingual.docx"]
+    assert not [path for path in dest.iterdir() if path.suffix == ".part"]
+
+
+def test_backup_creation_failure_leaves_no_temp_files(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    dest.mkdir()
+    target = dest / "book_translation.docx"
+    target.write_bytes(b"original")
+    real_mkstemp = tempfile.mkstemp
+
+    def failing_mkstemp(*args, **kwargs):
+        if str(kwargs.get("suffix") or "") == ".bak":
+            raise OSError("cannot create backup")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(export_flow.tempfile, "mkstemp", failing_mkstemp)
+    plan = adapter.export_plan(job_id, dest, None)
+    with pytest.raises(adapter.AdapterError):
+        adapter.export_current_assets(job_id, dest, None, overwrite=True, plan=plan)
+    assert target.read_bytes() == b"original"
+    assert sorted(path.name for path in dest.iterdir()) == [target.name]
+
+def test_part_write_failure_cleans_temp_files(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+
+    class BadHandle:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def write(self, _data):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(export_flow.os, "fdopen", lambda *_a, **_k: BadHandle())
+    plan = adapter.export_plan(job_id, dest, None)
+    with pytest.raises(adapter.AdapterError):
+        adapter.export_current_assets(job_id, dest, None, plan=plan)
     assert not dest.exists() or not any(dest.iterdir())

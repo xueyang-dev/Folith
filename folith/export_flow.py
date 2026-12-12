@@ -12,8 +12,6 @@ appeared; in every rejection path no original file is overwritten.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 import tempfile
@@ -60,7 +58,7 @@ def _report_docx_expected(state: Dict[str, Any], job_id: str) -> bool:
     return bool(state.get("p3_md"))
 
 
-def _configured_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str]]:
+def _configured_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str], set[str]]:
     from folith.engine._link import core as _c
 
     configured = state.get("delivery_config")
@@ -69,6 +67,7 @@ def _configured_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set
         enable_annotate=state.get("enable_annotate", False))
     names: List[str] = []
     optional: set[str] = set()
+    missing: set[str] = set()
 
     def add(*items: str, is_optional: bool = False) -> None:
         for item in items:
@@ -86,24 +85,24 @@ def _configured_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set
             add("translation.docx", "docx_export_report.json")
         if config.get("deliver_original_docx"):
             is_docx, _is_pdf = _source_applicable(state.get("filename"))
-            if is_docx:
-                add("original_format.docx", "original_format_report.json",
-                    is_optional=True)
+            add("original_format.docx", "original_format_report.json")
+            if not is_docx:
+                missing.update(("original_format.docx",
+                                "original_format_report.json"))
         if config["deliver_bilingual_docx"]:
             add("bilingual.docx")
         if config["deliver_pdf"]:
             add("translation.pdf")
         if config["deliver_original_pdf"]:
             _is_docx, is_pdf = _source_applicable(state.get("filename"))
-            if is_pdf:
-                add("original_layout.pdf", "original_layout_report.json",
-                    is_optional=True)
+            add("original_layout.pdf", "original_layout_report.json")
+            if not is_pdf:
+                missing.update(("original_layout.pdf",
+                                "original_layout_report.json"))
         if config["deliver_epub"]:
-            add("translation.epub", "epub_export_report.json",
-                is_optional=True)
+            add("translation.epub", "epub_export_report.json")
         if config["deliver_bilingual_epub"]:
-            add("bilingual.epub", "bilingual_epub_export_report.json",
-                is_optional=True)
+            add("bilingual.epub", "bilingual_epub_export_report.json")
         if config["enable_annotate"]:
             add("annotated_bilingual.docx")
         if config["deliver_terms_xlsx"]:
@@ -124,16 +123,16 @@ def _configured_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set
     if config["deliver_cases"] and _c.load_academic_artifact(job_id, "selected_cases"):
         add("selected_cases.json")
     if config["deliver_academic_workspace"]:
-        add("academic_workspace.zip", is_optional=True)
+        add("academic_workspace.zip")
     if config["enable_report"] and state.get("p3_md"):
         add("report.md")
         if _report_docx_expected(state, job_id):
-            add("report.docx", is_optional=True)
+            add("report.docx")
     add("delivery_manifest.json")
-    return names, optional
+    return names, optional, missing
 
 
-def _legacy_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str]]:
+def _legacy_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str], set[str]]:
     from folith.engine._link import core as _c
 
     names: List[str] = []
@@ -167,10 +166,10 @@ def _legacy_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str
         if state.get("findings"):
             add("review_report.md")
     add("delivery_manifest.json")
-    return names, optional
+    return names, optional, set()
 
 
-def _expected_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str]]:
+def _expected_plan(state: Dict[str, Any], job_id: str) -> tuple[List[str], set[str], set[str]]:
     configured = state.get("delivery_config")
     if isinstance(configured, dict) and configured:
         return _configured_plan(state, job_id)
@@ -188,14 +187,16 @@ def plan_export(state: Dict[str, Any], job_id: str, destination: str | os.PathLi
         raise ExportError("这个任务还没有可导出的译文。")
     dest_dir = Path(destination).expanduser()
     source_name = str(state.get("filename") or "")
-    asset_names, optional_assets = _expected_plan(state, job_id)
+    asset_names, optional_assets, missing_assets = _expected_plan(state, job_id)
     names = [delivery_file_name(source_name, name) for name in asset_names]
     optional = [delivery_file_name(source_name, name)
                 for name in asset_names if name in optional_assets]
+    missing = [delivery_file_name(source_name, name)
+               for name in asset_names if name in missing_assets]
     conflicts = sorted(name for name in names if (dest_dir / name).exists())
     return {
         "destination": dest_dir,
-        "missing": [],
+        "missing": sorted(missing),
         "conflicts": conflicts,
         "names": names,
         "optional": optional,
@@ -222,45 +223,37 @@ def _disk_revision(job_id: str) -> int:
         return 0
 
 
-def _content_fingerprint(state: Dict[str, Any]) -> str:
-    """Hash the inputs that change the exported bytes, not build bookkeeping."""
-    from folith import models
-
-    payload = {
-        "pairs": [
-            [pair.get("source"), pair.get("target"), bool(pair.get("target_is_json"))]
-            for pair in state.get("pairs") or [] if isinstance(pair, dict)
-        ],
-        "paras": list(state.get("paras") or []),
-        "glossary": models.normalize_glossary(state.get("glossary") or []),
-        "delivery_config": state.get("delivery_config"),
-        "annotations": state.get("annotations") or {},
-        "p3_md": state.get("p3_md") or "",
-        "target_lang": state.get("target_lang"),
-        "source_lang": state.get("source_lang"),
-        "document_profile": state.get("document_profile"),
-        "source_links": (state.get("extraction_report") or {}).get("source_links"),
-        "source_cleanup": state.get("source_cleanup"),
-        "source_cleanup_done": bool(state.get("source_cleanup_done")),
-        "excluded_segments": state.get("excluded_segments") or [],
-        "report_enabled": bool(state.get("report_enabled")),
-        "enable_annotate": bool(state.get("enable_annotate")),
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.blake2b(raw.encode("utf-8"), digest_size=16).hexdigest()
-
-
-def _rollback(backups: Sequence[tuple[Path, Optional[Path]]]) -> None:
+def _rollback(
+    backups: Sequence[tuple[Path, Optional[Path]]],
+) -> List[tuple[Path, Optional[Path], OSError]]:
+    """Restore every backup; return the ones that could not be restored."""
+    failures: List[tuple[Path, Optional[Path], OSError]] = []
     for target, backup in reversed(backups):
         try:
             if backup is not None:
                 os.replace(backup, target)
             else:
                 target.unlink(missing_ok=True)
-        except OSError:
-            # Best effort: keep the backup file if Windows still holds the
-            # target; the caller reports the original failure.
-            continue
+        except OSError as exc:
+            failures.append((target, backup, exc))
+    return failures
+
+
+def _recovery_message(failures: Sequence[tuple[Path, Optional[Path], OSError]]) -> str:
+    details = []
+    for target, backup, _exc in failures:
+        if backup is not None:
+            details.append(f"{target.name}（原文件保存在 {backup}，请手动恢复）")
+        else:
+            details.append(f"{target.name}（新建文件无法删除）")
+    return "；".join(details)
+
+
+def _remove_temp(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _write_all_atomically(
@@ -280,57 +273,73 @@ def _write_all_atomically(
 
     staged: List[tuple[Path, Path]] = []
     backups: List[tuple[Path, Optional[Path]]] = []
-    committed = False
+    written: List[Path] = []
+
+    def fail(message: str, cause: Optional[BaseException] = None) -> None:
+        failures = _rollback(backups)
+        for tmp, _target in staged:
+            _remove_temp(tmp)
+        if failures:
+            raise ExportError(
+                f"{message}；自动恢复原文件失败：{_recovery_message(failures)}"
+            ) from cause
+        raise ExportError(message) from cause
+
     try:
         for name, data in planned:
             if cancelled():
-                raise ExportError("已取消导出，未写出任何文件。")
+                fail("已取消导出，未写出任何文件。")
             fd, tmp = tempfile.mkstemp(
                 prefix=f".{name}.", suffix=".part", dir=str(dest_dir))
+            # Register before writing: a failed write must still be cleaned up.
+            staged.append((Path(tmp), dest_dir / name))
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-            staged.append((Path(tmp), dest_dir / name))
         if cancelled():
-            raise ExportError("已取消导出，未写出任何文件。")
+            fail("已取消导出，未写出任何文件。")
         for _tmp, target in staged:
             if target.exists():
                 fd, backup_name = tempfile.mkstemp(
                     prefix=f".{target.name}.", suffix=".bak",
                     dir=str(dest_dir))
                 os.close(fd)
-                os.replace(target, backup_name)
+                try:
+                    os.replace(target, backup_name)
+                except OSError:
+                    _remove_temp(Path(backup_name))
+                    raise
                 backups.append((target, Path(backup_name)))
             else:
                 backups.append((target, None))
         if cancelled():
-            raise ExportError("已取消导出，未写出任何文件。")
-        written: List[Path] = []
+            fail("已取消导出，未写出任何文件。")
         for tmp, target in staged:
             if cancelled():
-                raise ExportError("已取消导出，未写出任何文件。")
+                fail("已取消导出，未写出任何文件。")
             os.replace(tmp, target)
             written.append(target)
-        committed = True
-        return written
     except ExportError:
         raise
     except OSError as exc:
-        raise ExportError(f"无法写入导出文件：{exc}") from exc
-    finally:
-        if not committed:
-            _rollback(backups)
-        else:
-            for _target, backup in backups:
-                if backup is not None:
-                    try:
-                        backup.unlink()
-                    except OSError:
-                        pass
-        for tmp, _target in staged:
+        fail(f"无法写入导出文件：{exc}", exc)
+        raise  # unreachable; fail always raises
+
+    # Success: drop backups.  A leftover backup is reported, never silent.
+    cleanup_failures = []
+    for _target, backup in backups:
+        if backup is not None and backup.exists():
             try:
-                tmp.unlink(missing_ok=True)
+                backup.unlink()
             except OSError:
-                pass
+                cleanup_failures.append(backup)
+    for tmp, _target in staged:
+        _remove_temp(tmp)
+    if cleanup_failures:
+        raise ExportError(
+            "导出已写入，但临时备份未能清理："
+            + "、".join(str(path) for path in cleanup_failures)
+            + "。请手动删除这些 .bak 文件。")
+    return written
 
 
 def export_current_assets(
@@ -356,7 +365,6 @@ def export_current_assets(
     if not state.get("p2_done"):
         raise ExportError("这个任务还没有可导出的译文。")
     start_revision = int(state.get("snapshot_revision") or 0)
-    start_content = _content_fingerprint(state)
     if expected_revision is not None and start_revision != int(expected_revision):
         raise ExportError("任务内容在确认导出后已更新，请重新导出。")
     if cancel_check is not None and cancel_check():
@@ -383,14 +391,13 @@ def export_current_assets(
         raise
 
     if expected_revision is not None:
-        # Re-read after the (potentially long) build.  A build may save its own
-        # report artifacts and advance the revision; only a changed translation
-        # content is a user edit that invalidates the bundle.
-        current_revision = _disk_revision(job_id)
-        if current_revision != int(expected_revision):
-            current_state = _c.load_job_state(job_id) or {}
-            if _content_fingerprint(current_state) != start_content:
-                raise ExportError("任务内容在确认导出后已更新，请重新导出。")
+        # The build may save its own report/final_qa metadata and advance the
+        # revision on the *same* in-memory state.  Record that build-owned
+        # revision; a different on-disk revision is an external edit (findings,
+        # reviewed flags, glossary freeze, delivery status, ...).
+        build_revision = int(state.get("snapshot_revision") or start_revision)
+        if _disk_revision(job_id) != build_revision:
+            raise ExportError("任务内容在构建期间已更新，请重新导出。")
     if cancel_check is not None and cancel_check():
         raise ExportError("已取消导出，未写出任何文件。")
 
