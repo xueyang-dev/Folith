@@ -983,29 +983,29 @@ def _visual_pdf_source(state: dict, source: bytes):
                     if (block.get("provenance") or {}).get("provider") == "vlm"
                     for span in (block.get("source_anchor") or {}).get("source_spans") or []}
 
-    def source_order(block):
+    def block_position(block):
         spans = (block.get("source_anchor") or {}).get("source_spans") or []
         page_index = min((pages[s["page_id"]]["page_index"] for s in spans
                           if s.get("page_id") in pages), default=len(pages))
-        # Native drawing order need not be reading order (a later paragraph
-        # can be drawn before an earlier image). Keep the existing native EPUB
-        # geometry order; semantic blocks use the provider's reading order.
-        if (block.get("provenance") or {}).get("provider") == "native_pdf":
-            boxes = [s["bbox"] for s in spans if s.get("bbox") and s.get("page_id") in pages
-                     and pages[s["page_id"]]["page_index"] == page_index]
-            if boxes:
-                first = min(boxes, key=lambda box: (box[1], box[0]))
-                return page_index, first[1], first[0]
-        return page_index, block["reading_order"], 0
+        boxes = [span["bbox"] for span in spans
+                 if span.get("bbox") and span.get("page_id") in pages
+                 and pages[span["page_id"]]["page_index"] == page_index]
+        if boxes:
+            first = min(boxes, key=lambda box: (box[1], box[0]))
+            return page_index, float(first[1]), float(first[0])
+        return page_index, 0.0, 0.0
 
-    nodes, media = [], {}
+    text_nodes, figure_nodes, media = [], [], {}
     warnings = ["扫描件 EPUB 使用已识别正文重建；不保留原页排版，也不把整张扫描页作为插图。"]
     with fitz.open(stream=source, filetype="pdf") as pdf:
-        for block in sorted(blocks, key=source_order):
+        for block in blocks:
             bid = block["block_id"]
             if bid in refs:
                 role = "heading" if block["type"] in {"title", "heading"} else "body"
-                nodes.append({"kind": "text", "ref": refs[bid], "role": role})
+                page_index, y0, _x0 = block_position(block)
+                text_nodes.append((page_index, refs[bid], y0,
+                                   float(block.get("reading_order") or 0),
+                                   {"kind": "text", "ref": refs[bid], "role": role}))
             elif block["type"] == "figure":
                 spans = (block.get("source_anchor") or {}).get("source_spans") or []
                 if ((block.get("provenance") or {}).get("provider") == "native_pdf"
@@ -1044,8 +1044,47 @@ def _visual_pdf_source(state: dict, source: bytes):
                         page.set_rotation(rotation)
                     name = f"images/image-{len(media) + 1:04d}.png"
                     media[name] = (data, "image/png")
-                    nodes.append({"kind": "image", "name": name})
-    return paragraphs, nodes, media, warnings, None
+                    figure_nodes.append((page_index, float(box[1]), float(box[0]),
+                                         float(block.get("reading_order") or 0),
+                                         [{"kind": "image", "name": name}]))
+    return paragraphs, _merge_pdf_nodes(text_nodes, figure_nodes), media, warnings, None
+
+
+def _merge_pdf_nodes(text_nodes, image_nodes):
+    """Keep translation-unit text order and place images where the page has them.
+
+    ``paragraphs`` (and therefore every pair/translation) follow the paragraph
+    record order.  The EPUB must render text in that same order or translated
+    captions/paragraphs appear rearranged.  Images are inserted by vertical
+    geometry; when a page has no bbox for its text (VLM-only pages), the block
+    reading order is the only available position and is used instead.
+
+    Text entries are ``(page, ref, y0, order, node)``; image entries are
+    ``(page, y0, x0, order, node_or_nodes)``.
+    """
+    text_by_page, images_by_page = {}, {}
+    for entry in text_nodes:
+        text_by_page.setdefault(entry[0], []).append(entry)
+    for page_number, y0, x0, order, node in image_nodes:
+        collected = node if isinstance(node, list) else [node]
+        images_by_page.setdefault(page_number, []).append((y0, x0, order, collected))
+    result = []
+    for page_number in sorted(set(text_by_page) | set(images_by_page)):
+        texts = sorted(text_by_page.get(page_number, []), key=lambda item: item[1])
+        use_geometry = all(item[2] > 0 for item in texts)
+        pending = images_by_page.get(page_number, [])
+        if use_geometry:
+            pending = sorted(pending, key=lambda item: (item[0], item[1]))
+        else:
+            pending = sorted(pending, key=lambda item: (item[2], item[1]))
+        for _page, _ref, y0, order, node in texts:
+            position = y0 if use_geometry else order
+            while pending and (pending[0][0] if use_geometry else pending[0][2]) < position:
+                result.extend(pending.pop(0)[3])
+            result.append(node)
+        for item in pending:
+            result.extend(item[3])
+    return result
 
 
 def _pdf_source(source: bytes):
@@ -1054,12 +1093,12 @@ def _pdf_source(source: bytes):
                if record.get("text") and not pdf_ingestion.ORNAMENT_RE.fullmatch(record["text"])]
     paragraphs = [_text(record["text"]) for record in records]
     by_id = {block["block_id"]: block for block in blocks}
-    ordered, media, warnings = [], {}, []
+    text_nodes, image_nodes, media, warnings = [], [], {}, []
     cover = None
     for ref, record in enumerate(records):
         first = by_id[record["block_ids"][0]]
-        ordered.append((first["page_number"], first["y0"], first["x0"], 0,
-                        {"kind": "text", "ref": ref, "role": record["role"]}))
+        text_nodes.append((first["page_number"], ref, float(first["y0"]), ref,
+                           {"kind": "text", "ref": ref, "role": record["role"]}))
     with fitz.open(stream=source, filetype="pdf") as document:
         vector_pages = []
         for page_number, page in enumerate(document, 1):
@@ -1098,15 +1137,12 @@ def _pdf_source(source: bytes):
                     warnings.append(f"PDF 第 {page_number} 页有一张图片无法提取（{exc}），已跳过。")
                     continue
                 media[name] = (data, "image/png")
-                ordered.append((page_number, block["y0"], block["x0"], 1,
-                                {"kind": "image", "name": name, "page": page_number}))
-            for block in page_blocks:
-                if block["role"] == "caption":
-                    ordered.append((page_number, block["y0"], block["x0"], 2,
-                                    {"kind": "caption", "text": _text(block["text"]), "original": True}))
+                image_nodes.append((page_number, float(block["y0"]), float(block["x0"]),
+                                    float(block.get("reading_order") or 0),
+                                    {"kind": "image", "name": name, "page": page_number}))
         if vector_pages:
             warnings.append("PDF 矢量绘图未自动提取（页码：" + "、".join(map(str, vector_pages)) + "），请核对原文。")
-    return paragraphs, [item[-1] for item in sorted(ordered, key=lambda item: item[:4])], media, warnings, cover
+    return paragraphs, _merge_pdf_nodes(text_nodes, image_nodes), media, warnings, cover
 
 
 def _toc_links(paragraphs: list[str], nodes: list[dict]) -> dict[int, int]:

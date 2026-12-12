@@ -253,6 +253,31 @@ def validate_jsonl(text: str, expected_lines: Optional[int] = None) -> List[str]
 
 # ---------------- delivery_manifest.json ----------------
 
+def _known_omissions(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Readable source content the import scope already reported as left out.
+
+    The extraction report is the authority.  Repeating the same categories and
+    counts here means a downstream consumer of the delivery bundle can see that
+    the translation is not a lossless copy without opening the job state.
+    """
+    report = state.get("extraction_report")
+    if not isinstance(report, dict):
+        return []
+    return [
+        {
+            "kind": str(item.get("kind") or ""),
+            "label": str(item.get("label") or ""),
+            "count": int(item.get("count") or 0),
+            "detail": str(item.get("detail") or ""),
+            "sample": str(item.get("sample") or ""),
+            "pages": [page for page in item.get("pages") or []
+                      if isinstance(page, int)],
+        }
+        for item in report.get("unsupported") or []
+        if isinstance(item, dict) and item.get("count")
+    ]
+
+
 def build_delivery_manifest(
     state: Dict[str, Any],
     job_id: str,
@@ -290,6 +315,12 @@ def build_delivery_manifest(
     return {
         "source_filename": source_filename or state.get("filename", ""),
         "source_hash": _source_hash(state),
+        # Completeness is part of the delivery contract: known readable
+        # omissions and the import status travel with the manifest (#874).
+        "extraction_status": (
+            (state.get("extraction_report") or {}).get("status")
+            if isinstance(state.get("extraction_report"), dict) else None),
+        "known_omissions": _known_omissions(state),
         "job_id": job_id,
         "target_language": target_lang,
         "model": model,
