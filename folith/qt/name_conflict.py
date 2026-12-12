@@ -314,9 +314,15 @@ class NameConflictWidget(QWidget):
                 f"<br><span style='color:{tokens['danger']}'>− {_escape(change.get('before'))}</span>"
                 f"<br><span style='color:{tokens['success']}'>+ {_escape(change.get('after'))}</span></p>")
         self.preview_view.setHtml("".join(rows))
-        self.preview_hint.setText(
-            i18n.tr('将修改 {v0} 段；确认后记录人工译名，并使受影响段落的审校和标注失效。',
-                    v0=len(self._preview)) if self._preview else "")
+        editable = sum(1 for change in self._preview
+                       if not change.get("readonly"))
+        locked = len(self._preview) - editable
+        hint = (i18n.tr(
+            '将修改 {v0} 段；确认后记录人工译名，并使受影响段落的审校和标注失效。',
+            v0=editable) if self._preview else "")
+        if hint and locked:
+            hint += " " + i18n.tr('另有 {v0} 个锁定段会跳过。', v0=locked)
+        self.preview_hint.setText(hint)
         self.preview_hint.setVisible(bool(self.preview_hint.text()))
         self.preview_view.setVisible(bool(self._preview))
         self._fit_preview()

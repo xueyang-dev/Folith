@@ -262,6 +262,8 @@ def test_readonly_rows_are_excluded_from_the_change_count(qapp, outputs):
                    for text in labels), labels
         selected = widget.selected_option()
         assert selected["changes"] == 1 and selected["locked"] == 1
+        assert "将修改 1 段" in widget.preview_hint.text()
+        assert "1 个锁定段" in widget.preview_hint.text()
         assert widget.confirm_button.isEnabled()
 
         # After applying the editable row, only the read-only conflict remains:
@@ -278,6 +280,8 @@ def test_readonly_rows_are_excluded_from_the_change_count(qapp, outputs):
         assert any("将改 0 段" in text and "锁定段" in text for text in labels), labels
         selected = widget.selected_option()
         assert selected["changes"] == 0 and selected["locked"] == 1
+        assert "将修改 0 段" in widget.preview_hint.text()
+        assert "1 个锁定段" in widget.preview_hint.text()
         assert not widget.confirm_button.isEnabled()
     finally:
         widget.hide()
