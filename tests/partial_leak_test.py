@@ -104,8 +104,11 @@ def test_partial_leak_enters_review_as_actionable_finding():
               "The second line stays in English.")
     target = "第一行已经翻译。\nThe second line stays in English."
     findings = core.check_translation_batch([source], [target], [], LANG)
-    partial = _partial(findings)
-    assert partial and partial[0]["severity"] == "actionable"
+    leak = [item for item in findings
+            if item.get("severity") == "actionable"
+            and item.get("category") in {
+                "translation_completion", "source_language_residue"}]
+    assert len(leak) == 1
     signals = review_gate.batch_signals_from_context(
         findings=findings,
         batch_pairs=[{"source": source, "target": target}],
@@ -121,3 +124,85 @@ def test_target_with_only_source_script_is_ratio_flagged():
     partial = _partial(findings)
     assert partial and partial[0]["severity"] == "actionable"
     assert "source_script_ratio" in partial[0]["reason"]
+
+
+# ---------------------------------------------------------------------------
+# R3/Q-10: narrow #904 exemption parity and no over-broad line exemptions
+# ---------------------------------------------------------------------------
+
+def test_title_case_and_all_caps_sentences_are_reported():
+    for line in (
+        "This Study Has Limitations.",
+        "IMPORTANT NOTICE",
+        "This Is A Test",
+        "The Cat Sat",
+        "A Short English Title",
+        "WORLD HEALTH ORGANIZATION",
+        "The ratio a/b = 2.",
+    ):
+        source = f"The first line is translated.\n{line}"
+        target = f"第一行已经翻译。\n{line}"
+        findings = _partial(_find(source, target))
+        assert findings, line
+
+
+def test_single_structural_title_words_are_reported():
+    for word in ("Test", "Example", "Note", "Warning", "Case", "Step",
+                 "Exercise", "Problem", "Solution", "Box", "Listing",
+                 "Algorithm", "Definition", "Theorem", "Lemma", "Proof",
+                 "Remark"):
+        source = f"The first line is translated.\n{word}"
+        target = f"第一行已经翻译。\n{word}"
+        findings = _partial(_find(source, target))
+        assert findings, word
+
+
+def test_preserve_term_only_exempts_its_own_fragment_not_the_whole_line():
+    source = ("The first line is translated.\n"
+              "Use the OpenAI model for this task.")
+    target = "第一行已经翻译。\nUse the OpenAI model for this task."
+    glossary = [{"source": "OpenAI", "target": "OpenAI",
+                 "behavior": "preserve", "status": "locked"}]
+    findings = _partial(_find(source, target, glossary=glossary))
+    assert findings
+
+
+def test_quote_line_is_not_wholesale_exempt():
+    source = ("The first line is translated.\n"
+              "He said “Hello” and left the room.")
+    target = "第一行已经翻译。\nHe said “Hello” and left the room."
+    findings = _partial(_find(source, target))
+    assert findings
+
+
+def _ratio_target(latin: int, han: int) -> tuple[str, str]:
+    source = "The committee reviewed the proposal and the budget in detail."
+    target = "委员会" + "x" * latin + "文" * han
+    return source, target
+
+
+def test_ratio_threshold_boundaries_054_055_056():
+    cases = ((27, 20, False), (22, 15, True), (28, 19, True))
+    for latin, han, expected in cases:
+        source, target = _ratio_target(latin, han)
+        findings = _partial(_find(source, target))
+        assert bool(findings) is expected, (latin, han, findings)
+
+
+def test_ratio_minimum_letter_boundary_11_vs_12():
+    source = "The committee reviewed the proposal and the budget in detail."
+    # 6/11 = 0.545 (below ratio and 11 letters), 7/12 = 0.583.
+    assert _partial(_find(source, "委员会" + "x" * 6 + "文" * 2)) == []
+    assert _partial(_find(source, "委员会" + "x" * 7 + "文" * 2))
+
+
+def test_same_line_only_one_actionable_finding():
+    source = ("The first line is translated.\n"
+              "The second line stays in English.")
+    target = "第一行已经翻译。\nThe second line stays in English."
+    findings = core.check_translation_batch([source], [target], [], LANG)
+    actionable = [item for item in findings
+                  if item.get("severity") == "actionable"
+                  and item.get("category") in {
+                      "translation_completion", "source_language_residue"}]
+    assert len(actionable) == 1

@@ -20,6 +20,9 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from . import script_leak
+from .copy_through import (
+    _glossary_covers, _looks_like_code, _looks_like_proper_noun,
+)
 from .engine.glossary_checks import is_no_translation_needed
 
 #: Source-script letters in the target, as a share of all known letters.
@@ -39,93 +42,29 @@ _PRESERVED_FRAGMENT = re.compile(
     r"⟦/?\d+⟧|https?://\S+|www\.\S+|"
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
 
-_SCRIPT_PREFERENCE = (
-    "han", "kana", "hangul", "cyrillic", "arabic", "hebrew",
-    "devanagari", "thai", "greek", "bopomofo", "latin",
-)
-
-_PROPER_CONNECTORS = frozenset({
-    "of", "the", "and", "for", "de", "del", "der", "la", "le", "el", "y",
-    "von", "van", "da", "di", "du", "des", "dos", "das",
-})
-
-#: Title words that are headings, not proper names.  A title-case line that
-#: contains one of them (e.g. "Chapter One") is real text and must be flagged.
 _SECTION_WORDS = frozenset({
     "chapter", "section", "part", "introduction", "conclusion", "appendix",
     "table", "figure", "contents", "preface", "index", "summary", "abstract",
     "references", "bibliography", "notes", "glossary", "acknowledgements",
     "acknowledgments", "method", "methods", "results", "discussion",
     "background", "analysis", "overview", "foreword", "afterword",
+    "test", "example", "note", "warning", "exercise", "problem", "solution",
+    "case", "step", "box", "listing", "algorithm", "definition", "theorem",
+    "lemma", "proof", "remark",
 })
 
-_PROPER_SUFFIXES = frozenset({
-    "agency", "association", "bank", "committee", "company", "corp",
-    "corporation", "court", "department", "foundation", "institute",
-    "institution", "ministry", "office", "organization", "organisation",
-    "university", "college", "school", "council", "union", "group",
-})
-
-#: ``print(x)`` / ``obj.method()`` — a call, not a prose sentence.
-_CODE_CALL = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\s*\([^()]*\)$")
-_CODE_TOKEN = re.compile(
-    r"(?:=>|->|::|:=|==|!=|<=|>=|&&|\|\||\+\+|--|#include|</|/>|[{}])")
-_CODE_KEYWORD = re.compile(
-    r"^\s*(?:def|function|SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|"
-    r"DROP|public|private|protected|static|void|int|float|string|bool)\b")
-_CODE_ASSIGN = re.compile(r"(?<![=!<>])=(?!=)")
+_SCRIPT_PREFERENCE = (
+    "han", "kana", "hangul", "cyrillic", "arabic", "hebrew",
+    "devanagari", "thai", "greek", "bopomofo", "latin",
+)
 
 
 def _normal(value: Any) -> str:
     return _NORMALIZE.sub(" ", str(value or "")).strip()
 
 
-def _letters(value: str) -> int:
-    return sum(1 for char in value if char.isalpha())
-
-
-def _looks_like_code(text: str) -> bool:
-    raw = str(text or "").strip()
-    if not raw:
-        return False
-    if _CODE_CALL.fullmatch(raw) or _CODE_KEYWORD.match(raw):
-        return True
-    if _CODE_TOKEN.search(raw):
-        return True
-    if "_" in raw and not any(char.isspace() for char in raw):
-        return True
-    return bool(_CODE_ASSIGN.search(raw) and len(raw.split()) <= 12)
-
-
-def _looks_like_proper_noun(text: str) -> bool:
-    """True for a name/acronym line, false for a heading such as ``Introduction``.
-
-    A single title-case word is treated as a heading only when it is a common
-    section word; otherwise it is a name (``Einstein``).  Multi-word title-case
-    names are accepted unless a word is a section/title word; known organization
-    suffixes and all-caps acronyms are always accepted.
-    """
-    raw = str(text or "").strip()
-    words = _WORD.findall(raw)
-    if not words or len(words) > 6:
-        return False
-    if len(words) == 1:
-        word = words[0]
-        if word.isupper() and 2 <= len(word) <= 6:
-            return True
-        if any(char.isupper() for char in word[1:]):
-            return True  # camel-case brand / acronym
-        return word.casefold() not in _SECTION_WORDS
-    folded = [word.casefold() for word in words]
-    if any(word in _SECTION_WORDS for word in folded):
-        return False
-    if words[-1].casefold() in _PROPER_SUFFIXES:
-        return True
-    if any(word.isupper() and 2 <= len(word) <= 6 for word in words):
-        return True
-    content = [word for word in words if word.casefold() not in _PROPER_CONNECTORS]
-    return bool(content) and all(
-        word[0].isupper() or word.isupper() for word in content)
+def _strip_preserved(text: str) -> str:
+    return _PRESERVED_FRAGMENT.sub(" ", text or "")
 
 
 def _primary_script(text: str) -> Optional[str]:
@@ -150,10 +89,6 @@ def _target_primary_script(target_text: str, target_lang: str) -> Optional[str]:
     return None
 
 
-def _strip_preserved(text: str) -> str:
-    return _PRESERVED_FRAGMENT.sub(" ", text or "")
-
-
 def _quoted_blocks(text: str) -> List[str]:
     blocks: List[str] = []
     for match in _QUOTE.finditer(text or ""):
@@ -163,8 +98,8 @@ def _quoted_blocks(text: str) -> List[str]:
     return blocks
 
 
-def _contains_quoted_example(line: str) -> bool:
-    return bool(_quoted_blocks(line))
+def _letters(value: str) -> int:
+    return sum(1 for char in value if char.isalpha())
 
 
 def _preserve_forms(glossary: Iterable[Any]) -> List[str]:
@@ -177,33 +112,40 @@ def _preserve_forms(glossary: Iterable[Any]) -> List[str]:
         for key in ("source", "target", "preferred"):
             value = _normal(entry.get(key))
             if value:
-                forms.append(value.casefold())
+                forms.append(value)
     return forms
 
 
-def _is_exempt(line: str, preserve_forms: Sequence[str]) -> bool:
+def _is_exempt(line: str, glossary: Iterable[Any]) -> bool:
     if is_no_translation_needed(line):
         return True
-    if _looks_like_code(line) or _looks_like_proper_noun(line):
+    if _looks_like_code(line):
         return True
-    if _contains_quoted_example(line):
+    words = _WORD.findall(line)
+    if any(word.casefold() in _SECTION_WORDS for word in words):
+        return False
+    if _looks_like_proper_noun(line):
         return True
-    folded = line.casefold()
-    return any(form in folded for form in preserve_forms)
+    # Only a line that *is* the preserve term is exempt; a sentence merely
+    # containing it is still checked.
+    return _glossary_covers(glossary, line)
 
 
 def _line_has_text(line: str) -> bool:
+    words = _WORD.findall(line)
+    if len(words) == 1 and words[0].casefold() in _SECTION_WORDS:
+        return True
     if _letters(line) < MIN_LINE_LETTERS:
         return False
     # A lone short word ("The", "A") is not a heading/sentence worth a finding.
-    words = _WORD.findall(line)
     if len(words) == 1 and len(words[0]) < MIN_LINE_LETTERS:
         return False
     return True
 
 
 def _ratio_finding(source: str, target: str, target_lang: str,
-                   exempt_lines: Sequence[str]) -> Optional[str]:
+                   glossary: Iterable[Any],
+                   exempt_lines: Sequence[str] = ()) -> Optional[str]:
     allowed = script_leak.allowed_scripts(target_lang)
     if allowed is None:
         return None
@@ -215,6 +157,10 @@ def _ratio_finding(source: str, target: str, target_lang: str,
         folded = _normal(line)
         if folded:
             residual = residual.replace(folded, " ")
+    for form in _preserve_forms(glossary):
+        residual = re.sub(
+            r"(?<!\w)" + re.escape(form) + r"(?!\w)", " ", residual,
+            flags=re.IGNORECASE)
     for block in _quoted_blocks(residual):
         residual = residual.replace(block, " ")
     target_counts = script_leak.script_counts(residual)
@@ -259,6 +205,51 @@ def _finding(segment_index: int, source: str, target: str, *,
     }
 
 
+def _token_set(text: str) -> set[str]:
+    return {word.casefold() for word in _WORD.findall(text or "")}
+
+
+def _overlaps(left: str, right: str) -> bool:
+    left_tokens = _token_set(left)
+    right_tokens = _token_set(right)
+    if not left_tokens or not right_tokens:
+        return False
+    shared = left_tokens & right_tokens
+    return bool(shared) and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
+
+
+def dedupe_against(candidates: Sequence[Mapping[str, Any]],
+                  existing: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop a partial finding when an actionable finding already covers it."""
+    actionable_categories = {"translation_completion", "source_language_residue"}
+    kept: List[Dict[str, Any]] = []
+    for candidate in candidates:
+        segment = candidate.get("segment_index")
+        text = str(candidate.get("detected_text") or "")
+        covered = False
+        for old in existing:
+            if not isinstance(old, Mapping) or old is candidate:
+                continue
+            if old.get("segment_index") != segment:
+                continue
+            if str(old.get("severity") or "") not in {"blocking", "actionable"}:
+                continue
+            if str(old.get("category") or "") not in actionable_categories:
+                continue
+            old_text = str(old.get("detected_text") or old.get("source_span")
+                           or old.get("target_span") or "")
+            if not old_text:
+                continue
+            if any(line and (line in old_text or old_text in line
+                             or _overlaps(line, old_text))
+                   for line in text.splitlines()):
+                covered = True
+                break
+        if not covered:
+            kept.append(dict(candidate))
+    return kept
+
+
 def findings_for_segment(
     segment_index: int,
     source: Any,
@@ -278,7 +269,6 @@ def findings_for_segment(
         # Whole-segment copy-through is the existing check's job.
         return []
 
-    preserve_forms = _preserve_forms(glossary)
     target_primary = _target_primary_script(tgt, target_lang)
     leaked_lines: List[str] = []
     exempt_lines: List[str] = []
@@ -287,7 +277,7 @@ def findings_for_segment(
         line = _normal(raw_line)
         if not line or not _line_has_text(line):
             continue
-        if _is_exempt(line, preserve_forms):
+        if _is_exempt(line, glossary):
             exempt_lines.append(line)
             continue
         # Same-script source and target (e.g. zh->zh smoke fixtures, or a
@@ -312,7 +302,7 @@ def findings_for_segment(
                 "明确标记保留的内容可以保留。"),
         )]
 
-    ratio_reason = _ratio_finding(src, tgt, target_lang, exempt_lines)
+    ratio_reason = _ratio_finding(src, tgt, target_lang, glossary, exempt_lines)
     if ratio_reason:
         return [_finding(
             segment_index, src, tgt,
@@ -326,3 +316,12 @@ def findings_for_segment(
                 "对照原文补齐未翻译的片段；专有名词、代码与明确保留项可保留。"),
         )]
     return []
+
+
+def safe_findings(segment_index: int, source: Any, target: Any,
+                  target_lang: str, glossary: Iterable[Any],
+                  existing: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Convenience for ``core.check_translation_batch``: find + dedupe."""
+    return dedupe_against(
+        findings_for_segment(segment_index, source, target, target_lang,
+                             glossary=glossary), existing)
