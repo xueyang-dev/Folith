@@ -1603,6 +1603,15 @@ CROSS_SEGMENT_REVIEW_RULE = (
     "若句子延续到批外而那一段的译文不可见，句末成分的疑似漏译最多报 informational。"
 )
 
+#: #889: a target prefix such as ``1.`` is structure, not translation.  The
+#: translator is told the same in ``core._translator_system``; this is the
+#: reviewer's independent statement of the rule.
+LIST_MARKER_REVIEW_RULE = (
+    "不得把原文没有的编号或列表结构带进译文：若原文段首没有 1.、[1]、(a)、• 之类"
+    "的编号/列表标记，而译文新增了这类前缀，属于增译，必须报 finding；"
+    "原文本来有编号时按原编号和格式核对，不要重新编号。"
+)
+
 
 def _call(call_llm: Callable, provider: str, api_key: str, model: str,
           system_prompt: str, user_prompt: str) -> Any:
@@ -1700,7 +1709,7 @@ def review_translation_batch_with_evidence(
             + "只报告真实存在的问题，不要为低风险或主观偏好制造 finding；"
             "没有充分证据不要生成 blocking finding。"
             "severity 只允许 blocking、actionable、informational。"
-            + CROSS_SEGMENT_REVIEW_RULE +
+            + CROSS_SEGMENT_REVIEW_RULE + LIST_MARKER_REVIEW_RULE +
             "若需全文证据，先在 evidence_requests 请求工具"
             "（{\"tool\": \"get_segment\", \"arguments\": {}}），拿到证据后再作最终判断。"
             "严格输出 JSON 对象 {\"findings\": [...], \"evidence_requests\": [...]}；"
