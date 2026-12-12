@@ -703,6 +703,7 @@
   "只补跑失败标注批次": "Re-run only the failed annotation batches",
   "只解释当前选中的问题，不改动译文": "Explains only the selected problem; never edits the translation",
   "只读取文字层": "Reads the text layer only",
+  "只读预览文中可替换的相同原文段落与保护情况": "Read-only preview of replaceable identical-source segments and their protections",
   "只读预览文中可替换的相同原文段落与保护情况（本单不含批量应用）": "Read-only preview of replaceable identical-source segments and protections (batch apply not included here)",
   "只重译这一段，并刷新它的审校状态": "Retranslate only this segment and refresh its review status",
   "只预填版本号与 macOS 版本，不带任何文档内容或密钥。": "Prefills only the app and macOS versions — never document content or keys.",

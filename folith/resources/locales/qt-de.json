@@ -704,6 +704,7 @@
   "只补跑失败标注批次": "Nur fehlgeschlagene Annotationsstapel wiederholen",
   "只解释当前选中的问题，不改动译文": "Erklärt nur das ausgewählte Problem; ändert die Übersetzung nie",
   "只读取文字层": "Nur Textebene lesen",
+  "只读预览文中可替换的相同原文段落与保护情况": "Schreibgeschützte Vorschau ersetzbarer Segmente mit identischer Quelle und ihrer Schutzregeln",
   "只读预览文中可替换的相同原文段落与保护情况（本单不含批量应用）": "Schreibgeschützte Vorschau ersetzbarer Segmente mit identischem Ausgangstext und Schutzstatus (ohne Stapelanwendung)",
   "只重译这一段，并刷新它的审校状态": "Nur dieses Segment neu übersetzen und dessen Überprüfungsstatus aktualisieren",
   "只预填版本号与 macOS 版本，不带任何文档内容或密钥。": "Füllt nur App- und macOS-Version vor – keinesfalls Dokumentinhalte oder Schlüssel.",

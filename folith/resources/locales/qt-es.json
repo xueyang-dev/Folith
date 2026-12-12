@@ -704,6 +704,7 @@
   "只补跑失败标注批次": "Repetir solo los lotes de anotación fallidos",
   "只解释当前选中的问题，不改动译文": "Explica solo el problema seleccionado; nunca modifica la traducción",
   "只读取文字层": "Solo lee la capa de texto",
+  "只读预览文中可替换的相同原文段落与保护情况": "Vista previa de solo lectura de los segmentos reemplazables con fuente idéntica y sus protecciones",
   "只读预览文中可替换的相同原文段落与保护情况（本单不含批量应用）": "Vista previa de solo lectura de los segmentos reemplazables con fuente idéntica y sus protecciones (sin aplicación por lotes aquí)",
   "只重译这一段，并刷新它的审校状态": "Retraducir solo este segmento y actualizar su estado de revisión de revisión",
   "只预填版本号与 macOS 版本，不带任何文档内容或密钥。": "Solo rellena las versiones de la app y de macOS, nunca contenido ni claves.",
