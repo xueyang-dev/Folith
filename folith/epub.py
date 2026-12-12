@@ -734,14 +734,34 @@ def _epub_hidden_resolver(path: str, stylesheets: list, display_cache: dict):
     return hidden
 
 
-def _paragraph_href(owners: set) -> str | None:
-    """Return the href that covers the entire paragraph, if there is one."""
+def _paragraph_href(owners: set, *, starts_with_link: bool = False) -> str | None:
+    """Return the href that covers the entire paragraph, if there is one.
+
+    A TOC entry often wraps only its chapter number in ``<a>`` and leaves the
+    title as plain text after it.  When a run of consecutive paragraphs starts
+    with the same single link, the whole entry belongs to that target (#877).
+    """
     hrefs = {
         next((ancestor.get("href") for ancestor in (owner, *owner.iterancestors())
               if _element_tag(ancestor) == "a"), None)
         for owner in owners
     }
+    if starts_with_link:
+        links = {href for href in hrefs if href}
+        if len(links) == 1:
+            return links.pop()
     return hrefs.pop() if len(hrefs) == 1 else None
+
+
+def _paragraph_hrefs(owners: set) -> set:
+    """Every distinct link target inside a paragraph (for unmapped reporting)."""
+    hrefs = set()
+    for owner in owners:
+        href = next((ancestor.get("href") for ancestor in (owner, *owner.iterancestors())
+                     if _element_tag(ancestor) == "a"), None)
+        if href:
+            hrefs.add(str(href).strip())
+    return hrefs
 
 
 def _epub_link_destination(path: str, href: str, documents: dict) -> int | None:
@@ -788,6 +808,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
     hidden_paragraphs: set[int] = set()
     css_targets_all: set[str] = set()
     used_targets: set[str] = set()
+    unmapped_links: list[dict] = []
 
     def skip(reason: str) -> None:
         skipped[reason] = int(skipped.get(reason, 0)) + 1
@@ -805,6 +826,7 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
             headings: list[dict] = []
             anchors: dict[str, int] = {}
             text_owners: list[set] = []
+            link_starts: list[bool] = []
             stylesheets = list(_epub_stylesheets(book, path, content, encrypted, css_cache))
             rules, css_targets = _epub_background_rules(path, stylesheets, background_cache)
             css_targets_all |= css_targets
@@ -818,18 +840,38 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 content, headings=headings, anchors=anchors, images=images,
                 decorations=decorations, text_owners=text_owners,
                 hidden=hidden, hidden_anchors=hidden_anchor_names,
-                anchor_spans=anchor_spans)
+                anchor_spans=anchor_spans, link_starts=link_starts)
             offset = len(paragraphs)
             first_visible = None
-            for ref, owners in enumerate(text_owners, offset):
+            for local_ref, owners in enumerate(text_owners):
+                ref = offset + local_ref
                 if owners and all(hidden(element) for element in owners):
                     hidden_paragraphs.add(ref)
                     continue
                 if first_visible is None:
                     first_visible = ref
-                href = _paragraph_href(owners)
+                starts_with_link = bool(
+                    local_ref < len(link_starts) and link_starts[local_ref])
+                # Only a run of consecutive linked entries is a TOC; a single
+                # prose paragraph that starts with a link keeps its old scope.
+                in_link_run = starts_with_link and (
+                    (local_ref > 0 and local_ref - 1 < len(link_starts)
+                     and link_starts[local_ref - 1])
+                    or (local_ref + 1 < len(link_starts)
+                        and link_starts[local_ref + 1]))
+                href = _paragraph_href(owners, starts_with_link=in_link_run)
+                hrefs = _paragraph_hrefs(owners)
                 if href and href.strip():
                     paragraph_links[ref] = (path, href.strip())
+                elif hrefs:
+                    # A paragraph whose link covers only part of it, or a merged
+                    # run with several links, cannot be attributed to one target.
+                    # Say so instead of silently dropping the link (#877).
+                    unmapped_links.append({
+                        "paragraph": ref, "hrefs": sorted(hrefs)[:6],
+                        "reason": "multiple_links" if len(hrefs) > 1
+                        else "partial_paragraph",
+                    })
             # An anchor on a visible container must land on the first visible
             # paragraph at or after it; when that paragraph is hidden only
             # because the anchor sits on a hidden element itself, the anchor
@@ -951,12 +993,22 @@ def _epub_source(source: bytes, *, stats: dict | None = None):
                 entry["hidden"] = True
             if index in paragraph_links:
                 path, href = paragraph_links[index]
-                entry["href_ref"] = _epub_link_destination(path, href, documents)
+                destination = _epub_link_destination(path, href, documents)
+                if destination is None:
+                    parts = urlsplit(href)
+                    unmapped_links.append({
+                        "paragraph": index, "hrefs": [href],
+                        "reason": "external" if parts.scheme or parts.netloc
+                        else "missing_anchor",
+                    })
+                else:
+                    entry["href_ref"] = destination
             nodes.append(entry)
     stats["heading_count"] = len(heading_levels)
     stats["document_count"] = len(document_starts)
     stats["body_image_reference_count"] = sum(len(names) for names in positions.values())
     stats["skipped_image_count"] = skipped_count
+    stats["unmapped_links"] = unmapped_links
     return paragraphs, nodes, media, warnings, cover
 
 
@@ -1511,6 +1563,7 @@ def _build_epub(
         if faithful and target:
             emitting[index] = True
     group_links = {}
+    unmapped_target_links: list[dict] = []
     for index, group in enumerate(groups):
         visible = [ref for ref in group["refs"] if ref not in hidden_refs]
         if len(visible) != 1 or index not in emitting:
@@ -1523,6 +1576,11 @@ def _build_epub(
                         if candidate in emitting]
         if destinations:
             group_links[index] = destinations[0]
+        else:
+            unmapped_target_links.append({
+                "paragraph": ref, "href_ref": destination_ref,
+                "reason": "target_not_exported",
+            })
     unit_locations = {}
     mixed_unsplittable = 0
     emitted = {index for index, group in enumerate(groups) if hidden_refs.issuperset(group["refs"])}
@@ -1640,6 +1698,11 @@ def _build_epub(
     missing = sum(bool(str(pair.get("source") or "").strip()) and not str(pair.get("target") or "").strip() for pair in pairs)
     if missing:
         warnings.append(f"{missing} 个翻译单元尚无译文。")
+    unmapped_links = list(stats.get("unmapped_links") or []) + unmapped_target_links
+    if unmapped_links:
+        warnings.append(
+            f"{len(unmapped_links)} 个正文链接未能映射到译文锚点，已从正文链接中移除"
+            "（详见导出报告的 unmapped_links）。")
     if bilingual:
         warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
@@ -1655,6 +1718,8 @@ def _build_epub(
                                         for key, value in (stats.get("skipped_reasons") or {}).items()},
               "has_cover": bool(cover), "original_caption_count": caption_count,
               "chapter_count": len(chapters), "linked_toc_count": len(group_links), "missing_translation_count": missing,
+              "unmapped_link_count": len(unmapped_links),
+              "unmapped_links": unmapped_links[:20],
               "mixed_hidden_group_count": mixed_unsplittable,
               "source_document_count": int(stats.get("document_count") or 0),
               "source_heading_count": int(
