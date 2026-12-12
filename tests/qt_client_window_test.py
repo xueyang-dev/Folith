@@ -4491,7 +4491,7 @@ def test_async_home_refresh_stale_generation_skips_finished(client, monkeypatch)
     assert finished == ["new"]
 
 
-def test_import_completion_ignores_a_stale_home_generation_and_retries(client, monkeypatch):
+def test_import_completion_stale_read_does_not_start_another_read(client, monkeypatch):
     from types import SimpleNamespace
 
     window = client["window"]
@@ -4519,13 +4519,47 @@ def test_import_completion_ignores_a_stale_home_generation_and_retries(client, m
     assert len(held.calls) == 3
     held.calls[1]["on_done"]((["stale"], []))
     assert events == [], "the stale import callback must not act on old rows"
-    assert len(held.calls) == 4, "the import follow-up retries the latest generation"
+    assert len(held.calls) == 3, "a stale read must not start another read"
 
     held.calls[2]["on_done"](([], []))
-    assert events == []
-    held.calls[3]["on_done"](([], []))
     assert [event[0] for event in events] == ["rows", "select", "notice", "open"]
     assert events[1] == ("select", "job-late")
+
+
+def test_two_imports_out_of_order_run_the_latest_completion_once(client, monkeypatch):
+    from types import SimpleNamespace
+
+    window = client["window"]
+    held = _HeldRunner(window.runner.submit)
+    monkeypatch.setattr(window.runner, "submit", held.submit)
+    events: list = []
+    monkeypatch.setattr(window.home, "set_rows",
+                        lambda rows: events.append(("rows", len(rows))))
+    monkeypatch.setattr(window.home, "select_job",
+                        lambda job_id: events.append(("select", job_id)))
+    monkeypatch.setattr(window, "open_job",
+                        lambda job_id, **kwargs: events.append(("open", job_id)))
+    monkeypatch.setattr(window, "_notice",
+                        lambda message, **kwargs: events.append(("notice", message)))
+    monkeypatch.setattr(window, "_failure",
+                        lambda *args, **kwargs: events.append("failure"))
+
+    window.import_paths(["first.docx"], autostart=False)
+    held.calls[0]["on_done"]([SimpleNamespace(
+        filename="first.docx", job_id="job-first", ok=True, created=True, error="")])
+    window.import_paths(["second.docx"], autostart=False)
+    held.calls[2]["on_done"]([SimpleNamespace(
+        filename="second.docx", job_id="job-second", ok=True, created=True, error="")])
+    assert [call["label"] for call in held.calls] == [
+        "import", "home-list", "import", "home-list"]
+
+    # The second read returns first; the first read is then stale.
+    held.calls[3]["on_done"](([], []))
+    assert [event[0] for event in events] == ["rows", "select", "notice", "open"]
+    assert events[1] == ("select", "job-second")
+    held.calls[1]["on_done"]((["stale"], []))
+    assert [event[0] for event in events] == ["rows", "select", "notice", "open"]
+    assert len(held.calls) == 4, "no read loop after the latest completion runs"
 
 
 def test_reimport_outline_is_invalidated_before_the_refresh_request(client, monkeypatch):

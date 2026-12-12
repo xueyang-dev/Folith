@@ -233,6 +233,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._sidebar_page = None
         self._starting_jobs: set[str] = set()
         self._imports_active = 0
+        self._pending_import_completion = None
         self._import_activity = None
         self._busy_dialogs: list = []
         self._exit_forced = False
@@ -1216,8 +1217,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 self.home.set_rows(rows)
                 self.home.set_status("")
             finally:
-                if on_finished is not None:
-                    on_finished()
+                try:
+                    import_completion.flush_pending(self)
+                finally:
+                    if on_finished is not None:
+                        on_finished()
 
         def failed(message: str, _detail: str) -> None:
             if generation != self._home_generation:
@@ -1226,8 +1230,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             try:
                 self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
             finally:
-                if on_finished is not None:
-                    on_finished()
+                try:
+                    import_completion.flush_pending(self)
+                finally:
+                    if on_finished is not None:
+                        on_finished()
 
         self.runner.submit(read, on_done=done, on_error=failed, label="home-list")
 
@@ -1331,21 +1338,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # the old OutlineLoader cache.
             import_completion.invalidate_reimports(results)
 
-            def after_refresh() -> None:
-                import_completion.after_import_refresh(
-                    self, results, timing=timing, decision=bool(decision),
-                    open_result=open_result, on_result=on_result)
-
-            def request_refresh() -> None:
-                try:
-                    with timing.phase("refresh_home_submit"):
-                        self._refresh_home_async(
-                            on_finished=after_refresh, on_stale=request_refresh)
-                except Exception as exc:  # noqa: BLE001 - refresh failure must not lose the import result
-                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
-                    after_refresh()
-
-            request_refresh()
+            import_completion.start_import_completion(
+                self, results, timing=timing, decision=bool(decision),
+                open_result=open_result, on_result=on_result)
 
         def failed(message: str, detail: str) -> None:
             finished()
