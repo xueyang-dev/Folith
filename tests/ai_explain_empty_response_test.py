@@ -67,6 +67,44 @@ def test_filtered_response_names_the_filter_case():
         assert result["filtered"] is True
 
 
+def test_gemini_blocked_response_is_a_filtered_failure_not_an_exception():
+    from folith import llm_transport
+
+    class Blocked:
+        @property
+        def text(self):
+            raise ValueError("blocked by safety")
+
+        candidates = []
+        prompt_feedback = SimpleNamespace(block_reason="SAFETY")
+
+    raw = llm_transport.gemini_response_text(Blocked())
+    result = ai_explain.explain(
+        _packet(), call=lambda *_a, **_k: raw, key="gemini-blocked-887")
+    assert result["ok"] is False
+    assert result["failure"] == "filtered"
+    assert result["filtered"] is True
+
+
+def test_gemini_filtered_and_length_finish_reasons_are_classified():
+    from folith import llm_transport
+    from folith.qt import explain_outcome
+
+    def response(finish_reason):
+        return SimpleNamespace(
+            text="", candidates=[SimpleNamespace(finish_reason=finish_reason)],
+            prompt_feedback=None)
+
+    for reason in ("SAFETY", "RECITATION", "SPII", "BLOCKLIST"):
+        raw = llm_transport.gemini_response_text(response(reason))
+        assert raw.filtered is True, reason
+        assert explain_outcome.classify(raw) == "filtered", reason
+    length = llm_transport.gemini_response_text(response("MAX_TOKENS"))
+    assert explain_outcome.classify(length) == "length"
+    empty = llm_transport.gemini_response_text(response("STOP"))
+    assert explain_outcome.classify(empty) == "empty_content"
+
+
 def test_normal_answer_is_unchanged():
     result = _explain_response(
         _openai_response("皇冠标识 is a different compound term."))

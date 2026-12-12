@@ -41,13 +41,32 @@ def openai_response_text(response: Any) -> ResponseText:
         reasoning_chars=len(reasoning) if isinstance(reasoning, str) else 0)
 
 
+# Gemini finish reasons that mean the provider withheld the text rather than
+# simply producing no content.  ``BLOCKLIST``/``PROHIBITED_CONTENT`` are already
+# covered by the BLOCK/PROHIBITED substrings, but list them for audit clarity.
+_GEMINI_FILTERED_REASONS = frozenset({
+    "SAFETY", "RECITATION", "SPII", "BLOCKLIST",
+    "PROHIBITED", "PROHIBITED_CONTENT",
+})
+
+
 def gemini_response_text(response: Any) -> ResponseText:
-    """Content text plus finish/block facts from a Gemini response."""
-    content = (getattr(response, "text", None) or "").strip()
+    """Content text plus finish/block facts from a Gemini response.
+
+    The SDK's ``response.text`` property raises ``ValueError`` when the
+    candidate was blocked or has no text parts.  That is exactly the filtered
+    case this module must classify, not an exception for the caller.
+    """
+    try:
+        raw_content = getattr(response, "text", None)
+    except (ValueError, AttributeError, RuntimeError, TypeError):
+        raw_content = None
+    content = str(raw_content or "").strip()
     candidates = getattr(response, "candidates", None) or []
     finish = _finish_reason(getattr(candidates[0], "finish_reason", "")) if candidates else ""
     feedback = getattr(response, "prompt_feedback", None)
     block = _finish_reason(getattr(feedback, "block_reason", "")) if feedback else ""
+    finish_upper = finish.upper()
     filtered = bool(block) or any(
-        token in finish.upper() for token in ("SAFETY", "BLOCK", "PROHIBITED"))
+        token in finish_upper for token in _GEMINI_FILTERED_REASONS)
     return ResponseText(content, finish_reason=finish or block, filtered=filtered)
