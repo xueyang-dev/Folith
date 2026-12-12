@@ -152,6 +152,17 @@ def _is_cjk_letter(char: str) -> bool:
         "\u3400" <= char <= "\u4dbf" or "\u4e00" <= char <= "\u9fff")
 
 
+def _foreign_tokens_are_examples(formal: str, missing: Counter) -> bool:
+    """True when a removed Latin token sits in a metalinguistic context."""
+    folded = str(formal or "").casefold()
+    for token in missing:
+        for match in re.finditer(re.escape(str(token).casefold()), folded):
+            window = folded[max(0, match.start() - 20):match.end() + 20]
+            if any(marker in window for marker in _EXAMPLE_CONTEXT):
+                return True
+    return False
+
+
 def _number_values(text: str) -> Counter:
     values: Counter = Counter()
     text = text or ""
@@ -304,7 +315,7 @@ def repair_candidate_guard(
                 formal_latin = Counter(_LATIN_WORD_RE.findall(_visible(formal)))
                 candidate_latin = Counter(_LATIN_WORD_RE.findall(_visible(candidate)))
                 missing_latin = formal_latin - candidate_latin
-                if missing_latin:
+                if missing_latin and _foreign_tokens_are_examples(formal, missing_latin):
                     return _guard_result(
                         False, "needs_review", "foreign_tokens_removed",
                         {"missing_tokens": sorted(missing_latin)[:8],

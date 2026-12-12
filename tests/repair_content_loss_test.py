@@ -302,3 +302,12 @@ def test_review_suggestion_overlay_reuses_the_same_guard():
         sources=["She explained the example “a happiness blooms.”"])
     assert overlay["shadow_targets"] == [formal]
     assert overlay["repair_decisions"][0]["reason"] == "quoted_span_removed"
+
+
+def test_bare_foreign_residue_can_be_translated_when_not_an_example():
+    formal = "黄昏时分，iGhetti的飞船降落在港湾附近。"
+    candidate = "黄昏时分，伊盖蒂人的飞船降落在港湾附近。"
+    decision = repair.repair_candidate_guard(
+        "At dusk, the iGhetti ship landed near the harbor.",
+        formal, candidate, finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is True
