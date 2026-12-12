@@ -36,6 +36,8 @@ from folith.desktop import exit_flow
 from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
+from folith.export_flow import delivery_file_name, _UNSAFE_NAME
+from folith import export_flow as _export_flow
 from folith import snapshots as _snapshots
 from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
@@ -4900,26 +4902,6 @@ def delivery_snapshots(job_id: str) -> list[dict]:
     return core.list_delivery_snapshots(job_id)
 
 
-_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
-
-
-def delivery_file_name(source_name: str, asset_name: str) -> str:
-    """写到用户文件夹里的文件名：``<原文件名>_<产物>.<扩展名>``。
-
-    快照里的产物叫 ``bilingual.docx``、``translation.docx``、``terms.xlsx``……每个任务
-    都一样；直接用它们，几个任务存进同一个文件夹就全是同名文件。原文件名去掉扩展名
-    和文件系统不接受的字符；没有原文件名时退回产物名本身。
-    """
-    # Project names may originate on either OS. Parse both separators without
-    # treating a colon in a document label as a Windows drive prefix.
-    asset = PurePosixPath(str(asset_name or "").replace("\\", "/")).name
-    source = PurePosixPath(str(source_name or "").replace("\\", "/"))
-    stem = _UNSAFE_NAME.sub("_", source.stem).strip(" ._")
-    if not stem or not asset:
-        return asset
-    return f"{stem}_{asset}"
-
-
 def _source_name(job_id: str, state: dict | None = None) -> str:
     state = state if state is not None else load_state(job_id)
     return str((state or {}).get("filename") or "")
@@ -4992,70 +4974,44 @@ def copy_delivery_assets(job_id: str, version: int,
 
 def export_plan(job_id: str, destination: str | os.PathLike[str],
                 config: EngineConfig | None = None) -> dict:
-    """导出前的检查：哪些文件没生成、会不会覆盖同名文件（不写任何东西）。"""
+    """Plan the current-copy export without building any delivery asset.
+
+    The worker thread builds once; this plan only derives expected names and
+    checks same-name conflicts.  Its revision/name/conflict sets are passed to
+    ``export_current_assets`` so a task edit between the two steps is rejected
+    instead of silently writing a different bundle.
+    """
     state = load_state(job_id)
-    if not state.get("p2_done"):
-        raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
-    dest_dir = Path(destination).expanduser()
-    source_name = _source_name(job_id, state)
-    missing = sorted(delivery_file_name(source_name, name) for name, data in bundle.items()
-                     if data is None)
-    names = [delivery_file_name(source_name, name) for name, data in bundle.items()
-             if data is not None]
-    conflicts = sorted(name for name in names if (dest_dir / name).exists())
-    return {"destination": dest_dir, "missing": missing,
-            "conflicts": conflicts, "names": names}
+    try:
+        return _export_flow.plan_export(
+            state, job_id, destination, config)
+    except _export_flow.ExportError as exc:
+        raise AdapterError(str(exc)) from exc
 
 
 def export_current_assets(job_id: str, destination: str | os.PathLike[str],
                           config: EngineConfig | None = None, *,
-                          overwrite: bool = False) -> list[Path]:
-    """Build (without freezing) the configured assets and write them out.
+                          overwrite: bool = False,
+                          expected_revision: int | None = None,
+                          expected_names: Sequence[str] | None = None,
+                          expected_conflicts: Sequence[str] | None = None,
+                          plan: dict | None = None,
+                          ) -> list[Path]:
+    """Build the current copy once in the worker and write it out.
 
-    Used when the user wants a copy of the working translation before the
-    delivery gate is satisfied.  This deliberately does **not** mark the job as
-    delivered — the gate keeps its meaning.
-
-    与"保存冻结交付"一样：文件缺失就拒绝（不写半套），同名文件默认不覆盖
-    （``overwrite=True`` 才替换，由界面先确认）。
+    ``expected_*`` come from :func:`export_plan`; when supplied, a changed task
+    revision, changed produced-name set or a new unconfirmed conflict refuses
+    the write before any original file is touched.
     """
     state = load_state(job_id)
-    if not state.get("p2_done"):
-        raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
-    dest_dir = Path(destination).expanduser()
-    source_name = _source_name(job_id, state)
-    missing = [delivery_file_name(source_name, name) for name, data in bundle.items()
-               if data is None]
-    planned = [(delivery_file_name(source_name, name), data) for name, data in bundle.items()
-               if data is not None]
-    if missing:
-        # 与"保存冻结交付"同一条规则：不悄悄少写一个，让用户以为导出完整。
-        raise AdapterError(
-            "以下文件没有生成，未导出任何内容：" + "、".join(sorted(missing))
-            + "。请检查任务配置后重试。")
-    conflicts = sorted(name for name, _data in planned
-                       if (dest_dir / name).exists())
-    if conflicts and not overwrite:
-        raise AdapterError(
-            "目标文件夹已有同名文件，未覆盖："
-            + "、".join(conflicts) + "。请换一个文件夹，或确认覆盖。")
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    written = []
-    for name, data in planned:
-        target = dest_dir / name
-        target.write_bytes(data)
-        written.append(target)
-    return written
+    try:
+        return _export_flow.export_current_assets(
+            job_id, state, destination, config,
+            overwrite=overwrite, expected_revision=expected_revision,
+            expected_names=expected_names,
+            expected_conflicts=expected_conflicts, plan=plan)
+    except _export_flow.ExportError as exc:
+        raise AdapterError(str(exc)) from exc
 
 
 def reveal_in_finder(path: str | os.PathLike[str]) -> dict:

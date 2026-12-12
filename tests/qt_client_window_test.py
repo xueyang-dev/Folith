@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -849,6 +850,54 @@ def test_cancelling_the_native_panels_writes_nothing(client, monkeypatch):
     # The frozen delivery is untouched by the cancelled panels.
     preview = adapter.delivery_preview(job_id, window.config)
     assert preview["snapshot"]["current"] is True
+    assert window.failures == []
+
+
+def test_export_copy_builds_once_in_a_worker_thread(client, tmp_path, monkeypatch):
+    """#829: the export plan is build-free and the only build is off the GUI thread."""
+    adapter = client["adapter"]
+    core = client["core"]
+    window = client["window"]
+    app = client["app"]
+
+    source = tmp_path / "export-once.docx"
+    source.write_bytes(_make_docx(["一段。"]))
+    job_id = adapter.import_documents(
+        [source], adapter.EngineConfig(target_lang="简体中文"))[0].job_id
+    state = core.load_job_state(job_id) or {}
+    state["paras"] = ["一段。"]
+    state["pairs"] = [{"source": "一段。", "target": "A paragraph.",
+                       "reviewed": True, "segment_uid": "s1"}]
+    state["p1_done"] = True
+    state["p2_done"] = True
+    state["delivery_config"] = core.normalize_delivery_config({
+        "deliver_plain_docx": True,
+        "deliver_bilingual_docx": False,
+        "deliver_terms_xlsx": False,
+        "deliver_evidence": False,
+    })
+    core.save_job_state(job_id, state)
+    open_job_and_wait(window, job_id)
+
+    target = tmp_path / "exported once"
+    target.mkdir()
+    monkeypatch.setattr(window, "_choose_directory", lambda *_a, **_k: str(target))
+    main_ident = threading.get_ident()
+    builds: list[int] = []
+    original_build = core.build_delivery_assets
+
+    def counting_build(*args, **kwargs):
+        builds.append(threading.get_ident())
+        return original_build(*args, **kwargs)
+
+    monkeypatch.setattr(core, "build_delivery_assets", counting_build)
+    window.export_copy()
+    wrote = _pump(app, 120, lambda: any(target.iterdir()))
+    assert wrote, (
+        f"export never wrote files; failures={window.failures!r} "
+        f"notice={getattr(window, '_last_notice', '')!r}")
+    assert len(builds) == 1, f"expected one build, got {len(builds)}"
+    assert builds[0] != main_ident, "delivery build ran on the GUI thread"
     assert window.failures == []
 
 
