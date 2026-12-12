@@ -375,7 +375,15 @@ def group_signals(state: Mapping[str, Any],
 
 
 def worth_a_call(signals: Mapping[str, Any]) -> Tuple[bool, str]:
-    """Reuse the pre-review gate's answer to "is this worth a model call"."""
+    """Reuse the pre-review gate's answer to "is this worth a model call".
+
+    Reviewed TM content keeps its own contract here: escalation still trusts it
+    even when the finding is actionable, because the alternative is paying a
+    model to re-confirm memory that an independent review already accepted.
+    Translation review itself does *not* take that shortcut (#883).
+    """
+    if signals.get("all_from_tm"):
+        return False, "already_reviewed_tm"
     return _review_gate.should_run_independent_review(signals)
 
 
