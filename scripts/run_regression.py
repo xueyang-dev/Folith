@@ -87,6 +87,10 @@ EXCLUSIVE = frozenset({
     "performance_trace_test.py",
     "red_team_acceptance_test.py",
     "web_ui_hotpath_test.py",
+    # Runs a real 45-second S5 measurement and asserts millisecond p95
+    # budgets; alongside the parallel pool its p95 degenerates to max for the
+    # sparse operations (#899).  Run it on its own, budgets unchanged.
+    "runtime_baseline_runner_g3_test.py",
     # Starts a real HTTP server and asserts exact served-request lists and
     # latencies; under the parallel pool a dropped connection turns a timing
     # assertion into a count mismatch (seen once on #411's Linux run).
