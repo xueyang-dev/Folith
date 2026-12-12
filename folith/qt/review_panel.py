@@ -693,6 +693,8 @@ class ReviewPanel(QWidget):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.content_scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # The themed content canvas paints the space outside the reading column.
+        self.content_scroll.viewport().setAutoFillBackground(False)
         self.content_scroll.setWidget(content)
         work_split.addWidget(self.content_scroll, 2)
         work_split.addWidget(self.pdf, 1)

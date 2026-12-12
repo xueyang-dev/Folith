@@ -1187,6 +1187,7 @@ QFrame#qaToolbar QLabel#statValue {{ font-size: {f['body']}px; font-weight: 600;
 QFrame#qaQueue {{ background: {t['qa-queue']}; border: none; }}
 QFrame#qaWorkspace {{ background: {t['qa-workspace']};
     border-left: 1px solid {t['qa-border']}; border-right: 1px solid {t['qa-border']}; }}
+QWidget#qaReviewContent {{ background: {t['qa-workspace']}; }}
 QFrame#qaEvidence {{ background: {t['qa-inspector']}; border: none; }}
 QFrame#qaPanelHeader {{ background: transparent; border-bottom: 1px solid {t['qa-border']}; }}
 QFrame#qaActionBar {{ background: {t['qa-toolbar']}; border-top: 1px solid {t['qa-border']}; }}

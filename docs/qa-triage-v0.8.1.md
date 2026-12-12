@@ -668,9 +668,9 @@ carry findings were inspected read-only:
 | `c6d425ee5a52e7ea` | 漢帝国の成立 (583 pp.), ja→zh-Hans | 11,471 | 0 / 155 / 9 = **164** | 5 | `final` |
 | `a790177684373a01` | 草の墓標 (332 pp.), →zh-Hans | 7,205 | 4 / 85 / 2 = **91** | 14 | `final` |
 | `c3f8319389122368` | 「古典中國」の形成と王莽 (416 pp.), ja→zh-Hans | 7,907 | 0 / 32 / 5 = **37** | 0 | `final` |
-| `ab4ef168404af330` | The Midnight Library, en→zh-Hans | 3,856 | 43 / 291 / 147 = **481** | 0 | `draft` |
+| `TASK-12` | The Midnight Library, en→zh-Hans | 3,856 | 43 / 291 / 147 = **481** | 0 | `draft` |
 | `ebec4a0fd1a53e41` | Bad Words (epub), →zh-Hans | 8,372 | 1 / 58 / 126 = **185** | 0 | `review_required` |
-| `4a50d882c7ff7b9f` | رمل و زبد, →zh-Hans | 903 | 1 / 11 / 11 = **23** | 1 | `draft` |
+| `TASK-04` | رمل و زبد, →zh-Hans | 903 | 1 / 11 / 11 = **23** | 1 | `draft` |
 | `ed69c82a98d81d7b` | 图绘联结…, zh-Hans→ar | 263 | 45 / 22 / 19 = **86** | 36 | `draft` |
 
 Five observations that shape the design, all directly verifiable in those `state.json` files:
@@ -679,7 +679,7 @@ Five observations that shape the design, all directly verifiable in those `state
    were delivered `final` with 273 unresolved actionable/informational findings and 0/4/0
    blocking. `unresolved_findings` on the 漢帝国 task is 150 and `unresolved_blocking` is 0, so
    `approve_delivery` had nothing to block on. Meanwhile the tasks that *do* carry many blocking
-   findings (`ab4ef168404af330` 43, `ed69c82a98d81d7b` 45) are still `draft`. So: blocking is
+   findings (`TASK-12` 43, `ed69c82a98d81d7b` 45) are still `draft`. So: blocking is
    genuinely gated; an `actionable` finding never requires a decision. **A low HIR is already the
    status quo for delivered work**, and it says nothing about quality — which is why §7.3 exists.
 2. **The human decision count on findings is already near zero** — 56 of 1,067 findings resolved

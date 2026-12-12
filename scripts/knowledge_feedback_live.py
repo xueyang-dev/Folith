@@ -438,8 +438,7 @@ def main() -> int:
                         const="",
                         help="reuse a captured raw sweep instead of calling the "
                              "provider; optionally give the file path")
-    parser.add_argument("--job-state",
-                        default="outputs/6bd045b3a3a7ec60/state.json")
+    parser.add_argument("--job-state", help="path to an operator-supplied task state")
     args = parser.parse_args()
 
     fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))

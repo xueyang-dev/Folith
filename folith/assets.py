@@ -269,7 +269,7 @@ def build_delivery_manifest(
     """生成交付清单（统计与任务状态一致）。"""
     from .translation_evidence import translation_review_readiness
 
-    stats = state.get("review_stats") or {}
+    counts = _delivery.unresolved_counts(state)
     readiness = translation_review_readiness(state)
     delivery_review = _delivery.delivery_review_required(state)
     delivery_status = state.get("delivery_status") or "draft"
@@ -308,9 +308,9 @@ def build_delivery_manifest(
         } if fg else None,
         "segment_count": len(state.get("pairs") or []),
         "tm_reused_count": state.get("tm_used_count", 0),
-        "blocking": stats.get("blocking", 0),
-        "actionable": stats.get("actionable", 0),
-        "informational": stats.get("informational", 0),
+        "blocking": counts["blocking"],
+        "actionable": counts["actionable"],
+        "informational": counts["informational"],
         "review_coverage": {
             "status": readiness.get("coverage_status"),
             "complete": bool(readiness.get("coverage_complete")),
@@ -357,16 +357,16 @@ def build_delivery_manifest(
 def validate_manifest(manifest: Dict[str, Any], state: Dict[str, Any]) -> List[str]:
     """manifest 与任务状态一致性校验。"""
     problems = []
-    stats = state.get("review_stats") or {}
+    counts = _delivery.unresolved_counts(state)
     if manifest.get("segment_count") != len(state.get("pairs") or []):
         problems.append("segment_count 与任务 pairs 数量不一致")
     if manifest.get("tm_reused_count") != state.get("tm_used_count", 0):
         problems.append("tm_reused_count 与任务状态不一致")
-    if manifest.get("blocking") != stats.get("blocking", 0):
+    if manifest.get("blocking") != counts["blocking"]:
         problems.append("blocking 统计与任务状态不一致")
-    if manifest.get("actionable") != stats.get("actionable", 0):
+    if manifest.get("actionable") != counts["actionable"]:
         problems.append("actionable 统计与任务状态不一致")
-    if manifest.get("informational") != stats.get("informational", 0):
+    if manifest.get("informational") != counts["informational"]:
         problems.append("informational 统计与任务状态不一致")
     coverage = manifest.get("review_coverage")
     if isinstance(coverage, dict):

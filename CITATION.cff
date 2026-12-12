@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: Please cite Folith using the metadata in this file.
+title: Folith
+type: software
+authors:
+  - family-names: Xue
+    given-names: Yang
+    affiliation: Nanjing University of Aeronautics and Astronautics
+repository-code: https://github.com/xueyang-dev/Folith
+license: MIT
+abstract: >-
+  Folith is a desktop computer-assisted translation workbench for long documents
+  and professional localization on macOS and Windows. It imports PDF (including
+  scanned pages via a vision model), DOCX, DRM-free EPUB, plain text, and
+  Markdown. It uses a document profile, surrounding text, and project terminology
+  to guide model-assisted translation, and reuses reviewed segment pairs through
+  project-level translation memory. A separate model reviews translated segments,
+  and users can edit translations and decide which suggestions to accept.
+  After completeness and quality checks, Folith freezes a delivery version from
+  which users can export translated and bilingual documents, terminology, and
+  translation memory, with a manifest for traceability.
+keywords:
+  - computer-assisted translation
+  - long-document translation
+  - large language models
+  - terminology management
+  - translation memory
+  - machine translation post-editing
+  - translation quality assurance
