@@ -6372,14 +6372,14 @@ class WorkbenchView(QWidget):
                                      unit=unit,
                                      job_id=str(getattr(self, "job_id", "") or ""),
                                      stage_title=stage_title)
-        # F2/#897：运行跑完不等于任务做完。页头与任务卡共用 status_voice 的
-        # 「状态 → 文案/语气/后果」映射，不能只剩「已完成」或绿色覆盖率。
-        blocking, run_finished = self.blocking_items(), tone == "done"
+        run_finished = tone == "done"
         if run_finished:
-            task_copy = status_voice.task_status_copy(
-                str((self._delivery_preview or {}).get("status_label")
-                    or adapter.core.task_status_label(self._state)),
-                blocking=len(blocking))
+            task_copy = status_voice.effective_task_status(
+                job_id=str(getattr(self, "job_id", "") or ""),
+                summary_label=str(adapter.core.task_status_label(self._state)),
+                preview_label=str((self._delivery_preview or {}).get("status_label") or ""),
+                version=str(self._state.get("updated_at") or ""),
+                blocking=status_voice.attention_issue_count(self._state, str(getattr(self, "job_id", "") or "")))
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。

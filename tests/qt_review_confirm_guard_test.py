@@ -19,9 +19,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from folith.qt import i18n  # noqa: E402
+from folith.qt import review_panel as review_panel_module  # noqa: E402
 from folith.qt.review_panel import ReviewPanel  # noqa: E402
 
 
@@ -129,6 +131,109 @@ def test_confirm_exists_remains_a_single_deliberate_click(app):
     try:
         panel.open_button.click()
         assert calls == [(["a"], "confirmed_open", "")]
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_the_guard_updates_accessible_copy_and_announces(app, monkeypatch):
+    panel = ReviewPanel()
+    panel.apply(_view(_item()))
+    calls = _resolve_calls(panel)
+    announcements = []
+    monkeypatch.setattr(panel, "_announce_confirm", announcements.append)
+    try:
+        panel.confirm_button.click()
+        assert calls == []
+        assert "再点一次" in panel.confirm_button.accessibleDescription()
+        assert "再点一次" in panel.hint.accessibleName()
+        assert "再点一次" in panel.hint.accessibleDescription()
+        assert announcements and "再点一次" in announcements[-1]
+        panel._reset_confirm_arm()
+        assert "再点一次" not in panel.confirm_button.accessibleDescription()
+        assert panel.hint.accessibleName() == ""
+        assert panel.hint.accessibleDescription() == ""
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_the_announcement_falls_back_when_qt_has_no_event(app, monkeypatch):
+    panel = ReviewPanel()
+    panel.apply(_view(_item()))
+    calls = _resolve_calls(panel)
+    monkeypatch.setattr(review_panel_module, "QAccessible", None)
+    monkeypatch.setattr(review_panel_module, "QAccessibleAnnouncementEvent", None)
+    try:
+        panel.confirm_button.click()
+        assert calls == []
+        assert "再点一次" in panel.confirm_button.accessibleDescription()
+        panel.confirm_button.click()
+        assert calls == [(["a"], "human_fixed", "")]
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_the_real_timer_expires_and_does_not_leak(app):
+    panel = ReviewPanel()
+    panel.apply(_view(_item()))
+    calls = _resolve_calls(panel)
+    try:
+        panel._confirm_timer.setInterval(20)
+        panel.confirm_button.click()
+        QTest.qWait(80)
+        assert panel._confirm_armed_id is None
+        assert panel.confirm_button.text() == i18n.tr("确认已解决")
+        panel.confirm_button.click()
+        assert calls == [], "the first click must not count after the timer fired"
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_a_refresh_disarms_and_requires_two_new_clicks(app):
+    panel = ReviewPanel()
+    panel.apply(_view(_item()))
+    calls = _resolve_calls(panel)
+    try:
+        panel.confirm_button.click()
+        assert panel._confirm_armed_id is not None
+        panel.apply(_view(_item()))
+        assert panel._confirm_armed_id is None
+        assert panel.confirm_button.text() == i18n.tr("确认已解决")
+        panel.confirm_button.click()
+        assert calls == [], "refresh must not leave the old first click armed"
+        panel.confirm_button.click()
+        assert calls == [(["a"], "human_fixed", "")]
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_another_action_disarms_the_confirm(app):
+    panel = ReviewPanel()
+    panel.apply(_view(_item()))
+    calls = _resolve_calls(panel)
+    try:
+        panel.confirm_button.click()
+        panel._emit_apply()
+        assert panel._confirm_armed_id is None
+        panel.confirm_button.click()
+        assert calls == [], "apply/edit/review must not leave the confirm armed"
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_an_item_without_an_id_never_arms_or_records(app):
+    panel = ReviewPanel()
+    panel.apply(_view(_item(id="")))
+    calls = _resolve_calls(panel)
+    try:
+        panel.confirm_button.click()
+        panel.confirm_button.click()
+        assert calls == []
     finally:
         panel.deleteLater()
         app.processEvents()

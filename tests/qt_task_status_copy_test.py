@@ -25,6 +25,13 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _clear_status_cache():
+    status_voice.clear_effective_status_cache()
+    yield
+    status_voice.clear_effective_status_cache()
+
+
 def _row(**overrides) -> adapter.JobRow:
     base = dict(
         job_id="status0001", filename="reference.docx", project_id=None,
@@ -130,6 +137,11 @@ def test_workbench_header_uses_the_task_status_after_a_finished_run(
              "severity": "blocking", "resolved": False, "status": "open",
              "type": "check", "reason": "术语不一致"},
         ],
+        # The shared count is the same category count the task card badge shows;
+        # one failed translation batch gives the "1" this test asserts.
+        "translation_failures": [
+            {"offset": 0, "segment_count": 1, "recovered": False},
+        ],
     })
     core.save_job_state(job_id, state)
     state = core.load_job_state(job_id)
@@ -147,6 +159,89 @@ def test_workbench_header_uses_the_task_status_after_a_finished_run(
         assert line.startswith("待审校"), line
         assert "1" in line and "冻结" in line
         assert "已完成" not in line
+    finally:
+        view.close()
+        view.deleteLater()
+        app.processEvents()
+
+
+def test_effective_status_prefers_live_preview_and_card_falls_back_to_summary():
+    job_id = "same-status-0001"
+    row = _row(job_id=job_id, status_label="可以冻结交付", attention_count=2)
+    assert status_voice.voice_for_row(row).label == "可以冻结交付"
+
+    preview = status_voice.effective_task_status(
+        job_id=job_id, summary_label="可以冻结交付",
+        preview_label="暂不满足交付条件", version=row.updated_at,
+        blocking=2)
+    card = status_voice.voice_for_row(row)
+    assert card.label == preview.label
+    assert card.tone == preview.tone
+    assert card.qss_state == preview.qss_state
+    run_tone, line = status_voice.finished_run_line(preview, "done", "已完成")
+    assert run_tone == "stalled"
+    assert line.startswith("暂不满足交付条件")
+
+    # A changed summary invalidates the remembered preview: the card must not
+    # keep showing the older live label for a different task state.
+    changed = _row(job_id=job_id, status_label="待审校", attention_count=2)
+    assert status_voice.voice_for_row(changed).label == "待审校"
+
+
+def test_attention_issue_count_matches_the_card_badge_and_workbench():
+    state = core.new_job_state("status.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "paras": ["First source."],
+        "pairs": [{"source": "First source.", "target": "第一段译文。",
+                   "reviewed": False}],
+        "translation_failures": [
+            {"offset": 0, "segment_count": 1, "recovered": False},
+        ],
+        "profile_warnings": ["文档画像失败：领域无法确定"],
+    })
+    count = status_voice.attention_issue_count(state, "count-status-0001")
+    assert count == 2
+    row = _row(job_id="count-status-0001", status_label="待审校",
+               attention_count=count)
+    card = status_voice.voice_for_row(row)
+    assert "2" in card.detail
+
+    workbench = status_voice.effective_task_status(
+        job_id="count-status-0001", summary_label="待审校",
+        preview_label="待审校", version=row.updated_at, blocking=count)
+    assert "2" in status_voice.finished_run_line(workbench, "done", "已完成")[1]
+
+
+def test_workbench_live_preview_reaches_the_task_card(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "same-surface-0001"
+    state = core.new_job_state("status.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "p3_done": True,
+        "report_enabled": False, "source_lang": "English",
+        "target_lang": "简体中文", "paras": ["First source."],
+        "pairs": [{"source": "First source.", "target": "第一段译文。"}],
+    })
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    view = views.WorkbenchView()
+    view.apply(job_id, state, adapter.segment_rows(job_id, state), {}, [])
+    try:
+        view._delivery_preview = {"status_label": "暂不满足交付条件"}
+        view._last_runtime = {
+            "status": "completed",
+            "runtime": {"started_at": "2026-11-01T10:00:00+00:00",
+                        "finished_at": "2026-11-01T10:02:00+00:00"},
+        }
+        view._render_runtime()
+        assert view.status_label.text().startswith("暂不满足交付条件")
+
+        row = _row(job_id=job_id, status_label="可以冻结交付",
+                   updated_at=state.get("updated_at") or "", attention_count=0)
+        card = status_voice.voice_for_row(row)
+        assert card.label == "暂不满足交付条件"
+        assert card.tone == status_voice.ATTENTION
     finally:
         view.close()
         view.deleteLater()

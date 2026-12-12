@@ -20,6 +20,11 @@ import threading
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
+try:  # Qt 6.8+ has the live-region event; older PySide6 keeps the text-only path.
+    from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent
+except ImportError:  # pragma: no cover - selected by the installed PySide6
+    QAccessible = None
+    QAccessibleAnnouncementEvent = None
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
@@ -556,7 +561,7 @@ class ReviewPanel(QWidget):
         # 用内联二次确认（4 秒）而不是撤销：确认会直接写入核心人工记录，撤销需要
         # 反向撤销一条已提交的审计记录，容易让门禁与记录不一致；二次确认在提交前
         # 拦住误触，也不打断键盘连续处理。
-        self._confirm_armed_id = ""
+        self._confirm_armed_id: str | None = None
         self._confirm_hint_before: str | None = None
         self._confirm_timer = QTimer(self)
         self._confirm_timer.setSingleShot(True)
@@ -878,6 +883,9 @@ class ReviewPanel(QWidget):
 
     def apply(self, view: dict, *, busy: bool = False) -> None:
         """用新的视图模型重画队列；保持当前选中项（按稳定标识）。"""
+        # A refresh must not leave a first click armed while the prompt is redrawn
+        # (R5-4 B3): re-arm after the refresh if the user still wants to confirm.
+        self._reset_confirm_arm()
         self._view = view or {}
         self._reset_explanation()
         if self._view.get("job_id"):
@@ -2112,24 +2120,49 @@ class ReviewPanel(QWidget):
         return bool(hint) and self.select_item_id(hint)
 
     # ================= 信号 =================
+    def _sync_confirm_accessibility(self, *, armed: bool, message: str = "") -> None:
+        """Keep the screen-reader description and live announcement in step (#897)."""
+        detail = self.confirm_button.toolTip() or self.confirm_button.text()
+        self.confirm_button.setAccessibleDescription(
+            f"{detail} ({platform_ui.shortcut_text('review_confirm')})")
+        if armed:
+            self.hint.setAccessibleName(message)
+            self.hint.setAccessibleDescription(message)
+            self._announce_confirm(message)
+        else:
+            self.hint.setAccessibleName("")
+            self.hint.setAccessibleDescription("")
+
+    def _announce_confirm(self, message: str) -> None:
+        """Live-region announcement; older Qt/PySide versions safely skip it."""
+        if QAccessible is None or QAccessibleAnnouncementEvent is None:
+            return
+        try:
+            QAccessible.updateAccessibility(
+                QAccessibleAnnouncementEvent(self, message))
+        except Exception:  # noqa: BLE001 - accessibility must never break the dialog
+            return
+
     def _arm_confirm(self, item_id: str) -> None:
         """First invocation of 「确认已解决」: show the consequence, wait for a second."""
+        prompt = i18n.tr(
+            '再点一次「确认已解决」：只记录人工判断，不修改译文；4 秒内有效。')
         self._confirm_armed_id = item_id
         self._confirm_hint_before = self.hint.text()
         self.confirm_button.setText(i18n.tr('再次确认已解决'))
         self.confirm_button.setToolTip(
             i18n.tr('再点一次才会记录；确认不会修改译文。'))
-        self.hint.setText(i18n.tr(
-            '再点一次「确认已解决」：只记录人工判断，不修改译文；4 秒内有效。'))
+        self.hint.setText(prompt)
+        self._sync_confirm_accessibility(armed=True, message=prompt)
         self._confirm_timer.start()
 
     def _reset_confirm_arm(self) -> None:
-        """Undo the first click when the timer expires or the selection moves."""
+        """Undo the first click when the timer expires, the selection moves or the page refreshes."""
         timer = getattr(self, "_confirm_timer", None)
-        if not getattr(self, "_confirm_armed_id", "") and (
+        if self._confirm_armed_id is None and (
                 timer is None or not timer.isActive()):
             return
-        self._confirm_armed_id = ""
+        self._confirm_armed_id = None
         if timer is not None:
             timer.stop()
         self.confirm_button.setText(i18n.tr('确认已解决'))
@@ -2138,6 +2171,7 @@ class ReviewPanel(QWidget):
         if self._confirm_hint_before is not None:
             self.hint.setText(self._confirm_hint_before)
             self._confirm_hint_before = None
+        self._sync_confirm_accessibility(armed=False)
 
     def _emit_resolve(self, action: str) -> None:
         item = self.selected_item()
@@ -2145,6 +2179,8 @@ class ReviewPanel(QWidget):
             return
         if action == "human_fixed":
             item_id = str(item.get("id") or "")
+            if not item_id:
+                return
             if self._confirm_armed_id != item_id:
                 self._arm_confirm(item_id)
                 return
@@ -2156,27 +2192,32 @@ class ReviewPanel(QWidget):
             [str(item.get("finding_id") or "")], action, self.note_edit.text().strip())
 
     def _emit_apply(self) -> None:
+        self._reset_confirm_arm()
         item = self.selected_item()
         if item:
             self._advance_hint = self._next_item_id()
             self.applySuggestionRequested.emit(dict(item), self.note_edit.text().strip())
 
     def _emit_edit(self) -> None:
+        self._reset_confirm_arm()
         item = self.selected_item()
         if isinstance(item.get("segment_index"), int):
             self.editRequested.emit(int(item["segment_index"]))
 
     def _emit_review(self) -> None:
+        self._reset_confirm_arm()
         item = self.selected_item()
         if isinstance(item.get("segment_index"), int):
             self.reviewRequested.emit([int(item["segment_index"])])
 
     def _emit_retranslate(self) -> None:
+        self._reset_confirm_arm()
         item = self.selected_item()
         if isinstance(item.get("segment_index"), int):
             self.retranslateRequested.emit(int(item["segment_index"]))
 
     def _emit_confirm_source(self) -> None:
+        self._reset_confirm_arm()
         item = self.selected_item()
         if isinstance(item.get("segment_index"), int):
             self.confirmSourceRequested.emit(

@@ -209,6 +209,62 @@ def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
         deliverable=key in {"ready", "frozen"})
 
 
+#: Last live delivery-preview label per job.  The home card has no preview, so a
+#: real-time workbench preview is remembered here and reused by the card while
+#: its summary label still matches; otherwise the card falls back to summary.
+_PREVIEW_STATUS: dict[str, tuple[str, str, str]] = {}
+
+
+def clear_effective_status_cache() -> None:
+    """Drop remembered preview labels (tests and task deletion)."""
+    _PREVIEW_STATUS.clear()
+
+
+def effective_task_status(*, summary_label: str, preview_label: str = "",
+                          blocking: int = 0, job_id: str = "",
+                          version: str = "") -> TaskStatusCopy:
+    """The one effective status used by both the task card and workbench header (#897).
+
+    A live delivery preview wins when present; without it the persisted summary
+    is the fallback.  The preview is remembered per job so the home card can use
+    the same label after the workbench has computed it, instead of continuing to
+    render the older summary label.
+    """
+    summary = str(summary_label or "")
+    preview = str(preview_label or "")
+    version = str(version or "")
+    key = str(job_id or "")
+    if preview:
+        if key and preview != summary:
+            _PREVIEW_STATUS[key] = (summary, version, preview)
+        elif key:
+            _PREVIEW_STATUS.pop(key, None)
+        return task_status_copy(preview, blocking=blocking)
+    cached = _PREVIEW_STATUS.get(key) if key else None
+    if cached is not None and cached[0] == summary and cached[1] == version:
+        return task_status_copy(cached[2], blocking=blocking)
+    return task_status_copy(summary, blocking=blocking)
+
+
+def attention_issue_count(state: Any, job_id: str = "") -> int:
+    """The category count the task list shows, so card and workbench agree (#897).
+
+    ``task_attention.state_facts`` is the same source as the summary's
+    ``attention_count``; recovery attention adds one only when the task is no
+    longer running, matching ``read_models._summary_row``.
+    """
+    from folith.application.task_attention import state_facts
+
+    count = int(state_facts(state or {}).get("attention_count") or 0)
+    if job_id:
+        import core
+
+        recovery = core.recovery_summary(str(job_id), state or {})
+        if recovery.get("current_batch") or recovery.get("can_resume"):
+            count += 1
+    return count
+
+
 #: Task tones -> the run-status group's QSS tone vocabulary.
 _RUN_TONE = {DONE: "done", ATTENTION: "stalled", ERROR: "failed",
              ACTIVE: "running", IDLE: "idle"}
@@ -257,7 +313,7 @@ RUN_STATES_THAT_SPEAK = frozenset(
 
 
 def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
-                  progress: int | None = None) -> Voice:
+                  progress: int | None = None, preview_label: str = "") -> Voice:
     """任务库列表行（卡片 / 表格 / 项目页任务行）的唯一语气判定。
 
     ``run_line`` / ``run_state``：调用方从运行视图算出来的「这一次运行」的说法。
@@ -266,8 +322,12 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
     status_label = str(getattr(row, "status_label", "") or "")
     runtime_status = str(getattr(row, "runtime_status", "") or "")
     active = bool(getattr(row, "active", False))
-    copy = task_status_copy(
-        status_label, blocking=int(getattr(row, "attention_count", 0) or 0))
+    blocking = int(getattr(row, "attention_count", 0) or 0)
+    copy = effective_task_status(
+        job_id=str(getattr(row, "job_id", "") or ""),
+        summary_label=status_label, preview_label=preview_label,
+        version=str(getattr(row, "updated_at", "") or ""),
+        blocking=blocking)
     tone = escalate(copy.tone, runtime_status, active=active)
     state = str(run_state or ("failed" if runtime_status == "failed" else "")).strip()
     text = copy.label
