@@ -2016,12 +2016,22 @@ class SkeletonView(QWidget):
     MIN_VISIBLE_MS = 300
     FADE_MS = 200
 
-    def __init__(self, spec: SkeletonSpec, parent: QWidget | None = None) -> None:
+    def __init__(self, spec: SkeletonSpec, parent: QWidget | None = None,
+                 *, accessible_name: str = "",
+                 accessible_description: str = "") -> None:
         super().__init__(parent)
         self._spec = tuple(spec)
         self._pulse = 1.0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # The skeleton is one painted widget (no child placeholder widgets).
+        # Give screen readers the page's loading sentence instead of an
+        # unnamed blank widget; the page supplies the already-translated text.
+        if accessible_name:
+            self.setAccessibleName(str(accessible_name))
+        if accessible_description:
+            self.setAccessibleDescription(str(accessible_description))
         self._breath = QVariantAnimation(self)
         self._breath.setDuration(1200)
         self._breath.setEasingCurve(QEasingCurve.Type.InOutSine)
@@ -2138,10 +2148,13 @@ class SkeletonPanel(QObject):
     FADE_MS = SkeletonView.FADE_MS
 
     def __init__(self, host: QWidget, spec: SkeletonSpec,
-                 parent: QObject | None = None) -> None:
+                 parent: QObject | None = None, *, accessible_name: str = "",
+                 accessible_description: str = "") -> None:
         super().__init__(parent or host)
         self._host = host
-        self._view = SkeletonView(spec, host)
+        self._view = SkeletonView(
+            spec, host, accessible_name=accessible_name,
+            accessible_description=accessible_description)
         self._view.hide()
         host.installEventFilter(self)
         self._delay = QTimer(self)
@@ -2277,7 +2290,9 @@ class LoadingOverlay(QWidget):
         if self._skeleton is None or self._skeleton_name != name:
             if self._skeleton is not None:
                 self._skeleton.deleteLater()
-            self._skeleton = SkeletonView(spec, self)
+            self._skeleton = SkeletonView(
+                spec, self, accessible_name=i18n.tr('正在打开任务…'),
+                accessible_description=i18n.tr('正在打开任务…'))
             self._skeleton_name = str(name)
         self._skeleton.setGeometry(self.rect().adjusted(0, 0, 0, -76))
         self._skeleton.lower()

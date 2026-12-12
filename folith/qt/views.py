@@ -1030,7 +1030,9 @@ class HomeView(QWidget):
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.card_scroll)
         self._skeleton = components.SkeletonPanel(
-            self.stack, components.HOME_LIST_SKELETON, self)
+            self.stack, components.HOME_LIST_SKELETON, self,
+            accessible_name=i18n.tr('正在载入任务…'),
+            accessible_description=i18n.tr('正在载入任务…'))
 
         # ---- 底部动作 + 状态 ------------------------------------------------
         self.open_button = QPushButton(i18n.tr('打开任务'))
