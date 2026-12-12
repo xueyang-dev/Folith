@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import translation_target, workflow_errors
+from . import segmentation as _segmentation, translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
@@ -888,7 +888,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
         [source], request["context_prev"], request["context_next"], glossary_text,
         style_rules, target_lang, provider, api_key, model,
         context_packet=context_packet)[0]
-    target = core.clean_xml_chars(target).replace("\n", " ")
+    target = _segmentation.target_line_text(source, core.clean_xml_chars(target))
     findings = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links)
@@ -900,7 +900,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                                      api_key, model)
         if repaired and repaired[0].strip() \
                 and not core.is_incomplete_translation(source, repaired[0]):
-            target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
+            target = _segmentation.target_line_text(
+                source, core.clean_xml_chars(repaired[0]))
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links)

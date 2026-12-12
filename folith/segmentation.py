@@ -56,6 +56,7 @@ _CLOSING_CHARS = set('"\'”’»)]}】》」』〉〕）］〗〙〛')
 # Arabic ``؟`` and Urdu ``۔`` are sentence terminals; the Arabic comma ``،``
 # and semicolon ``؛`` are not (they never split a sentence).
 _SENTENCE_CHARS = set(".!?。！？؟۔")
+_SENTENCE_END_RE = re.compile(r"[.!?。！？؟۔][\"'”’»)\]}】》」』〉〕）］]*$")
 # 坏掉的 PDF 文本层会在句中留下孤立句点（``…finds herself in the. Midnight
 # Library…``），把一句话切成 ``…in the.`` + ``Midnight Library…``。冠词在英文里
 # **不可能**结束句子，所以只拒绝这三个词。
@@ -119,6 +120,57 @@ def _starts_sentence(value: str) -> bool:
 def _normalise_spaces(value: Any) -> str:
     text = str(value or "").replace("\u00a0", " ")
     return re.sub(r"\s+", " ", text).strip()
+
+
+def normalise_line_breaks(value: Any) -> str:
+    """Normalise CRLF/CR to LF and trim each line, keeping the line structure."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.strip() for line in text.split("\n"))
+
+
+#: A paragraph whose lines are all at most this long is treated as verse-like:
+#: its line breaks are structure, not the layout wrapping of a prose column.
+#: Manual prose wraps at a normal text width are longer, so they keep the old
+#: sentence-splitting/reflow behaviour.
+STRUCTURED_LINE_MAX_CHARS = 48
+
+
+def structured_line_text(value: Any) -> str | None:
+    """Return the paragraph with its line breaks when they are structural.
+
+    Only short-line paragraphs (verses, song lyrics, address blocks) qualify.
+    The result drops blank lines; the TXT importer already uses blank lines as
+    stanza separators, so a blank line inside one paragraph is not expected.
+    ``None`` means "ordinary text": callers keep collapsing the whitespace.
+    """
+    text = normalise_line_breaks(value)
+    if "\n" not in text:
+        return None
+    lines = [line for line in text.split("\n") if line]
+    if len(lines) < 2:
+        return None
+    if any(len(line) > STRUCTURED_LINE_MAX_CHARS for line in lines):
+        return None
+    if all(_LIST_RE.match(line) for line in lines):
+        return None
+    # A paragraph whose every line ends a sentence is prose that happens to be
+    # one sentence per line; the sentence splitter and its separators own that.
+    if all(_SENTENCE_END_RE.search(line) for line in lines):
+        return None
+    return "\n".join(lines)
+
+
+def source_line_text(value: Any) -> str:
+    """Source text for one translation unit: structural lines stay, prose reflows."""
+    structured = structured_line_text(value)
+    return structured if structured is not None else str(value or "").replace("\n", " ")
+
+
+def target_line_text(source: Any, value: Any) -> str:
+    """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
+    if structured_line_text(source) is not None:
+        return normalise_line_breaks(value)
+    return str(value or "").replace("\n", " ")
 
 
 def _preserved_list_or_table_parts(raw: str, text: str) -> List[str] | None:
@@ -442,6 +494,27 @@ def segment_paragraphs(
         ranges = []
         for paragraph_index, paragraph in enumerate(values):
             start = len(segments)
+            structured = structured_line_text(paragraph)
+            if structured is not None:
+                # Verse / address block: the line breaks are the structure the
+                # translator and the DOCX writer must reproduce.  Keeping the
+                # paragraph atomic also avoids turning one stanza into prose
+                # sentences joined by spaces.
+                segments.append(structured)
+                ranges.append({
+                    "paragraph_index": paragraph_index,
+                    "start": start,
+                    "end": start + 1,
+                    "gate": {
+                        "status": "passed",
+                        "reason": "structural_line_breaks",
+                        "characters_exact": _characters_exact([structured], paragraph),
+                        "whitespace_exact": structured == paragraph,
+                        "separators_recorded": True,
+                    },
+                    "separators": [],
+                })
+                continue
             raw_parts = _split_sentences(paragraph)
             parts, gate = _gate_sentence_parts(paragraph, raw_parts)
             separators, exact = _locate_parts(paragraph, parts)
@@ -672,5 +745,6 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
 
 
 __all__ = ["DEFAULT_MODE", "MIGRATION_VERSION", "RULES_VERSION", "SUPPORTED_MODES",
-           "migrate_legacy_state", "reconstruct_source_paragraph", "resolve_mode",
-           "segment_paragraphs"]
+           "migrate_legacy_state", "normalise_line_breaks",
+           "reconstruct_source_paragraph", "resolve_mode", "segment_paragraphs",
+           "source_line_text", "structured_line_text", "target_line_text"]

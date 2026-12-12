@@ -6800,7 +6800,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
             _locked_guard = _locked_terms.LockedTermGuard(glossary)
             for i, para in enumerate(batch):
-                clean_src = para.replace('\n', ' ')
+                clean_src = _segmentation.source_line_text(para)
                 source_index = offset + i
                 source_flag = blocked_source_indexes.get(source_index)
                 if source_flag is not None:
@@ -7033,7 +7033,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
                 for (i, src), tgt in zip(to_translate, targets):
-                    cleaned_tgt = clean_xml_chars(tgt).replace('\n', ' ')
+                    cleaned_tgt = _segmentation.target_line_text(src, clean_xml_chars(tgt))
                     batch_pairs[i] = {"source": src, "target": cleaned_tgt,
                                       "initial_target": cleaned_tgt,
                                       "target_provenance": "generated",
