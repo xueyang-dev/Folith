@@ -199,7 +199,7 @@ def test_article_guard_keeps_existing_sentence_protections_intact():
         "Next sentence.",
         "A Short Heading",
     ]
-    assert metadata["rules_version"] == segmentation.RULES_VERSION == 9
+    assert metadata["rules_version"] == segmentation.RULES_VERSION == 10
 
 
 def test_quote_aware_segmentation_preserves_dialogue_sentences():

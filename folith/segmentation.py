@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-RULES_VERSION = 9
+RULES_VERSION = 10
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
 SUPPORTED_MODES = ("sentence", "paragraph", "lines")
