@@ -290,6 +290,9 @@
   "仅 DOCX": "Nur DOCX",
   "仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。": "Nur für DOCX-Aufgaben verfügbar: Schreibt die Übersetzung in die Original-DOCX zurück und behält Formatvorlagen, Tabellen sowie Kopf- und Fußzeilen bei.",
   "仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。": "Nur für DOCX-Aufgaben verfügbar: Die Original-DOCX wird als Grundlage zum Zurückschreiben benötigt.",
+  "仅 Markdown": "Nur Markdown",
+  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Nur für Markdown-Aufgaben: Behält Überschriftenebenen, Listen, Links und Inline-Code bei; nur übersetzbarer Text wird ersetzt.",
+  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Nur für Markdown-Aufgaben: Eine .md-Quelldatei ist als strukturelle Grundlage erforderlich.",
   "仅 PDF": "Nur PDF",
   "仅 PDF 任务可用：按原文件的版式重建译文页面。": "Nur für PDF-Aufgaben verfügbar: Baut die übersetzten Seiten im Originallayout des Quelldokuments neu auf.",
   "仅 PDF 原文支持原版式 PDF。": "PDF im Originallayout erfordert eine PDF-Quelldatei.",
@@ -3017,8 +3020,5 @@
   "；收进 {v0} 条术语": "; {v0} Begriffe aufgenommen",
   "；该段审校状态已刷新": "; Überprüfungsstatus des Segments aktualisiert",
   "；还需处理：{v0}": "; noch zu bearbeiten: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} blockierende(r) Punkt(e): {v1}",
-  "仅 Markdown": "Nur Markdown",
-  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Nur für Markdown-Aufgaben: Behält Überschriftenebenen, Listen, Links und Inline-Code bei; nur übersetzbarer Text wird ersetzt.",
-  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Nur für Markdown-Aufgaben: Eine .md-Quelldatei ist als strukturelle Grundlage erforderlich."
+  "；阻断 {v0} 项：{v1}": "; {v0} blockierende(r) Punkt(e): {v1}"
 }

@@ -290,6 +290,9 @@
   "仅 DOCX": "solo DOCX",
   "仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。": "Solo para tareas DOCX: escribe la traducción en el DOCX original conservando estilos, tablas, encabezados y pies de página.",
   "仅 DOCX 任务可用：需要原 DOCX 文件作为写回基础。": "Solo para tareas DOCX: se necesita el archivo DOCX original como base de escritura.",
+  "仅 Markdown": "Solo Markdown",
+  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Solo para tareas de Markdown: conserva los niveles de encabezado, las listas, los enlaces y el código en línea; solo se sustituye el texto traducible.",
+  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Solo para tareas de Markdown: se requiere un archivo .md de origen como base estructural.",
   "仅 PDF": "solo PDF",
   "仅 PDF 任务可用：按原文件的版式重建译文页面。": "Solo para tareas PDF: reconstruye las páginas traducidas con el diseño del documento original.",
   "仅 PDF 原文支持原版式 PDF。": "El PDF con diseño original requiere un PDF de origen.",
@@ -3017,8 +3020,5 @@
   "；收进 {v0} 条术语": "; {v0} términos añadidos",
   "；该段审校状态已刷新": "; su estado de revisión se ha actualizado",
   "；还需处理：{v0}": "; pendiente: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} elementos bloqueantes: {v1}",
-  "仅 Markdown": "Solo Markdown",
-  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Solo para tareas de Markdown: conserva los niveles de encabezado, las listas, los enlaces y el código en línea; solo se sustituye el texto traducible.",
-  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Solo para tareas de Markdown: se requiere un archivo .md de origen como base estructural."
+  "；阻断 {v0} 项：{v1}": "; {v0} elementos bloqueantes: {v1}"
 }
