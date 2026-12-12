@@ -81,12 +81,17 @@ def test_plain_translation_can_be_epub_but_bilingual_cannot(qapp):
         selector.buttons["deliver_epub"].click()
         assert panel.payload()["delivery"]["deliver_epub"] is True
 
-        # #760 is a later experiment: bilingual PDF/EPUB have no capability yet.
-        for fmt in ("PDF", "EPUB"):
-            cell = selector.cells[("bilingual", fmt)]
-            assert cell.check is None or not cell.check.isVisible()
-            assert cell.reason.text(), fmt
-            assert not cell.reason.isHidden()
+        # Bilingual PDF remains unavailable; #760 enables experimental bilingual EPUB (off by default).
+        pdf_cell = selector.cells[("bilingual", "PDF")]
+        assert pdf_cell.check is None or not pdf_cell.check.isVisible()
+        assert pdf_cell.reason.text()
+        assert not pdf_cell.reason.isHidden()
+
+        bilingual_epub = selector.cells[("bilingual", "EPUB")]
+        assert bilingual_epub.check is not None and bilingual_epub.check.isEnabled()
+        assert bilingual_epub.check.isChecked() is False
+        assert "实验" in bilingual_epub.badge.text()
+        assert not bilingual_epub.badge.isHidden()
     finally:
         panel.deleteLater()
 
