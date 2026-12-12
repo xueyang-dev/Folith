@@ -1942,11 +1942,15 @@ def _recheck_delivery_invariants_for_segments(state, indexes, *, actor="user"):
     per-index scope left those stale rows blocking delivery forever.
 
     ``indexes`` is kept for call-site compatibility (it documents which edit
-    triggered the pass); the report decides what is still real.
+    triggered the pass); the report decides what is still real.  The report
+    itself is rebuilt incrementally from the per-segment cache (#821), while
+    the finding reconciliation below remains whole-document.
     """
     from folith import delivery as _delivery
+    from folith import incremental_delivery as _incremental
 
-    report = _c.validate_delivery_translation_state(state)
+    report = _incremental.validate_delivery_translation_state_incremental(
+        state, indexes)
     _c._record_delivery_validation_findings(state, report, actor=actor)
     state["delivery_status"] = _delivery.compute_delivery_status(state)
     return report

@@ -787,8 +787,9 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
     return state
 
 
-def _refresh_entity_consistency(state, *, actor="system"):
-    active = {item["source"] for item in entity_consistency_queue(state)}
+def _refresh_entity_consistency(state, *, actor="system", findings=None):
+    active = {item["source"] for item in (
+        findings if findings is not None else entity_consistency_queue(state))}
     for finding in state.get("findings") or []:
         if finding.get("type") == "entity_conflict" and not finding.get("resolved") \
                 and finding.get("source") not in active:
