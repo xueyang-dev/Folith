@@ -2012,6 +2012,7 @@
   "正在导入双语文件…": "Importing bilingual files…",
   "正在导入，请等这一批完成后再导入。": "An import is in progress. Wait for it to finish before importing more.",
   "正在导出当前译文…": "Exporting the current translation…",
+  "正在应用": "Applying",
   "正在应用术语替换…": "Applying terminology replacement…",
   "正在应用相同原文段…": "Applying to identical-source segments…",
   "正在应用，请稍候…": "Applying, please wait…",

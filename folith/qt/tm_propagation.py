@@ -79,8 +79,11 @@ def _confirm_apply(view, preview: dict) -> bool:
     box.setText(_apply_preview_text(preview))
     apply_button = box.addButton(
         i18n.tr("应用"), QMessageBox.ButtonRole.AcceptRole)
-    box.addButton(i18n.tr("取消"), QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(apply_button)
+    cancel_button = box.addButton(
+        i18n.tr("取消"), QMessageBox.ButtonRole.RejectRole)
+    # Safe default: Enter/Escape must not rewrite a batch of segments.
+    box.setDefaultButton(cancel_button)
+    box.setEscapeButton(cancel_button)
     box.exec()
     return box.clickedButton() is apply_button
 
@@ -97,6 +100,7 @@ class PropagationController(QObject):
 
         self.runner = TaskRunner(self, max_threads=1)
         self._progress: QProgressDialog | None = None
+        self._progress_dismissed = False
         self._shortcut_guard = None
         menu = view.segment_more_button.menu()
         if menu is None:
@@ -130,22 +134,18 @@ class PropagationController(QObject):
             editor, self.action)
 
     def _job_busy(self) -> bool:
-        """Non-blocking probe of the task's execution lock (no state writes)."""
-        try:
-            from folith import job_lock
-            from folith.qt import adapter
+        """Read-only probe of the task's execution lock.
 
-            path = adapter.core.job_dir(self.view.job_id) / ".worker.lock"
-            handle = job_lock.acquire(path, blocking=False)
+        ``core._worker_lock_held`` opens the lock file only when it already
+        exists, so a busy hint on a task that never ran a worker leaves no
+        ``.worker.lock`` behind.
+        """
+        from folith.qt import adapter
+
+        try:
+            return bool(adapter.core._worker_lock_held(self.view.job_id))
         except Exception:  # noqa: BLE001 - a probe must not block the action
             return False
-        if handle is None:
-            return True
-        try:
-            handle.close()
-        except Exception:  # noqa: BLE001 - closing a probe is best-effort
-            pass
-        return False
 
     def _current_source_target(self):
         from folith.qt import adapter
@@ -188,6 +188,7 @@ class PropagationController(QObject):
 
         if self.view._current_index < 0:
             return
+        job_id = self.view.job_id
         # Busy hints must never write text, drafts, state or candidates.
         if self.runner.busy:
             QMessageBox.information(self.view, i18n.tr(_BUSY_TITLE),
@@ -227,10 +228,11 @@ class PropagationController(QObject):
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setCancelButton(None)
         progress.setMinimumDuration(0)
+        progress.canceled.connect(self._progress_dismissed_by_user)
+        progress.finished.connect(self._progress_dismissed_by_user)
+        self._progress_dismissed = False
         progress.show()
         self._progress = progress
-
-        job_id = self.view.job_id
 
         def work():
             from folith import propagation_adopt
@@ -242,20 +244,46 @@ class PropagationController(QObject):
             fresh = adapter.load_state(job_id) or {}
             return result, fresh, adapter.segment_rows(job_id, fresh)
 
+        def done(result):
+            self._finish(job_id, result)
+
+        def failed(message, _detail):
+            self._finish(job_id, None, message)
+
         self.runner.submit(
-            work,
-            on_done=self._finish,
-            on_error=lambda message, _detail: self._finish(None, message),
-            label="propagation_adopt")
+            work, on_done=done, on_error=failed, label="propagation_adopt")
+
+    def _progress_dismissed_by_user(self, *_args) -> None:
+        """Closing the progress window ignores the result, not the transaction.
+
+        The background transaction still completes and saves; the workbench
+        simply stops waiting and will show the new text when the task is
+        reopened.  This keeps the dialog closeable on every platform without a
+        fake cancel path.
+        """
+        self._progress_dismissed = True
 
     def _close_progress(self) -> None:
-        if self._progress is not None:
-            self._progress.close()
-            self._progress.deleteLater()
-            self._progress = None
+        progress = self._progress
+        self._progress = None
+        if progress is None:
+            return
+        for signal in (progress.canceled, progress.finished):
+            try:
+                signal.disconnect(self._progress_dismissed_by_user)
+            except (RuntimeError, TypeError):
+                pass
+        progress.close()
+        progress.deleteLater()
 
-    def _finish(self, result=None, error_message: str = "") -> None:
+    def _finish(self, job_id: str, result=None, error_message: str = "") -> None:
+        dismissed = self._progress_dismissed
         self._close_progress()
+        # A background result belongs to the task it was started for.  If the
+        # user switched tasks, discard the UI update: the transaction already
+        # saved the old task, and the new task must never receive old rows.
+        if self.view.job_id != job_id or dismissed:
+            return
         if error_message or not result:
             if "后台处理" in str(error_message or ""):
                 QMessageBox.information(
@@ -267,7 +295,7 @@ class PropagationController(QObject):
             return
         payload, fresh, rows = result
         self.view.apply(
-            self.view.job_id, fresh, rows,
+            job_id, fresh, rows,
             getattr(self.view, "_last_runtime", {}),
             getattr(self.view, "_snapshots", []))
         changed = int(payload.get("changed") or 0)
