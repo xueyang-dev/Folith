@@ -38,6 +38,7 @@ from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
 from folith import snapshots as _snapshots
 from folith import state_feed as _state_feed
+from folith import task_usage as _task_usage
 from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
 from folith import retrospective as _retrospective
@@ -2505,11 +2506,6 @@ def followup_view(job_id: str, state: dict | None = None) -> dict:
     }
 
 
-#: 用量账本里的角色 → 界面标签（目录键）。
-USAGE_ROLE_LABELS = {"translation": "翻译", "vision": "视觉（读页）",
-                     "review": "审校", "auxiliary": "辅助（画像、理解、标注）"}
-
-
 def run_facts(state: dict) -> dict:
     """运行透明度：用量、复用、全文理解结果、失败批次（纯函数，只读任务状态）。
 
@@ -2533,39 +2529,7 @@ def run_facts(state: dict) -> dict:
             return 0
 
     ledger = state.get("llm_usage") if isinstance(state.get("llm_usage"), dict) else {}
-    calls = as_int(ledger.get("calls"))
-    exact_calls = as_int(ledger.get("exact_token_calls"))
-    roles = []
-    for key, slot in (ledger.get("by_role") or {}).items():
-        if isinstance(slot, dict) and as_int(slot.get("calls")):
-            roles.append({"role": str(key), "label": USAGE_ROLE_LABELS.get(str(key), str(key)),
-                          "calls": as_int(slot.get("calls")),
-                          "failures": as_int(slot.get("failures")),
-                          "tokens": as_int(slot.get("total_tokens"))})
-    roles.sort(key=lambda item: list(USAGE_ROLE_LABELS).index(item["role"])
-               if item["role"] in USAGE_ROLE_LABELS else 99)
-    models = []
-    for key, slot in (ledger.get("by_provider_model") or {}).items():
-        if isinstance(slot, dict) and as_int(slot.get("calls")):
-            provider, _, model = str(key).partition("::")
-            models.append({"label": " · ".join(part for part in (provider, model)
-                                                if part and part != "unknown") or str(key),
-                           "calls": as_int(slot.get("calls")),
-                           "tokens": as_int(slot.get("total_tokens"))})
-    models.sort(key=lambda item: -item["tokens"])
-    usage = {
-        "available": calls > 0,
-        "calls": calls,
-        "failures": as_int(ledger.get("failures")),
-        "seconds": round(float(ledger.get("latency_seconds") or 0.0), 1),
-        "total_tokens": as_int(ledger.get("total_tokens")),
-        "prompt_tokens": as_int(ledger.get("prompt_tokens")),
-        "completion_tokens": as_int(ledger.get("completion_tokens")),
-        # 全部调用都有提供方回报的 token 才算"精确"；只要有一次是估算就整体标为估算。
-        "estimated": calls > 0 and exact_calls < calls,
-        "roles": roles,
-        "models": models,
-    }
+    usage = _task_usage.usage_view(ledger)
 
     cache = state.get("translation_cache") if isinstance(state.get("translation_cache"), dict) else {}
     reuse = {
@@ -6021,7 +5985,7 @@ def _cost_report_group(report: dict):
         rows.append(("合计 token", " · ".join(total_parts)))
     for entry in report.get("by_role") or []:
         role = str(entry.get("role") or "unknown")
-        rows.append((USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
+        rows.append((_task_usage.USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
     models = report.get("by_model") or []
     if len(models) > 1:
         for entry in models:
