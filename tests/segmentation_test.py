@@ -199,7 +199,71 @@ def test_article_guard_keeps_existing_sentence_protections_intact():
         "Next sentence.",
         "A Short Heading",
     ]
-    assert metadata["rules_version"] == segmentation.RULES_VERSION == 8
+    assert metadata["rules_version"] == segmentation.RULES_VERSION == 9
+
+
+def test_german_ordinal_periods_stay_inside_their_noun_phrase():
+    """#890：``21. Jahrhundert`` 的句点是序数，不是句末。
+
+    真实书目条目 ``Antisemitismus im 21. Jahrhundert. Berlin: Suhrkamp.`` 曾在
+    ``21.`` 处被切成两段，第二段单独成句后丢掉「世纪」。数字 + 句点 + 名词的
+    序数写法必须保持在同一单元里；标题真正结束的句点仍然切分。
+    """
+    segments, _metadata = segmentation.segment_paragraphs([
+        "Antisemitismus im 21. Jahrhundert. Berlin: Suhrkamp.",
+        "Am 3. Mai 1990 begann alles.",
+        "Der 2. Weltkrieg endete 1945.",
+        "Das 21. Jahrhundert begann mit einem Knall.",
+        "Im 18. Jahrhundert.",
+    ])
+
+    assert segments == [
+        "Antisemitismus im 21. Jahrhundert.",
+        "Berlin: Suhrkamp.",
+        "Am 3. Mai 1990 begann alles.",
+        "Der 2. Weltkrieg endete 1945.",
+        "Das 21. Jahrhundert begann mit einem Knall.",
+        "Im 18. Jahrhundert.",
+    ]
+
+
+def test_english_sentence_final_numbers_still_end_the_sentence():
+    """#890 反例：英文小数字年份/计数句末仍是句末，不能被序数守卫吞掉。"""
+    segments, _metadata = segmentation.segment_paragraphs([
+        "He scored 3. The crowd cheered.",
+        "The war ended in 2021. The next chapter began.",
+        "She paid 12. Nobody complained.",
+    ])
+
+    assert segments == [
+        "He scored 3.",
+        "The crowd cheered.",
+        "The war ended in 2021.",
+        "The next chapter began.",
+        "She paid 12.",
+        "Nobody complained.",
+    ]
+
+
+def test_dot_ordinal_language_keeps_arbitrary_nouns_together():
+    """已知原文使用「数字 + 句点」序数（德文等）时，任意后续名词都不切分。"""
+    segments, _metadata = segmentation.segment_paragraphs(
+        ["Er belegte 3. Platz für die Mannschaft, die am Ende der Saison "
+         "nicht abgestiegen ist.",
+         "Sie erreichte 7. Stelle bei der Meisterschaft, die im Sommer stattfand."],
+        mode="sentence", source_lang="Deutsch")
+
+    assert segments == [
+        "Er belegte 3. Platz für die Mannschaft, die am Ende der Saison "
+        "nicht abgestiegen ist.",
+        "Sie erreichte 7. Stelle bei der Meisterschaft, die im Sommer stattfand.",
+    ]
+
+    # 已知语言的放宽不能吞掉真正的句末：数字后是德文句首虚词时仍然切分。
+    sentence_ends, _metadata = segmentation.segment_paragraphs(
+        ["Die Sitzung dauerte 2. Die Leute gingen."],
+        mode="sentence", source_lang="Deutsch")
+    assert sentence_ends == ["Die Sitzung dauerte 2.", "Die Leute gingen."]
 
 
 def test_quote_aware_segmentation_preserves_dialogue_sentences():
