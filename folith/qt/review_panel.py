@@ -347,6 +347,8 @@ class ReviewPanel(QWidget):
         self._auto_by_key: dict[str, dict] = {}
         self._group_summaries: dict[str, dict] = {}
         self._expanded = dict(GROUP_EXPANDED_BY_DEFAULT)
+        # #524/B1: which filter chip is active ("" = cleared: every group open).
+        self._filter_key = "must"
         self._initialised = False
         self._group_buttons: dict[str, QPushButton] = {}
         self._busy = False
@@ -482,16 +484,20 @@ class ReviewPanel(QWidget):
         queue_header_layout.setContentsMargins(16, 10, 16, 10)
         queue_header_layout.addWidget(self.queue_heading)
         queue_layout.addWidget(queue_header)
-        chip_row = components.FlowRow(spacing=6, fill=False)
-        queue_layout.addLayout(chip_row)
+        # #524: one row, inline counts, elided rather than wrapped.  A FlowRow
+        # here made four long translations stack into two rows and pushed the
+        # queue list down; ElideButton keeps every group visible on one line.
+        chip_row = QHBoxLayout()
         chip_row.setContentsMargins(12, 0, 12, 0)
+        chip_row.setSpacing(4)
+        queue_layout.addLayout(chip_row)
         for key in GROUP_ORDER:
-            chip = QPushButton("")
-            chip.setProperty("qaFilter", True)
-            chip.setCheckable(True)
+            chip = components.FilterChipButton()
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding,
+                               QSizePolicy.Policy.Fixed)
             chip.clicked.connect(
-                lambda _checked=False, name=key: self._focus_group(name))
-            chip_row.addWidget(chip)
+                lambda checked=False, name=key: self._filter_clicked(name, checked))
+            chip_row.addWidget(chip, 1)
             self._filter_chips[key] = chip
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
@@ -936,6 +942,8 @@ class ReviewPanel(QWidget):
                     # 仍然一眼可达（默认收起只为让步于人工队列，不是要把它们藏起来）。
                     # 数量很大时仍保持收起，避免一打开就构建几百张卡片。
                     self._expanded = {key: key == "auto" for key in GROUP_ORDER}
+        active = [key for key in GROUP_ORDER if self._expanded.get(key)]
+        self._filter_key = active[0] if len(active) == 1 else ""
         self._rebuild_list()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
@@ -1286,6 +1294,8 @@ class ReviewPanel(QWidget):
 
     def _toggle_group(self, key: str) -> None:
         self._expanded[key] = not self._expanded[key]
+        active = [name for name in GROUP_ORDER if self._expanded.get(name)]
+        self._filter_key = active[0] if len(active) == 1 else ""
         self._rebuild_list()
 
     def _current_changed(self, current, _previous) -> None:
@@ -1447,20 +1457,37 @@ class ReviewPanel(QWidget):
 
     def _focus_group(self, key: str) -> None:
         """点分组筛选片：只展开该组（其余收起），即按组过滤队列。"""
+        self._filter_key = key
         self._expanded = {name: name == key for name in GROUP_ORDER}
         self._rebuild_list()
 
+    def _filter_clicked(self, key: str, checked: bool) -> None:
+        """Filter chip click: selecting a group filters; clicking it again clears."""
+        if checked:
+            self._focus_group(key)
+        else:
+            self._clear_filter()
+
+    def _clear_filter(self) -> None:
+        """清除分组筛选：展开全部分组、复位 checked、队列回到全部 (#524/B1)."""
+        self._filter_key = ""
+        self._expanded = {name: True for name in GROUP_ORDER}
+        self._rebuild_list()
+
     def _sync_filter_chips(self, counts: dict) -> None:
-        labels = {"must": GROUP_LABELS["must"],
-                  "suggested": GROUP_LABELS["suggested"],
-                  "auto": GROUP_LABELS["auto"],
-                  "reference": GROUP_LABELS["reference"]}
         for key, chip in self._filter_chips.items():
-            chip.setText(i18n.tr(labels[key]))
+            chip.set_data(i18n.tr(GROUP_LABELS[key]), int(counts.get(key) or 0))
             # 分诊关闭时没有「自动处理」这种能力：不显示这一片，避免出现一个
             # 会误导的 0。其余分组始终显示。
             chip.setVisible(not (key == "auto" and not self._triage_on))
-            chip.setChecked(bool(self._expanded.get(key)))
+            active = self._filter_key == key
+            chip.setChecked(active)
+            if active:
+                hint = i18n.tr("再次点击清除筛选，显示全部分组")
+                chip.setToolTip(f"{chip.text()} · {hint}")
+                chip.setAccessibleDescription(hint)
+            else:
+                chip.setAccessibleDescription("")
 
     def _reset_explanation(self) -> None:
         """Forget the current explanation and invalidate anything in flight."""

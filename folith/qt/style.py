@@ -769,11 +769,27 @@ QPushButton#reviewGroupHeader {{
 }}
 QPushButton#reviewGroupHeader:hover {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}
 QPushButton#reviewGroupHeader:checked {{ background: transparent; color: {t['text-primary']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"] {{ text-align: left; padding: 4px 6px; border: none;
-    border-radius: 2px; background: transparent; color: {t['text-secondary']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:hover {{ background: {t['qa-hover']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:checked {{ background: {t['qa-selected']}; color: {t['accent']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:focus {{ border: 1px solid {t['qa-focus']}; }}
+QFrame#qaQueue QPushButton#filterChip {{
+    text-align: left; padding: 0; border: 1px solid {t['border-hairline']};
+    border-radius: {r['sm']}px; background: {t['bg-surface']};
+}}
+QFrame#qaQueue QPushButton#filterChip:hover {{
+    border-color: {t['border-strong']};
+}}
+QFrame#qaQueue QPushButton#filterChip:checked {{
+    background: {t['accent-soft']}; border-color: {t['accent-border']};
+}}
+QFrame#qaQueue QPushButton#filterChip:focus {{
+    border-color: {t['focus-ring']};
+}}
+QFrame#qaQueue QPushButton#filterChip QLabel#filterChipLabel,
+QFrame#qaQueue QPushButton#filterChip QLabel#filterChipCount {{
+    background: transparent; color: {t['text-secondary']};
+}}
+QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipLabel,
+QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipCount {{
+    color: {t['accent']}; font-weight: 600;
+}}
 QLabel#attentionHeading {{ font-size: {f['label']}px; font-weight: 700; color: {t['warning']}; }}
 /* 底栏字数：本身可点（打开字数浮窗）。 */
 QLabel#wordTotal {{ color: {t['text-secondary']}; font-size: {f['caption']}px; background: transparent; }}
@@ -1198,11 +1214,12 @@ QTextBrowser#reviewDetail {{
 QFrame#qaToolbar {{ background: {t['qa-toolbar']}; border-bottom: 1px solid {t['qa-border']}; }}
 QFrame#qaToolbar QLabel#statLabel {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
 QFrame#qaToolbar QLabel#statValue {{ font-size: {f['body']}px; font-weight: 600; }}
-QFrame#qaQueue {{ background: {t['qa-queue']}; border: none; }}
-QFrame#qaWorkspace {{ background: {t['qa-workspace']};
-    border-left: 1px solid {t['qa-border']}; border-right: 1px solid {t['qa-border']}; }}
+QFrame#qaQueue {{ background: {t['qa-queue']}; border: none;
+    border-right: 1px solid {t['qa-border']}; }}
+QFrame#qaWorkspace {{ background: {t['qa-workspace']}; border: none; }}
 QWidget#qaReviewContent {{ background: {t['qa-workspace']}; }}
-QFrame#qaEvidence {{ background: {t['qa-inspector']}; border: none; }}
+QFrame#qaEvidence {{ background: {t['qa-inspector']}; border: none;
+    border-left: 1px solid {t['qa-border']}; }}
 QFrame#qaPanelHeader {{ background: transparent; border-bottom: 1px solid {t['qa-border']}; }}
 QFrame#qaActionBar {{ background: {t['qa-toolbar']}; border-top: 1px solid {t['qa-border']}; }}
 QTextBrowser#reviewEvidence {{ background: transparent; border: none;

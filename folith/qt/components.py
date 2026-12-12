@@ -593,6 +593,51 @@ class SearchBar(QLineEdit):
 # --------------------------------------------------------------------------
 # Filter chips
 # --------------------------------------------------------------------------
+class FilterChipButton(QPushButton):
+    """A checkable filter chip whose count stays visible while the label elides.
+
+    ``QPushButton`` elides its whole text, so a long localised group label can
+    push the inline count out of sight.  The label and count are separate
+    child labels here: the label takes the remaining width with an ellipsis,
+    the count keeps its natural width (#524).
+    """
+
+    def __init__(self, label: str = "", count: int = 0,
+                 parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self.setObjectName("filterChip")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 2, 8, 2)
+        row.setSpacing(4)
+        self._label = style_module.ElideLabel(str(label))
+        self._label.setObjectName("filterChipLabel")
+        self._label.setProperty("role", "muted")
+        self._label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._count = QLabel(str(int(count)))
+        self._count.setObjectName("filterChipCount")
+        self._count.setProperty("role", "muted")
+        self._count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        row.addWidget(self._label, 1)
+        row.addWidget(self._count, 0)
+        self.set_data(label, count)
+
+    def set_data(self, label: str, count: int) -> None:
+        self._label.setText(str(label))
+        self._count.setText(str(int(count)))
+        full = f"{label} {int(count)}"
+        self.setToolTip(full)
+        self.setAccessibleName(full)
+
+    def count(self) -> int:
+        return int(self._count.text() or 0)
+
+    def text(self) -> str:  # noqa: D401 - Qt naming, tests/accessibility read it
+        return f"{self._label.text()} {self._count.text()}"
+
+
 class FilterChips(SegmentedControl):
     """药丸形分段（设计稿 Filter/Category Chip、Tab Pills）：选中项是浅色底的小胶囊。"""
 
@@ -1891,7 +1936,8 @@ class DataTable(QTableWidget):
 
 
 __all__ = [
-    "BADGE_TONES", "DataTable", "DocThumb", "FilterChips", "GradientCanvas", "IconBadge",
+    "BADGE_TONES", "DataTable", "DocThumb", "FilterChipButton", "FilterChips",
+    "GradientCanvas", "IconBadge",
     "MetricCards", "ModeCard", "ModeCards", "OptionCard", "ProgressLine", "SearchBar",
     "SectionCard", "STATUS_CELL_INDENT", "StatusDot", "StatusLabel", "TERM_TONES",
     "nav_item", "relative_time", "status_cell", "status_cell_width",
