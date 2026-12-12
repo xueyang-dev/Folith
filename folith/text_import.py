@@ -78,13 +78,37 @@ def _object_records(element) -> list[dict]:
     return [{"tag": "object", "href": str(data), "at": None}]
 
 
+def _linked_anchor(element) -> bool:
+    return (element is not None and isinstance(getattr(element, "tag", None), str)
+            and _tag_name(element) == "a" and bool(element.get("href")))
+
+
+def _br_starts_linked_entry(br) -> bool:
+    """A ``<br>`` immediately before a link starts a new linked entry.
+
+    Body tables of contents put every entry in one ``<p>`` and separate them
+    with ``<br>``.  Joining them with spaces makes one long paragraph whose
+    per-entry href cannot be attributed; sentence splitting also pulls the next
+    chapter number into the previous entry.  A ``<br>`` with plain text after
+    it (poetry, addresses, prose line breaks) stays a space.
+    """
+    if str(br.tail or "").strip():
+        return False  # text before the link: an ordinary line break
+    following = br.getnext()
+    while following is not None and not isinstance(
+            getattr(following, "tag", None), str):
+        following = following.getnext()
+    return _linked_anchor(following)
+
+
 def _html_paragraphs(markup: str | bytes, headings: list | None = None,
                      anchors: dict | None = None,
                      images: list | None = None,
                      decorations=None, *, text_owners: list[set] | None = None,
                      hidden=None, hidden_anchors: set | None = None,
                      anchor_spans: dict | None = None,
-                     links: list | None = None):
+                     links: list | None = None,
+                     link_starts: list | None = None):
     """返回 ``(段落, 未纳入内容)``；传入 ``headings`` 列表时，把每个标题块
     ``{"index": 标题段落在结果里的下标, "level": 1–6}`` 追加进去（结构解析用）。
     传入 ``anchors`` 字典时，把元素 id/name 映射到其段落在结果里的下标。
@@ -104,7 +128,10 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
 
     传入 ``links`` 列表时，每个带 ``href`` 的链接追加一条
     ``{"text": 显示文字, "href": 原始地址, "paragraph": 段落下标}``。链接文字
-    不会从段落中删除，也不会被改写；这次记录只给导出/QA 提供真实目标。"""
+    不会从段落中删除，也不会被改写；这次记录只给导出/QA 提供真实目标。
+
+    传入 ``link_starts`` 列表时，按段落追加一个布尔值：该段第一个非空白文字
+    是否属于某个带 ``href`` 的链接（正文目录条目常以链接开头，后面跟标题文字）。"""
     if isinstance(markup, bytes):
         markup = decode_text(markup)
     root = html.fromstring(markup)
@@ -127,6 +154,8 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
     # Flush around block boundaries; nested lists/divs never duplicate text.
     pending = []
     owners = set()
+    paragraph_first_is_link = [False]
+    paragraph_has_text = [False]
     link_stack: list[dict] = []
     # Each open block remembers the images that belong *after that block*.
     # ``has_child_blocks`` decides what "after the block" means: a leaf block
@@ -144,8 +173,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             paragraphs.append(text)
             if text_owners is not None:
                 text_owners.append(owners.copy())
+            if link_starts is not None:
+                link_starts.append(paragraph_first_is_link[0])
         pending.clear()
         owners.clear()
+        paragraph_first_is_link[0] = False
+        paragraph_has_text[0] = False
         for record in deferred:
             record["at"] = len(paragraphs)
         deferred.clear()
@@ -155,6 +188,11 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             pending.append(text)
             for frame in link_stack:
                 frame["text"].append(text)
+            if text.strip() and not paragraph_has_text[0]:
+                paragraph_has_text[0] = True
+                paragraph_first_is_link[0] = any(
+                    _linked_anchor(ancestor)
+                    for ancestor in (owner, *owner.iterancestors()))
             if text_owners is not None and text.strip():
                 owners.add(owner)
 
@@ -212,7 +250,12 @@ def _html_paragraphs(markup: str | bytes, headings: list | None = None,
             if isinstance(child.tag, str):
                 child_tag = _tag_name(child)
                 if child_tag == "br":
-                    pending.append(" ")
+                    if _br_starts_linked_entry(child):
+                        # Each linked line is its own translation unit so the
+                        # entry boundary and its href both survive (#877).
+                        flush()
+                    else:
+                        pending.append(" ")
                 elif child_tag in {"img", "svg"}:
                     if keep_images and not suppress_images[0]:
                         for record in _image_records(child, child_tag):
