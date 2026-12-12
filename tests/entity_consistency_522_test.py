@@ -282,3 +282,57 @@ def test_readonly_rows_are_excluded_from_the_change_count(qapp, outputs):
     finally:
         widget.hide()
         widget.deleteLater()
+
+
+def test_legacy_bare_exception_is_dropped_or_upgraded_from_the_current_target(outputs):
+    """R6-4 old tasks stored bare variants; they must not suppress a new bare form."""
+    from folith import entity_exceptions
+
+    # No longer known form in the target: drop the stale exception, reopen.
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    record["segment_exceptions"] = [{"segment_id": 0, "variants": ["皇冠"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠是注册商标。"
+    state["findings"] = []
+    job_id = _save(state)
+    live = core.entity_consistency_queue(core.load_job_state(job_id))
+    assert [item["source"] for item in live] == ["Crown"]
+    assert [row["index"] for row in live[0]["occurrences"]
+            if "皇冠" in row["variants"]] == [0]
+    stored = core.load_job_state(job_id)
+    rec = next(item for item in stored["entity_registry"]
+               if item["source_form"] == "Crown")
+    assert entity_exceptions.normalize(rec["segment_exceptions"]) == []
+
+
+def test_legacy_variant_upgrades_when_target_proves_the_long_form(outputs):
+    from folith import entity_exceptions
+
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    record["segment_exceptions"] = [{"segment_id": 0, "variants": ["皇冠"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠标识是注册商标。"
+    state["findings"] = []
+    job_id = _save(state)
+    assert core.entity_consistency_queue(core.load_job_state(job_id)) == []
+    rec = next(item for item in core.load_job_state(job_id)["entity_registry"]
+               if item["source_form"] == "Crown")
+    # Effective read-time upgrade protects the longer forms without rewriting
+    # the persisted legacy record; the bare form is still outside both spans.
+    upgraded = entity_exceptions.exception_index(
+        rec, pairs=core.load_job_state(job_id)["pairs"],
+        known_forms=["皇冠出版社", "皇冠", "皇冠标识"])
+    assert upgraded[0] == {"皇冠出版社", "皇冠标识"}
+
+    # A later bare occurrence is outside both protected spans and reopens.
+    state = core.load_job_state(job_id)
+    state["pairs"][0]["target"] = "皇冠出版社、皇冠标识和皇冠是注册商标。"
+    live = core.entity_consistency_queue(state)
+    assert [row["index"] for row in live[0]["occurrences"]
+            if "皇冠" in row["variants"]] == [0]

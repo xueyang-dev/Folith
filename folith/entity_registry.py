@@ -118,7 +118,7 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
                       if isinstance(item, dict)],
         "accepted_variants": list(raw.get("accepted_variants") or []),
         "segment_exceptions": entity_exceptions.normalize(
-            raw.get("segment_exceptions")),
+            raw.get("segment_exceptions"), defer_legacy=True),
     }
 
 
@@ -141,7 +141,8 @@ def normalize_registry(records: Any) -> List[Dict[str, Any]]:
             existing["observations"].extend(record["observations"])
             existing["conflicts"].extend(record["conflicts"])
             existing["segment_exceptions"] = entity_exceptions.normalize(
-                existing["segment_exceptions"] + record["segment_exceptions"])
+                existing["segment_exceptions"] + record["segment_exceptions"],
+                defer_legacy=True)
     return output
 
 

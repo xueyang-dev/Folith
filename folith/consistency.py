@@ -202,7 +202,7 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
-def current_occurrences(record, pairs, *, include_exceptions=True):
+def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=()):
     variants = {spelling(item.get('target')) for item in record.get('observations') or []}
     variants.add(spelling(record.get('preferred_target')))
     pattern = _pattern(variants)
@@ -220,8 +220,9 @@ def current_occurrences(record, pairs, *, include_exceptions=True):
     # that was not recorded at import time; undecided entities keep the old scope.
     indexes = range(len(pairs)) if record.get('status') == 'locked' \
         else (recorded or range(len(pairs)))
-    excused_by_segment = (entity_exceptions.exception_index(record)
-                          if include_exceptions else {})
+    excused_by_segment = (entity_exceptions.exception_index(
+        record, pairs=pairs, known_forms=known_forms)
+        if include_exceptions else {})
     for index in indexes:
         pair = pairs[index]
         if pair.get('excluded') or not any(term_matches(source, pair.get('source') or '') for source in sources if source):
@@ -258,13 +259,20 @@ def findings(records, pairs, concept_decisions=None):
             keys = [_tv.casefold_key(record.get('source_form'))]
             keys += [_tv.casefold_key(alias) for alias in record.get('aliases') or []]
             return _cc.decision_for_keys(concept_decisions, keys)
+    known_forms = []
+    for candidate in records:
+        for value in [candidate.get('preferred_target')] + [
+                item.get('target') for item in candidate.get('observations') or []]:
+            text = spelling(value)
+            if text and text not in known_forms:
+                known_forms.append(text)
     output = []
     for record in records:
         if record.get('status') == 'rejected':
             continue
         if record.get('status') != 'locked' and is_common_noun(record.get('source_form')):
             continue
-        rows = current_occurrences(record, pairs)
+        rows = current_occurrences(record, pairs, known_forms=known_forms)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
         preferred = spelling(record.get('preferred_target')).casefold()
@@ -324,7 +332,7 @@ def preview(record, pairs, target, known_forms=()):
     # Base protected set: target always protected + caller-supplied extras that
     # contain at least one variant as a proper substring.
     changes = []
-    for row in current_occurrences(record, pairs):
+    for row in current_occurrences(record, pairs, known_forms=known_forms):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target.casefold()]
         if not variants_to_replace:
@@ -366,7 +374,7 @@ def change_snippets(record, pairs, target, known_forms=()):
     if not target_sp:
         return []
     result = []
-    for row in current_occurrences(record, pairs):
+    for row in current_occurrences(record, pairs, known_forms=known_forms):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target_sp.casefold()]
         if not variants_to_replace:

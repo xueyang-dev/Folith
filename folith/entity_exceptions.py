@@ -34,13 +34,17 @@ def _contains(text: str, form: str) -> bool:
     return bool(form) and bool(re.search(re.escape(form), str(text or ""), re.IGNORECASE))
 
 
-def normalize(raw) -> list[dict]:
+def normalize(raw, *, defer_legacy: bool = False) -> list[dict]:
     """Normalize ``segment_exceptions`` to a sorted, de-duplicated list.
 
-    ``forms`` is the current shape (protected longer forms); legacy ``variants``
-    rows are accepted and upgraded on read.
+    ``forms`` is the current shape (protected longer forms).  Legacy ``variants``
+    rows are unsafe: the old shape stored a bare variant, which used to excuse
+    every occurrence in the segment.  By default they are dropped; registry
+    loading keeps them only long enough for :func:`exception_index` to upgrade
+    one when the current target proves a longer known form contains it.
     """
     by_segment: dict[int, list[str]] = {}
+    legacy_segments: set[int] = set()
     for item in raw or []:
         if not isinstance(item, dict):
             continue
@@ -55,8 +59,11 @@ def normalize(raw) -> list[dict]:
         if segment is None:
             continue
         forms = item.get("forms")
+        legacy = forms is None or bool(item.get("legacy"))
         if forms is None:
             forms = item.get("variants") or []
+        if legacy and not defer_legacy:
+            continue
         variants = []
         for value in forms or []:
             text = _clean(value)
@@ -68,16 +75,61 @@ def normalize(raw) -> list[dict]:
         for text in variants:
             if text not in existing:
                 existing.append(text)
-    return [{"segment_id": segment, "forms": sorted(by_segment[segment])}
-            for segment in sorted(by_segment)]
+        if legacy:
+            legacy_segments.add(segment)
+    output = []
+    for segment in sorted(by_segment):
+        item = {"segment_id": segment, "forms": sorted(by_segment[segment])}
+        if segment in legacy_segments:
+            item["legacy"] = True
+        output.append(item)
+    return output
 
 
-def exception_index(record) -> dict[int, set[str]]:
-    """Case-folded protected forms keyed by segment, built once per scan."""
-    return {
-        item["segment_id"]: {value.casefold() for value in item["forms"]}
-        for item in normalize(record.get("segment_exceptions"))
-    }
+def _upgrade_legacy(segment: int, variants, pairs, known_forms) -> list[str]:
+    """Upgrade old bare variants only when the current target proves a longer form."""
+    if segment is None or not isinstance(pairs, (list, tuple)):
+        return []
+    if not 0 <= segment < len(pairs):
+        return []
+    target = str((pairs[segment] or {}).get("target") or "")
+    if not target:
+        return []
+    upgraded = []
+    for variant in variants or ():
+        bare = _clean(variant)
+        if not bare:
+            continue
+        for form in known_forms or ():
+            longer = _clean(form)
+            if not longer or len(longer) <= len(bare):
+                continue
+            if bare.casefold() not in longer.casefold():
+                continue
+            if not _contains(target, longer):
+                continue
+            if longer not in upgraded:
+                upgraded.append(longer)
+    return upgraded
+
+
+def exception_index(record, *, pairs=None, known_forms=()) -> dict[int, set[str]]:
+    """Case-folded protected forms keyed by segment, built once per scan.
+
+    New ``forms`` records are trusted.  Legacy ``variants`` are upgraded only
+    from the current target via known longer forms; otherwise they are dropped
+    so a stale bare-variant exception cannot hide a new conflict (#522).
+    """
+    output: dict[int, set[str]] = {}
+    for item in normalize(record.get("segment_exceptions"), defer_legacy=True):
+        segment = item["segment_id"]
+        forms = list(item.get("forms") or [])
+        if item.get("legacy"):
+            forms = _upgrade_legacy(segment, forms, pairs, known_forms)
+        if not forms:
+            continue
+        output[segment] = {value.casefold() for value in forms}
+    return output
 
 
 def spans(text: str, forms) -> list[tuple[int, int]]:
