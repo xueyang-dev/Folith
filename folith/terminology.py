@@ -277,11 +277,17 @@ def _match_form(form: str, text: str,
 
 
 def _search_form(form: str, text: str,
-                 matcher: Optional['CompiledGlossary']) -> Optional[str]:
+                 matcher: Optional['CompiledGlossary'], *,
+                 exact_case: bool = False) -> Optional[str]:
     if not form or not text:
         return None
     if _CJK_RE.search(form):
         return form if form in text else None
+    if exact_case:
+        for match in _term_pattern(form).finditer(text):
+            if match.group(0) == form:
+                return match.group(0)
+        return None
     if matcher is not None:
         pattern = matcher.patterns.get(form)
         if pattern is None:
@@ -298,6 +304,92 @@ def entry_matches(entry: Mapping[str, Any], text: str,
         return False
     return any(_match_form(source, text, matcher)
                for source in matching_source_forms(entry))
+
+
+# ---------------- 作品名级术语（书名号译法）与大小写精确匹配 ----------------
+# 译名带书名号（《》/〈〉/『』）的词条按作品名对待。这类词条常与普通名词同形
+# （刊物名 ``Poetry`` 与普通词 ``poetry``），大小写折叠匹配会把作品名译法强加
+# 给同形普通词，产生大量 actionable/blocking 误报并触发自动修订。故作品名级
+# 词条的原文命中要求大小写精确；普通词条保持历史的大小写不敏感语义。
+_WORK_TITLE_TARGET_RE = re.compile(r"[《》〈〉『』]")
+
+
+def is_work_title_entry(entry: Mapping[str, Any]) -> bool:
+    """译名是否被书名号包裹（作品名级术语）。"""
+    preferred = str(entry.get("preferred") or entry.get("target") or "").strip()
+    return bool(preferred and _WORK_TITLE_TARGET_RE.search(preferred))
+
+
+def _form_case_usage(form: str, text: str) -> Tuple[bool, bool]:
+    """返回 ``(任意大小写命中, 原样大小写命中)``。"""
+    has_any = False
+    for match in _term_pattern(form).finditer(text):
+        has_any = True
+        if match.group(0) == form:
+            return True, True
+    return has_any, False
+
+
+def _exact_case_form_hit(form: str, text: str) -> bool:
+    if not form or not text:
+        return False
+    if _CJK_RE.search(form):
+        return form in text
+    return _form_case_usage(form, text)[1]
+
+
+def entry_source_hit(entry: Mapping[str, Any], text: str,
+                     matcher: Optional['CompiledGlossary'] = None) -> bool:
+    """术语原文是否命中文本；作品名级词条要求大小写精确。"""
+    if not text:
+        return False
+    if is_work_title_entry(entry):
+        return any(_exact_case_form_hit(form, text)
+                   for form in matching_source_forms(entry))
+    return entry_matches(entry, text, matcher)
+
+
+def has_ordinary_case_usage(entry: Mapping[str, Any],
+                            paragraphs: Sequence[str]) -> bool:
+    """正文是否出现了术语的非原样大小写用法（专名与普通名词同形）。
+
+    例如词条 ``Poetry`` 在正文里既有刊物名 ``Poetry`` 又有普通词 ``poetry``：
+    某个命中段只有小写用法时返回 True。冠词开头的词形（``the Strip``）不参与
+    判断，避免句首 ``The Strip`` 被误当成普通用法；仅对有大小写区分的拉丁
+    词形生效，CJK 与全小写词条返回 False。
+    """
+    forms = [form for form in matching_source_forms(entry)
+             if not _CJK_RE.search(form)
+             and not _ARTICLE_PREFIX_RE.match(form)
+             and any(ch.isupper() for ch in form)]
+    if not forms:
+        return False
+    for text in paragraphs or []:
+        text = str(text or "")
+        if not text:
+            continue
+        for form in forms:
+            has_any, has_exact = _form_case_usage(form, text)
+            if has_any and not has_exact:
+                return True
+    return False
+
+
+def has_proper_noun_evidence(entry: Mapping[str, Any]) -> bool:
+    """源词是否具备专名证据：CJK、含大写字母，或多词短语。
+
+    单词全小写的普通名词（``city`` / ``poetry``）没有专名证据，自动冻结这类
+    词条会把普通用法误锁成术语，因此一律留给人工确认。
+    """
+    source = str(entry.get("source") or "").strip()
+    if not source:
+        return False
+    if _CJK_RE.search(source):
+        return True
+    tokens = [token for token in _FUNCTION_WORD_SPLIT_RE.split(source) if token]
+    if len(tokens) >= 2:
+        return True
+    return any(ch.isupper() for ch in source)
 
 
 # ---------------- 已编译术语视图（Performance Phase 8）----------------
@@ -1361,11 +1453,12 @@ def _find_leaked_source_form(
     """
     if not tgt or not preferred:
         return None
-    if entry_matches(entry, preferred, matcher):
+    if entry_source_hit(entry, preferred, matcher):
         return None
+    exact_case = is_work_title_entry(entry)
     forms = sorted(matching_source_forms(entry), key=len, reverse=True)
     for form in forms:
-        found = _search_form(form, tgt, matcher)
+        found = _search_form(form, tgt, matcher, exact_case=exact_case)
         if found:
             return found
     return None
@@ -1423,7 +1516,9 @@ def check_glossary_compliance(
                 })
         else:
             preferred = e.get("preferred") or e.get("target")
-            source_hit = entry_matches(e, src, matcher)
+            # 作品名级词条（书名号译名）按大小写精确匹配，避免把同形普通词
+            # 当成作品名报违规（见 is_work_title_entry）。
+            source_hit = entry_source_hit(e, src, matcher)
             if source_hit and preferred \
                     and not matcher.matches(preferred, tgt):
                 leaked_form = _find_leaked_source_form(e, tgt, preferred, matcher)
@@ -1509,7 +1604,7 @@ def detect_glossary_conflicts(
         usages: Dict[str, List[int]] = {}
         for i, p in enumerate(pairs):
             src, tgt = (p.get("source") or ""), (p.get("target") or "")
-            if not entry_matches(e, src, matcher):
+            if not entry_source_hit(e, src, matcher):
                 continue
             if want_section is not None:
                 sec_id = None

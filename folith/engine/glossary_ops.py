@@ -674,7 +674,10 @@ def auto_freeze_core_glossary(
     2. 任务尚未冻结、未绕过冻结、未完成翻译且尚无已译段落（防老任务重开被虚假冻结）；
     3. 当前工作术语表中不存在人工/用户锁定词条（已有用户锁定词条时保持 ``glossary_frozen`` 原样）；
     4. 存在满足门槛的 ``provisional`` 自动翻译术语：单一明确译名（无 ``/`` 歧义、不与原文同形、
-       非同源歧义）、在 ``paras`` 中按词形变体命中段数 ``>= min_occurrences``（默认 3）。
+       非同源歧义）、具备专名证据（CJK、含大写字母或多词短语，排除小写普通名词）、
+       正文中没有小写/非原样大小写的同名用法（专名与普通词同形时留给人工）、
+       译名不带书名号（作品名级术语不自动冻结），
+       且按词形变体在 ``paras`` 中命中段数 ``>= min_occurrences``（默认 3）。
     """
     from folith import terminology as _terminology
 
@@ -712,15 +715,26 @@ def auto_freeze_core_glossary(
         preferred = str(e.get("preferred") or e.get("target") or "").strip()
         if not source or not preferred:
             continue
+        # 作品名级译名（书名号包裹）不自动冻结：刊物名/书名与普通词同形时，
+        # 冻结会把作品名译法强加给普通用法（PR #851 返修回归）。
+        if _terminology.is_work_title_entry(e):
+            continue
         if "/" in preferred or "／" in preferred:
             continue
         if source.casefold() == preferred.casefold():
             continue
         if source.casefold() in ambiguous_sources:
             continue
+        # 专名证据：小写普通名词（city/poetry 之类）不自动冻结，留给人工确认。
+        if not _terminology.has_proper_noun_evidence(e):
+            continue
         forms = set(_terminology.matching_source_forms(e))
         occ = [idx for idx, hits in enumerate(seg_hits) if hits & forms]
         if len(occ) < threshold:
+            continue
+        # 专名与普通词同形：正文出现非原样大小写用法时不自动冻结。
+        # 只需检查已命中段（大小写不敏感的命中是必要条件）。
+        if _terminology.has_ordinary_case_usage(e, [paras[i] for i in occ]):
             continue
         e["status"] = "locked"
         e["preferred"] = preferred

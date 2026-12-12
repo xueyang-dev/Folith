@@ -317,6 +317,162 @@ def test_auto_freeze_respects_strict_mode_legacy_pairs_and_user_locked_entries(j
     assert short_working[0]["status"] == "provisional"
 
 
+def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_env):
+    """返修回归（PR #851）：书名号译法与普通名词同形用法不得被自动冻结。
+
+    真实任务回放里 ``Poetry -> 《诗歌》``（刊物名）被自动冻结，随后 46 段普通
+    ``poetry`` 被报成术语违规并触发自动修订。这里固定三条护栏：
+    - 译名带书名号的词条不自动冻结；
+    - 源词的小写形态也在正文出现（专名/普通词同形）时不自动冻结；
+    - 单词小写普通名词（无专名证据）不自动冻结。
+    真正的高频专名仍需照常冻结，不能因噎废食。
+    """
+    paras = [
+        "Poetry Quarterly published three essays that spring.",
+        "She wrote poetry every morning before dawn.",
+        "The poetry of the city felt heavy in winter.",
+        "Citizen was reviewed in the same issue of Poetry.",
+        "Every citizen paid the tax without complaint.",
+        "The city council met to discuss poetry and citizenship.",
+        "Citizen readers wrote letters about the city.",
+        "The iGhetti gathered near the old harbor.",
+        "iGhetti's boats returned before the storm.",
+        "Every iGhetti child learned the harbor songs.",
+    ]
+    state = core.new_job_state("work-title-collision.docx")
+    state["paras"] = paras
+    state["auto_term_entries"] = [
+        models.normalize_glossary_entry({
+            "source": "Poetry", "target": "《诗歌》", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+        models.normalize_glossary_entry({
+            "source": "Citizen", "target": "《公民》", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+        models.normalize_glossary_entry({
+            "source": "city", "target": "城市", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+        models.normalize_glossary_entry({
+            "source": "iGhetti", "target": "伊盖蒂人", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+    ]
+
+    working = glossary_ops.prepare_working_glossary(
+        "work-title-collision-job", state, [], strict_terminology_governance=False)
+    by_source = {e["source"]: e for e in working}
+
+    # 书名号译法：即使命中频次很高也不自动冻结，留给人工确认。
+    assert by_source["Poetry"]["status"] == "provisional"
+    assert "origin" not in by_source["Poetry"]
+    assert by_source["Citizen"]["status"] == "provisional"
+    assert "origin" not in by_source["Citizen"]
+    # 单词小写普通名词：没有专名证据，不自动冻结。
+    assert by_source["city"]["status"] == "provisional"
+    assert "origin" not in by_source["city"]
+    # 真正的高频专名照常晋升。
+    assert by_source["iGhetti"]["status"] == "locked"
+    assert by_source["iGhetti"].get("origin") == "auto_frozen"
+
+    frozen = state.get("glossary_frozen")
+    assert frozen is not None
+    frozen_locked = {e["source"] for e in frozen["entries"] if e["status"] == "locked"}
+    assert frozen_locked == {"iGhetti"}
+
+    # 用冻结后的术语表逐段检查：普通 poetry/citizen/city 段不得产生任何 finding。
+    findings = []
+    for index, para in enumerate(paras):
+        target = "伊盖蒂人。" if index >= 7 else "占位译文。"
+        findings.extend(terminology.check_glossary_compliance(
+            para, target, frozen["entries"], segment_id=index,
+            target_lang="简体中文"))
+    assert findings == []
+    # 未自动冻结的三个词条仍可用，但只是 provisional（不参与合规拦截）。
+    assert all(by_source[src]["status"] == "provisional"
+               for src in ("Poetry", "Citizen", "city"))
+
+
+def test_work_title_entries_match_source_case_exactly(job_env):
+    """返修回归（PR #851）：书名号译法按大小写精确匹配，普通小写用法不得报违规。"""
+    glossary = [
+        _entry("Poetry", "《诗歌》"),
+        _entry("Citizen", "《公民》"),
+    ]
+
+    # 普通小写用法：不是专名，完全不该产生术语 finding。
+    for index, (src, tgt) in enumerate([
+        ("She wrote poetry every morning before dawn.", "她每天清晨写诗。"),
+        ("Every citizen paid the tax without complaint.", "每个公民都毫无怨言地交了税。"),
+        ("The poetry of the city felt heavy in winter.", "这座城市的诗意在冬天显得沉重。"),
+    ]):
+        findings = terminology.check_glossary_compliance(
+            src, tgt, glossary, segment_id=index, target_lang="简体中文")
+        assert findings == [], (src, findings)
+
+    # 精确大小写的作品名：仍是锁定术语，未用首选译名要报 actionable。
+    miss = terminology.check_glossary_compliance(
+        "Poetry Quarterly published three essays that spring.",
+        "诗歌季刊那年春天发表了三篇文章。",
+        glossary, segment_id=10, target_lang="简体中文")
+    assert len(miss) == 1
+    assert miss[0]["severity"] == "actionable"
+    assert miss[0].get("kind") != "glossary_source_leak"
+    assert miss[0]["source_span"] == "Poetry"
+
+    # 精确大小写的作品名残留原文：仍是 blocking glossary_source_leak。
+    leak = terminology.check_glossary_compliance(
+        "Poetry Quarterly published three essays that spring.",
+        "Poetry 季刊那年春天发表了三篇文章。",
+        glossary, segment_id=11, target_lang="简体中文")
+    assert len(leak) == 1
+    assert leak[0]["severity"] == "blocking"
+    assert leak[0]["kind"] == "glossary_source_leak"
+    assert leak[0]["target_span"] == "Poetry"
+
+    # 小写普通用法的译文残留 "poetry" 不应被当成作品名残留。
+    ordinary_leak = terminology.check_glossary_compliance(
+        "She wrote poetry every morning before dawn.",
+        "她每天清晨写 poetry。",
+        glossary, segment_id=12, target_lang="简体中文")
+    assert ordinary_leak == []
+
+    # 跨段冲突扫描同样按大小写精确匹配：只有作品名段参与，普通小写段不参与。
+    conflicts = terminology.detect_glossary_conflicts(
+        [
+            {"source": "Poetry Quarterly published three essays.",
+             "target": "诗歌季刊发表了三篇文章。"},
+            {"source": "She wrote poetry every morning.",
+             "target": "她每天清晨写诗。"},
+        ],
+        glossary,
+    )
+    assert conflicts == []
+
+
+def test_auto_freeze_tolerates_sentence_start_article_capitalization(job_env):
+    """返修回归（PR #851）：句首冠词大写（The Strip）不算「小写普通用法」，照常冻结。"""
+    paras = [
+        "The Strip was quiet at dawn.",
+        "At noon, the Strip filled with vendors.",
+        "By dusk the Strip emptied again.",
+    ]
+    state = core.new_job_state("article-case.docx")
+    state["paras"] = paras
+    state["auto_term_entries"] = [
+        models.normalize_glossary_entry({
+            "source": "the Strip", "target": "长廊", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+    ]
+    working = glossary_ops.prepare_working_glossary(
+        "article-case-job", state, [], strict_terminology_governance=False)
+    assert working[0]["status"] == "locked"
+    assert working[0].get("origin") == "auto_frozen"
+    assert working[0]["occurrences"] == [0, 1, 2]
+
+
 def test_run_job_pipeline_auto_freezes_and_binds_delivery_manifest(job_env, monkeypatch):
     paras = [
         "The iGhetti built stone towers along the ridge.",
