@@ -1,6 +1,7 @@
 """#829: export planning is build-free; the worker builds once and is guarded."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -433,3 +434,89 @@ def test_part_write_failure_cleans_temp_files(job, monkeypatch):
     with pytest.raises(adapter.AdapterError):
         adapter.export_current_assets(job_id, dest, None, plan=plan)
     assert not dest.exists() or not any(dest.iterdir())
+
+def test_part_cleanup_failure_is_reported(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    plan = adapter.export_plan(job_id, dest, None)
+    real_replace = os.replace
+
+    def fail_second(source, target):
+        if (Path(target).name == "book_bilingual.docx"
+                and str(source).endswith(".part")):
+            raise OSError("target is locked")
+        return real_replace(source, target)
+
+    real_unlink = Path.unlink
+
+    def fail_part_unlink(self, *args, **kwargs):
+        if self.suffix == ".part":
+            raise OSError("part locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(export_flow.os, "replace", fail_second)
+    monkeypatch.setattr(Path, "unlink", fail_part_unlink)
+    with pytest.raises(adapter.AdapterError) as error:
+        adapter.export_current_assets(job_id, dest, None, plan=plan)
+    message = str(error.value)
+    assert ".part" in message and "手动删除" in message
+
+
+def test_backup_temp_cleanup_failure_is_reported(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    dest.mkdir()
+    target = dest / "book_translation.docx"
+    target.write_bytes(b"original")
+    plan = adapter.export_plan(job_id, dest, None)
+    real_replace = os.replace
+
+    def fail_backup_move(source, target):
+        if Path(target).suffix == ".bak":
+            raise OSError("backup locked")
+        return real_replace(source, target)
+
+    real_unlink = Path.unlink
+
+    def fail_bak_unlink(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            raise OSError("bak locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(export_flow.os, "replace", fail_backup_move)
+    monkeypatch.setattr(Path, "unlink", fail_bak_unlink)
+    with pytest.raises(adapter.AdapterError) as error:
+        adapter.export_current_assets(job_id, dest, None, overwrite=True, plan=plan)
+    message = str(error.value)
+    assert ".bak" in message and "手动删除" in message
+
+
+def test_success_with_bak_cleanup_failure_returns_warning(job, monkeypatch):
+    job_id, _state, tmp = job
+    _fake_build(monkeypatch)
+    dest = tmp / "dest"
+    dest.mkdir()
+    (dest / "book_translation.docx").write_bytes(b"original")
+    plan = adapter.export_plan(job_id, dest, None)
+    real_unlink = Path.unlink
+
+    def fail_bak_unlink(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            raise OSError("bak locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_bak_unlink)
+    written = adapter.export_current_assets(
+        job_id, dest, None, overwrite=True, plan=plan)
+    assert written
+    assert written.leftovers
+    assert all(path.endswith(".bak") for path in written.leftovers)
+
+def test_cleanup_warning_is_translated_in_all_seven_locales():
+    key = "导出完成，但临时文件未能清理：{v0}。请手动删除这些文件。"
+    for code in ("ar", "de", "en", "es", "fr", "ru", "zh-CN"):
+        path = ROOT / "folith" / "resources" / "locales" / f"qt-{code}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert key in data and data[key], code

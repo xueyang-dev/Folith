@@ -927,6 +927,7 @@
   "导出全部数据…": "Export All Data…",
   "导出双语文件并写入译文…": "Export bilingual file with translations…",
   "导出失败：{v0}": "Export failed: {v0}",
+  "导出完成，但临时文件未能清理：{v0}。请手动删除这些文件。": "Export finished, but temporary files could not be cleaned up: {v0}. Please delete them manually.",
   "导出当前译文副本…": "Export a copy of the current translation…",
   "导出报告": "Export report",
   "导出报告…": "Export report…",

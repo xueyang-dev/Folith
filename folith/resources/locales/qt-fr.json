@@ -928,6 +928,7 @@
   "导出全部数据…": "Exporter toutes les données…",
   "导出双语文件并写入译文…": "Exporter le fichier bilingue avec les traductions…",
   "导出失败：{v0}": "Échec de l'exportation : {v0}",
+  "导出完成，但临时文件未能清理：{v0}。请手动删除这些文件。": "L’export est terminé, mais des fichiers temporaires n’ont pas pu être supprimés : {v0}. Veuillez les supprimer manuellement.",
   "导出当前译文副本…": "Exporter une copie de la traduction actuelle…",
   "导出报告": "Exporter le rapport",
   "导出报告…": "Exporter le rapport…",

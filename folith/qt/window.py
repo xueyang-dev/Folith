@@ -39,6 +39,7 @@ from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
 from . import i18n, platform_ui, preferences, update_check
+from .export_notice import export_notice
 from . import xliff_io, reveal_path
 from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
@@ -4013,8 +4014,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             i18n.tr('导出'), i18n.tr('正在导出当前译文…'),
             adapter.export_current_assets, job_id, target, self.config,
             overwrite=overwrite, plan=self._pending_export_plan,
-            on_done=lambda written: self._notice(
-                i18n.tr('已导出 {v0} 个文件到 {v1}（未冻结交付，仅供查看）。', v0=len(written), v1=target)))
+            on_done=lambda written: self._notice(**export_notice(written, target)))
 
     def _choose_directory(self, title: str) -> str:
         """Native directory panel; scripted runs have no panel to show."""

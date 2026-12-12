@@ -23,6 +23,14 @@ class ExportError(RuntimeError):
     """A user-facing export refusal (adapter converts it to AdapterError)."""
 
 
+class WrittenFiles(list):
+    """Written paths plus temporary files that could not be cleaned up."""
+
+    def __init__(self, paths=()):
+        super().__init__(paths)
+        self.leftovers: List[str] = []
+
+
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 
@@ -249,11 +257,12 @@ def _recovery_message(failures: Sequence[tuple[Path, Optional[Path], OSError]]) 
     return "；".join(details)
 
 
-def _remove_temp(path: Path) -> None:
+def _remove_temp(path: Path) -> Optional[str]:
     try:
         path.unlink(missing_ok=True)
+        return None
     except OSError:
-        pass
+        return str(path)
 
 
 def _write_all_atomically(
@@ -274,16 +283,23 @@ def _write_all_atomically(
     staged: List[tuple[Path, Path]] = []
     backups: List[tuple[Path, Optional[Path]]] = []
     written: List[Path] = []
+    cleanup_leftovers: List[str] = []
 
     def fail(message: str, cause: Optional[BaseException] = None) -> None:
         failures = _rollback(backups)
+        leftovers = list(cleanup_leftovers)
         for tmp, _target in staged:
-            _remove_temp(tmp)
+            problem = _remove_temp(tmp)
+            if problem:
+                leftovers.append(problem)
+        parts = [message]
         if failures:
-            raise ExportError(
-                f"{message}；自动恢复原文件失败：{_recovery_message(failures)}"
-            ) from cause
-        raise ExportError(message) from cause
+            parts.append("自动恢复原文件失败：" + _recovery_message(failures))
+        if leftovers:
+            parts.append(
+                "临时文件未能清理：" + "、".join(leftovers)
+                + "。请手动删除这些文件。")
+        raise ExportError("；".join(parts)) from cause
 
     try:
         for name, data in planned:
@@ -306,7 +322,9 @@ def _write_all_atomically(
                 try:
                     os.replace(target, backup_name)
                 except OSError:
-                    _remove_temp(Path(backup_name))
+                    problem = _remove_temp(Path(backup_name))
+                    if problem:
+                        cleanup_leftovers.append(problem)
                     raise
                 backups.append((target, Path(backup_name)))
             else:
@@ -324,22 +342,21 @@ def _write_all_atomically(
         fail(f"无法写入导出文件：{exc}", exc)
         raise  # unreachable; fail always raises
 
-    # Success: drop backups.  A leftover backup is reported, never silent.
-    cleanup_failures = []
+    # Success: drop backups.  Any leftover is returned as a user-visible warning.
+    leftovers = list(cleanup_leftovers)
     for _target, backup in backups:
         if backup is not None and backup.exists():
             try:
                 backup.unlink()
             except OSError:
-                cleanup_failures.append(backup)
+                leftovers.append(str(backup))
     for tmp, _target in staged:
-        _remove_temp(tmp)
-    if cleanup_failures:
-        raise ExportError(
-            "导出已写入，但临时备份未能清理："
-            + "、".join(str(path) for path in cleanup_failures)
-            + "。请手动删除这些 .bak 文件。")
-    return written
+        problem = _remove_temp(tmp)
+        if problem:
+            leftovers.append(problem)
+    result = WrittenFiles(written)
+    result.leftovers = leftovers
+    return result
 
 
 def export_current_assets(

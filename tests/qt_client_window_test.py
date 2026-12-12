@@ -5234,3 +5234,35 @@ def test_the_large_grid_overlay_is_painted_before_the_apply(client, monkeypatch)
     window.refresh_workbench(force=True)
     assert events == ["paint", "apply", "dismiss"], events
     assert not overlay.isVisible()
+
+def test_export_leftover_warning_is_visible(client, tmp_path, monkeypatch):
+    adapter = client["adapter"]
+    core = client["core"]
+    window = client["window"]
+    app = client["app"]
+    from folith.export_flow import WrittenFiles
+
+    source = tmp_path / "warn.docx"
+    source.write_bytes(_make_docx(["一段。"]))
+    job_id = adapter.import_documents(
+        [source], adapter.EngineConfig(target_lang="简体中文"))[0].job_id
+    state = core.load_job_state(job_id) or {}
+    state.update(p1_done=True, p2_done=True, paras=["一段。"],
+                 pairs=[{"source": "一段。", "target": "A paragraph."}])
+    core.save_job_state(job_id, state)
+    open_job_and_wait(window, job_id)
+    target = tmp_path / "exported"
+    target.mkdir()
+    monkeypatch.setattr(window, "_choose_directory", lambda *_a, **_k: str(target))
+    monkeypatch.setattr(window, "_confirm_overwrite", lambda *_a, **_k: False)
+    window._pending_export_plan = {}
+
+    def fake_export(*_args, **_kwargs):
+        written = WrittenFiles([target / "book_translation.docx"])
+        written.leftovers = [".book_translation.docx.part"]
+        return written
+
+    monkeypatch.setattr(adapter, "export_current_assets", fake_export)
+    window.export_copy()
+    assert _pump(app, 30, lambda: "临时文件未能清理" in (window._last_notice or ""))
+    assert ".book_translation.docx.part" in window._last_notice
