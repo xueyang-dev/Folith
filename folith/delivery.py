@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import translation_target, workflow_errors
+from . import repair as _repair, translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
@@ -899,9 +899,13 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
         repaired = core.repair_batch([source], [target], fixable, glossary_text,
                                      style_rules, target_lang, provider,
                                      api_key, model)
-        if repaired and repaired[0].strip() \
-                and not core.is_incomplete_translation(source, repaired[0]):
-            target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
+        if repaired and repaired[0].strip():
+            candidate = core.clean_xml_chars(repaired[0]).replace("\n", " ")
+            guard = _repair.repair_candidate_guard(
+                source, target, candidate, target_lang=target_lang,
+                is_incomplete=core.is_incomplete_translation)
+            if guard["accepted"]:
+                target = candidate
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links, document_profile=document_profile)
