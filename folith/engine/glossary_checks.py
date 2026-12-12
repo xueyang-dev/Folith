@@ -812,7 +812,8 @@ def glossary_to_terms(glossary):
 
 
 def check_glossary_compliance(src, tgt, glossary, segment_id=None,
-                              section_profile=None, entries=None, matcher=None):
+                              section_profile=None, entries=None, matcher=None,
+                              target_lang=""):
     """锁定术语的确定性合规检查（委托 folith.terminology：entry_id/segment_id 级）。
 
     `entries` / `matcher` 可选（Phase 8 §9）：批次内术语表不变时，调用方预派生一次
@@ -820,7 +821,8 @@ def check_glossary_compliance(src, tgt, glossary, segment_id=None,
     """
     from folith.terminology import check_glossary_compliance as _qa
     return _qa(src, tgt, glossary, segment_id=segment_id,
-               section_profile=section_profile, entries=entries, matcher=matcher)
+               section_profile=section_profile, entries=entries, matcher=matcher,
+               target_lang=target_lang)
 
 
 def extract_preserved_tokens(text):

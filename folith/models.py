@@ -285,6 +285,7 @@ class GlossaryEntry(TypedDict, total=False):
     confidence: float
     occurrences: List[int]
     evidence: List[TermEvidence]
+    origin: str
 
 
 def entry_id(source: str, target: str, behavior: str) -> str:
@@ -351,6 +352,9 @@ def normalize_glossary_entry(raw: Any) -> Optional[GlossaryEntry]:
     aliases = [value for value in clean_str_list(raw.get('source_aliases')) if value != source]
     if aliases:
         result['source_aliases'] = list(dict.fromkeys(aliases))
+    origin = clean_str(raw.get("origin"))
+    if origin:
+        result["origin"] = origin
     return result
 
 
