@@ -768,6 +768,12 @@ def test_the_panel_never_scrolls_sideways_at_the_narrowest_window(data_env, qt_a
         assert all(button.width() >= button.minimumWidth() for button in buttons)
         assert all(button.height() >= button.sizeHint().height() for button in buttons), \
             "模式选项被压扁了（说明 sizeHint 没跟上内部布局）"
+        # 模拟任务切换后清空预估，再收到异步结果，不能等下一帧才能显示完整。
+        panel.mode_selector.set_estimates({})
+        panel.mode_selector.set_estimates({
+            key: ("1,994 token", "不到 1 分钟", "约 4 次调用")
+            for key in panel.mode_selector.options()})
+        assert all(button.height() >= button.sizeHint().height() for button in buttons)
     finally:
         scroll.close()
 

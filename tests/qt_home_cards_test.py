@@ -25,7 +25,7 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from folith.qt import adapter, style, views  # noqa: E402
@@ -454,3 +454,46 @@ def test_multi_project_library_places_the_second_group_where_it_is_drawn(app):
         assert not missing, f"第二组视口内的卡片没有物化：{missing}"
     finally:
         home.deleteLater()
+
+
+def test_complete_translation_does_not_imply_delivery(home, app):
+    row = _job("pending", "pending.docx", status="待审校")
+    row.progress_percent = 100
+    home.set_rows([row])
+    assert home.continue_stage.text() == "待审校"
+    assert home.continue_button.text() == "打开任务"
+
+
+def test_small_projects_share_a_row_when_space_permits(home, app):
+    home.set_rows(ROWS[:3])
+    home.show()
+    app.processEvents()
+    first, second = (home._cards[key].mapTo(home.card_page, QPoint(0, 0))
+                     for key in ("j1", "j2"))
+    assert first.y() == second.y() and first.x() != second.x()
+    home.resize(900, 700)
+    app.processEvents()
+    assert home._cards["j1"].mapTo(home.card_page, QPoint()).y() != (
+        home._cards["j2"].mapTo(home.card_page, QPoint()).y())
+    home.close()
+
+
+def test_cover_grid_aligns_paper_and_import_with_mixed_progress(home, app):
+    rows = [_job("a", "a.docx", "p1"), _job("b", "b.docx", "p2"),
+            _job("c", "c.docx", "p2")]
+    rows[0].progress_percent = rows[1].progress_percent = 100
+    home.set_rows(rows)
+    home.show()
+    for width in (1440, 1280):
+        home.resize(width, 900)
+        app.processEvents()
+        cards = list(home._cards.values())
+        assert any(c.progress is None for c in cards) and any(c.progress for c in cards)
+        tiles = [c.paper for c in cards] + [home.drop_tile]
+        assert len({tile.mapTo(home.card_page, QPoint()).y() for tile in tiles}) == 1
+        assert all(tile.size() == tiles[0].size() for tile in tiles)
+        assert len({c.title.mapTo(home.card_page, QPoint()).y() for c in cards}) == 1
+        for heading in home.card_page.findChildren(views.QLabel, "groupHeading"):
+            assert heading.text() == heading.fullText()
+            assert heading.width() <= heading.fontMetrics().horizontalAdvance(heading.text()) + 4
+    home.close()

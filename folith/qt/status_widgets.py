@@ -9,6 +9,40 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
 from . import (components, i18n, icons, motion,
                style as style_module, theme as theme_module)
 
+
+def stage_line(row, percent: int | None) -> str:
+    """翻译进度不能推断交付资格。翻译完成后沿用任务卡的实际状态。"""
+    from html import escape
+
+    tokens = theme_module.tokens(style_module.current_theme())
+    ok, accent, muted = tokens["success"], tokens["accent"], tokens["text-muted"]
+    runtime = getattr(row, "runtime", None) or {}
+    done_n, total_n = runtime.get("progress_completed"), runtime.get("progress_total")
+    labels = [i18n.tr(name) for name in ("准备", "翻译", "审校", "交付")]
+    if getattr(row, "snapshot_version", None):
+        states = ["done", "done", "done", "done"]
+    elif percent is None or (percent == 0 and not row.active and not done_n):
+        states = ["current", "todo", "todo", "todo"]
+    elif percent >= 100:
+        status = i18n.tr_dynamic(row.status_label) or i18n.tr("已翻译")
+        return escape(status)
+    else:
+        states = ["done", "current", "todo", "todo"]
+    if states[1] == "current" and total_n:
+        labels[1] = f"{labels[1]} {int(done_n or 0)}/{int(total_n)}"
+    elif states[1] == "current" and percent is not None:
+        labels[1] = f"{labels[1]} {percent}%"
+    spans = []
+    for label, state in zip(labels, states):
+        if state == "done":
+            spans.append(f"<span style='color:{ok}'>✓ {label}</span>")
+        elif state == "current":
+            spans.append(f"<span style='color:{accent}'><b>{label}</b></span>")
+        else:
+            spans.append(f"<span style='color:{muted}'>{label}</span>")
+    return f" <span style='color:{muted}'>—</span> ".join(spans)
+
+
 class ClickableLabel(QLabel):
     """一行可点的文字（悬停有下划线与手型光标；回车 / 空格也能触发）。"""
 
@@ -258,7 +292,7 @@ class CheckStatusButton(QToolButton):
             style_module.repolish(self)
             if tone:
                 self._motion.nod("check-tone", self)
-        self.badge.setText(str(count) if count else "")
+        self.badge.setText("99+" if count > 99 else str(count) if count else "")
         self.badge.setVisible(bool(count))
         self.badge.adjustSize()
         self.badge.move(0 if self.layoutDirection() == Qt.LayoutDirection.RightToLeft
