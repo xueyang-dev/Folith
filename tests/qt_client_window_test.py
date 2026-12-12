@@ -5185,3 +5185,46 @@ def test_the_large_grid_overlay_is_painted_before_the_apply(client, monkeypatch)
     window.refresh_workbench(force=True)
     assert events == ["paint", "apply", "dismiss"], events
     assert not overlay.isVisible()
+
+
+def test_closing_the_window_flushes_a_queued_note(client, monkeypatch):
+    """#820 r2: the last queued note must reach disk before the window closes."""
+    import threading
+
+    from folith.qt import note_save, note_store
+
+    core = client["core"]
+    window = client["window"]
+    app = client["app"]
+    job_id = "note-close-job"
+    state = core.new_job_state("note-close.docx")
+    state.update({
+        "paras": ["Source one.", "Source two."],
+        "pairs": [
+            {"source": "Source one.", "target": "译文一。", "segment_uid": "n0"},
+            {"source": "Source two.", "target": "译文二。", "segment_uid": "n1"},
+        ],
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+    })
+    core.save_job_state(job_id, state)
+    open_job_and_wait(window, job_id)
+    workbench = window.workbench
+    uid = workbench._all_rows[0].segment_uid
+    started = threading.Event()
+    release = threading.Event()
+    real_write = note_save.write_note
+
+    def slow_write(job, segment_uid, text):
+        started.set()
+        assert release.wait(5), "test never released the note writer"
+        return real_write(job, segment_uid, text)
+
+    monkeypatch.setattr(note_save, "write_note", slow_write)
+    workbench._note_saver.save(job_id, uid, "关窗前第一条")
+    assert started.wait(2)
+    workbench._note_saver.save(job_id, uid, "关窗前最后一条")
+    QTimer.singleShot(50, release.set)
+    window.close()
+    app.processEvents()
+    assert window._closing_accepted or not window.isVisible()
+    assert note_store.read_notes(job_id)[uid]["text"] == "关窗前最后一条"

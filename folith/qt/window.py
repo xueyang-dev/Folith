@@ -38,7 +38,7 @@ from folith.application.task_setup import CLIENT_DELIVERY_DEFAULT_KEYS
 from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
-from . import i18n, platform_ui, preferences, update_check
+from . import i18n, note_save, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
 from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
@@ -4715,8 +4715,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._exit_in_progress = False
         # #363 B-2：这个 drain 是**有界**的，返回值必须检查。旧代码丢弃返回值，
         # 把等待转交给窗口析构时的 ~QThreadPool，于是总阻塞 = 3 s + 任务剩余时间
-        # （6 s 任务实测 3.008 + 3.000 = 6.008 s）。超时后放弃等待：后台任务照常
-        # 跑完，但任何生存的池都不再由 GUI 线程（或解释器退出时的主线程）join。
+        # （6 s 任务实测 3.008 + 3.000 = 6.008 s）；超时后放弃等待，避免主线程 join。
+        if not note_save.drain_before_exit(self, _EXIT_DRAIN_MS, forced=forced): return
         if not self.runner.wait_for_done(_EXIT_DRAIN_MS):
             self._log("exit: background tasks still running; not waiting for them")
         handed_off = TaskRunner.abandon_all()

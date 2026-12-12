@@ -976,3 +976,146 @@ def test_reopening_the_task_shows_the_saved_note(bench, monkeypatch):  # noqa: F
     app.processEvents()
     assert view.note_box.edit.toPlainText() == "重开后仍应在"
     assert uid in view._notes
+
+
+def test_flush_waits_for_the_queued_note_and_writes_the_last_value(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, written = _slow_note(monkeypatch)
+    view._note_saver.save(view.job_id, uid, "第一条")
+    assert started.wait(2)
+    view._note_saver.save(view.job_id, uid, "最后一条")
+    assert view._note_saver.busy
+    QTimer.singleShot(50, release.set)
+    assert view._note_saver.flush(3000) is True
+    assert adapter.segment_notes(view.job_id)[uid]["text"] == "最后一条"
+    assert written[-1] == (uid, "最后一条")
+
+
+def test_flush_reports_a_timeout_instead_of_claiming_success(bench, monkeypatch):  # noqa: F811
+    from folith.qt import adapter
+
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    view._note_saver.save(view.job_id, uid, "第一条")
+    assert started.wait(2)
+    view._note_saver.save(view.job_id, uid, "第二条")
+    assert view._note_saver.flush(50) is False
+    release.set()
+    _wait_note_save(view, app)
+    assert adapter.segment_notes(view.job_id)[uid]["text"] == "第二条"
+
+
+def test_switching_tasks_flushes_the_previous_note_queue(bench, monkeypatch):  # noqa: F811
+    import core
+    from folith.qt import adapter
+
+    view, app = bench
+    old_job = view.job_id
+    uid = view._all_rows[0].segment_uid
+    other = core.new_job_state("other.docx")
+    other.update({
+        "paras": ["Other source."], "pairs": [
+            {"source": "Other source.", "target": "另一段。", "segment_uid": "o0"}],
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文"})
+    core.save_job_state("note-switch-other", other)
+    started, release, _written = _slow_note(monkeypatch)
+    view._note_saver.save(view.job_id, uid, "切任务前第一条")
+    assert started.wait(2)
+    view._note_saver.save(view.job_id, uid, "切任务前最后一条")
+    QTimer.singleShot(50, release.set)
+    view.load("note-switch-other", adapter.EngineConfig(target_lang="简体中文"),
+              other, adapter.segment_rows("note-switch-other", other), [])
+    app.processEvents()
+    assert view.job_id == "note-switch-other"
+    # The old task's file is the one the queue was writing.
+    from folith.qt import note_store
+    assert note_store.read_notes(old_job)[uid]["text"] == "切任务前最后一条"
+    assert note_store.read_notes(view.job_id) == {}
+
+
+def test_exit_flush_timeout_is_reported_not_silently_ignored():
+    from folith.qt import note_save
+
+    class Saver:
+        def flush(self, _timeout):
+            return False
+
+    class View:
+        _note_saver = Saver()
+
+    class Window:
+        workbench = View()
+        _exit_in_progress = True
+        _pending_update = True
+
+        def __init__(self):
+            self.logs, self.notices, self.criticals = [], [], []
+
+        def _log(self, text):
+            self.logs.append(text)
+
+        def _notice(self, text, **_kwargs):
+            self.notices.append(text)
+
+        def _critical(self, title, text):
+            self.criticals.append((title, text))
+
+    window = Window()
+    assert note_save.drain_before_exit(window, 10) is False
+    assert window.criticals and "批注" in window.criticals[0][0]
+    assert window._exit_in_progress is False
+    assert note_save.drain_before_exit(window, 10, forced=True) is True
+    assert window.notices
+
+
+def test_closing_the_view_flushes_the_queued_note(bench, monkeypatch):  # noqa: F811
+    from folith.qt import note_store
+
+    view, app = bench
+    job_id = view.job_id
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch)
+    view._note_saver.save(job_id, uid, "视图关闭前第一条")
+    assert started.wait(2)
+    view._note_saver.save(job_id, uid, "视图关闭前最后一条")
+    QTimer.singleShot(50, release.set)
+    view.close()
+    app.processEvents()
+    assert note_store.read_notes(job_id)[uid]["text"] == "视图关闭前最后一条"
+
+
+def test_flush_reports_a_failed_write_as_not_saved(bench, monkeypatch):  # noqa: F811
+    view, app = bench
+    uid = view._all_rows[0].segment_uid
+    started, release, _written = _slow_note(monkeypatch, fail_first=True)
+    view._note_saver.save(view.job_id, uid, "写失败")
+    assert started.wait(2)
+    QTimer.singleShot(50, release.set)
+    assert view._note_saver.flush(3000) is False
+    assert "批注保存失败" in view.segment_status.text()
+
+
+def test_note_store_writes_through_a_unique_temporary_name(bench, monkeypatch):  # noqa: F811
+    import os
+    from pathlib import Path
+
+    from folith.qt import note_store
+
+    view, _app = bench
+    seen = []
+    real_replace = note_store.os.replace
+
+    def capture(source, target):
+        seen.append(Path(source))
+        return real_replace(source, target)
+
+    monkeypatch.setattr(note_store.os, "replace", capture)
+    note_store.write_note(view.job_id, view._all_rows[0].segment_uid, "临时名")
+    assert len(seen) == 1
+    assert seen[0].name.startswith(".") and seen[0].name.endswith(".tmp")
+    assert str(os.getpid()) in seen[0].name
+    assert not seen[0].exists()

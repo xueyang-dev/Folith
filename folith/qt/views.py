@@ -3963,6 +3963,7 @@ class WorkbenchView(QWidget):
         self.row_delegate.saved.clear()
         if self.job_id and self.job_id != job_id:
             self.flush_draft()
+            self._note_saver.flush()
         # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
         # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
         self._projections_loading = defer_projections
@@ -7660,6 +7661,10 @@ class WorkbenchView(QWidget):
 
     def _notes_loaded_at_state(self, state: dict) -> bool:
         return getattr(self, "_notes_state", None) == self._domain_version("details")
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._note_saver.flush()
+        super().closeEvent(event)
 
     def _save_note(self, text: str) -> None:
         self._note_saver.save(self.job_id, self._loaded_uid, text)
