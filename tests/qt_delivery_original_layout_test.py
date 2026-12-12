@@ -20,7 +20,8 @@ def _manifest(status: str, *, placed: int = 0, slots: int = 0,
         "created_at": "2026-12-12T00:00:00+00:00",
         "snapshot_version": 3,
         "assets": assets,
-        "renderer_notes": ["原排版 PDF：写入 0 段；未定位 2 段。"],
+        "renderer_notes": ([] if status == "complete"
+                           else ["原排版 PDF：写入 0 段；未定位 2 段。"]),
         "original_layout": {
             "status": status, "placed": placed, "slots": slots,
             "unresolved_items": unresolved, "unfinished": 0,
@@ -128,3 +129,140 @@ def test_delivery_notice_is_localized_in_english():
             panel.close()
     finally:
         i18n.set_language("zh-CN")
+
+
+def _snapshot_from_delivery_manifest(tmp_path, delivery_manifest: dict):
+    """Create a real snapshot with the delivery manifest as an asset (#884)."""
+    import json
+
+    import core
+    from folith import snapshots
+
+    state = core.new_job_state("scan.pdf")
+    state.update(
+        p1_done=True, p2_done=True, delivery_status="final",
+        pairs=[{"source": "source", "target": "target"}],
+    )
+    assets = {"delivery_manifest.json": json.dumps(
+        delivery_manifest, ensure_ascii=False).encode("utf-8"),
+        "translation.pdf": b"%PDF-1.4"}
+    if delivery_manifest.get("original_layout", {}).get("deliverable"):
+        assets["original_layout.pdf"] = b"%PDF-1.4 layout"
+    root = tmp_path / "job"
+    snapshots.create_snapshot(
+        root, "job-923", state, assets,
+        {"filename": "scan.pdf", "source_hash": "hash"}, None)
+    latest = snapshots.latest_snapshot(root)
+    assert latest is not None
+    return latest
+
+
+def test_real_empty_snapshot_keeps_the_omission_notice(tmp_path):
+    latest = _snapshot_from_delivery_manifest(tmp_path, {
+        "assets": [{"name": "translation.pdf", "size": 1, "sha256": "a"}],
+        "created_at": "2026-12-12T00:00:00+00:00",
+        "renderer_notes": ["原排版 PDF：写入 0 段；未定位 2 段；缺字形 1 处。"],
+        "skipped_assets": {
+            "original_layout.pdf":
+                "原排版 PDF 没有写入任何译文（写入 0 段；未定位 2 段），"
+                "已不列为交付文件。请改用纯译文 PDF（translation.pdf）或"
+                "双语 DOCX（bilingual.docx）。"},
+        "original_layout": {
+            "status": "empty", "deliverable": False, "placed": 0, "slots": 0,
+            "unresolved_items": 2, "unfinished": 0},
+    })
+    # The snapshot manifest itself must carry the page's persistent fields.
+    assert latest["original_layout"]["status"] == "empty"
+    assert latest["skipped_assets"]["original_layout.pdf"]
+    assert latest["renderer_notes"]
+    model = delivery_panel.build_model(latest)
+    assert model.original_layout_status == "empty"
+    assert "translation.pdf" in model.original_layout_note
+    app = QApplication.instance() or QApplication([])
+    i18n.set_language("zh-CN")
+    panel = _panel(app)
+    try:
+        panel.set_model(model)
+        app.processEvents()
+        assert not panel.original_layout_notice.isHidden()
+        assert "未定位 2" in panel.original_layout_notice.text()
+        # renderer_notes are rendered too, not just stored on the model.
+        assert "缺字形 1" in panel.original_layout_notice.text()
+    finally:
+        panel.close()
+
+
+def test_real_partial_snapshot_keeps_counts_and_renderer_notes(tmp_path):
+    latest = _snapshot_from_delivery_manifest(tmp_path, {
+        "assets": [{"name": "translation.pdf", "size": 1, "sha256": "a"},
+                   {"name": "original_layout.pdf", "size": 2, "sha256": "b"}],
+        "created_at": "2026-12-12T00:00:00+00:00",
+        "renderer_notes": ["原排版 PDF：1 处译文超出源文位置的范围。"],
+        "original_layout": {
+            "status": "partial", "deliverable": True, "placed": 1, "slots": 3,
+            "unresolved_items": 2, "unfinished": 0},
+    })
+    assert latest["original_layout"]["status"] == "partial"
+    model = delivery_panel.build_model(latest)
+    assert model.original_layout_status == "partial"
+    assert "1/3" in model.original_layout_note
+    app = QApplication.instance() or QApplication([])
+    i18n.set_language("zh-CN")
+    panel = _panel(app)
+    try:
+        panel.set_model(model)
+        app.processEvents()
+        assert "1/3" in panel.original_layout_notice.text()
+        assert "超出源文位置" in panel.original_layout_notice.text()
+    finally:
+        panel.close()
+
+
+def test_real_complete_snapshot_has_no_original_layout_notice(tmp_path):
+    latest = _snapshot_from_delivery_manifest(tmp_path, {
+        "assets": [{"name": "translation.pdf", "size": 1, "sha256": "a"},
+                   {"name": "original_layout.pdf", "size": 2, "sha256": "b"}],
+        "created_at": "2026-12-12T00:00:00+00:00",
+        "renderer_notes": [],
+        "original_layout": {
+            "status": "complete", "deliverable": True, "placed": 3, "slots": 3,
+            "unresolved_items": 0, "unfinished": 0},
+    })
+    assert latest["original_layout"]["status"] == "complete"
+    model = delivery_panel.build_model(latest)
+    assert model.original_layout_status == "complete"
+    assert model.original_layout_note == ""
+    app = QApplication.instance() or QApplication([])
+    i18n.set_language("zh-CN")
+    panel = _panel(app)
+    try:
+        panel.set_model(model)
+        app.processEvents()
+        assert panel.original_layout_notice.isHidden()
+    finally:
+        panel.close()
+
+
+def test_old_snapshot_without_delivery_fields_is_safe(tmp_path):
+    """A snapshot frozen before #884 must not crash the delivery page."""
+    import json
+
+    import core
+    from folith import snapshots
+
+    state = core.new_job_state("old.pdf")
+    state.update(p1_done=True, p2_done=True, delivery_status="final",
+                 pairs=[{"source": "a", "target": "b"}])
+    root = tmp_path / "old-job"
+    snapshots.create_snapshot(
+        root, "old-job", state,
+        {"delivery_manifest.json": json.dumps(
+            {"assets": [{"name": "translation.pdf", "size": 1, "sha256": "a"}]}
+        ).encode("utf-8"), "translation.pdf": b"%PDF"},
+        {"filename": "old.pdf", "source_hash": "h"}, None)
+    latest = snapshots.latest_snapshot(root)
+    assert latest is not None
+    model = delivery_panel.build_model(latest)
+    assert model.original_layout_status == ""
+    assert model.original_layout_note == ""
+    assert model.renderer_notes == ()

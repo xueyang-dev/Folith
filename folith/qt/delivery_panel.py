@@ -1182,12 +1182,15 @@ class DeliveryWorkspace(QWidget):
             self.notice.set_text("")
 
     def _sync_original_layout_notice(self, model: DeliveryModel) -> None:
+        lines = []
         if model.original_layout_note:
-            tone = "warn" if model.original_layout_status in {"empty", "skipped"} else "info"
-            self.original_layout_notice.set_tone(tone)
-            self.original_layout_notice.set_text(model.original_layout_note)
-        else:
-            self.original_layout_notice.set_text("")
+            lines.append(model.original_layout_note)
+        lines.extend(note for note in model.renderer_notes
+                     if note.strip() and note not in lines)
+        tone = ("warn" if model.original_layout_status in {"empty", "skipped"}
+                else "info")
+        self.original_layout_notice.set_tone(tone)
+        self.original_layout_notice.set_text("\n".join(lines))
 
     def _sync_size_column(self) -> None:
         """按当前语言量出大小/「文件缺失」列宽：既不裁字，也不让各行的列对不齐。"""
