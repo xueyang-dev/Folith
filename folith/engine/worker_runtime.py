@@ -390,7 +390,7 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
             request_pending = stored_status in core.REQUEST_ONLY_STATUSES
             status = "interrupted" if request_pending else stored_status
             matching_resume = bool(resume_request_id) and (
-                status not in core.RUNTIME_ACTIVE_STATUSES or (
+                status == "paused" or status not in core.RUNTIME_ACTIVE_STATUSES or (
                     status == "resume_requested" and runtime.get("resume_request_id") == resume_request_id))
             # #633 / CX-53: an active status that carries *our own* launch token
             # is this child's own `queued`/`starting`, not a dead predecessor's
@@ -568,13 +568,9 @@ def resume_job(job_id, filename, pipeline_kwargs, base_url=None,
         # ``pausing``/``cancelling`` with nothing executing is a request written
         # during the engine child's cold start, addressed to the run being
         # resumed — not a run that owns the task (E-6a).
-        privacy_paused = (
-            status == "paused"
-            and (runtime.get("error") or {}).get("type") == "PrivacyModeBlockedError"
-        )
         if (status in core.RUNTIME_ACTIVE_STATUSES
                 and status not in core.REQUEST_ONLY_STATUSES
-                and not privacy_paused):
+                and status != "paused"):
             return False
         state = core.load_job_state(job_id) or core.new_job_state(filename)
         request_id = resume_request_id or uuid.uuid4().hex
