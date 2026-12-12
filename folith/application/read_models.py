@@ -288,6 +288,7 @@ def _summary_row(job_id: str, summary: Mapping[str, Any]) -> JobSummary:
     status = str(runtime.get("runtime_status")
                  or summary.get("runtime_status") or "idle")
     snapshot_version: Optional[int] = None
+    snapshot: dict = {}
     diverged = False
     try:
         # The list only shows the version and divergence: skip the asset

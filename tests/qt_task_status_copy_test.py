@@ -415,3 +415,22 @@ def test_card_refresh_drops_a_stale_preview_without_workbench_render(app, monkey
     # happened.  The card's own refresh must stop reusing the old cache.
     now["t"] += status_voice.PREVIEW_TTL_S + 0.1
     assert status_voice.voice_for_row(row).label == "可以冻结交付"
+
+
+def test_summary_row_survives_snapshot_lookup_failure(monkeypatch):
+    summary = {
+        "status_label": "可以冻结交付", "filename": "book.docx",
+        "project_id": None, "target_lang": "简体中文",
+        "progress_label": "100%", "runtime_status": "idle",
+        "updated_at": "2026-12-12T10:00:00", "segment_count": 3,
+        "attention_count": 0, "attention_tone": "", "recovery_attention": False,
+        "progress_percent": 100, "delivery_status": "approved",
+    }
+    monkeypatch.setattr(read_models, "_status_label",
+                        lambda *_args, **_kwargs: "可以冻结交付")
+    monkeypatch.setattr(core, "read_runtime_view",
+                        lambda _job: {"runtime_status": "idle", "runtime": {}})
+    monkeypatch.setattr(
+        core, "delivery_snapshot_status_light",
+        lambda _job: (_ for _ in ()).throw(OSError("snapshot unreadable")))
+    assert read_models._summary_row("snapshot-failure-920", summary).status_label         == "可以冻结交付"
