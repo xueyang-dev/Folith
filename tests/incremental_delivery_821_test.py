@@ -318,9 +318,13 @@ def test_nested_corrupt_sidecar_falls_back_without_raising(tmp_path, monkeypatch
     def corrupt_cluster(data):
         data["source_quality_gate"]["clusters"] = [["bad"]]
 
+    def corrupt_entity_partial(data):
+        data["entity_findings"] = [{"source": "Alice"}]
+
     for number, mutate in enumerate((
             corrupt_gate, corrupt_qa, corrupt_issues, corrupt_entities,
-            corrupt_sig, corrupt_entity_missing_source, corrupt_cluster)):
+            corrupt_sig, corrupt_entity_missing_source, corrupt_cluster,
+            corrupt_entity_partial)):
         job_id = f"corrupt-821-{number}"
         state = _state(20)
         core.save_job_state(job_id, state)

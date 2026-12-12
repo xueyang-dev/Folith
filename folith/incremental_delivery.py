@@ -431,8 +431,11 @@ def _valid_entity_findings(value: Any) -> bool:
         if not isinstance(source, str) or not source.strip():
             return False
         for key in ("type", "severity", "category", "reason", "detector"):
-            if key in item and not isinstance(item[key], str):
+            if not isinstance(item.get(key), str) or not item[key].strip():
                 return False
+        if not isinstance(item.get("segment_index"), int) or isinstance(
+                item.get("segment_index"), bool):
+            return False
         for key in ("preferred_target",):
             if key in item and item[key] is not None and not isinstance(item[key], str):
                 return False
