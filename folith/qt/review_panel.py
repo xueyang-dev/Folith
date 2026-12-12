@@ -368,7 +368,6 @@ class ReviewPanel(QWidget):
     entityAcceptRequested = Signal(str)             # source
     conceptRequested = Signal()
     batchUnifyRequested = Signal()
-    autoConfirmToggled = Signal(bool)
     #: #289: 审计列表的撤销——面板只发信号（triage 记录键），写状态的是
     #: 窗口层经适配器调用既有核心函数；面板自己不写状态。
     triageRevokeRequested = Signal(str)             # triage record key
@@ -442,14 +441,6 @@ class ReviewPanel(QWidget):
         self.triage_toggle.setObjectName("reviewTriageToggle")
         self.triage_toggle.toggled.connect(
             lambda checked: self.triageToggleRequested.emit(bool(checked)))
-        self.auto_confirm_toggle = style_module.CheckBox(
-            i18n.tr('低风险自动确认'))
-        self.auto_confirm_toggle.setObjectName("reviewAutoConfirm")
-        self.auto_confirm_toggle.setToolTip(i18n.tr(
-            '默认关闭。只有 Bench 证明低风险漏检率不超过 1%、且样本不少于 200 段后才能开启；'
-            '开启后这些段会在交付清单里单列。'))
-        self.auto_confirm_toggle.toggled.connect(
-            lambda checked: self.autoConfirmToggled.emit(bool(checked)))
         self.batch_unify_button = button(i18n.tr('批量统一译名（{v0}）', v0=0), "check-circle")
         self.batch_unify_button.clicked.connect(self.batchUnifyRequested.emit)
         self.batch_unify_button.setVisible(False)
@@ -501,7 +492,6 @@ class ReviewPanel(QWidget):
         for widget in (self.evidence_toggle, self.review_all_button,
                        self.batch_unify_button, self.concept_button):
             controls_flow.addWidget(widget)
-        controls_flow.addWidget(self.auto_confirm_toggle)
         controls_row.addWidget(self.triage_toggle, 0)
 
         # ---- 左：队列 --------------------------------------------------------
@@ -563,6 +553,24 @@ class ReviewPanel(QWidget):
             (review_queues.LOW_RISK, i18n.tr("低风险")),
         ])
         self.queue_filter.changed.connect(self._queue_filter_changed)
+        self.queue_filter.setAccessibleName(i18n.tr('审校队列筛选'))
+        self._queue_shortcuts: dict[str, QShortcut] = {}
+        for action, label in platform_ui.REVIEW_QUEUE_ACTIONS:
+            key = action.removeprefix("review_queue_")
+            key = "all" if key == "all" else (
+                review_queues.MUST_REVIEW if key == "must" else
+                review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
+            chip_button = self.queue_filter.button(key)
+            hint = platform_ui.shortcut_text(action)
+            if chip_button is not None:
+                chip_button.setAccessibleName(i18n.tr(label))
+                chip_button.setAccessibleDescription(
+                    i18n.tr('切换到{v0}队列', v0=i18n.tr(label)))
+                chip_button.setToolTip(
+                    i18n.tr('{v0}（{v1}）', v0=i18n.tr(label), v1=hint))
+            shortcut = QShortcut(platform_ui.shortcut(action), self)
+            shortcut.activated.connect(lambda k=key: self._select_queue(k))
+            self._queue_shortcuts[key] = shortcut
         queue_layout.addWidget(self.queue_filter)
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
@@ -1115,15 +1123,15 @@ class ReviewPanel(QWidget):
             button = self.queue_filter.button(key)
             if button is not None:
                 button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
-        guard = routes.get("auto_confirm") or {}
-        self.auto_confirm_toggle.blockSignals(True)
-        self.auto_confirm_toggle.setChecked(bool(guard.get("enabled")))
-        self.auto_confirm_toggle.setEnabled(bool(guard.get("proven")) and not self._busy)
-        self.auto_confirm_toggle.blockSignals(False)
 
     def _queue_filter_changed(self, key: str) -> None:
         self._queue_filter = key or "all"
         self._rebuild_list()
+
+    def _select_queue(self, key: str) -> None:
+        button = self.queue_filter.button(key)
+        if button is not None:
+            button.click()
 
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")

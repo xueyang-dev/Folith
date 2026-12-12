@@ -272,7 +272,7 @@ def build_delivery_manifest(
 
     counts = _delivery.unresolved_counts(state)
     readiness = translation_review_readiness(state)
-    review_routes = review_queues.summary(state, readiness)
+    review_routes = review_queues.summary(state, readiness, job_id=job_id)
     delivery_review = _delivery.delivery_review_required(state)
     delivery_status = state.get("delivery_status") or "draft"
     if delivery_review["required"] and delivery_status in ("approved", "final"):
@@ -323,15 +323,6 @@ def build_delivery_manifest(
             "skipped_reasons": dict(readiness.get("skipped_reason_counts") or {}),
         },
         "review_queues": dict(review_routes["counts"]),
-        "low_risk_auto_confirm": dict(review_routes["auto_confirm"]),
-        "auto_confirmed_segments": [
-            {
-                "segment_index": row["segment_index"],
-                "segment_id": segment_id(job_id, row["segment_index"]),
-                "reasons": list(row["reasons"]),
-            }
-            for row in review_routes["auto_confirmed_segments"]
-        ],
         "unresolved_findings": [
             {
                 "finding_id": _delivery.finding_id(f),

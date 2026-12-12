@@ -44,7 +44,7 @@ from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
-from . import dialogs, review_queue_ui, segment_lock_ui
+from . import dialogs, segment_lock_ui
 from . import prompts
 from .segment_assist import protection_text as _protection_text
 from . import components, motion
@@ -509,7 +509,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.findingResolveRequested.connect(self.resolve_findings)
         self.workbench.reviewRevokeRequested.connect(self.revoke_auto_handling)
         self.workbench.reviewTriageToggleRequested.connect(self.set_auto_handling)
-        self.workbench.reviewAutoConfirmToggleRequested.connect(lambda enabled: review_queue_ui.set_auto_confirm(self, enabled))
         self.workbench.glossaryDraftRequested.connect(self.save_glossary_draft)
         self.workbench.glossaryFreezeRequested.connect(self.freeze_glossary)
         self.workbench.glossaryUnfreezeRequested.connect(self.unfreeze_glossary)

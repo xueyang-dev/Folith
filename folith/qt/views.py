@@ -2481,7 +2481,6 @@ class WorkbenchView(QWidget):
     sourceConfirmRequested = Signal(int, str)           # segment index, note
     reviewRevokeRequested = Signal(str)                 # triage record key
     reviewTriageToggleRequested = Signal(bool)          # 本任务的自动处理开关
-    reviewAutoConfirmToggleRequested = Signal(bool)     # 低风险自动确认开关（#474）
     # 术语页（暂存修改 / 冻结 / 逐条修订）
     glossaryDraftRequested = Signal(list)
     glossaryFreezeRequested = Signal(list)
@@ -3673,7 +3672,6 @@ class WorkbenchView(QWidget):
         # #289: 撤销 → 窗口层 → 适配器 → 核心（revert 候选 / revoke）。
         self.review_panel.triageRevokeRequested.connect(self.reviewRevokeRequested.emit)
         self.review_panel.triageToggleRequested.connect(self.reviewTriageToggleRequested.emit)
-        self.review_panel.autoConfirmToggled.connect(self.reviewAutoConfirmToggleRequested.emit)
         self.tabs.addTab(self.review_panel,
                          icons.icon("shield-check", 16, "text-secondary"),
                          i18n.tr('审校'))

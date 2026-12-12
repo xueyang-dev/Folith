@@ -1,4 +1,4 @@
-"""#474: three review queues, a default-off auto-confirm switch, manifest list."""
+"""#474: three review queues, #471 risk authority, seeded spot sampling."""
 from __future__ import annotations
 
 import pytest
@@ -7,127 +7,106 @@ import core
 from folith import assets, review_queues
 
 
-def _state() -> dict:
+def _state(count: int = 5, *, required: bool = True) -> dict:
     state = core.new_job_state("review.docx")
+    pairs = [
+        {"source": f"source-{index}", "target": f"译文-{index}"}
+        for index in range(count)
+    ]
     state.update(
         p1_done=True, p2_done=True, review_mode="risk_selective",
-        translation_core_review_required=True,
-        paras=["one", "two", "three", "four", "five"],
-        pairs=[
-            {"source": "one", "target": "第一"},
-            {"source": "two", "target": "第二"},
-            {"source": "three", "target": "第三", "human_edited": True},
-            {"source": "four", "target": "第四", "from_tm": True},
-            {"source": "five", "target": "第五"},
-        ],
-        findings=[
-            {"type": "check", "severity": "blocking", "segment_index": 0,
-             "reason": "占位符丢失"},
-            {"type": "check", "severity": "informational", "segment_index": 2,
-             "reason": "仅供参照"},
-        ],
-        review_evidence=[{
-            "phase": "formal_review", "review_event_id": "event-474",
-            "segment_ids": [1, 2, 3, 4], "decision": "pass",
-        }],
+        translation_core_review_required=required,
+        paras=[pair["source"] for pair in pairs], pairs=pairs,
+        findings=[], review_evidence=[],
     )
+    if required:
+        state["review_evidence"] = [{
+            "phase": "formal_review", "review_event_id": "event-474",
+            "segment_ids": list(range(count)), "decision": "pass",
+        }]
     return state
 
 
-def test_three_queues_partition_the_reviewable_segments():
-    routes = review_queues.classify(_state())
-    assert routes["counts"] == {
-        review_queues.MUST_REVIEW: 1,
-        review_queues.SPOT_CHECK: 1,
-        review_queues.LOW_RISK: 3,
-        "all": 5,
-    }
-    assert routes["segments"]["0"]["queue"] == review_queues.MUST_REVIEW
-    assert routes["segments"]["0"]["reasons"] == [
-        "review_missing", "blocking_findings"]
-    assert routes["segments"]["2"]["queue"] == review_queues.SPOT_CHECK
-    assert routes["segments"]["2"]["reasons"] == [
-        "informational_finding", "human_edited"]
-    assert routes["segments"]["1"]["queue"] == review_queues.LOW_RISK
-    assert routes["segments"]["3"]["queue"] == review_queues.LOW_RISK
-    assert routes["segments"]["4"]["queue"] == review_queues.LOW_RISK
+def _queues(state, job_id="review-474"):
+    return review_queues.classify(state, job_id=job_id)
 
 
-def test_existing_risk_signals_route_to_must_review():
-    state = _state()
-    state["source_quality_gate"] = {"flags": [
-        {"segment_index": 1, "text": "fragment"}]}
-    state["pairs"][3]["tm_context_conflict"] = True
-    state["translation_failures"] = [{"offset": 4, "segment_count": 1}]
-    routes = review_queues.classify(state)
+def _sources_by_queue(state, queue, job_id="review-474"):
+    routes = _queues(state, job_id)
+    return {state["pairs"][row["segment_index"]]["source"]
+            for row in routes["segments"].values() if row["queue"] == queue}
+
+
+def test_risk_authority_flags_tm_fuzzy_and_difficulty_to_must_review():
+    state = _state(5)
+    state["pairs"][1]["tm_match"] = "fuzzy"
+    state["pairs"][2]["editorial_difficulty"] = 0.30
+    state["pairs"][3]["readonly"] = True
+    routes = _queues(state)
     assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
-    assert "source_quality_flag" in routes["segments"]["1"]["reasons"]
+    assert "tm_fuzzy" in routes["segments"]["1"]["reasons"]
+    assert routes["segments"]["2"]["queue"] == review_queues.MUST_REVIEW
+    assert "difficulty" in routes["segments"]["2"]["reasons"]
     assert routes["segments"]["3"]["queue"] == review_queues.MUST_REVIEW
-    assert "context_conflict" in routes["segments"]["3"]["reasons"]
-    assert routes["segments"]["4"]["queue"] == review_queues.MUST_REVIEW
-    assert "protocol_failure" in routes["segments"]["4"]["reasons"]
+    assert routes["segments"]["3"]["reasons"] == ["readonly"]
+    assert routes["segments"]["4"]["queue"] in (
+        review_queues.SPOT_CHECK, review_queues.LOW_RISK)
 
 
-def test_auto_confirm_defaults_off_and_requires_bench_proof():
-    assert review_queues.auto_confirm_guard({}) == {
-        "requested": False, "proven": False, "enabled": False,
-        "miss_rate": None, "sample_size": 0, "threshold": 0.01,
-        "min_sample": 200, "reason": "bench_missing",
-    }
-    proven = review_queues.auto_confirm_guard({
-        "review_bench": {"low_risk": {"miss_rate": 0.005, "sample_size": 500}}})
-    assert proven["proven"] is True and proven["enabled"] is False
-    assert proven["reason"] == "default_off"
-    too_small = review_queues.auto_confirm_guard({
-        "review_bench": {"low_risk": {"miss_rate": 0.0, "sample_size": 50}}})
-    assert too_small["proven"] is False and too_small["reason"] == "sample_too_small"
-    too_high = review_queues.auto_confirm_guard({
-        "review_bench": {"low_risk": {"miss_rate": 0.05, "sample_size": 500}}})
-    assert too_high["proven"] is False and too_high["reason"] == "miss_rate_too_high"
+def test_review_coverage_facts_are_must_review():
+    state = _state(3)
+    state["review_evidence"] = [{
+        "phase": "formal_review", "review_event_id": "event-474",
+        "segment_ids": [0, 1], "decision": "pass",
+    }]
+    routes = _queues(state)
+    assert routes["segments"]["2"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["segments"]["2"]["reasons"] == ["review_missing"]
 
 
-def test_switch_setter_refuses_to_enable_without_bench(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
-    from folith.storage import job_repository as repo
-
-    repo.invalidate_cache()
-    job_id = "reviewqueues474001"
-    core.save_job_state(job_id, _state())
-    with pytest.raises(ValueError, match="Bench"):
-        review_queues.set_enabled(job_id, True)
-    assert core.load_job_state(job_id).get("auto_confirm_low_risk") is not True
-
-    state = core.load_job_state(job_id)
-    state["review_bench"] = {"low_risk": {"miss_rate": 0.004, "sample_size": 400}}
-    core.save_job_state(job_id, state)
-    assert review_queues.set_enabled(job_id, True)["enabled"] is True
-    saved = core.load_job_state(job_id)
-    assert saved["auto_confirm_low_risk"] is True
-    routes = review_queues.summary(saved)
-    assert routes["auto_confirm"]["enabled"] is True
-    assert [row["segment_index"] for row in routes["auto_confirmed_segments"]] == [1, 3, 4]
+@pytest.mark.parametrize("count, expected_spot", [(1, 1), (9, 1), (10, 1), (100, 10)])
+def test_spot_sample_is_ten_percent_at_least_one(count, expected_spot):
+    routes = _queues(_state(count))
+    assert routes["counts"][review_queues.MUST_REVIEW] == 0
+    assert routes["counts"][review_queues.SPOT_CHECK] == expected_spot
+    assert routes["counts"][review_queues.LOW_RISK] == count - expected_spot
 
 
-def test_manifest_lists_auto_confirmed_segments_separately(tmp_path, monkeypatch):
-    state = _state()
-    state["auto_confirm_low_risk"] = True
-    state["review_bench"] = {"low_risk": {"miss_rate": 0.004, "sample_size": 400}}
+def test_spot_sample_is_reproducible_and_order_independent():
+    state = _state(100)
+    first = _sources_by_queue(state, review_queues.SPOT_CHECK, job_id="job-a")
+    again = _sources_by_queue(state, review_queues.SPOT_CHECK, job_id="job-a")
+    assert first == again
+
+    reversed_state = _state(100)
+    reversed_state["pairs"] = list(reversed(reversed_state["pairs"]))
+    reversed_state["paras"] = [pair["source"] for pair in reversed_state["pairs"]]
+    reversed_sources = _sources_by_queue(
+        reversed_state, review_queues.SPOT_CHECK, job_id="job-a")
+    assert reversed_sources == first, "reordering segments must not change the sample"
+
+    other = _sources_by_queue(state, review_queues.SPOT_CHECK, job_id="job-b")
+    assert other != first, "the job id is part of the sampling seed"
+
+
+def test_low_risk_auto_confirm_is_gone():
+    assert not hasattr(review_queues, "auto_confirm_guard")
+    assert not hasattr(review_queues, "set_enabled")
+    state = _state(2)
     manifest = assets.build_delivery_manifest(state, "review474000000001")
-    assert manifest["review_queues"] == {
-        review_queues.MUST_REVIEW: 1,
-        review_queues.SPOT_CHECK: 1,
-        review_queues.LOW_RISK: 3,
-        "all": 5,
-    }
-    assert manifest["low_risk_auto_confirm"]["enabled"] is True
-    assert [row["segment_index"] for row in manifest["auto_confirmed_segments"]] == [1, 3, 4]
-    assert [row["segment_id"] for row in manifest["auto_confirmed_segments"]] == [
-        "seg-review474000000001-0001", "seg-review474000000001-0003",
-        "seg-review474000000001-0004"]
-    assert manifest["auto_confirmed_segments"][0]["reasons"] == ["review_current"]
+    assert "low_risk_auto_confirm" not in manifest
+    assert "auto_confirmed_segments" not in manifest
+    assert manifest["review_queues"]["all"] == 2
 
 
-def test_workbench_items_carry_the_queue_and_default_switch_is_disabled(
+def test_manifest_uses_the_same_seeded_queue_counts():
+    state = _state(10)
+    manifest = assets.build_delivery_manifest(state, "review474000000001")
+    routes = review_queues.classify(state, job_id="review474000000001")
+    assert manifest["review_queues"] == routes["counts"]
+
+
+def test_workbench_items_carry_the_queue_and_switch_is_not_present(
         qapp, tmp_path, monkeypatch):
     from folith.qt import adapter
     from folith.qt.review_panel import ReviewPanel
@@ -137,25 +116,16 @@ def test_workbench_items_carry_the_queue_and_default_switch_is_disabled(
 
     repo.invalidate_cache()
     job_id = "reviewqueues474002"
-    core.save_job_state(job_id, _state())
+    core.save_job_state(job_id, _state(5))
     view = adapter.review_queue(job_id)
-    assert view["review_queues"]["counts"] == {
-        review_queues.MUST_REVIEW: 1,
-        review_queues.SPOT_CHECK: 1,
-        review_queues.LOW_RISK: 3,
-        "all": 5,
-    }
-    by_id = {item["id"]: item for item in view["queue_items"]}
-    assert by_id["missing:segment:0"]["review_queue"] == review_queues.MUST_REVIEW
-    finding_queues = {item["review_queue"] for item in view["queue_items"]
-                      if item["id"].startswith("finding:")}
-    assert finding_queues == {review_queues.MUST_REVIEW, review_queues.SPOT_CHECK}
+    assert view["review_queues"]["counts"]["all"] == 5
+    assert view["review_queues"]["rule_version"] == review_queues.RULE_VERSION
+    assert all(item.get("review_queue") for item in view["queue_items"])
 
     panel = ReviewPanel()
     try:
         panel.apply({**view, "entities": []})
-        assert panel.auto_confirm_toggle.isChecked() is False
-        assert panel.auto_confirm_toggle.isEnabled() is False
+        assert not hasattr(panel, "auto_confirm_toggle")
         assert panel.queue_filter.button(review_queues.MUST_REVIEW) is not None
         assert "必审" in panel.queue_filter.button(
             review_queues.MUST_REVIEW).text()
@@ -164,33 +134,8 @@ def test_workbench_items_carry_the_queue_and_default_switch_is_disabled(
         qapp.processEvents()
 
 
-def test_auto_confirm_switch_only_enabled_with_bench_proof(qapp):
-    from folith.qt.review_panel import ReviewPanel
-
-    view = {
-        "queue_items": [], "handled_items": [], "filter_counts": {},
-        "readiness": {"label": "待审校", "detail": ""},
-        "review_queues": {
-            "counts": {"all": 0},
-            "auto_confirm": {"enabled": False, "proven": True, "reason": "default_off"},
-            "auto_confirmed_segments": [],
-        },
-    }
-    panel = ReviewPanel()
-    try:
-        seen = []
-        panel.autoConfirmToggled.connect(seen.append)
-        panel.apply(view)
-        assert panel.auto_confirm_toggle.isEnabled() is True
-        assert panel.auto_confirm_toggle.isChecked() is False
-        panel.auto_confirm_toggle.setChecked(True)
-        assert seen == [True]
-    finally:
-        panel.deleteLater()
-        qapp.processEvents()
-
-
-def test_queue_filter_shows_only_the_selected_team(qapp):
+def test_queue_filter_shortcuts_and_accessible_names(qapp):
+    from folith.qt import platform_ui
     from folith.qt.review_panel import ReviewPanel
 
     items = [
@@ -202,17 +147,24 @@ def test_queue_filter_shows_only_the_selected_team(qapp):
     view = {
         "queue_items": items, "handled_items": [], "filter_counts": {},
         "readiness": {"label": "待审校", "detail": ""},
-        "review_queues": {"counts": {
-            "all": 2, review_queues.MUST_REVIEW: 1,
-            review_queues.SPOT_CHECK: 0, review_queues.LOW_RISK: 1}},
+        "review_queues": {"counts": {"all": 2, review_queues.MUST_REVIEW: 1,
+                                     review_queues.SPOT_CHECK: 0,
+                                     review_queues.LOW_RISK: 1}},
     }
     panel = ReviewPanel()
     try:
         panel.apply(view)
         panel._expanded = {key: True for key in ("must", "suggested", "reference", "auto")}
-        panel.queue_filter.button(review_queues.LOW_RISK).click()
+        assert panel.queue_filter.accessibleName() == "审校队列筛选"
+        must_button = panel.queue_filter.button(review_queues.MUST_REVIEW)
+        assert must_button.accessibleName() == "必审"
+        assert platform_ui.shortcut_text("review_queue_must") in must_button.toolTip()
+        assert panel._queue_shortcuts[review_queues.MUST_REVIEW].key().toString() \
+            == platform_ui.shortcut("review_queue_must").toString()
+
+        panel._queue_shortcuts[review_queues.LOW_RISK].activated.emit()
         assert [item["id"] for item in panel._visible] == ["low"]
-        panel.queue_filter.button(review_queues.MUST_REVIEW).click()
+        panel._queue_shortcuts[review_queues.MUST_REVIEW].activated.emit()
         assert [item["id"] for item in panel._visible] == ["must"]
     finally:
         panel.deleteLater()

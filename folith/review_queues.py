@@ -1,30 +1,24 @@
 """Three review queues: must review, spot check, low risk (#474).
 
-The existing review gate already answers "does this batch need independent
-review?" with deterministic signals.  This module turns the same signals into a
-segment-level routing decision for the review page, without changing the gate or
-that decision:
+Risk has one authority: #471's :func:`folith.segment_risk.segment_is_low_risk`
+(R4-10 export).  A segment that is flagged by that score is *must review*; only
+an unflagged, unprotected segment can enter the spot-check / low-risk queues.
+Review coverage (missing/stale/failed) and malformed/protocol-failure rows stay
+must-review as well; they are coverage facts, not a second risk score.
 
-``must_review``
-    Review coverage is missing/stale/failed, or the segment carries a blocking /
-    actionable finding, an entity conflict, a source-quality flag, a TM context
-    conflict, malformed output, or a translation failure.
-``spot_check``
-    A current review has only soft signals (informational finding, human edit,
-    low confidence), or the segment is a deterministic 10% sample of otherwise
-    clean current reviews.
-``low_risk``
-    The gate explicitly skipped the segment as low risk, or the current review is
-    clean and not sampled.
-
-``auto_confirm_low_risk`` defaults to **off** and stays disabled until the Bench
-records a miss rate at or below :data:`AUTO_CONFIRM_MAX_MISS_RATE` on at least
-:data:`AUTO_CONFIRM_MIN_SAMPLE` low-risk segments.  This PR ships the switch and
-the guard; it does not turn the feature on.
+Spot checking is a reproducible sample of the current clean low-risk set:
+``ceil(10% of n)``, at least one when ``n > 0``, seeded from ``job id + rule
+version``.  The sample set is sorted by a stable segment key before drawing, so
+the same task and rule version reproduce the same sample.
 """
 from __future__ import annotations
 
+import hashlib
+from math import ceil
+from random import Random
 from typing import Any, Dict, Mapping, Optional
+
+from . import segment_risk
 
 MUST_REVIEW = "must_review"
 SPOT_CHECK = "spot_check"
@@ -32,11 +26,11 @@ LOW_RISK = "low_risk"
 QUEUE_ORDER = (MUST_REVIEW, SPOT_CHECK, LOW_RISK)
 QUEUE_RANK = {MUST_REVIEW: 0, SPOT_CHECK: 1, LOW_RISK: 2}
 
-AUTO_CONFIRM_KEY = "auto_confirm_low_risk"
-BENCH_KEY = "review_bench"
-AUTO_CONFIRM_MAX_MISS_RATE = 0.01
-AUTO_CONFIRM_MIN_SAMPLE = 200
-SPOT_SAMPLE_EVERY = 10
+#: Monitor ruling for PR #926 round 1 (Z-5 B1): 10% of the current queue, at
+#: least one segment when the pool is non-empty.  The seed binds this sampling
+#: rule to the job so two runs of the same task reproduce the same sample.
+RULE_VERSION = "review-queues-v2"
+SPOT_SAMPLE_RATE = 0.10
 
 #: Machine tokens returned in ``reasons``.  The Qt page localizes the queue
 #: labels; these tokens stay stable for audit, tests and the manifest.
@@ -44,94 +38,16 @@ REASON_LABELS = {
     "review_missing": "尚未独立审校",
     "review_stale": "译文已变化，审校已过期",
     "review_failed": "上次独立审校失败",
-    "blocking_findings": "有阻断级发现项",
-    "actionable_findings": "有建议级发现项",
-    "entity_conflict": "译名不一致",
-    "source_quality_flag": "原文质量门禁标记",
-    "context_conflict": "翻译记忆上下文冲突",
     "malformed_output": "译文为空或结构异常",
     "protocol_failure": "翻译批次失败",
-    "informational_finding": "有仅供参照的发现项",
-    "human_edited": "人工改过译文",
-    "low_confidence": "生成置信度偏低",
     "spot_sample": "按固定比例抽查",
     "review_current": "当前审校完整",
     "review_not_required": "任务未要求独立审校",
-    "clean_deterministic": "无确定性风险信号",
-    "already_reviewed_tm": "复用已审校翻译记忆",
+    "segment_risk": "段级风险分标记",
+    "human_edited": "人工改过译文",
+    "readonly": "只读段",
+    "locked": "锁定段",
 }
-
-
-def _rate(value) -> Optional[float]:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if number != number or number < 0 or number > 1:
-        return None
-    return number
-
-
-def auto_confirm_guard(state: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Whether the low-risk auto-confirm switch may be turned on.
-
-    The switch itself (``state["auto_confirm_low_risk"]``) defaults to false.
-    ``proven`` only becomes true when the Bench evidence records both a large
-    enough sample and a low enough miss rate; a missing or malformed evidence
-    object fails closed.
-    """
-    state = state or {}
-    bench = state.get(BENCH_KEY)
-    evidence = bench.get("low_risk") if isinstance(bench, Mapping) else None
-    evidence = evidence if isinstance(evidence, Mapping) else {}
-    miss_rate = _rate(evidence.get("miss_rate"))
-    try:
-        sample = int(evidence.get("sample_size")
-                     or evidence.get("samples") or evidence.get("n") or 0)
-    except (TypeError, ValueError):
-        sample = 0
-    proven = (
-        miss_rate is not None
-        and miss_rate <= AUTO_CONFIRM_MAX_MISS_RATE
-        and sample >= AUTO_CONFIRM_MIN_SAMPLE
-    )
-    requested = state.get(AUTO_CONFIRM_KEY) is True
-    if miss_rate is None:
-        reason = "bench_missing"
-    elif sample < AUTO_CONFIRM_MIN_SAMPLE:
-        reason = "sample_too_small"
-    elif miss_rate > AUTO_CONFIRM_MAX_MISS_RATE:
-        reason = "miss_rate_too_high"
-    elif not requested:
-        reason = "default_off"
-    else:
-        reason = "enabled"
-    return {
-        "requested": requested,
-        "proven": bool(proven),
-        "enabled": bool(requested and proven),
-        "miss_rate": miss_rate,
-        "sample_size": sample,
-        "threshold": AUTO_CONFIRM_MAX_MISS_RATE,
-        "min_sample": AUTO_CONFIRM_MIN_SAMPLE,
-        "reason": reason,
-    }
-
-
-def set_enabled(job_id: str, enabled: bool) -> Dict[str, Any]:
-    """Persist the switch; enabling is refused until the Bench proves the rate."""
-    import core as _c
-
-    def apply(state):
-        if enabled and not auto_confirm_guard(
-                {**state, AUTO_CONFIRM_KEY: True})["proven"]:
-            raise ValueError(
-                "低风险自动确认尚未获得 Bench 证据：漏检率需不超过 1%，"
-                "且样本不少于 200 段。")
-        state[AUTO_CONFIRM_KEY] = bool(enabled)
-        return {"enabled": bool(enabled)}
-
-    return _c.mutate_job_state(job_id, apply)
 
 
 def _indexes(value) -> list[int]:
@@ -141,40 +57,26 @@ def _indexes(value) -> list[int]:
             if isinstance(item, int) and not isinstance(item, bool)]
 
 
-def _findings_by_segment(state: Mapping[str, Any]) -> Dict[str, set[int]]:
-    from . import delivery
-
-    buckets: Dict[str, set[int]] = {
-        "blocking": set(), "actionable": set(), "informational": set(),
-        "entity": set(),
-    }
-    try:
-        findings = delivery.review_queue_findings(dict(state))
-    except Exception:  # noqa: BLE001 - projection must never break the page
-        findings = [item for item in state.get("findings") or []
-                    if isinstance(item, Mapping) and not item.get("resolved")]
-    for finding in findings:
-        if not isinstance(finding, Mapping):
+def _risk_findings(state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Findings for the one risk score, including source-quality flags."""
+    findings = [item for item in state.get("findings") or []
+                if isinstance(item, Mapping)]
+    for flag in (state.get("source_quality_gate") or {}).get("flags") or []:
+        if not isinstance(flag, Mapping) or flag.get("confirmed") \
+                or flag.get("resolved"):
             continue
-        indexes = set(_indexes(finding.get("segment_indexes")))
-        indexes.update(_indexes(finding.get("segment_index")))
-        if finding.get("type") == "entity_conflict":
-            buckets["entity"].update(indexes)
-        severity = str(finding.get("severity") or "")
-        if severity in ("blocking", "actionable", "informational"):
-            buckets[severity].update(indexes)
-    return buckets
+        index = flag.get("segment_index")
+        if isinstance(index, int) and not isinstance(index, bool):
+            findings.append({"type": "source_quality_gate",
+                             "severity": "actionable", "segment_index": index,
+                             "reason": str(flag.get("text") or "")})
+    return findings
 
 
-def _source_quality_flags(state: Mapping[str, Any]) -> set[int]:
-    flags = (state.get("source_quality_gate") or {}).get("flags") or []
-    return {
-        int(flag["segment_index"]) for flag in flags
-        if isinstance(flag, Mapping)
-        and isinstance(flag.get("segment_index"), int)
-        and not isinstance(flag.get("segment_index"), bool)
-        and not flag.get("confirmed") and not flag.get("resolved")
-    }
+def _glossary(state: Mapping[str, Any]) -> list[Any]:
+    frozen = state.get("glossary_frozen") or {}
+    entries = frozen.get("entries") if isinstance(frozen, Mapping) else None
+    return list(entries or state.get("glossary") or [])
 
 
 def _failed_segments(state: Mapping[str, Any]) -> set[int]:
@@ -191,10 +93,29 @@ def _failed_segments(state: Mapping[str, Any]) -> set[int]:
     return indexes
 
 
+def _stable_key(pair: Mapping[str, Any], index: int) -> tuple:
+    uid = str(pair.get("segment_uid") or pair.get("segment_id") or "").strip()
+    if uid:
+        return (uid, index)
+    return (f"{pair.get('source') or ''}\x00{pair.get('target') or ''}", index)
+
+
+def _sample_indexes(pairs: Mapping[int, Mapping[str, Any]], candidates,
+                    job_id: str) -> set[int]:
+    ordered = sorted(candidates, key=lambda index: _stable_key(pairs[index], index))
+    total = len(ordered)
+    if not total:
+        return set()
+    count = max(1, ceil(total * SPOT_SAMPLE_RATE))
+    seed = hashlib.sha256(f"{job_id}|{RULE_VERSION}".encode("utf-8")).digest()
+    rng = Random(int.from_bytes(seed[:8], "big"))
+    return set(rng.sample(ordered, count))
+
+
 def classify(state: Mapping[str, Any],
-             readiness: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """Return one routing row per reviewable segment.
-    """
+             readiness: Optional[Mapping[str, Any]] = None,
+             *, job_id: str = "") -> Dict[str, Any]:
+    """Return one routing row per reviewable segment."""
     from . import translation_evidence
 
     state = state or {}
@@ -212,17 +133,20 @@ def classify(state: Mapping[str, Any],
         expected = {index for index, pair in enumerate(pairs)
                     if isinstance(pair, Mapping) and not pair.get("excluded")
                     and str(pair.get("target") or "").strip()}
-    findings = _findings_by_segment(state)
-    source_flags = _source_quality_flags(state)
     failed_segments = _failed_segments(state)
-    expected.update(findings["blocking"])
-    expected.update(findings["actionable"])
-    expected.update(findings["entity"])
-    expected.update(source_flags)
     expected.update(failed_segments)
+    if readiness.get("required"):
+        expected.update(index for index, pair in enumerate(pairs)
+                        if isinstance(pair, Mapping) and not pair.get("excluded")
+                        and not str(pair.get("target") or "").strip())
     expected = {index for index in expected if 0 <= index < len(pairs)}
+    findings = _risk_findings(state)
+    glossary = _glossary(state)
+    difficulty = state.get("editorial_difficulty")
+    seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
 
     segments: Dict[str, Dict[str, Any]] = {}
+    sample_pool: Dict[int, Mapping[str, Any]] = {}
     for index in sorted(expected):
         pair = pairs[index] if isinstance(pairs[index], Mapping) else {}
         reasons: list[str] = []
@@ -232,44 +156,28 @@ def classify(state: Mapping[str, Any],
             reasons.append("review_stale")
         if index in missing:
             reasons.append("review_missing")
-        if index in findings["entity"]:
-            reasons.append("entity_conflict")
-        if index in findings["blocking"]:
-            reasons.append("blocking_findings")
-        if index in findings["actionable"]:
-            reasons.append("actionable_findings")
-        if index in source_flags:
-            reasons.append("source_quality_flag")
-        if pair.get("tm_context_conflict"):
-            reasons.append("context_conflict")
         if not str(pair.get("target") or "").strip():
             reasons.append("malformed_output")
         if index in failed_segments:
             reasons.append("protocol_failure")
-        queue = MUST_REVIEW if reasons else ""
-        if not queue:
-            if index in findings["informational"]:
-                reasons.append("informational_finding")
-            if pair.get("human_edited"):
-                reasons.append("human_edited")
-            try:
-                confidence = float(pair.get("confidence"))
-            except (TypeError, ValueError):
-                confidence = None
-            if confidence is not None and confidence < 0.6:
-                reasons.append("low_confidence")
-            if index in current and not reasons and index % SPOT_SAMPLE_EVERY == 0:
-                reasons.append("spot_sample")
-            queue = SPOT_CHECK if reasons else ""
-        if not queue:
-            if index in skipped:
-                reasons.append(str(skipped_reasons.get(str(index))
-                                    or "clean_deterministic"))
-            elif index in current:
-                reasons.append("review_current")
-            elif not readiness.get("required"):
-                reasons.append("review_not_required")
+        low = segment_risk.segment_is_low_risk(
+            pair, findings, index=index, glossary=glossary, difficulty=difficulty)
+        if not low and not reasons:
+            risk = segment_risk.assess_segment(
+                pair, index=index, findings=findings, glossary=glossary,
+                difficulty=difficulty)
+            if risk.flagged:
+                reasons.extend(signal.code for signal in risk.reasons)
+            elif risk.skipped:
+                reasons.append(risk.skipped)
+            else:
+                reasons.append("segment_risk")
+        if reasons:
+            queue = MUST_REVIEW
+        else:
             queue = LOW_RISK
+            if index in current:
+                sample_pool[index] = pair
         segments[str(index)] = {
             "segment_index": index,
             "queue": queue,
@@ -278,50 +186,51 @@ def classify(state: Mapping[str, Any],
             "skipped": index in skipped,
         }
 
-    guard = auto_confirm_guard(state)
-    auto_confirmed = [
-        {"segment_index": row["segment_index"],
-         "reasons": list(row["reasons"])}
-        for row in segments.values()
-        if guard["enabled"] and row["queue"] == LOW_RISK
-    ]
+    for index in _sample_indexes(pairs, sample_pool, seed_job):
+        row = segments[str(index)]
+        row["queue"] = SPOT_CHECK
+        row["reasons"] = ["spot_sample"]
+
+    for row in segments.values():
+        if row["queue"] != LOW_RISK:
+            continue
+        index = row["segment_index"]
+        if index in skipped:
+            row["reasons"] = [str(skipped_reasons.get(str(index))
+                                   or "clean_deterministic")]
+        elif index in current:
+            row["reasons"] = ["review_current"]
+        elif not readiness.get("required"):
+            row["reasons"] = ["review_not_required"]
+
     counts = {queue: sum(row["queue"] == queue for row in segments.values())
               for queue in QUEUE_ORDER}
     counts["all"] = len(segments)
-    return {
-        "counts": counts,
-        "segments": segments,
-        "auto_confirm": guard,
-        "auto_confirmed_segments": auto_confirmed,
-    }
+    return {"counts": counts, "segments": segments, "rule_version": RULE_VERSION,
+            "spot_rate": SPOT_SAMPLE_RATE}
 
 
 def summary(state: Mapping[str, Any],
-            readiness: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+            readiness: Optional[Mapping[str, Any]] = None,
+            *, job_id: str = "") -> Dict[str, Any]:
     """The review workbench / delivery manifest view of the three queues."""
-    result = classify(state, readiness)
-    by_segment = {int(key): row for key, row in result["segments"].items()}
-    result["by_segment"] = by_segment
+    result = classify(state, readiness, job_id=job_id)
+    result["by_segment"] = {int(key): row for key, row in result["segments"].items()}
     return result
 
 
 def attach(view: Dict[str, Any], state: Mapping[str, Any],
-           readiness: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """Add the three-queue projection to an already-built review view.
-
-    Kept outside ``review_workbench_view`` so the QA-triage golden projection
-    (which pins the switch-off shape) stays unchanged; the Qt adapter calls this
-    for the review page.
-    """
-    routes = summary(state, readiness)
+           readiness: Optional[Mapping[str, Any]] = None, *,
+           job_id: str = "") -> Dict[str, Any]:
+    """Add the three-queue projection to an already-built review view."""
+    routes = summary(state, readiness, job_id=job_id)
     for row in [*(view.get("queue_items") or []),
                 *(view.get("auto_handled_items") or [])]:
         row["review_queue"] = queue_for_item(row, routes["by_segment"])
     view["review_queues"] = {
         "counts": dict(routes["counts"]),
-        "auto_confirm": dict(routes["auto_confirm"]),
-        "auto_confirmed_segments": list(routes["auto_confirmed_segments"]),
-        "spot_sample_every": SPOT_SAMPLE_EVERY,
+        "rule_version": routes["rule_version"],
+        "spot_rate": routes["spot_rate"],
     }
     return view
 
