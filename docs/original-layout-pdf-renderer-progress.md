@@ -17,7 +17,7 @@ only the challenge group and the final write-up.
 
 | sample | pages | unfinished | untranslated | links | outline | render |
 |---|---:|---:|---:|---|---|---:|
-| arxiv-attention | 8/8 | 0 | 36 | 10->10 | 20->20 | 35.08s |
+| DOC-07 | 8/8 | 0 | 36 | 10->10 | 20->20 | 35.08s |
 | book-fighter-pilot | 6/6 | 0 | 0 | 0->0 | 2->2 | 14.26s |
 | report-middle-east | 6/6 | 0 | 14 | 0->0 | 0->0 | 10.45s |
 | novel-midnight-library | 2/2 | 0 | 0 | 0->0 | 0->0 | 1.4s |
@@ -94,16 +94,16 @@ The relay returns no currency amount, so cost is **unknown**.
   `apply_redactions(text=PDF_REDACT_TEXT_REMOVE, images=PDF_REDACT_IMAGE_NONE,
   graphics=PDF_REDACT_LINE_ART_NONE)` removes 100% of text while leaving drawings
   (13→13) and images (1→1) intact, verified on page 5 of
-  `outputs/c537f06f797b24ad/source.bin` (yellow bands, table shading and the embedded
+  `outputs/TASK-13/source.bin` (yellow bands, table shading and the embedded
   chart all survive; text is gone with no ghost).
 
 ## Corpus candidates measured (page count / text-layer pages / toc / links / images)
 
 | path | pages | text layer | toc | links | images | role |
 |---|---:|---:|---:|---:|---:|---|
-| `outputs/56b0ecebf5a56a2f/source.bin` | 224 | 223 | 25 | 240 | 8 | native single column EN book |
-| `outputs/c537f06f797b24ad/source.bin` | 22 | 22 | 3 | 5 | 24 | native EN report, tables/graphics |
-| `outputs/586f32a79a54e8f4/source.bin` | 308 | 299 | 0 | 0 | 616 | mixed native + image-only pages |
+| `outputs/TASK-06/source.bin` | 224 | 223 | 25 | 240 | 8 | native single column EN book |
+| `outputs/TASK-13/source.bin` | 22 | 22 | 3 | 5 | 24 | native EN report, tables/graphics |
+| `outputs/TASK-07/source.bin` | 308 | 299 | 0 | 0 | 616 | mixed native + image-only pages |
 | `benchmark/vlm-migration/native.pdf` | 1 | 1 | 0 | 0 | 0 | native EN |
 | `benchmark/vlm-migration/rtl.pdf` | 1 | 1 | 0 | 0 | 0 | RTL native |
 | `benchmark/paddle-smoke/arabic-mixed.pdf` | 1 | 1 | 0 | 0 | 0 | AR/EN mixed native |
@@ -118,7 +118,7 @@ The relay returns no currency amount, so cost is **unknown**.
 
 | id | pages | features | target |
 |---|---|---|---|
-| arxiv-attention | 8 | two-column, formula, table, links(10), toc(20) | zh |
+| DOC-07 | 8 | two-column, formula, table, links(10), toc(20) | zh |
 | book-fighter-pilot | 6 | single column, cross-page paragraph, toc | zh |
 | report-middle-east | 6 | graphics, shaded tables, images, headings | ar |
 | novel-midnight-library | 2 | mixed native + image-only | zh |
@@ -191,7 +191,7 @@ only the affected page changed.
 
 ```bash
 cd <workspace>
-./venv/bin/python benchmark/opdf/prepare_corpus.py
+./venv/bin/python benchmark/opdf/prepare_corpus.py --help
 ./venv/bin/python benchmark/opdf/build_jobs.py --mode offline
 ./venv/bin/python benchmark/opdf/build_jobs.py --mode live
 ./venv/bin/python benchmark/opdf/render_corpus.py --mode offline

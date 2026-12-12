@@ -446,8 +446,8 @@ RuntimeError: AppTest script run timed out after 40(s)
 IDENTICAL FILE SET
 
 === state.json 内容哈希（outputs vs 备份）===
-SAME  ./454cd4ce83969042/state.json  e588f4dfbc9b
-SAME  ./586f32a79a54e8f4/state.json  2d3c799009f7
+SAME  ./TASK-17/state.json  e588f4dfbc9b
+SAME  ./TASK-07/state.json  2d3c799009f7
 SAME  ./dbg-job/state.json           9f2c34a3eb51
 ```
 

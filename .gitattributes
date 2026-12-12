@@ -15,3 +15,6 @@ tests/fixtures/** -text
 
 # 属性文件本身由 git 解析，固定成 LF，避免检出后出现 CRLF 解析歧义。
 .gitattributes text eol=lf
+
+# Keep the sanitized report in source archives and omit its operational trace.
+/docs/ui-audit/32-qt-state-integrity/e2e-real-api.log export-ignore

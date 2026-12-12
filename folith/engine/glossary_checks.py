@@ -9,10 +9,12 @@ import importlib
 import io
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from defusedxml import ElementTree as ET
 from pathlib import Path
 from folith import models as _models
 from folith.engine import migration_report
+from folith.engine import link_integrity as _links
 from folith.engine._link import core as _c
 from folith.textual import is_english_language
 
@@ -159,7 +161,33 @@ def _report_failure(report, message, *, report_dir=None, project_id=None):
         report, message, directory=report_dir, project_id=project_id)
 
 
+def _normalize_termbase_columns(df):
+    """Accept BOM/lower-case/aliased headers without silently dropping columns."""
+    aliases = {
+        "source": "Source", "target": "Target", "behavior": "Behavior",
+        "status": "Status", "preferred": "Preferred", "forbidden": "Forbidden",
+        "scope": "Scope", "note": "Note", "备注": "Note", "状态": "Status",
+        "原文": "Source", "译文": "Target", "译名": "Target",
+    }
+    renamed = {}
+    for column in df.columns:
+        key = str(column).strip().lstrip("\ufeff")
+        renamed[column] = aliases.get(key.casefold(), key)
+    return df.rename(columns=renamed)
+
+
+def _normalize_term_status(value):
+    """Map the spreadsheet vocabulary to the runtime's locked/provisional."""
+    text = str(value or "").strip().casefold()
+    if text in {"approved", "locked", "已批准", "已锁定", "锁定", "confirmed"}:
+        return "locked"
+    if text in {"unapproved", "pending", "provisional", "待确认", "未批准"}:
+        return "provisional"
+    return str(value or "").strip()
+
+
 def _termbase_df_to_entries(df):
+    df = _normalize_termbase_columns(df)
     if "Source" not in df.columns or "Target" not in df.columns:
         raise ValueError("术语库缺少 Source / Target 列，请检查表头")
     df = df.dropna(subset=["Source", "Target"])
@@ -172,6 +200,8 @@ def _termbase_df_to_entries(df):
                          ("Note", "note")):
             if col in df.columns and _pd().notna(row[col]):
                 entry[key] = str(row[col]).strip()
+        if entry.get("status"):
+            entry["status"] = _normalize_term_status(entry["status"])
         if "Forbidden" in df.columns and _pd().notna(row["Forbidden"]):
             entry["forbidden"] = [x.strip() for x in
                                   re.split(r"[;；,，]", str(row["Forbidden"])) if x.strip()]
@@ -188,7 +218,7 @@ def parse_termbase_csv(file_stream, *, target_lang=None, source_lang=None,
     requested = bool(report) or report_dir is not None
     base, payload = _begin_report("csv", file_stream)
     try:
-        df = _pd().read_csv(io.BytesIO(payload))
+        df = _pd().read_csv(io.BytesIO(payload), encoding="utf-8-sig")
     except Exception as e:
         error = f"无法读取 CSV 文件：{e}"
         if requested:
@@ -261,6 +291,23 @@ def _xml_lang(node):
                or node.get("lang") or "").strip()
 
 
+def _tbx_entry_status(term_entry) -> str:
+    """Read TBX termStatus; missing/unknown stays provisional.
+
+    TBX has no single canonical status vocabulary; Trados exports commonly use
+    ``locked``/``provisional`` while other tools write ``approved``/``draft``.
+    Only explicit locked/approved values may enter the hard constraint block.
+    """
+    values = []
+    for node in term_entry.iter():
+        if _local_name(node.tag) == "termNote" \
+                and str(node.get("type") or "").strip().lower() == "termstatus":
+            values.append(str(node.text or "").strip().casefold())
+    if any(value in {"locked", "approved", "confirmed", "已锁定", "已批准"} for value in values):
+        return "locked"
+    return "provisional"
+
+
 def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
                        report=False, report_dir=None):
     """解析 TBX 术语库（Trados MultiTerm 等标准格式）。
@@ -323,7 +370,7 @@ def parse_termbase_tbx(file_stream, *, target_lang=None, source_lang=None,
         elif declared_target:
             declared_targets.append(declared_target)
         entries.append({"source": pairs[0][1], "target": pairs[1][1],
-                        "behavior": "translate", "status": "locked"})
+                        "behavior": "translate", "status": _tbx_entry_status(term_entry)})
         counts["imported"] += 1
         if requested:  # 元数据盘点只服务于报告。
             loss = _tbx_metadata_loss(term_entry, pairs, used_lang_sets)
@@ -431,8 +478,10 @@ def _tbx_metadata_loss(term_entry, pairs, used_lang_sets):
                 fields["tbx_multiple_terms"].add(lang)
             for node in lang_set.iter():
                 if _local_name(node.tag) == "termNote":
-                    fields["tbx_term_note"].add(
-                        str(node.get("type") or "termNote").strip())
+                    note_type = str(node.get("type") or "termNote").strip()
+                    # termStatus is consumed into entry.status, not lost.
+                    if note_type.casefold() != "termstatus":
+                        fields["tbx_term_note"].add(note_type)
         elif lang in used_langs:
             # 同语言的第二个 langSet：词条被丢弃（同语言多词条）。
             fields["tbx_multiple_terms"].add(lang)
@@ -788,6 +837,8 @@ def find_residuals(src, tgt, target_lang):
     单个全小写词（普通词，如 cafeteria）-> actionable；单个含大写的词（可能是
     专有名词或品牌）-> informational。启发式，不替代审校。
     """
+    if is_no_translation_needed(src):
+        return []
     tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
     if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
@@ -819,10 +870,29 @@ def find_residuals(src, tgt, target_lang):
 # every single-letter token as an initial would hide "Plan A. We ...".
 _SHARED_SURNAME_INITIALS = re.compile(
     r"\b[A-Z][a-z]+\s+[A-Z]\.\s+and\s+[A-Z][a-z]+\s+[A-Z]\.\s+[A-Z][a-z]+\b")
+_DOTTED_INITIALISM = re.compile(r"\b(?:[A-Z]\.){2,}")
+# A compound such as ``L.A.-based`` or ``D.C.‐area`` joins the final dot of the
+# initialism to a word with hyphen punctuation.  Only an immediately adjacent
+# hyphen followed by a word continues the sentence; a spaced or terminal dot is
+# still a real boundary.  Covers ASCII hyphen, Unicode hyphen (U+2010) and
+# non-breaking hyphen (U+2011).
+_INITIALISM_CONTINUATION = re.compile(
+    r"""[”"'’)\]]*(?:[,;:]|\s+[a-z]|[-\u2010\u2011](?=[^\W\d_]))""")
+
+
+def _normalize_initialism_dots(match):
+    """Drop internal dots and keep the final dot when it can end a sentence."""
+    initialism = match.group()
+    letters = initialism.replace(".", "")
+    if (_c._ABBREV_RE.fullmatch(initialism)
+            or _INITIALISM_CONTINUATION.match(match.string, match.end())):
+        return letters
+    return letters + "."
 
 
 def _count_sentences(text):
     """粗粒度句数统计：按终结符切分（引号/括号闭合归并到前一句）。"""
+    text = _DOTTED_INITIALISM.sub(_normalize_initialism_dots, text)
     text = _c._ABBREV_RE.sub(" ", text)
     text = _SHARED_SURNAME_INITIALS.sub(lambda match: match.group().replace(".", ""), text)
     parts = re.split(r"[.!?…。！？؟۔]+[”\"'’)\]]*", text)
@@ -930,6 +1000,7 @@ def _is_no_trans_cell(text: str) -> bool:
         s and (
             _NO_TRANS_EMAIL.match(s)
             or _NO_TRANS_URL.match(s)
+            or _links.is_bare_url(s)
             or _NO_TRANS_DOI.match(s)
             or _NO_TRANS_ISBN_ISSN.match(s)
             or _NO_TRANS_NUMBER.match(s)
@@ -1188,32 +1259,340 @@ def _multiset(values):
 
 
 def _strip_preserved(text):
-    """Remove identifiers that the preserved-token check already covers."""
-    return _c.PRESERVE_RE.sub(" ", str(text or ""))
+    """Return *text* as the comparison string used by the structure checks.
+
+    Identifiers covered by the preserved-token check become spaces.  A counted
+    plural's tight ``s`` is masked the same way (#859): ``three 7s`` compares as
+    ``three 7 ``, so the digit is checked as a number instead of a duration
+    while the digit itself and every offset stay intact.  The original text is
+    never modified; only this comparison copy is.
+    """
+    cleaned = _c.PRESERVE_RE.sub(" ", str(text or ""))
+    matches = list(_UNIT_TOKEN_RE.finditer(cleaned))
+    counted_plurals = _count_plural_indices(cleaned, matches)
+    mask_positions = [match.start(2)
+                      for idx, match in enumerate(matches)
+                      if idx in counted_plurals]
+    for position in mask_positions:
+        cleaned = cleaned[:position] + " " + cleaned[position + 1:]
+    return cleaned
+
+
+# #858: an amount is a currency plus a number and, when present, its magnitude.
+# The magnitude is part of the amount, so "$8 million" is not the number "8":
+# the target may legitimately write it as "800 万" (USD).  Only complete,
+# explicitly-currency-bearing spans are amounts; a bare number is still a bare
+# number and is never allowed to stand in for an unmatched amount.
+_AMOUNT_SCALES = {
+    "thousand": Decimal(1000),
+    "million": Decimal(10 ** 6),
+    "billion": Decimal(10 ** 9),
+    "trillion": Decimal(10 ** 12),
+    # Finance abbreviations; they only count next to an explicit currency, so
+    # they never reclassify an ordinary "5 m" measurement.
+    "tn": Decimal(10 ** 12), "bn": Decimal(10 ** 9), "b": Decimal(10 ** 9),
+    "mn": Decimal(10 ** 6), "m": Decimal(10 ** 6), "k": Decimal(1000),
+    # Chinese magnitude words combine, so longer forms must win in the regex:
+    # 万亿 = 10^12, 千亿 = 10^11, ... 万 = 10^4.
+    "万亿": Decimal(10 ** 12),
+    "千亿": Decimal(10 ** 11),
+    "百亿": Decimal(10 ** 10),
+    "十亿": Decimal(10 ** 9),
+    "千万": Decimal(10 ** 7),
+    "百万": Decimal(10 ** 6),
+    "十万": Decimal(10 ** 5),
+    "万": Decimal(10 ** 4),
+    "亿": Decimal(10 ** 8),
+    # Traditional forms share the same magnitudes.
+    "萬億": Decimal(10 ** 12),
+    "千億": Decimal(10 ** 11),
+    "百億": Decimal(10 ** 10),
+    "十億": Decimal(10 ** 9),
+    "千萬": Decimal(10 ** 7),
+    "百萬": Decimal(10 ** 6),
+    "十萬": Decimal(10 ** 5),
+    "萬": Decimal(10 ** 4),
+    "億": Decimal(10 ** 8),
+}
+
+#: Currency spellings seen in source/target prose, mapped to an ISO-like code.
+#: Bare ``$`` is the ambiguous dollar-family marker: only ``US$``/``USD`` (and
+#: the spelled-out US forms below) pin USD.  A symbol such as ``¥`` is
+#: deliberately read as CNY rather than guessed per context.
+_AMOUNT_CURRENCIES = {
+    "us$": "USD", "$": "$", "usd": "USD", "dollar": "USD", "dollars": "USD",
+    "us dollar": "USD", "us dollars": "USD", "u.s. dollar": "USD",
+    "u.s. dollars": "USD", "美元": "USD", "美金": "USD",
+    "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "欧元": "EUR",
+    # Bare "pounds" is also a weight unit and bare "won" is an English verb;
+    # leave those to the unit/number checks instead of inventing a currency.
+    "£": "GBP", "gbp": "GBP", "pound sterling": "GBP",
+    "pounds sterling": "GBP", "英镑": "GBP",
+    "¥": "CNY", "￥": "CNY", "cny": "CNY", "rmb": "CNY", "yuan": "CNY",
+    "renminbi": "CNY", "人民币": "CNY", "元": "CNY",
+    "jpy": "JPY", "yen": "JPY", "日元": "JPY", "日圆": "JPY",
+    "hk$": "HKD", "hkd": "HKD", "港元": "HKD", "港币": "HKD",
+    "₩": "KRW", "krw": "KRW", "韩元": "KRW",
+    "₹": "INR", "inr": "INR", "rupee": "INR", "rupees": "INR", "卢比": "INR",
+    "₽": "RUB", "rub": "RUB", "ruble": "RUB", "rubles": "RUB", "卢布": "RUB",
+    "a$": "AUD", "aud": "AUD", "澳元": "AUD",
+    "c$": "CAD", "cad": "CAD", "加元": "CAD",
+}
+
+#: What a bare ``$`` may mean; an explicit US$/USD/美元 still means only USD.
+_AMOUNT_DOLLAR_FAMILY = frozenset({"USD", "CAD", "AUD", "HKD"})
+
+#: Common amount signs.  Negative signs may precede the currency, follow it,
+#: or (Chinese) precede the number; the sign is part of the matched span.
+_AMOUNT_NEGATIVE_SIGNS = frozenset({"-", "−", "－", "负", "負"})
+_AMOUNT_POSITIVE_SIGNS = frozenset({"+", "＋"})
+_AMOUNT_SIGN = r"[-−－+＋负負]"
+
+
+def _alternation(terms):
+    """Longest-first regex alternation; Latin words end at a word boundary."""
+    parts = []
+    for term in sorted(terms, key=lambda value: (-len(value), value)):
+        pattern = re.escape(term)
+        if term[-1].isascii() and term[-1].isalpha():
+            pattern += r"(?![A-Za-z])"
+        parts.append(pattern)
+    return "(?:" + "|".join(parts) + ")"
+
+
+_AMOUNT_CURRENCY_ALT = _alternation(_AMOUNT_CURRENCIES)
+_AMOUNT_SCALE_ALT = _alternation(_AMOUNT_SCALES)
+_AMOUNT_NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
+# Prefix form: ``$8 million`` / ``US$6 billion`` / ``USD 58 million``.
+# Signs are allowed before and/or after the currency: ``-$6 million``,
+# ``$-6 million``.
+_AMOUNT_PREFIX_RE = re.compile(
+    rf"(?:(?P<sign_before>{_AMOUNT_SIGN})\s*)?"
+    rf"(?P<currency>{_AMOUNT_CURRENCY_ALT})\s*"
+    rf"(?P<sign_after>{_AMOUNT_SIGN})?\s*"
+    rf"(?P<number>{_AMOUNT_NUMBER})"
+    rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
+    rf"(?:\s*(?P<suffix>{_AMOUNT_CURRENCY_ALT}))?",
+    re.IGNORECASE,
+)
+# Suffix form: ``8 million dollars`` / ``800 万美元`` / ``60 亿美元``.
+# The sign may precede the number: ``-600 万美元`` / ``负600万美元``.
+_AMOUNT_SUFFIX_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])"
+    rf"(?:(?P<sign>{_AMOUNT_SIGN})\s*)?"
+    rf"(?P<number>{_AMOUNT_NUMBER})"
+    rf"(?:\s*(?P<scale>{_AMOUNT_SCALE_ALT}))?"
+    rf"\s*(?P<currency>{_AMOUNT_CURRENCY_ALT})",
+    re.IGNORECASE,
+)
+
+
+def _amount_sign(match):
+    """±1 for the sign groups in *match*, or ``None`` for conflicting signs."""
+    signs = (match.groupdict().get("sign_before"),
+             match.groupdict().get("sign_after"),
+             match.groupdict().get("sign"))
+    negative = any(sign in _AMOUNT_NEGATIVE_SIGNS for sign in signs if sign)
+    positive = any(sign in _AMOUNT_POSITIVE_SIGNS for sign in signs if sign)
+    if negative and positive:
+        return None
+    return -1 if negative else 1
+
+
+def _amount_currency(token):
+    """Return ``(display label, accepted ISO codes)`` for a currency token."""
+    code = _AMOUNT_CURRENCIES.get((token or "").casefold())
+    if not code:
+        return None
+    if code == "$":
+        return "$", _AMOUNT_DOLLAR_FAMILY
+    return code, frozenset({code})
+
+
+def _parse_amount(match, *, prefix):
+    """Return the normalized amount carried by *match*, or ``None``."""
+    raw_number = match.group("number")
+    try:
+        value = Decimal(raw_number.replace(",", ""))
+    except (InvalidOperation, AttributeError):
+        return None
+    sign = _amount_sign(match)
+    if sign is None:
+        return None
+    scale = match.group("scale")
+    if scale:
+        value *= _AMOUNT_SCALES[scale.casefold()]
+    spec = _amount_currency(match.group("currency"))
+    if spec is None:
+        return None
+    currency, currencies = spec
+    if prefix:
+        suffix_token = match.groupdict().get("suffix")
+        if suffix_token:
+            suffix_spec = _amount_currency(suffix_token)
+            if suffix_spec is None:
+                return None
+            shared = currencies & suffix_spec[1]
+            if not shared:
+                # Conflicting symbols in one span: leave it to the number check
+                # rather than inventing which currency was meant.
+                return None
+            currencies = shared
+            if len(shared) == 1:
+                currency = next(iter(shared))
+            elif suffix_spec[0] != "$":
+                currency = suffix_spec[0]
+    return {
+        "text": match.group(0),
+        "start": match.start(),
+        "end": match.end(),
+        "value": value * sign,
+        "currency": currency,
+        "currencies": currencies,
+        "number": raw_number,
+        "scale": scale or "",
+    }
+
+
+def _collect_amounts(text):
+    """Amount spans in *text*, with nested prefix/suffix matches collapsed."""
+    candidates = []
+    for match in _AMOUNT_PREFIX_RE.finditer(text):
+        parsed = _parse_amount(match, prefix=True)
+        if parsed:
+            candidates.append(parsed)
+    for match in _AMOUNT_SUFFIX_RE.finditer(text):
+        parsed = _parse_amount(match, prefix=False)
+        if parsed:
+            candidates.append(parsed)
+    # Prefer the widest span so "$8 million dollars" is one amount, not "$8"
+    # plus "8 million dollars"; then restore reading order.
+    candidates.sort(key=lambda item: (-(item["end"] - item["start"]), item["start"]))
+    picked = []
+    for item in candidates:
+        if any(item["start"] < other["end"] and other["start"] < item["end"]
+               for other in picked):
+            continue
+        picked.append(item)
+    picked.sort(key=lambda item: item["start"])
+    return picked
+
+
+def _amount_findings(src_amounts, tgt_amounts, segment_index):
+    """One-to-one amount equivalence findings for one segment.
+
+    Every source amount consumes at most one target amount.  A target amount
+    only matches when both the normalized value (number x magnitude, sign
+    included) and an acceptable currency agree.  A bare ``$`` accepts the
+    dollar family while explicit US$/USD stays USD; a changed order of
+    magnitude, a missing amount, a sign flip or a different currency still
+    reports the complete source amount.
+    """
+    findings = []
+    used = set()
+    missing = {}
+    order = []
+    for source in src_amounts:
+        matched = False
+        for index, target in enumerate(tgt_amounts):
+            if index in used:
+                continue
+            if (target["value"] == source["value"]
+                    and target["currencies"] & source["currencies"]):
+                used.add(index)
+                matched = True
+                break
+        if matched:
+            continue
+        key = (source["text"], source["value"], source["currency"])
+        if key not in missing:
+            missing[key] = [source, 0]
+            order.append(key)
+        missing[key][1] += 1
+    unused_targets = [target for index, target in enumerate(tgt_amounts)
+                      if index not in used]
+    for key in order:
+        source, count = missing[key]
+        currency_mismatch = next(
+            (target for target in unused_targets
+             if target["value"] == source["value"]
+             and not (target["currencies"] & source["currencies"])), None)
+        magnitude_mismatch = next(
+            (target for target in unused_targets
+             if target["currencies"] & source["currencies"]
+             and target["value"] != source["value"]), None)
+        if currency_mismatch is not None:
+            reason = f"金额「{source['text']}」在译文中的币种不一致"
+            summary = f"译文金额币种与原文「{source['text']}」不一致"
+            explanation = (
+                f"原文金额「{source['text']}」折算后与译文金额"
+                f"「{currency_mismatch['text']}」数值相同，但币种是 "
+                f"{source['currency']}，译文写成了 "
+                f"{currency_mismatch['currency']}。明确币种不一致会改变事实含义。")
+        elif magnitude_mismatch is not None:
+            reason = f"金额「{source['text']}」在译文中缺失或数值/量级不一致"
+            summary = f"译文金额「{source['text']}」数值或量级不一致"
+            explanation = (
+                f"原文金额「{source['text']}」为 {source['value']} "
+                f"{source['currency']}；译文出现同币种金额"
+                f"「{magnitude_mismatch['text']}」，但数值或量级不相等"
+                f"（原文金额出现 {count} 次）。")
+        else:
+            reason = f"金额「{source['text']}」在译文中缺失或不等值"
+            summary = f"译文遗漏金额「{source['text']}」"
+            explanation = (
+                f"原文金额「{source['text']}」为 {source['value']} "
+                f"{source['currency']}，译文中没有找到等值、等量级且币种一致的"
+                f"完整金额（出现 {count} 次）。"
+                "译文中任意位置的裸数字不能代替金额。")
+        findings.append(_deterministic_finding(
+            segment_index, "actionable", "numeric_integrity",
+            summary, explanation,
+            "核对原文金额的数值、量级和币种，在译文中补回完整等值金额；"
+            "无法唯一确定的请人工确认。",
+            source_span=source["text"], target_span="", kind="number",
+            detected_text=source["text"], group_token=source["text"],
+            group_type="number", occurrence=count,
+            expected_amount=str(source["value"]),
+            expected_currency=source["currency"], reason=reason))
+    return findings
 
 
 def check_number_structure(src, tgt, target_lang, segment_index=0):
-    """Report source numbers that no longer occur in the target.
+    """Report source numbers/amounts that no longer occur in the target.
 
     Numbers inside URLs / citations / placeholders are excluded here: those are
     reported by the preserved-token check, and duplicating them would make one
     real problem look like two.  A unit's number is reported by the unit check.
+
+    Amounts are compared as complete spans (currency + value x magnitude) before
+    bare numbers are counted.  Their digits are then removed from both sides so
+    a bare "8" elsewhere in the target can never satisfy "$8 million", and a
+    matched "800 万美元" cannot be reused by an unrelated source number.
     """
     findings = []
     src_clean = _strip_preserved(src)
     tgt_clean = _strip_preserved(tgt)
+    src_amounts = _collect_amounts(src_clean)
+    tgt_amounts = _collect_amounts(tgt_clean)
+    findings.extend(_amount_findings(src_amounts, tgt_amounts, segment_index))
     unit_spans = [(m.start(), m.end()) for m in _UNIT_TOKEN_RE.finditer(src_clean)]
 
     def _inside_unit(position):
         return any(start <= position < end for start, end in unit_spans)
 
+    def _inside_amount(position, amounts):
+        return any(item["start"] <= position < item["end"] for item in amounts)
+
     src_numbers = [(m.group(0), m.start()) for m in _NUMBER_TOKEN_RE.finditer(src_clean)
-                   if not _inside_unit(m.start())]
+                   if not _inside_unit(m.start())
+                   and not _inside_amount(m.start(), src_amounts)]
     if not src_numbers:
         return findings
     target_counts = _multiset(
         _c._numerals.fold_digits(m.group(0), target_lang)
-        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean))
+        for m in _NUMBER_TOKEN_RE.finditer(tgt_clean)
+        if not _inside_amount(m.start(), tgt_amounts))
     missing = {}
     for token, _position in src_numbers:
         folded = _c._numerals.fold_digits(token, target_lang)
@@ -1330,6 +1709,61 @@ def _extract_target_decades(tgt: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _tight_s_suffix(src: str, match) -> str | None:
+    """Return the number when *match* is a digit with a solid ``s`` suffix.
+
+    This is the shared shape test for the #797 decade rule and the #859
+    counted-plural rule: ``1980s`` / ``7s`` are candidates, ``30 s`` is not.
+    """
+    if match.group(2).casefold() != "s":
+        return None
+    number = match.group(1)
+    # Any separator means the writer meant a quantity (`30 s`).
+    if src[match.start(1) + len(number):match.start(2)]:
+        return None
+    return number
+
+
+#: A count word directly before a tight ``s`` makes the digit a plural noun
+#: ("three 7s", "several 0s"), not a measured duration.
+_COUNT_CONTEXT_RE = re.compile(
+    r"(?:\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|"
+    r"dozens|score|scores|several|many|few|couple|multiple|both)\b"
+    r"(?:\s+of)?\s+)$",
+    re.IGNORECASE,
+)
+
+#: A tight-s plural directly followed by one of these nouns is the duration of
+#: that noun ("two 7s delays"), not a free-standing count of digit plurals.
+_DURATION_NOUN_RE = re.compile(
+    r"\s+(?:delays?|intervals?|pauses?|waits?|durations?|timeouts?|"
+    r"periods?|windows?|gaps?|spans?)\b",
+    re.IGNORECASE,
+)
+
+
+def _count_plural_indices(src: str, matches: list) -> set[int]:
+    """Return indices of tight-s matches that are explicit counted plurals.
+
+    The preceding count word must make the digit itself a plural noun.  A
+    following duration noun keeps it a quantity ("two 7s delays" means two
+    delays of 7 seconds), so this stays deliberately narrow (#859).
+    Callers mask the tight ``s`` in the comparison copy, so the digit is
+    checked as a number instead of a duration; the original text is untouched.
+    """
+    exempt: set[int] = set()
+    for idx, match in enumerate(matches):
+        if _tight_s_suffix(src, match) is None:
+            continue
+        if _DURATION_NOUN_RE.match(src, match.end()):
+            continue
+        if _COUNT_CONTEXT_RE.search(src[:match.start(1)]):
+            exempt.add(idx)
+    return exempt
+
+
 def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     """Return ``("full"|"short", digits)`` if *match* has an English decade shape.
 
@@ -1337,11 +1771,8 @@ def _source_decade_spec(src: str, match) -> tuple[str, str] | None:
     multiple of ten: a 4-digit century year (``1700s``–``2190s``), an
     apostrophe-prefixed 2-digit decade (``'80s``/``'00s``), or bare ``00s``.
     """
-    if match.group(2).casefold() != "s":
-        return None
-    number = match.group(1)
-    # Any separator means the writer meant a quantity (`30 s`).
-    if src[match.start(1) + len(number):match.start(2)]:
+    number = _tight_s_suffix(src, match)
+    if number is None:
         return None
     if not (number.isdigit() and number.endswith("0")):
         return None
@@ -1420,6 +1851,17 @@ def check_unit_structure(src, tgt, target_lang, segment_index=0):
     source_quantities = [
         match for idx, match in enumerate(all_source_matches)
         if idx not in exempt_decades
+    ]
+    # #870: a currency-bearing amount such as "$8m" already uses "m" as a
+    # magnitude, so its span must not also enter the independent unit check.
+    # Overlap alone is filtered; a bare measurement ("5 m") is not an amount
+    # and keeps reporting unit drift.
+    amount_spans = [(item["start"], item["end"])
+                    for item in _collect_amounts(src_clean)]
+    source_quantities = [
+        match for match in source_quantities
+        if not any(start < match.end() and match.start() < end
+                   for start, end in amount_spans)
     ]
     if not source_quantities:
         return findings

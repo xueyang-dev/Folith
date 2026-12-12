@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from folith import pdf_ingestion  # noqa: E402
 
-#: 实测值（任务 6819bee1568187b0 / An+Eco-Translatology+Approach.pdf）
+#: 实测值（任务 TASK-08 / An+Eco-Translatology+Approach.pdf）
 BODY_SIZE = 11.7
 BODY_X0 = 51.10
 NARROW_SIZE = 10.746          # 0.92 × 正文：窄栏摘要/引文

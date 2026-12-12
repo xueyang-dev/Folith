@@ -1,5 +1,7 @@
 # Folith / 译页 纸面模式与「外观与语言」改造（2026-10-02）
 
+标为合成示意的图片替换了公开版本中的历史截图。实验描述和测量来自原始历史记录。
+
 结论：`passed`（纸面主题与设置页重做完成；三套主题分别截图核对）
 
 本轮针对两个问题：**纸面模式仍残留大量饱和品牌蓝**，以及**「外观与语言」仍像传统
@@ -87,9 +89,9 @@ Cobalt，夜间是 `#82ACFF`。详细 token 表见 [docs/brand.md](../../brand.m
 
 ## 5. 验证
 
-渲染证据（本地 Streamlit，桌面 CSS 视口 1440×900，`deviceScaleFactor 2`）：
+历史渲染条件：本地 Streamlit，桌面 CSS 视口 1440×900，`deviceScaleFactor 2`。下表区分历史截图和合成示意。
 
-| # | 页面 | 证据 |
+| # | 历史验证页面 | 公开配图 |
 | -- | --- | --- |
 | 1 | 外观与语言 · 日间 | [01-appearance-light.png](01-appearance-light.png) |
 | 2 | 外观与语言 · 夜间 | [02-appearance-dark.png](02-appearance-dark.png) |
@@ -97,9 +99,9 @@ Cobalt，夜间是 `#82ACFF`。详细 token 表见 [docs/brand.md](../../brand.m
 | 4 | 外观与语言 · 纸面 · 窄窗 760px | [04-appearance-paper-narrow.png](04-appearance-paper-narrow.png) |
 | 5 | 外观与语言 · 纸面 · 阿拉伯语 RTL | [05-appearance-paper-rtl.png](05-appearance-paper-rtl.png) |
 | 6 | 侧栏工具面板 · 显示模式 · 纸面 | [06-sidebar-theme-popover-paper.png](06-sidebar-theme-popover-paper.png) |
-| 7 | 翻译工作台 · 纸面 | [07-workbench-paper.png](07-workbench-paper.png) |
-| 8 | 翻译工作台 · 日间（回归对照） | [08-workbench-light.png](08-workbench-light.png) |
-| 9 | 翻译工作台 · 夜间（回归对照） | [09-workbench-dark.png](09-workbench-dark.png) |
+| 7 | 翻译工作台 · 纸面 | [合成示意 · 07-workbench-paper.png](07-workbench-paper.png) |
+| 8 | 翻译工作台 · 日间（回归对照） | [合成示意 · 08-workbench-light.png](08-workbench-light.png) |
+| 9 | 翻译工作台 · 夜间（回归对照） | [合成示意 · 09-workbench-dark.png](09-workbench-dark.png) |
 
 - **代码审计**：纸面归一化后的组件样式表内饱和品牌蓝命中数为 `0`
   （`tests/ui_preferences_test.py::test_no_saturated_brand_blue_survives_normalizing_the_component_sheet`）。

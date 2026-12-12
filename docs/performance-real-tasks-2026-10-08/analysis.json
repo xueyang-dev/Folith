@@ -1,6 +1,6 @@
 [
   {
-    "job_id": "6819bee1568187b0",
+    "job_id": "TASK-08",
     "elapsed_first_to_last_s": 3907.1470000743866,
     "summary_wall_sum_s": 1381.8215,
     "summary_interval_union_s": 1381.816999912262,
@@ -262,7 +262,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -273,7 +273,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -284,7 +284,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段一】按句构建翻译单元（0/445 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -295,7 +295,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段一】按句构建翻译单元（445/445 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -306,7 +306,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -317,7 +317,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -328,7 +328,7 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "步骤失败：批次翻译失败（1 段）：Connection error.",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -339,7 +339,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "后台运行已释放",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -350,7 +350,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -361,7 +361,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -372,7 +372,7 @@
       {
         "category": "lifecycle",
         "event": "job_cancelled",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "任务已取消",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -383,7 +383,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "6819bee1568187b0",
+        "job_id": "TASK-08",
         "message": "后台运行已释放",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -395,7 +395,7 @@
     "milestone_intervals": []
   },
   {
-    "job_id": "cf557598f6fef4ff",
+    "job_id": "TASK-15",
     "elapsed_first_to_last_s": 439.2349998950958,
     "summary_wall_sum_s": 439.2355,
     "summary_interval_union_s": 439.2349998950958,
@@ -765,7 +765,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -776,7 +776,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -787,7 +787,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "【阶段一】按句构建翻译单元（0/87 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -798,7 +798,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "【阶段一】按句构建翻译单元（87/87 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -809,7 +809,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -820,7 +820,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -831,7 +831,7 @@
       {
         "category": "lifecycle",
         "event": "job_completed",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "任务已完成",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -842,7 +842,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "cf557598f6fef4ff",
+        "job_id": "TASK-15",
         "message": "后台运行已释放",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -854,7 +854,7 @@
     "milestone_intervals": []
   },
   {
-    "job_id": "cdf03b39a96cbd6a",
+    "job_id": "TASK-14",
     "elapsed_first_to_last_s": 1066.8680000305176,
     "summary_wall_sum_s": 1066.8701,
     "summary_interval_union_s": 1066.8680000305176,
@@ -1306,7 +1306,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -1317,7 +1317,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -1328,7 +1328,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "【阶段一】按句构建翻译单元（0/353 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -1339,7 +1339,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "【阶段一】按句构建翻译单元（353/353 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -1350,7 +1350,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -1361,7 +1361,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -1372,7 +1372,7 @@
       {
         "category": "lifecycle",
         "event": "job_completed",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "任务已完成",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -1383,7 +1383,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "cdf03b39a96cbd6a",
+        "job_id": "TASK-14",
         "message": "后台运行已释放",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -1395,7 +1395,7 @@
     "milestone_intervals": []
   },
   {
-    "job_id": "2bad0add0b59e364",
+    "job_id": "TASK-03",
     "elapsed_first_to_last_s": 7390.797999858856,
     "summary_wall_sum_s": 7390.8036,
     "summary_interval_union_s": 7390.797999858856,
@@ -1998,7 +1998,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -2009,7 +2009,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -2020,7 +2020,7 @@
       {
         "category": "progress",
         "event": "llm_cleanup",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段一】LLM 原文纠错与断行整理…",
         "operation": "llm_cleanup",
         "pipeline": "document_pipeline",
@@ -2031,7 +2031,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段一】按句构建翻译单元（0/647 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -2042,7 +2042,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段一】按句构建翻译单元（647/647 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -2053,7 +2053,7 @@
       {
         "category": "progress",
         "event": "pipeline",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段1.3】全文语义理解（语义单元摘要 + 全文概要）...",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -2064,7 +2064,7 @@
       {
         "category": "progress",
         "event": "10_model",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "✅ 全文理解完成：10 个语义单元 · 概要状态 model",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -2075,7 +2075,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -2086,7 +2086,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -2097,7 +2097,7 @@
       {
         "category": "progress",
         "event": "pipeline",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段二终检】全书一致性定向复核（8 段）...",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -2108,7 +2108,7 @@
       {
         "category": "progress",
         "event": "annotation",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "【阶段 2.5】自动标注学习重点（红=生僻词 / 黄=专业名词 / 青绿=难点句）...",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -2119,7 +2119,7 @@
       {
         "category": "progress",
         "event": "272_0_65",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "✅ 自动标注完成：272 处（失败批次 0/65；可继续处理补跑失败批次）",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -2130,7 +2130,7 @@
       {
         "category": "lifecycle",
         "event": "job_completed",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "任务已完成",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -2141,7 +2141,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "2bad0add0b59e364",
+        "job_id": "TASK-03",
         "message": "后台运行已释放",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -2175,7 +2175,7 @@
     ]
   },
   {
-    "job_id": "51e711938cd70f2c",
+    "job_id": "TASK-05",
     "elapsed_first_to_last_s": 50636.91499996185,
     "summary_wall_sum_s": 23659.9362,
     "summary_interval_union_s": 23659.924000024796,
@@ -4081,7 +4081,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4092,7 +4092,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -4103,7 +4103,7 @@
       {
         "category": "progress",
         "event": "llm_cleanup",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段一】LLM 原文纠错与断行整理…",
         "operation": "llm_cleanup",
         "pipeline": "document_pipeline",
@@ -4114,7 +4114,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段一】按句构建翻译单元（0/4845 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -4125,7 +4125,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段一】按句构建翻译单元（4845/4845 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -4136,7 +4136,7 @@
       {
         "category": "progress",
         "event": "pipeline",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段1.3】全文语义理解（语义单元摘要 + 全文概要）...",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4147,7 +4147,7 @@
       {
         "category": "progress",
         "event": "30_deterministic_fallback",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "✅ 全文理解完成：30 个语义单元 · 概要状态 deterministic_fallback",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4158,7 +4158,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4169,7 +4169,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4180,7 +4180,7 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "步骤失败：批次翻译失败（1 段）：Connection error.",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4191,7 +4191,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4202,7 +4202,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4213,7 +4213,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4224,7 +4224,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4235,7 +4235,7 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "步骤失败：[Errno 28] No space left on device",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4246,7 +4246,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4257,7 +4257,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4268,7 +4268,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4279,7 +4279,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4290,7 +4290,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4301,8 +4301,8 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
-        "message": "步骤失败：[Errno 2] No such file or directory: 'outputs/51e711938cd70f2c/runtime_state.json.tmp' -> 'outputs/51e711938cd70f2c/runtime_state.json'",
+        "job_id": "TASK-05",
+        "message": "步骤失败：[Errno 2] No such file or directory: 'outputs/TASK-05/runtime_state.json.tmp' -> 'outputs/TASK-05/runtime_state.json'",
         "operation": "translation_qa",
         "pipeline": "document_pipeline",
         "stage": "translation",
@@ -4312,7 +4312,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "translation_qa",
         "pipeline": "document_pipeline",
@@ -4323,7 +4323,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4334,7 +4334,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4345,7 +4345,7 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "步骤失败：任务执行失败：余额不足，请充值或更换 API Key。",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -4356,7 +4356,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -4367,7 +4367,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4378,7 +4378,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4389,7 +4389,7 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "步骤失败：任务执行失败：余额不足，请充值或更换 API Key。",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -4400,7 +4400,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "translation_retry",
         "pipeline": "document_pipeline",
@@ -4411,7 +4411,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4422,7 +4422,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4433,7 +4433,7 @@
       {
         "category": "progress",
         "event": "annotation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段 2.5】自动标注学习重点（红=生僻词 / 黄=专业名词 / 青绿=难点句）...",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4444,8 +4444,8 @@
       {
         "category": "error",
         "event": "job_failed",
-        "job_id": "51e711938cd70f2c",
-        "message": "步骤失败：[Errno 28] No space left on device: 'outputs/51e711938cd70f2c/state.json.tmp'",
+        "job_id": "TASK-05",
+        "message": "步骤失败：[Errno 28] No space left on device: 'outputs/TASK-05/state.json.tmp'",
         "operation": "annotation",
         "pipeline": "document_pipeline",
         "stage": "annotation",
@@ -4455,7 +4455,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4466,7 +4466,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4477,7 +4477,7 @@
       {
         "category": "progress",
         "event": "annotation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段 2.5】自动标注学习重点（红=生僻词 / 黄=专业名词 / 青绿=难点句）...",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4488,7 +4488,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4499,7 +4499,7 @@
       {
         "category": "progress",
         "event": "annotation",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "【阶段 2.5】自动标注学习重点（红=生僻词 / 黄=专业名词 / 青绿=难点句）...",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4510,7 +4510,7 @@
       {
         "category": "progress",
         "event": "1118_55_485",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "✅ 自动标注完成：1118 处（失败批次 55/485）",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4521,7 +4521,7 @@
       {
         "category": "lifecycle",
         "event": "job_completed",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "任务已完成",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4532,7 +4532,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "51e711938cd70f2c",
+        "job_id": "TASK-05",
         "message": "后台运行已释放",
         "operation": "annotation",
         "pipeline": "document_pipeline",
@@ -4559,7 +4559,7 @@
     ]
   },
   {
-    "job_id": "6c055bcf5572697f",
+    "job_id": "TASK-10",
     "elapsed_first_to_last_s": 159.11899995803833,
     "summary_wall_sum_s": 159.1183,
     "summary_interval_union_s": 159.11899995803833,
@@ -4895,7 +4895,7 @@
       {
         "category": "orchestration",
         "event": "worker_started",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "后台 worker 已接管任务",
         "operation": "pipeline",
         "pipeline": "document_pipeline",
@@ -4906,7 +4906,7 @@
       {
         "category": "progress",
         "event": "document_processing",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "【阶段一】排版解析与段落重建（确定性提取）...",
         "operation": "document_processing",
         "pipeline": "document_pipeline",
@@ -4917,7 +4917,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "【阶段一】按句构建翻译单元（0/8 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -4928,7 +4928,7 @@
       {
         "category": "progress",
         "event": "segment_build",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "【阶段一】按句构建翻译单元（8/8 句）…",
         "operation": "segment_build",
         "pipeline": "document_pipeline",
@@ -4939,7 +4939,7 @@
       {
         "category": "progress",
         "event": "terminology",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "【阶段1.5】正在 AI 智能抽取全文核心术语...",
         "operation": "terminology",
         "pipeline": "document_pipeline",
@@ -4950,7 +4950,7 @@
       {
         "category": "progress",
         "event": "translation",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "【阶段二】双语翻译与术语严格注入（批次翻译 + 确定性检查 + 独立审校）...",
         "operation": "translation",
         "pipeline": "document_pipeline",
@@ -4961,7 +4961,7 @@
       {
         "category": "lifecycle",
         "event": "job_completed",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "任务已完成",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",
@@ -4972,7 +4972,7 @@
       {
         "category": "orchestration",
         "event": "worker_released",
-        "job_id": "6c055bcf5572697f",
+        "job_id": "TASK-10",
         "message": "后台运行已释放",
         "operation": "state_commit_done",
         "pipeline": "document_pipeline",

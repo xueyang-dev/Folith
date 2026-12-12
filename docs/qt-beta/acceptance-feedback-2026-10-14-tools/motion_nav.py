@@ -1,9 +1,14 @@
 import os, shutil, sys, tempfile, time, statistics
+from argparse import ArgumentParser
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+parser = ArgumentParser(description="Measure navigation for an operator-supplied Folith task.")
+parser.add_argument("job_id")
+parser.add_argument("data_dir", type=Path)
+parser.add_argument("--exclude-task", action="append", default=[])
+args = parser.parse_args()
 tmp = Path(tempfile.mkdtemp(prefix="folith-nav-")); data = tmp / "data"
-shutil.copytree(Path.home() / "Library/Application Support/Folith/data", data,
-                ignore=shutil.ignore_patterns("*.lock", "ab4ef168404af330"))
+shutil.copytree(args.data_dir, data, ignore=shutil.ignore_patterns("*.lock", *args.exclude_task))
 os.environ.update(FOLITH_DESKTOP_DATA_DIR=str(data), FOLITH_OUTPUT_DIR=str(data), FOLITH_DESKTOP_LOG_DIR=str(tmp / "logs"))
 from PySide6.QtCore import QSettings, QObject, QEvent
 from PySide6.QtWidgets import QApplication, QWidget
@@ -20,7 +25,7 @@ def pump(s):
     e = time.time() + s
     while time.time() < e: app.processEvents()
 pump(1.0)
-job = "cdf03b39a96cbd6a"
+job = args.job_id
 opens, homes, created = [], [], []
 for i in range(4):
     t = time.perf_counter(); w.open_job(job); app.processEvents(); opens.append((time.perf_counter() - t) * 1000); pump(0.3)

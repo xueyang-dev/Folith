@@ -174,7 +174,8 @@ def import_document(
         path=str(source_path or ""))
 
 
-def _apply_task_defaults(state: dict, contract: JobConfig) -> None:
+def _apply_task_defaults(state: dict, contract: JobConfig, *,
+                         include_delivery: bool = True) -> None:
     """Persist the task defaults a *new* task was created with.
 
     Without this the runtime would take the state as authoritative and silently
@@ -186,8 +187,9 @@ def _apply_task_defaults(state: dict, contract: JobConfig) -> None:
     deliberately not persisted (persisting it would freeze a frontend's absence
     of a choice into the task).
     """
-    state["report_enabled"] = bool(contract.enable_report)
-    state["enable_annotate"] = bool(contract.enable_annotate)
+    if include_delivery:
+        state["report_enabled"] = bool(contract.enable_report)
+        state["enable_annotate"] = bool(contract.enable_annotate)
     state["auto_term"] = bool(contract.auto_term)
     state["use_tm"] = bool(contract.use_tm)
     if contract.enable_understanding is not None:
@@ -205,6 +207,8 @@ def apply_task_setup(
     *,
     target_lang: Optional[str] = None,
     project_id: Optional[str] = None,
+    persist_delivery: bool = True,
+    persist_strategy: bool = True,
 ) -> bool:
     """Persist the pre-translation choices for a task that has not started.
 
@@ -237,21 +241,23 @@ def apply_task_setup(
         # decision win is right for resume and exactly wrong for preparation.)
         contract = JobConfig.from_settings(resolve_effective_settings(
             as_settings_sources(values).with_state({})))
-        state["delivery_config"] = dict(contract.delivery_config)
-        _apply_task_defaults(state, contract)
-        # The panel's own round-trip keys: the resolver reads some of them back,
-        # the rest only let the panel reopen with the user's choices intact.
-        explicit = dict(as_settings_sources(values).explicit or {})
-        if "ocr_backend" in explicit:
-            state.pop("ocr_backend_requested", None)
-            state.pop("ocr_fallback_notice", None)
-        for key in PANEL_STATE_KEYS:
-            if key in explicit and explicit[key] is not None:
-                state[key] = explicit[key]
-        if target_lang is not None:
-            text = str(target_lang).strip()
-            if text:
-                state["target_lang"] = text
+        if persist_delivery:
+            state["delivery_config"] = dict(contract.delivery_config)
+        if persist_strategy:
+            _apply_task_defaults(state, contract, include_delivery=persist_delivery)
+            # The panel's own round-trip keys: the resolver reads some of them back,
+            # the rest only let the panel reopen with the user's choices intact.
+            explicit = dict(as_settings_sources(values).explicit or {})
+            if "ocr_backend" in explicit:
+                state.pop("ocr_backend_requested", None)
+                state.pop("ocr_fallback_notice", None)
+            for key in PANEL_STATE_KEYS:
+                if key in explicit and explicit[key] is not None:
+                    state[key] = explicit[key]
+            if target_lang is not None:
+                text = str(target_lang).strip()
+                if text:
+                    state["target_lang"] = text
         if project_id is not None:
             resolved, _stale = core.task_project_id_for_new_job(project_id)
             state["project_id"] = resolved
