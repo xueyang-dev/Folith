@@ -11,17 +11,18 @@ from . import i18n
 from .outline_loader import outline_loader
 
 
+def invalidate_reimports(results) -> None:
+    """Drop old outline caches before the async library read is requested."""
+    for item in results:
+        if item.ok and not item.created:
+            outline_loader().invalidate(item.job_id)
+
+
 def after_import_refresh(window, results, *, timing, decision: bool,
                          open_result: bool, on_result=None) -> None:
     """Run the user-visible import follow-up in its historical order."""
     created = [item for item in results if item.created]
     failed = [item for item in results if not item.ok]
-    # A re-import replaces the source bytes and deletes the sidecar
-    # (commands.import_document).  Drop the old cached outline so the next
-    # open_job triggers a fresh parse instead of returning stale data.
-    for item in results:
-        if item.ok and not item.created:
-            outline_loader().invalidate(item.job_id)
     if on_result is not None:
         on_result(results)
     if failed and on_result is None:

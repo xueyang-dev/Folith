@@ -4471,6 +4471,86 @@ def test_import_completion_refreshes_home_async_then_selects_and_opens(client, m
     assert "sync_home" not in events
 
 
+def test_async_home_refresh_stale_generation_skips_finished(client, monkeypatch):
+    window = client["window"]
+    pending = []
+    monkeypatch.setattr(
+        window.runner, "submit",
+        lambda read, on_done, on_error, label: pending.append(
+            {"done": on_done, "failed": on_error}))
+    finished, stale = [], []
+    window._home_generation = 0
+    window._refresh_home_async(
+        on_finished=lambda: finished.append("old"),
+        on_stale=lambda: stale.append("old"))
+    window._refresh_home_async(on_finished=lambda: finished.append("new"))
+
+    pending[0]["done"](([], []))
+    assert stale == ["old"] and finished == [], "a superseded read must not finish"
+    pending[1]["done"](([], []))
+    assert finished == ["new"]
+
+
+def test_import_completion_ignores_a_stale_home_generation_and_retries(client, monkeypatch):
+    from types import SimpleNamespace
+
+    window = client["window"]
+    held = _HeldRunner(window.runner.submit)
+    monkeypatch.setattr(window.runner, "submit", held.submit)
+    events: list = []
+    monkeypatch.setattr(window.home, "set_rows",
+                        lambda rows: events.append(("rows", len(rows))))
+    monkeypatch.setattr(window.home, "select_job",
+                        lambda job_id: events.append(("select", job_id)))
+    monkeypatch.setattr(window, "open_job",
+                        lambda job_id, **kwargs: events.append(("open", job_id)))
+    monkeypatch.setattr(window, "_notice",
+                        lambda message, **kwargs: events.append(("notice", message)))
+    monkeypatch.setattr(window, "_failure",
+                        lambda *args, **kwargs: events.append("failure"))
+
+    window.import_paths(["a.docx"], autostart=False)
+    held.calls[0]["on_done"]([SimpleNamespace(
+        filename="a.docx", job_id="job-late", ok=True, created=True, error="")])
+    assert [call["label"] for call in held.calls] == ["import", "home-list"]
+
+    # A periodic home refresh supersedes the import's first read.
+    window._refresh_home_async()
+    assert len(held.calls) == 3
+    held.calls[1]["on_done"]((["stale"], []))
+    assert events == [], "the stale import callback must not act on old rows"
+    assert len(held.calls) == 4, "the import follow-up retries the latest generation"
+
+    held.calls[2]["on_done"](([], []))
+    assert events == []
+    held.calls[3]["on_done"](([], []))
+    assert [event[0] for event in events] == ["rows", "select", "notice", "open"]
+    assert events[1] == ("select", "job-late")
+
+
+def test_reimport_outline_is_invalidated_before_the_refresh_request(client, monkeypatch):
+    from types import SimpleNamespace
+    from folith.qt import import_completion
+
+    window = client["window"]
+    held = _HeldRunner(window.runner.submit)
+    monkeypatch.setattr(window.runner, "submit", held.submit)
+    invalidated = []
+
+    class _Loader:
+        def invalidate(self, job_id):
+            invalidated.append((job_id, len(held.calls)))
+
+    monkeypatch.setattr(import_completion, "outline_loader", lambda: _Loader())
+    window.import_paths(["re.docx"], autostart=False)
+    held.calls[0]["on_done"]([SimpleNamespace(
+        filename="re.docx", job_id="job-reimport", ok=True,
+        created=False, error="")])
+
+    assert invalidated == [("job-reimport", 1)], invalidated
+    assert [call["label"] for call in held.calls] == ["import", "home-list"]
+
+
 def test_import_result_callback_waits_for_the_async_home_refresh(client, monkeypatch):
     """Batch results, partial failures and selection keep their order."""
     from types import SimpleNamespace

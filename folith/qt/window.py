@@ -1188,17 +1188,28 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # 卡片要等任务库排好版才有位置：下一轮事件循环再飞回去。
             self._later(0, lambda: self._fly_back(returning, origin))
 
-    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None) -> None:
+    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None,
+                            on_stale: Callable[[], None] | None = None) -> None:
         self._home_generation = getattr(self, "_home_generation", 0) + 1
         generation = self._home_generation
 
         def read():
             return adapter.list_jobs(), adapter.project_options()
 
+        def stale() -> None:
+            # A newer read superseded this one.  Callers that must not act on
+            # old rows (import completion) retry against the latest generation;
+            # callers without on_stale keep the historical on_finished behavior.
+            if on_stale is not None:
+                on_stale()
+            elif on_finished is not None:
+                on_finished()
+
         def done(result) -> None:
+            if generation != self._home_generation:
+                stale()
+                return
             try:
-                if generation != self._home_generation:
-                    return  # a newer read was asked for meanwhile
                 rows, projects = result
                 self.home.set_projects(projects)
                 self.home.set_rows(rows)
@@ -1208,9 +1219,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                     on_finished()
 
         def failed(message: str, _detail: str) -> None:
+            if generation != self._home_generation:
+                stale()
+                return
             try:
-                if generation == self._home_generation:
-                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
             finally:
                 if on_finished is not None:
                     on_finished()
@@ -1312,17 +1325,26 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             if decision is None:
                 decision = _automation()
 
+            # Re-import invalidation is synchronous and happens before the
+            # refresh is requested, so a click during the async read cannot hit
+            # the old OutlineLoader cache.
+            import_completion.invalidate_reimports(results)
+
             def after_refresh() -> None:
                 import_completion.after_import_refresh(
                     self, results, timing=timing, decision=bool(decision),
                     open_result=open_result, on_result=on_result)
 
-            try:
-                with timing.phase("refresh_home_submit"):
-                    self._refresh_home_async(on_finished=after_refresh)
-            except Exception as exc:  # noqa: BLE001 - refresh failure must not lose the import result
-                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
-                after_refresh()
+            def request_refresh() -> None:
+                try:
+                    with timing.phase("refresh_home_submit"):
+                        self._refresh_home_async(
+                            on_finished=after_refresh, on_stale=request_refresh)
+                except Exception as exc:  # noqa: BLE001 - refresh failure must not lose the import result
+                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
+                    after_refresh()
+
+            request_refresh()
 
         def failed(message: str, detail: str) -> None:
             finished()
