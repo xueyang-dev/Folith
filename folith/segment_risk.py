@@ -220,6 +220,15 @@ def _is_source_quality_finding(finding: Mapping[str, Any]) -> bool:
 
 
 def _finding_indexes(finding: Mapping[str, Any]) -> List[int]:
+    """Return one canonical index set for a finding.
+
+    ``segment_index`` is the page's positional identity and wins when it is
+    present.  ``segment_id`` is only a fallback for findings that do not carry
+    an index (review/evidence findings).  Explicit ``segment_indexes`` /
+    ``affected_segment_ids`` are the multi-segment form.  Never add both scalar
+    fields: a finding with ``segment_index=0, segment_id=4`` belongs to index 0
+    only, not to a second pair whose index happens to equal segment_id 4.
+    """
     indexes: List[int] = []
 
     def add(value: Any) -> None:
@@ -236,13 +245,16 @@ def _finding_indexes(finding: Mapping[str, Any]) -> List[int]:
         if number not in indexes:
             indexes.append(number)
 
-    add(finding.get("segment_index"))
-    add(finding.get("segment_id"))
     for key in ("segment_indexes", "affected_segment_ids"):
         values = finding.get(key)
         if isinstance(values, (list, tuple)):
             for value in values:
                 add(value)
+    if indexes:
+        return indexes
+    add(finding.get("segment_index"))
+    if not indexes:
+        add(finding.get("segment_id"))
     return indexes
 
 
@@ -524,6 +536,31 @@ def assess_segments(
     return SegmentRiskReport(
         threshold=float(threshold), flagged=tuple(flagged),
         scored=len(pairs), skipped=skipped)
+
+
+def segment_is_low_risk(
+    pair: Mapping[str, Any],
+    findings: Sequence[Mapping[str, Any]] = (),
+    *,
+    index: int = 0,
+    glossary: Iterable[Any] = (),
+    difficulty: Any = None,
+    threshold: float = RISK_THRESHOLD,
+    skip_protected: bool = True,
+) -> bool:
+    """Public pure predicate for the #474 three-queue routing (#471).
+
+    The risk score is the single risk authority: a segment is low-risk only
+    when it is neither ``flagged`` (any signal reaches ``threshold``) nor
+    ``skipped`` (readonly/locked/excluded/human-protected).  PR #926 must be
+    merged after #924 and call this function instead of keeping a second
+    signal list; its low-risk auto-confirm path must use the same answer.
+    """
+    risk = assess_segment(
+        pair, index=index, findings=findings, glossary=glossary,
+        difficulty=difficulty, threshold=threshold,
+        skip_protected=skip_protected)
+    return not risk.flagged and not risk.skipped
 
 
 def describe_signal(signal: RiskSignal) -> str:

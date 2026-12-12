@@ -178,6 +178,38 @@ def test_protected_segments_are_not_flagged(pair, reason):
     assert result.flagged is False
 
 
+def test_finding_scalar_index_is_canonical_not_double_mapped():
+    """A finding with segment_index=0, segment_id=4 must not also flag index 4."""
+    pairs = [_pair(segment_id=4)]
+    pairs.extend(_pair(segment_id=100 + i) for i in range(1, 5))
+    finding = _finding(segment_index=0, segment_id=4, severity="blocking")
+    report = risk.assess_segments(pairs, findings=[finding])
+    assert [item.index for item in report.flagged] == [0]
+    assert report.flagged[0].segment_id == 4
+
+
+def test_finding_explicit_multi_segment_list_is_used():
+    pairs = [_pair(segment_id=4 + i) for i in range(5)]
+    finding = _finding(segment_indexes=[1, 3], segment_id=4,
+                       severity="blocking")
+    report = risk.assess_segments(pairs, findings=[finding])
+    assert [item.index for item in report.flagged] == [1, 3]
+
+
+def test_public_low_risk_predicate_is_the_single_authority():
+    assert risk.segment_is_low_risk(_pair(), findings=[]) is True
+    assert risk.segment_is_low_risk(
+        _pair(tm_match="fuzzy", tm_score=0.80), findings=[]) is False
+    assert risk.segment_is_low_risk(
+        _pair(), findings=[_finding(severity="blocking")]) is False
+    assert risk.segment_is_low_risk(
+        _pair(human_edited=True), findings=[]) is False
+    assert risk.segment_is_low_risk(
+        _pair(), findings=[], difficulty=0.60) is False
+    assert risk.segment_is_low_risk(
+        _pair(qe_score=0.20), findings=[]) is False
+
+
 def test_report_returns_only_flagged_segments_and_counts():
     pairs = [
         _pair(segment_id=10),
