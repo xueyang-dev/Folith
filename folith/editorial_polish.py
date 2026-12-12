@@ -35,7 +35,10 @@ _CLAUSE_RE = re.compile(r"[,;:，；：、—–]|--")
 _SENTENCE_RE = re.compile(r"[.!?。！？]+")
 _DIALOGUE_RE = re.compile(r"[\"“”「」『』]")
 
-#: Feature weights.  They sum to 1.0 so the raw score is already in [0, 1].
+#: Feature weights.  The five text features sum to 0.78; ``low_confidence`` is
+#: applied separately, and finding/source-quality risk is an extra term capped
+#: at ``_MAX_RISK``.  The raw sum can therefore exceed 1.0 and is clamped only
+#: at the end, so no single weight is a percentage of the final score.
 _WEIGHTS = {
     "long_sentence": 0.24,
     "clause_count": 0.18,
@@ -53,7 +56,10 @@ class EditorialPolishConfig:
 
     enabled: bool = False
     threshold: float = DEFAULT_THRESHOLD
+    #: Share of eligible segments; rounded down, with at least one when > 0.
     max_fraction: float = DEFAULT_MAX_FRACTION
+    #: Default True.  False is an explicit review-only opt-in; locked,
+    #: read-only and excluded pairs are never routed either way.
     skip_human_edited: bool = True
 
 
@@ -79,13 +85,15 @@ class EditorialRoute:
     skipped_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
-        selected = set(self.selected)
+        by_index = {item.index: item.segment_id for item in self.scores}
         return {
             "enabled": self.enabled,
             "threshold": self.threshold,
             "selected": list(self.selected),
+            # Keep this list positionally aligned with ``selected``; callers zip
+            # the two fields when writing provenance.
             "selected_segment_ids": [
-                item.segment_id for item in self.scores if item.index in selected
+                by_index[index] for index in self.selected if index in by_index
             ],
             "skipped_reason": self.skipped_reason,
             "scores": [
@@ -105,6 +113,8 @@ def _as_bool(value: Any) -> Optional[bool]:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
         return bool(value)
     if isinstance(value, str):
         text = value.strip().lower()
@@ -143,8 +153,11 @@ def config_from_pipeline(
 
     Both nested (``{"editorial_polish": {...}}``) and flat
     (``editorial_polish_enabled`` / ``_threshold`` / ``_max_fraction``) forms
-    are accepted.  Explicit keyword arguments win.  Anything invalid falls
-    back to the safe default, which is **off**.
+    are accepted.  Explicit keyword arguments win and are normalised with the
+    same coercions as the config values, so a string ``"false"`` never turns
+    the switch on.  Anything invalid falls back to the safe default: off for
+    the switch, the provisional defaults for the numbers, and skip for human
+    protection.
     """
     raw: Any = None
     if isinstance(pipeline_config, Mapping):
@@ -163,19 +176,30 @@ def config_from_pipeline(
             return flat.get(flat_key)
         return None
 
-    resolved_enabled = enabled
-    if resolved_enabled is None:
+    if enabled is not None:
+        resolved_enabled = _as_bool(enabled)
+        if resolved_enabled is None:
+            resolved_enabled = False
+    else:
         resolved_enabled = _as_bool(pick("enabled", "editorial_polish_enabled"))
-    resolved_threshold = threshold
-    if resolved_threshold is None:
+
+    if threshold is not None:
+        resolved_threshold = _as_float(threshold)
+    else:
         resolved_threshold = _as_float(
             pick("threshold", "editorial_polish_threshold"))
-    resolved_fraction = max_fraction
-    if resolved_fraction is None:
+
+    if max_fraction is not None:
+        resolved_fraction = _as_float(max_fraction)
+    else:
         resolved_fraction = _as_float(
             pick("max_fraction", "editorial_polish_max_fraction"))
-    resolved_skip = skip_human_edited
-    if resolved_skip is None:
+
+    if skip_human_edited is not None:
+        resolved_skip = _as_bool(skip_human_edited)
+        if resolved_skip is None:
+            resolved_skip = True
+    else:
         resolved_skip = _as_bool(
             pick("skip_human_edited", "editorial_polish_skip_human_edited"))
 
@@ -218,11 +242,31 @@ def _term_hits(source: str, terms: Iterable[Any]) -> int:
     return hits
 
 
-def _human_edited(pair: Mapping[str, Any]) -> bool:
-    if pair.get("human_accepted") or pair.get("reviewed"):
-        return True
+def _human_protection(pair: Mapping[str, Any]) -> str:
+    """Return ``""`` or the human-protection reason for one pair.
+
+    Mirrors ``translation_candidates.protection_of`` for the human locks, but
+    deliberately ignores plain ``reviewed``: the review gate sets that for
+    reproducible machine review as well (for example ``reviewed_clean`` in
+    ``core.py``).  ``accepted_target`` is also set by machine review, so it is
+    only treated as human evidence when one of the explicit human fields says
+    so (``human_accepted`` / ``accepted_by_human``).
+    """
+    if pair.get("human_accepted") or pair.get("accepted_by_human"):
+        return "human_accepted"
+    if pair.get("human_edited"):
+        return "human_edited"
+    provenance = str(pair.get("target_provenance") or "").strip().lower()
+    if provenance == "human_edit":
+        return "human_edited"
+    if provenance in {"human_accepted", "human"}:
+        return "human_accepted"
     status = str(pair.get("review_status") or "").strip().lower()
-    return status in {"human_accepted", "approved", "reviewed", "reviewed_human"}
+    if status in {"human_accepted", "approved"}:
+        return "human_accepted"
+    if status == "reviewed_human":
+        return "human_edited"
+    return ""
 
 
 def _same_id(left: Any, right: Any) -> bool:
@@ -242,9 +286,14 @@ def _finding_risk(pair_index: int, pair: Mapping[str, Any],
     for finding in findings:
         if not isinstance(finding, Mapping):
             continue
+        status = str(finding.get("status") or "open").strip().lower()
+        if status in {"resolved", "dismissed", "stale"}:
+            # A finding that has already been dealt with is not difficulty.
+            continue
         belongs = (
             _same_id(finding.get("segment_index"), pair_index)
             or _same_id(finding.get("segment_id"), segment_id)
+            or _same_id(finding.get("subject_id"), segment_id)
         )
         if not belongs:
             continue
@@ -370,14 +419,31 @@ def route_editorial_polish(
     """Select only the high-difficulty segments for polish review.
 
     Returns an empty selection with ``skipped_reason == "disabled"`` unless the
-    switch is explicitly enabled.  Human-edited, locked and read-only pairs are
-    preserved and never routed.
+    switch is explicitly enabled.  By default human-protected (edited or
+    accepted), locked, read-only and excluded pairs are preserved and never
+    routed.  ``skip_human_edited=False`` is an explicit opt-in for a review-only
+    pass; locked, read-only and excluded pairs stay excluded either way.
     """
     resolved = config or EditorialPolishConfig()
-    if not resolved.enabled:
+    enabled = _as_bool(resolved.enabled)
+    if enabled is None:
+        enabled = False
+    threshold = _as_float(resolved.threshold)
+    if threshold is None:
+        threshold = DEFAULT_THRESHOLD
+    threshold = _clamp(threshold, 0.0, 1.0)
+    max_fraction = _as_float(resolved.max_fraction)
+    if max_fraction is None:
+        max_fraction = DEFAULT_MAX_FRACTION
+    max_fraction = _clamp(max_fraction, 0.0, 1.0)
+    skip_human = _as_bool(resolved.skip_human_edited)
+    if skip_human is None:
+        skip_human = True
+
+    if not enabled:
         return EditorialRoute(
             enabled=False,
-            threshold=resolved.threshold,
+            threshold=threshold,
             selected=(),
             scores=(),
             skipped_reason="disabled",
@@ -392,15 +458,21 @@ def route_editorial_polish(
             scored.append(SegmentDifficulty(
                 index=index, segment_id=index, score=0.0, skipped="not_a_pair"))
             continue
+        if pair.get("excluded"):
+            scored.append(SegmentDifficulty(
+                index=index, segment_id=pair.get("segment_id", index),
+                score=0.0, skipped="excluded"))
+            continue
         if pair.get("readonly") or pair.get("locked"):
             scored.append(SegmentDifficulty(
                 index=index, segment_id=pair.get("segment_id", index),
                 score=0.0, skipped="readonly"))
             continue
-        if resolved.skip_human_edited and _human_edited(pair):
+        protection = _human_protection(pair)
+        if skip_human and protection:
             scored.append(SegmentDifficulty(
                 index=index, segment_id=pair.get("segment_id", index),
-                score=0.0, skipped="human_edited"))
+                score=0.0, skipped=protection))
             continue
         scored.append(score_segment_difficulty(
             pair, index=index, glossary=terms, findings=findings))
@@ -408,20 +480,23 @@ def route_editorial_polish(
     eligible = [item for item in scored if not item.skipped]
     if not eligible:
         return EditorialRoute(
-            enabled=True, threshold=resolved.threshold, selected=(),
+            enabled=True, threshold=threshold, selected=(),
             scores=tuple(scored), skipped_reason="no_candidates")
-    above = [item for item in eligible if item.score >= resolved.threshold]
+    above = [item for item in eligible if item.score >= threshold]
     if not above:
         return EditorialRoute(
-            enabled=True, threshold=resolved.threshold, selected=(),
+            enabled=True, threshold=threshold, selected=(),
             scores=tuple(scored), skipped_reason="below_threshold")
-    cap = int(math.ceil(len(eligible) * resolved.max_fraction))
-    if resolved.max_fraction > 0.0:
+    # A maximum fraction must not round up: 6 hard segments at 0.35 are 2, not
+    # 3.  Keep at least one so a positive fraction still routes a one-segment
+    # task; 0.0 means explicitly none.
+    cap = int(math.floor(len(eligible) * max_fraction))
+    if max_fraction > 0.0:
         cap = max(1, cap)
     ranked = sorted(above, key=lambda item: (-item.score, item.index))[:cap]
     selected = tuple(sorted(item.index for item in ranked))
     return EditorialRoute(
-        enabled=True, threshold=resolved.threshold, selected=selected,
+        enabled=True, threshold=threshold, selected=selected,
         scores=tuple(scored),
         skipped_reason="" if selected else "max_fraction_zero",
     )

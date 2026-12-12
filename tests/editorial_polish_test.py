@@ -113,6 +113,31 @@ def test_invalid_config_values_fall_back_safely():
     assert config.skip_human_edited is True
 
 
+def test_explicit_config_values_are_normalized():
+    assert config_from_pipeline(None, enabled="false").enabled is False
+    assert config_from_pipeline(None, enabled="no").enabled is False
+    assert config_from_pipeline(None, enabled="true").enabled is True
+    assert config_from_pipeline(None, enabled="off").enabled is False
+    assert config_from_pipeline(None, threshold="0.5").threshold == 0.5
+    assert config_from_pipeline(None, max_fraction="0.2").max_fraction == 0.2
+    assert config_from_pipeline(
+        None, skip_human_edited="off").skip_human_edited is False
+
+
+def test_non_finite_explicit_config_falls_back_safely():
+    assert config_from_pipeline(None, enabled=float("nan")).enabled is False
+    assert config_from_pipeline(None, enabled=float("inf")).enabled is False
+    assert config_from_pipeline(
+        None, threshold=float("nan")).threshold == DEFAULT_THRESHOLD
+    assert config_from_pipeline(
+        None, threshold="not-a-number").threshold == DEFAULT_THRESHOLD
+    assert config_from_pipeline(
+        None, max_fraction=float("inf")).max_fraction == DEFAULT_MAX_FRACTION
+    assert config_from_pipeline({
+        "editorial_polish": {"enabled": float("nan")},
+    }).enabled is False
+
+
 def test_short_and_medium_segments_stay_out_of_the_polish_slice():
     route = route_editorial_polish([_SHORT, _MEDIUM], config=_enabled())
     assert route.selected == ()
@@ -124,7 +149,8 @@ def test_short_and_medium_segments_stay_out_of_the_polish_slice():
 
 def test_hard_long_clause_and_term_dense_segments_are_selected():
     route = route_editorial_polish(
-        [_SHORT, _HARD, _TERM_DENSE], config=_enabled(), glossary=_TERMS)
+        [_SHORT, _HARD, _TERM_DENSE],
+        config=_enabled(max_fraction=1.0), glossary=_TERMS)
     assert route.selected == (1, 2)
     assert selected_segment_ids(route) == ("s3", "s4")
     scores = {item.segment_id: item.score for item in route.scores}
@@ -139,8 +165,19 @@ def test_hard_long_clause_and_term_dense_segments_are_selected():
 def test_max_fraction_caps_the_selected_slice():
     hard = [dict(_HARD, segment_id=f"h{index}") for index in range(6)]
     route = route_editorial_polish(hard, config=_enabled(max_fraction=0.35))
-    assert len(route.selected) == 3  # ceil(6 * 0.35)
-    assert route.selected == (0, 1, 2)
+    assert len(route.selected) == 2  # floor(6 * 0.35); ceil would be 3
+    assert route.selected == (0, 1)
+
+
+def test_max_fraction_small_batch_boundaries():
+    expected = {1: 1, 2: 1, 3: 1, 6: 2, 20: 7}
+    for count, selected in expected.items():
+        hard = [dict(_HARD, segment_id=f"h{index}") for index in range(count)]
+        route = route_editorial_polish(
+            hard, config=_enabled(max_fraction=0.35))
+        assert len(route.selected) == selected, count
+        if count >= 3:
+            assert len(route.selected) <= count * 0.35, count
 
 
 def test_zero_fraction_disables_selection_with_a_reason():
@@ -150,22 +187,63 @@ def test_zero_fraction_disables_selection_with_a_reason():
     assert route.skipped_reason == "max_fraction_zero"
 
 
-def test_human_readonly_and_locked_segments_are_never_routed():
+def test_human_readonly_locked_and_excluded_segments_are_never_routed():
     pairs = [
-        dict(_HARD, segment_id="human", reviewed=True),
+        dict(_HARD, segment_id="human_edited", human_edited=True,
+             reviewed=False, review_status="not_reviewed",
+             target_provenance="human_edit"),
+        dict(_HARD, segment_id="human_provenance", human_edited=False,
+             reviewed=False, target_provenance="human_edit"),
+        dict(_HARD, segment_id="human_accepted", human_accepted=True,
+             accepted_by_human="user"),
         dict(_HARD, segment_id="readonly", readonly=True),
         dict(_HARD, segment_id="locked", locked=True),
+        dict(_HARD, segment_id="excluded", excluded=True),
         dict(_HARD, segment_id="eligible"),
     ]
     route = route_editorial_polish(pairs, config=_enabled())
-    assert route.selected == (3,)
+    assert route.selected == (6,)
     skipped = {item.segment_id: item.skipped for item in route.scores}
     assert skipped == {
-        "human": "human_edited",
+        "human_edited": "human_edited",
+        "human_provenance": "human_edited",
+        "human_accepted": "human_accepted",
         "readonly": "readonly",
         "locked": "readonly",
+        "excluded": "excluded",
         "eligible": "",
     }
+
+
+def test_machine_reviewed_segments_are_not_human_protected():
+    pairs = [
+        dict(_HARD, segment_id="reviewed_clean", reviewed=True,
+             review_status="reviewed_clean", target_provenance="reviewed"),
+        dict(_HARD, segment_id="reviewed_status", review_status="reviewed"),
+        dict(_HARD, segment_id="approved", review_status="approved"),
+        dict(_HARD, segment_id="reviewed_human", review_status="reviewed_human"),
+    ]
+    route = route_editorial_polish(
+        pairs, config=_enabled(max_fraction=1.0))
+    # Machine review is reproducible and must not be mistaken for human work;
+    # approved / reviewed_human are explicit human states and stay protected.
+    assert route.selected == (0, 1)
+    skipped = {item.segment_id: item.skipped for item in route.scores}
+    assert skipped == {
+        "reviewed_clean": "",
+        "reviewed_status": "",
+        "approved": "human_accepted",
+        "reviewed_human": "human_edited",
+    }
+
+
+def test_skip_human_edited_false_is_an_explicit_opt_in():
+    pair = dict(_HARD, segment_id="human", human_edited=True, reviewed=False,
+                review_status="not_reviewed", target_provenance="human_edit")
+    route = route_editorial_polish(
+        [pair], config=_enabled(skip_human_edited=False))
+    assert route.selected == (0,)
+    assert route.scores[0].skipped == ""
 
 
 def test_findings_and_low_confidence_increase_the_score():
@@ -180,6 +258,24 @@ def test_findings_and_low_confidence_increase_the_score():
     assert with_confidence.score > baseline.score
     assert "low_confidence" in with_confidence.reasons
     assert with_finding.score <= 1.0
+
+
+def test_closed_findings_are_not_difficulty():
+    baseline = score_segment_difficulty(_HARD, index=0)
+    for status in ("resolved", "dismissed", "stale"):
+        closed = score_segment_difficulty(
+            _HARD, index=0,
+            findings=[{"segment_index": 0, "severity": "blocking",
+                       "status": status}])
+        assert closed.score == baseline.score, status
+        assert "blocking_finding" not in closed.reasons, status
+    # Normalized findings always carry subject_id; honour it as an alias for
+    # segment_id when the latter is absent.
+    by_subject = score_segment_difficulty(
+        _HARD, index=0,
+        findings=[{"subject_id": "s3", "severity": "blocking"}])
+    assert by_subject.score > baseline.score
+    assert "blocking_finding" in by_subject.reasons
 
 
 def test_score_is_deterministic_bounded_and_does_not_mutate_input():
@@ -222,6 +318,41 @@ def test_segment_id_filter_and_missing_fields_are_safe():
     assert loose.scores[0].skipped == "not_a_pair"
 
 
+def test_empty_batch_has_no_candidates_and_threshold_is_inclusive():
+    empty = route_editorial_polish([], config=_enabled())
+    assert empty.enabled is True
+    assert empty.selected == ()
+    assert empty.scores == ()
+    assert empty.skipped_reason == "no_candidates"
+
+    score = score_segment_difficulty(_HARD, index=0).score
+    at = route_editorial_polish(
+        [_HARD], config=_enabled(threshold=score, max_fraction=1.0))
+    assert at.selected == (0,)
+    above = route_editorial_polish(
+        [_HARD], config=_enabled(threshold=score + 1e-6, max_fraction=1.0))
+    assert above.selected == ()
+    assert above.skipped_reason == "below_threshold"
+
+
+def test_direct_config_bounds_are_normalized():
+    hard = [dict(_HARD, segment_id=f"h{index}") for index in range(4)]
+    negative = route_editorial_polish(
+        hard, config=EditorialPolishConfig(enabled=True, max_fraction=-0.5))
+    assert negative.selected == ()
+    assert negative.skipped_reason == "max_fraction_zero"
+
+    non_finite = route_editorial_polish(
+        hard, config=EditorialPolishConfig(
+            enabled=True, max_fraction=float("nan")))
+    assert len(non_finite.selected) == 1  # falls back to 0.35, floor(4 * .35)
+    assert non_finite.skipped_reason == ""
+
+    disabled = route_editorial_polish(
+        [_HARD], config=EditorialPolishConfig(enabled="false"))
+    assert disabled.skipped_reason == "disabled"
+
+
 def test_route_to_dict_is_json_serialisable():
     import json
 
@@ -233,3 +364,13 @@ def test_route_to_dict_is_json_serialisable():
     assert payload["selected_segment_ids"] == ["s3"]
     assert payload["scores"][1]["reasons"]
     json.dumps(payload)
+
+
+def test_to_dict_selected_ids_follow_selected_order():
+    pairs = [dict(_HARD, segment_id=f"id{index}") for index in range(3)]
+    route = route_editorial_polish(
+        pairs, config=_enabled(max_fraction=1.0), segment_ids=[2, 0, 1])
+    payload = route.to_dict()
+    assert payload["selected"] == [0, 1, 2]
+    assert payload["selected_segment_ids"] == ["id0", "id1", "id2"]
+    assert selected_segment_ids(route) == ("id0", "id1", "id2")
