@@ -169,12 +169,13 @@ Signals available **before** the review call, in the batch worker:
 |---|---|---|
 | blocking deterministic finding | `check_translation_batch` | yes — forces review |
 | actionable deterministic finding (terminology conflict, residue, truncation) | `check_translation_batch` | yes — forces review |
+| completion / source-residue finding of any severity | `check_translation_batch` | yes — forces review (#883) |
 | deterministic repair attempted | repair overlay created this batch | yes — forces review |
 | provider protocol failure / retry | `state["translation_failures"]` | yes — forces review |
 | empty / malformed target | batch pairs | yes — forces review |
 | entity conflict | existing `entity_conflict` findings | yes — forces review |
 | source-quality gate flag | `blocked_local_indexes` | yes — forces review |
-| all segments from reviewed TM | `from_tm` provenance | yes — safe skip |
+| all segments from reviewed TM | `from_tm` provenance | yes — safe skip only when no risk signal fired (#883) |
 | exact-cache provenance | translation cache | not usable: a cache hit still needs its own review |
 | length anomaly, TM provenance, VLM grounding | existing findings | subsumed by the severities above |
 
@@ -312,6 +313,10 @@ With review enabled, a warm rerun that resolves every segment from reviewed TM
 that had already been independently reviewed when it was promoted to TM. The
 `all_from_tm` rule in the gate removes exactly this, and nothing else: those
 batches are the only ones it can skip without a false negative by construction.
+#883 narrowed it: a deterministic completion / source-residue finding now wins
+over `all_from_tm`, because stale TM can carry a copied source segment. QA
+triage escalation deliberately keeps the old TM trust for its own model budget
+(`qa_escalation.worth_a_call`); only translation review takes the narrower rule.
 
 ## L. Tests
 
