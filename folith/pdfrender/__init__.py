@@ -20,6 +20,7 @@ import pathlib
 import re
 
 from . import compose, layout, typeset
+from .delivery import delivery_summary
 from .typeset import Block
 
 #: Hard floor for target text.  Declared before acceptance; it is never relaxed
@@ -34,7 +35,7 @@ MIN_FONT_RATIO = 0.62
 RENDERER_VERSION = 5
 
 __all__ = ["MIN_FONT_PT", "MIN_FONT_RATIO", "render_original_layout",
-           "RenderResult", "verify_pages"]
+           "RenderResult", "verify_pages", "delivery_summary"]
 
 _WS = re.compile(r"\s+")
 

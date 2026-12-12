@@ -225,6 +225,17 @@ def _create_snapshot_locked(root, job_root, job_id, state, assets,
         truth_hash = translation_truth_hash(state)
         from folith import privacy_mode as _privacy_mode
         privacy_record = _privacy_mode.delivery_privacy_record(state)
+        # The delivery page reads status fields from the snapshot manifest, not
+        # from the delivery_manifest.json asset every time it opens (#884).
+        delivery_manifest = {}
+        delivery_bytes = assets.get("delivery_manifest.json")
+        if isinstance(delivery_bytes, bytes):
+            try:
+                parsed = json.loads(delivery_bytes.decode("utf-8"))
+            except (TypeError, UnicodeDecodeError, ValueError):
+                parsed = {}
+            if isinstance(parsed, dict):
+                delivery_manifest = parsed
         manifest = {
             "snapshot_version": version,
             "created_at": approval.get("timestamp") or _now_iso(),
@@ -261,6 +272,9 @@ def _create_snapshot_locked(root, job_root, job_id, state, assets,
                 item["name"]: item["sha256"] for item in asset_records
             },
         }
+        for key in ("skipped_assets", "renderer_notes", "original_layout"):
+            if key in delivery_manifest:
+                manifest[key] = deepcopy(delivery_manifest[key])
         (temp_dir / MANIFEST_FILE).write_bytes(manifest_bytes(manifest))
         temp_dir.rename(final_dir)
         return manifest

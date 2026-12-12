@@ -124,6 +124,7 @@ from folith import llm_transport as _llm_transport
 from folith import request_control as _request_control
 from folith import workflow_errors as _workflow_errors
 from folith import numerals as _numerals
+from folith import delivery_notes as _delivery_notes
 from folith import job_lock as _job_lock
 from folith import store_lock as _store_lock
 from folith import review_scheduler as _review_scheduler
@@ -11495,33 +11496,6 @@ def report_docx_bytes(job_id, state=None, frozen_assets=None):
 
 
 
-def _original_layout_notes(report) -> list:
-    """把原排版 PDF 渲染报告里的缺口翻译成给用户看的一句话提示。
-
-    这些缺口在 PDF 里都有记录（original_layout_report.json），但没人会去翻
-    交付包里的 JSON：缺字形、未完成区域这类"产物已生成但有已知损失"的情况，
-    必须出现在交付清单和冻结通知里，而不是静默交给用户。
-    """
-    totals = report.get("totals") or {}
-    notes = []
-    missing_slots = totals.get("missing_glyph_slots") or 0
-    if missing_slots:
-        notes.append(
-            f"原排版 PDF：{missing_slots} 个段落在系统字体中找不到目标文字的字形，"
-            "这些文字可能显示为空框（详见 original_layout_report.json 的 missing_glyphs）。")
-    unfinished = totals.get("unfinished") or 0
-    if unfinished:
-        notes.append(
-            f"原排版 PDF：{unfinished} 处源文位置未能完成替换，已在页面原处标注"
-            "（详见 original_layout_report.json 的 unfinished）。")
-    overflow = totals.get("overflow") or 0
-    if overflow:
-        notes.append(
-            f"原排版 PDF：{overflow} 处译文超出源文位置的范围，可能挤到相邻内容"
-            "（详见 original_layout_report.json 的 pages[].overflow）。")
-    return notes
-
-
 def _original_format_docx_notes(report):
     """Content the write-back kept but did not translate, in plain words.
 
@@ -11532,18 +11506,19 @@ def _original_format_docx_notes(report):
     notes = []
     for item in report.get("preserved") or []:
         if item.get("kind") in ("textbox", "comment", "formula"):
-            notes.append(
-                f"原格式 DOCX：{item.get('count')} 处{item.get('label')}原样保留、"
-                "未翻译（详见 original_format_report.json 的 preserved）。")
+            notes.append(_delivery_notes.note(
+                _delivery_notes.ORIGINAL_FORMAT_DOCX_PRESERVED,
+                count=int(item.get("count") or 0),
+                kind=str(item.get("kind") or "")))
     untranslated = report.get("untranslated_units") or []
     if untranslated:
-        notes.append(
-            f"原格式 DOCX：{len(untranslated)} 个单元没有译文，保留了原文"
-            "（详见 original_format_report.json 的 untranslated_units）。")
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_UNTRANSLATED,
+            count=len(untranslated)))
     for item in report.get("rejected") or []:
-        notes.append(
-            f"原格式 DOCX：{item.get('label') or item.get('kind')}未处理"
-            "（详见 original_format_report.json 的 rejected）。")
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_REJECTED,
+            kind=str(item.get("kind") or "")))
     return notes
 
 
@@ -11553,6 +11528,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     from folith import report_evidence as _report_evidence
 
     renderer_notes: list = []
+    original_layout = None
     validation = validate_delivery_translation_state(state)
     _record_delivery_validation_findings(state, validation)
     if validation["blocking"]:
@@ -11656,14 +11632,18 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
                             "original-layout PDF unavailable after the source "
                             f"mapping changed: {type(exc).__name__}: {exc}")
                     else:
-                        bundle["original_layout.pdf"] = rendered.data
-                        bundle["original_layout_report.json"] = (
-                            json.dumps({k: v for k, v in rendered.report.items()
-                                        if not str(k).startswith("_")},
-                                       ensure_ascii=False, indent=2) + "\n"
-                        ).encode("utf-8")
-                        renderer_notes.extend(_original_layout_notes(
-                            rendered.report))
+                        original_layout = _pdfrender.delivery_summary(rendered.report)
+                        renderer_notes.extend(original_layout["notes"])
+                        if original_layout["deliverable"]:
+                            bundle["original_layout.pdf"] = rendered.data
+                            bundle["original_layout_report.json"] = (
+                                json.dumps({k: v for k, v in rendered.report.items()
+                                            if not str(k).startswith("_")},
+                                           ensure_ascii=False, indent=2) + "\n"
+                            ).encode("utf-8")
+                        else:
+                            skipped_assets["original_layout.pdf"] = \
+                                original_layout["reason"]
             if config["deliver_epub"] or config["deliver_bilingual_epub"]:
                 from folith.engine.document_export import append_epub_delivery_assets
                 append_epub_delivery_assets(
@@ -11719,7 +11699,8 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             generated_assets=generated_assets, source_filename=filename,
             translator_config=state.get("translator_config"),
             reviewer_config=state.get("reviewer_config"),
-            skipped_assets=skipped_assets, renderer_notes=renderer_notes)
+            skipped_assets=skipped_assets, renderer_notes=renderer_notes,
+            original_layout=original_layout)
         bundle["delivery_manifest.json"] = (
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         return bundle

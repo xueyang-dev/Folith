@@ -1,0 +1,166 @@
+"""Render structured/legacy delivery renderer notes in the current UI language."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Iterable, List
+
+from .. import delivery_notes as _notes
+from . import i18n
+
+_DOCX_KIND_KEYS = {
+    "textbox": "文本框",
+    "comment": "批注",
+    "formula": "公式",
+}
+_LEGACY_KIND = {
+    "文本框": "textbox",
+    "批注": "comment",
+    "公式": "formula",
+    "图片与图形": "image",
+    "动态字段": "field",
+}
+
+
+def _render_record(record: Dict[str, Any]) -> str:
+    code = str(record.get("code") or "")
+    params = record.get("params") if isinstance(record.get("params"), dict) else {}
+    if code == _notes.ORIGINAL_LAYOUT_EMPTY:
+        return i18n.tr(
+            "原排版 PDF 未生成：写入 0 段，未定位 {v0} 段。"
+            "请改用纯译文 PDF（translation.pdf）或双语 DOCX（bilingual.docx），"
+            "并检查扫描件识别定位。", v0=int(params.get("unresolved") or 0))
+    if code == _notes.ORIGINAL_LAYOUT_PARTIAL:
+        placed = int(params.get("placed") or 0)
+        if int(params.get("slots") or 0) <= 0:
+            return i18n.tr(
+                "原排版 PDF：写入 {v0} 段；未定位 {v1} 段；"
+                "{v2} 处译文未能完整放入源文位置"
+                "（详见 original_layout_report.json 的 unfinished 与 pages）。",
+                v0=placed, v1=int(params.get("unresolved") or 0),
+                v2=int(params.get("unfinished") or 0))
+        return i18n.tr(
+            "原排版 PDF：写入 {v0}/{v1} 段；未定位 {v2} 段；"
+            "{v3} 处译文未能完整放入源文位置"
+            "（详见 original_layout_report.json 的 unfinished 与 pages）。",
+            v0=placed, v1=int(params.get("slots") or 0),
+            v2=int(params.get("unresolved") or 0),
+            v3=int(params.get("unfinished") or 0))
+    if code == _notes.ORIGINAL_LAYOUT_MISSING_GLYPHS:
+        return i18n.tr(
+            "原排版 PDF：缺字形 {v0} 处"
+            "（{v0} 个段落在系统字体中找不到目标文字的字形，可能显示为空框；"
+            "详见 original_layout_report.json 的 missing_glyphs）。",
+            v0=int(params.get("count") or 0))
+    if code == _notes.ORIGINAL_LAYOUT_UNFINISHED:
+        return i18n.tr(
+            "原排版 PDF：{v0} 处源文位置未能完成替换，已在页面原处标注"
+            "（详见 original_layout_report.json 的 unfinished）。",
+            v0=int(params.get("count") or 0))
+    if code == _notes.ORIGINAL_LAYOUT_OVERFLOW:
+        return i18n.tr(
+            "原排版 PDF：{v0} 处译文超出源文位置的范围，可能挤到相邻内容"
+            "（详见 original_layout_report.json 的 pages[].overflow）。",
+            v0=int(params.get("count") or 0))
+    if code == _notes.ORIGINAL_FORMAT_DOCX_PRESERVED:
+        kind = str(params.get("kind") or "")
+        label = i18n.tr(_DOCX_KIND_KEYS.get(kind, kind))
+        return i18n.tr(
+            "原格式 DOCX：{v0} 处{v1}原样保留、未翻译"
+            "（详见 original_format_report.json 的 preserved）。",
+            v0=int(params.get("count") or 0), v1=label)
+    if code == _notes.ORIGINAL_FORMAT_DOCX_UNTRANSLATED:
+        return i18n.tr(
+            "原格式 DOCX：{v0} 个单元没有译文，保留了原文"
+            "（详见 original_format_report.json 的 untranslated_units）。",
+            v0=int(params.get("count") or 0))
+    if code == _notes.ORIGINAL_FORMAT_DOCX_REJECTED:
+        kind = str(params.get("kind") or "")
+        label = i18n.tr(_DOCX_KIND_KEYS.get(kind, kind))
+        return i18n.tr(
+            "原格式 DOCX：{v0}未处理"
+            "（详见 original_format_report.json 的 rejected）。", v0=label)
+    # New unknown codes are not shown: the default producer only emits known
+    # codes.  Legacy plain text is handled separately below.
+    return ""
+
+
+def _legacy_records(text: str) -> List[Dict[str, Any]]:
+    """Split old Chinese note strings into every recognized record."""
+    value = str(text or "")
+    records: List[Dict[str, Any]] = []
+    empty = re.search(
+        r"原排版 PDF(?:\s+没有写入任何译文（写入 0 段；未定位 (\d+) 段）"
+        r"|：写入 0 段；未定位 (\d+) 段)", value)
+    if empty:
+        unresolved = next((int(group) for group in empty.groups() if group), 0)
+        records.append(_notes.note(_notes.ORIGINAL_LAYOUT_EMPTY,
+                                   unresolved=unresolved))
+    partial = re.search(r"原排版 PDF：写入 (\d+)/(\d+) 段", value)
+    if not partial:
+        single = re.search(r"原排版 PDF：写入 (\d+) 段", value)
+        if single and int(single.group(1)) > 0:
+            partial = single
+    if partial:
+        unresolved = re.search(r"未定位 (\d+) 段", value)
+        unfinished = re.search(r"(\d+) 处译文未能完整放入", value)
+        placed = int(partial.group(1))
+        slots = int(partial.group(2)) if partial.re.groups > 1 else 0
+        records.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_PARTIAL, placed=placed, slots=slots,
+            unresolved=int(unresolved.group(1)) if unresolved else 0,
+            unfinished=int(unfinished.group(1)) if unfinished else 0))
+    missing = re.search(
+        r"缺字形 (\d+) 处|(\d+) 个段落在系统字体中找不到", value)
+    if missing:
+        count = next((int(group) for group in missing.groups() if group), 0)
+        records.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_MISSING_GLYPHS, count=count))
+    unfinished = re.search(r"(\d+) 处源文位置未能完成替换", value)
+    if unfinished:
+        records.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_UNFINISHED, count=int(unfinished.group(1))))
+    overflow = re.search(r"(\d+) 处译文超出源文位置", value)
+    if overflow:
+        records.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_OVERFLOW, count=int(overflow.group(1))))
+    preserved = re.search(r"原格式 DOCX：(\d+) 处(.+?)原样保留", value)
+    if preserved:
+        records.append(_notes.note(
+            _notes.ORIGINAL_FORMAT_DOCX_PRESERVED,
+            count=int(preserved.group(1)),
+            kind=_LEGACY_KIND.get(preserved.group(2), preserved.group(2))))
+    untranslated = re.search(r"原格式 DOCX：(\d+) 个单元没有译文", value)
+    if untranslated:
+        records.append(_notes.note(
+            _notes.ORIGINAL_FORMAT_DOCX_UNTRANSLATED,
+            count=int(untranslated.group(1))))
+    rejected = re.search(r"原格式 DOCX：(.+?)未处理", value)
+    if rejected:
+        records.append(_notes.note(
+            _notes.ORIGINAL_FORMAT_DOCX_REJECTED,
+            kind=_LEGACY_KIND.get(rejected.group(1), rejected.group(1))))
+    return records
+
+
+def render_note(note: Any) -> str:
+    """Render one record; legacy known strings are localized, unknown raw kept."""
+    if isinstance(note, dict):
+        return _render_record(note)
+    text = str(note or "")
+    records = _legacy_records(text)
+    if records:
+        return "\n".join(filter(None, (_render_record(item) for item in records)))
+    return text
+
+
+def render_notes(notes: Iterable[Any]) -> List[str]:
+    """Render and deduplicate a note list for the current language."""
+    rendered: List[str] = []
+    for note in notes or ():
+        text = render_note(note)
+        if text and text not in rendered:
+            rendered.append(text)
+    return rendered
+
+
+__all__ = ["render_note", "render_notes"]
