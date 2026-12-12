@@ -24,6 +24,8 @@ import bisect
 import random
 import time
 
+import pytest
+
 from folith.engine import tm_store
 
 ENTRY_COUNT = 50_000
@@ -90,6 +92,13 @@ def _build_tm(count: int, maker) -> dict:
 def _percentile(values, fraction):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(len(ordered) * fraction))]
+
+
+def _short_tm(count: int) -> dict:
+    """50k short-source TM: retained index fits the 64 MiB cache budget."""
+    return {f"{TARGET_LANG}\u241fSource paragraph {i}.": {
+                "target": f"t{i}", "reviewed": True, "target_lang": TARGET_LANG}
+            for i in range(count)}
 
 
 def _time_queries(tm, index, queries, *, limit=None):
@@ -224,3 +233,85 @@ def test_length_bucketing_is_lossless():
                - bisect.bisect_left(index.sorted_lengths, low))
     assert 0 < scanned < len(index), (scanned, len(index))
     print(f"\n  window [{low}, {high}] scans {scanned}/{len(index)} entries")
+
+
+def test_candidate_snapshot_reuse_latency(tmp_path, monkeypatch):
+    """#819 reproducible 50k cold/hot benchmark (run with ``pytest -s``).
+
+    Prints the exact machine, Python, entry count, warmup, query seed/mutation
+    and sample count so the PR's P50/P95 can be reproduced.  The direct arm is
+    today's per-query ``load_tm + tm_candidate_index + tm_candidates``; the
+    cached arm is one cold build followed by the same query sequence through
+    ``TmSnapshotCache``.  Only loose sanity bounds are asserted (direct p50
+    includes the load/build, so it must be slower; counts must be exact).
+    """
+    import json
+    import platform
+    import sys
+
+    import core
+    from folith.engine import tm_snapshot
+
+    if sys.platform == "win32":
+        pytest.skip("this benchmark writes a 50k TM in a temp dir; run it on demand")
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    project = "tm-snapshot-benchmark"
+    lang = TARGET_LANG
+    tm = _short_tm(ENTRY_COUNT)
+    core.save_tm(tm, project)
+    index = tm_store.tm_candidate_index(tm, lang)
+    rng = random.Random(SEED + 819)
+    queries = _distinct_queries(index, 20, rng, _mutate_one_word)
+
+    direct = []
+    for source in queries:
+        started = time.perf_counter()
+        current = core.load_tm(project)
+        tm_store.tm_candidates(
+            current, source, lang, previous_source="previous",
+            next_source="following", limit=5,
+            index=tm_store.tm_candidate_index(current, lang))
+        direct.append((time.perf_counter() - started) * 1000.0)
+
+    cache = tm_snapshot.TmSnapshotCache()
+    cold_started = time.perf_counter()
+    cache.candidates(project, lang, queries[0], previous_source="previous",
+                     next_source="following", limit=5)
+    cold = (time.perf_counter() - cold_started) * 1000.0
+    cold_stats = cache.stats()
+    cache.reset_stats()
+    hot = []
+    for source in queries:
+        started = time.perf_counter()
+        cache.candidates(project, lang, source, previous_source="previous",
+                         next_source="following", limit=5)
+        hot.append((time.perf_counter() - started) * 1000.0)
+
+    def p(values, fraction):
+        ordered = sorted(values)
+        return ordered[min(len(ordered) - 1, int(len(ordered) * fraction))]
+
+    stats = cache.stats()
+    summary = json.dumps({
+        "direct_p50_ms": round(p(direct, .5), 1),
+        "direct_p95_ms": round(p(direct, .95), 1),
+        "cold_ms": round(cold, 1),
+        "hot_p50_ms": round(p(hot, .5), 1),
+        "hot_p95_ms": round(p(hot, .95), 1),
+    }, ensure_ascii=False)
+    print("\n#819 TM snapshot benchmark"
+          f"\n  platform={platform.platform()}  python={platform.python_version()}"
+          f"\n  fixture=short_50k  entries={len(index)}  warmup=1  queries={len(queries)}"
+          f"  seed={SEED + 819}  mutation=one_word  limit=5  language={lang}"
+          f"\n  direct (load+build+query)  p50={p(direct, .5):.1f} ms"
+          f"  p95={p(direct, .95):.1f} ms  loads={len(queries)}/builds={len(queries)}"
+          f"\n  cached cold={cold:.1f} ms  hot p50={p(hot, .5):.1f} ms"
+          f"  hot p95={p(hot, .95):.1f} ms  hot loads={stats['loads']}"
+          f"  hot builds={stats['index_builds']}  hits={stats['hits']}"
+          f"\n  {summary}")
+
+    assert len(direct) == len(hot) == 20
+    assert cold_stats["loads"] == 1 and cold_stats["index_builds"] == 1
+    assert stats["loads"] == 0 and stats["index_builds"] == 0
+    assert p(hot, .5) < p(direct, .5)
