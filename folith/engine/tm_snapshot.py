@@ -6,19 +6,32 @@ TM file) and built a fresh ``TmCandidateIndex`` for **every** request, so
 switching between segments in a large project repeated an O(n) disk read and an
 O(n) index build each time.
 
-This module keeps one immutable ``(tm signature -> index)`` entry per
-``(project, target language)``.  The signature is the TM file's
+This module keeps a **process-level** snapshot cache keyed by
+``(TM path, normalized target language, file signature)``.  The signature is
 ``mtime_ns + size + inode``; a re-save (TMX import, delete, review withdrawal,
-external update) changes it, so the first query after the change rebuilds.  The
-index is a read-only snapshot — the same contract ``tm_candidate_index`` already
-documents — and candidate assembly is still delegated to ``tm_store.tm_candidates``
-with the identical arguments, so order, scores, truncation/empty state, and
-context-conflict flags do not change.
+external update) changes it, so the first query after the change rebuilds.
+The index is a read-only snapshot — the same contract ``tm_candidate_index``
+already documents — and candidate assembly is still delegated to
+``tm_store.tm_candidates`` with identical arguments, so order, scores,
+truncation/empty state, and context-conflict flags do not change.
 
-Thread safety: lookups/builds are serialized on one lock; the returned index is
-never mutated, so concurrent queries can share it.  The cache is owned by the
-workbench view (not a process global) and is bounded, so a task switch cannot
-retain an unbounded number of 50k-entry indexes.
+Memory policy
+-------------
+The default cache keeps **one** index (the current project's) and refuses to
+cache an index whose conservative estimate exceeds :data:`DEFAULT_MAX_INDEX_BYTES`
+(64 MiB).  An oversized or continuously-changing file is still queried through
+the direct path, just not retained.  ``estimate_index_bytes`` is a deterministic
+estimate (per-entry object overhead + UTF-8 text bytes), not tracemalloc; the
+50k prose fixture measures ~60.9 MB, below the default cap.
+
+Race policy
+-----------
+Every build is bracketed by a signature read before and after the load+build.
+If they differ, the snapshot is rebuilt (bounded attempts, default 3); the
+cache entry is keyed by the **pre-read** signature only when it remained stable,
+so a late external write cannot be cached under a newer signature.  After the
+attempt limit the query uses the freshly built index directly and does not
+cache it.
 """
 from __future__ import annotations
 
@@ -30,28 +43,49 @@ from typing import Any, Dict, Optional, Tuple
 from folith.engine import tm_store
 from folith.textual import normalize_language
 
+#: Default cache keeps the current project only (B3 ruling).
+DEFAULT_MAX_ENTRIES = 1
+#: Conservative per-snapshot budget; over this the query stays on the direct path.
+DEFAULT_MAX_INDEX_BYTES = 64 * 1024 * 1024
+#: A file that changes during every read is retried this many times, then not cached.
+MAX_BUILD_ATTEMPTS = 3
+#: Per-entry object/dict/list overhead used by :func:`estimate_index_bytes`.
+_ENTRY_OVERHEAD_BYTES = 384
+_TEXT_OVERHEAD_FACTOR = 1.15
+
 
 class _Entry:
-    __slots__ = ("signature", "index")
+    __slots__ = ("index", "estimated_bytes")
 
-    def __init__(self, signature: Tuple[int, int, int] | None, index: Any) -> None:
-        self.signature = signature
+    def __init__(self, index: Any, estimated_bytes: int) -> None:
         self.index = index
+        self.estimated_bytes = estimated_bytes
 
 
 class TmSnapshotCache:
     """Bounded, revision-aware TM snapshots for candidate queries."""
 
-    def __init__(self, max_entries: int = 4) -> None:
+    def __init__(self, max_entries: int = DEFAULT_MAX_ENTRIES,
+                 max_bytes: int = DEFAULT_MAX_INDEX_BYTES,
+                 max_attempts: int = MAX_BUILD_ATTEMPTS) -> None:
         self._max_entries = max(1, int(max_entries or 1))
+        self._max_bytes = max(0, int(max_bytes))
+        self._max_attempts = max(1, int(max_attempts))
         self._lock = threading.RLock()
-        self._entries: "OrderedDict[Tuple[str, str], _Entry]" = OrderedDict()
-        self._stats = {"loads": 0, "index_builds": 0, "hits": 0, "misses": 0}
+        self._entries: "OrderedDict[Tuple[str, str, object], _Entry]" = OrderedDict()
+        self._stats = {
+            "loads": 0, "index_builds": 0, "hits": 0, "misses": 0,
+            "oversize": 0, "unstable": 0, "entries": 0, "bytes": 0,
+        }
 
     # -- introspection -----------------------------------------------------
     def stats(self) -> Dict[str, int]:
         with self._lock:
-            return dict(self._stats)
+            data = dict(self._stats)
+            data["entries"] = len(self._entries)
+            data["bytes"] = sum(entry.estimated_bytes
+                                for entry in self._entries.values())
+            return data
 
     def reset_stats(self) -> None:
         with self._lock:
@@ -68,7 +102,15 @@ class TmSnapshotCache:
             for key in [key for key in self._entries if key[0] == path]:
                 self._entries.pop(key, None)
 
-    # -- query -------------------------------------------------------------
+    # -- public query ------------------------------------------------------
+    def snapshot(self, project_id, target_lang):
+        """Return the current read-only candidate index (public for #921 prompt path)."""
+        language = normalize_language(target_lang)
+        if not language:
+            return tm_store.tm_candidate_index({}, target_lang)
+        index, _ = self._resolve(project_id, target_lang, language)
+        return index
+
     def candidates(self, project_id, target_lang, source, *, previous_source=None,
                    next_source=None, limit: Optional[int] = 5):
         """Same result as ``tm_candidates(load_tm(project), ...)``, reusing the index."""
@@ -79,37 +121,51 @@ class TmSnapshotCache:
             return tm_store.tm_candidates(
                 {}, source, target_lang, previous_source=previous_source,
                 next_source=next_source, limit=limit)
-        path = str(tm_store.tm_path(project_id))
-        key = (path, language)
-        with self._lock:
-            entry = self._entries.get(key)
-            signature = _signature(path)
-            if entry is not None and entry.signature == signature:
-                self._stats["hits"] += 1
-                self._entries.move_to_end(key)
-                index = entry.index
-            else:
-                self._stats["misses"] += 1
-                index = self._build(project_id, target_lang, path)
-                before = signature
-                after = _signature(path)
-                if before != after:
-                    # The file changed while it was being read: a second read
-                    # avoids caching a pre-update snapshot under the new
-                    # signature (the next query would then be wrong, not slow).
-                    index = self._build(project_id, target_lang, path)
-                    signature = _signature(path)
-                else:
-                    signature = after
-                self._entries[key] = _Entry(signature, index)
-                self._entries.move_to_end(key)
-                while len(self._entries) > self._max_entries:
-                    self._entries.popitem(last=False)
+        index, _ = self._resolve(project_id, target_lang, language)
         # The index is immutable, so assembling the response outside the lock
         # cannot race with another thread replacing the cache entry.
         return tm_store.tm_candidates(
             {}, source, target_lang, previous_source=previous_source,
             next_source=next_source, limit=limit, index=index)
+
+    # -- internal ----------------------------------------------------------
+    def _resolve(self, project_id, target_lang, language: str):
+        path = str(tm_store.tm_path(project_id))
+        current = _signature(path)
+        key = (path, language, current)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._stats["hits"] += 1
+                self._entries.move_to_end(key)
+                return entry.index, True
+            self._stats["misses"] += 1
+            index = None
+            stable_signature = None
+            for _attempt in range(self._max_attempts):
+                before = _signature(path)
+                index = self._build(project_id, target_lang, path)
+                after = _signature(path)
+                if before == after:
+                    stable_signature = before
+                    break
+            if stable_signature is None or index is None:
+                # A file changing on every read is not worth caching; use the
+                # freshly built index for this request and leave the cache as is.
+                self._stats["unstable"] += 1
+                return index, False
+            estimated = estimate_index_bytes(index)
+            if estimated > self._max_bytes:
+                self._stats["oversize"] += 1
+                return index, False
+            # Key by the stable pre-read signature; a late write after this
+            # point produces a different key on the next query and rebuilds.
+            stable_key = (path, language, stable_signature)
+            self._entries[stable_key] = _Entry(index, estimated)
+            self._entries.move_to_end(stable_key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+            return index, True
 
     def _build(self, project_id, target_lang, path: str):
         # Imported lazily: this module lives under ``folith.engine`` and the
@@ -123,6 +179,28 @@ class TmSnapshotCache:
         return index
 
 
+def estimate_index_bytes(index: Any) -> int:
+    """Conservative deterministic estimate of an index snapshot's memory.
+
+    Per entry: one record dict + the list/dict slots and small ints (~384 B).
+    Text: the scope keys, sources, normalized strings and targets as UTF-8
+    bytes, times 1.15 for the string object overhead.  This is deliberately
+    conservative and cheap; it is a budget gate, not an allocator measurement.
+    The 50k prose fixture estimates ~60.9 MB.
+    """
+    entries = len(index)
+    if not entries:
+        return 0
+    text_bytes = 0
+    for key, source, normalized, record in zip(
+            index.keys, index.sources, index.normalized, index.records):
+        text_bytes += len(str(key).encode("utf-8"))
+        text_bytes += len(str(source).encode("utf-8"))
+        text_bytes += len(str(normalized).encode("utf-8"))
+        text_bytes += len(str((record or {}).get("target") or "").encode("utf-8"))
+    return int(entries * _ENTRY_OVERHEAD_BYTES + text_bytes * _TEXT_OVERHEAD_FACTOR)
+
+
 def _signature(path: str) -> Optional[Tuple[int, int, int]]:
     """Stable cache key for one TM file; ``None`` when it does not exist."""
     try:
@@ -130,3 +208,29 @@ def _signature(path: str) -> Optional[Tuple[int, int, int]]:
     except OSError:
         return None
     return (int(stat.st_mtime_ns), int(stat.st_size), int(getattr(stat, "st_ino", 0)))
+
+
+#: Process-level shared cache: every workbench in this process sees the same
+#: one current-project snapshot (B3).  ``None`` until first use.
+_SHARED: Optional[TmSnapshotCache] = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_cache() -> TmSnapshotCache:
+    global _SHARED
+    with _SHARED_LOCK:
+        if _SHARED is None:
+            _SHARED = TmSnapshotCache()
+        return _SHARED
+
+
+def reset_shared_cache() -> None:
+    """Test/lifecycle hook: forget the process-level snapshot (not used in product)."""
+    global _SHARED
+    with _SHARED_LOCK:
+        _SHARED = None
+
+
+def snapshot_for(project_id, target_lang):
+    """Public snapshot getter; #921's prompt path should use this after merge."""
+    return shared_cache().snapshot(project_id, target_lang)

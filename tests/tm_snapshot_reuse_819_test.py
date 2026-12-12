@@ -87,7 +87,10 @@ def test_same_project_and_language_reuse_one_snapshot(monkeypatch):
     assert second[0]["target"] == "乙二。"
     assert third[0]["target"] == "丙三。"
     assert counts == {"loads": 1, "builds": 1}
-    assert cache.stats() == {"loads": 1, "index_builds": 1, "hits": 2, "misses": 1}
+    stats = cache.stats()
+    assert stats["loads"] == 1 and stats["index_builds"] == 1
+    assert stats["hits"] == 2 and stats["misses"] == 1
+    assert stats["entries"] == 1 and stats["bytes"] > 0
 
 
 def test_project_and_language_are_separate_snapshots(monkeypatch):
@@ -95,7 +98,7 @@ def test_project_and_language_are_separate_snapshots(monkeypatch):
     _write_tm("project-b", [("Only in B.", "乙。")])
     _write_tm("project-fr", [("Only in French.", "FR.")], lang="French")
     counts = _count_builds(monkeypatch)
-    cache = tm_snapshot.TmSnapshotCache()
+    cache = tm_snapshot.TmSnapshotCache(max_entries=3)
 
     assert cache.candidates("project-a", LANG, "Only in A.")[0]["target"] == "甲。"
     assert cache.candidates("project-b", LANG, "Only in B.")[0]["target"] == "乙。"
@@ -202,3 +205,146 @@ def test_concurrent_queries_share_one_build(monkeypatch):
         results = list(pool.map(query, range(8)))
     assert all(result and result[0]["target"].startswith("译文") for result in results)
     assert counts == {"loads": 1, "builds": 1}
+
+
+def test_race_during_first_build_rebuilds_and_caches_the_stable_snapshot(monkeypatch):
+    """B1a: a write after the first load must not cache its old index."""
+    project = "race-project"
+    _write_tm(project, [("Old source.", "旧译。")])
+    cache = tm_snapshot.TmSnapshotCache()
+    original_build = tm_snapshot.TmSnapshotCache._build
+    builds = {"count": 0}
+
+    def build(self, project_id, target_lang, path):
+        builds["count"] += 1
+        index = original_build(self, project_id, target_lang, path)
+        if builds["count"] == 1:
+            # External write after the load+build, before the post-read stat.
+            _write_tm(project, [("Old source.", "旧译。"),
+                                ("New source.", "新译。")])
+        return index
+
+    monkeypatch.setattr(tm_snapshot.TmSnapshotCache, "_build", build)
+    found = cache.candidates(project, LANG, "New source.")
+    assert builds["count"] == 2
+    assert found and found[0]["target"] == "新译。"
+    assert cache.stats()["loads"] == 2
+    assert cache.stats()["entries"] == 1
+    # The stable snapshot is the new file; a repeat is a hit, not a rebuild.
+    assert cache.candidates(project, LANG, "New source.")[0]["target"] == "新译。"
+    assert builds["count"] == 2
+
+
+def test_a_file_changing_on_every_build_is_never_cached(monkeypatch):
+    project = "constantly-changing-project"
+    _write_tm(project, [("Source 0.", "译文 0。")])
+    cache = tm_snapshot.TmSnapshotCache(max_attempts=3)
+    original_build = tm_snapshot.TmSnapshotCache._build
+    builds = {"count": 0}
+
+    def build(self, project_id, target_lang, path):
+        builds["count"] += 1
+        index = original_build(self, project_id, target_lang, path)
+        _write_tm(project, [(f"Source {builds['count']}.", f"译文 {builds['count']}。")])
+        return index
+
+    monkeypatch.setattr(tm_snapshot.TmSnapshotCache, "_build", build)
+    cache.candidates(project, LANG, "Source 0.")
+    assert builds["count"] == 3
+    assert cache.stats()["unstable"] == 1
+    assert cache.stats()["entries"] == 0
+    # No cached entry: the next query builds again instead of reusing a stale one.
+    cache.candidates(project, LANG, "Source 0.")
+    assert builds["count"] == 6
+
+
+def test_real_unlink_invalidates_the_snapshot(monkeypatch):
+    project = "unlink-project"
+    _write_tm(project, [("Unlink me.", "删除我。")])
+    counts = _count_builds(monkeypatch)
+    cache = tm_snapshot.TmSnapshotCache()
+    assert cache.candidates(project, LANG, "Unlink me.")[0]["target"] == "删除我。"
+
+    tm_store.tm_path(project).unlink()
+    assert cache.candidates(project, LANG, "Unlink me.") == []
+    assert counts["loads"] == 2
+
+    _write_tm(project, [("Unlink me.", "重新出现。")])
+    assert cache.candidates(project, LANG, "Unlink me.")[0]["target"] == "重新出现。"
+    assert counts["loads"] == 3
+
+
+def test_undo_after_a_terminology_replacement_rebuilds_the_snapshot(monkeypatch):
+    """B1c: apply withdraws TM, undo re-saves it; both must invalidate the cache."""
+    job_id = "snapshot-undo-job"
+    source, old_target = "草の墓標", "旧墓碑在这里"
+    state = core.new_job_state("book.docx")
+    state.update(
+        p2_done=True, target_lang=LANG,
+        glossary=core.normalize_glossary([{
+            "source": source, "preferred": "草之墓碑",
+            "target": "草之墓碑", "status": "locked"}]),
+        pairs=[{"source": source, "target": old_target, "reviewed": True}],
+        paras=[source])
+    core.save_job_state(job_id, state)
+    project = core.tm_project_id(state)
+    tm = core.load_tm(project)
+    core.tm_put(tm, source, old_target, LANG)
+    core.save_tm(tm, project)
+
+    cache = tm_snapshot.TmSnapshotCache()
+    assert cache.candidates(project, LANG, source)
+    loads = cache.stats()["loads"]
+
+    preview = core.preview_terminology_replacement(
+        state, state["glossary"][0]["id"], "旧墓碑")
+    core.apply_terminology_replacement(job_id, preview)
+    assert cache.candidates(project, LANG, source) == []
+    assert cache.stats()["loads"] == loads + 1
+
+    core.undo_terminology_replacement(job_id)
+    assert cache.candidates(project, LANG, source) == []
+    assert cache.stats()["loads"] == loads + 2
+
+    # Re-instating the reviewed record (the manual re-review after undo) is a
+    # new file revision; the next query must see it.
+    tm = core.load_tm(project)
+    core.tm_put(tm, source, old_target, LANG)
+    core.save_tm(tm, project)
+    assert cache.candidates(project, LANG, source)[0]["target"] == old_target
+    assert cache.stats()["loads"] == loads + 3
+
+
+def test_memory_estimate_for_50k_is_below_the_default_cap():
+    sys.path.insert(0, str(ROOT / "tests"))
+    import tm_fuzzy_performance_test as perf
+
+    tm = perf._build_tm(50_000, perf._prose_sentence)
+    index = tm_store.tm_candidate_index(tm, perf.TARGET_LANG)
+    estimated = tm_snapshot.estimate_index_bytes(index)
+    assert 50 * 1024 * 1024 < estimated < tm_snapshot.DEFAULT_MAX_INDEX_BYTES, estimated
+
+
+def test_oversize_index_is_not_cached(monkeypatch):
+    project = "oversize-project"
+    _write_tm(project, [("Oversize source.", "超大。")])
+    cache = tm_snapshot.TmSnapshotCache()
+    monkeypatch.setattr(tm_snapshot, "estimate_index_bytes",
+                        lambda _index: tm_snapshot.DEFAULT_MAX_INDEX_BYTES + 1)
+    assert cache.candidates(project, LANG, "Oversize source.")
+    assert cache.stats()["oversize"] == 1
+    assert cache.stats()["entries"] == 0
+    # Direct path still answers, but it is not reused.
+    assert cache.candidates(project, LANG, "Oversize source.")
+    assert cache.stats()["loads"] == 2
+
+
+def test_public_snapshot_getter_uses_the_process_cache():
+    project = "public-snapshot-project"
+    _write_tm(project, [("Public source.", "公开。")])
+    tm_snapshot.reset_shared_cache()
+    first = tm_snapshot.snapshot_for(project, LANG)
+    second = tm_snapshot.snapshot_for(project, LANG)
+    assert first is second
+    assert len(first) == 1
+    assert tm_snapshot.shared_cache().stats()["loads"] == 1

@@ -2570,7 +2570,7 @@ class WorkbenchView(QWidget):
         self._tm_runner = TaskRunner(self, max_threads=1)
         self._tm_request_key = None
         self._tm_pending = None
-        self._tm_snapshot = tm_snapshot.TmSnapshotCache()
+        self._tm_snapshot = tm_snapshot.shared_cache()
         self._term_count_pending = False
         self._terms_generation = 0
         self._terms_dialog = None
