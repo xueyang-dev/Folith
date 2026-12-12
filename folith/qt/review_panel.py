@@ -30,6 +30,7 @@ from . import adapter
 from . import components
 from . import i18n
 from . import platform_ui
+from folith import review_queues
 from . import theme as theme_module
 from . import icons
 from . import pdf_panel as pdf_panel_module
@@ -322,6 +323,7 @@ class ReviewPanel(QWidget):
     entityAcceptRequested = Signal(str)             # source
     conceptRequested = Signal()
     batchUnifyRequested = Signal()
+    autoConfirmToggled = Signal(bool)
     #: #289: 审计列表的撤销——面板只发信号（triage 记录键），写状态的是
     #: 窗口层经适配器调用既有核心函数；面板自己不写状态。
     triageRevokeRequested = Signal(str)             # triage record key
@@ -390,6 +392,14 @@ class ReviewPanel(QWidget):
         self.triage_toggle.setObjectName("reviewTriageToggle")
         self.triage_toggle.toggled.connect(
             lambda checked: self.triageToggleRequested.emit(bool(checked)))
+        self.auto_confirm_toggle = style_module.CheckBox(
+            i18n.tr('低风险自动确认'))
+        self.auto_confirm_toggle.setObjectName("reviewAutoConfirm")
+        self.auto_confirm_toggle.setToolTip(i18n.tr(
+            '默认关闭。只有 Bench 证明低风险漏检率不超过 1%、且样本不少于 200 段后才能开启；'
+            '开启后这些段会在交付清单里单列。'))
+        self.auto_confirm_toggle.toggled.connect(
+            lambda checked: self.autoConfirmToggled.emit(bool(checked)))
         self.batch_unify_button = button(i18n.tr('批量统一译名（{v0}）', v0=0), "check-circle")
         self.batch_unify_button.clicked.connect(self.batchUnifyRequested.emit)
         self.batch_unify_button.setVisible(False)
@@ -440,6 +450,7 @@ class ReviewPanel(QWidget):
         for widget in (self.evidence_toggle, self.review_all_button,
                        self.batch_unify_button, self.concept_button):
             controls_flow.addWidget(widget)
+        controls_flow.addWidget(self.auto_confirm_toggle)
         controls_row.addWidget(self.triage_toggle, 0)
 
         # ---- 左：队列 --------------------------------------------------------
@@ -493,6 +504,15 @@ class ReviewPanel(QWidget):
                 lambda _checked=False, name=key: self._focus_group(name))
             chip_row.addWidget(chip)
             self._filter_chips[key] = chip
+        self._queue_filter = "all"
+        self.queue_filter = components.FilterChips([
+            ("all", i18n.tr("全部")),
+            (review_queues.MUST_REVIEW, i18n.tr("必审")),
+            (review_queues.SPOT_CHECK, i18n.tr("抽查")),
+            (review_queues.LOW_RISK, i18n.tr("低风险")),
+        ])
+        self.queue_filter.changed.connect(self._queue_filter_changed)
+        queue_layout.addWidget(self.queue_filter)
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
@@ -937,6 +957,7 @@ class ReviewPanel(QWidget):
                     # 数量很大时仍保持收起，避免一打开就构建几百张卡片。
                     self._expanded = {key: key == "auto" for key in GROUP_ORDER}
         self._rebuild_list()
+        self._sync_review_queues()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
 
@@ -1029,6 +1050,25 @@ class ReviewPanel(QWidget):
                 separator.setVisible(visible)
         cell.setVisible(visible)
 
+    def _sync_review_queues(self) -> None:
+        routes = self._view.get("review_queues") or {}
+        counts = routes.get("counts") or {}
+        for key, label in (("all", "全部"), (review_queues.MUST_REVIEW, "必审"),
+                           (review_queues.SPOT_CHECK, "抽查"),
+                           (review_queues.LOW_RISK, "低风险")):
+            button = self.queue_filter.button(key)
+            if button is not None:
+                button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
+        guard = routes.get("auto_confirm") or {}
+        self.auto_confirm_toggle.blockSignals(True)
+        self.auto_confirm_toggle.setChecked(bool(guard.get("enabled")))
+        self.auto_confirm_toggle.setEnabled(bool(guard.get("proven")) and not self._busy)
+        self.auto_confirm_toggle.blockSignals(False)
+
+    def _queue_filter_changed(self, key: str) -> None:
+        self._queue_filter = key or "all"
+        self._rebuild_list()
+
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
         if group in GROUP_ORDER:
@@ -1050,13 +1090,19 @@ class ReviewPanel(QWidget):
 
     def _rebuild_list(self) -> None:
         wanted = self._selected_id
+        queue_filter = getattr(self, "_queue_filter", "all")
+        items = [item for item in self._items
+                 if queue_filter == "all"
+                 or item.get("review_queue") == queue_filter]
+        handled = [] if queue_filter != "all" else self._handled
+        audit = [] if queue_filter != "all" else self._auto
         buckets: dict[str, list[dict]] = {key: [] for key in GROUP_ORDER}
-        for item in self._items:
+        for item in items:
             buckets[self._group_of(item)].append(item)
-        for item in self._handled:
+        for item in handled:
             buckets["reference"].append(item)
         # #289: 审计组保持投影给出的顺序（按记录创建时间），不再按优先级重排。
-        buckets["auto"] = list(self._auto)
+        buckets["auto"] = list(audit)
         for key, rows in buckets.items():
             if key != "auto":
                 buckets[key] = self._sorted(rows)
@@ -1094,9 +1140,11 @@ class ReviewPanel(QWidget):
             self._reset_explanation()
         self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and self._auto))
+            self._expanded["auto"] and audit))
         self.empty_label.setText(
-            i18n.tr('展开分组查看其中的项目。')
+            i18n.tr('这一队没有项目。')
+            if queue_filter != "all"
+            else i18n.tr('展开分组查看其中的项目。')
             if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
