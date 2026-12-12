@@ -355,18 +355,40 @@ def check_preserved_tokens(
     tgt: str,
     target_lang: str,
     segment_index: int,
+    *,
+    source_links: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
-    """Report preserved tokens (placeholders, URLs, emails, DOIs, citations) lost in *tgt*."""
+    """Report preserved tokens (placeholders, URLs, emails, DOIs, citations) lost in *tgt*.
+
+    ``source_links`` is the extraction report's source-link metadata (EPUB
+    ``<a href>``).  When present, URL checks compare against the real
+    destination instead of the visible text; neither string is rewritten.
+    """
+    from folith.engine import link_integrity as _link_integrity
     from folith.engine._link import core as _c
     from folith.engine.glossary_checks import _deterministic_finding
 
     findings: List[Dict[str, Any]] = []
-    for token, kind in _c.extract_preserved_tokens(src).items():
-        if token in tgt:
+    preserved_tokens = _c.extract_preserved_tokens(src)
+    if _link_integrity.is_bare_url(src):
+        # A whole segment that is only a domain/URL is a machine identifier.
+        # #860: allow it to stay as-is, but keep a changed link visible.
+        preserved_tokens.setdefault(src.strip(), "url")
+    for token, kind in preserved_tokens.items():
+        if kind == "url":
+            # With real href metadata, compare against the destination the EPUB
+            # actually points at; otherwise ignore soft line-break characters.
+            hrefs = _link_integrity.hrefs_for_token(token, source_links, src)
+            if hrefs:
+                if any(_link_integrity.url_kept(href, tgt) for href in hrefs):
+                    continue
+            elif _link_integrity.url_kept(token, tgt):
+                continue
+        elif token in tgt:
             continue
         # A citation [٣] that a Chinese / English translation writes as [3]
         # is kept; identifiers must match character for character.
-        if kind not in _c._VERBATIM_PRESERVE_KINDS and _c._numerals.fold_digits(
+        elif kind not in _c._VERBATIM_PRESERVE_KINDS and _c._numerals.fold_digits(
                 token, target_lang) in _c._numerals.fold_digits(tgt, target_lang):
             continue
         severity = _c.PRESERVE_SEVERITY.get(kind, "actionable")

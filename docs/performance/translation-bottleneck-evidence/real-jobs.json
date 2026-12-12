@@ -1,6 +1,6 @@
 [
   {
-    "job_id": "e7a302d59653e282",
+    "job_id": "TASK-16",
     "segments": 921,
     "candidate_paragraph_plans_static_only": {
       "2000": {
@@ -132,7 +132,7 @@
     ],
     "source_chars": 160006,
     "pairs": 921,
-    "profiler_run_id": "run_20261022_151924_733d4f21",
+    "profiler_run_id": "RUN-18",
     "target_chars": 54698,
     "config": {
       "translation_concurrency": 4,
@@ -180,7 +180,7 @@
     },
     "runs": [
       {
-        "run_id": "run_20261022_151924_733d4f21",
+        "run_id": "RUN-18",
         "wall_s": 8591.7898,
         "cpu_s": 170.3754,
         "status": "completed",
@@ -774,7 +774,7 @@
         }
       },
       {
-        "run_id": "run_20261022_190629_028d8c3b",
+        "run_id": "RUN-19",
         "wall_s": 138.7114,
         "cpu_s": 163.0687,
         "status": "completed",
@@ -856,7 +856,7 @@
     ]
   },
   {
-    "job_id": "4a50d882c7ff7b9f",
+    "job_id": "TASK-04",
     "segments": 903,
     "candidate_paragraph_plans_static_only": {
       "2000": {
@@ -1006,7 +1006,7 @@
     ],
     "source_chars": 40808,
     "pairs": 903,
-    "profiler_run_id": "run_20261017_124923_59832242",
+    "profiler_run_id": "RUN-14",
     "target_chars": 18937,
     "config": {
       "translation_concurrency": 4,
@@ -1052,7 +1052,7 @@
     },
     "runs": [
       {
-        "run_id": "run_20261017_124923_59832242",
+        "run_id": "RUN-14",
         "wall_s": 2140.6854,
         "cpu_s": 51.6863,
         "status": "completed",
@@ -1460,7 +1460,7 @@
         }
       },
       {
-        "run_id": "run_20261017_135047_f76b40c9",
+        "run_id": "RUN-15",
         "wall_s": 8.0516,
         "cpu_s": 7.5365,
         "status": "failed",
@@ -1529,7 +1529,7 @@
         "plans": []
       },
       {
-        "run_id": "run_20261017_135108_b6fda8d5",
+        "run_id": "RUN-16",
         "wall_s": 5.4199,
         "cpu_s": 5.422,
         "status": "failed",
@@ -1598,7 +1598,7 @@
         "plans": []
       },
       {
-        "run_id": "run_20261017_150836_e08183d1",
+        "run_id": "RUN-17",
         "wall_s": 11.6002,
         "cpu_s": 10.2342,
         "status": "completed",
@@ -1675,7 +1675,7 @@
     ]
   },
   {
-    "job_id": "2bad0add0b59e364",
+    "job_id": "TASK-03",
     "segments": 647,
     "candidate_paragraph_plans_static_only": {
       "2000": {
@@ -1801,7 +1801,7 @@
     ],
     "source_chars": 108161,
     "pairs": 647,
-    "profiler_run_id": "run_20261007_114542_222eabae",
+    "profiler_run_id": "RUN-08",
     "target_chars": 33892,
     "config": {
       "translation_concurrency": 4,
@@ -1846,7 +1846,7 @@
     },
     "runs": [
       {
-        "run_id": "run_20261007_114542_222eabae",
+        "run_id": "RUN-08",
         "wall_s": 7390.8036,
         "cpu_s": 825.9522,
         "status": "completed",

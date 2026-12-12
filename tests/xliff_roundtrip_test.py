@@ -7,7 +7,9 @@ locked 段保护、确定性 Tag QA、1000 TU 性能。
 """
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -315,6 +317,434 @@ TWO_UNIT_20 = (
     '<segment id="s2" state="initial"><source>Second part.</source></segment></unit>')
 
 
+def _xliff20_files(files: str, *, src: str = "en", trg: str = "zh-CN") -> bytes:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<xliff {NS20} version="2.0" srcLang="{src}" trgLang="{trg}">\n'
+        f'{files}\n</xliff>\n'
+    ).encode("utf-8")
+
+
+XLIFF20_MULTI = _xliff20_files(
+    '<file id="one" original="one.docx">'
+    '<notes><note>file-level note</note></notes>'
+    '<unit id="locked" translate="no"><segment id="s1">'
+    '<source>Do not touch</source><target>不要动</target></segment></unit>'
+    '<unit id="u"><notes><note>unit note</note></notes>'
+    '<segment id="s1" state="translated">'
+    '<source>Visit <ph id="1" dataRef="d1"/> now.</source>'
+    '<target>访问 <ph id="1" dataRef="d1"/> 现在。</target></segment>'
+    '<segment id="s2" state="reviewed">'
+    '<source>Second <pc id="1">bold</pc>.</source>'
+    '<target>第二 <pc id="1">粗体</pc>。</target></segment>'
+    '<segment id="s3" state="initial"><source>Third.</source></segment>'
+    '<segment id="s4"><source>Fourth.</source></segment>'
+    '<segment id="s5"><source>Fifth.</source></segment>'
+    '</unit></file>'
+    '<file id="two" original="two.docx">'
+    '<skeleton><foo:data xmlns:foo="urn:example:foo">payload</foo:data></skeleton>'
+    '<originalData><foo:data xmlns:foo="urn:example:foo">original-data</foo:data>'
+    '</originalData>'
+    '<unit id="v"><segment id="s1"><source>Other file.</source>'
+    '<target>另一个文件。</target></segment></unit>'
+    '</file>'
+)
+
+
+def test_xliff_20_multi_file_multi_segment_noop_roundtrip():
+    units, manifest = extract_xliff_units(XLIFF20_MULTI)
+    assert manifest["xliff_version"] == "2.0"
+    assert manifest["file_count"] == 2
+    assert [unit.instance_id for unit in units] == [
+        "one::locked#s1", "one::u#s1", "one::u#s2", "one::u#s3",
+        "one::u#s4", "one::u#s5", "two::v#s1",
+    ]
+    assert units[0].locked is True
+    assert manifest["counts"]["locked"] == 1
+    assert manifest["counts"]["with_inline"] >= 2
+    output, report = write_roundtrip_xliff(
+        XLIFF20_MULTI, [unit.to_dict() for unit in units])
+    assert report["modified_units"] == 0
+    assert structural_diff(XLIFF20_MULTI, output) == []
+    text = output.decode("utf-8")
+    assert "<target>不要动</target>" in text
+    assert "file-level note" in text and "unit note" in text
+    assert "<foo:data xmlns:foo=\"urn:example:foo\">payload</foo:data>" in text
+    assert "original-data" in text
+
+
+def test_xliff_20_modified_roundtrip_is_whitelist_only_and_reimports_stable():
+    units, _manifest = extract_xliff_units(XLIFF20_MULTI)
+    modified = [unit.to_dict() for unit in units]
+    modified[1]["target"] = "访问 ⟦1⟧ 现在改。"
+    modified[2]["target"] = "第二 ⟦1⟧加粗⟦/1⟧。"
+    modified[3]["target"] = "第三译好了。"
+    modified[3]["state"] = dict(modified[3]["state"], promote_reviewed=True)
+    modified[4]["target"] = "第四译好了。"
+    modified[5]["target"] = "第五译好了。"
+    output, report = write_roundtrip_xliff(XLIFF20_MULTI, modified)
+    assert report["modified_units"] == 5
+    # The already-reviewed segment is edited and passed back as reviewed; the
+    # list path now mirrors the production dict path and keeps it reviewed.
+    assert report["promoted_review_units"] == 2
+    verification = verify_roundtrip_xliff(XLIFF20_MULTI, output)
+    assert verification["ok"], verification["unexpected"]
+    assert verification["whitelisted"]
+    for diff in verification["whitelisted"]:
+        assert diff["inside_target"] is True
+
+    text = output.decode("utf-8")
+    assert "<target>不要动</target>" in text
+    assert "file-level note" in text and "unit note" in text
+    assert "<source>Do not touch</source>" in text
+    assert "urn:example:foo" in text and "payload" in text
+
+    reimported, manifest = extract_xliff_units(output)
+    assert [unit.instance_id for unit in reimported] == \
+        [unit.instance_id for unit in units]
+    assert [unit.target for unit in reimported[:6]] == [
+        "不要动", "访问 ⟦1⟧ 现在改。", "第二 ⟦1⟧加粗⟦/1⟧。",
+        "第三译好了。", "第四译好了。", "第五译好了。",
+    ]
+    assert reimported[0].locked is True
+    assert reimported[1].reviewed is False
+    # An edited already-reviewed segment stays reviewed when the caller passes
+    # reviewed=True; an explicitly promoted initial segment becomes reviewed.
+    assert reimported[2].reviewed is True
+    assert reimported[3].reviewed is True
+    assert reimported[4].reviewed is False
+    assert reimported[4].state["target_state"] == "translated"
+    assert reimported[6].target == "另一个文件。"
+
+
+def test_xliff_20_target_code_identity_binding_and_tag_qa():
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s">'
+        '<source>A <ph id="1"/> B <ph id="2"/> C</source>'
+        '<target>甲 <ph id="2">TWO</ph> 乙 <ph id="1">ONE</ph> 丙</target>'
+        '</segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    unit = units[0]
+    # Target codes keep their own payload id, renumbered to the source identity.
+    assert unit.target == "甲 ⟦2⟧ 乙 ⟦1⟧ 丙"
+    edited = unit.to_dict()
+    edited["target"] = "甲改⟦1⟧乙⟦2⟧丙"
+    output, report = write_roundtrip_xliff(source, [edited])
+    assert report["modified_units"] == 1
+    text = output.decode("utf-8")
+    assert text.index('<ph id="1">ONE</ph>') < text.index('<ph id="2">TWO</ph>')
+    assert verify_roundtrip_xliff(source, output)["ok"]
+
+    missing = unit.to_dict()
+    missing["target"] = "甲 乙 丙"
+    with pytest.raises(XliffTagQAError):
+        write_roundtrip_xliff(source, [missing])
+
+
+def test_xliff_20_sc_ec_pairs_by_start_ref():
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s">'
+        '<source>A <sc id="7"/>middle<ec startRef="7"/> B</source>'
+        '<target>甲 <sc id="7"/>中<ec startRef="7"/> 乙</target>'
+        '</segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    assert units[0].source == "A ⟦1⟧middle⟦/1⟧ B"
+    assert units[0].target == "甲 ⟦1⟧中⟦/1⟧ 乙"
+    output, _report = write_roundtrip_xliff(source, [units[0].to_dict()])
+    assert structural_diff(source, output) == []
+
+    broken = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s">'
+        '<source>A <ec startRef="missing"/> B</source>'
+        '</segment></unit></file>')
+    with pytest.raises(XliffStructureError, match="开始标记"):
+        extract_xliff_units(broken)
+
+
+@pytest.mark.parametrize("label,body,match", [
+    (
+        "file-without-id",
+        '<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0">'
+        '<file><unit id="u"><segment><source>A</source></segment></unit></file>'
+        '</xliff>',
+        "缺少 id",
+    ),
+    (
+        "ignorable-unit-child",
+        '<file id="f"><unit id="u"><ignorable><source>A</source></ignorable>'
+        '<segment><source>B</source></segment></unit></file>',
+        "无法映射",
+    ),
+    (
+        "unknown-container-namespace",
+        '<file id="f"><unit id="u"><evil:container xmlns:evil="urn:evil"/>'
+        '<segment><source>A</source></segment></unit></file>',
+        "未知命名空间",
+    ),
+    (
+        "unknown-segment-state",
+        '<file id="f"><unit id="u"><segment state="custom">'
+        '<source>A</source></segment></unit></file>',
+        "state='custom'",
+    ),
+])
+def test_xliff_20_unsafe_structures_are_refused(label, body, match):
+    source = (
+        body.encode("utf-8") if body.startswith("<xliff")
+        else _xliff20_files(body)
+    )
+    with pytest.raises(XliffStructureError, match=match):
+        extract_xliff_units(source)
+
+
+def test_xliff_20_file_and_group_translate_no_inherit_locked():
+    source = _xliff20_files(
+        '<file id="f" translate="no"><unit id="u"><segment id="s">'
+        '<source>File locked</source><target>文件锁定</target></segment></unit></file>'
+        '<file id="g"><group translate="no"><unit id="u"><segment id="s">'
+        '<source>Group locked</source><target>组锁定</target>'
+        '</segment></unit></group></file>')
+    units, manifest = extract_xliff_units(source)
+    assert [unit.locked for unit in units] == [True, True]
+    assert manifest["counts"]["locked"] == 2
+    modified = [unit.to_dict() for unit in units]
+    modified[0]["target"] = "恶意覆盖 1"
+    modified[1]["target"] = "恶意覆盖 2"
+    output, report = write_roundtrip_xliff(source, modified)
+    assert report["locked_units"] == 2
+    assert report["modified_units"] == 0
+    text = output.decode("utf-8")
+    assert "文件锁定" in text and "组锁定" in text
+    assert "恶意覆盖" not in text
+
+
+def test_xliff_20_clearing_target_sets_initial_state():
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s" state="reviewed">'
+        '<source>Alpha</source><target>甲</target></segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    cleared = units[0].to_dict()
+    cleared["target"] = ""
+    output, report = write_roundtrip_xliff(source, [cleared])
+    assert report["modified_units"] == 1
+    text = output.decode("utf-8")
+    assert '<segment id="s" state="initial">' in text
+    assert "<target/>" in text or "<target></target>" in text
+    assert verify_roundtrip_xliff(source, output)["ok"]
+    reimported, _ = extract_xliff_units(output)
+    assert reimported[0].target == ""
+    assert reimported[0].reviewed is False
+    assert reimported[0].state["target_state"] == "initial"
+
+
+def test_xliff_20_commented_target_noop_preserves_and_edit_refuses():
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s">'
+        '<source>Alpha</source><target>甲<!--keep-->乙</target>'
+        '</segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    noop, _report = write_roundtrip_xliff(source, [unit.to_dict() for unit in units])
+    assert b"<!--keep-->" in noop
+    assert structural_diff(source, noop) == []
+    edited = units[0].to_dict()
+    edited["target"] = "甲改乙"
+    with pytest.raises(XliffStructureError, match="注释"):
+        write_roundtrip_xliff(source, [edited])
+
+
+def test_xliff_20_edit_refuses_unmapped_sub_state():
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s" state="translated" '
+        'subState="x-reviewer2"><source>A</source><target>甲</target>'
+        '</segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    edited = units[0].to_dict()
+    edited["target"] = "乙"
+    with pytest.raises(XliffStructureError, match="未映射状态属性"):
+        write_roundtrip_xliff(source, [edited])
+
+
+FIXTURE20 = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "xliff20"
+
+
+def _fixture20(name: str) -> bytes:
+    return (FIXTURE20 / name).read_bytes()
+
+
+def test_xliff_20_fixture_noop_roundtrip_has_empty_structural_diff():
+    """合成夹具：inline、notes、未知命名空间、skeleton、originalData 全部原样。"""
+    source = _fixture20("mixed-inline-notes.xliff")
+    units, manifest = extract_xliff_units(source)
+    assert manifest["xliff_version"] == "2.0"
+    assert manifest["source_language"] == "en"
+    assert manifest["target_language"] == "zh-CN"
+    assert manifest["file_count"] == 2
+    assert [unit.instance_id for unit in units] == [
+        "chapter-one::locked-by-unit#s1",
+        "chapter-one::mixed#s1",
+        "chapter-one::mixed#s2",
+        "chapter-one::mixed#s3",
+        "chapter-one::mixed#s4",
+        "chapter-one::mixed#s5",
+        "chapter-one::mixed#s6",
+        "chapter-two::grouped#s1",
+        "chapter-two::plain#s1",
+    ]
+    assert [unit.locked for unit in units] == [
+        True, False, False, False, False, False, False, True, False,
+    ]
+    assert units[4].notes == ["unit note"]
+    assert units[5].notes == ["unit note", "segment note"]  # 段注释只属于本段
+    assert units[6].notes == ["unit note"]
+    assert units[2].source == "Second ⟦1⟧bold⟦/1⟧."  # pc 容器
+    assert units[3].source == "A ⟦1⟧middle⟦/1⟧ B."  # sc/ec 按 startRef
+    assert units[4].source == "A ⟦1⟧span⟦/1⟧ B."  # sm/em 按 startRef
+    assert any("originalData" in item for item in manifest["preserved"])
+    assert any("skeleton" in item for item in manifest["preserved"])
+
+    output, report = write_roundtrip_xliff(source, [unit.to_dict() for unit in units])
+    assert report["modified_units"] == 0
+    assert report["locked_units"] == 2
+    assert structural_diff(source, output) == []
+    text = output.decode("utf-8")
+    for preserved in (
+        "file-level note", "unit note", "segment note",
+        "skeleton payload", "original data payload",
+        '<ext:marker flag="1">payload</ext:marker>',
+    ):
+        assert preserved in text
+
+
+def test_xliff_20_fixture_modified_roundtrip_is_whitelist_only_and_reimports():
+    source = _fixture20("mixed-inline-notes.xliff")
+    units, _manifest = extract_xliff_units(source)
+    modified = [unit.to_dict() for unit in units]
+    modified[1]["target"] = "访问 ⟦1⟧ 现在改。"
+    modified[2]["target"] = "第二 ⟦1⟧加粗⟦/1⟧。"
+    modified[3]["target"] = "A ⟦1⟧中间⟦/1⟧ B。"
+    modified[3]["state"] = dict(modified[3]["state"], promote_reviewed=True)
+    modified[4]["target"] = "A ⟦1⟧跨⟦/1⟧ B。"
+    modified[5]["target"] = "外来 ⟦1⟧ 内联改。"
+    output, report = write_roundtrip_xliff(source, modified)
+    assert report["modified_units"] == 5
+    assert report["promoted_review_units"] == 2
+    verification = verify_roundtrip_xliff(source, output)
+    assert verification["ok"], verification["unexpected"]
+    assert verification["whitelisted"]
+    for diff in verification["whitelisted"]:
+        assert diff["inside_target"] is True
+
+    text = output.decode("utf-8")
+    assert "<target>不要动</target>" in text  # unit 锁定段不写
+    assert "file-level note" in text and "original data payload" in text
+
+    reimported, manifest = extract_xliff_units(output)
+    assert [unit.instance_id for unit in reimported] == \
+        [unit.instance_id for unit in units]
+    assert [unit.target for unit in reimported] == [
+        "不要动", "访问 ⟦1⟧ 现在改。", "第二 ⟦1⟧加粗⟦/1⟧。",
+        "A ⟦1⟧中间⟦/1⟧ B。", "A ⟦1⟧跨⟦/1⟧ B。", "外来 ⟦1⟧ 内联改。",
+        "已是最终。", "组锁定", "另一个文件。",
+    ]
+    assert [unit.reviewed for unit in reimported] == [
+        False, False, True, True, False, False, True, False, False,
+    ]
+    assert reimported[0].locked is True and reimported[7].locked is True
+    assert reimported[4].notes == ["unit note"]
+    assert reimported[5].notes == ["unit note", "segment note"]
+    assert reimported[6].notes == ["unit note"]
+
+
+@pytest.mark.parametrize(
+    "name,message,line",
+    [
+        ("reject-unknown-namespace.xliff", "未知命名空间", 6),
+        ("reject-corrupt-xml.xliff", "解析失败", 7),
+        ("reject-missing-source.xliff", "缺少 <source>", 6),
+        ("reject-unknown-state.xliff", "state='custom'", 6),
+        ("reject-missing-srclang.xliff", "缺少 srcLang", 3),
+    ],
+)
+def test_xliff_20_fixture_unsafe_nodes_are_refused_with_reason_and_line(
+    name, message, line,
+):
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(_fixture20(name))
+    text = str(excinfo.value)
+    assert message in text
+    if name == "reject-corrupt-xml.xliff":
+        # libxml2's reported line for a syntax error can move by one across
+        # versions; require a location, not one exact line number.
+        assert re.search(r"第 \d+ 行", text), text
+    else:
+        assert f"第 {line} 行" in text, text
+
+
+def test_xliff_20_fixture_corrupt_xml_reports_the_parse_line():
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(_fixture20("reject-corrupt-xml.xliff"))
+    assert "解析失败" in str(excinfo.value)
+
+
+def test_xliff_20_missing_srclang_cannot_become_a_task_language():
+    """2.0 根缺 srcLang 时拒绝，避免导入空语言任务。"""
+    with pytest.raises(XliffStructureError, match="srcLang"):
+        extract_xliff_units(_fixture20("reject-missing-srclang.xliff"))
+
+
+def test_xliff_20_root_doctype_and_version_errors_report_location():
+    bad_root = (
+        b'<?xml version="1.0"?>\n'
+        b'<xliff xmlns="urn:example:evil" version="2.0">\n'
+        b'</xliff>\n'
+    )
+    with pytest.raises(XliffVersionError) as excinfo:
+        extract_xliff_units(bad_root)
+    assert "第 2 行" in str(excinfo.value)
+
+    doctype = (
+        b'<?xml version="1.0"?>\n'
+        b'<!DOCTYPE xliff>\n'
+        b'<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" '
+        b'version="2.0" srcLang="en"><file id="f"><unit id="u">'
+        b'<segment id="s"><source>A</source></segment></unit></file></xliff>\n'
+    )
+    with pytest.raises(XliffStructureError) as excinfo:
+        extract_xliff_units(doctype)
+    message = str(excinfo.value)
+    assert "DOCTYPE/DTD" in message and "第 3 行前" in message
+
+    wrong_version = (
+        b'<?xml version="1.0"?>\n'
+        b'<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.1">\n'
+        b'</xliff>\n'
+    )
+    with pytest.raises(XliffVersionError) as excinfo:
+        extract_xliff_units(wrong_version)
+    assert "2.1" in str(excinfo.value)
+    assert re.search(r"第 \d+ 行", str(excinfo.value))
+
+
+def test_xliff_20_list_path_keeps_reviewed_on_nonempty_edit():
+    """N3: list path matches the production dict path for 2.0 re-review."""
+    source = _xliff20_files(
+        '<file id="f"><unit id="u"><segment id="s" state="reviewed">'
+        '<source>Alpha</source><target>甲</target></segment></unit></file>')
+    units, _manifest = extract_xliff_units(source)
+    edited = units[0].to_dict()
+    edited["target"] = "乙"
+    output, _report = write_roundtrip_xliff(source, [edited])
+    reimported, _ = extract_xliff_units(output)
+    assert reimported[0].target == "乙"
+    assert reimported[0].reviewed is True
+
+
+def test_xliff_20_fixture_is_not_silently_mistaken_for_12():
+    units, manifest = extract_xliff_units(_fixture20("mixed-inline-notes.xliff"))
+    assert manifest["xliff_version"] == "2.0"
+    assert all(unit.source_anchor["kind"] == "segment" for unit in units)
+
+
 
 
 
@@ -428,10 +858,12 @@ def test_standard_segmented_mrk_is_indexed_and_exported():
     assert [unit.target for unit in extract_xliff_units(output)[0]] == ["甲", "新乙"]
 
 
-def test_xliff_20_is_refused_until_the_2_0_slice():
-    """Slice 1 delivers 1.2; 2.0 must fail loudly instead of being half-written."""
+def test_xliff_20_version_attr_mismatch_is_refused():
+    """A declared 2.0 namespace with a 1.2 version stays an explicit version error."""
     with pytest.raises(XliffVersionError):
-        extract_xliff_units(_xliff20("<unit id=\"u1\"><segment><source>a</source></segment></unit>"))
+        extract_xliff_units(
+            _xliff20('<unit id="u1"><segment><source>a</source></segment></unit>')
+            .replace(b'version="2.0"', b'version="1.2"'))
 
 
 # ---------------------------------------------------------------------------

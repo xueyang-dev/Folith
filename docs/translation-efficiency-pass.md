@@ -13,7 +13,7 @@ Everything below is measured, not estimated. The harness is
 
 * **Workload**: `benchmark/translation-efficiency/workload.json` — a committed
   fixture extracted verbatim from a real completed job
-  (`outputs/6bd045b3a3a7ec60`, *OECD The Space Economy at a Glance 2026*):
+  (`outputs/TASK-09`, *DOC-04*):
   239 segments, min 6 / median 130 / max 278 characters, plus the real document
   profile, synopsis, section digests, entity registry, glossary and the run's
   reference translation.

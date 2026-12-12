@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0"
+       xmlns:ext="urn:example:ext"
+       version="2.0" srcLang="en" trgLang="zh-CN">
+  <file id="chapter-one" original="chapter-one.docx" ext:project="probe">
+    <notes>
+      <note category="context">file-level note</note>
+    </notes>
+    <unit id="locked-by-unit" translate="no" ext:track="keep">
+      <segment id="s1">
+        <source>Do not touch</source>
+        <target>不要动</target>
+      </segment>
+    </unit>
+    <unit id="mixed">
+      <notes><note>unit note</note></notes>
+      <segment id="s1" state="translated">
+        <source>Visit <ph id="ph1" dataRef="d1"/> now.</source>
+        <target>访问 <ph id="ph1" dataRef="d1"/> 现在。</target>
+      </segment>
+      <segment id="s2" state="reviewed">
+        <source>Second <pc id="pc1" dataRef="d2">bold</pc>.</source>
+        <target>第二 <pc id="pc1" dataRef="d2">粗体</pc>。</target>
+      </segment>
+      <segment id="s3" state="initial">
+        <source>A <sc id="sc7"/>middle<ec startRef="sc7"/> B.</source>
+      </segment>
+      <segment id="s4">
+        <source>A <sm id="sm8"/>span<em startRef="sm8"/> B.</source>
+      </segment>
+      <segment id="s5" state="translated" ext:vendorState="ok">
+        <source>Foreign <ext:marker flag="1">payload</ext:marker> inline.</source>
+        <target>外来 <ext:marker flag="1">payload</ext:marker> 内联。</target>
+        <notes><note>segment note</note></notes>
+      </segment>
+      <segment id="s6" state="final">
+        <source>Already final.</source>
+        <target>已是最终。</target>
+      </segment>
+    </unit>
+  </file>
+  <file id="chapter-two" original="chapter-two.docx">
+    <skeleton>
+      <ext:data xmlns:ext="urn:example:ext">skeleton payload</ext:data>
+    </skeleton>
+    <originalData>
+      <ext:data id="d1">original data payload</ext:data>
+    </originalData>
+    <group id="g1" translate="no">
+      <unit id="grouped">
+        <segment id="s1">
+          <source>Group locked</source>
+          <target>组锁定</target>
+        </segment>
+      </unit>
+    </group>
+    <unit id="plain">
+      <segment id="s1">
+        <source>Other file.</source>
+        <target>另一个文件。</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>

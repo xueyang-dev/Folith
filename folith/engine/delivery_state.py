@@ -258,14 +258,15 @@ def validate_translation_target(source, target, *, segment_index=None,
         source, target, segment_index=segment_index, allow_json=allow_json)
 
 
-def validate_translation_pairs(pairs, glossary=None, target_lang="", *, allow_empty=False):
+def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
+                               allow_empty=False, source_links=None):
     """Validate pairs independently of the model response parser."""
     pairs = list(pairs or [])
     target_report = _translation_target.validate_translation_pairs(pairs, allow_empty=allow_empty)
     qa_findings = _c.check_translation_batch(
         [str(pair.get("source") or "") for pair in pairs if isinstance(pair, dict)],
         [str(pair.get("target") or "") for pair in pairs if isinstance(pair, dict)],
-        glossary or [], target_lang or "简体中文")
+        glossary or [], target_lang or "简体中文", source_links=source_links)
     if allow_empty:
         for finding in qa_findings:
             index = finding.get("segment_index")
@@ -296,7 +297,8 @@ def validate_delivery_translation_state(state):
     ]
     report = validate_translation_pairs(
         pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-        allow_empty=True)
+        allow_empty=True,
+        source_links=(state.get("extraction_report") or {}).get("source_links") or None)
     from folith import delivery as _delivery
     for finding in source_quality_findings:
         if _delivery.is_missing_translation_finding(state, finding):
@@ -338,20 +340,24 @@ def validate_delivery_translation_state(state):
     }
 
 
-#: Marker on a review finding that came from the deterministic delivery gate.
-#: Only target invariants and findings carrying this marker are reconciled
-#: automatically; a model-review finding is never cleared just because the gate
-#: stopped naming it.
+#: Marker on a review finding persisted by the deterministic delivery gate.
 DELIVERY_GATE_SOURCE = "delivery_validation"
+
+
+def _is_deterministic_truncation(finding):
+    # The translation pipeline already saved this same deterministic check
+    # without a delivery-gate marker. Match the check, not model observations.
+    return (finding.get("type") == "check"
+            and finding.get("category") == "completeness"
+            and finding.get("detector") == "Deterministic QA"
+            and finding.get("summary") == "译文疑似遗漏或被截断")
 
 
 def _gate_problem_key(finding):
     """Identity shared by a gate problem and its persisted review finding.
 
-    ``segment_index`` + ``invariant_code`` when the code exists.  Findings
-    recorded before ``invariant_code`` existed fall back to the (user-visible)
-    reason text, which is what the review queue has always shown.  ``None`` as
-    the index marks a document-level problem.
+    Use the invariant code or deterministic check identity when available.
+    Other findings use the reason text. A ``None`` index marks a document-level problem.
     """
     index = finding.get("segment_index")
     if isinstance(index, bool) or not isinstance(index, int):
@@ -359,6 +365,9 @@ def _gate_problem_key(finding):
     code = finding.get("invariant_code") or finding.get("code")
     if code:
         return (index, str(code))
+    if _is_deterministic_truncation(finding):
+        # Counts in the diagnostic may change while the truncation remains real.
+        return (index, "deterministic_truncation")
     return (index, str(finding.get("reason") or finding.get("summary") or ""))
 
 
@@ -383,7 +392,8 @@ def _current_gate_problems(report, *, segment_scoped_only=False):
 
 def _is_gate_owned(finding):
     return (finding.get("type") == "delivery_invariant"
-            or finding.get("gate_source") == DELIVERY_GATE_SOURCE)
+            or finding.get("gate_source") == DELIVERY_GATE_SOURCE
+            or _is_deterministic_truncation(finding))
 
 
 def _refresh_finding_stats(state):

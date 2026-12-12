@@ -6,7 +6,7 @@
   "challenge_page_count": 1,
   "samples": [
     {
-      "id": "arxiv-attention",
+      "id": "DOC-07",
       "title": "Attention Is All You Need (arXiv:1706.03762v7)",
       "source": "public:https://arxiv.org/pdf/1706.03762v7",
       "lang": "en",
@@ -24,7 +24,7 @@
         1,
         8
       ],
-      "file": "corpus/arxiv-attention.pdf",
+      "file": "corpus/DOC-07.pdf",
       "sha256": "441a7537ac8ab595cfaa3717878bc8ecaa135de4bcd314dbf7c1bf1ab2f26f89",
       "bytes": 2120268,
       "page_count": 8,
@@ -140,7 +140,7 @@
     {
       "id": "book-fighter-pilot",
       "title": "When the Sky Was Ours — A Fighter Pilot's Odyssey, pp. 7-12",
-      "source": "repo:outputs/56b0ecebf5a56a2f/source.bin",
+      "source": "local:TASK-06",
       "lang": "en",
       "target_lang": "简体中文",
       "features": [
@@ -245,7 +245,7 @@
     {
       "id": "report-middle-east",
       "title": "Middle East Aviation 2025 report, pp. 4-9",
-      "source": "repo:outputs/c537f06f797b24ad/source.bin",
+      "source": "local:TASK-13",
       "lang": "en",
       "target_lang": "العربية",
       "features": [
@@ -350,7 +350,7 @@
     {
       "id": "novel-midnight-library",
       "title": "The Midnight Library (Matt Haig), pp. 8-9",
-      "source": "repo:outputs/586f32a79a54e8f4/source.bin",
+      "source": "local:TASK-07",
       "lang": "en",
       "target_lang": "简体中文",
       "features": [

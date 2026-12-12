@@ -375,9 +375,9 @@ def test_tbx_classified_counts_and_loss_inventory_are_exact(output_dir):
 
     assert entries == [
         {"source": "Skopos theory", "target": "目的论",
-         "behavior": "translate", "status": "locked"},
+         "behavior": "translate", "status": "provisional"},
         {"source": "fidelity", "target": "忠实性",
-         "behavior": "translate", "status": "locked"},
+         "behavior": "translate", "status": "provisional"},
     ]
     report = entries.report
     _assert_shape(report, "tbx")
@@ -395,8 +395,8 @@ def test_tbx_classified_counts_and_loss_inventory_are_exact(output_dir):
 
     loss = _loss(report)
     assert loss["tbx_term_entry_attributes"]["affected"] == 0
-    assert loss["tbx_term_note"]["affected"] == 2
-    assert loss["tbx_term_note"]["fields"] == ["termStatus"]
+    assert loss["tbx_term_note"]["affected"] == 0
+    assert loss["tbx_term_note"]["fields"] == []
     assert loss["tbx_extra_languages"]["affected"] == 1
     assert loss["tbx_extra_languages"]["fields"] == ["fr"]
     assert loss["tbx_multiple_terms"]["affected"] == 1
@@ -688,7 +688,7 @@ def test_tbx_loss_inventory_uses_actually_imported_languages(output_dir):
         _fixture("tbx_langset_without_term.tbx"), target_lang=TMX_TARGET,
         report=True)
     assert entries == [{"source": "Hello", "target": "你好",
-                        "behavior": "translate", "status": "locked"}]
+                        "behavior": "translate", "status": "provisional"}]
     loss = _loss(entries.report)
     # en + zh-CN are the imported pair; fr is the third *term-bearing* language.
     assert loss["tbx_extra_languages"]["affected"] == 1

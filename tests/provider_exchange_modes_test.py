@@ -285,7 +285,7 @@ def test_exchange_formats():
   <text><body>
     <termEntry id="1">
       <langSet xml:lang="en"><tig><term>Skopos theory</term></tig></langSet>
-      <langSet xml:lang="zh-CN"><tig><term>目的论</term></tig></langSet>
+      <langSet xml:lang="zh-CN"><tig><term>目的论</term><termNote type="termStatus">locked</termNote></tig></langSet>
     </termEntry>
     <termEntry id="2">
       <langSet xml:lang="en"><tig><term>fidelity</term></tig></langSet>

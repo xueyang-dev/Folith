@@ -1,6 +1,8 @@
 # Workspace chrome compaction
 
-验证任务：OECD The Space Economy at a Glance 2026（239 单元），右侧 Inspector 保持打开。
+标为合成示意的图片替换了公开版本中的历史截图。实验描述和测量来自原始历史记录。
+
+验证任务：DOC-04（239 单元），右侧 Inspector 保持打开。
 测试 viewport：1280×800（MacBook）、1440×800、1600×800，截图像素比 2。
 
 | DOM 测量（CSS px，三个宽度一致） | 修改前 | 修改后 |
@@ -34,6 +36,6 @@
 
 验证范围为本地 Chromium、上述三个桌面 viewport 和真实任务；未覆盖移动端或所有任务生命周期状态。
 
-实际点击验证通过：下一组、上一组往返；滚到当前窗口第 40 单元时末段完整可见且不被 pager 覆盖；「⚑ 4 条建议」打开原有右侧问题面板；「← 项目」返回所属项目详情。截图见 `interaction-bottom.png` 和 `interaction-suggestions.png`。
+实际点击验证通过：下一组、上一组往返；滚到当前窗口第 40 单元时末段完整可见且不被 pager 覆盖；「⚑ 4 条建议」打开原有右侧问题面板；「← 项目」返回所属项目详情。相关原件的公开替代图为 `interaction-bottom.png` 和 `interaction-suggestions.png`（均为合成示意）。
 
 保留现有窗口算法：从 1–40 点击下一组，选中第 41 单元后窗口显示 21–60（围绕选中段居中），返回恢复 1–40；本轮未改成不重叠分页。

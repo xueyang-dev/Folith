@@ -145,7 +145,7 @@ def number(x):
 
 def render(evidence, analysis):
     jobs=evidence['business']+evidence['samples']; by={a['job_id']:a for a in analysis}
-    short={j['job_id']: ('Eco' if 'Eco-' in j['filename'] else 'Attention-2p' if '2p' in j['filename'] else '样本' if 'marker' in j['filename'] else 'Attention-8p' if 'arxiv' in j['filename'] else 'Sensorium-53p' if 'Sensorium' in j['filename'] else 'Sky-224p') for j in jobs}
+    short = {job['job_id']: job['job_id'] for job in jobs}
     out=['# Folith 最近真实翻译任务性能报告','', '审计日期：2026-10-08，展示时区 Asia/Riyadh（UTC+3）。只读原任务记录；生产代码与质量策略未修改。', '',
          '## 样本与端到端口径','',
          '桌面数据目录与旧版 outputs 合并，按同一 job_id 去重（桌面优先），按最近 run.started_at 排序，选取 5 个有 API 调用的业务文档任务；验证样本单列。不是最近 5 个成功任务。真实文档及 API 调用可由记录支持，操作者用途没有独立 provenance 字段。benchmark、损坏文件测试和无 API 任务不纳入。', '',
@@ -154,7 +154,7 @@ def render(evidence, analysis):
     for j in jobs:
         a=by[j['job_id']];s=j['state']
         rows.append([short[j['job_id']],j['job_id'],s['extraction'].get('pages','缺失'),s['extraction'].get('characters','缺失'),s['source_segments'],s['pairs'],s['stage']+'/'+str(s['delivery_status']),number(a['elapsed_first_to_last_s']),number(a['summary_interval_union_s'])])
-    out += [table(['任务','job_id','页','提取字符','段数','已存 pairs','业务状态/交付状态','首末自然历时 s','已存 run 并集 s'],rows),'', '业务文档完整名称及数据路径：','']
+    out += [table(['任务','job_id','页','提取字符','段数','已存 pairs','业务状态/交付状态','首末自然历时 s','已存 run 并集 s'],rows),'', '业务文档编号及数据目录：','']
     out += [f"- {short[j['job_id']]}：{j['filename']}；`{j['directory']}`。" for j in jobs]
     out += ['', '## 各次运行、请求分布与 usage','',
             '下表的 API 次数实际是 call_llm 层的逻辑调用数；SDK 内部 HTTP 重试不单列。延迟包含 SDK 内部重试/传输等待；P 分位来自已保存汇总，不能从几个运行的分位数重新计算总体分位。失败调用也纳入分布。Tokens 是运行追踪从提供商 usage 汇总的记录值；失败请求未返回 usage 的成本不在其中，不能保证等于账单。', '']

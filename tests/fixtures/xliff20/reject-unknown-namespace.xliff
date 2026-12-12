@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0"
+       xmlns:ext="urn:example:ext"
+       version="2.0" srcLang="en" trgLang="zh-CN">
+  <file id="unknown-namespace" original="unknown-namespace.docx">
+    <ext:container ext:kind="probe"/>
+    <unit id="u1">
+      <segment id="s1">
+        <source>Still parsed after the unsafe node.</source>
+        <target>不安全的节点之后仍然可以解析。</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>

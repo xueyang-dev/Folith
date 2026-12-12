@@ -9,7 +9,7 @@ translation batch:
 Everything below is measured on the committed workload
 (`benchmark/translation-efficiency/workload.json`, *OECD The Space Economy at a
 Glance 2026*, 239 segments, 61 batches) and on the real completed job that
-produced it (`outputs/6bd045b3a3a7ec60`). Nothing in the frozen areas was
+produced it (`outputs/TASK-09`). Nothing in the frozen areas was
 reopened: no VLM, translation-cache, translation-prompt, batching, concurrency,
 review-packet or review-mode change.
 
@@ -83,7 +83,7 @@ the calls and **none** of the proper-name continuity knowledge.
 
 ### What the real production job did
 
-`outputs/6bd045b3a3a7ec60` (239 segments, 61 batches, review off, ordinary mode):
+`outputs/TASK-09` (239 segments, 61 batches, review off, ordinary mode):
 
 | Metric | Value |
 |---|---|

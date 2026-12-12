@@ -42,7 +42,7 @@ from . import xliff_io, reveal_path
 from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
-from . import bootstrap
+from . import bootstrap, setup_launch
 from . import dialogs
 from . import prompts
 from .segment_assist import protection_text as _protection_text
@@ -1484,7 +1484,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         job_id = self._current_job_id
         state = self._cached_state or {}
         dialect = (state.get("xliff") or {}).get("dialect", "")
-        if not job_id or dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
+        if not job_id or dialect not in {"xliff12", "xliff20", "sdlxliff", "mqxliff"}:
             return
         if write_targets and not xliff_io.can_write_targets(state, job_id):
             return
@@ -2346,6 +2346,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             return
         self.start_or_resume()
 
+    def _persist_pending_setup(self, job_id: str) -> bool:
+        return setup_launch.persist_pending_setup(self, job_id)
+
     def start_or_resume(self) -> None:
         job_id = self._current_job_id
         if not job_id:
@@ -2363,6 +2366,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self.continue_job()
             return
         if not self._choose_vision_connection(job_id):
+            return
+        if not self._persist_pending_setup(job_id):
             return
         config, defaults = self.config, dict(self.stored_task_defaults)
         state = self.workbench._state if self.workbench.job_id == job_id else {}
@@ -2887,14 +2892,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 if not accepted:
                     return
                 plan.resolve(entry.entry_id, values[choices.index(choice)])
-            summary = plan.summary
-            line = i18n.tr(
-                '{v0} 段不变、{v1} 段变更、{v2} 段新增、{v3} 段删除、{v4} 段需人工确认。',
-                v0=summary.get("unchanged_count", 0),
-                v1=summary.get("changed_count", 0),
-                v2=summary.get("added_count", 0),
-                v3=summary.get("deleted_count", 0),
-                v4=summary.get("suspected_count", 0))
+            line = setup_launch.source_update_confirmation_text(payload, plan.summary)
             if not self._confirm(i18n.tr('确认源文更新'), line,
                                  yes=i18n.tr('应用更新'), tone="danger",
                                  # 详情区是纯文本视图：去掉 Markdown 的强调标记，

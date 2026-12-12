@@ -1,5 +1,7 @@
 # Sidebar 中部几何修正 — 2026-10-02
 
+标为合成示意的图片替换了公开版本中的历史截图。实验描述和测量来自原始历史记录。
+
 本轮**只**改侧栏中部的几何关系：Project section label、Project Switcher、Navigation row
 和它们之间的垂直节奏。Logo、Bottom Utility Bar、Tooltip、主题/语言/AI Popover、
 Settings、主内容区一行未动（改动文件见文末）。
@@ -123,14 +125,14 @@ selected **不改变高度、padding、border、margin、width**，所以它不�
 `switcher → nav` 的**组间距仍是 20px**，多出来的是面板本身。另外在"项目详情 + 未分类
 上下文"这一个状态里，组内会多一行说明文字 `正在查看未分类任务`，它同样属于组内内容。）
 
-## 验收截图
+## 历史验收状态与公开配图
 
-| 状态 | 截图 |
+| 历史状态 | 公开配图 |
 | --- | --- |
 | 1. 未选择项目 + 历史任务 selected | [01](01-light-history-empty.png) |
 | 2. 未选择项目 + 术语与翻译记忆 selected | [02](02-light-terminology-empty.png) |
 | 3. 已选项目（Midnight Library）+ 历史任务 selected | [03](03-light-project-history-selected.png) |
-| 4. Project Switcher 展开（chevron 旋转、soft accent 面） | [04](04-light-switcher-open.png) |
+| 4. Project Switcher 展开（chevron 旋转、soft accent 面） | [合成示意 04](04-light-switcher-open.png) |
 | 5. Hover Project Switcher | [05](05-light-switcher-hover.png) |
 
 五种状态共同满足：所有行高度不跳（46 / 48 / 48，与状态无关）、所有文字起点一致
