@@ -7107,21 +7107,20 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                             legacy_policy=legacy_policy)
                     if repaired and len(repaired) == len(repair_local_indexes):
                         formal_targets = list(batch_targets)
-                        shadow_targets = list(formal_targets)
-                        for position, j in enumerate(repair_local_indexes):
-                            p = batch_pairs[j]
-                            if (not p["from_tm"] and repaired[position]
-                                    and repaired[position].strip()):
-                                candidate = clean_xml_chars(
-                                    repaired[position]).replace('\n', ' ')
-                                if is_incomplete_translation(batch_sources[j], candidate) \
-                                        and not is_incomplete_translation(batch_sources[j], formal_targets[j]):
-                                    continue
-                                shadow_targets[j] = candidate
+                        shadow_targets, repair_decisions = \
+                            _repair.apply_repair_candidates(
+                                formal_targets, repaired, repair_local_indexes,
+                                batch_pairs, findings=fixable,
+                                sources=batch_sources,
+                                is_incomplete=is_incomplete_translation,
+                                target_lang=target_lang,
+                                clean=lambda value: clean_xml_chars(
+                                    value).replace('\n', ' '))
                         overlay = _repair.create_overlay(
                             formal_targets, shadow_targets, fixable, "deterministic",
                             sources=batch_sources,
-                            finding_segment_ids=[offset + f["segment_index"] for f in fixable])
+                            finding_segment_ids=[offset + f["segment_index"] for f in fixable],
+                            repair_decisions=repair_decisions)
                         shadow_findings = check_translation_batch(
                             batch_sources, shadow_targets, glossary, target_lang,
                             section_profile=section_profile, source_links=_source_links)
