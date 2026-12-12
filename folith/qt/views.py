@@ -5307,7 +5307,6 @@ class WorkbenchView(QWidget):
             self._layout_translation_columns()
         super().hideEvent(event)
 
-
     def current_page_id(self) -> str:
         widget = self.tabs.currentWidget()
         return next((key for key, page in self._pages.items() if page is widget), "")
@@ -6371,15 +6370,14 @@ class WorkbenchView(QWidget):
                                      unit=unit,
                                      job_id=str(getattr(self, "job_id", "") or ""),
                                      stage_title=stage_title)
-        # F2：这一次运行跑完了，不等于这个任务做完了。只要交付门禁还挂着未解决的
-        # 阻断项，页头就不能说「已完成」——它与交付页、审校步骤条必须同一个数。
-        blocking = self.blocking_items()
         run_finished = tone == "done"
-        if run_finished and blocking:
-            # 语气改成"需要处理"，但这条运行确实结束了：进度条保持隐藏，
-            # 否则会显示一条 0% 的空条（审查回归项）。
-            tone = "attention"
-            line = i18n.tr('还有 {v0} 个问题待处理', v0=len(blocking))
+        if run_finished:
+            # 工作台顶栏用实时校验与实时阻断数；任务卡只读摘要 attention 类别数。
+            task_copy = status_voice.workbench_status_copy(
+                self._state, self._delivery_preview,
+                str(getattr(self, "job_id", "") or ""),
+                blocking=self.blocking_count())
+            tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
         self.run_status.track.setVisible(tone != "done" and not run_finished)

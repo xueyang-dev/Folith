@@ -5319,9 +5319,8 @@ def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
     project cascade (``folith.engine.projects.stop_job_for_delete``): cancel,
     bounded settle, delete only once the task really stopped.
 
-    The client launch record (``START_WINDOW_SECONDS``) is checked first, with
-    the same semantics as ``delete_project``: a launch that state cannot show
-    yet is refused instead of raced.
+    The client launch record (``START_WINDOW_SECONDS``) is checked first so a
+    launch that state cannot show yet is refused instead of raced.
     """
     job_id = str(job_id or "").strip()
     if not job_id:
@@ -5343,7 +5342,6 @@ def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
     if deleted:
         forget_launch_requested(job_id)
     return deleted
-
 
 # ================= exit / recovery =================
 

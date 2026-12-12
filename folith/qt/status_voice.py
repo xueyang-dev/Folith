@@ -24,8 +24,9 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+from folith.status_labels import snapshot_status_label
 
 from . import i18n
 
@@ -142,6 +143,180 @@ def escalate(tone: str, runtime_status: str, *, active: bool = False) -> str:
 
 
 @dataclass(frozen=True)
+class TaskStatusCopy:
+    """One canonical task status: visible words, tone and the consequence.
+
+    ``label`` is localized here; the detail explains what the status means for
+    the next action.  The card uses the summary label and attention category
+    count; the workbench may use a live validation label and live blocker count
+    (with a source note when they differ) under the #897 scope ruling.
+    """
+
+    key: str
+    label: str
+    tone: str
+    qss_state: str
+    detail: str = ""
+    deliverable: bool = False
+    #: Workbench-only provenance hint when the live validation label differs
+    #: from the summary label the task card uses (#897 scope ruling).
+    source_note: str = ""
+
+
+#: Canonical ``core.task_status_label`` labels -> stable key.  Order matters:
+#: 「工作版本已偏离冻结交付」 also contains 「已冻结交付」.  The tone itself
+#: stays in :data:`TASK_STATUS_TONES` — one tone map for every surface.
+_TASK_COPY: tuple[tuple[str, str], ...] = (
+    ("无法读取", "unreadable"),
+    ("工作版本已偏离冻结交付", "diverged"),
+    ("已冻结交付", "frozen"),
+    ("可以冻结交付", "ready"),
+    ("待审校", "review"),
+    ("待学术复核", "academic"),
+    ("待术语确认", "terms"),
+    ("暂不满足交付条件", "blocked"),
+    ("处理中断", "interrupted"),
+    ("待处理", "pending"),
+)
+
+
+def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
+    """The one status -> words/tone/consequence mapping (#897).
+
+    Unknown labels keep the old tone fallback and are shown verbatim, so a new
+    core status can never become invisible; it just does not get an extra
+    explanation until it is added here.
+    """
+    raw = str(label or "").strip()
+    key = "unknown"
+    for needle, candidate in _TASK_COPY:
+        if needle in raw:
+            key = candidate
+            break
+    tone = theme_tone(tone_for_label(raw))
+    detail = ""
+    if key == "frozen":
+        detail = i18n.tr("已生成不可变交付版本；继续编辑会形成偏离冻结交付的工作版本。")
+    elif key == "diverged":
+        detail = i18n.tr("工作版本已偏离冻结交付；重新冻结后才能交付。")
+    elif key == "ready":
+        detail = i18n.tr("译文与审校已就绪，可以冻结交付。")
+    elif key == "review":
+        count = max(0, int(blocking or 0))
+        detail = (i18n.tr("还有 {v0} 个问题待处理；处理完才能冻结交付。", v0=count)
+                  if count else i18n.tr("审校尚未完成；完成后才能冻结交付。"))
+    elif key == "blocked":
+        detail = i18n.tr("交付条件尚未满足，请按检查结果处理。")
+    return TaskStatusCopy(
+        key=key, label=i18n.tr_dynamic(raw) or "—", tone=tone,
+        qss_state=TONE_TO_QSS[tone], detail=detail,
+        deliverable=key in {"ready", "frozen"})
+
+
+def summary_status_label(state: Any, snapshot_version: Any = None,
+                        snapshot_current: bool = False,
+                        diverged: bool = False) -> str:
+    """The task-card label: canonical summary plus snapshot override only."""
+    import core
+
+    summary = core.task_status_label(state or {})
+    return snapshot_status_label(summary, snapshot_version, snapshot_current, diverged)
+
+
+def attention_issue_count(state: Any, job_id: str = "",
+                          active: bool | None = None) -> int:
+    """The category count the task list shows, so card and workbench agree (#897).
+
+    ``task_attention.state_facts`` is the same source as the summary's
+    ``attention_count``; recovery attention adds one only when the task is no
+    longer running, matching ``read_models._summary_row``.  ``active`` may be
+    supplied by a caller that already knows the runtime state; otherwise it is
+    read from the runtime view.
+    """
+    from folith.application.task_attention import state_facts
+
+    count = int(state_facts(state or {}).get("attention_count") or 0)
+    if not job_id:
+        return count
+    import core
+
+    if active is None:
+        try:
+            runtime = core.read_runtime_view(str(job_id))
+            status = str((runtime or {}).get("runtime_status") or "")
+        except Exception:  # noqa: BLE001 - count must not break the list
+            status = ""
+        active = status in getattr(core, "RUNTIME_ACTIVE_STATUSES", ())
+    recovery = core.recovery_summary(str(job_id), state or {})
+    if (recovery.get("current_batch") or recovery.get("can_resume")) and not active:
+        count += 1
+    return count
+
+
+def workbench_status_copy(state: Any, preview: Any, job_id: str = "", *,
+                          blocking: int | None = None) -> TaskStatusCopy:
+    """Workbench header: live validation, with a source note on disagreement.
+
+    The task card only reads the persisted summary.  The workbench keeps its
+    live delivery-preview label; when it differs from the summary, the header
+    says so instead of pretending the two surfaces show the same number.
+    """
+    import core
+
+    preview = preview if isinstance(preview, dict) else {}
+    snapshot = preview.get("snapshot") if isinstance(preview.get("snapshot"), dict) else {}
+    if not snapshot and job_id:
+        try:
+            snapshot = core.delivery_snapshot_status_light(str(job_id)) or {}
+        except Exception:  # noqa: BLE001 - decoration must not break the header
+            snapshot = {}
+    latest = snapshot.get("latest") if isinstance(snapshot.get("latest"), dict) else {}
+    snapshot_version = latest.get("snapshot_version")
+    snapshot_current = bool(snapshot.get("current"))
+    diverged = bool(snapshot.get("diverged"))
+    summary = summary_status_label(
+        state or {}, snapshot_version, snapshot_current, diverged)
+    preview_label = str(preview.get("status_label") or "").strip()
+    label = preview_label or summary
+    if blocking is None:
+        blocking = attention_issue_count(state, job_id)
+    summary_count = attention_issue_count(state, job_id)
+    copy = task_status_copy(label, blocking=blocking)
+    if copy.key == "review" and blocking:
+        copy = replace(copy, detail=i18n.tr(
+            "阻断问题 {v0} 个；处理完才能冻结交付。", v0=blocking))
+    if (preview_label and preview_label != summary) or blocking != summary_count:
+        # The card's count is the summary attention category count; the header's
+        # is the live blocker count.  Say which surface the number came from.
+        copy = replace(copy, source_note=i18n.tr("实时校验"))
+    return copy
+
+
+#: Task tones -> the run-status group's QSS tone vocabulary.
+_RUN_TONE = {DONE: "done", ATTENTION: "stalled", ERROR: "failed",
+             ACTIVE: "running", IDLE: "idle"}
+
+
+def finished_run_line(copy: TaskStatusCopy, fallback_tone: str,
+                      fallback_line: str) -> tuple[str, str]:
+    """A finished run's header line: the task status, not just "done" (#897).
+
+    A run finishing only means this invocation ended.  The workbench header used
+    to stop at 「已完成」 even while the task card said 「待审校」; both now read
+    the same :func:`task_status_copy`.  Unknown labels keep the old run line.
+    """
+    if copy.key == "unknown":
+        return fallback_tone, fallback_line
+    # Done states already say everything in the label; keep the header short.
+    # Attention/error states append the consequence the task card cannot show.
+    line = (f"{copy.label} · {copy.detail}"
+            if copy.detail and copy.tone != DONE else copy.label)
+    if copy.source_note:
+        line = f"{line} · {copy.source_note}"
+    return _RUN_TONE.get(copy.tone, fallback_tone), line
+
+
+@dataclass(frozen=True)
 class Voice:
     """一条状态该怎么说：文案、语气、进度、以及是否还在动。"""
 
@@ -150,11 +325,14 @@ class Voice:
     qss_state: str                  # 旧词汇，QSS 的 [state=…] 与 Chip(tone=…) 用
     progress: int | None = None     # 0..100；None = 这个状态没有进度可言
     running: bool = False
-    blocking: int = 0               # 未解决的阻断级问题数（F2：四处共用同一个数）
+    blocking: int = 0               # 卡片用摘要 attention 数；工作台用实时阻断数
     anchor: int | None = None       # 第一处阻断所在段号（0-based），用于「去处理」
     #: 运行语气（running / waiting / retrying / stalled / failed / paused / done /
     #: idle）。进度条的颜色仍跟着**这一次运行**走，任务语气的判定走 ``tone``。
     run_state: str = "idle"
+    #: #897: the shared consequence line and canonical status key.
+    detail: str = ""
+    status_key: str = ""
 
 
 
@@ -173,9 +351,11 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
     status_label = str(getattr(row, "status_label", "") or "")
     runtime_status = str(getattr(row, "runtime_status", "") or "")
     active = bool(getattr(row, "active", False))
-    tone = escalate(theme_tone(tone_for_label(status_label)), runtime_status, active=active)
+    blocking = int(getattr(row, "attention_count", 0) or 0)
+    copy = task_status_copy(status_label, blocking=blocking)
+    tone = escalate(copy.tone, runtime_status, active=active)
     state = str(run_state or ("failed" if runtime_status == "failed" else "")).strip()
-    text = i18n.tr_dynamic(status_label)
+    text = copy.label
     if state in RUN_STATES_THAT_SPEAK and str(run_line or "").strip():
         text = str(run_line).strip()
     return Voice(label=text or "—",
@@ -183,7 +363,9 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
                  qss_state=TONE_TO_QSS[tone],
                  progress=progress,
                  running=active or runtime_status in RUN_MOVING,
-                 run_state=state or "idle")
+                 run_state=state or "idle",
+                 detail=copy.detail,
+                 status_key=copy.key)
 
 
 def voice_for_segment(row: Any) -> Voice:
