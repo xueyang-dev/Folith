@@ -60,6 +60,7 @@ from .status_text import stalled_minutes as _stalled_minutes
 from .status_text import start_button_label
 from . import theme as theme_module
 from . import segment_assist, segment_lock_ui
+from . import note_save
 from . import segment_editor
 from . import tm_propagation
 from .segment_table import SegmentTableModel
@@ -3143,6 +3144,7 @@ class WorkbenchView(QWidget):
         self.note_box = segment_assist.NoteBox()
         self.note_box.saveRequested.connect(self._save_note)
         self._notes: dict[str, dict] = {}
+        self._note_saver = note_save.NoteSaveController(self)
         self.tm_box = segment_assist.TMCandidateBox()
         self.tm_box.insertRequested.connect(self._insert_tm_candidate)
         self.candidate_box = segment_assist.CandidateBox()
@@ -3961,6 +3963,7 @@ class WorkbenchView(QWidget):
         self.row_delegate.saved.clear()
         if self.job_id and self.job_id != job_id:
             self.flush_draft()
+            self._note_saver.flush()
         # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
         # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
         self._projections_loading = defer_projections
@@ -7659,17 +7662,12 @@ class WorkbenchView(QWidget):
     def _notes_loaded_at_state(self, state: dict) -> bool:
         return getattr(self, "_notes_state", None) == self._domain_version("details")
 
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._note_saver.flush()
+        super().closeEvent(event)
+
     def _save_note(self, text: str) -> None:
-        if not self.job_id or not self._loaded_uid:
-            return
-        try:
-            adapter.save_segment_note(self.job_id, self._loaded_uid, text)
-        except OSError as exc:
-            self.segment_status.set_status(i18n.tr('批注保存失败：{v0}', v0=exc), "error")
-            return
-        self._notes = adapter.segment_notes(self.job_id)
-        self.note_box.set_note(self._notes.get(self._loaded_uid))
-        self._render_segments()
+        self._note_saver.save(self.job_id, self._loaded_uid, text)
 
     def _refresh_candidates(self, index: int, *, fresh: bool = False) -> None:
         """把这一段的待采用候选交给右栏卡片（读状态，不调用模型）。

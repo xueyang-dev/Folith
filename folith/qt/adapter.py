@@ -63,6 +63,7 @@ from folith.application.settings import (
 
 import core
 
+from . import note_store as _note_store
 from . import review_role
 from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
 
@@ -978,38 +979,21 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
 
 #: 批注单独存一个文件：它是译者 / 审校之间的留言，不是文档内容，写进任务状态会让
 #: 已冻结的交付"偏离"（快照按状态内容判断），也会让审校回执失效。
-SEGMENT_NOTES_FILE = "segment_notes.json"
+SEGMENT_NOTES_FILE = _note_store.SEGMENT_NOTES_FILE
 
 
 def _notes_path(job_id: str) -> Path:
-    return core.job_dir(job_id) / SEGMENT_NOTES_FILE
+    return _note_store.notes_path(job_id)
 
 
 def segment_notes(job_id: str) -> dict[str, dict]:
     """``{segment_uid: {"text", "updated_at"}}``；读不到就是没有批注。"""
-    try:
-        data = json.loads(_notes_path(job_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {str(key): dict(value) for key, value in (data or {}).items()
-            if isinstance(value, dict) and str(value.get("text") or "").strip()}
+    return _note_store.read_notes(job_id)
 
 
 def save_segment_note(job_id: str, segment_uid: str, text: str) -> None:
     """保存（或清空）一段的批注。原子写入，空批注即删除。"""
-    notes = segment_notes(job_id)
-    text = str(text or "").strip()
-    if text:
-        notes[str(segment_uid)] = {
-            "text": text,
-            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    else:
-        notes.pop(str(segment_uid), None)
-    path = _notes_path(job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    _note_store.write_note(job_id, segment_uid, text)
 
 
 def _repetition_key(text: str) -> str:
