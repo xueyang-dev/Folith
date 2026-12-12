@@ -112,6 +112,7 @@ from folith import translation_target as _translation_target
 from folith import finalization as _finalization
 from folith import rendered_qa as _rendered_qa
 from folith import project as _project
+from folith import project_style as _project_style
 from folith import translation_memory as _tm_scope
 from folith import concordance as _concordance
 from folith import retrospective as _retrospective
@@ -474,9 +475,7 @@ _RUNTIME_ENGINE_OWNERS = {}
 _RUNTIME_ENGINE_OWNERS_LOCK = threading.RLock()
 
 
-
 _REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-
 
 
 def _runtime_job_id():
@@ -496,7 +495,6 @@ def _runtime_worker_job_id():
     return job_id
 
 
-
 # ================= 权威状态的跨进程事务锁 =================
 # `state.json` / `project.json` 的原子替换只保证"文件不会被写坏"，不保证
 # "读 → 改 → 写"整体是一个事务：两个进程可以各自读到同一版本，然后互相覆盖
@@ -505,7 +503,6 @@ def _runtime_worker_job_id():
 #
 # 锁序只有一种：**state 锁 → project 锁**。worker 不参与该锁（它的独占性由
 # `.worker.lock` 提供），因此不会出现反向的 project → state 嵌套。
-
 
 
 def _annotation_fail_stop_check():
@@ -683,7 +680,6 @@ def inject_pending_restart(job_id, *, filename=None, kwargs=None, base_url=None)
     return True
 
 
-
 def _runtime_pause_checkpoint(job_id, paused_message=None):
     """Pause cooperatively between operations; keep in-memory results and lease.
 
@@ -777,7 +773,6 @@ def continue_job(job_id, *, restart_kwargs=None, base_url=None, filename=None):
 # ================= 基础工具函数 =================
 
 
-
 def _llm_cancel_check():
     """Cancellation probe bound to the job currently running on this thread."""
     job_id = _runtime_worker_job_id()
@@ -791,12 +786,10 @@ def _llm_cancel_check():
     return check
 
 
-
 # Per-thread provider accounting. One translation batch runs entirely on one
 # worker thread, so a before/after delta gives that batch's real API latency,
 # request count and failure count without any cross-thread bookkeeping.
 _LLM_LATENCY_CTX = threading.local()
-
 
 
 # ================= PDF 确定性段落提取 =================
@@ -7047,6 +7040,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             ]
             reviewable_segment_ids = [offset + index
                                       for index in reviewable_local_indexes]
+            findings.extend(_project_style.check_state_batch(
+                batch_sources, batch_targets, state))
             repair_overlays_to_record = []
             review_evidence_to_record = []
             if fixable and len(fixable) <= 8:
@@ -12642,6 +12637,8 @@ def review_translation_segments(
             section_profile=section_profile,
             document_profile=state.get("document_profile"),
             source_links=_link_integrity.source_links_from_state(state) or None), ids[0])
+        deterministic.extend(_project_style.check_state_batch(
+            sources, targets, state, ids[0]))
         review_context = _runtime_review_context(
             state, ids[0], len(ids), glossary_text, style_rules, target_lang)
         if review_focus:
@@ -12692,6 +12689,9 @@ def review_translation_segments(
             f"translation-review-{job_id}-refresh-{span}-"
             f"{len(state.get('review_evidence') or [])}")
         records = [_review_finding_record(item, event_id) for item in findings]
+        records.extend(_project_style.new_review_records(
+            prepared["deterministic"], state.get("findings") or (),
+            lambda item: _review_finding_record(item, event_id)))
         state.setdefault("findings", []).extend(records)
         _translation_evidence.register_runtime_review_event(
             state, trace, records, event_id, ids)
