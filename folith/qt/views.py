@@ -5308,8 +5308,8 @@ class WorkbenchView(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
         if self._motion.running("translation-columns"):
             self._layout_translation_columns()
+        status_voice.clear_effective_status_cache(str(getattr(self, "job_id", "") or ""))
         super().hideEvent(event)
-
 
     def current_page_id(self) -> str:
         widget = self.tabs.currentWidget()

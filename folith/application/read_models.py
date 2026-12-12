@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from folith.status_labels import snapshot_status_label
 from folith.storage import cold_state, job_repository, json_codec
 
 #: Runtime status given to a task directory whose state cannot be parsed.
@@ -303,9 +304,8 @@ def _summary_row(job_id: str, summary: Mapping[str, Any]) -> JobSummary:
     if isinstance(error, Mapping):
         error = error.get("message") or ""
     label = _status_label(job_id, summary, signature)
-    if snapshot_version is not None:
-        label = (f"工作版本已偏离冻结交付 v{snapshot_version}" if diverged else
-                 f"已冻结交付 v{snapshot_version}") if snapshot.get("current") or diverged else label
+    label = snapshot_status_label(
+        label, snapshot_version, bool(snapshot.get("current")), diverged)
     count = int(summary.get("attention_count") or 0)
     tone = str(summary.get("attention_tone") or "")
     if summary.get("recovery_attention") and status not in _active_statuses():

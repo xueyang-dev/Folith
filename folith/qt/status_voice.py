@@ -24,8 +24,10 @@
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
+from folith.status_labels import snapshot_status_label
 
 from . import i18n
 
@@ -209,11 +211,19 @@ def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
         deliverable=key in {"ready", "frozen"})
 
 
+#: How long a workbench preview may be reused by the home card without a fresh
+#: workbench render.  The card refresh must not keep a preview after the
+#: workbench has been hidden/cleared and stopped refreshing it.
+PREVIEW_TTL_S = 1.0
+
+#: Clock seam for tests; production uses the monotonic clock.
+_preview_now = time.monotonic
+
 #: Last live delivery-preview label per job.  The home card has no preview, so a
 #: real-time workbench preview is remembered here and reused by the card while
-#: its summary/version/snapshot key still matches; otherwise the card falls back
-#: to the summary.
-_PREVIEW_STATUS: dict[str, tuple[str, str, str, bool, str]] = {}
+#: its summary/version/snapshot key still matches and the preview is fresh;
+#: otherwise the card falls back to the summary.
+_PREVIEW_STATUS: dict[str, tuple[str, str, str, bool, str, float]] = {}
 
 
 def clear_effective_status_cache(job_id: str = "") -> None:
@@ -222,20 +232,6 @@ def clear_effective_status_cache(job_id: str = "") -> None:
         _PREVIEW_STATUS.pop(str(job_id), None)
     else:
         _PREVIEW_STATUS.clear()
-
-
-def snapshot_status_label(summary_label: str, snapshot_version: Any = None,
-                          snapshot_current: bool = False,
-                          diverged: bool = False) -> str:
-    """Apply the same snapshot/divergence override the task-card summary uses."""
-    if snapshot_version is None or str(snapshot_version).strip() == "":
-        return str(summary_label or "")
-    version = str(snapshot_version).strip()
-    if diverged:
-        return f"工作版本已偏离冻结交付 v{version}"
-    if snapshot_current:
-        return f"已冻结交付 v{version}"
-    return str(summary_label or "")
 
 
 def effective_task_status(*, summary_label: str, preview_label: str = "",
@@ -260,7 +256,7 @@ def effective_task_status(*, summary_label: str, preview_label: str = "",
     if preview:
         if key and preview != summary:
             _PREVIEW_STATUS[key] = (summary, version, snapshot_key,
-                                    bool(diverged), preview)
+                                    bool(diverged), preview, _preview_now())
         elif key:
             _PREVIEW_STATUS.pop(key, None)
         return task_status_copy(preview, blocking=blocking)
@@ -270,7 +266,8 @@ def effective_task_status(*, summary_label: str, preview_label: str = "",
     cached = _PREVIEW_STATUS.get(key) if key else None
     if (cached is not None and cached[0] == summary
             and cached[1] == version and cached[2] == snapshot_key
-            and cached[3] is bool(diverged)):
+            and cached[3] is bool(diverged)
+            and (_preview_now() - cached[5]) <= PREVIEW_TTL_S):
         return task_status_copy(cached[4], blocking=blocking)
     return task_status_copy(summary, blocking=blocking)
 

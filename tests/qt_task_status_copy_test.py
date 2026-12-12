@@ -17,6 +17,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import core  # noqa: E402
+from folith.application import read_models  # noqa: E402
 from folith.qt import adapter, i18n, status_voice, views  # noqa: E402
 
 
@@ -242,6 +243,14 @@ def test_workbench_live_preview_reaches_the_task_card(app, tmp_path, monkeypatch
         card = status_voice.voice_for_row(row)
         assert card.label == "暂不满足交付条件"
         assert card.tone == status_voice.ATTENTION
+
+        # Workbench is hidden (preview cleared there but it does not redraw):
+        # the next card refresh must fall back to the summary immediately.
+        view.show()
+        app.processEvents()
+        view.hide()
+        app.processEvents()
+        assert status_voice.voice_for_row(row).label == "可以冻结交付"
     finally:
         view.close()
         view.deleteLater()
@@ -346,3 +355,63 @@ def test_card_and_workbench_count_agree_with_recovery(monkeypatch, running):
     assert card.status_key == work.key == "review"
     assert str(count) in card.detail
     assert str(count) in work.detail
+
+
+def test_summary_row_uses_the_same_snapshot_status_function(monkeypatch):
+    # The real _summary_row must call the shared override, not assemble its own
+    # f-string.  The function object is shared with the Qt voice module.
+    assert read_models.snapshot_status_label is status_voice.snapshot_status_label
+
+    summary = {
+        "status_label": "可以冻结交付", "filename": "book.docx",
+        "project_id": None, "target_lang": "简体中文",
+        "progress_label": "100%", "runtime_status": "idle",
+        "updated_at": "2026-12-12T10:00:00", "segment_count": 3,
+        "attention_count": 0, "attention_tone": "", "recovery_attention": False,
+        "progress_percent": 100, "delivery_status": "approved",
+    }
+    monkeypatch.setattr(read_models, "_status_label",
+                        lambda *_args, **_kwargs: "可以冻结交付")
+    monkeypatch.setattr(core, "read_runtime_view",
+                        lambda _job: {"runtime_status": "idle", "runtime": {}})
+    monkeypatch.setattr(
+        core, "delivery_snapshot_status_light",
+        lambda _job: {"latest": {"snapshot_version": 3},
+                      "current": True, "diverged": False})
+    row = read_models._summary_row("snapshot-shared-920", summary)
+    assert row.status_label == "已冻结交付 v3"
+
+    monkeypatch.setattr(
+        core, "delivery_snapshot_status_light",
+        lambda _job: {"latest": {"snapshot_version": 4},
+                      "current": False, "diverged": True})
+    row = read_models._summary_row("snapshot-shared-920", summary)
+    assert row.status_label == "工作版本已偏离冻结交付 v4"
+
+    # Prove the branch truly goes through the shared function, not a local copy.
+    monkeypatch.setattr(read_models, "snapshot_status_label",
+                        lambda *_args, **_kwargs: "SHARED-SENTINEL")
+    monkeypatch.setattr(
+        core, "delivery_snapshot_status_light",
+        lambda _job: {"latest": {"snapshot_version": 5},
+                      "current": True, "diverged": False})
+    assert read_models._summary_row("snapshot-shared-920", summary).status_label         == "SHARED-SENTINEL"
+
+
+def test_card_refresh_drops_a_stale_preview_without_workbench_render(app, monkeypatch):
+    status_voice.clear_effective_status_cache()
+    now = {"t": 100.0}
+    monkeypatch.setattr(status_voice, "_preview_now", lambda: now["t"])
+    job_id = "stale-preview-920"
+    summary_label = "可以冻结交付"
+    status_voice.effective_task_status(
+        job_id=job_id, summary_label=summary_label,
+        preview_label="暂不满足交付条件", version="v1", blocking=0)
+    row = _row(job_id=job_id, status_label=summary_label,
+               updated_at="v1", attention_count=0)
+    assert status_voice.voice_for_row(row).label == "暂不满足交付条件"
+
+    # The workbench is hidden; its preview was cleared but no workbench render
+    # happened.  The card's own refresh must stop reusing the old cache.
+    now["t"] += status_voice.PREVIEW_TTL_S + 0.1
+    assert status_voice.voice_for_row(row).label == "可以冻结交付"
