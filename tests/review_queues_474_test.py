@@ -250,9 +250,9 @@ def _excluded_middle_state():
 
 @pytest.mark.parametrize("location", [
     {"segment_id": 42},
-    {"affected_segment_ids": [42]},
+    {"affected_segment_ids": [1]},
 ])
-def test_segment_id_and_affected_id_findings_keep_the_excluded_segment(location):
+def test_segment_id_and_affected_index_findings_keep_the_excluded_segment(location):
     state = _excluded_middle_state()
     state["findings"] = [{
         "severity": "blocking", "type": "check",
@@ -304,3 +304,21 @@ def test_segment_id_only_legacy_default_matches_pair_index():
     assert "1" in routes["segments"]
     assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
     assert routes["counts"]["all"] == 3
+
+
+def test_affected_index_is_not_remapped_by_a_colliding_segment_id():
+    """#924 treats affected_segment_ids as index keys; ids 1/11/12 must not move it."""
+    state = _state(3, required=False)
+    state["pairs"][0]["segment_id"] = 1
+    state["pairs"][1]["segment_id"] = 11
+    state["pairs"][2]["segment_id"] = 12
+    state["findings"] = [{
+        "affected_segment_ids": [1], "severity": "blocking",
+        "type": "check", "status": "open", "summary": "problem",
+    }]
+    routes = _queues(state)
+    assert routes["segments"]["1"]["queue"] == review_queues.MUST_REVIEW
+    assert routes["segments"]["0"]["queue"] != review_queues.MUST_REVIEW
+    assert routes["counts"]["all"] == 3
+    assert routes["counts"]["all"] == sum(
+        routes["counts"][queue] for queue in review_queues.QUEUE_ORDER)

@@ -84,10 +84,9 @@ def _canonical_indexes(finding: Mapping[str, Any], pairs,
                        by_segment_id: Mapping[int, int]) -> list[int]:
     """Resolve one finding to canonical pair indexes (#471/#474).
 
-    Mirrors ``segment_risk._finding_key``: explicit multi-segment lists first,
-    then ``segment_index``, then ``segment_id``.  ``affected_segment_ids`` is a
-    segment-id list (the workbench also writes indexes); map it through
-    ``by_segment_id`` and fall back to a valid pair index for legacy rows.
+    Mirrors ``segment_risk._finding_key`` exactly: both explicit multi-segment
+    lists (``segment_indexes`` and ``affected_segment_ids``) are index keys;
+    only the scalar ``segment_id`` field is mapped through ``by_segment_id``.
     """
     keys: list[int] = []
 
@@ -96,17 +95,9 @@ def _canonical_indexes(finding: Mapping[str, Any], pairs,
         if number is not None and number not in keys:
             keys.append(number)
 
-    for value in finding.get("segment_indexes") or ():
-        add(value)
-    for value in finding.get("affected_segment_ids") or ():
-        number = _as_index(value)
-        if number is None:
-            continue
-        mapped = by_segment_id.get(number)
-        if mapped is not None:
-            add(mapped)
-        elif 0 <= number < len(pairs or ()):
-            add(number)
+    for field in ("segment_indexes", "affected_segment_ids"):
+        for value in finding.get(field) or ():
+            add(value)
     if keys:
         return keys
     add(finding.get("segment_index"))
