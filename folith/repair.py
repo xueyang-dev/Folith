@@ -323,8 +323,13 @@ def repair_candidate_guard(
         else:
             # Latin target: allowed is {"latin"}.  A candidate in another
             # writing system is a wrong-language replacement, not an edit.
+            # Quotes the guard already classified as examples may legitimately
+            # keep their source script; exclude them from this check.
+            candidate_script_text = candidate
+            for block in _protected_quotes(formal, target_lang):
+                candidate_script_text = candidate_script_text.replace(block, " ")
             formal_counts = script_leak.script_counts(formal)
-            candidate_counts = script_leak.script_counts(candidate)
+            candidate_counts = script_leak.script_counts(candidate_script_text)
             unexpected = {
                 script: count for script, count in candidate_counts.items()
                 if script not in allowed
@@ -438,6 +443,7 @@ def create_overlay(
     sources: Sequence[str] = (),
     finding_segment_ids: Optional[Sequence[int]] = None,
     repair_decisions: Optional[Sequence[Mapping[str, Any]]] = None,
+    target_lang: Any = None,
 ) -> Dict[str, Any]:
     """Create a pending repair overlay without mutating the formal target."""
     formal = list(formal_targets)
@@ -455,7 +461,8 @@ def create_overlay(
     if repair_decisions is None and sources \
             and len(sources) == len(formal) == len(shadow):
         for index, (source, old, new) in enumerate(zip(sources, formal, shadow)):
-            result = repair_candidate_guard(source, old, new)
+            result = repair_candidate_guard(
+                source, old, new, target_lang=target_lang)
             if result["accepted"]:
                 continue
             shadow[index] = old

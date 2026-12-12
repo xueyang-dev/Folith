@@ -378,3 +378,78 @@ def test_review_suggestion_deleting_example_never_reaches_final_target(
                if overlay.get("rejection") == "repair_guard"]
     assert guarded and guarded[0]["guard_blocked"] is True
     assert guarded[0]["repair_decisions"][0]["reason"] == "quoted_span_removed"
+
+
+def test_review_suggestion_overlay_uses_target_language_for_scripts():
+    formal = "The committee approved the plan."
+    for suggested in ("اعتمدت اللجنة الاقتراح.", "委员会批准了该提案。"):
+        overlay = repair.create_overlay(
+            [formal], [suggested], [_ALERT], "review_suggested",
+            sources=["The committee approved the plan."],
+            target_lang="English")
+        assert overlay["guard_blocked"] is True
+        evaluated = repair.evaluate_overlay(overlay, [], [])
+        assert evaluated["status"] == "rejected"
+        assert evaluated["rejection"] == "repair_guard"
+        assert repair.promoted_targets(evaluated) == [formal]
+
+
+def test_review_suggestion_overlay_rejects_bare_foreign_example():
+    formal = "这里讨论 happiness 这个词的译法。"
+    suggested = "这里讨论这个词的译法。"
+    overlay = repair.create_overlay(
+        [formal], [suggested], [_ALERT], "review_suggested",
+        sources=["The word happiness is discussed here."],
+        target_lang="简体中文")
+    assert overlay["guard_blocked"] is True
+    assert overlay["repair_decisions"][0]["reason"] == "foreign_tokens_removed"
+    assert repair.evaluate_overlay(overlay, [], [])["status"] == "rejected"
+
+
+def test_latin_target_allows_a_protected_foreign_quote():
+    formal = "The word “مرحبا” means hello."
+    candidate = "The term “مرحبا” means hello."
+    decision = repair.repair_candidate_guard(
+        "The Arabic word “مرحبا” means hello.",
+        formal, candidate, finding=_ALERT, target_lang="English")
+    assert decision["accepted"] is True
+
+
+def test_english_review_suggestion_in_arabic_never_reaches_final_target(
+    tmp_path, monkeypatch,
+):
+    formal = "The committee approved the plan."
+    suggested = "اعتمدت اللجنة الاقتراح."
+    finding = {
+        "segment_id": 0, "category": "semantic_accuracy",
+        "severity": "actionable", "summary": "语气可以更正式",
+        "source_span": None, "target_span": None,
+        "explanation": "建议改写。", "recommendation": "采用建议。",
+        "confidence": 0.9, "detector": "Semantic QA",
+        "suggested_target": suggested,
+    }
+
+    def fake_llm(provider, key, model, system, user, temperature=0.1, **kwargs):
+        if "翻译流知识抽取器" in system:
+            return "[]"
+        if "翻译审校专家" in system or "盲审" in system:
+            return json.dumps({"findings": [finding], "evidence_requests": []},
+                              ensure_ascii=False)
+        return json.dumps([formal], ensure_ascii=False)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", fake_llm)
+    monkeypatch.setattr(core, "reset_tm_dir_cache", lambda: None)
+    state = core.new_job_state("review-english-857.docx")
+    state.update(paras=["The committee approved the plan."],
+                 target_lang="English", use_tm=False)
+    core.save_job_state("review-english-857", state)
+    result = core.translate_stage(
+        state, "review-english-857", [], "DeepSeek", "k", "m", "English", "",
+        enable_review=True, use_tm=False, batch_size=1,
+        translation_concurrency=1, knowledge_feedback=False,
+        review_mode="always", use_translation_cache=False)
+    assert result["pairs"][0]["target"] == formal
+    guarded = [overlay for overlay in result.get("repair_overlays") or []
+               if overlay.get("rejection") == "repair_guard"]
+    assert guarded and guarded[0]["guard_blocked"] is True

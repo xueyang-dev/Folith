@@ -5817,7 +5817,7 @@ def _execute_batch_review(
                         [rf],
                         "review_suggested",
                         sources=[snapshot.source_texts[idx]],
-                        finding_segment_ids=[segment_id],
+                        finding_segment_ids=[segment_id], target_lang=snapshot.target_lang,
                     )
                     recheck = _globalize_batch_findings(
                         check_translation_batch(
@@ -7300,7 +7300,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     overlay = _repair.create_overlay(
                                         [old_target], [suggested], [rf], "review_suggested",
                                         sources=[batch_sources[idx]],
-                                        finding_segment_ids=[segment_id])
+                                        finding_segment_ids=[segment_id], target_lang=target_lang)
                                     recheck = _globalize_batch_findings(check_translation_batch(
                                         [batch_sources[idx]], [suggested], glossary, target_lang,
                                         section_profile=section_profile,
