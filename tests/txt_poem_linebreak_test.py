@@ -47,6 +47,23 @@ LONG_LINE_POEM = (
     "Sugar is sweet."
 )
 INDENTED_POEM = "    Roses are red\n    Violets are blue"
+SHORT_COMPLETE_PROSE = (
+    "The cat sat on the mat.\n"
+    "The dog ran in the yard.\n"
+    "The bird flew away."
+)
+MID_LENGTH_PERIOD_POEM = (
+    "Roses are red and the garden is quiet.\n"
+    "Violets are blue in the evening light.\n"
+    "Sugar is sweet when the morning is bright."
+)
+TWO_LINE_COUPLET = "Roses are red.\nViolets are blue."
+MIXED_LONG_SHORT = (
+    "A line that is very long and contains many words in it.\n"
+    "Short line.\n"
+    "Another short line.\n"
+    "A second very long line with many more words in it."
+)
 
 
 def _poem_paragraphs():
@@ -188,18 +205,52 @@ def test_three_full_width_sentences_on_three_lines_stay_prose():
     segments, _meta = segmentation.segment_paragraphs([text], mode="sentence")
     assert segments == text.split("\n")
     assert all("\n" not in segment for segment in segments)
+    explicit, _meta = segmentation.segment_paragraphs([text], mode="lines")
+    assert explicit == [text]
 
 
-def test_poem_whose_lines_all_end_with_punctuation_is_kept_atomic():
-    segments, _meta = segmentation.segment_paragraphs([PUNCTUATED_POEM], mode="sentence")
-    assert segments == [PUNCTUATED_POEM]
-    assert segments[0].count("\n") == 3
+def test_period_poem_auto_is_prose_but_explicit_lines_keeps_it():
+    # The conservative auto heuristic does not turn every-sentence lines into
+    # hard-broken verse; the explicit TXT option does (R5-6 ruling).
+    auto, _meta = segmentation.segment_paragraphs([PUNCTUATED_POEM], mode="sentence")
+    assert len(auto) == 4
+    assert all("\n" not in segment for segment in auto)
+    explicit, _meta = segmentation.segment_paragraphs([PUNCTUATED_POEM], mode="lines")
+    assert explicit == [PUNCTUATED_POEM]
+    assert explicit[0].count("\n") == 3
 
 
-def test_poem_with_one_long_line_is_kept_atomic():
-    segments, _meta = segmentation.segment_paragraphs([LONG_LINE_POEM], mode="sentence")
-    assert segments == [LONG_LINE_POEM]
-    assert segments[0].count("\n") == 2
+def test_long_line_poem_auto_is_prose_but_explicit_lines_keeps_it():
+    auto, _meta = segmentation.segment_paragraphs([LONG_LINE_POEM], mode="sentence")
+    assert len(auto) == 3
+    assert all("\n" not in segment for segment in auto)
+    explicit, _meta = segmentation.segment_paragraphs([LONG_LINE_POEM], mode="lines")
+    assert explicit == [LONG_LINE_POEM]
+    assert explicit[0].count("\n") == 2
+
+
+def test_short_complete_sentence_prose_stays_prose_or_uses_explicit_lines():
+    auto, _meta = segmentation.segment_paragraphs([SHORT_COMPLETE_PROSE], mode="sentence")
+    assert auto == SHORT_COMPLETE_PROSE.split("\n")
+    assert all("\n" not in segment for segment in auto)
+    explicit, _meta = segmentation.segment_paragraphs([SHORT_COMPLETE_PROSE], mode="lines")
+    assert explicit == [SHORT_COMPLETE_PROSE]
+
+
+def test_mid_length_period_poem_auto_is_prose_but_explicit_lines_keeps_it():
+    auto, _meta = segmentation.segment_paragraphs([MID_LENGTH_PERIOD_POEM], mode="sentence")
+    assert len(auto) == 3
+    assert all("\n" not in segment for segment in auto)
+    explicit, _meta = segmentation.segment_paragraphs([MID_LENGTH_PERIOD_POEM], mode="lines")
+    assert explicit == [MID_LENGTH_PERIOD_POEM]
+
+
+def test_two_line_couplet_and_mixed_length_need_explicit_lines():
+    for text in (TWO_LINE_COUPLET, MIXED_LONG_SHORT):
+        auto, _meta = segmentation.segment_paragraphs([text], mode="sentence")
+        assert all("\n" not in segment for segment in auto)
+        explicit, _meta = segmentation.segment_paragraphs([text], mode="lines")
+        assert explicit == [text]
 
 
 def test_poem_indentation_is_preserved():
@@ -256,6 +307,7 @@ def test_reviewer_suggestion_keeps_poem_line_breaks(tmp_path, monkeypatch):
         state = core.new_job_state("poem-review.txt")
         state.update({
             "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
             "target_lang": "简体中文",
             "review_mode": "always",
             "p1_done": True,
@@ -282,13 +334,14 @@ def test_tm_hit_normalises_poem_line_breaks(tmp_path, monkeypatch):
     def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
         if "知识抽取" in (system_prompt or ""):
             return "[]"
-        return json.dumps(["不应调用模型"], ensure_ascii=False)
+        return json.dumps(["不应调用模型"] * 10, ensure_ascii=False)
 
     core.call_llm = fake_llm
     try:
         state = core.new_job_state("poem-tm.txt")
         state.update({
             "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
             "target_lang": "简体中文",
             "p1_done": True,
             "p2_done": False,
@@ -350,6 +403,7 @@ def test_deterministic_repair_candidate_keeps_poem_line_breaks(tmp_path, monkeyp
         state = core.new_job_state("poem-repair.txt")
         state.update({
             "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
             "target_lang": "简体中文",
             "p1_done": True,
             "p2_done": False,
@@ -366,3 +420,244 @@ def test_deterministic_repair_candidate_keeps_poem_line_breaks(tmp_path, monkeyp
 
     assert len(checks) >= 2, "the repair candidate must be rechecked"
     assert result["pairs"][0]["target"] == REVIEW_TARGET
+
+
+SINGLE_LINE_TARGET = "玫瑰红 紫罗兰蓝 糖儿甜 你也是。"
+
+
+def _tm_poem_pair(tmp_path, monkeypatch, *, seed_source, seed_target,
+                  previous=None, next_=None, paras=None, poem_index=0):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    core.OUTPUT_DIR = tmp_path
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        return json.dumps(["不应调用模型"], ensure_ascii=False)
+
+    core.call_llm = fake_llm
+    tm = {}
+    core.tm_put(tm, seed_source, seed_target, "简体中文",
+                **core.tm_context_fields(previous, next_))
+    old_load, old_save = core.load_tm, core.save_tm
+    core.load_tm = lambda _project=None: dict(tm)
+    core.save_tm = lambda *_args, **_kwargs: None
+    try:
+        state = core.new_job_state("poem-tm-single.txt")
+        state.update({
+            "paras": list(paras or [PUNCTUATED_POEM]),
+            "segmentation": {"mode": "lines", "locked": True},
+            "target_lang": "简体中文",
+            "p1_done": True, "p2_done": False,
+            "project_id": "poem-tm-single-876",
+        })
+        result = core.translate_stage(
+            state, "txt-poem-tm-single-876", [], "DeepSeek", "k", "m",
+            "简体中文", "", enable_review=False, use_tm=True, batch_size=10)
+        return result["pairs"][poem_index]
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.load_tm = old_load
+        core.save_tm = old_save
+        core.reset_tm_dir_cache()
+
+
+def _assert_line_break_review(pair, *, target=SINGLE_LINE_TARGET):
+    assert pair["target"] == target
+    assert pair["reviewed"] is False
+    assert pair["review_status"] == "review_required"
+    assert pair["line_break_review_required"] is True
+    assert pair["review_reason"] == "换行结构与原文不一致"
+    assert "\n" not in pair["target"], "must not invent a line-break redistribution"
+
+
+def test_tm_exact_single_line_poem_is_review_required(tmp_path, monkeypatch):
+    pair = _tm_poem_pair(
+        tmp_path, monkeypatch,
+        seed_source=PUNCTUATED_POEM.replace("\n", " "),
+        seed_target=SINGLE_LINE_TARGET)
+    _assert_line_break_review(pair)
+    assert pair.get("from_tm") is True
+
+
+def test_tm_normalized_single_line_poem_is_review_required(tmp_path, monkeypatch):
+    pair = _tm_poem_pair(
+        tmp_path, monkeypatch,
+        seed_source=PUNCTUATED_POEM.replace("\n", "  "),
+        seed_target=SINGLE_LINE_TARGET)
+    _assert_line_break_review(pair)
+    assert pair.get("tm_match") in {"exact", "normalized"}
+
+
+def test_tm_context_conflict_single_line_poem_is_review_required(tmp_path, monkeypatch):
+    pair = _tm_poem_pair(
+        tmp_path, monkeypatch,
+        seed_source=PUNCTUATED_POEM.replace("\n", " "),
+        seed_target=SINGLE_LINE_TARGET,
+        previous="Seed previous paragraph.", next_="Seed next paragraph.",
+        paras=["Before poem.", PUNCTUATED_POEM, "After poem."], poem_index=1)
+    _assert_line_break_review(pair)
+    assert pair.get("tm_context_conflict") is True
+
+
+def test_tm_multi_line_poem_target_keeps_lines_and_stays_approved(tmp_path, monkeypatch):
+    pair = _tm_poem_pair(
+        tmp_path, monkeypatch,
+        seed_source=PUNCTUATED_POEM.replace("\n", " "),
+        seed_target="甲\n乙\n丙\n丁")
+    assert pair["target"] == "甲\n乙\n丙\n丁"
+    assert pair.get("from_tm") is True
+    assert pair.get("review_status") == "tm_approved"
+    assert pair.get("line_break_review_required") is not True
+
+
+def test_reviewer_single_line_suggestion_is_review_required(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    core.OUTPUT_DIR = tmp_path
+    review_calls = []
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
+        if "独立的翻译审校专家" in (system_prompt or ""):
+            review_calls.append(system_prompt)
+            if len(review_calls) > 1:
+                return json.dumps({"findings": [], "evidence_requests": []},
+                                  ensure_ascii=False)
+            return json.dumps({"findings": [{
+                "segment_id": 0,
+                "category": "format_integrity",
+                "severity": "actionable",
+                "summary": "诗行被合并",
+                "explanation": "译文缺少换行",
+                "recommendation": "保留诗行",
+                "source_span": None,
+                "target_span": None,
+                "confidence": 0.9,
+                "detector": "test",
+                "suggested_target": SINGLE_LINE_TARGET,
+            }], "evidence_requests": []}, ensure_ascii=False)
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        return json.dumps(["初译。"], ensure_ascii=False)
+
+    core.call_llm = fake_llm
+    try:
+        state = core.new_job_state("poem-review-single.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
+            "target_lang": "简体中文",
+            "review_mode": "always",
+            "p1_done": True, "p2_done": False,
+        })
+        result = core.translate_stage(
+            state, "txt-poem-review-single-876", [], "DeepSeek", "k", "m",
+            "简体中文", "", enable_review=True, use_tm=False, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.reset_tm_dir_cache()
+
+    pair = result["pairs"][0]
+    assert review_calls, "the review path must have run"
+    assert "\n" not in pair["target"], "a single-line suggestion must not be reflowed"
+    assert pair["reviewed"] is False
+    assert pair["review_status"] == "review_required"
+    assert pair["review_reason"] == "换行结构与原文不一致"
+    assert pair["line_break_review_required"] is True
+
+
+def test_deterministic_repair_single_line_is_review_required(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    old_check = core.check_translation_batch
+    old_repair = core.repair_batch
+    core.OUTPUT_DIR = tmp_path
+    checks = []
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
+        if "知识抽取" in (system_prompt or ""):
+            return "[]"
+        return json.dumps(["初译。"], ensure_ascii=False)
+
+    def fake_check(sources, targets, *_args, **_kwargs):
+        checks.append(list(targets))
+        if len(checks) == 1:
+            return [{
+                "segment_index": 0,
+                "severity": "actionable",
+                "category": "format_integrity",
+                "summary": "诗行被合并",
+                "explanation": "译文缺少换行",
+                "recommendation": "保留诗行",
+                "source_span": None,
+                "target_span": None,
+            }]
+        return []
+
+    core.call_llm = fake_llm
+    core.check_translation_batch = fake_check
+    core.repair_batch = lambda *_args, **_kwargs: [SINGLE_LINE_TARGET]
+    try:
+        state = core.new_job_state("poem-repair-single.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
+            "target_lang": "简体中文",
+            "p1_done": True, "p2_done": False,
+        })
+        result = core.translate_stage(
+            state, "txt-poem-repair-single-876", [], "DeepSeek", "k", "m",
+            "简体中文", "", enable_review=False, use_tm=False, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.check_translation_batch = old_check
+        core.repair_batch = old_repair
+        core.reset_tm_dir_cache()
+
+    pair = result["pairs"][0]
+    assert len(checks) >= 2
+    assert pair["target"] == SINGLE_LINE_TARGET
+    assert pair["reviewed"] is False
+    assert pair["review_status"] == "review_required"
+    assert pair["line_break_review_required"] is True
+
+
+def test_explicit_lines_mode_keeps_period_poem_through_translation(tmp_path, monkeypatch):
+    old_output = core.OUTPUT_DIR
+    old_call = core.call_llm
+    core.OUTPUT_DIR = tmp_path
+    prompts = []
+    target = "玫瑰红。\n紫罗兰蓝。\n糖儿甜。\n你也是。"
+
+    def fake_llm(_provider, _api_key, _model, system_prompt, user_prompt, **_kwargs):
+        if "翻译流知识抽取器" in (system_prompt or ""):
+            return "[]"
+        prompts.append(user_prompt)
+        return json.dumps([target], ensure_ascii=False)
+
+    core.call_llm = fake_llm
+    try:
+        state = core.new_job_state("poem-lines-mode.txt")
+        state.update({
+            "paras": [PUNCTUATED_POEM],
+            "segmentation": {"mode": "lines", "locked": True},
+            "target_lang": "简体中文",
+            "p1_done": True, "p2_done": False,
+        })
+        result = core.translate_stage(
+            state, "txt-poem-lines-mode-876", [], "DeepSeek", "k", "m",
+            "简体中文", "", enable_review=False, use_tm=False, batch_size=10)
+    finally:
+        core.OUTPUT_DIR = old_output
+        core.call_llm = old_call
+        core.reset_tm_dir_cache()
+
+    pair = result["pairs"][0]
+    assert prompts and PUNCTUATED_POEM in prompts[0]
+    assert pair["source"] == PUNCTUATED_POEM
+    assert pair["target"] == target
+    assert pair.get("line_break_review_required") is not True

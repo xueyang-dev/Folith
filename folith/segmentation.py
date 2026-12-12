@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 RULES_VERSION = 9
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
-SUPPORTED_MODES = ("sentence", "paragraph")
+SUPPORTED_MODES = ("sentence", "paragraph", "lines")
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _LIST_RE = re.compile(
@@ -132,8 +132,6 @@ def normalise_line_breaks(value: Any) -> str:
 #: single long line in a poem is allowed; a paragraph where most lines fill a
 #: text column is prose (see :func:`structured_line_text`).
 STRUCTURED_LINE_MEDIAN_CHARS = 48
-#: One-sentence-per-line blocks above this median width are prose, not verse.
-STRUCTURED_SENTENCE_LINE_MEDIAN_CHARS = 30
 
 #: Function words that commonly end a wrapped prose line.  A break after one of
 #: them is evidence of layout wrapping, not a verse line boundary.
@@ -213,33 +211,64 @@ def structured_line_text(value: Any) -> str | None:
         return None
     if sum(1 for line in visible if _LIST_RE.match(line)) >= 2:
         return None
-    if all(_SENTENCE_END_RE.search(line) for line in visible) and (
-            len(visible) <= 2
-            or lengths[len(lengths) // 2] > STRUCTURED_SENTENCE_LINE_MEDIAN_CHARS
-    ):
-        # Complete sentences on every line: two lines are the prose separator
-        # contract, and full-width lines (engine/sample text, a narrow prose
-        # column) are prose even at three-plus lines.  Short lines with one
-        # sentence each are the verse case B2 explicitly keeps.
+    if all(_SENTENCE_END_RE.search(line) for line in visible):
+        # A complete sentence on every line is the ordinary prose contract,
+        # including a narrow column of short sentences.  Period-terminated
+        # poems use the explicit ``lines`` import option instead: the automatic
+        # heuristic is deliberately conservative so prose is never turned into
+        # hard-broken poem lines by accident (R5-6 B1/B2 ruling).
         return None
     if _looks_like_prose_wrap(visible):
         return None
     return "\n".join(lines)
 
 
-def source_line_text(value: Any) -> str:
-    """Source text for one translation unit: structural lines stay, prose reflows."""
+def source_line_text(value: Any, *, preserve_lines: bool = False) -> str:
+    """Source text for one translation unit: structural lines stay, prose reflows.
+
+    ``preserve_lines`` carries the explicit TXT import option through the
+    pipeline: the caller already decided this is verse/lyrics/stage text, so do
+    not let the conservative auto detector fold it back into prose.
+    """
+    if preserve_lines:
+        return _trim_edge_blank_lines(normalise_line_breaks(value))
     structured = structured_line_text(value)
     if structured is not None:
         return structured
     return normalise_line_breaks(value).replace("\n", " ")
 
 
-def target_line_text(source: Any, value: Any) -> str:
+def target_line_text(source: Any, value: Any, *,
+                     preserve_lines: bool = False) -> str:
     """Target cleanup matching :func:`source_line_text` (no prose hard breaks)."""
-    if structured_line_text(source) is not None:
+    if preserve_lines or structured_line_text(source) is not None:
         return _trim_edge_blank_lines(normalise_line_breaks(value))
     return normalise_line_breaks(value).replace("\n", " ")
+
+
+def line_structure_mismatch(source: Any, target: Any) -> bool:
+    """A multi-line source whose target collapsed to one visible line.
+
+    The pipeline never guesses how to redistribute a single-line translation
+    over poem lines; callers use this to keep the segment review-required.
+    """
+    source_lines = _visible_lines(normalise_line_breaks(source))
+    if len(source_lines) < 2:
+        return False
+    target_lines = _visible_lines(normalise_line_breaks(target))
+    return len(target_lines) == 1
+
+
+def mark_line_break_review(pair: Dict[str, Any],
+                           reason: str = "换行结构与原文不一致") -> None:
+    """Mark a pair review-required without reflowing its single-line target."""
+    if not isinstance(pair, dict):
+        return
+    pair["reviewed"] = False
+    pair["review_status"] = "review_required"
+    pair["review_reason"] = reason
+    pair["line_break_review_required"] = True
+    pair.pop("accepted_target", None)
 
 
 def _preserved_list_or_table_parts(raw: str, text: str) -> List[str] | None:
@@ -552,7 +581,7 @@ def segment_paragraphs(
     """
     resolved = resolve_mode(mode)
     values = [_paragraph_text(item) for item in paragraphs]
-    if resolved == "paragraph":
+    if resolved in {"paragraph", "lines"}:
         segments = values
         ranges = [
             {"paragraph_index": index, "start": index, "end": index + 1}
@@ -814,6 +843,7 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
 
 
 __all__ = ["DEFAULT_MODE", "MIGRATION_VERSION", "RULES_VERSION", "SUPPORTED_MODES",
+           "line_structure_mismatch", "mark_line_break_review",
            "migrate_legacy_state", "normalise_line_breaks",
            "reconstruct_source_paragraph", "resolve_mode", "segment_paragraphs",
            "source_line_text", "structured_line_text", "target_line_text"]
