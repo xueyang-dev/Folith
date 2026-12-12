@@ -1548,7 +1548,9 @@ class ReviewPanel(QWidget):
         if result.get("ok"):
             text = str(result.get("text") or "").strip()
             if not text:
-                self._show_explain_message(i18n.tr("模型没有返回内容，可以重试。"), retry=True)
+                self._show_explain_message(i18n.tr(
+                    "模型没有返回内容。请重试；若仍为空，换一个模型或调高最大输出。"),
+                    retry=True)
                 return
             self.explain_area.setVisible(True)
             base_status = (
@@ -1567,6 +1569,20 @@ class ReviewPanel(QWidget):
         if result.get("blocked_by_privacy_mode"):
             self._show_explain_message(i18n.tr("隐私模式下，AI 解读只允许连接本机模型。"),
                                        retry=True)
+            return
+        failure_messages = {
+            "empty_content": i18n.tr(
+                "模型没有返回内容。请重试；若仍为空，换一个模型或调高最大输出。"),
+            "reasoning_only": i18n.tr(
+                "模型只返回了推理过程，没有最终解读。请重试；若仍为空，换一个模型或调高最大输出。"),
+            "length": i18n.tr(
+                "模型输出达到长度上限，解读被截断。请重试；若仍为空，换一个输出上限更高的模型，或在设置里调高最大输出。"),
+            "filtered": i18n.tr(
+                "模型服务过滤了这次解读。请重试；若仍被过滤，换一个模型。"),
+        }
+        failure = str(result.get("failure") or "")
+        if failure in failure_messages:
+            self._show_explain_message(failure_messages[failure], retry=True)
             return
         message = str(result.get("error") or "").strip()
         self._show_explain_message(
