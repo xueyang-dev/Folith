@@ -525,25 +525,59 @@ def test_windowed_child_progress_file_still_produces_round_logs(
     assert (out / "ci-verdict.json").is_file()
 
 
-def test_driver_timeout_fires_before_the_job_timeout():
-    """#900 r1 B2: the driver kills/splits before GitHub cancels the job."""
+def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
+    """#900 r2 B2: probe + pre-step + child budget + kill grace < job timeout.
+
+    Pre-step budgets are the measured worst cases from the runs cited in the r1
+    review: frozen-rounds Windows 336 s / macOS 207 s; the shared-qt rounds step
+    starts ~885 s into its 20-minute job.
+    """
     import re
 
     from scripts import qt_selftest_rounds_ci as driver
 
-    workflow = (ROOT / ".github" / "workflows" / "release-validation.yml"
-                ).read_text(encoding="utf-8")
-    timeouts = dict(re.findall(
-        r"os: (macos-15|windows-latest)\s*\n\s*timeout: (\d+)", workflow))
-    assert set(timeouts) == {"macos-15", "windows-latest"}
-    for platform, os_name in (("darwin", "macos-15"), ("win32", "windows-latest")):
-        bound = driver.ROUNDS_TIMEOUT_BY_PLATFORM[platform]
-        assert bound <= int(timeouts[os_name]) * 60 - 300
+    frozen = (ROOT / ".github" / "workflows" / "release-validation.yml"
+              ).read_text(encoding="utf-8")
+    matrix = re.findall(
+        r"- os: (macos-15|windows-latest)\s*\n\s*timeout: (\d+)\s*\n"
+        r"\s*driver_timeout: (\d+)", frozen)
+    assert [row[0] for row in matrix] == ["macos-15", "windows-latest"]
+    budgets = {os_name: (int(job), int(bound))
+               for os_name, job, bound in matrix}
+    assert budgets["macos-15"][1] == 720
+    assert budgets["windows-latest"][1] == 2100
+    assert '--timeout-seconds "${{ matrix.driver_timeout }}"' in frozen
+
+    pre = {"darwin": 240, "win32": 360}
+    for platform, os_name in (("darwin", "macos-15"),
+                              ("win32", "windows-latest")):
+        job, bound = budgets[os_name]
+        total = (pre[platform] + driver.PROBE_TIMEOUT_S + bound
+                 + driver.KILL_BUDGET_S)
+        assert total < job * 60, (os_name, total, job * 60)
+
+    shared = (ROOT / ".github" / "workflows" / "shared-qt.yml"
+              ).read_text(encoding="utf-8")
+    job_minutes = int(re.search(r"timeout-minutes:\s*(\d+)",
+                               shared).group(1))
+    assert job_minutes == 20
+    assert "--timeout-seconds 150" in shared
+    # The Windows step starts ~885 s into the 1200 s job.
+    total = 900 + driver.PROBE_TIMEOUT_S + 150 + driver.KILL_BUDGET_S
+    assert total < job_minutes * 60, (total, job_minutes * 60)
+
+
+def test_timeout_seconds_must_be_positive(tmp_path, capsys):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    assert driver.main(["--rounds", "1", "--timeout-seconds", "0",
+                        "--out", str(tmp_path)]) == 2
+    assert "greater than zero" in capsys.readouterr().err
 
 
 def test_round_timeout_kills_then_splits_logs_and_still_fails(
         tmp_path, monkeypatch, capsys):
-    """#900 r1 B2: on timeout kill first, then write per-round logs, then fail."""
+    """#900 B2: on timeout kill first, then write per-round logs, then fail."""
     import subprocess
 
     from scripts import qt_selftest_rounds_ci as driver
@@ -584,15 +618,21 @@ def test_round_timeout_kills_then_splits_logs_and_still_fails(
     monkeypatch.setattr(driver, "StubEndpoint", FakeStub)
     monkeypatch.setattr(driver.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(driver, "kill_process_tree",
-                        lambda process: process.kill() or True)
+                        lambda process, **kwargs: process.kill() or True)
 
-    assert driver.main(["--rounds", "2", "--out", str(out)]) == 1
+    assert driver.main(["--rounds", "2", "--timeout-seconds", "3",
+                        "--out", str(out)]) == 1
     assert killed == {"called": True}
     assert (out / "round-01.log").is_file()
     assert "round 1/2 start" in (out / "round-01.log").read_text(
         encoding="utf-8")
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()
+    captured = capsys.readouterr()
+    assert "within 3s" in captured.err
+    events = [json.loads(line) for line in captured.out.splitlines()
               if line.startswith("{")]
+    started = [event for event in events
+               if event.get("event") == "rounds-start"][-1]
+    assert started["timeout_s"] == 3
     finished = [event for event in events
                 if event.get("event") == "rounds-finished"][-1]
     assert finished["timed_out"] is True

@@ -21,8 +21,9 @@ files, killed process tree).  The round child writes its output straight to
 ``out/rounds.log`` (never a pipe) and its per-round progress to
 ``out/rounds.progress``, which the driver tails to stderr and splits into
 ``round-<nn>.log``; that path does not depend on the application having a
-stdout.  The driver's own timeout is below the job's, so a hang is killed and
-split here rather than canceled by GitHub first (#900 review B1/B2).
+stdout.  Every CI call site passes ``--timeout-seconds``: the budget plus the
+120 s probe and the kill grace stays below that step's job timeout, so a hang
+is killed and split here rather than canceled by GitHub first (#900 B1/B2).
 """
 from __future__ import annotations
 
@@ -50,11 +51,15 @@ CANDIDATES = (
 #: The probe may start a GUI that never exits; a bound is the only difference
 #: between a readable failure and a two-hour silent job cancellation.
 PROBE_TIMEOUT_S = 120
-#: Must stay below the frozen-rounds job timeout (macOS 20 / Windows 45 min) so
-#: a hang is killed here, the logs are split, and the step fails readably
-#: instead of GitHub canceling the job first (#900 review B2).
-ROUNDS_TIMEOUT_BY_PLATFORM = {"darwin": 15 * 60, "win32": 40 * 60}
-ROUNDS_TIMEOUT_S = ROUNDS_TIMEOUT_BY_PLATFORM.get(sys.platform, 40 * 60)
+#: Default only for a direct local run; every CI call site passes
+#: ``--timeout-seconds`` with the budget measured for that step (#900 r2).
+#: They mirror the frozen-rounds values and stay below its 20/45-minute job.
+ROUNDS_TIMEOUT_BY_PLATFORM = {"darwin": 12 * 60, "win32": 35 * 60}
+ROUNDS_TIMEOUT_S = ROUNDS_TIMEOUT_BY_PLATFORM.get(sys.platform, 35 * 60)
+#: Worst-case time for a tree kill: Windows ``taskkill`` has its own 10s bound
+#: plus this grace wait, so callers reserve :data:`KILL_BUDGET_S` in the job.
+KILL_GRACE_S = 10
+KILL_BUDGET_S = 20
 #: Shared with ``folith.qt.selftest_rounds.PROGRESS_ENV``.  The product writes
 #: one line per round here, so the driver never depends on the app's stdout.
 PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"
@@ -165,7 +170,8 @@ def _pump_progress(path: Path, stop: threading.Event) -> None:
 
 
 def run_round_child(command: list[str], *, out: Path, env: dict[str, str],
-                    rounds: int, timeout: float = ROUNDS_TIMEOUT_S
+                    rounds: int, timeout: float = ROUNDS_TIMEOUT_S,
+                    kill_grace: float = KILL_GRACE_S
                     ) -> tuple[int, bool, str]:
     """Run the app with its output in files, never in a pipe (#898).
 
@@ -203,7 +209,7 @@ def run_round_child(command: list[str], *, out: Path, env: dict[str, str],
                 exit_code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                kill_process_tree(process)
+                kill_process_tree(process, grace=kill_grace)
                 exit_code = (process.returncode
                              if process.returncode is not None else -1)
     finally:
@@ -267,9 +273,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--out", required=True)
     parser.add_argument("--fixture", default="docx")
+    parser.add_argument("--timeout-seconds", type=float, default=None,
+                        help="hard bound for the round child; CI passes the "
+                             "per-step budget measured against its job timeout")
     parser.add_argument("--discover-only", action="store_true",
                         help="only report the discovered entry and its flag")
     args = parser.parse_args(argv)
+
+    timeout = (args.timeout_seconds if args.timeout_seconds is not None
+               else ROUNDS_TIMEOUT_S)
+    if timeout <= 0:
+        print("--timeout-seconds must be greater than zero", file=sys.stderr)
+        return 2
 
     out = Path(args.out).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -312,11 +327,11 @@ def main(argv: list[str] | None = None) -> int:
                "--result", str(summary_path)]
     try:
         exit_code, timed_out, _ = run_round_child(
-            command, out=out, env=env, rounds=args.rounds)
+            command, out=out, env=env, rounds=args.rounds, timeout=timeout)
     finally:
         stub.stop()
     if timed_out:
-        print(f"the application did not finish within {ROUNDS_TIMEOUT_S}s; "
+        print(f"the application did not finish within {timeout:g}s; "
               f"see {out / 'rounds.log'}", file=sys.stderr)
     if not summary_path.is_file():
         print(f"the application did not write {summary_path}", file=sys.stderr)

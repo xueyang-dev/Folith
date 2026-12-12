@@ -312,6 +312,10 @@ jobs:
     # macOS finishes five rounds in ~3 minutes; Windows is allowed ~10x that.
     # The old 120-minute budget turned one silent hang into a nightly red gate
     # while giving a real run no chance to report which round died (#898).
+    # #900 r2: the driver gets an explicit per-step budget; job-start-to-step
+    # measured 207-336 s, plus the 120 s probe and 20 s kill grace, must still
+    # fit below the job timeout.  Do not raise driver_timeout without redoing
+    # that sum (tests/qt_selftest_rounds_test.py pins it).
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -319,8 +323,10 @@ jobs:
         include:
           - os: macos-15
             timeout: 20
+            driver_timeout: 720
           - os: windows-latest
             timeout: 45
+            driver_timeout: 2100
     env:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
@@ -361,6 +367,7 @@ jobs:
         run: >-
           python scripts/qt_selftest_rounds_ci.py
           --frozen-app "$FROZEN_APP" --rounds "$ROUNDS"
+          --timeout-seconds "${{ matrix.driver_timeout }}"
           --out "${{ runner.temp }}/frozen-rounds"
       - name: Upload frozen round evidence
         if: always()
