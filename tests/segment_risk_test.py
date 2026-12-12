@@ -234,8 +234,39 @@ def test_report_returns_only_flagged_segments_and_counts():
     assert payload["flagged"][0]["segment_id"] == 11
     assert payload["flagged"][0]["reasons"][0]["code"] == "tm_fuzzy"
     by_segment = report.by_segment()
-    assert by_segment[11].segment_id == 11
-    assert by_segment[12].segment_id == 12
+    assert by_segment[1].segment_id == 11
+    assert by_segment[2].segment_id == 12
+    assert report.by_segment_id()[11].segment_id == 11
+    assert report.by_segment_id()[12].segment_id == 12
+
+
+def test_by_segment_never_mixes_index_with_another_segments_id():
+    """index0/segment_id4 must not leak risk onto the clean pair at index4."""
+    from folith import workbench_view
+
+    pairs = [_pair(segment_id=4)]
+    pairs.extend(_pair(segment_id=100 + i) for i in range(1, 5))
+    finding = _finding(segment_index=0, segment_id=4, severity="blocking")
+    report = risk.assess_segments(pairs, findings=[finding])
+
+    assert set(report.by_segment()) == {0}
+    assert report.by_segment()[0].segment_id == 4
+    assert report.by_segment_id() == {4: report.by_segment()[0]}
+
+    state = {
+        "target_lang": "简体中文",
+        "translation_core_review_required": True,
+        "pairs": [
+            {"segment_id": pair["segment_id"],
+             "source": pair["source"], "target": pair["target"]}
+            for pair in pairs
+        ],
+        "findings": [finding],
+    }
+    view = workbench_view.review_workbench_view(state)
+    item4 = next(item for item in view["queue_items"]
+                 if item.get("segment_index") == 4)
+    assert item4.get("risk") is None
 
 
 def test_report_accepts_difficulty_by_index_or_sequence():
