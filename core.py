@@ -3197,8 +3197,8 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 
 
-def check_translation_batch(sources, targets, glossary, target_lang,
-                            section_profile=None, source_links=None):
+def check_translation_batch(sources, targets, glossary, target_lang, section_profile=None,
+                            document_profile=None, source_links=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
 
     ``source_links`` is the extraction report's source-link metadata (EPUB
@@ -3371,9 +3371,9 @@ def check_translation_batch(sources, targets, glossary, target_lang,
         # They only add findings; grouping and handling live in finding_groups.
         findings.extend(check_token_structure(src, tgt, target_lang, i))
         from folith.engine import quality_tuning as _qt
-        findings.extend(_qt.check_quote_preservation(src, tgt, target_lang, i))
-        findings.extend(_qt.check_partial_copy_through(
-            src, tgt, target_lang, i, preserve_re=PRESERVE_RE))
+        findings.extend(_qt.check_quality_rules(
+            src, tgt, target_lang, i, preserve_re=PRESERVE_RE,
+            document_profile=document_profile))
         findings.extend(check_glossary_compliance(
             src, tgt, glossary, segment_id=i, section_profile=section_profile,
             entries=normalized_glossary, matcher=glossary_matcher))
@@ -7786,7 +7786,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 finding for finding in check_translation_batch(
                     batch_sources, [p["target"] for p in batch_pairs], glossary,
                     target_lang, section_profile=section_profile,
-                    source_links=_source_links)
+                    document_profile=document_profile, source_links=_source_links)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
 

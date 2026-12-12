@@ -867,7 +867,11 @@ def select_glossary_for_segments(
 
     segment_ids 与 segments 逐段对齐，使用文档全局段号；省略时沿用批内下标。
     """
-    if not segments or not glossary:
+    if not segments:
+        return [], []
+    from folith import metalinguistic as _meta
+    protection_on = _meta.protection_enabled(document_profile)
+    if not glossary and not protection_on:
         return [], []
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
@@ -915,6 +919,21 @@ def select_glossary_for_segments(
             continue
         seen_ids.add(e["id"])
         selected.append(e)
+    # #867: opted-in metalinguistic spans are prompt-only preserve entries.
+    # They are appended after normal selection, never persisted to the project
+    # glossary, and never enter ``injected_ids`` (the durable-term guard).
+    if protection_on:
+        candidates = _meta.candidates_from_profile(document_profile)
+        batch_candidates = _meta.matching_candidates(candidates, segments)
+        if not batch_candidates:
+            batch_candidates = _meta.matching_candidates(
+                _meta.candidates_for_paragraphs(segments), segments)
+        existing_sources = {str(e.get("source") or "") for e in selected}
+        for entry in _meta.preserve_entries(batch_candidates):
+            if entry["source"] in existing_sources:
+                continue
+            existing_sources.add(entry["source"])
+            selected.append(entry)
     return selected, sorted(seen_ids)
 
 

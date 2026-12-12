@@ -350,6 +350,37 @@ def check_partial_copy_through(
     return []
 
 
+def check_quality_rules(
+    src: str,
+    tgt: str,
+    target_lang: str,
+    segment_index: int,
+    *,
+    preserve_re: Optional[re.Pattern] = None,
+    section_profile: Optional[Dict[str, Any]] = None,
+    document_profile: Optional[Dict[str, Any]] = None,
+    whole_source_preserved: Optional[bool] = None,
+    glossary: Optional[Sequence[Dict[str, Any]]] = None,
+    literary: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """Run the existing report-only checks plus opted-in metalinguistic QA.
+
+    Kept here (not in ``core.py``) so the four giant files do not grow.  The
+    signature leaves room for the #793 Chinese literary rules to join the same
+    orchestration once that branch lands.
+    """
+    from folith import metalinguistic as _meta
+
+    findings: List[Dict[str, Any]] = []
+    findings.extend(check_quote_preservation(src, tgt, target_lang, segment_index))
+    findings.extend(check_partial_copy_through(
+        src, tgt, target_lang, segment_index, preserve_re=preserve_re))
+    findings.extend(_meta.check_metalinguistic_preservation(
+        src, tgt, target_lang, segment_index,
+        document_profile=document_profile))
+    return findings
+
+
 #: The 0.8.4 system prompt, verbatim, for a resumed legacy task.
 _LEGACY_TRANSLATOR_SYSTEM = (
     "你是一位专业翻译人员，请将用户提供的段落翻译成{target_lang}。\n"
