@@ -3,7 +3,63 @@
 import json
 from pathlib import Path
 
+import fitz
+
 import core
+
+
+def _grounded_pdf_state(filename, data):
+    """Run the real extraction + segmentation path, then audit it as a job would."""
+    paragraphs, _warnings, report = core.extract_document_paragraphs_with_report(
+        filename, data)
+    state = core.new_job_state(filename)
+    state["extraction_report"] = report
+    segments, _metadata = core._apply_source_segmentation(state, paragraphs)
+    state["paras"] = list(segments)
+    state["source_paras"] = list(paragraphs)
+    state["pairs"] = [{"source": text, "target": ""} for text in segments]
+    return state
+
+
+def _formula_pdf():
+    """A sentence split at a display formula: subscript, symbols, then sentence tail."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    page.insert_text(
+        (72, 100),
+        "Formally, given a prompt-wrapped input we obtain the output hidden "
+        "states (i.e., H = [h",
+        fontsize=11,
+    )
+    page.insert_text((300, 170), "1", fontsize=7)
+    page.insert_text((310, 190), ", · · · , h", fontsize=7)
+    page.insert_text((72, 230), "N ]) at the (l-1)-th layer.", fontsize=11)
+    page.insert_text((560, 780), "9", fontsize=9)
+    try:
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+def _numeric_header_pdf():
+    """A table header row of percentage columns, plus a body row and a page number."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    for y in (80, 100, 120):
+        page.insert_text(
+            (72, y),
+            "This is ordinary body text that establishes the body font size.",
+            fontsize=11,
+        )
+    page.insert_text((72, 170), "TABLE 3.1 Observed price changes", fontsize=11)
+    for x, text in ((100, "5"), (150, "10"), (200, "20"), (250, "50")):
+        page.insert_text((x, 200), text, fontsize=14)
+    page.insert_text((72, 230), "Armenia 0.07 0.09 0.14 0.28", fontsize=11)
+    page.insert_text((560, 780), "58", fontsize=9)
+    try:
+        return document.tobytes()
+    finally:
+        document.close()
 
 
 def test_source_quality_gate_quarantines_the_reported_ocr_run():
@@ -323,3 +379,73 @@ def test_non_latin_fragments_and_long_ocr_garble_are_flagged():
     ])
     assert len(garbage) > 50
     assert [row["segment_index"] for row in report["flags"]] == [0, 1, 2, 3]
+
+
+def _gate_texts(state, report):
+    return {state["paras"][flag["segment_index"]] for flag in report["flags"]}
+
+
+def test_pdf_formula_continuations_are_admitted_not_quarantined():
+    """#873: subscripts/symbols of one sentence must not be treated as OCR noise."""
+    state = _grounded_pdf_state("formula.pdf", _formula_pdf())
+
+    report = core._audit_source_quality_for_state(state)
+    flagged = _gate_texts(state, report)
+
+    assert "1" not in flagged, report["flags"]
+    assert ", · · · , h" not in flagged, report["flags"]
+    assert "N ]) at the (l-1)-th layer." not in flagged, report["flags"]
+    assert report["status"] == "passed", report["flags"]
+    # A true isolated page number keeps its existing rule: it is page furniture,
+    # excluded from the translation units before the gate ever sees it.
+    assert "9" not in state["paras"]
+
+    admissions = report.get("admissions") or []
+    formula = [item for item in admissions
+               if "formula_continuation" in (item.get("evidence") or [])]
+    assert formula, admissions
+    # The admitted units keep a source position on the original page.
+    for item in formula:
+        spans = state["segment_source_spans"][item["segment_index"]]
+        assert spans and spans[0]["page_id"] == "p1"
+        assert spans[0].get("bbox")
+
+
+def test_pdf_numeric_table_header_cells_are_not_page_numbers():
+    """#873: the ``5 / 10 / 20 / 50`` header row belongs to its table."""
+    state = _grounded_pdf_state("table.pdf", _numeric_header_pdf())
+    headings = [text for text in state["paras"] if text in {"5", "10", "20", "50"}]
+    assert headings == ["5", "10", "20", "50"]
+
+    report = core._audit_source_quality_for_state(state)
+    flagged = _gate_texts(state, report)
+
+    assert not ({"5", "10", "20", "50"} & flagged), report["flags"]
+    assert report["status"] == "passed", report["flags"]
+    assert "58" not in state["paras"]  # a real page number stays page furniture
+    admissions = report.get("admissions") or []
+    evidence = {
+        reason
+        for item in admissions
+        if state["paras"][item["segment_index"]] in {"5", "10", "20", "50"}
+        for reason in item.get("evidence") or []
+    }
+    assert len(admissions) == 4, admissions
+    assert "numeric_field_row" in evidence, admissions
+
+
+def test_bare_digit_without_a_numeric_container_is_still_quarantined():
+    """#873 guard: a lone number with no table/container evidence stays isolated."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    page.insert_text(
+        (72, 80), "This page has ordinary body text before the stray number.",
+        fontsize=11)
+    page.insert_text((72, 400), "21", fontsize=11)
+    data = document.tobytes()
+    document.close()
+
+    state = _grounded_pdf_state("lone.pdf", data)
+    report = core._audit_source_quality_for_state(state)
+
+    assert "21" in _gate_texts(state, report)
