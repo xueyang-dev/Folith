@@ -23,6 +23,7 @@ class UpdateController(QObject):
         self.message = ""
         self.detail = ""
         self.notes = ""
+        self.date = ""
         self.latest = ""
         self.url = ""
         self.received = self.total = 0
@@ -66,6 +67,7 @@ class UpdateController(QObject):
             self.latest = result.get("latest", "")
             self.url = result.get("url", "")
             self.notes = result.get("notes", "")
+            self.date = str(result.get("date", ""))
             self.manifest = result.get("manifest")
             state = result["state"]
             message = {"newer": i18n.tr('有新版本 {v0}。', v0=self.latest),
