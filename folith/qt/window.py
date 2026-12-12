@@ -41,6 +41,7 @@ from folith.desktop import single_instance
 from . import i18n, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
 from . import adapter
+from . import import_completion
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -232,6 +233,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._sidebar_page = None
         self._starting_jobs: set[str] = set()
         self._imports_active = 0
+        self._pending_import_completion = None
         self._import_activity = None
         self._busy_dialogs: list = []
         self._exit_forced = False
@@ -1188,32 +1190,51 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             # 卡片要等任务库排好版才有位置：下一轮事件循环再飞回去。
             self._later(0, lambda: self._fly_back(returning, origin))
 
-    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None) -> None:
+    def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None,
+                            on_stale: Callable[[], None] | None = None) -> None:
         self._home_generation = getattr(self, "_home_generation", 0) + 1
         generation = self._home_generation
 
         def read():
             return adapter.list_jobs(), adapter.project_options()
 
+        def stale() -> None:
+            # A newer read superseded this one.  Callers that must not act on
+            # old rows (import completion) retry against the latest generation;
+            # callers without on_stale keep the historical on_finished behavior.
+            if on_stale is not None:
+                on_stale()
+            elif on_finished is not None:
+                on_finished()
+
         def done(result) -> None:
+            if generation != self._home_generation:
+                stale()
+                return
             try:
-                if generation != self._home_generation:
-                    return  # a newer read was asked for meanwhile
                 rows, projects = result
                 self.home.set_projects(projects)
                 self.home.set_rows(rows)
                 self.home.set_status("")
             finally:
-                if on_finished is not None:
-                    on_finished()
+                try:
+                    import_completion.flush_pending(self)
+                finally:
+                    if on_finished is not None:
+                        on_finished()
 
         def failed(message: str, _detail: str) -> None:
+            if generation != self._home_generation:
+                stale()
+                return
             try:
-                if generation == self._home_generation:
-                    self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
+                self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=message))
             finally:
-                if on_finished is not None:
-                    on_finished()
+                try:
+                    import_completion.flush_pending(self)
+                finally:
+                    if on_finished is not None:
+                        on_finished()
 
         self.runner.submit(read, on_done=done, on_error=failed, label="home-list")
 
@@ -1308,45 +1329,18 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         def done(results) -> None:
             finished()
             timing = _PhaseLog(self._log, "import_done")
-            created = [item for item in results if item.created]
-            failed = [item for item in results if not item.ok]
-            # A re-import replaces the source bytes and deletes the sidecar
-            # (commands.import_document).  Drop the old cached outline so the
-            # next open_job triggers a fresh parse instead of returning stale
-            # data from the in-memory OutlineLoader cache.
-            for item in results:
-                if item.ok and not item.created:
-                    _outline_loader().invalidate(item.job_id)
-            with timing.phase("refresh_home"):
-                self.refresh_home()
-            if on_result is not None:
-                on_result(results)
-            if failed and on_result is None:
-                self._failure(i18n.tr('部分文档未导入'),
-                              "；".join(f"{item.filename}：{item.error}"
-                                        for item in failed), task=False)
-            if results:
-                self.home.select_job(results[0].job_id)
-                names = "、".join(item.filename for item in results[:3])
-                self._notice(i18n.tr('已创建 {v0} 个新任务（{v1}）', v0=len(created), v1=names), task=False)
-                # 交互路径**不再问"现在开始翻译吗"**：直接打开任务并停在「译前准备」，
-                # 由译者在那里定策略与产出物，再点面板里的「开始翻译」。这一问一答原先
-                # 用一句"是/稍后"顶替了整步准备，答"是"就会用导入时的默认值开跑。
-                # 自动化路径（`autostart=True` 或非交互运行）保持直接开跑，供测试与
-                # 无人值守使用。
-                decision = start_now
-                if decision is None:
-                    decision = _automation()
-                # 已经在看这个任务时**不要**重复 open_job：这个完成回调是异步的
-                # （worker 线程排队回主线程），重复载入会把工作台已有的选择与编辑器
-                # 内容再重置一次（实测：编辑器被清空、正文变成空态）。
-                if open_result and self._current_job_id != results[0].job_id:
-                    with timing.phase("open_job"):
-                        self.open_job(results[0].job_id,
-                                      after_open=self.start_or_resume if decision else None)
-                elif decision:
-                    self.start_or_resume()
-            timing.flush()
+            decision = start_now
+            if decision is None:
+                decision = _automation()
+
+            # Re-import invalidation is synchronous and happens before the
+            # refresh is requested, so a click during the async read cannot hit
+            # the old OutlineLoader cache.
+            import_completion.invalidate_reimports(results)
+
+            import_completion.start_import_completion(
+                self, results, timing=timing, decision=bool(decision),
+                open_result=open_result, on_result=on_result)
 
         def failed(message: str, detail: str) -> None:
             finished()
