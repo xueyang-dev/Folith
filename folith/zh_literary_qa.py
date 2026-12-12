@@ -82,6 +82,13 @@ _NONFICTION_GLOSS_MARKERS = (
     "memoir", "autobiography", "biography", "nonfiction", "non-fiction",
     "essay", "travelogue", "reportage", "literary journalism",
 )
+#: Fiction genres where an extra English gloss breaks immersion.  A generic
+#: "literary" label or a bare 文学 domain is not enough: the #849 manuscript
+#: was literary nonfiction, so only an explicit fiction signal enables the rule.
+_FICTION_GLOSS_MARKERS = (
+    "小说", "长篇", "中篇", "短篇", "故事", "童话", "戏剧", "剧本", "虚构",
+    "fiction", "novel", "novella", "short story", "drama", "play", "fairy tale",
+)
 
 
 def is_chinese_target(target_lang: str) -> bool:
@@ -186,6 +193,22 @@ def _profile_nonfiction_verdict(profile: Any) -> Optional[bool]:
     return None
 
 
+def _profile_fiction_verdict(profile: Any) -> Optional[bool]:
+    """Classify a profile as an explicitly fictional genre, if stated."""
+    if not isinstance(profile, dict) or not profile:
+        return None
+    if isinstance(profile.get("fiction"), bool):
+        return profile["fiction"]
+    primary = " ".join(
+        str(profile.get(key) or "").strip().casefold()
+        for key in ("genre", "style", "role")
+    )
+    if primary.strip() and any(
+            marker in primary for marker in _FICTION_GLOSS_MARKERS):
+        return True
+    return None
+
+
 def is_english_gloss_context(
     document_profile: Optional[Dict[str, Any]] = None,
     section_profile: Optional[Dict[str, Any]] = None,
@@ -196,16 +219,24 @@ def is_english_gloss_context(
 
     Nonfiction literary genres (memoir, essay, biography, travelogue, reportage)
     keep English parentheticals for reader-facing names, work titles and the
-    author's own terms; they must not enter automatic repair (#849).
+    author's own terms; they must not enter automatic repair (#849).  A generic
+    literary style or domain without a fiction genre stays silent: the real
+    manuscript that produced the 15 false positives was literary nonfiction.
     """
     if not is_literary_context(
             document_profile, section_profile, literary=literary):
         return False
     if _profile_nonfiction_verdict(section_profile):
         return False
+    if _profile_fiction_verdict(section_profile):
+        return True
     if _profile_nonfiction_verdict(document_profile):
         return False
-    return True
+    if _profile_fiction_verdict(document_profile):
+        return True
+    if literary is not None:
+        return bool(literary)
+    return False
 
 
 # ---------------------------------------------------------------------------

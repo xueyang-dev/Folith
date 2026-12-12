@@ -242,10 +242,14 @@ def test_literary_english_gloss_supports_section_profile_and_explicit_flag():
 
     # Explicit literary=True enables even without document_profile.
     assert len(zqa.check_literary_english_gloss(src, tgt, "简体中文", 0, literary=True)) == 1
-    # Section-level literary style enables it; section-level academic overrides document literary.
+    # A section-level fiction genre enables it; section-level academic overrides
+    # document literary.  A bare "literary" style is not proof of fiction.
     assert len(zqa.check_literary_english_gloss(
-        src, tgt, "简体中文", 0, section_profile={"style": "literary"},
+        src, tgt, "简体中文", 0, section_profile={"genre": "短篇小说"},
     )) == 1
+    assert zqa.check_literary_english_gloss(
+        src, tgt, "简体中文", 0, section_profile={"style": "literary"},
+    ) == []
     assert zqa.check_literary_english_gloss(
         src, tgt, "简体中文", 0,
         document_profile=LITERARY_PROFILE,
@@ -253,7 +257,11 @@ def test_literary_english_gloss_supports_section_profile_and_explicit_flag():
     ) == []
     # Memoir/essay/biography are literary but nonfiction: explanatory glosses
     # for names, works and the author's own terms are legitimate there (#849).
-    for profile in (MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE):
+    for profile in (
+        MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE,
+        # A generic literary domain/style is not a fiction signal either.
+        {"domain": "文学"}, {"style": "literary"},
+    ):
         assert zqa.check_literary_english_gloss(
             src, tgt, "简体中文", 0, document_profile=profile,
         ) == []
