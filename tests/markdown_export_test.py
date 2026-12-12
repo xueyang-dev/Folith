@@ -377,3 +377,148 @@ def test_link_destination_with_parentheses_survives_the_round_trip():
     reimported, _warnings, _report = \
         core.extract_document_paragraphs_with_report("doc.md", exported)
     assert len(reimported) == len(paragraphs)
+
+
+def _windows_state(text):
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", text.encode("utf-8"))
+    targets = [TRANSLATIONS.get(value, f"译文{index}")
+               for index, value in enumerate(paragraphs)]
+    return _state(paragraphs, targets), paragraphs
+
+
+@pytest.mark.parametrize("newline", ["\r\n", "\r"])
+def test_source_line_endings_are_restored(newline):
+    text = SOURCE.replace("\n", newline)
+    state, paragraphs = _windows_state(text)
+    exported, report = markdown_module.build_translation_markdown(
+        state, text.encode("utf-8"))
+    marker = newline.encode()
+    assert report["newline"] == ("crlf" if marker == b"\r\n" else "cr")
+    assert marker in exported
+    assert b"\n" not in exported.replace(b"\r\n", b"")
+    # Fenced code and front matter keep the source's own line ending too.
+    assert (newline.join(["```yaml", "steps:",
+                          "  - name: install",
+                          "    run: make build", "```"])).encode() in exported
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert len(reimported) == len(paragraphs)
+    assert structure(exported.decode("utf-8")) == structure(SOURCE)
+
+
+def test_utf8_bom_is_preserved():
+    source = b"\xef\xbb\xbf" + SOURCE.encode("utf-8")
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source)
+    targets = [TRANSLATIONS.get(text, f"译文{index}")
+               for index, text in enumerate(paragraphs)]
+    state = _state(paragraphs, targets)
+    exported, report = markdown_module.build_translation_markdown(state, source)
+    assert report["bom"] is True
+    assert exported.startswith(b"\xef\xbb\xbf")
+    assert b"# Installation Guide" in exported
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert len(reimported) == len(paragraphs)
+
+
+@pytest.mark.parametrize("target,escaped", [
+    ("# 标题", "\\# 标题"),
+    ("- 项目", "\\- 项目"),
+    ("+ 项目", "\\+ 项目"),
+    ("* 项目", "\\* 项目"),
+    ("> 引用", "\\> 引用"),
+    ("1. 项目", "1\\. 项目"),
+    ("= 标题", "\\= 标题"),
+    ("| 单元格", "\\| 单元格"),
+    ("```", "\\`\\`\\`"),
+])
+def test_line_start_markers_are_escaped(target, escaped):
+    assert markdown_module._escape_text(target, line_start=True) == escaped
+
+
+def test_a_translation_after_a_softbreak_is_escaped_at_line_start():
+    source = "第一行\n第二行\n"
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source.encode())
+    assert paragraphs == ["第一行 第二行"]
+    state = _state(paragraphs, ["第一行#标题"])
+    exported, _report = markdown_module.build_translation_markdown(
+        state, source.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "\\#标题" in text
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert len(reimported) == 1
+    assert structure(exported.decode("utf-8")) == structure(source)
+
+
+def test_a_translation_after_a_hardbreak_is_escaped_at_line_start():
+    source = "第一行  \n第二行\n"
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source.encode())
+    state = _state(paragraphs, ["第一行#标题"])
+    exported, _report = markdown_module.build_translation_markdown(
+        state, source.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "\\#标题" in text
+    assert text.count("\\\n") == 1
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert len(reimported) == 1
+    assert structure(exported.decode("utf-8")) == structure(source)
+
+
+def test_table_cells_with_literal_pipes_keep_their_column_count():
+    source = "| A | B |\n|---|---|\n| x \\| y | z |\n"
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source.encode())
+    assert paragraphs[-1] == "x | y | z |"
+    state = _state(paragraphs, ["名称 | 值 |", "x | y | z"])
+    exported, report = markdown_module.build_translation_markdown(
+        state, source.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "| x \\| y | z |" in text
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert reimported[-1] == "x | y | z |"
+    assert len(reimported) == len(paragraphs)
+
+
+def test_escaped_pipe_in_the_translation_stays_literal():
+    source = "| A | B |\n|---|---|\n| x | y |\n"
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source.encode())
+    state = _state(paragraphs, ["A | B |", "x \\| y | z"])
+    exported, _report = markdown_module.build_translation_markdown(
+        state, source.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "| x \\| y | z |" in text
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert reimported[-1] == "x | y | z |"
+
+
+def test_reference_links_titles_images_and_inline_html_survive():
+    source = (
+        "# 标题\n\n"
+        "参见 [文档][ref] 与 ![图 *alt*](https://example.com/a.png \"图片标题\")，"
+        "还有 <span class=\"k\">行内 HTML</span> 和 ***嵌套强调***。\n\n"
+        "[ref]: https://example.com/docs \"引用标题\"\n")
+    paragraphs, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", source.encode())
+    state = _state(paragraphs, ["Title", "See docs and the image, inline HTML and nested emphasis."])
+    exported, _report = markdown_module.build_translation_markdown(
+        state, source.encode("utf-8"))
+    text = exported.decode("utf-8")
+    assert "https://example.com/docs" in text
+    assert "引用标题" in text
+    assert "https://example.com/a.png" in text
+    assert "图片标题" in text and "图 *alt*" in text
+    assert '<span class="k">' in text
+    assert "***" in text
+    reimported, _warnings, _report = \
+        core.extract_document_paragraphs_with_report("doc.md", exported)
+    assert len(reimported) == len(paragraphs)
+    assert structure(exported.decode("utf-8")) == structure(source)

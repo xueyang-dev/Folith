@@ -25,6 +25,7 @@ Design notes
 """
 from __future__ import annotations
 
+import codecs
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -39,7 +40,6 @@ SUFFIXES = (".md", ".markdown")
 _ALWAYS_ESCAPE = frozenset("\\`*_{}[]<>|~")
 _LINE_START_ESCAPE = frozenset("#>+-=~")
 _ORDERED_START_RE = re.compile(r"^(\d+)([.)])(\s)")
-_TABLE_SEPARATOR_RE = re.compile(r"\s*\|\s*")
 _TASK_MARKER_RE = re.compile(r"^(\[[ xX]\])\s*")
 
 
@@ -75,6 +75,40 @@ def markdown_export_applicable(filename, source: bytes | None = None) -> bool:
     if not name.endswith(SUFFIXES):
         return False
     return source is None or bool(source)
+
+
+def _decode_source(source: bytes):
+    """Decode the Markdown bytes without losing their newline style or BOM.
+
+    ``text_import.decode_text`` normalises CRLF/CR to LF for the paragraph
+    pipeline.  A Markdown original-format export must not rewrite a Windows
+    file just because it was translated, so the style (and a UTF-8/UTF-16 BOM)
+    is recorded here and restored after the text replacements.
+    """
+    encoding, bom = "utf-8", b""
+    if source.startswith(codecs.BOM_UTF8):
+        bom = codecs.BOM_UTF8
+        try:
+            text = source[len(bom):].decode("utf-8")
+        except UnicodeDecodeError:
+            text = text_import.decode_text(source)
+    elif source.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16-le" if source.startswith(codecs.BOM_UTF16_LE) else "utf-16-be"
+        bom = codecs.BOM_UTF16_LE if encoding.endswith("le") else codecs.BOM_UTF16_BE
+        try:
+            text = source[len(bom):].decode(encoding)
+        except UnicodeDecodeError as exc:
+            raise MarkdownExportError("Markdown 源文件编码无法识别，请另存为 UTF-8。") from exc
+    else:
+        try:
+            text = source.decode("utf-8")
+        except UnicodeDecodeError:
+            text = text_import.decode_text(source)
+    if "\x00" in text:
+        raise MarkdownExportError("Markdown 源文件包含空字符，请另存为 UTF-8 后重试。")
+    newline = "\r\n" if "\r\n" in text else "\r" if "\r" in text else "\n"
+    return (text.replace("\r\n", "\n").replace("\r", "\n"),
+            newline, bom, encoding)
 
 
 def _normalize(value: str) -> str:
@@ -294,8 +328,8 @@ def _escape_text(text: str, *, line_start: bool = False) -> str:
     if line_start and text:
         match = _ORDERED_START_RE.match(text)
         if match:
-            text = f"{match.group(1)}\\{match.group(2)}{match.group(3)}{text[match.end():]}"
-            line_start = False
+            prefix = f"{match.group(1)}\\{match.group(2)}{match.group(3)}"
+            return prefix + _escape_text(text[match.end():], line_start=False)
     out: list[str] = []
     for index, char in enumerate(text):
         if char == "&":
@@ -416,6 +450,7 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
     links: list[object] = []
     autolink = 0
     first_text = True
+    line_start = True
     for index, child in enumerate(children):
         kind = child.type
         if kind == "text":
@@ -423,21 +458,26 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
                 source_text = str(child.content)
                 leading = source_text[:len(source_text) - len(source_text.lstrip())]
                 trailing = source_text[len(source_text.rstrip()):]
-                value = _escape_text(str(slot_for[index]).strip(), line_start=not out)
+                value = _escape_text(str(slot_for[index]).strip(), line_start=line_start)
                 if first_text:
                     marker = _TASK_MARKER_RE.match(source_text)
                     if marker:
                         out.append(marker.group(1) + " ")
                 first_text = False
                 out.append(leading + value + trailing)
+                line_start = False
             else:
                 out.append(child.content)
+                line_start = False
         elif kind == "code_inline":
             out.append(f"{child.markup}{child.content}{child.markup}")
+            line_start = False
         elif kind in {"strong_open", "emph_open", "s_open"}:
             out.append(child.markup)
+            line_start = False
         elif kind in {"strong_close", "emph_close", "s_close"}:
             out.append(child.markup)
+            line_start = False
         elif kind == "link_open":
             if child.markup == "autolink":
                 autolink += 1
@@ -445,6 +485,7 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
             else:
                 links.append(child)
                 out.append("[")
+            line_start = False
         elif kind == "link_close":
             if child.markup == "autolink":
                 autolink = max(0, autolink - 1)
@@ -457,21 +498,31 @@ def _render_inline(inline, target: str, notes: list[str]) -> str | None:
                     title) + ")")
             else:
                 out.append("]")
+            line_start = False
         elif kind == "image":
             attrs = getattr(child, "attrs", None) or {}
-            alt = _escape_text(str(child.content or ""))
+            # Keep the author's alt text as written; only brackets that would
+            # close the image label need escaping.
+            alt = (str(child.content or "").replace("\\", "\\\\")
+                   .replace("[", "\\[").replace("]", "\\]"))
             out.append("![" + alt + "](" + _destination(
                 str(attrs.get("src") or ""), str(attrs.get("title") or "")) + ")")
+            line_start = False
         elif kind == "softbreak":
             out.append("\n")
+            line_start = True
         elif kind == "hardbreak":
             out.append("\\\n")
+            line_start = True
         elif kind == "html_inline":
             out.append(child.content)
+            line_start = bool(child.content.endswith("\n"))
         elif child.markup:
             out.append(child.markup)
+            line_start = False
         elif child.content:
             out.append(child.content)
+            line_start = False
         else:
             notes.append(f"inline token {kind} could not be serialized")
             return None
@@ -512,17 +563,47 @@ def _cell_locations(source: str, offsets: list[int], block: _Block) -> list[tupl
     return located
 
 
+def _split_table_cells(text: str) -> list[str]:
+    r"""Split a table row on unescaped pipes; ``\|`` is a literal pipe."""
+    cells: list[str] = []
+    buffer: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and index + 1 < len(text) and text[index + 1] == "|":
+            buffer.append("|")
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(buffer).strip())
+            buffer = []
+            index += 1
+            continue
+        buffer.append(char)
+        index += 1
+    cells.append("".join(buffer).strip())
+    return cells
+
+
 def _table_parts(target: str, count: int, notes: list[str]) -> list[str]:
-    parts = [part.strip() for part in _TABLE_SEPARATOR_RE.split(str(target or "").strip())]
-    while parts and parts[-1] == "":
-        parts.pop()
-    while parts and parts[0] == "":
-        parts.pop(0)
-    if len(parts) == count:
-        return parts
-    weights = [1] * count
+    cells = _split_table_cells(str(target or "").strip())
+    if cells and cells[0] == "":
+        cells.pop(0)          # the row's leading pipe
+    if cells and cells[-1] == "":
+        cells.pop()           # the row's trailing pipe
+    cells = cells or [""]
+    if len(cells) == count:
+        return cells
     notes.append("table_row_split")
-    return _split_text(str(target or ""), weights)
+    if len(cells) > count:
+        # The translated row has more pipes than the source table has cells:
+        # a cell's own ``|`` is indistinguishable from a separator. Keep the
+        # extra pipes in the earlier cell(s), using the last count-1 pipes as
+        # cell boundaries; the row still has exactly ``count`` cells.
+        merged = [" | ".join(cells[:len(cells) - count + 1])]
+        merged.extend(cells[len(cells) - count + 1:])
+        return merged
+    return _split_text(str(target or ""), [1] * count)
 
 
 def _apply_replacements(source: str, replacements: list[tuple[int, int, str]]) -> str:
@@ -535,10 +616,7 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
     """Return the translated Markdown file and a factual export report."""
     if not source:
         raise MarkdownExportError("Markdown 原格式导出需要原始 .md 文件。")
-    try:
-        text = text_import.decode_text(source)
-    except ValueError as exc:
-        raise MarkdownExportError(str(exc)) from exc
+    text, newline, bom, encoding = _decode_source(source)
     filename = str((state or {}).get("filename") or "")
     if filename and not str(filename).lower().endswith(SUFFIXES):
         raise MarkdownExportError("Markdown 原格式导出只适用于 Markdown 来源。")
@@ -604,8 +682,13 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         translated += 1
 
     output = _apply_replacements(text, replacements)
+    if newline != "\n":
+        output = output.replace("\n", newline)
+    encoded = bom + output.encode(encoding)
     report = {
         "format": "Markdown",
+        "newline": {"\r\n": "crlf", "\r": "cr", "\n": "lf"}[newline],
+        "bom": bool(bom),
         "source_filename": filename,
         "paragraph_count": len(raw),
         "block_count": sum(1 for block in scan.blocks if block.text),
@@ -623,7 +706,7 @@ def build_translation_markdown(state: dict, source: bytes) -> tuple[bytes, dict]
         "rule": "只替换可译文本；标题、列表、链接、行内代码、表格、front matter 与围栏代码块"
                 "保留源文件的 Markdown 语法。",
     }
-    return output.encode("utf-8"), report
+    return encoded, report
 
 
 def append_delivery_assets(bundle: dict, skipped_assets: dict, config: dict,
