@@ -94,7 +94,7 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 版本号四处 | **未改**：`pyproject.toml`、`core.py` User-Agent、`folith/ocr_online.py` User-Agent、`tests/smoke_test.py` 断言仍是 0.8.6.1；发布前统一改 0.8.7 |
+| 版本号四处 | **已改 0.8.7**：`pyproject.toml`、`core.py` User-Agent、`folith/ocr_online.py` User-Agent、`tests/smoke_test.py` 断言 |
 | 冻结提交上的 CI | **未做**：需在版本号提交上跑一轮全量 + Release Validation |
 | macOS arm64 DMG 原生验收 | **未做** |
 | Windows x64 安装版 / 便携版原生验收 | **未做** |
