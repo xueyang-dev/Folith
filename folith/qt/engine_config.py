@@ -49,6 +49,7 @@ class EngineConfig:
     deliver_original_pdf: bool = False
     deliver_original_docx: bool = False
     deliver_epub: bool = False
+    deliver_bilingual_epub: bool = False
     deliver_terms_xlsx: bool = True
     deliver_evidence: bool = True
     deliver_review_report: bool = False

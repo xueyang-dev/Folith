@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow, QStackedWidget, QWidget,
 )
 
+from folith.application.task_setup import CLIENT_DELIVERY_DEFAULT_KEYS
 from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
@@ -43,7 +44,7 @@ from . import adapter
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
-from . import dialogs
+from . import dialogs, segment_lock_ui
 from . import prompts
 from .segment_assist import protection_text as _protection_text
 from . import components, motion
@@ -475,6 +476,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.includeRequested.connect(self.include_segment)
         self.workbench.scopeRequested.connect(self.select_translation_scope)
         self.workbench.structureRequested.connect(self.edit_structure)
+        self.workbench.lockRequested.connect(lambda index: segment_lock_ui.toggle_lock(self, index))
         self.workbench.restoreRequested.connect(self.restore_translation)
         self.workbench.followupRetryRequested.connect(self.followup_retry)
         self.workbench.followupResumeRequested.connect(self.start_or_resume)
@@ -709,11 +711,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     # Delivery defaults are a *client* preference (they are copied into each new
     # task's own delivery_config, which stays the single source of truth).
-    DELIVERY_KEYS = ("deliver_plain_docx", "deliver_bilingual_docx",
-                     "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-                     "deliver_epub",
-                     "deliver_terms_xlsx",
-                     "deliver_evidence", "deliver_review_report")
+    DELIVERY_KEYS = CLIENT_DELIVERY_DEFAULT_KEYS
     ACADEMIC_KEY = "workspace/academic_mode"
     THEME_KEY = "appearance/theme"
     LANGUAGE_KEY = "appearance/language"
@@ -1452,7 +1450,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
         def done(result) -> None:
             units = int((result or {}).get("units") or 0)
-            self._notice(i18n.tr('已导出 XLIFF 1.2（{v0} 段）。', v0=units), job_id=job_id)
+            self._notice(segment_lock_ui.generated_export_notice(result), job_id=job_id)
             self.workbench.delivery.set_any_xliff_availability(units)
 
         def failed(message: str, detail: str) -> None:
@@ -1502,9 +1500,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 i18n.tr('双语文件 (*.xlf *.xliff *.sdlxliff *.mqxliff)'))
             if not destination:
                 return
-
-        def done(_result) -> None:
-            self._notice(i18n.tr('双语文件已导出。'), job_id=job_id)
+        def done(result) -> None:
+            self._notice(segment_lock_ui.export_notice(result), job_id=job_id)
 
         def failed(message: str, detail: str) -> None:
             self._failure(i18n.tr('双语文件导出失败'), i18n.tr_dynamic(message), detail, job_id=job_id)

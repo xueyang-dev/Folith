@@ -37,6 +37,7 @@ from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
 from folith import snapshots as _snapshots
+from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
 from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
@@ -335,6 +336,7 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
             "deliver_original_pdf": deliver_original_pdf,
             "deliver_original_docx": deliver_original_docx,
             "deliver_epub": config.deliver_epub,
+            "deliver_bilingual_epub": config.deliver_bilingual_epub,
             "deliver_terms_xlsx": config.deliver_terms_xlsx,
             "deliver_evidence": config.deliver_evidence,
             "deliver_review_report": config.deliver_review_report,
@@ -767,13 +769,11 @@ def _readonly_error() -> AdapterError:
 
 
 def _pair_status(pair: dict) -> str:
-    """一段的状态标签（界面文案，走语言包）。
-
-    这些词原来直接写死中文，外语界面里会原样露出中文；现在按当前界面语言给出，
-    语气判断（:func:`views._segment_status_tone`）也用同一份文案比对。
-    """
+    """一段的状态标签（界面文案，走语言包）；语气判断用同一份文案。"""
     from . import i18n
 
+    if _segment_locks.is_unlocked_imported(pair):
+        return i18n.tr("已解锁（原锁定）")
     if pair.get("readonly"):
         return i18n.tr("已锁定")
     if pair.get("excluded"):
@@ -4667,24 +4667,10 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
         state.get("delivery_config"),
         enable_report=state.get("report_enabled", False),
         enable_annotate=state.get("enable_annotate", False))
-    names: list[str] = []
-    if configured.get("deliver_plain_docx"):
-        names.append("translation.docx")
-    if configured.get("deliver_bilingual_docx"):
-        names.append("bilingual.docx")
-    if configured.get("deliver_pdf"):
-        names.append("translation.pdf")
-    if configured.get("deliver_original_pdf"):
-        names.append("original_layout.pdf")
-    if configured.get("deliver_original_docx") and \
-            core.original_format_docx_applicable(state.get("filename", "")):
-        names.append("original_format.docx")
-    if configured.get("deliver_epub"):
-        names.append("translation.epub")
-    if configured.get("deliver_terms_xlsx"):
-        names.append("terms.xlsx")
-    if configured.get("deliver_evidence"):
-        names.append("segment_evidence.jsonl")
+    names = _task_setup.expected_delivery_asset_names(
+        configured,
+        include_original_docx=core.original_format_docx_applicable(
+            state.get("filename", "")))
     # 交付门禁**还要求审校就绪**（`folith.delivery` 里用的是同一个函数）。
     # 以前这里只问"有没有阻断项"，于是出现"预览说可以交付、真点下去被门禁拒绝"
     # 的不一致：按钮亮着，用户点了才被告知未就绪。
