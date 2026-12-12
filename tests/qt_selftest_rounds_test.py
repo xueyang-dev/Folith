@@ -568,12 +568,14 @@ def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
     assert total < job_minutes * 60, (total, job_minutes * 60)
 
 
-def test_timeout_seconds_must_be_positive(tmp_path, capsys):
+def test_timeout_seconds_must_be_positive_and_finite(tmp_path, capsys):
     from scripts import qt_selftest_rounds_ci as driver
 
-    assert driver.main(["--rounds", "1", "--timeout-seconds", "0",
-                        "--out", str(tmp_path)]) == 2
-    assert "greater than zero" in capsys.readouterr().err
+    for value in ("0", "-1", "nan", "inf", "-inf"):
+        assert driver.main(["--rounds", "1", f"--timeout-seconds={value}",
+                            "--out", str(tmp_path)]) == 2, value
+    err = capsys.readouterr().err
+    assert "finite number greater than zero" in err
 
 
 def test_round_timeout_kills_then_splits_logs_and_still_fails(

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -282,8 +283,9 @@ def main(argv: list[str] | None = None) -> int:
 
     timeout = (args.timeout_seconds if args.timeout_seconds is not None
                else ROUNDS_TIMEOUT_S)
-    if timeout <= 0:
-        print("--timeout-seconds must be greater than zero", file=sys.stderr)
+    if not math.isfinite(timeout) or timeout <= 0:
+        print("--timeout-seconds must be a finite number greater than zero",
+              file=sys.stderr)
         return 2
 
     out = Path(args.out).expanduser().resolve()
