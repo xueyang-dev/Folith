@@ -185,7 +185,6 @@ def qapp():
     ("review_queue_low", review_queues.LOW_RISK),
 ])
 def test_queue_shortcuts_respond_to_real_key_presses(qapp, action, expected):
-    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from folith.qt import platform_ui
     from folith.qt.review_panel import ReviewPanel
