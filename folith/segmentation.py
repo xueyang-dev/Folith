@@ -132,6 +132,8 @@ def normalise_line_breaks(value: Any) -> str:
 #: single long line in a poem is allowed; a paragraph where most lines fill a
 #: text column is prose (see :func:`structured_line_text`).
 STRUCTURED_LINE_MEDIAN_CHARS = 48
+#: One-sentence-per-line blocks above this median width are prose, not verse.
+STRUCTURED_SENTENCE_LINE_MEDIAN_CHARS = 30
 
 #: Function words that commonly end a wrapped prose line.  A break after one of
 #: them is evidence of layout wrapping, not a verse line boundary.
@@ -211,10 +213,14 @@ def structured_line_text(value: Any) -> str | None:
         return None
     if sum(1 for line in visible if _LIST_RE.match(line)) >= 2:
         return None
-    if len(visible) <= 2 and all(_SENTENCE_END_RE.search(line) for line in visible):
-        # Two complete sentences on two lines are the common prose case (and
-        # the existing newline-separator contract); a longer one-sentence-per-
-        # line block is treated as verse below.
+    if all(_SENTENCE_END_RE.search(line) for line in visible) and (
+            len(visible) <= 2
+            or lengths[len(lengths) // 2] > STRUCTURED_SENTENCE_LINE_MEDIAN_CHARS
+    ):
+        # Complete sentences on every line: two lines are the prose separator
+        # contract, and full-width lines (engine/sample text, a narrow prose
+        # column) are prose even at three-plus lines.  Short lines with one
+        # sentence each are the verse case B2 explicitly keeps.
         return None
     if _looks_like_prose_wrap(visible):
         return None

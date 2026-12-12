@@ -177,6 +177,19 @@ def test_narrow_wrapped_prose_is_not_mistaken_for_a_poem():
     assert meta["output_segment_count"] == len(segments)
 
 
+def test_three_full_width_sentences_on_three_lines_stay_prose():
+    # The engine-host fixtures save one complete sentence per source line; they
+    # are prose and must keep producing three segments (never one poem block).
+    text = (
+        "Alpha source sentence for the engine host.\n"
+        "Bravo source sentence for the engine host.\n"
+        "Charlie source sentence for the engine host."
+    )
+    segments, _meta = segmentation.segment_paragraphs([text], mode="sentence")
+    assert segments == text.split("\n")
+    assert all("\n" not in segment for segment in segments)
+
+
 def test_poem_whose_lines_all_end_with_punctuation_is_kept_atomic():
     segments, _meta = segmentation.segment_paragraphs([PUNCTUATED_POEM], mode="sentence")
     assert segments == [PUNCTUATED_POEM]
