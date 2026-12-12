@@ -830,7 +830,7 @@ def extract_preserved_tokens(text):
     return {m.group(0): m.lastgroup for m in _c.PRESERVE_RE.finditer(text or "")}
 
 
-def find_residuals(src, tgt, target_lang):
+def find_residuals(src, tgt, target_lang, document_profile=None):
     """检测目标语言中残留的源语言片段。
 
     返回 [(片段, severity)]：连续 ≥2 个源语单词/较长汉字串 -> actionable；
@@ -839,16 +839,28 @@ def find_residuals(src, tgt, target_lang):
     """
     if is_no_translation_needed(src):
         return []
+    # Metalinguistic spans (#867) are language evidence: when the user opted
+    # in, keeping the original form is the desired behaviour, not a leak.
+    from folith import metalinguistic as _meta
+    protected = ([item["text"] for item in _meta.extract_candidates(src or "")]
+                 if _meta.protection_enabled(document_profile) else [])
+    def is_protected(text):
+        folded = str(text or "")
+        return bool(folded) and any(
+            _meta.preserved_form_present(item, folded, casefold=True)
+            for item in protected)
     tgt_clean = _c.PRESERVE_RE.sub(" ", tgt or "")
     if is_english_language(target_lang):
         source_runs = set(re.findall(r'[\u4e00-\u9fff]{2,}', src or ""))
         return [(c, "actionable" if len(c) >= 4 else "informational")
                 for c in re.findall(r'[\u4e00-\u9fff]{2,}', tgt_clean)
-                if any(c in run for run in source_runs)]
+                if any(c in run for run in source_runs) and not is_protected(c)]
     src_words = set(w.lower() for w in re.findall(r'[A-Za-z]{5,}', src or ""))
     allowed = {"mti"}  # 产品名等明确保留词白名单（审校负责语义判断）
     words = re.findall(r'[A-Za-z]{5,}', tgt_clean)
-    hits = [w for w in words if w.lower() in src_words and w.lower() not in allowed]
+    hits = [w for w in words
+            if w.lower() in src_words and w.lower() not in allowed
+            and not is_protected(w)]
     def severity(run):
         return "actionable" if len(run) >= 2 or run[0].islower() else "informational"
 

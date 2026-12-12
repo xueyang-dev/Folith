@@ -875,6 +875,11 @@ def profile_document(
             profile, coverage_warnings = ensure_full_document_sections(
                 profile, paragraphs, outline=outline
             )
+            # #867: deterministic metalinguistic candidates are attached for
+            # review, but stay disabled until the user confirms them.
+            from folith import metalinguistic as _meta
+            profile["metalinguistic"] = _meta.candidates_for_paragraphs(paragraphs)
+            profile["metalinguistic_protection"] = False
             for p in problems:
                 warnings.append(f"文档画像提示：{p}")
             warnings.extend(coverage_warnings)

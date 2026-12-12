@@ -3332,7 +3332,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
                 reason=f"译文残留源文文字：{names}", kind="script_leak"))
         findings.extend(_qt.check_preserved_tokens(
             src, tgt, target_lang, i, source_links=source_links))
-        findings.extend(_qt.check_source_residuals(src, tgt, target_lang, i))
+        findings.extend(_qt.check_source_residuals(src, tgt, target_lang, i, document_profile))
         # #101: numbers / units / markup tags are mechanical structure checks.
         # They only add findings; grouping and handling live in finding_groups.
         findings.extend(check_token_structure(src, tgt, target_lang, i))

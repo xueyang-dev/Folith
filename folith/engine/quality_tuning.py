@@ -407,13 +407,15 @@ def check_source_residuals(
     tgt: str,
     target_lang: str,
     segment_index: int,
+    document_profile: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Wrap ``find_residuals`` matches as deterministic findings."""
     from folith.engine._link import core as _c
     from folith.engine.glossary_checks import _deterministic_finding
 
     findings: List[Dict[str, Any]] = []
-    for residual, sev in _c.find_residuals(src, tgt, target_lang):
+    for residual, sev in _c.find_residuals(
+            src, tgt, target_lang, document_profile):
         findings.append(_deterministic_finding(
             segment_index, sev, "source_language_residue", f"译文残留源语片段「{residual}」",
             "当前译文仍包含原文语言片段，可能意味着该部分未完成翻译，或未经确认地保留了源语。",
@@ -422,6 +424,46 @@ def check_source_residuals(
             target_span=residual, reason=f"疑似残留源语片段「{residual}」",
             kind="source_residue", detected_text=residual))
     return findings
+
+
+_SPAN_TRIM_RE = re.compile(r"[\s（）()\[\]【】「」『』\"'“”‘’]")
+
+
+def _span_key(value: Any) -> str:
+    return _SPAN_TRIM_RE.sub("", str(value or "")).casefold()
+
+
+def _latin_stem_related(left: str, right: str) -> bool:
+    a = re.sub(r"[^a-z]", "", str(left or "").casefold())
+    b = re.sub(r"[^a-z]", "", str(right or "").casefold())
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    prefix = 0
+    for first, second in zip(a, b):
+        if first != second:
+            break
+        prefix += 1
+    return prefix >= max(5, min(len(a), len(b)) - 2)
+
+
+def _literary_gloss_overlaps_meta(gloss: Dict[str, Any], meta: Dict[str, Any]) -> bool:
+    """True when the English-gloss finding is the same rewrite as a meta drop."""
+    if str(gloss.get("kind") or "") != "literary_english_gloss":
+        return False
+    gloss_span = _span_key(gloss.get("target_span"))
+    meta_span = _span_key(meta.get("target_span"))
+    if gloss_span and meta_span and (gloss_span in meta_span or meta_span in gloss_span):
+        return True
+    # The meta finding may not have a target span (e.g. the protected word was
+    # replaced by plain Chinese).  A single parenthetical carrying the same
+    # Latin stem is still the same rewrite, so keep only the meta card.
+    gloss_source = _span_key(gloss.get("source_span") or gloss.get("detected_text"))
+    meta_source = _span_key(meta.get("source_span") or meta.get("detected_text"))
+    return bool(gloss_source and meta_source
+                and _latin_stem_related(gloss_source, meta_source)
+                and gloss_span)
 
 
 def check_quality_rules(
@@ -437,14 +479,22 @@ def check_quality_rules(
     glossary: Optional[Sequence[Dict[str, Any]]] = None,
     literary: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
-    """Run deterministic segment quality checks (quotes, partial leak, zh literary QA)."""
+    """Run deterministic segment quality checks plus opted-in metalinguistic QA.
+
+    Kept here (not in ``core.py``) so the four giant files do not grow.  #793
+    Chinese literary QA and #867 metalinguistic QA share this orchestration.
+    """
+    from folith import metalinguistic as _meta
     from folith import zh_literary_qa as _zh_qa
 
     findings: List[Dict[str, Any]] = []
     findings.extend(check_quote_preservation(src, tgt, target_lang, segment_index))
     findings.extend(check_partial_copy_through(
         src, tgt, target_lang, segment_index, preserve_re=preserve_re))
-    findings.extend(_zh_qa.check_zh_literary_qa(
+    meta_findings = _meta.check_metalinguistic_preservation(
+        src, tgt, target_lang, segment_index,
+        document_profile=document_profile)
+    literary_findings = _zh_qa.check_zh_literary_qa(
         src, tgt, target_lang, segment_index,
         section_profile=section_profile,
         document_profile=document_profile,
@@ -452,7 +502,12 @@ def check_quality_rules(
         glossary=glossary,
         preserve_re=preserve_re,
         literary=literary,
-    ))
+    )
+    findings.extend(meta_findings)
+    findings.extend(
+        finding for finding in literary_findings
+        if not any(_literary_gloss_overlaps_meta(finding, meta)
+                   for meta in meta_findings))
     return findings
 
 

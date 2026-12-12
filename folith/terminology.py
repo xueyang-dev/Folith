@@ -1169,7 +1169,11 @@ def select_glossary_for_segments(
 
     segment_ids 与 segments 逐段对齐，使用文档全局段号；省略时沿用批内下标。
     """
-    if not segments or not glossary:
+    if not segments:
+        return [], []
+    from folith import metalinguistic as _meta
+    protection_on = _meta.protection_enabled(document_profile)
+    if not glossary and not protection_on:
         return [], []
     selected: List[models.GlossaryEntry] = []
     seen_ids = set()
@@ -1217,6 +1221,56 @@ def select_glossary_for_segments(
             continue
         seen_ids.add(e["id"])
         selected.append(e)
+    # #867: opted-in metalinguistic spans are prompt-only preserve entries.
+    # They are appended after normal selection, never persisted to the project
+    # glossary, and never enter ``injected_ids`` (the durable-term guard).
+    if protection_on:
+        ids = (list(segment_ids) if segment_ids is not None
+               else list(range(len(segments))))
+        # Scope candidates to this batch's global segment ids.  A profile
+        # candidate is attached to the segment where its metalinguistic frame
+        # occurred; a normal same-word segment later in the batch must not
+        # receive that preserve entry.
+        candidates = [
+            item for item in _meta.candidates_from_profile(document_profile)
+            if int(item.get("segment_index", -1)) in (-1, *ids)
+        ]
+        batch_candidates = _meta.matching_candidates(candidates, segments)
+        if not batch_candidates:
+            fallback = []
+            for item in _meta.candidates_for_paragraphs(segments):
+                local = int(item.get("segment_index", -1))
+                if 0 <= local < len(ids):
+                    item = dict(item)
+                    item["segment_index"] = ids[local]
+                fallback.append(item)
+            batch_candidates = [
+                item for item in fallback
+                if int(item.get("segment_index", -1)) in (-1, *ids)
+            ]
+            batch_candidates = _meta.matching_candidates(batch_candidates, segments)
+        # If the same protected text also appears in a non-candidate segment
+        # of this batch, a batch-wide preserve entry would leak onto that
+        # ordinary occurrence.  Skip it here (the candidate QA still reports a
+        # dropped protected span) rather than corrupting the normal sentence.
+        filtered = []
+        for item in batch_candidates:
+            seg = int(item.get("segment_index", -1))
+            if seg >= 0:
+                occurrence_ids = [
+                    ids[index] for index, segment in enumerate(segments)
+                    if _meta.preserved_form_present(str(item.get("text") or ""), segment)
+                ]
+                if any(actual != seg for actual in occurrence_ids):
+                    continue
+            filtered.append(item)
+        batch_candidates = filtered
+        existing_sources = {str(e.get("source") or "") for e in selected}
+        for entry in _meta.preserve_entries(batch_candidates):
+            if entry["source"] in existing_sources:
+                continue
+            existing_sources.add(entry["source"])
+            selected.append(entry)
     return selected, sorted(seen_ids)
 
 
@@ -1251,6 +1305,11 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     locked_translate = [e for e in translate
                         if e["status"] == "locked" and unambiguous(e)]
     preserve = [e for e in entries if e["behavior"] == "preserve"]
+    # #867: opt-in metalinguistic spans keep their original form, but a short
+    # parenthetical gloss is allowed and often needed for the reader.
+    meta_preserve = [e for e in preserve
+                     if str(e.get("note") or "").startswith("metalinguistic:")]
+    preserve = [e for e in preserve if e not in meta_preserve]
     provisional = [e for e in translate
                    if e["status"] != "locked" and unambiguous(e)]
     lines = []
@@ -1268,6 +1327,11 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
             for e in preserve)
         lines.append("【必须保留原文的术语/名称】：" + ids)
+    if meta_preserve:
+        ids = "、".join(
+            f"{e['source']}（ID: {e['id']}）" if include_ids else e["source"]
+            for e in meta_preserve)
+        lines.append("【必须保留原形的元语言片段（可在括号内补充译义）】：" + ids)
     if provisional:
         lines.append("【建议术语（仅供参考，请优先采用）】：")
         for e in provisional:
