@@ -1388,8 +1388,10 @@ def _translation_groups(state: dict, paragraphs: list[str]):
             raise EpubExportError("EPUB 段落来源关联无效，请重新导入源文件。")
         if groups and groups[-1]["refs"] == refs:
             groups[-1]["targets"].append(pair.get("target") or "")
+            groups[-1]["sources"].append(pair.get("source") or "")
         else:
             groups.append({"refs": refs, "targets": [pair.get("target") or ""],
+                           "sources": [pair.get("source") or ""],
                            "source": pair.get("source") or ""})
     groups_by_ref = {}
     for index, group in enumerate(groups):
@@ -1398,8 +1400,59 @@ def _translation_groups(state: dict, paragraphs: list[str]):
     return groups, groups_by_ref
 
 
-def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> tuple[bytes, dict]:
-    """Create a self-contained EPUB 3 and a human-readable scope report."""
+_BASE_EPUB_CSS = (
+    'body { margin: 0 5%; line-height: 1.6; } '
+    'p { margin: 0.7em 0; } '
+    'h1,h2 { line-height: 1.3; } '
+    'pre.verbatim { white-space: pre-wrap; font-family: monospace; '
+    'font-size: 0.9em; line-height: 1.4; margin: 0.8em 0; } '
+    'figure { margin: 1em 0; text-align: center; break-inside: avoid; } '
+    'img { max-width: 100%; height: auto; } '
+    '.caption { text-align: center; font-size: 0.9em; } '
+    '.cover { text-align: center; margin: 0; padding: 0; } '
+    '.cover img { max-height: 95vh; object-fit: contain; }'
+)
+
+_BILINGUAL_EPUB_CSS = (
+    ' .bilingual-source { font-size: 0.92em; line-height: 1.55; opacity: 0.78; '
+    'color: #555b66; margin: 0.9em 0 0.25em 0; padding-inline-start: 0.65em; '
+    'border-inline-start: 2px solid currentColor; }'
+    ' .bilingual-target { margin: 0.2em 0 1.05em 0; }'
+    ' .bilingual-heading-source { font-size: 0.92em; line-height: 1.4; opacity: 0.78; '
+    'color: #555b66; margin: 0.15em 0 0.9em 0; padding-inline-start: 0.65em; '
+    'border-inline-start: 2px solid currentColor; }'
+    ' @media (prefers-color-scheme: dark) {'
+    ' .bilingual-source, .bilingual-heading-source { color: #b4bcc8; opacity: 0.82; }'
+    ' }'
+)
+
+
+def _visible_group_source(group: dict, hidden_refs: set) -> str:
+    """The joined source text of an all-visible group (empty if any ref is hidden)."""
+    if any(ref in hidden_refs for ref in group["refs"]):
+        return ""
+    return _join_targets(group.get("sources") or [group.get("source") or ""])
+
+
+def _bilingual_book_title(title: str, language: str, direction: str) -> str:
+    """Append a clear bilingual marker to the package title without doubling it."""
+    if str(language).lower().startswith("zh"):
+        suffix = "（双语对照）"
+    elif direction == "rtl":
+        suffix = " (ثنائي اللغة)"
+    else:
+        suffix = " (Bilingual)"
+    return title if title.endswith(suffix) else f"{title}{suffix}"
+
+
+def _build_epub(
+    state: dict,
+    source: bytes,
+    *,
+    job_id: str = "",
+    bilingual: bool = False,
+) -> tuple[bytes, dict]:
+    """Create a self-contained EPUB 3 (plain or alternating bilingual) and scope report."""
     if not source:
         raise EpubExportError("EPUB 需要原始文件才能保留图片，请重新上传源文件。")
     validation = translation_target.validate_translation_pairs(state.get("pairs") or [], allow_empty=True)
@@ -1447,9 +1500,12 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         title = source_epub_title(source) or explicit_title or stem or "译文"
     else:
         title = explicit_title or stem or "译文"
-    language = _language(str(state.get("target_lang") or "简体中文"))
+    source_lang_raw = state.get("source_lang")
+    source_language = _language(str(source_lang_raw or ""))
+    target_lang_raw = state.get("target_lang")
+    language = _language(str(target_lang_raw or "简体中文"))
     direction = text_direction(" ".join(str(pair.get("target") or "") for pair in pairs),
-                               state.get("target_lang"))
+                               target_lang_raw)
     source_links = _toc_links(paragraphs, nodes)
     source_links.update((node["ref"], node["href_ref"]) for node in nodes if "href_ref" in node)
     hidden_refs = {node["ref"] for node in nodes if node.get("hidden")}
@@ -1505,6 +1561,14 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                         current_parts.append(
                             f'<p class="export-note">{_markup(mixed_note)}</p>')
                     else:
+                        if bilingual:
+                            source_text = _visible_group_source(groups[index], hidden_refs)
+                            if source_text:
+                                src_dir = text_direction(source_text, source_lang_raw)
+                                current_parts.append(
+                                    f'<p class="bilingual-source" lang="{source_language}" '
+                                    f'xml:lang="{source_language}" dir="{src_dir}">'
+                                    f'{_markup(source_text)}</p>')
                         current_parts.append('<p class="missing" aria-label="尚无译文"></p>')
                     continue
                 heading = node["role"] == "heading"
@@ -1538,7 +1602,32 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                 markup = _markup(shown)
                 if index in group_links:
                     markup = f'<a href="epub-unit:{group_links[index]}">{markup}</a>'
-                current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
+                if bilingual:
+                    source_text = _visible_group_source(groups[index], hidden_refs)
+                    tgt_dir = text_direction(shown, target_lang_raw)
+                    if heading:
+                        current_parts.append(
+                            f'<{tag} id="unit-{index}" lang="{language}" '
+                            f'xml:lang="{language}" dir="{tgt_dir}">{markup}</{tag}>')
+                        if source_text and _normal(source_text).casefold() != _normal(shown).casefold():
+                            src_dir = text_direction(source_text, source_lang_raw)
+                            current_parts.append(
+                                f'<p class="bilingual-heading-source" lang="{source_language}" '
+                                f'xml:lang="{source_language}" dir="{src_dir}">'
+                                f'{_markup(source_text)}</p>')
+                    else:
+                        if source_text:
+                            src_dir = text_direction(source_text, source_lang_raw)
+                            current_parts.append(
+                                f'<p class="bilingual-source" lang="{source_language}" '
+                                f'xml:lang="{source_language}" dir="{src_dir}">'
+                                f'{_markup(source_text)}</p>')
+                        current_parts.append(
+                            f'<p id="unit-{index}" class="bilingual-target" '
+                            f'lang="{language}" xml:lang="{language}" dir="{tgt_dir}">'
+                            f'{markup}</p>')
+                else:
+                    current_parts.append(f'<{tag} id="unit-{index}">{markup}</{tag}>')
                 current_size += len(target)
         elif node["kind"] == "image":
             alt = f"原文插图 {list(media).index(node['name']) + 1}"
@@ -1550,7 +1639,7 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                 f'<pre class="verbatim">{escape(_text(node["text"]))}</pre>')
             current_size += len(node["text"])
         else:
-            caption_direction = text_direction(node["text"], state.get("source_lang"))
+            caption_direction = text_direction(node["text"], source_lang_raw)
             current_parts.append(f'<p class="caption" lang="und" dir="{caption_direction}">{_markup(node["text"])}</p>')
     if current_parts:
         chapters.append((current_title, "".join(current_parts)))
@@ -1568,6 +1657,8 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
     missing = sum(bool(str(pair.get("source") or "").strip()) and not str(pair.get("target") or "").strip() for pair in pairs)
     if missing:
         warnings.append(f"{missing} 个翻译单元尚无译文。")
+    if bilingual:
+        warnings.append("双语对照 EPUB 为实验性导出（原文段在上、译文段在下交替排版），尚未经实机阅读器验收。")
     body_image_count = sum(node["kind"] == "image" for node in nodes)
     heading_node_count = sum(node["kind"] == "text" and node["role"] == "heading"
                              for node in nodes)
@@ -1589,12 +1680,16 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
                            "跨图片合并的译文整体位于图片之前。",
               "language": language, "direction": direction,
               "warnings": warnings}
-    identifier = "urn:folith:" + (job_id or "translation")
+    if bilingual:
+        report["mode"] = "bilingual"
+        report["source_language"] = source_language
+    book_title = _bilingual_book_title(title, language, direction) if bilingual else title
+    identifier = "urn:folith:" + (job_id or "translation") + (":bilingual" if bilingual else "")
     files, entries = {}, []
     toc_heading = "جدول المحتويات" if direction == "rtl" else ("Table of Contents" if str(language).startswith("en") else "目录")
     cover_label = "الغلاف" if direction == "rtl" else ("Cover" if str(language).startswith("en") else "封面")
     if cover:
-        files["cover.xhtml"] = _xhtml(title, f'<section epub:type="cover" class="cover"><img src="{cover}" alt="原书封面"/></section>', language, direction)
+        files["cover.xhtml"] = _xhtml(book_title, f'<section epub:type="cover" class="cover"><img src="{cover}" alt="原书封面"/></section>', language, direction)
         entries.append(("cover.xhtml", cover_label))
     for index, (chapter_title, body) in enumerate(chapters, 1):
         name = f"chapter-{index:04d}.xhtml"
@@ -1605,7 +1700,9 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
     if cover:
         toc += f'<nav epub:type="landmarks" hidden="hidden"><ol><li><a epub:type="cover" href="cover.xhtml">{_markup(cover_label)}</a></li></ol></nav>'
     files["nav.xhtml"] = _xhtml(toc_heading, toc, language, direction)
-    files["style.css"] = b'body { margin: 0 5%; line-height: 1.6; } p { margin: 0.7em 0; } h1,h2 { line-height: 1.3; } pre.verbatim { white-space: pre-wrap; font-family: monospace; font-size: 0.9em; line-height: 1.4; margin: 0.8em 0; } figure { margin: 1em 0; text-align: center; break-inside: avoid; } img { max-width: 100%; height: auto; } .caption { text-align: center; font-size: 0.9em; } .cover { text-align: center; margin: 0; padding: 0; } .cover img { max-height: 95vh; object-fit: contain; }'
+    files["style.css"] = (
+        (_BASE_EPUB_CSS + _BILINGUAL_EPUB_CSS) if bilingual else _BASE_EPUB_CSS
+    ).encode("utf-8")
     manifest = ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
                 '<item id="css" href="style.css" media-type="text/css"/>',
                 '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>']
@@ -1617,16 +1714,19 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         properties = ' properties="cover-image"' if name == cover else ''
         manifest.append(f'<item id="image-{index}" href="{name}" media-type="{mime}"{properties}/>')
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    languages_xml = f'<dc:language>{language}</dc:language>'
+    if bilingual and source_language != "und" and source_language.casefold() != language.casefold():
+        languages_xml += f'<dc:language>{source_language}</dc:language>'
     files["content.opf"] = (f'<?xml version="1.0" encoding="utf-8"?>'
         f'<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">'
         f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">{escape(_text(identifier))}</dc:identifier>'
-        f'<dc:title>{escape(_text(title))}</dc:title><dc:language>{language}</dc:language>'
+        f'<dc:title>{escape(_text(book_title))}</dc:title>{languages_xml}'
         f'<meta property="dcterms:modified">{modified}</meta><meta property="rendition:layout">reflowable</meta></metadata>'
         f'<manifest>{"".join(manifest)}</manifest><spine toc="ncx" page-progression-direction="{direction}">{"".join(spine)}</spine></package>').encode("utf-8")
     files["toc.ncx"] = (f'<?xml version="1.0" encoding="utf-8"?>'
         f'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head>'
         f'<meta name="dtb:uid" content="{escape(identifier, quote=True)}"/></head>'
-        f'<docTitle><text>{_markup(title)}</text></docTitle><navMap>' + "".join(
+        f'<docTitle><text>{_markup(book_title)}</text></docTitle><navMap>' + "".join(
         f'<navPoint id="nav-{index}" playOrder="{index + 1}"><navLabel><text>{_markup(label)}</text></navLabel>'
         f'<content src="{name}"/></navPoint>' for index, (name, label) in enumerate(entries)) + '</navMap></ncx>').encode("utf-8")
     output = io.BytesIO()
@@ -1638,3 +1738,13 @@ def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> t
         for name, (data, _) in media.items():
             archive.writestr("EPUB/" + name, data)
     return output.getvalue(), report
+
+
+def build_translation_epub(state: dict, source: bytes, *, job_id: str = "") -> tuple[bytes, dict]:
+    """Create a self-contained EPUB 3 and a human-readable scope report."""
+    return _build_epub(state, source, job_id=job_id, bilingual=False)
+
+
+def build_bilingual_epub(state: dict, source: bytes, *, job_id: str = "") -> tuple[bytes, dict]:
+    """Create a reflowable bilingual EPUB 3 with alternating source and target paragraphs."""
+    return _build_epub(state, source, job_id=job_id, bilingual=True)

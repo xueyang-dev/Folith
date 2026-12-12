@@ -26,6 +26,7 @@ from . import adapter
 from . import bootstrap
 from . import components
 from . import icons
+from . import preferences
 from . import prompts
 from . import style as style_module
 from .style import Card
@@ -367,7 +368,7 @@ class EngineDialog(QDialog):
                     self.deliver_plain_box, self.deliver_bilingual_box, self.deliver_terms_box,
                     self.deliver_evidence_box, self.deliver_pdf_box,
                     self.deliver_original_pdf_box, self.deliver_original_docx_box,
-                    self.deliver_epub_box):
+                    self.deliver_epub_box, self.deliver_bilingual_epub_box):
             box.toggled.connect(self._immediate_changed)
         # 界面语言不进「立即生效」：改语言要先经过重启确认（#547）。
         for combo in (self.theme_box, self.ocr_backend_box,
@@ -775,13 +776,19 @@ class EngineDialog(QDialog):
         self.deliver_original_docx_box.setToolTip(
             i18n.tr('仅 DOCX 任务可用：在原 DOCX 文件上写回译文，保留样式、表格与页眉页脚。'))
         self.deliver_epub_box, epub = fmt("deliver_epub", 'EPUB 电子书', False)
+        self.deliver_bilingual_epub_box, bilingual_epub = fmt(
+            "deliver_bilingual_epub", '双语对照 EPUB', False, i18n.tr('实验'))
+        self.deliver_bilingual_epub_box.setToolTip(
+            i18n.tr('实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；'
+                    '默认关闭，尚未经实机阅读器验收。'))
         self.deliver_terms_box, terms = fmt("deliver_terms_xlsx", '术语表 XLSX', True)
         self.deliver_evidence_box, evidence = fmt("deliver_evidence", '段落证据 JSONL', True)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(theme_module.SPACE["xl"])
         grid.setVerticalSpacing(theme_module.SPACE["sm"])
-        for index, widget in enumerate((plain, bilingual, pdf, original, original_docx, epub, terms, evidence)):
+        for index, widget in enumerate((plain, bilingual, pdf, original, original_docx,
+                                        epub, bilingual_epub, terms, evidence)):
             grid.addWidget(widget, index // 2, index % 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
@@ -1057,6 +1064,26 @@ class EngineDialog(QDialog):
         hint_row.addWidget(privacy_hint)
         privacy_group.add_row(hint_holder)
         page_layout.addWidget(privacy_group)
+
+        # #518: the launch update check is disclosed and switchable, not an
+        # invisible background request.  Saving applies it from the next launch.
+        update_group = components.FormGroup()
+        self.update_check_switch = components.Switch()
+        self.update_check_switch.setObjectName("settingsUpdateCheckSwitch")
+        self.update_check_switch.setAccessibleName(i18n.tr('启动时检查更新'))
+        self.update_check_switch.setChecked(preferences.update_check_on_launch())
+        update_group.add_row(_setting_row(i18n.tr('启动时检查更新'), self.update_check_switch))
+        update_hint = QLabel(
+            i18n.tr('启动时在后台向 GitHub 查询一次新版本；关闭后仍可在「关于」里手动检查。隐私模式下不会联网。'))
+        update_hint.setObjectName("hint")
+        update_hint.setWordWrap(True)
+        update_holder = QWidget()
+        update_row = QHBoxLayout(update_holder)
+        update_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
+                                      theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        update_row.addWidget(update_hint)
+        update_group.add_row(update_holder)
+        page_layout.addWidget(update_group)
         page_layout.addStretch(1)
         return page
 
@@ -1134,7 +1161,7 @@ class EngineDialog(QDialog):
         "reviewer_base_url", "ocr_language", "ocr_mode", "ocr_backend",
         "deliver_plain_docx", "deliver_bilingual_docx", "deliver_terms_xlsx",
         "deliver_evidence", "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-        "deliver_epub", "connections", "connection_roles", "connection_models",
+        "deliver_epub", "deliver_bilingual_epub", "connections", "connection_roles", "connection_models",
         "connection_levels", "default_translation_mode",
     })
 
@@ -1182,6 +1209,7 @@ class EngineDialog(QDialog):
         config.deliver_original_pdf = self.deliver_original_pdf_box.isChecked()
         config.deliver_original_docx = self.deliver_original_docx_box.isChecked()
         config.deliver_epub = self.deliver_epub_box.isChecked()
+        config.deliver_bilingual_epub = self.deliver_bilingual_epub_box.isChecked()
         config.default_translation_mode = str(self.default_mode_box.currentData() or "标准")
         from folith.model_connections import effective_config
         library = self.connection_library
@@ -1245,6 +1273,7 @@ class EngineDialog(QDialog):
             self.theme_box.currentData() or theme_module.FOLLOW_SYSTEM)
         self.language_preference = str(
             self.language_box.currentData() or i18n.DEFAULT_LANGUAGE)
+        preferences.set_update_check_on_launch(self.update_check_switch.isChecked())
         self._defaults_timer.stop()
         self.preferencesChanged.emit()
         self.connectionApplied.emit()

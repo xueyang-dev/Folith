@@ -71,3 +71,23 @@ def set_delivery_selection(keys) -> None:
     store = settings()
     store.setValue(DELIVERY_SELECTION_KEY, json.dumps(values))
     store.sync()
+
+
+#: Client preference: check GitHub for a newer release once per launch (#518).
+#: Enabled by default; Settings → General turns it off.  The launch gate in
+#: ``update_check.disabled()`` reads this, and the releases notes disclose it.
+UPDATE_CHECK_KEY = "update/check_on_launch"
+
+
+def update_check_on_launch() -> bool:
+    """Whether a launch may check GitHub for a newer release (default: yes)."""
+    raw = settings().value(UPDATE_CHECK_KEY, True)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def set_update_check_on_launch(enabled: bool) -> None:
+    store = settings()
+    store.setValue(UPDATE_CHECK_KEY, bool(enabled))
+    store.sync()

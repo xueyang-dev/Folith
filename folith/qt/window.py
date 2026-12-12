@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow, QStackedWidget, QWidget,
 )
 
+from folith.application.task_setup import CLIENT_DELIVERY_DEFAULT_KEYS
 from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
@@ -709,11 +710,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     # Delivery defaults are a *client* preference (they are copied into each new
     # task's own delivery_config, which stays the single source of truth).
-    DELIVERY_KEYS = ("deliver_plain_docx", "deliver_bilingual_docx",
-                     "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-                     "deliver_epub",
-                     "deliver_terms_xlsx",
-                     "deliver_evidence", "deliver_review_report")
+    DELIVERY_KEYS = CLIENT_DELIVERY_DEFAULT_KEYS
     ACADEMIC_KEY = "workspace/academic_mode"
     THEME_KEY = "appearance/theme"
     LANGUAGE_KEY = "appearance/language"
@@ -1484,7 +1481,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         job_id = self._current_job_id
         state = self._cached_state or {}
         dialect = (state.get("xliff") or {}).get("dialect", "")
-        if not job_id or dialect not in {"xliff12", "sdlxliff", "mqxliff"}:
+        if not job_id or dialect not in {"xliff12", "xliff20", "sdlxliff", "mqxliff"}:
             return
         if write_targets and not xliff_io.can_write_targets(state, job_id):
             return

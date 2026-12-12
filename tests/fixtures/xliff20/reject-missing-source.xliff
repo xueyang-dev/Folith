@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0"
+       version="2.0" srcLang="en" trgLang="zh-CN">
+  <file id="missing-source" original="missing-source.docx">
+    <unit id="u1">
+      <segment id="s1">
+        <target>只有译文，没有原文。</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>
