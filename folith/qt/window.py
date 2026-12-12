@@ -4012,7 +4012,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._run_with_busy(
             i18n.tr('导出'), i18n.tr('正在导出当前译文…'),
             adapter.export_current_assets, job_id, target, self.config,
-            overwrite=overwrite,
+            overwrite=overwrite, plan=self._pending_export_plan,
             on_done=lambda written: self._notice(
                 i18n.tr('已导出 {v0} 个文件到 {v1}（未冻结交付，仅供查看）。', v0=len(written), v1=target)))
 
@@ -4033,7 +4033,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         """
         try:
             if version is None:
-                plan = adapter.export_plan(job_id, target, self.config)
+                plan = self._pending_export_plan = adapter.export_plan(job_id, target, self.config)
             else:
                 plan = adapter.delivery_save_plan(job_id, version, target)
         except Exception as exc:  # noqa: BLE001 - 让用户看到原因
