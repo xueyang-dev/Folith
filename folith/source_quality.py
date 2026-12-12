@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Sequence
 from .textual import has_textual_content
 
 
-VERSION = 3
+VERSION = 4
 
 _LETTER_RUN_RE = re.compile(r"[^\W\d_]+")
 _WORD_RE = re.compile(r"[A-Za-z]+(?:['\u2019\u2013\u2014-][A-Za-z]+)?")
@@ -23,6 +23,23 @@ _TERMINAL_RE = re.compile(r"[.!?\u2026:;»\u201d\u2019\"'\-]+$")
 _SPACED_DASH_RE = re.compile(
     r"\b[A-Za-z]{1,4}\s+-\s+[A-Za-z]{1,4}\b"
 )
+#: Mathematical notation.  Segments cut out of a displayed formula (a
+#: subscript, a symbol run, the closing bracket of a vector) carry operators,
+#: Greek letters, letterlike symbols or private-use glyphs used as fallback
+#: math fonts.  Prose dashes/quotes are deliberately absent: they also occur in
+#: ordinary OCR fragments, so they cannot prove a formula.  An ASCII hyphen is
+#: only math when it indexes a variable (``l-1``), never as a spaced dash.
+_FORMULA_SYMBOL_RE = re.compile(
+    r"[=<>+*/^_·⋅×÷±≈≠≤≥"
+    r"\u0370-\u03ff\u2070-\u209f\u2100-\u214f\u2200-\u22ff"
+    r"\u27c0-\u27ef\u2a00-\u2aff\ue000-\uf8ff]"
+)
+_FORMULA_INDEX_RE = re.compile(r"[A-Za-z0-9]-\d")
+#: A bare formula token: a short variable, subscript numeral or operator cell.
+_BARE_FORMULA_TOKEN_RE = re.compile(
+    r"(?:[\d.,;:()\[\]{}<>+\-*/=^_·⋅ℓ]{1,6}|[^\W\d_]{1,2}|\d{1,4})"
+)
+_OPEN_FORMULA_TAIL_RE = re.compile(r"(?:[=+\-*/^_<>≤≥·⋅×÷−])\s*$")
 _IDENTIFIER_RE = re.compile(
     r"^(?:@\S+|(?:https?://|www\.)\S+|\S+@\S+|[A-Za-z0-9.-]+\.\w{2,})$",
     re.IGNORECASE,
@@ -204,6 +221,90 @@ def is_integrated_line_continuation(fragment: str, preceding: str, segment: str)
     return (prev_str + " " + tail_str) in text_str or (tail_str in text_str and prev_str in text_str)
 
 
+def _has_formula_notation(value: str) -> bool:
+    return bool(_FORMULA_SYMBOL_RE.search(value))
+
+
+def _ends_sentence(value: str) -> bool:
+    text = str(value or "").rstrip().rstrip("\"'”’»」』)]}】〕").rstrip()
+    return bool(re.search(r"[.!?。！？…]$", text))
+
+
+def _has_open_formula(value: str) -> bool:
+    """Whether a line visibly opens a formula: an unclosed bracket or operator tail."""
+    text = _normalise(value)
+    if not text:
+        return False
+    if _OPEN_FORMULA_TAIL_RE.search(text):
+        return True
+    return any(text.count(open_) > text.count(close)
+               for open_, close in _BRACKETS)
+
+
+def is_integrated_numeric_row(fragment: str, container: str) -> bool:
+    """A numeric cell of a table header row, not an isolated page number.
+
+    The header row is its own grounded block: ``5 10 20 50``.  Each cell is a
+    translation unit, but the row proves the numbers are column headings rather
+    than page furniture.  A lone ``21`` has no such container and keeps its flag.
+    """
+    number, row = _normalise(fragment), _normalise(container)
+    if not re.fullmatch(r"\d{1,4}", number) or not row or number == row:
+        return False
+    if not re.search(r"(?<![\w.,])" + re.escape(number) + r"(?!\w|[.,]\d)", row):
+        return False
+    tokens = row.split()
+    numeric_cells = [token for token in tokens if re.fullmatch(r"\d{1,4}", token)]
+    return len(numeric_cells) >= 2 and not _reasons(row)
+
+
+def is_formula_continuation(text: str, container: str = "", preceding: str = "",
+                            block_type: str = "") -> bool:
+    """Whether a quarantined unit is a piece of a displayed formula.
+
+    Formula fragments are cut out of one sentence by the PDF layout, so the
+    short-fragment heuristics see a bare subscript, a symbol run or the closing
+    bracket of a vector and quarantine the prose around the formula.  The
+    evidence here is deterministic: the grounded block type is body text, the
+    unit (or its container) carries mathematical notation, and either the unit
+    is still open or the unit before it is an unfinished formula/sentence.
+    """
+    value = _normalise(text)
+    container = _normalise(container) or value
+    preceding = _normalise(preceding)
+    kind = _normalise(block_type).lower()
+    if kind and kind not in _FORMULA_CONTAINER_TYPES:
+        return False
+    if not value or not has_textual_content(value):
+        return False
+    previous_open = bool(
+        preceding and not _ends_sentence(preceding)
+        and (_has_open_formula(preceding) or _has_formula_notation(preceding)
+             or _FORMULA_INDEX_RE.search(preceding))
+    )
+    value_math = _has_formula_notation(value)
+    # Math notation in the container alone only proves a formula when the unit
+    # itself is a bare cell (``1`` in ``1 , · · · , h``).  A word stays a word:
+    # an ellipsis beside it is not evidence that the word is math.
+    container_math = (
+        container != value and _has_formula_notation(container)
+        and (_BARE_FORMULA_TOKEN_RE.fullmatch(value)
+             or not _WORD_RE.search(value))
+    )
+    if value_math or container_math:
+        return (not _ends_sentence(value)) or previous_open
+    # A vector's closing bracket may be the only formula punctuation left in
+    # this unit; the open unit before it proves the bracketed run.
+    if _has_unmatched_bracket(value) and previous_open:
+        return True
+    # A bare sub/superscript cell is a formula piece only when the line before
+    # visibly opened one (``H = [h`` / ``(i.e., V = [v``).
+    if (_BARE_FORMULA_TOKEN_RE.fullmatch(value) and preceding
+            and not _ends_sentence(preceding) and _has_open_formula(preceding)):
+        return True
+    return False
+
+
 _HARD_NOISE_REASONS = {
     "孤立数字行，疑似页码或批注",
     "孤立字母数字杂质",
@@ -321,6 +422,11 @@ NON_TRANSLATABLE_BLOCK_TYPES = frozenset({
 })
 _ORDINAL_RE = re.compile(r"\d{1,4}[.)]?")
 _STRUCTURAL_CONTAINER_TYPES = frozenset({"heading", "title"})
+#: Grounded body-text roles a formula can be split across.  Headings and page
+#: furniture are excluded: their numbers are labels, not equation symbols.
+_FORMULA_CONTAINER_TYPES = frozenset({
+    "paragraph", "quote", "caption", "list_item", "table",
+})
 _MARGIN_GAP = 0.02
 
 
@@ -385,10 +491,13 @@ def classify_quarantined_segment(*, text, block_type="", container_text="",
     admitted: List[str] = []
     if is_integrated_numeric_fragment(value, container):
         admitted.append("integrated_numeric")
-    if preceding_text:
-        preceding = _normalise(preceding_text)
-        if preceding and is_integrated_line_continuation(value, preceding, container):
-            admitted.append("integrated_line_continuation")
+    if is_integrated_numeric_row(value, container):
+        admitted.append("numeric_field_row")
+    preceding = _normalise(preceding_text)
+    if preceding and is_integrated_line_continuation(value, preceding, container):
+        admitted.append("integrated_line_continuation")
+    if is_formula_continuation(value, container, preceding, kind):
+        admitted.append("formula_continuation")
     if admitted:
         return {"disposition": "integrated_admission",
                 "evidence": admitted, "block_type": kind}
@@ -401,8 +510,10 @@ __all__ = [
     "VERSION",
     "audit_source_segments",
     "classify_quarantined_segment",
+    "is_formula_continuation",
     "is_integrated_line_continuation",
     "is_integrated_numeric_fragment",
+    "is_integrated_numeric_row",
     "is_outside_body_column",
     "NON_TRANSLATABLE_BLOCK_TYPES",
 ]

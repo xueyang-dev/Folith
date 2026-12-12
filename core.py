@@ -2233,7 +2233,6 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                           "ocr_mode": resolved_ocr_mode,
                           "text_layer_quality": text_layer_report.get("status")},
             ) if profiler is not None else None
-            paragraphs = []
             # Computed lazily; stored so native_pdf_document can reuse it.
             _pdf_layouts = None
             if use_text_layer:
@@ -2370,6 +2369,8 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                     if not (ocr_details or {}).get("ocr_error"):
                         warnings.append(
                             "OCR 未生成可用段落；请安装语言包或手动选择风格")
+            unsupported = _pdf_ingestion.readable_omissions(_pdf_layouts or [], paragraphs)
+            warnings.extend(f"{item['detail']}" for item in unsupported)
             images = int(facts.get("images") or 0)
             if images:
                 unsupported.append({
@@ -2454,7 +2455,6 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             layouts=_pdf_layouts)
         report["semantic_source"] = "native_pdf"
     return paragraphs, warnings, report
-
 
 
 def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):

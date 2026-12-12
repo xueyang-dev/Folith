@@ -248,10 +248,14 @@ def test_actual_source_to_epub_preserves_image_position(filename, maker):
     second = next(pair["target"] for pair in state["pairs"] if "second paragraph" in pair["source"])
     assert book.index(first) < book.index("<img ") < book.index(second)
     assert book.count("<img ") == 1
-    assert book.index("<img ") < book.index("Figure 1.") < book.index(second)
     if filename.endswith(".pdf"):
-        assert report["original_caption_count"] == 1
+        # #874: the caption is a translated unit, rendered in pair order.
+        caption = next(pair["target"] for pair in state["pairs"]
+                       if "blue illustration" in pair["source"])
+        assert book.index(second) < book.index(caption)
+        assert report["original_caption_count"] == 0
     else:
+        assert book.index("<img ") < book.index("Figure 1.") < book.index(second)
         assert report["chapter_count"] == 2
         # Both translated sentences in the same source paragraph form one p.
         with ZipFile(io.BytesIO(data)) as archive:

@@ -1,8 +1,9 @@
 """Deterministic PDF layout extraction and paragraph reconstruction.
 
 The extractor deliberately keeps layout evidence until after block roles are
-classified. Captions, footnotes and running furniture are therefore never
-fed into the paragraph joiner merely because a preceding sentence is open.
+classified. Footnotes and running furniture are therefore never fed into the
+paragraph joiner merely because a preceding sentence is open. Captions are
+readable content (#874), so they are kept as their own translation units.
 """
 from __future__ import annotations
 
@@ -39,9 +40,19 @@ ABBREV_RE = re.compile(
 )
 
 SKIPPED_ROLES = {
-    "caption", "footnote", "header", "footer", "page_number", "ornament", "image",
+    "footnote", "header", "footer", "page_number", "ornament", "image",
 }
-JOINABLE_ROLES = {"body", "quote", "bibliography"}
+#: Roles translated as ordinary text.  ``caption`` is here on purpose (#874):
+#: figure captions and table source notes are readable native text, and skipping
+#: them silently dropped whole sentences (including method details inside the
+#: caption).  Headers/footers/page numbers stay furniture.
+JOINABLE_ROLES = {"body", "quote", "bibliography", "caption"}
+
+#: Readable roles that must never disappear silently.  If such a block is not
+#: represented in the extracted paragraphs, the import report states how many
+#: and where, instead of claiming a complete extraction.
+READABLE_ROLES = {"caption"}
+_READABLE_ROLE_LABELS = {"caption": "图注与表注"}
 
 #: 脚注多证据判定（见 :func:`_footnote_evidence`）。旧的 0.78 单阈值保留为快速路径；
 #: 真实报告里脚注字号常是正文的 0.8 倍左右，落在阈值外。
@@ -1540,12 +1551,65 @@ def reconstruct_paragraphs(blocks: Sequence[Dict[str, Any]]) -> List[str]:
     ]
 
 
+def _omission_key(value: str) -> str:
+    """Coverage key that ignores layout whitespace and repaired line hyphens."""
+    return re.sub(r"[\s\-\u00ad\u2010\u2011]+", "", str(value or ""))
+
+
+def readable_omissions(
+    layouts: Sequence[Dict[str, Any]], paragraphs: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """Readable native blocks that did not reach the translation paragraphs.
+
+    Captions are translated, so this is normally empty.  When a layout still
+    drops one (a future filter, a page that produced no paragraph), the import
+    scope must say so: the caller turns these entries into ``unsupported``
+    items, which makes ``extraction_report.status`` ``partial`` and lists the
+    category, count and original page instead of claiming a complete import.
+    """
+    joined = _omission_key("\n".join(str(item) for item in paragraphs or []))
+    counts: Counter = Counter()
+    samples: Dict[str, str] = {}
+    pages: Dict[str, set] = defaultdict(set)
+    for block in layouts or []:
+        role = str(block.get("role") or "")
+        if role not in READABLE_ROLES:
+            continue
+        text = _normalise_line(block.get("text"))
+        if not text or not _ALNUM_RE.search(text):
+            continue
+        key = _omission_key(text)
+        if key and key in joined:
+            continue
+        counts[role] += 1
+        samples.setdefault(role, text)
+        page = int(block.get("page_number") or 0)
+        if page:
+            pages[role].add(page)
+    entries: List[Dict[str, Any]] = []
+    for role, count in counts.items():
+        label = _READABLE_ROLE_LABELS.get(role, role)
+        page_list = sorted(pages[role])
+        where = ("第 " + "、".join(str(page) for page in page_list) + " 页"
+                 if page_list else "原页")
+        entries.append({
+            "kind": role,
+            "label": label,
+            "count": count,
+            "detail": (f"{count} 条{label}（{where}）未进入翻译；"
+                       "原文保留在源文件，可在原页核对。"),
+            "sample": samples[role][:120],
+            "pages": page_list,
+        })
+    return entries
+
+
 def extract_pdf_paragraphs(
     file_bytes: bytes,
     *,
     _layouts: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Extract body/heading paragraphs while excluding captions and page furniture.
+    """Extract body/heading/caption paragraphs while excluding page furniture.
 
     Pass ``_layouts`` (the result of ``classify_blocks(extract_layout_blocks(…))``)
     to reuse an already-computed layout and avoid a redundant ``fitz.open`` call.
