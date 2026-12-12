@@ -73,6 +73,7 @@ def update_enabled(monkeypatch):
     """Tests exercise the wiring; the pytest guard is normally on."""
     from folith.qt import update_check
 
+    monkeypatch.setattr(update_check, "scripted_context", lambda: False)
     monkeypatch.setattr(update_check, "disabled", lambda: False)
     return update_check
 
@@ -280,6 +281,81 @@ def test_a_manual_check_also_respects_later(tmp_path, update_enabled):
     controller.changed.emit()
     assert not window.home.update_pill.isHidden()
     assert "9.8.8" in window.home.update_pill.text()
+
+
+def test_attach_keeps_later_after_a_manual_check_of_the_same_version(
+        tmp_path, update_enabled, monkeypatch):
+    """B1 regression: the production ``attach()`` shares one UpdateNotice.
+
+    Launch check → pill → 「稍后」 → About manual check of the same release.
+    With two instances, the manual path wrote its stale empty ``dismissed``
+    over the disk value and resurrected the pill.
+    """
+    from PySide6.QtCore import QObject, Signal
+
+    from folith.qt import update_pill
+
+    class _Controller(QObject):
+        changed = Signal()
+
+    calls = []
+    monkeypatch.setattr("folith.qt.support.check_for_update",
+                        _checker(calls, {"state": "newer", "latest": "9.9.9",
+                                         "url": "u", "notes": "n"}))
+    window = _fake_window(tmp_path)
+    controller = _Controller()
+    controller.state, controller.latest = "newer", "9.9.9"
+    controller.url, controller.notes, controller.date = "u", "- x", "2026-12-10"
+    window.updates = controller
+    runner = _Runner()
+    update_enabled.attach(window, runner)  # production wiring, no injected notice
+    assert calls, "the launch check ran"
+    assert not window.home.update_pill.isHidden()
+
+    update_pill.dismiss(window.home)       # the popover's 「稍后」
+    cached = json.loads((tmp_path / "updates" / "update-notice.json").read_text())
+    assert cached["dismissed"] == "9.9.9"
+    assert window.home.update_pill.isHidden()
+
+    controller.changed.emit()              # About → 检查更新, same release
+    assert window.home.update_pill.isHidden(), "the manual check must not undo 「稍后」"
+    cached = json.loads((tmp_path / "updates" / "update-notice.json").read_text())
+    assert cached["dismissed"] == "9.9.9", "the manual check must not erase the dismissal"
+
+
+def test_a_manual_check_still_syncs_when_launch_checks_are_off(tmp_path, monkeypatch):
+    """The switch turns off the *launch* check; CX-16 still syncs manuals."""
+    from PySide6.QtCore import QObject, Signal
+
+    from folith.qt import preferences, update_check
+
+    class _Controller(QObject):
+        changed = Signal()
+
+    _interactive(monkeypatch)
+    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
+    preferences.set_update_check_on_launch(False)
+    calls = []
+    monkeypatch.setattr("folith.qt.support.check_for_update",
+                        _checker(calls, {"state": "newer", "latest": "9.8.7"}))
+    try:
+        window = _fake_window(tmp_path)
+        controller = _Controller()
+        controller.state, controller.latest = "newer", "9.8.7"
+        controller.url, controller.notes, controller.date = "u", "- x", "2026-12-10"
+        window.updates = controller
+        runner = _Runner()
+        update_check.attach(window, runner)
+        assert runner.labels == [], "the launch check stays off"
+        assert calls == []
+        assert window.home.update_pill.isHidden()
+
+        controller.changed.emit()
+        assert not window.home.update_pill.isHidden()
+        cached = json.loads((tmp_path / "updates" / "update-notice.json").read_text())
+        assert cached["latest"] == "9.8.7"
+    finally:
+        preferences.set_update_check_on_launch(True)
 
 
 # ---------------------------------------------------------------------------

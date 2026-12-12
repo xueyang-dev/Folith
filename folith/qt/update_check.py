@@ -66,8 +66,19 @@ def scripted_context() -> bool:
     return "pytest" in entry.name
 
 
+def environment_disabled() -> bool:
+    """The explicit/scripted gates, without the user's launch preference.
+
+    ``sync_controller`` uses this one: the preference switches off the
+    *automatic launch* check only, while an About-page manual check must still
+    mirror its result into the pill and the cache (CX-16) exactly as it does
+    when the preference is on.
+    """
+    return requested() is True or scripted_context()
+
+
 def disabled() -> bool:
-    """The single gate every entry consults: may this process check for updates?
+    """The single gate every launch entry consults: check for updates now?
 
     An explicit ``0/false`` allows the check only for interactive launches; a
     scripted context always disables it.  This keeps smoke runs independent of
@@ -75,9 +86,7 @@ def disabled() -> bool:
     "Check for updates on launch" preference (#518, on by default) is the last
     word: turning it off needs no environment variable.
     """
-    if requested() is True:
-        return True
-    if scripted_context():
+    if environment_disabled():
         return True
     from . import preferences
     return not preferences.update_check_on_launch()
@@ -155,7 +164,7 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
     sidebar (CX-16: ``show_manual_result`` had no production caller).  A newer
     result is also remembered so the next launch needs no request.
     """
-    if disabled():
+    if environment_disabled():
         return
     seen = notice or _notice(window)
 
@@ -181,8 +190,15 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
 
 
 def attach(window: Any, runner: Any) -> None:
-    """Wire the launch check plus the manual-check sync (one call from window)."""
-    start(window, runner)
+    """Wire the launch check plus the manual-check sync (one call from window).
+
+    Both paths must share one :class:`UpdateNotice` instance: the instance
+    caches ``dismissed`` in memory when it is constructed, so a second instance
+    would persist its stale empty value over a 「稍后」 the user just chose
+    (launch pill → Later → manual check of the same release resurrected it).
+    """
+    notice = _notice(window)
+    start(window, runner, notice=notice)
     controller = getattr(window, "updates", None)
     if controller is not None:
-        sync_controller(window, controller)
+        sync_controller(window, controller, notice=notice)
