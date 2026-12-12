@@ -7,6 +7,8 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import script_leak
+
 
 def _content_hash(value: Any) -> str:
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -23,8 +25,8 @@ def _input_hash(overlay: Dict[str, Any]) -> str:
     })
 
 
-#: Quoted / backticked spans that carry examples, original spellings or
-#: metalinguistic citations.  Their content must stay readable after repair.
+#: Quoted / backticked spans that may carry examples, original spellings or
+#: metalinguistic citations.  Ordinary dialogue quotes are not protected.
 _QUOTE_PATTERNS = (
     re.compile(r"“([^”]+)”"),
     re.compile(r"「([^」]+)」"),
@@ -35,28 +37,171 @@ _QUOTE_PATTERNS = (
 )
 _INLINE_PLACEHOLDER_RE = re.compile(r"⟦/?\d+⟧")
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_CN_NUMERAL_RE = re.compile(r"[〇零一二两三四五六七八九十百千万亿]+")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’\-]{1,}")
-_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_PRESERVED_ID_RE = re.compile(
+    r"https?://\S+|www\.\S+|10\.\d{4,9}/\S+|"
+    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
+
+_EXAMPLE_CONTEXT = (
+    "word", "term", "spell", "case", "example", "sentence", "phrase",
+    "means", "called", "writing", "reads", "pronounced", "word",
+    "词", "单词", "拼写", "大小写", "例", "例句", "术语", "写作", "叫做",
+    "意思是", "短语", "句子", "引号", "读音", "发音",
+)
+_CN_DIGITS = {"〇": 0, "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000}
+_CN_BIG_UNITS = {"万": 10000, "亿": 100000000}
 
 
 def _normalised(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
 
 
-def _quoted_blocks(text: str) -> List[str]:
-    blocks: List[str] = []
+def _quote_key(text: Any) -> str:
+    """Whitespace-normalised but case-preserving: case distinctions matter."""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _quoted_blocks(text: str) -> List[Tuple[str, str, str, bool]]:
+    found: List[Tuple[str, str, str, bool]] = []
     for pattern in _QUOTE_PATTERNS:
-        blocks.extend(match.group(1) for match in pattern.finditer(text))
-    return [block for block in blocks if block.strip()]
+        for match in pattern.finditer(text or ""):
+            block = next((group for group in match.groups() if group), "")
+            if not block.strip():
+                continue
+            before = text[max(0, match.start() - 24):match.start()]
+            after = text[match.end():match.end() + 24]
+            found.append((block, before, after, match.group(0).startswith("`")))
+    return found
+
+
+def _primary_script(text: str) -> Optional[str]:
+    counts = script_leak.script_counts(text or "")
+    if not counts:
+        return None
+    return counts.most_common(1)[0][0]
+
+
+def _protected_quotes(text: str, target_lang: Any) -> List[str]:
+    """Only examples/metalinguistic quotations are protected, not dialogue."""
+    blocks = _quoted_blocks(text)
+    if not blocks:
+        return []
+    allowed = script_leak.allowed_scripts(str(target_lang or ""))         if target_lang else None
+    preferred = (allowed - {"latin"}) if allowed else set()
+    protected: List[str] = []
+    # Case-distinction pairs (Москва / москва) are one metalinguistic example.
+    by_fold: Dict[str, List[str]] = {}
+    for block, _before, _after, _backtick in blocks:
+        by_fold.setdefault(block.casefold(), []).append(block)
+    for variants in by_fold.values():
+        if len({_quote_key(value) for value in variants}) > 1:
+            protected.extend(variants)
+    for block, before, after, backtick in blocks:
+        if backtick:
+            protected.append(block)
+            continue
+        context = f"{before} {after}".casefold()
+        if any(marker in context for marker in _EXAMPLE_CONTEXT):
+            protected.append(block)
+            continue
+        block_script = _primary_script(block)
+        if preferred and block_script and block_script not in preferred:
+            # A Latin/Cyrillic quote inside a Chinese/Arabic target is an
+            # example or a preserved original, not ordinary dialogue.
+            protected.append(block)
+    # Stable order, de-duplicated.
+    return list(dict.fromkeys(protected))
 
 
 def _visible(text: str) -> str:
     return _INLINE_PLACEHOLDER_RE.sub(" ", text)
 
 
-def _target_is_cjk(target_lang: Any) -> bool:
-    text = str(target_lang or "").strip().casefold()
-    return any(marker in text for marker in ("zh", "中文", "ja", "日语", "日文"))
+def _parse_cn_number(text: str) -> Optional[int]:
+    total = 0
+    section = 0
+    number = 0
+    saw = False
+    for char in text:
+        if char in _CN_DIGITS:
+            number = _CN_DIGITS[char]
+            saw = True
+        elif char in _CN_UNITS:
+            unit = _CN_UNITS[char]
+            if number == 0:
+                number = 1
+            section += number * unit
+            number = 0
+            saw = True
+        elif char in _CN_BIG_UNITS:
+            section += number
+            total += (section or 1) * _CN_BIG_UNITS[char]
+            section = 0
+            number = 0
+            saw = True
+        else:
+            return None
+    return total + section + number if saw else None
+
+
+def _is_cjk_letter(char: str) -> bool:
+    return bool(char) and char.isalpha() and (
+        "\u3400" <= char <= "\u4dbf" or "\u4e00" <= char <= "\u9fff")
+
+
+def _number_values(text: str) -> Counter:
+    values: Counter = Counter()
+    text = text or ""
+    for match in _NUMBER_RE.finditer(text):
+        raw = match.group(0).replace(",", "").replace("，", "")
+        try:
+            number = float(raw)
+        except ValueError:
+            continue
+        values[format(number, ".10g")] += 1
+    for match in _CN_NUMERAL_RE.finditer(text):
+        before = text[match.start() - 1] if match.start() else ""
+        after = text[match.end()] if match.end() < len(text) else ""
+        # ``第一`` / ``三只`` are words, not a numeric quantity; only a
+        # standalone numeral participates in the value comparison.
+        if _is_cjk_letter(before) or _is_cjk_letter(after):
+            continue
+        parsed = _parse_cn_number(match.group(0))
+        if parsed is not None:
+            values[str(parsed)] += 1
+    return values
+
+
+def _cn_number(value: int) -> str:
+    """Small integer to a common Chinese numeral string (0..9999)."""
+    digits = "零一二三四五六七八九"
+    if value < 10:
+        return digits[value]
+    if value < 20:
+        return "十" + (digits[value % 10] if value % 10 else "")
+    if value < 100:
+        return digits[value // 10] + "十" + (
+            digits[value % 10] if value % 10 else "")
+    if value < 1000:
+        rest = value % 100
+        head = digits[value // 100] + "百"
+        if not rest:
+            return head
+        if rest < 10:
+            return head + "零" + digits[rest]
+        return head + _cn_number(rest)
+    if value < 10000:
+        rest = value % 1000
+        head = digits[value // 1000] + "千"
+        if not rest:
+            return head
+        if rest < 100:
+            return head + "零" + _cn_number(rest)
+        return head + _cn_number(rest)
+    return str(value)
 
 
 def _guard_result(accepted: bool, status: str, reason: str,
@@ -76,12 +221,12 @@ def repair_candidate_guard(
 ) -> Dict[str, Any]:
     """Decide whether a repair candidate may replace one formal target.
 
-    A repair may not delete quoted/backticked examples, inline placeholders,
-    numbers, or target-script text.  If it removes bare foreign tokens while the
-    formal target already carries target text, the editor cannot prove whether
-    those tokens are residue or an example: the candidate is returned as
-    ``needs_review`` and the formal target is kept.  A fully untranslated target
-    (no target script at all) can still be replaced.
+    Content preservation is checked by entity/example, not by a raw length
+    ratio: normal compression is allowed.  Numbers compare by value (``3`` ==
+    ``三`` == ``3.0``).  Quotes are protected only when they are examples or
+    metalinguistic citations.  Target-script checks use the target language's
+    writing system, so Latin targets accept normal edits while non-Latin targets
+    cannot be silently replaced with a different script.
     """
     formal = str(formal_target or "")
     candidate = str(candidate_target or "").strip()
@@ -97,11 +242,10 @@ def repair_candidate_guard(
         if candidate_incomplete and not formal_incomplete:
             return _guard_result(False, "rejected", "incomplete_translation")
 
-    candidate_norm = _normalised(candidate)
-    missing_quotes = [
-        block for block in _quoted_blocks(formal)
-        if _normalised(block) not in candidate_norm
-    ]
+    protected_quotes = _protected_quotes(formal, target_lang)
+    candidate_key = _quote_key(candidate)
+    missing_quotes = [block for block in protected_quotes
+                      if _quote_key(block) not in candidate_key]
     if missing_quotes:
         return _guard_result(
             False, "rejected", "quoted_span_removed",
@@ -114,39 +258,57 @@ def repair_candidate_guard(
             False, "rejected", "inline_placeholder_removed",
             {"missing_placeholders": sorted(formal_placeholders - candidate_placeholders)})
 
-    formal_numbers = Counter(_NUMBER_RE.findall(formal))
-    candidate_numbers = Counter(_NUMBER_RE.findall(candidate))
-    if formal_numbers - candidate_numbers:
-        return _guard_result(
-            False, "rejected", "number_removed",
-            {"missing_numbers": sorted(formal_numbers - candidate_numbers)})
+    formal_numbers = _number_values(formal)
+    candidate_numbers = _number_values(candidate)
+    missing_numbers = formal_numbers - candidate_numbers
+    if missing_numbers:
+        # Localisation may write an Arabic digit as a Chinese numeral.
+        still_missing = []
+        for value, count in missing_numbers.items():
+            try:
+                chinese = _cn_number(int(float(value)))
+            except (TypeError, ValueError):
+                chinese = ""
+            if not chinese or chinese not in candidate:
+                still_missing.append(value)
+        if still_missing:
+            return _guard_result(
+                False, "rejected", "number_removed",
+                {"missing_numbers": sorted(still_missing)})
 
-    formal_has_target = bool(_CJK_RE.search(formal))
-    candidate_has_target = bool(_CJK_RE.search(candidate))
-    if formal_has_target and not candidate_has_target:
-        return _guard_result(False, "rejected", "target_script_removed")
-    if not formal_has_target and candidate_has_target and _target_is_cjk(target_lang):
-        return _guard_result(True, "accepted", "")
-
-    formal_visible = _visible(formal)
-    candidate_visible = _visible(candidate)
-    formal_latin = Counter(_LATIN_WORD_RE.findall(formal_visible))
-    candidate_latin = Counter(_LATIN_WORD_RE.findall(candidate_visible))
-    missing_latin = formal_latin - candidate_latin
-    if missing_latin:
-        signals = {
-            "missing_tokens": sorted(missing_latin)[:8],
-            "finding_type": str((finding or {}).get("type") or ""),
-        }
+    formal_ids = Counter(_PRESERVED_ID_RE.findall(formal))
+    candidate_ids = Counter(_PRESERVED_ID_RE.findall(candidate))
+    if formal_ids - candidate_ids:
         return _guard_result(
-            False, "needs_review", "foreign_tokens_removed", signals)
+            False, "rejected", "preserved_token_removed",
+            {"missing_ids": sorted(formal_ids - candidate_ids)})
 
-    if len(formal_visible) >= 12 \
-            and len(candidate_visible) < len(formal_visible) * 0.70:
-        return _guard_result(
-            False, "rejected", "candidate_shorter",
-            {"formal_chars": len(formal_visible),
-             "candidate_chars": len(candidate_visible)})
+    allowed = script_leak.allowed_scripts(str(target_lang or ""))         if target_lang else None
+    if allowed is not None:
+        preferred = allowed - {"latin"}
+        if preferred:
+            formal_counts = script_leak.script_counts(formal)
+            candidate_counts = script_leak.script_counts(candidate)
+            formal_target = any(formal_counts.get(script) for script in preferred)
+            candidate_target = any(candidate_counts.get(script) for script in preferred)
+            if formal_target and not candidate_target:
+                return _guard_result(False, "rejected", "target_script_removed")
+            if not formal_target and candidate_target:
+                return _guard_result(True, "accepted", "")
+            if formal_target and candidate_target:
+                leaked = script_leak.leaked_scripts(source, candidate, target_lang)
+                if leaked:
+                    return _guard_result(
+                        False, "rejected", "source_script_residue",
+                        {"leaked_scripts": dict(leaked)})
+                formal_latin = Counter(_LATIN_WORD_RE.findall(_visible(formal)))
+                candidate_latin = Counter(_LATIN_WORD_RE.findall(_visible(candidate)))
+                missing_latin = formal_latin - candidate_latin
+                if missing_latin:
+                    return _guard_result(
+                        False, "needs_review", "foreign_tokens_removed",
+                        {"missing_tokens": sorted(missing_latin)[:8],
+                         "finding_type": str((finding or {}).get("type") or "")})
 
     return _guard_result(True, "accepted", "")
 
@@ -262,6 +424,19 @@ def create_overlay(
         for item, segment_id in zip(finding_records, segment_ids):
             item["segment_id"] = segment_id
             item.pop("segment_index", None)
+    decisions = [dict(item) for item in repair_decisions or ()]
+    if repair_decisions is None and sources \
+            and len(sources) == len(formal) == len(shadow):
+        for index, (source, old, new) in enumerate(zip(sources, formal, shadow)):
+            result = repair_candidate_guard(source, old, new)
+            if result["accepted"]:
+                continue
+            shadow[index] = old
+            decisions.append({
+                "segment_index": index, "status": result["status"],
+                "reason": result["reason"], **(
+                    {"candidate": new} if result["status"] == "needs_review" else {}),
+            })
     return {
         "source": source,
         "status": "pending",
@@ -277,7 +452,7 @@ def create_overlay(
             "finding_segment_ids": segment_ids,
         }),
         "candidate_hash": _content_hash(shadow),
-        "repair_decisions": [dict(item) for item in repair_decisions or ()],
+        "repair_decisions": decisions,
     }
 
 

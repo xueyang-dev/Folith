@@ -80,6 +80,7 @@ def test_ambiguous_bare_foreign_word_removal_becomes_needs_review():
         formal,
         candidate,
         finding=_ALERT,
+        target_lang="简体中文",
     )
     assert decision["accepted"] is False
     assert decision["status"] == "needs_review"
@@ -128,7 +129,7 @@ def test_guard_keeps_candidate_for_pending_review():
     pairs = _pairs(formal)
     shadow, decisions = repair.apply_repair_candidates(
         [formal], [candidate], [0], pairs,
-        findings=[_ALERT], sources=["source"],
+        findings=[_ALERT], sources=["source"], target_lang="简体中文",
     )
     assert shadow == [formal]
     assert decisions[0]["status"] == "needs_review"
@@ -170,3 +171,134 @@ def test_core_repair_keeps_example_and_unalerted_segment(tmp_path, monkeypatch):
     assert decisions[0]["candidate"] == "她写了 这句话说明冠词。"
     assert decisions[1]["status"] == "rejected"
     assert decisions[1]["reason"] == "not_alerted"
+
+
+def test_latin_target_normal_edit_is_accepted():
+    decision = repair.repair_candidate_guard(
+        "The committee approved the plan.",
+        "The committee approved the plan.",
+        "The committee accepted the plan.",
+        finding=_ALERT, target_lang="English")
+    assert decision["accepted"] is True
+    german = repair.repair_candidate_guard(
+        "Der Ausschuss genehmigte den Plan.",
+        "Der Ausschuss genehmigte den Plan.",
+        "Der Ausschuss akzeptierte den Plan.",
+        finding=_ALERT, target_lang="Deutsch")
+    assert german["accepted"] is True
+
+
+def test_ordinary_dialogue_quote_may_be_rephrased():
+    english = repair.repair_candidate_guard(
+        "He said “I will return.”", "He said “I will return.”",
+        "He said he would return.", finding=_ALERT, target_lang="English")
+    assert english["accepted"] is True
+    chinese = repair.repair_candidate_guard(
+        "他说：“我马上回来。”", "他说：“我马上回来。”",
+        "他说他马上回来。", finding=_ALERT, target_lang="简体中文")
+    assert chinese["accepted"] is True
+
+
+def test_non_latin_case_example_is_case_sensitive():
+    formal = "注意 “Москва” 与 “москва” 的大小写区别。"
+    candidate = "注意 “москва” 与 “москва” 的大小写区别。"
+    decision = repair.repair_candidate_guard(
+        formal, formal, candidate, finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is False
+    assert decision["reason"] == "quoted_span_removed"
+
+
+def test_non_latin_target_cannot_be_replaced_by_english():
+    candidate = "The committee approved the proposal after a long debate."
+    formals = {
+        "العربية": "اعتمدت اللجنة الاقتراح بعد نقاش طويل.",
+        "Русский": "Комитет одобрил предложение после долгого обсуждения.",
+        "한국어": "위원회는 오랜 논의 끝에 그 제안을 승인했다.",
+        "日本語": "委員会は長い議論の末にその提案を承認した。",
+        "简体中文": "委员会经过长时间讨论后批准了该提案。",
+    }
+    for lang, formal in formals.items():
+        decision = repair.repair_candidate_guard(
+            "The committee approved the proposal.",
+            formal, candidate, finding=_ALERT, target_lang=lang)
+        assert decision["accepted"] is False, lang
+        assert decision["reason"] == "target_script_removed", lang
+
+
+def test_translation_into_each_target_script_is_accepted():
+    formal = "The committee approved the proposal."
+    candidates = {
+        "简体中文": "委员会批准了该提案。",
+        "日本語": "委員会はその提案を承認した。",
+        "한국어": "위원회는 그 제안을 승인했다.",
+        "Deutsch": "Der Ausschuss genehmigte den Vorschlag.",
+        "Русский": "Комитет одобрил предложение.",
+        "العربية": "وافقت اللجنة على الاقتراح.",
+    }
+    for lang, candidate in candidates.items():
+        decision = repair.repair_candidate_guard(
+            formal, formal, candidate, finding=_ALERT, target_lang=lang)
+        assert decision["accepted"] is True, (lang, decision)
+
+
+def test_number_localisation_is_compared_by_value():
+    formal = "The committee has 3 proposals."
+    for candidate in ("委员会有 3 个提案。", "委员会有三个提案。",
+                      "委员会有 3.0 个提案。"):
+        decision = repair.repair_candidate_guard(
+            formal, formal, candidate, finding=_ALERT, target_lang="简体中文")
+        assert decision["accepted"] is True, (candidate, decision)
+    wrong = repair.repair_candidate_guard(
+        formal, formal, "委员会有 4 个提案。",
+        finding=_ALERT, target_lang="简体中文")
+    assert wrong["accepted"] is False
+    assert wrong["reason"] == "number_removed"
+
+
+def test_normal_compression_without_entity_loss_is_accepted():
+    formal = ("委员会在本次会议上详细讨论了该提案的预算、时间表和实施安排，"
+              "并在充分交换意见之后批准了该提案。")
+    candidate = "委员会讨论后批准了该提案。"
+    decision = repair.repair_candidate_guard(
+        "The committee discussed and approved the proposal.",
+        formal, candidate, finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is True
+
+
+def test_english_target_core_repair_end_to_end(tmp_path, monkeypatch):
+    def fake_llm(provider, key, model, system, user, temperature=0.1, **kwargs):
+        if "问题清单" in user:
+            return json.dumps(["The committee accepted the proposal."],
+                              ensure_ascii=False)
+        return json.dumps(["The committee accepted the plan."],
+                          ensure_ascii=False)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", fake_llm)
+    monkeypatch.setattr(core, "reset_tm_dir_cache", lambda: None)
+    glossary = [{"source": "proposal", "target": "proposal",
+                 "preferred": "proposal", "behavior": "translate",
+                 "status": "locked"}]
+    state = core.new_job_state("repair-en.docx")
+    state["paras"] = ["The committee accepted the proposal."]
+    state["target_lang"] = "English"
+    core.save_job_state("repair-en", state)
+    result = core.translate_stage(
+        state, "repair-en", glossary, "DeepSeek", "k", "m", "English", "",
+        enable_review=False, use_tm=False, batch_size=1,
+        translation_concurrency=1, knowledge_feedback=False,
+        use_translation_cache=False)
+    assert result["pairs"][0]["target"] == "The committee accepted the proposal."
+    overlays = result.get("repair_overlays") or []
+    assert overlays
+    assert overlays[0]["repair_decisions"][0]["status"] == "accepted"
+
+
+def test_review_suggestion_overlay_reuses_the_same_guard():
+    formal = "她解释说，例句 “a happiness blooms.” 里的 a 表示一种状态。"
+    candidate = "她解释说，例句里的 a 表示一种状态。"
+    overlay = repair.create_overlay(
+        [formal], [candidate], [_ALERT], "review_suggested",
+        sources=["She explained the example “a happiness blooms.”"])
+    assert overlay["shadow_targets"] == [formal]
+    assert overlay["repair_decisions"][0]["reason"] == "quoted_span_removed"
