@@ -41,6 +41,7 @@ _QUOTE = re.compile(r"“([^”]+)”|「([^」]+)」|『([^』]+)』|"
 _PRESERVED_FRAGMENT = re.compile(
     r"⟦/?\d+⟧|https?://\S+|www\.\S+|"
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
+_LATIN_SPAN = re.compile(r"[A-Za-z][A-Za-z0-9'’\-_]*(?:\s+[A-Za-z][A-Za-z0-9'’\-_]*)*")
 
 _SECTION_WORDS = frozenset({
     "chapter", "section", "part", "introduction", "conclusion", "appendix",
@@ -143,6 +144,37 @@ def _line_has_text(line: str) -> bool:
     return True
 
 
+def _looks_like_preserved_span(span: str) -> bool:
+    if _looks_like_code(span) or _looks_like_proper_noun(span):
+        return True
+    words = _WORD.findall(span)
+    if not words or len(words) > 6 or span.rstrip().endswith((".", "!", "?", "。", "！", "？")):
+        return False
+    # Model names / product names: OpenAI GPT-4o mini, iPhone, NASA.
+    return any(
+        any(char.isdigit() for char in word)
+        or (not word.isupper() and any(char.isupper() for char in word[1:]))
+        for word in words
+    )
+
+
+def _strip_inline_preserved_spans(source: str, target: str) -> str:
+    """Remove inline proper-name/model/code spans that are kept from the source."""
+    source_folded = _normal(source).casefold()
+    residual = target
+    for match in list(_LATIN_SPAN.finditer(residual)):
+        span = match.group(0)
+        words = re.findall(r"[A-Za-z0-9'’\-_]+", span)
+        if not words:
+            continue
+        if not all(word.casefold() in source_folded for word in words):
+            continue
+        if not _looks_like_preserved_span(span):
+            continue
+        residual = residual.replace(span, " ", 1)
+    return residual
+
+
 def _ratio_finding(source: str, target: str, target_lang: str,
                    glossary: Iterable[Any],
                    exempt_lines: Sequence[str] = ()) -> Optional[str]:
@@ -163,6 +195,7 @@ def _ratio_finding(source: str, target: str, target_lang: str,
             flags=re.IGNORECASE)
     for block in _quoted_blocks(residual):
         residual = residual.replace(block, " ")
+    residual = _strip_inline_preserved_spans(source, residual)
     target_counts = script_leak.script_counts(residual)
     total = sum(target_counts.values())
     if total < MIN_RATIO_LETTERS:

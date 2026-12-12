@@ -206,3 +206,31 @@ def test_same_line_only_one_actionable_finding():
                   and item.get("category") in {
                       "translation_completion", "source_language_residue"}]
     assert len(actionable) == 1
+
+
+def test_inline_proper_name_and_model_names_do_not_trigger_ratio():
+    cases = (
+        ("The European Space Agency met today.",
+         "European Space Agency 今天开会。"),
+        ("The OpenAI GPT-4o mini model was released today.",
+         "OpenAI GPT-4o mini 模型今天发布了。"),
+        ("The function calls calculate_total_value now.",
+         "函数现在调用 calculate_total_value。"),
+    )
+    for source, target in cases:
+        assert _partial(_find(source, target)) == [], (source, target)
+
+
+def test_inline_proper_names_do_not_hide_a_real_untranslated_clause():
+    source = ("The European Space Agency met today.\n"
+              "The second line stays in English.")
+    target = "European Space Agency 今天开会。\nThe second line stays in English."
+    findings = _partial(_find(source, target))
+    assert findings
+    assert "The second line stays in English." in findings[0]["detected_text"]
+
+
+def test_source_counts_below_minimum_line_letters_is_not_ratio_flagged():
+    source = "abc"
+    target = "中文 xxxxxxxxxxxxxxxxxxxx"
+    assert _find(source, target) == []
