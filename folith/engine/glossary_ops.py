@@ -841,9 +841,11 @@ def set_entity_translation(job_id, source_form, target, *, entity_type="other_pr
 
 
 def entity_consistency_queue(state):
+    from folith import consistency
     return _entity_registry.EntityRegistry(
         state.get("entity_registry") or []).consistency_findings(
-            state.get("pairs") or [], state.get("concept_decisions"))
+            state.get("pairs") or [], state.get("concept_decisions"),
+            known_forms=consistency.collect_known_forms(state))
 
 
 def preview_entity_repair(state, source_form, target):

@@ -357,10 +357,12 @@ class EntityRegistry:
         ))
         return selected[: max(0, int(limit or 0))]
 
-    def consistency_findings(self, pairs=None, concept_decisions=None) -> List[Dict[str, Any]]:
+    def consistency_findings(self, pairs=None, concept_decisions=None,
+                             known_forms=()) -> List[Dict[str, Any]]:
         if pairs is not None:
             from .consistency import findings
-            return findings(self.records, pairs, concept_decisions)
+            return findings(self.records, pairs, concept_decisions,
+                            known_forms=known_forms)
         """Report repeated entity forms as actionable, never as silent data."""
         findings = []
         for record in self.records:

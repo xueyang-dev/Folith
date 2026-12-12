@@ -86,6 +86,39 @@ def normalize(raw, *, defer_legacy: bool = False) -> list[dict]:
     return output
 
 
+def _entity_variants(record) -> list[str]:
+    """Known spelling variants of the entity itself (preferred + observations)."""
+    values = []
+    for value in [record.get("preferred_target")] + [
+            item.get("target") for item in record.get("observations") or []
+            if isinstance(item, dict)]:
+        text = _clean(value)
+        if text and text not in values:
+            values.append(text)
+    return values
+
+
+def _trusted_protected_form(segment: int, form: str, record, pairs) -> bool:
+    """A new ``forms`` value is trusted only when it is a longer protected form.
+
+    R6-6 wrote legacy bare variants as unmarked ``forms``.  A form is a real
+    protected form only when it is longer than one of the entity's preferred /
+    observed variants and the current segment target actually contains it.
+    """
+    if segment is None or not isinstance(pairs, (list, tuple)):
+        return False
+    if not 0 <= segment < len(pairs):
+        return False
+    target = str((pairs[segment] or {}).get("target") or "")
+    text = _clean(form)
+    if not text or not target or not _contains(target, text):
+        return False
+    for variant in _entity_variants(record):
+        if len(text) > len(variant) and variant.casefold() in text.casefold():
+            return True
+    return False
+
+
 def _upgrade_legacy(segment: int, variants, pairs, known_forms) -> list[str]:
     """Upgrade old bare variants only when the current target proves a longer form."""
     if segment is None or not isinstance(pairs, (list, tuple)):
@@ -124,11 +157,21 @@ def exception_index(record, *, pairs=None, known_forms=()) -> dict[int, set[str]
     for item in normalize(record.get("segment_exceptions"), defer_legacy=True):
         segment = item["segment_id"]
         forms = list(item.get("forms") or [])
-        if item.get("legacy"):
-            forms = _upgrade_legacy(segment, forms, pairs, known_forms)
-        if not forms:
+        trusted = []
+        bare = []
+        for form in forms:
+            if _trusted_protected_form(segment, form, record, pairs):
+                if form not in trusted:
+                    trusted.append(form)
+            else:
+                bare.append(form)
+        if bare:
+            for form in _upgrade_legacy(segment, bare, pairs, known_forms):
+                if form not in trusted:
+                    trusted.append(form)
+        if not trusted:
             continue
-        output[segment] = {value.casefold() for value in forms}
+        output[segment] = {value.casefold() for value in trusted}
     return output
 
 
@@ -154,7 +197,9 @@ def clear_segments(state, indexes=None) -> bool:
     for record in records:
         if not isinstance(record, dict):
             continue
-        current = normalize(record.get("segment_exceptions"))
+        # Keep legacy rows while clearing: they are only unsafe when *used* as
+        # an excuse, and a clear of another segment must not silently drop them.
+        current = normalize(record.get("segment_exceptions"), defer_legacy=True)
         if wanted is None:
             kept = []
         elif not current:

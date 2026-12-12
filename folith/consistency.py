@@ -241,7 +241,7 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     return rows
 
 
-def findings(records, pairs, concept_decisions=None):
+def findings(records, pairs, concept_decisions=None, known_forms=()):
     """产出 entity_conflict。
 
     ``concept_decisions``（issue #96）可选：记录所属概念已有决策时（按
@@ -259,7 +259,7 @@ def findings(records, pairs, concept_decisions=None):
             keys = [_tv.casefold_key(record.get('source_form'))]
             keys += [_tv.casefold_key(alias) for alias in record.get('aliases') or []]
             return _cc.decision_for_keys(concept_decisions, keys)
-    known_forms = []
+    known_forms = list(known_forms or ())
     for candidate in records:
         for value in [candidate.get('preferred_target')] + [
                 item.get('target') for item in candidate.get('observations') or []]:

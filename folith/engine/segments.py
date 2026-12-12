@@ -20,8 +20,9 @@ from folith.storage.atomic_file import replace_file
 def _clear_entity_exceptions_after_edit(state, indexes, actor):
     """Entity exceptions are positional; a text/structure edit invalidates them."""
     from folith import entity_exceptions
-    if not entity_exceptions.clear_segments(state, indexes):
-        return
+    entity_exceptions.clear_segments(state, indexes)
+    # Even when there was no stored exception, an edit can reopen a resolved
+    # card (the live queue is the authority); always refresh.
     from folith.engine.glossary_ops import refresh_entity_consistency
     refresh_entity_consistency(state, actor=actor)
 

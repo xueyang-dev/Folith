@@ -336,3 +336,120 @@ def test_legacy_variant_upgrades_when_target_proves_the_long_form(outputs):
     live = core.entity_consistency_queue(state)
     assert [row["index"] for row in live[0]["occurrences"]
             if "皇冠" in row["variants"]] == [0]
+
+
+def test_clear_segments_keeps_unrequested_legacy_rows(outputs):
+    from folith import entity_exceptions
+
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["segment_exceptions"] = [
+        {"segment_id": 0, "forms": ["皇冠标识"]},
+        {"segment_id": 1, "variants": ["皇冠"]},
+    ]
+    assert entity_exceptions.clear_segments(state, {0}) is True
+    assert record["segment_exceptions"] == [
+        {"segment_id": 1, "forms": ["皇冠"], "legacy": True}]
+
+
+def test_legacy_exception_is_cleared_and_card_reopens_on_restore(outputs):
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    record["segment_exceptions"] = [{"segment_id": 0, "variants": ["皇冠"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠是注册商标。"
+    state["pairs"][0]["human_edited"] = True
+    state["pairs"][0]["_translation_edit_restore"] = {
+        "target": "皇冠出版社和皇冠是注册商标。"}
+    state["findings"] = [{
+        "type": "entity_conflict", "severity": "actionable",
+        "category": "terminology_consistency", "source": "Crown",
+        "reason": "old resolved card", "preferred_target": "皇冠",
+        "observed_targets": ["皇冠"], "occurrences": [],
+        "segment_indexes": [], "segment_index": 0, "segment_id": 0,
+        "resolved": True,
+    }]
+    job_id = _save(state)
+    restored = core.restore_translation_edit(job_id, 0)
+    rec = next(item for item in restored["entity_registry"]
+               if item["source_form"] == "Crown")
+    assert rec["segment_exceptions"] == []
+    live = core.entity_consistency_queue(restored)
+    assert [item["source"] for item in live] == ["Crown"]
+    stored = next(finding for finding in restored["findings"]
+                  if finding.get("type") == "entity_conflict")
+    assert not stored.get("resolved")
+
+
+def test_edit_hook_refreshes_even_without_a_stored_exception(outputs):
+    from folith.engine import segments as segment_engine
+
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠是注册商标。"
+    state["findings"] = [{
+        "type": "entity_conflict", "severity": "actionable",
+        "category": "terminology_consistency", "source": "Crown",
+        "reason": "old resolved card", "preferred_target": "皇冠",
+        "observed_targets": ["皇冠"], "occurrences": [],
+        "segment_indexes": [], "segment_index": 0, "segment_id": 0,
+        "resolved": True,
+    }]
+    segment_engine._clear_entity_exceptions_after_edit(state, {0}, "user")
+    stored = next(finding for finding in state["findings"]
+                  if finding.get("type") == "entity_conflict")
+    assert not stored.get("resolved")
+
+
+def test_r6_6_bare_forms_do_not_suppress_a_new_bare_variant(outputs):
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    # R6-6 saved the old bare variant as unmarked forms.
+    record["segment_exceptions"] = [{"segment_id": 0, "forms": ["皇冠"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠是注册商标。"
+    state["findings"] = []
+    job_id = _save(state)
+    live = core.entity_consistency_queue(core.load_job_state(job_id))
+    assert [item["source"] for item in live] == ["Crown"]
+    assert [row["index"] for row in live[0]["occurrences"]
+            if "皇冠" in row["variants"]] == [0]
+
+
+def test_r6_6_long_forms_are_still_trusted(outputs):
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    record["segment_exceptions"] = [{"segment_id": 0, "forms": ["皇冠标识"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠标识是注册商标。"
+    state["findings"] = []
+    job_id = _save(state)
+    assert core.entity_consistency_queue(core.load_job_state(job_id)) == []
+
+
+def test_glossary_only_long_form_upgrades_legacy_bare_variant(outputs):
+    state = _crown_state()
+    record = next(item for item in state["entity_registry"]
+                  if item["source_form"] == "Crown")
+    record["status"] = "locked"
+    record["preferred_target"] = "皇冠出版社"
+    record["segment_exceptions"] = [{"segment_id": 0, "variants": ["皇冠"]}]
+    state["pairs"][0]["target"] = "皇冠出版社和皇冠标识是注册商标。"
+    state["glossary"] = [{
+        "source": "Crown colophon", "target": "皇冠标识",
+        "preferred": "皇冠标识", "status": "locked",
+        "behavior": "translate",
+    }]
+    state["findings"] = []
+    job_id = _save(state)
+    assert core.entity_consistency_queue(core.load_job_state(job_id)) == []
