@@ -39,6 +39,7 @@ from . import style as style_module
 from .followup_panel import IssueCard
 from .name_conflict import NameConflictWidget
 from .style import Card
+from folith import segment_risk as _segment_risk
 
 #: 左栏分组（xueyang-dev/Folith#102）：必须处理展开，其余默认收起。
 #: #289 新增「自动处理（审计）」组：只在 QA triage 开关打开且有项时出现，
@@ -212,6 +213,50 @@ def _coverage_texts(view: dict) -> tuple[str, str]:
     return label, detail
 
 
+def _risk_reason_line(reason: dict) -> str:
+    """Localized "signal (weight)" line from the stable risk code."""
+    code = str(reason.get("code") or "")
+    label = i18n.tr(_segment_risk.signal_label(code))
+    try:
+        weight = float(reason.get("weight") or 0.0)
+    except (TypeError, ValueError):
+        weight = 0.0
+    return i18n.tr("「{v0}」触发审校风险（权重 {v1}）",
+                   v0=label, v1=f"{weight:.2f}")
+
+
+def _risk_summary_text(view: dict) -> str:
+    """Top-N risk lines for the review page header; empty without a signal."""
+    flagged = list((view.get("segment_risk") or {}).get("flagged") or [])
+    if not flagged:
+        return ""
+    lines = [i18n.tr("审校风险提示：{v0} 段带有风险信号", v0=len(flagged))]
+    for item in flagged[:3]:
+        number = int(item.get("segment_index") or 0) + 1
+        reasons = _list_separator().join(
+            _risk_reason_line(reason)
+            for reason in list(item.get("reasons") or [])[:3])
+        lines.append(f"{i18n.tr('第 {v0} 段', v0=number)} · {reasons}")
+    if len(flagged) > 3:
+        lines.append(i18n.tr("另有 {v0} 段", v0=len(flagged) - 3))
+    return "\n".join(lines)
+
+
+def _risk_tooltip(view: dict) -> str:
+    flagged = list((view.get("segment_risk") or {}).get("flagged") or [])
+    if not flagged:
+        return ""
+    lines = []
+    for item in flagged[:20]:
+        number = int(item.get("segment_index") or 0) + 1
+        reasons = _list_separator().join(
+            _risk_reason_line(reason) for reason in item.get("reasons") or [])
+        lines.append(f"{i18n.tr('第 {v0} 段', v0=number)} · {reasons}")
+    if len(flagged) > 20:
+        lines.append(i18n.tr("另有 {v0} 段", v0=len(flagged) - 20))
+    return "\n".join(lines)
+
+
 def _localized_finding_copy(item: dict, key: str) -> str:
     """发现项里的一行文案，按当前界面语言取词。
 
@@ -379,6 +424,11 @@ class ReviewPanel(QWidget):
         self.detail = QLabel("")
         self.detail.setWordWrap(True)
         self.detail.setProperty("role", "muted")
+        self.risk_hint = QLabel("")
+        self.risk_hint.setObjectName("reviewRiskHint")
+        self.risk_hint.setWordWrap(True)
+        self.risk_hint.setProperty("role", "muted")
+        self.risk_hint.setVisible(False)
         self.review_all_button = button(i18n.tr('审校全部段落'), "shield-check")
         self.review_all_button.clicked.connect(self.reviewAllRequested.emit)
         self.concept_button = button(i18n.tr('概念决策'), "list")
@@ -432,6 +482,7 @@ class ReviewPanel(QWidget):
         controls_row.addLayout(text_column, 1)
         text_column.addWidget(self.headline)
         text_column.addWidget(self.detail)
+        text_column.addWidget(self.risk_hint)
         # 顶栏那排按钮改成可折行的 FlowRow：四颗按钮在长语言里横排会把这页的
         # 最小宽度撑到 1000+，窗口因此拒绝缩到 980 逻辑 px（S3-04）。折行后
         # 最小宽度只取决于最宽的那一颗，按钮文字仍然完整。
@@ -918,6 +969,11 @@ class ReviewPanel(QWidget):
         # 显示前过一遍 tr_dynamic，外语界面才不会露中文。
         self.headline.setText(i18n.tr_dynamic(headline))
         self.detail.setText(detail)
+        risk_text = _risk_summary_text(self._view)
+        self.risk_hint.setText(risk_text)
+        self.risk_hint.setToolTip(_risk_tooltip(self._view))
+        self.risk_hint.setAccessibleName(risk_text)
+        self.risk_hint.setVisible(bool(risk_text))
         counts = self._group_counts()
         self._sync_overview(counts)
         self._sync_filter_chips(counts)
@@ -1806,6 +1862,15 @@ class ReviewPanel(QWidget):
                 problem_parts.append(
                     f'<p style="font-size:12px;color:{muted};line-height:140%">'
                     f"<b>{_escape(i18n.tr(label))}{sep}</b>{_escape(value)}</p>")
+        item_risk = item.get("risk") or {}
+        risk_reasons = list(item_risk.get("reasons") or [])
+        if risk_reasons:
+            muted = style_module.html_color("text-secondary", over="bg-surface")
+            reason_lines = "<br/>".join(
+                _escape(_risk_reason_line(reason)) for reason in risk_reasons)
+            problem_parts.append(
+                f'<p style="font-size:12px;color:{muted};line-height:140%">'
+                f"<b>{_escape(i18n.tr('风险原因'))}{sep}</b>{reason_lines}</p>")
         # Keep the concise finding first, then prioritize bilingual reading;
         # the complete explanation remains available below it in the same view.
         summary = problem_parts[:1]
