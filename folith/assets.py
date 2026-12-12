@@ -253,6 +253,33 @@ def validate_jsonl(text: str, expected_lines: Optional[int] = None) -> List[str]
 
 # ---------------- delivery_manifest.json ----------------
 
+def _original_layout_manifest(summary, skipped_assets) -> Optional[Dict[str, Any]]:
+    """Delivery-facing status of the original-layout PDF (#884).
+
+    ``original_layout`` is ``None`` when the format was not requested.  A
+    skipped render reports ``status=skipped``; a successful render carries the
+    renderer's placed/unresolved counts so the manifest states how complete the
+    in-place translation really is.
+    """
+    if isinstance(summary, dict):
+        return {
+            "status": str(summary.get("status") or ""),
+            "deliverable": bool(summary.get("deliverable")),
+            "placed": int(summary.get("placed") or 0),
+            "slots": int(summary.get("slots") or 0),
+            "unresolved_items": int(summary.get("unresolved_items") or 0),
+            "unfinished": int(summary.get("unfinished") or 0),
+            "reason": str(summary.get("reason") or ""),
+        }
+    reason = (skipped_assets or {}).get("original_layout.pdf")
+    if not reason:
+        return None
+    return {
+        "status": "skipped", "deliverable": False, "placed": 0, "slots": 0,
+        "unresolved_items": 0, "unfinished": 0, "reason": str(reason),
+    }
+
+
 def build_delivery_manifest(
     state: Dict[str, Any],
     job_id: str,
@@ -265,6 +292,7 @@ def build_delivery_manifest(
     reviewer_config: Optional[Dict[str, Any]] = None,
     skipped_assets: Optional[Dict[str, str]] = None,
     renderer_notes: Optional[List[str]] = None,
+    original_layout: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """生成交付清单（统计与任务状态一致）。"""
     from .translation_evidence import translation_review_readiness
@@ -287,7 +315,7 @@ def build_delivery_manifest(
         reviewer_config or state.get("reviewer_config") or {
             "provider": provider, "model": model,
         })
-    return {
+    manifest = {
         "source_filename": source_filename or state.get("filename", ""),
         "source_hash": _source_hash(state),
         "job_id": job_id,
@@ -352,6 +380,10 @@ def build_delivery_manifest(
         "renderer_notes": [str(note) for note in (renderer_notes or [])],
         "created_at": _now_iso(),
     }
+    original = _original_layout_manifest(original_layout, skipped_assets)
+    if original is not None:
+        manifest["original_layout"] = original
+    return manifest
 
 
 def validate_manifest(manifest: Dict[str, Any], state: Dict[str, Any]) -> List[str]:
