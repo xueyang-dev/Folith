@@ -2658,8 +2658,7 @@ def extraction_report_view(state: dict) -> dict:
         "warnings": [str(item) for item in report.get("warnings") or [] if str(item).strip()
                      and not _UNDERSTANDING_WARNING.search(str(item))
                      and not _PROFILE_WARNING.search(str(item))],
-        "verbatim_blocks": [dict(item) for item in report.get("verbatim_blocks") or []
-                            if isinstance(item, dict)],
+        "verbatim_blocks": [dict(item) for item in report.get("verbatim_blocks") or [] if isinstance(item, dict)],
         "notes": [str(item) for item in report.get("notes") or [] if str(item).strip()],
     }
 
