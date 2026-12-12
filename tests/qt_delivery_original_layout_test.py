@@ -6,7 +6,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from folith.qt import delivery_panel, i18n  # noqa: E402
 
@@ -20,8 +20,12 @@ def _manifest(status: str, *, placed: int = 0, slots: int = 0,
         "created_at": "2026-12-12T00:00:00+00:00",
         "snapshot_version": 3,
         "assets": assets,
-        "renderer_notes": ([] if status == "complete"
-                           else ["原排版 PDF：写入 0 段；未定位 2 段。"]),
+        "renderer_notes": (
+            [] if status == "complete" else
+            ["原排版 PDF：写入 {v0}/{v1} 段；未定位 {v2} 段。".format(
+                v0=placed, v1=slots, v2=unresolved)]
+            if status == "partial" else
+            ["原排版 PDF：写入 0 段；未定位 2 段。"]),
         "original_layout": {
             "status": status, "placed": placed, "slots": slots,
             "unresolved_items": unresolved, "unfinished": 0,
@@ -125,6 +129,7 @@ def test_delivery_notice_is_localized_in_english():
             panel.set_model(model)
             app.processEvents()
             assert "Original-layout PDF" in panel.original_layout_notice.text()
+            assert "原排版" not in panel.original_layout_notice.text()
         finally:
             panel.close()
     finally:
@@ -266,3 +271,90 @@ def test_old_snapshot_without_delivery_fields_is_safe(tmp_path):
     assert model.original_layout_status == ""
     assert model.original_layout_note == ""
     assert model.renderer_notes == ()
+
+
+def test_structured_renderer_notes_are_localized_in_english_and_german():
+    app = QApplication.instance() or QApplication([])
+    notes = [
+        {"code": "original_layout.empty", "params": {"unresolved": 2}},
+        {"code": "original_layout.missing_glyphs", "params": {"count": 1}},
+        {"code": "original_format_docx.preserved",
+         "params": {"count": 2, "kind": "textbox"}},
+    ]
+    try:
+        for language in ("en", "de"):
+            i18n.set_language(language)
+            manifest = _manifest("empty", unresolved=2, with_asset=False)
+            manifest["renderer_notes"] = notes
+            model = delivery_panel.build_model(manifest)
+            panel = _panel(app)
+            try:
+                panel.set_model(model)
+                app.processEvents()
+                texts = [panel.original_layout_notice.text()]
+                texts.extend(widget.text() for widget in panel.findChildren(QLabel)
+                             if widget.isVisibleTo(panel))
+                texts.extend(widget.text() for widget in panel.findChildren(QPushButton)
+                             if widget.isVisibleTo(panel) and widget.text())
+                text = "\n".join(texts)
+                assert text.strip(), language
+                assert not any("\u4e00" <= char <= "\u9fff" for char in text), (
+                    language, text)
+                assert not any("\u4e00" <= char <= "\u9fff"
+                               for note in model.renderer_notes for char in note), (
+                    language, model.renderer_notes)
+            finally:
+                panel.close()
+    finally:
+        i18n.set_language("zh-CN")
+
+
+def test_legacy_known_note_is_localized_and_unknown_text_stays_raw():
+    QApplication.instance() or QApplication([])
+    try:
+        i18n.set_language("en")
+        manifest = _manifest("empty", unresolved=2, with_asset=False)
+        manifest["renderer_notes"] = [
+            "原排版 PDF：写入 0 段；未定位 2 段；缺字形 1 处。",
+            "custom old note",
+        ]
+        model = delivery_panel.build_model(manifest)
+        assert any("Original-layout PDF" in note
+                   for note in model.renderer_notes)
+        assert any("missing glyphs" in note for note in model.renderer_notes)
+        assert "custom old note" in model.renderer_notes
+        assert not any("原排版" in note for note in model.renderer_notes)
+    finally:
+        i18n.set_language("zh-CN")
+
+
+def test_structured_notes_survive_a_real_snapshot_and_render_in_english(tmp_path):
+    latest = _snapshot_from_delivery_manifest(tmp_path, {
+        "assets": [{"name": "translation.pdf", "size": 1, "sha256": "a"}],
+        "created_at": "2026-12-12T00:00:00+00:00",
+        "renderer_notes": [
+            {"code": "original_layout.empty", "params": {"unresolved": 2}},
+            {"code": "original_layout.missing_glyphs", "params": {"count": 1}},
+        ],
+        "original_layout": {
+            "status": "empty", "deliverable": False, "placed": 0, "slots": 0,
+            "unresolved_items": 2, "unfinished": 0},
+    })
+    assert latest["renderer_notes"][0]["code"] == "original_layout.empty"
+    app = QApplication.instance() or QApplication([])
+    try:
+        i18n.set_language("en")
+        model = delivery_panel.build_model(latest)
+        assert any("Original-layout PDF" in note for note in model.renderer_notes)
+        assert any("missing glyphs" in note for note in model.renderer_notes)
+        panel = _panel(app)
+        try:
+            panel.set_model(model)
+            app.processEvents()
+            text = panel.original_layout_notice.text()
+            assert "Original-layout PDF" in text
+            assert not any("\u4e00" <= char <= "\u9fff" for char in text), text
+        finally:
+            panel.close()
+    finally:
+        i18n.set_language("zh-CN")

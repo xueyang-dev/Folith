@@ -150,7 +150,10 @@ def test_untranslated_unit_is_visible_in_report_and_notes(data_env):
     report = json.loads(bundle["original_format_report.json"])
     assert [u["reason"] for u in report["untranslated_units"]] == ["no_target"]
     manifest = json.loads(bundle["delivery_manifest.json"])
-    assert any("没有译文" in note for note in manifest.get("renderer_notes") or [])
+    assert any(isinstance(note, dict)
+               and note.get("code") == "original_format_docx.untranslated"
+               and note.get("params", {}).get("count") == 1
+               for note in manifest.get("renderer_notes") or [])
 
 
 def test_failed_write_back_is_an_explicit_error_not_a_rebuild(data_env):

@@ -124,6 +124,7 @@ from folith import llm_transport as _llm_transport
 from folith import request_control as _request_control
 from folith import workflow_errors as _workflow_errors
 from folith import numerals as _numerals
+from folith import delivery_notes as _delivery_notes
 from folith import job_lock as _job_lock
 from folith import store_lock as _store_lock
 from folith import review_scheduler as _review_scheduler
@@ -11505,18 +11506,19 @@ def _original_format_docx_notes(report):
     notes = []
     for item in report.get("preserved") or []:
         if item.get("kind") in ("textbox", "comment", "formula"):
-            notes.append(
-                f"原格式 DOCX：{item.get('count')} 处{item.get('label')}原样保留、"
-                "未翻译（详见 original_format_report.json 的 preserved）。")
+            notes.append(_delivery_notes.note(
+                _delivery_notes.ORIGINAL_FORMAT_DOCX_PRESERVED,
+                count=int(item.get("count") or 0),
+                kind=str(item.get("kind") or "")))
     untranslated = report.get("untranslated_units") or []
     if untranslated:
-        notes.append(
-            f"原格式 DOCX：{len(untranslated)} 个单元没有译文，保留了原文"
-            "（详见 original_format_report.json 的 untranslated_units）。")
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_UNTRANSLATED,
+            count=len(untranslated)))
     for item in report.get("rejected") or []:
-        notes.append(
-            f"原格式 DOCX：{item.get('label') or item.get('kind')}未处理"
-            "（详见 original_format_report.json 的 rejected）。")
+        notes.append(_delivery_notes.note(
+            _delivery_notes.ORIGINAL_FORMAT_DOCX_REJECTED,
+            kind=str(item.get("kind") or "")))
     return notes
 
 

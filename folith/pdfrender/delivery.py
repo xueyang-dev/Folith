@@ -7,6 +7,8 @@ were written and how many could not be located.
 """
 from __future__ import annotations
 
+from .. import delivery_notes as _notes
+
 #: At least one placed segment makes the file a translation.  The threshold is
 #: declared here so a later policy (a share of the slots, for example) has one
 #: place to change instead of an ad-hoc comparison in the delivery builder.
@@ -41,36 +43,29 @@ def delivery_summary(report) -> dict:
             "已不列为交付文件。请改用纯译文 PDF（translation.pdf）或双语 DOCX"
             "（bilingual.docx），并检查扫描件的识别定位。"
         )
+        notes.append(_notes.note(_notes.ORIGINAL_LAYOUT_EMPTY,
+                                 unresolved=unresolved))
     else:
         reason = ""
         status = ("partial" if placed < slots or unresolved or unfinished
                   else "complete")
         if status == "partial":
-            parts = [f"写入 {placed}/{slots} 段" if slots else f"写入 {placed} 段"]
-            if unresolved:
-                parts.append(f"未定位 {unresolved} 段没有可核对的原文位置")
-            if unfinished:
-                parts.append(f"{unfinished} 处译文未能完整放入源文位置")
-            notes.append(
-                "原排版 PDF：" + "；".join(parts)
-                + "（详见 original_layout_report.json 的 unfinished 与 pages）。")
-    if not deliverable:
-        notes.append(reason)
+            notes.append(_notes.note(
+                _notes.ORIGINAL_LAYOUT_PARTIAL,
+                placed=placed, slots=slots, unresolved=unresolved,
+                unfinished=unfinished))
 
     missing_slots = int(totals.get("missing_glyph_slots") or 0)
     if missing_slots:
-        notes.append(
-            f"原排版 PDF：{missing_slots} 个段落在系统字体中找不到目标文字的字形，"
-            "这些文字可能显示为空框（详见 original_layout_report.json 的 missing_glyphs）。")
+        notes.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_MISSING_GLYPHS, count=missing_slots))
     if unfinished:
-        notes.append(
-            f"原排版 PDF：{unfinished} 处源文位置未能完成替换，已在页面原处标注"
-            "（详见 original_layout_report.json 的 unfinished）。")
+        notes.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_UNFINISHED, count=unfinished))
     overflow = int(totals.get("overflow") or 0)
     if overflow:
-        notes.append(
-            f"原排版 PDF：{overflow} 处译文超出源文位置的范围，可能挤到相邻内容"
-            "（详见 original_layout_report.json 的 pages[].overflow）。")
+        notes.append(_notes.note(
+            _notes.ORIGINAL_LAYOUT_OVERFLOW, count=overflow))
     return {
         "status": status,
         "deliverable": deliverable,

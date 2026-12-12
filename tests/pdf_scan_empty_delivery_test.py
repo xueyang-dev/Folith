@@ -62,8 +62,11 @@ def test_scan_without_verified_regions_is_not_delivered_as_original_pdf(
     assert summary["deliverable"] is False
     assert summary["placed"] == 0
     assert summary["unresolved_items"] == 1
-    assert any("原排版 PDF" in note for note in manifest["renderer_notes"])
-    assert any("未定位" in note for note in manifest["renderer_notes"])
+    notes = manifest["renderer_notes"]
+    assert any(isinstance(note, dict)
+               and note.get("code") == "original_layout.empty"
+               and note.get("params", {}).get("unresolved") == 1
+               for note in notes)
 
 
 def test_partial_original_layout_reports_placed_and_unlocated_counts(
@@ -91,8 +94,13 @@ def test_partial_original_layout_reports_placed_and_unlocated_counts(
     assert summary["placed"] == 1
     assert summary["slots"] == 1
     assert summary["unresolved_items"] == 1
-    note = "\n".join(manifest["renderer_notes"])
-    assert "1/1" in note and "未定位 1" in note
+    notes = manifest["renderer_notes"]
+    partial = next(note for note in notes
+                   if isinstance(note, dict)
+                   and note.get("code") == "original_layout.partial")
+    assert partial["params"]["placed"] == 1
+    assert partial["params"]["slots"] == 1
+    assert partial["params"]["unresolved"] == 1
 
 
 def test_text_layer_pdf_keeps_delivering_the_original_layout_pdf(

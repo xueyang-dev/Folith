@@ -4175,7 +4175,7 @@ def test_freeze_notice_includes_renderer_notes(client, monkeypatch):
     window.deliver()
     note = "原排版 PDF：2 处源文位置未能完成替换。"
     held.calls[0]["on_done"]({"version": 1, "assets": [], "renderer_notes": [note]})
-    assert any(note in text for text in notices)
+    assert any("2 处源文位置未能完成替换" in text for text in notices), notices
 
 
 def test_review_all_confirms_with_estimate_and_cancel_sends_nothing(client, monkeypatch):

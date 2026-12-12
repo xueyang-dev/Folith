@@ -377,7 +377,10 @@ def build_delivery_manifest(
         # A generated artifact whose quality the user should know about (e.g.
         # the original-layout PDF ran out of glyphs for the target script)
         # surfaces here in plain language, not only deep in its own report.
-        "renderer_notes": [str(note) for note in (renderer_notes or [])],
+        "renderer_notes": [
+            dict(note) if isinstance(note, dict) else str(note)
+            for note in (renderer_notes or [])
+        ],
         "created_at": _now_iso(),
     }
     original = _original_layout_manifest(original_layout, skipped_assets)

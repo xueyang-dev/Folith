@@ -40,7 +40,7 @@ from folith.desktop import single_instance
 
 from . import i18n, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
-from . import adapter
+from . import adapter, delivery_notes as _delivery_notes
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -3728,7 +3728,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         def done(result) -> None:
             version = result.get("version")
             self.workbench.delivery_note.clear()
-            notes = [str(note) for note in result.get("renderer_notes") or []]
+            notes = _delivery_notes.render_notes(result.get("renderer_notes") or [])
             self._notice(i18n.tr('已冻结交付 v{v0}，共 {v1} 个文件。', v0=version,
                                  v1=len(result.get('assets') or []))
                          + ("\n" + "\n".join(notes) if notes else ""), job_id=job_id)

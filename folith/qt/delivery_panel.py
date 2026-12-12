@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from . import adapter, components, i18n, icons, platform_ui
 from . import style as style_module
 from . import theme as theme_module
+from .delivery_notes import render_notes
 from .delivery_selector import DeliverySelector, source_reasons
 from .delivery_summary import DeliverySummaryRow
 
@@ -299,8 +300,7 @@ def build_model(latest: dict | None, *, resolve=None, source_name: str = "",
               if str(item.get("name") or "")]
     created_at = str(latest.get("created_at") or "")
     original_status, original_note = _original_layout_view(latest)
-    renderer_notes = tuple(str(note) for note in latest.get("renderer_notes") or []
-                           if str(note or "").strip())
+    renderer_notes = tuple(render_notes(latest.get("renderer_notes") or []))
     if not assets:
         return DeliveryModel(frozen=False, source_name=source_name,
                              created_at=created_at, integrity=bool(integrity),
