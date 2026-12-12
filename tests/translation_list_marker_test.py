@@ -111,6 +111,59 @@ def test_chinese_dialogue_does_not_reach_the_batch_finding():
     assert not [f for f in findings if f.get("kind") == "added_list_marker"]
 
 
+@pytest.mark.parametrize("source,target", [
+    ("i） item", "（i） item"),
+    ("（i） item", "i） item"),
+    ("i． item", "(i) item"),
+    ("1） item", "(1) item"),
+    ("a） item", "(a) item"),
+    ("一） item", "（一） item"),
+])
+def test_fullwidth_delimiters_are_equivalent(source, target):
+    assert _added_lang(source, target, "简体中文") == []
+
+
+@pytest.mark.parametrize("target", [
+    "i） item",
+    "i． item",
+    "1） item",
+    "a） item",
+    "一） item",
+])
+def test_fullwidth_markers_are_detected(target):
+    assert _added_lang(REFERENCE, target, "简体中文") == [target.split(" ", 1)[0]]
+
+
+@pytest.mark.parametrize("source,target", [
+    ("Three people arrived.", "3 个人到达。"),
+    ("The meeting is in December.", "12 月开会。"),
+    ("One person arrived.", "1 人到达。"),
+])
+def test_cjk_body_number_measure_words_are_not_markers(source, target):
+    assert _added_lang(source, target, "简体中文") == []
+
+
+def test_western_space_number_list_still_detected():
+    assert _added_lang("An item.", "1 item", "English") == ["1"]
+    assert _added_lang("1 item", "1 item", "English") == []
+
+
+def test_source_space_number_list_survives_cjk_target():
+    assert _added_lang(
+        "1 item\n2 item", "1. 项目\n2. 项目", "简体中文") == []
+    assert _added_lang(
+        "1 item\n2 item", "1. 项目\n3. 项目", "简体中文") == ["3."]
+
+
+@pytest.mark.parametrize("lang", ["zh-Hant-TW", "zh-Hans-CN", "ja-JP", "ko-KR"])
+def test_cjk_region_tags_do_not_report_dialogue_dash(lang):
+    assert _added_lang("——你好。", "— 你好。", lang) == []
+
+
+def test_western_target_dialogue_dash_is_still_a_bullet():
+    assert _added_lang("——hello", "— hello", "en-GB") == ["—"]
+
+
 def test_a_source_that_already_has_numbering_is_not_flagged():
     assert _added("1. " + REFERENCE, TARGET_REFERENCE) == []
     # The delimiter style may change without inventing a new number.
@@ -142,6 +195,27 @@ def test_check_translation_batch_reports_added_numbering():
     assert finding["category"] == "format_integrity"
     assert "编号" in finding["summary"] or "列表" in finding["summary"]
     assert finding["target_span"] == "1."
+
+
+def test_check_translation_batch_reports_added_fullwidth_numbering():
+    findings = core.check_translation_batch(
+        [REFERENCE], ["i） 史密斯（2019）。事物研究。"], [], "简体中文")
+    markers = [f for f in findings if f.get("kind") == "added_list_marker"]
+    assert [finding["target_span"] for finding in markers] == ["i）"]
+
+
+def test_check_translation_batch_ignores_body_measure_numbers():
+    for source, target in (
+        ("Three people arrived.", "3 个人到达。"),
+        ("The meeting is in December.", "12 月开会。"),
+        ("One person arrived.", "1 人到达。"),
+    ):
+        findings = core.check_translation_batch(
+            [source], [target], [], "简体中文")
+        assert not [
+            finding for finding in findings
+            if finding.get("kind") == "added_list_marker"
+        ], target
 
 
 def test_check_translation_batch_does_not_report_source_numbering():
