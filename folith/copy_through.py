@@ -167,6 +167,10 @@ def _looks_like_proper_noun(text: str) -> bool:
         return False
     if first in _COMMON_FUNCTION_WORDS and first != "the":
         return False
+    # A leading "The" is allowed for a multi-word name ("The European Space
+    # Agency"), but not for a two-word phrase such as "The Study"/"The Cat".
+    if first == "the" and len(words) < 3:
+        return False
     if len(words) == 1 and first in _COMMON_FUNCTION_WORDS:
         return False
     content = []

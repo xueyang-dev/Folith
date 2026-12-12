@@ -357,6 +357,7 @@ def test_proper_names_and_code_are_not_copy_through(text):
     "This Is A Test",
     "The Cat Sat",
     "A Short English Title",
+    "The Study",
     "The ratio a/b = 2.",
     "WORLD HEALTH ORGANIZATION",
 ])
