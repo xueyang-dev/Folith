@@ -142,6 +142,96 @@ def escalate(tone: str, runtime_status: str, *, active: bool = False) -> str:
 
 
 @dataclass(frozen=True)
+class TaskStatusCopy:
+    """One canonical task status: visible words, tone and the consequence.
+
+    ``label`` is localized here; the detail explains what the status means for
+    the next action, so the task card and the workbench header say the same
+    thing instead of one showing a coverage percentage and the other a review
+    warning (#897).
+    """
+
+    key: str
+    label: str
+    tone: str
+    qss_state: str
+    detail: str = ""
+    deliverable: bool = False
+
+
+#: Canonical ``core.task_status_label`` labels -> stable key.  Order matters:
+#: 「工作版本已偏离冻结交付」 also contains 「已冻结交付」.  The tone itself
+#: stays in :data:`TASK_STATUS_TONES` — one tone map for every surface.
+_TASK_COPY: tuple[tuple[str, str], ...] = (
+    ("无法读取", "unreadable"),
+    ("工作版本已偏离冻结交付", "diverged"),
+    ("已冻结交付", "frozen"),
+    ("可以冻结交付", "ready"),
+    ("待审校", "review"),
+    ("待学术复核", "academic"),
+    ("待术语确认", "terms"),
+    ("暂不满足交付条件", "blocked"),
+    ("处理中断", "interrupted"),
+    ("待处理", "pending"),
+)
+
+
+def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
+    """The one status -> words/tone/consequence mapping (#897).
+
+    Unknown labels keep the old tone fallback and are shown verbatim, so a new
+    core status can never become invisible; it just does not get an extra
+    explanation until it is added here.
+    """
+    raw = str(label or "").strip()
+    key = "unknown"
+    for needle, candidate in _TASK_COPY:
+        if needle in raw:
+            key = candidate
+            break
+    tone = theme_tone(tone_for_label(raw))
+    detail = ""
+    if key == "frozen":
+        detail = i18n.tr("已生成不可变交付版本；继续编辑会形成偏离冻结交付的工作版本。")
+    elif key == "diverged":
+        detail = i18n.tr("工作版本已偏离冻结交付；重新冻结后才能交付。")
+    elif key == "ready":
+        detail = i18n.tr("译文与审校已就绪，可以冻结交付。")
+    elif key == "review":
+        count = max(0, int(blocking or 0))
+        detail = (i18n.tr("还有 {v0} 个问题待处理；处理完才能冻结交付。", v0=count)
+                  if count else i18n.tr("审校尚未完成；完成后才能冻结交付。"))
+    elif key == "blocked":
+        detail = i18n.tr("交付条件尚未满足，请按检查结果处理。")
+    return TaskStatusCopy(
+        key=key, label=i18n.tr_dynamic(raw) or "—", tone=tone,
+        qss_state=TONE_TO_QSS[tone], detail=detail,
+        deliverable=key in {"ready", "frozen"})
+
+
+#: Task tones -> the run-status group's QSS tone vocabulary.
+_RUN_TONE = {DONE: "done", ATTENTION: "stalled", ERROR: "failed",
+             ACTIVE: "running", IDLE: "idle"}
+
+
+def finished_run_line(copy: TaskStatusCopy, fallback_tone: str,
+                      fallback_line: str) -> tuple[str, str]:
+    """A finished run's header line: the task status, not just "done" (#897).
+
+    A run finishing only means this invocation ended.  The workbench header used
+    to stop at 「已完成」 even while the task card said 「待审校」; both now read
+    the same :func:`task_status_copy`.  Unknown labels keep the old run line.
+    """
+    if copy.key == "unknown":
+        return fallback_tone, fallback_line
+    # Done states already say everything in the label; keep the header short.
+    # Attention/error states append the consequence the task card cannot show.
+    line = (f"{copy.label} · {copy.detail}"
+            if copy.detail and copy.tone != DONE else copy.label)
+    return _RUN_TONE.get(copy.tone, fallback_tone), line
+
+
+@dataclass(frozen=True)
 class Voice:
     """一条状态该怎么说：文案、语气、进度、以及是否还在动。"""
 
@@ -155,6 +245,9 @@ class Voice:
     #: 运行语气（running / waiting / retrying / stalled / failed / paused / done /
     #: idle）。进度条的颜色仍跟着**这一次运行**走，任务语气的判定走 ``tone``。
     run_state: str = "idle"
+    #: #897: the shared consequence line and canonical status key.
+    detail: str = ""
+    status_key: str = ""
 
 
 
@@ -173,9 +266,11 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
     status_label = str(getattr(row, "status_label", "") or "")
     runtime_status = str(getattr(row, "runtime_status", "") or "")
     active = bool(getattr(row, "active", False))
-    tone = escalate(theme_tone(tone_for_label(status_label)), runtime_status, active=active)
+    copy = task_status_copy(
+        status_label, blocking=int(getattr(row, "attention_count", 0) or 0))
+    tone = escalate(copy.tone, runtime_status, active=active)
     state = str(run_state or ("failed" if runtime_status == "failed" else "")).strip()
-    text = i18n.tr_dynamic(status_label)
+    text = copy.label
     if state in RUN_STATES_THAT_SPEAK and str(run_line or "").strip():
         text = str(run_line).strip()
     return Voice(label=text or "—",
@@ -183,7 +278,9 @@ def voice_for_row(row: Any, *, run_line: str = "", run_state: str = "",
                  qss_state=TONE_TO_QSS[tone],
                  progress=progress,
                  running=active or runtime_status in RUN_MOVING,
-                 run_state=state or "idle")
+                 run_state=state or "idle",
+                 detail=copy.detail,
+                 status_key=copy.key)
 
 
 def voice_for_segment(row: Any) -> Voice:

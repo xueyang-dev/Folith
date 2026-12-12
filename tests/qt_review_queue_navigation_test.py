@@ -107,6 +107,7 @@ def test_action_shortcuts_emit_for_selected_item(panel):
                             suggested_target="更好的译文")))
     handlers = panel.shortcut_handlers()
     handlers["confirm"]()
+    handlers["confirm"]()      # #897: first press only arms the consequence notice
     assert seen["resolve"] == (["1"], "human_fixed")
     seen["resolve"] = None
     handlers["keep"]()
@@ -153,7 +154,8 @@ def test_advance_hint_lands_on_the_next_item(panel):
                       _item(id="finding:2", finding_id="2"),
                       _item(id="finding:3", finding_id="3")))
     panel.select_item_id("finding:2")
-    panel._emit_resolve("human_fixed")  # 记录前进提示（窗口层在成功后消费）
+    panel._emit_resolve("human_fixed")  # #897: first call arms…
+    panel._emit_resolve("human_fixed")  # …second records; window consumes the hint
     assert panel.selected_item()["id"] == "finding:2"
     assert panel.consume_advance_hint() is True
     assert panel.selected_item()["id"] == "finding:3"
@@ -163,6 +165,7 @@ def test_unconsumed_hint_leaves_selection_untouched(panel):
     """失败语义：窗口层不消费提示（动作失败），队列不动、发现项不被跳过。"""
     panel.apply(_view(_item(id="finding:1", finding_id="1"),
                       _item(id="finding:2", finding_id="2")))
+    panel._emit_resolve("human_fixed")
     panel._emit_resolve("human_fixed")
     assert panel.selected_item()["id"] == "finding:1", "未消费前停在原地"
     panel._advance_hint = ""         # 窗口层失败：不消费
@@ -174,6 +177,7 @@ def test_hint_is_empty_at_the_end_of_the_queue(panel):
     panel.apply(_view(_item(id="finding:1", finding_id="1"),
                       _item(id="finding:2", finding_id="2")))
     panel.select_item_id("finding:2")
+    panel._emit_resolve("human_fixed")
     panel._emit_resolve("human_fixed")
     assert panel.consume_advance_hint() is False
     assert panel.selected_item()["id"] == "finding:2"

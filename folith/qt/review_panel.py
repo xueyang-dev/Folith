@@ -552,6 +552,16 @@ class ReviewPanel(QWidget):
             i18n.tr('当前译文已经满足这一项要求（不修改译文）'))
         self.confirm_button.clicked.connect(
             lambda: self._emit_resolve("human_fixed"))
+        # #897: 「确认已解决」不修改译文，却会结束一项阻断；单击即生效太容易误触。
+        # 用内联二次确认（4 秒）而不是撤销：确认会直接写入核心人工记录，撤销需要
+        # 反向撤销一条已提交的审计记录，容易让门禁与记录不一致；二次确认在提交前
+        # 拦住误触，也不打断键盘连续处理。
+        self._confirm_armed_id = ""
+        self._confirm_hint_before: str | None = None
+        self._confirm_timer = QTimer(self)
+        self._confirm_timer.setSingleShot(True)
+        self._confirm_timer.setInterval(4000)
+        self._confirm_timer.timeout.connect(self._reset_confirm_arm)
         self.preserve_button = button(i18n.tr('保留当前译文'), "shield-check")
         self.preserve_button.setToolTip(
             i18n.tr('这次不改：驳回这一项或接受它的风险，并记录理由'))
@@ -1291,6 +1301,7 @@ class ReviewPanel(QWidget):
     def _current_changed(self, current, _previous) -> None:
         # 人工处置项带 UserRole；审计行带 UserRole+1（record key）。两者分开：
         # 选中审计记录只更新检查器，绝不进入人工决定循环。
+        self._reset_confirm_arm()
         action_id = str(current.data(Qt.ItemDataRole.UserRole) or "") if current else ""
         audit_key = str(current.data(Qt.ItemDataRole.UserRole + 1) or "") if current else ""
         self._selected_id = action_id
@@ -2101,12 +2112,48 @@ class ReviewPanel(QWidget):
         return bool(hint) and self.select_item_id(hint)
 
     # ================= 信号 =================
+    def _arm_confirm(self, item_id: str) -> None:
+        """First invocation of 「确认已解决」: show the consequence, wait for a second."""
+        self._confirm_armed_id = item_id
+        self._confirm_hint_before = self.hint.text()
+        self.confirm_button.setText(i18n.tr('再次确认已解决'))
+        self.confirm_button.setToolTip(
+            i18n.tr('再点一次才会记录；确认不会修改译文。'))
+        self.hint.setText(i18n.tr(
+            '再点一次「确认已解决」：只记录人工判断，不修改译文；4 秒内有效。'))
+        self._confirm_timer.start()
+
+    def _reset_confirm_arm(self) -> None:
+        """Undo the first click when the timer expires or the selection moves."""
+        timer = getattr(self, "_confirm_timer", None)
+        if not getattr(self, "_confirm_armed_id", "") and (
+                timer is None or not timer.isActive()):
+            return
+        self._confirm_armed_id = ""
+        if timer is not None:
+            timer.stop()
+        self.confirm_button.setText(i18n.tr('确认已解决'))
+        self.confirm_button.setToolTip(
+            i18n.tr('当前译文已经满足这一项要求（不修改译文）'))
+        if self._confirm_hint_before is not None:
+            self.hint.setText(self._confirm_hint_before)
+            self._confirm_hint_before = None
+
     def _emit_resolve(self, action: str) -> None:
         item = self.selected_item()
-        if item:
-            self._advance_hint = self._next_item_id()
-            self.resolveRequested.emit(
-                [str(item.get("finding_id") or "")], action, self.note_edit.text().strip())
+        if not item:
+            return
+        if action == "human_fixed":
+            item_id = str(item.get("id") or "")
+            if self._confirm_armed_id != item_id:
+                self._arm_confirm(item_id)
+                return
+            self._reset_confirm_arm()
+        else:
+            self._reset_confirm_arm()
+        self._advance_hint = self._next_item_id()
+        self.resolveRequested.emit(
+            [str(item.get("finding_id") or "")], action, self.note_edit.text().strip())
 
     def _emit_apply(self) -> None:
         item = self.selected_item()
