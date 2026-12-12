@@ -70,6 +70,20 @@ def test_duplicate_em_dash_applies_outside_literary_domain():
     assert any(f.get("kind") == "duplicate_em_dash" for f in findings)
 
 
+def test_duplicate_em_dash_exempts_ascii_source_runs():
+    # English manuscripts use ASCII dashes: "Wait -- --" and "Wait ---".
+    assert zqa.check_duplicate_em_dash(
+        "Wait -- --", "等等—— ——", "简体中文", 0,
+    ) == []
+    assert zqa.check_duplicate_em_dash(
+        "Wait ---", "等等———", "简体中文", 0,
+    ) == []
+    # A single source "--" is only one dash; a split target is still pollution.
+    assert len(zqa.check_duplicate_em_dash(
+        "Wait --", "等等—— ——", "简体中文", 0,
+    )) == 1
+
+
 # ---------------------------------------------------------------------------
 # Rule 2: heading bilingual gloss & untranslated Latin heading
 # ---------------------------------------------------------------------------
@@ -81,7 +95,9 @@ def test_duplicate_em_dash_applies_outside_literary_domain():
     ("Chapter 3: The Storm", "第三章：The Storm (风暴)", "The Storm (风暴)", "The Storm"),
 ])
 def test_heading_bilingual_gloss_detects_793_samples(src, tgt, expected_span, expected_src_span):
-    findings = zqa.check_heading_bilingual_gloss(src, tgt, "简体中文", 2)
+    findings = zqa.check_heading_bilingual_gloss(
+        src, tgt, "简体中文", 2, document_profile=LITERARY_PROFILE,
+    )
     assert len(findings) == 1
     f = findings[0]
     assert f["segment_index"] == 2
@@ -99,6 +115,7 @@ def test_heading_bilingual_gloss_respects_section_profile_and_exemptions():
     findings = zqa.check_heading_bilingual_gloss(
         "The shore", "The shore（海岸）", "简体中文", 0,
         section_profile={"role": "heading"},
+        document_profile=LITERARY_PROFILE,
     )
     assert len(findings) == 1
     assert findings[0]["kind"] == "heading_bilingual_gloss"
@@ -106,23 +123,64 @@ def test_heading_bilingual_gloss_respects_section_profile_and_exemptions():
     # Source already containing corresponding parenthetical gloss is allowed.
     assert zqa.check_heading_bilingual_gloss(
         "Tidelines (潮线)", "Tidelines（潮线）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE,
     ) == []
     assert zqa.check_heading_bilingual_gloss(
         "Tidelines (A Memoir)", "Tidelines（回忆录）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE,
     ) == []
 
     # Acronym expansion or appendix letter in headings does not false-positive.
     assert zqa.check_heading_bilingual_gloss(
         "Chapter 1: AI", "第一章：AI（人工智能）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE,
     ) == []
     assert zqa.check_heading_bilingual_gloss(
         "Appendix A", "附录 A（术语表）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE,
     ) == []
 
     # Clean translated heading does not fire.
     assert zqa.check_heading_bilingual_gloss(
         "Part One: War in Heaven", "第一部分：天堂之战", "简体中文", 0,
+        document_profile=LITERARY_PROFILE,
     ) == []
+
+
+def test_heading_bilingual_gloss_exempts_non_literary_and_preserved_headings():
+    # Technical/academic headings commonly use "English（中文说明）".
+    assert zqa.check_heading_bilingual_gloss(
+        "Kubernetes", "Kubernetes（容器编排）", "简体中文", 0,
+        document_profile=TECHNICAL_PROFILE,
+    ) == []
+    assert zqa.check_heading_bilingual_gloss(
+        "Kubernetes", "Kubernetes（容器编排）", "简体中文", 0,
+        document_profile=ACADEMIC_PROFILE,
+    ) == []
+    # With no reliable genre the literary heading rule stays off.
+    assert zqa.check_heading_bilingual_gloss(
+        "Kubernetes", "Kubernetes（容器编排）", "简体中文", 0,
+    ) == []
+
+    # A locked preserve heading is exempt even under a literary profile.
+    locked = [{
+        "source": "Kubernetes", "target": "Kubernetes",
+        "behavior": "preserve", "status": "locked",
+    }]
+    assert zqa.check_heading_bilingual_gloss(
+        "Kubernetes", "Kubernetes（容器编排）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE, glossary=locked,
+    ) == []
+    # The same glossary through the unified entrypoint and core batch.
+    assert zqa.check_zh_literary_qa(
+        "Kubernetes", "Kubernetes（容器编排）", "简体中文", 0,
+        document_profile=LITERARY_PROFILE, glossary=locked,
+    ) == []
+    batch = core.check_translation_batch(
+        ["Kubernetes"], ["Kubernetes（容器编排）"], locked, "简体中文",
+        document_profile=LITERARY_PROFILE,
+    )
+    assert not any(f.get("kind") == "heading_bilingual_gloss" for f in batch)
 
 
 def test_untranslated_heading_detects_793_sample_and_variants():
@@ -188,6 +246,20 @@ def test_untranslated_heading_exemptions():
     assert tc_findings[0].get("kind") != "untranslated_heading"
 
 
+def test_untranslated_heading_does_not_flag_short_body_dialogue():
+    # A trailing dash is not enough: "Okay —" is body dialogue, not a heading.
+    assert zqa.check_untranslated_heading(
+        "Okay —", "Okay ——", "简体中文", 0,
+    ) == []
+    assert zqa.check_untranslated_heading(
+        "Wait —", "Wait ——", "简体中文", 0,
+    ) == []
+    # A real short heading is still detected.
+    assert len(zqa.check_untranslated_heading(
+        "Easy jets", "Easy jets ——", "简体中文", 0,
+    )) == 1
+
+
 # ---------------------------------------------------------------------------
 # Rule 3: literary extraneous English parenthetical glosses
 # ---------------------------------------------------------------------------
@@ -243,13 +315,14 @@ def test_literary_english_gloss_supports_section_profile_and_explicit_flag():
     # Explicit literary=True enables even without document_profile.
     assert len(zqa.check_literary_english_gloss(src, tgt, "简体中文", 0, literary=True)) == 1
     # A section-level fiction genre enables it; section-level academic overrides
-    # document literary.  A bare "literary" style is not proof of fiction.
+    # document literary.  A bare "literary" style is ambiguous, so the
+    # conservative default keeps the rule on (with content-level exemptions).
     assert len(zqa.check_literary_english_gloss(
         src, tgt, "简体中文", 0, section_profile={"genre": "短篇小说"},
     )) == 1
-    assert zqa.check_literary_english_gloss(
+    assert len(zqa.check_literary_english_gloss(
         src, tgt, "简体中文", 0, section_profile={"style": "literary"},
-    ) == []
+    )) == 1
     assert zqa.check_literary_english_gloss(
         src, tgt, "简体中文", 0,
         document_profile=LITERARY_PROFILE,
@@ -257,14 +330,16 @@ def test_literary_english_gloss_supports_section_profile_and_explicit_flag():
     ) == []
     # Memoir/essay/biography are literary but nonfiction: explanatory glosses
     # for names, works and the author's own terms are legitimate there (#849).
-    for profile in (
-        MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE,
-        # A generic literary domain/style is not a fiction signal either.
-        {"domain": "文学"}, {"style": "literary"},
-    ):
+    for profile in (MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE):
         assert zqa.check_literary_english_gloss(
             src, tgt, "简体中文", 0, document_profile=profile,
         ) == []
+    # A generic literary domain/style has no reliable fiction genre: the rule
+    # stays on conservatively, so the #793 true positive still fires.
+    for profile in ({"domain": "文学"}, {"style": "literary"}):
+        assert len(zqa.check_literary_english_gloss(
+            src, tgt, "简体中文", 0, document_profile=profile,
+        )) == 1
 
 
 #: #849 review evidence: an offline replay of ``check_literary_english_gloss``
@@ -322,15 +397,129 @@ REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES = [
 ]
 
 
+#: Every genre/profiles bucket the #849 review used as a counterexample:
+#: explicit fiction, the three nonfiction genres, ambiguous literary profiles,
+#: poetry, and no profile at all.  The 15 real glosses must stay silent in all
+#: of them (#849 round 2).
+ALL_GLOSS_PROFILES = [
+    LITERARY_PROFILE,
+    MEMOIR_PROFILE,
+    ESSAY_PROFILE,
+    BIOGRAPHY_PROFILE,
+    {"domain": "文学"},
+    {"style": "literary"},
+    {"domain": "文学", "genre": "诗集"},
+    {"domain": "文学", "genre": ""},
+    ACADEMIC_PROFILE,
+    TECHNICAL_PROFILE,
+    LEGAL_PROFILE,
+    BUSINESS_PROFILE,
+    None,
+]
+
+
 @pytest.mark.parametrize("src,tgt,would_be_span", REAL_MANUSCRIPT_GLOSS_FALSE_POSITIVES)
 def test_literary_english_gloss_silent_on_real_nonfiction_manuscript(src, tgt, would_be_span):
-    # The reviewed manuscript is memoir/essay nonfiction (#849).  Each example
-    # is a real gloss finding that the proofread revision deliberately kept.
+    # Each example is a real gloss finding that the proofread revision kept.
+    # After round 2 the content-level proper-name/term exemptions must hold in
+    # *fiction* too, not just behind the nonfiction gate.
     assert would_be_span in tgt
-    for profile in (MEMOIR_PROFILE, ESSAY_PROFILE, BIOGRAPHY_PROFILE):
+    for profile in ALL_GLOSS_PROFILES:
         assert zqa.check_literary_english_gloss(
             src, tgt, "简体中文", 0, document_profile=profile,
         ) == []
+
+
+@pytest.mark.parametrize("profile,expected", [
+    (LITERARY_PROFILE, True),
+    ({"domain": "文学", "genre": ""}, True),
+    ({"domain": "文学", "style": "literary"}, True),
+    ({"domain": "文学", "genre": "诗集"}, True),
+    (MEMOIR_PROFILE, False),
+    ({"domain": "文学", "genre": "novel studies"}, False),
+    ({"domain": "文学", "genre": "fiction writing"}, False),
+    ({"domain": "文学", "genre": "drama criticism"}, False),
+    ({"domain": "文学", "genre": "novel theory"}, False),
+    ({"domain": "文学", "genre": "小说理论"}, False),
+    ({"domain": "文学", "genre": "小说研究"}, False),
+    ({"domain": "文学", "genre": "短篇报道"}, False),
+    ({"domain": "文学", "genre": "短篇新闻"}, False),
+    (ACADEMIC_PROFILE, False),
+    (TECHNICAL_PROFILE, False),
+])
+def test_english_gloss_context_table_driven(profile, expected):
+    # R3 report B2 inputs: ambiguous literary profiles must not silently turn
+    # the rule off; nonfiction *about* literature / reportage must.
+    assert zqa.is_english_gloss_context(document_profile=profile) is expected
+    src = "The Strip is another tideline."
+    tgt = "条带区（Strip）是另一种潮线"
+    findings = zqa.check_literary_english_gloss(
+        src, tgt, "简体中文", 0, document_profile=profile,
+    )
+    assert bool(findings) is expected
+
+
+def test_style_profile_fiction_contract_covers_about_literature_genres():
+    # The zh QA gate and the product's auto style switch share this contract.
+    from folith import style_profile
+
+    for genre in ("novel studies", "fiction writing", "drama criticism",
+                  "novel theory", "小说理论", "小说研究", "短篇报道", "短篇新闻"):
+        assert style_profile.is_fiction_profile({"genre": genre}) is False
+    assert style_profile.is_fiction_profile({"genre": "长篇小说"}) is True
+    assert style_profile.is_fiction_profile({"genre": "诗集"}) is True
+
+
+def test_english_gloss_context_section_overrides_document():
+    # Explicit section nonfiction overrides a literary document.
+    assert zqa.is_english_gloss_context(
+        document_profile=LITERARY_PROFILE,
+        section_profile={"genre": "回忆录"},
+    ) is False
+    # Explicit section fiction overrides a nonfiction document.
+    assert zqa.is_english_gloss_context(
+        document_profile=MEMOIR_PROFILE,
+        section_profile={"genre": "短篇小说"},
+    ) is True
+    # A non-literary section style wins over a literary document.
+    assert zqa.is_english_gloss_context(
+        document_profile=LITERARY_PROFILE,
+        section_profile={"style": "academic"},
+    ) is False
+
+
+@pytest.mark.parametrize("src,tgt,span", [
+    ("As Helen and Erin were pontificating about Dasein, I thought, We have no clue what any of this means.",
+     "海伦和Erin高谈阔论着此在（Dasein），我心想：我们根本不知道这些到底是什么意思。",
+     "（Dasein）"),
+    ("The local women at first feel out of place, overwhelmed by these cool queers whose idea of camp is avant-garde rather than old-school glamour, but then they grow to love Wildness.",
+     "当地女性起初觉得自己格格不入，被这些很酷的酷儿弄得不知所措——他们心目中的坎普（camp）是先锋的，而非老派魅力——但后来她们渐渐爱上了Wildness。",
+     "（camp）"),
+    ("Art is to dream, however temporarily, of this not-yet.",
+     "艺术就是去梦想这个“尚未”（not-yet），哪怕只是暂时地。",
+     "（not-yet）"),
+    ("In his book White Flights, the writer Jess Row says that “America’s great and possibly catastrophic failure is its failure to imagine what it means to live together.”",
+     "作家杰斯·罗（Jess Row）在他的《白色航班》一书中说：“美国的一大失败，或许还是灾难性的失败，就是它未能想象共同生活意味着什么。”",
+     "（Jess Row）"),
+])
+def test_literary_english_gloss_fiction_exempts_foreign_terms_and_person_names(src, tgt, span):
+    assert span in tgt
+    assert zqa.check_literary_english_gloss(
+        src, tgt, "简体中文", 0, document_profile=LITERARY_PROFILE,
+    ) == []
+
+
+def test_literary_english_gloss_exempts_locked_preserve_term():
+    locked = [{
+        "source": "Dasein", "target": "此在",
+        "behavior": "preserve", "status": "locked",
+    }]
+    src = "As Helen and Erin were pontificating about Dasein, I thought, We have no clue."
+    tgt = "海伦和Erin高谈阔论着此在（Dasein），我心想：我们根本不知道这些到底是什么意思。"
+    assert zqa.check_literary_english_gloss(
+        src, tgt, "简体中文", 0,
+        document_profile=LITERARY_PROFILE, glossary=locked,
+    ) == []
 
 
 def test_core_check_translation_batch_silent_on_real_nonfiction_manuscript():
@@ -460,6 +649,18 @@ def test_zh_curly_single_quote_flags_only_outer_when_mixed_with_nested():
     assert [f["target_span"] for f in findings] == ["‘醋雨’"]
 
 
+def test_zh_curly_single_quote_ignores_lone_nested_inside_ascii_double_quotes():
+    # ASCII straight double quotes are a valid outer level (#849 B3c).
+    assert zqa.check_zh_curly_single_quote(
+        'He said "‘yes’".', '他说"‘好’"。', "简体中文", 0,
+    ) == []
+    # Only the genuinely outer pair is reported when mixed with a nested one.
+    mixed = '他说"‘好’"。后来他们自称‘醋雨’。'
+    assert [f["target_span"] for f in zqa.check_zh_curly_single_quote(
+        "...", mixed, "简体中文", 0,
+    )] == ["‘醋雨’"]
+
+
 # ---------------------------------------------------------------------------
 # Integration: quality_tuning.check_quality_rules & core.check_translation_batch
 # ---------------------------------------------------------------------------
@@ -582,3 +783,24 @@ def test_translate_stage_forwards_document_profile_to_deterministic_qa(tmp_path,
     assert all(p == LITERARY_PROFILE for p in seen_profiles)
     # Deterministic QA flagged 条带区（Strip） and auto-repaired it to the clean target.
     assert state["pairs"][0]["target"] == "条带区是另一种潮线。"
+
+
+def test_check_translation_batch_document_profile_is_keyword_only_and_last():
+    import inspect
+
+    sig = inspect.signature(core.check_translation_batch)
+    params = list(sig.parameters.values())
+    assert params[-1].name == "document_profile"
+    assert params[-1].kind is inspect.Parameter.KEYWORD_ONLY
+    source_links = sig.parameters["source_links"]
+    assert source_links.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+
+    # The old sixth positional argument still means source_links; it must not
+    # silently become document_profile (R3 compatibility gap).
+    findings = core.check_translation_batch(
+        ["The Strip is another tideline."],
+        ["条带区（Strip）是另一种潮线"],
+        [], "简体中文", None, None,
+        document_profile=LITERARY_PROFILE,
+    )
+    assert any(f.get("kind") == "literary_english_gloss" for f in findings)

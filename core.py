@@ -3198,8 +3198,8 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 
 def check_translation_batch(sources, targets, glossary, target_lang,
-                            section_profile=None, document_profile=None,
-                            source_links=None):
+                            section_profile=None, source_links=None, *,
+                            document_profile=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
 
     ``source_links`` is the extraction report's source-link metadata (EPUB
@@ -3341,6 +3341,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
             section_profile=section_profile,
             document_profile=document_profile,
             whole_source_preserved=whole_source_preserved,
+            glossary=glossary,
         ))
         findings.extend(check_glossary_compliance(
             src, tgt, glossary, segment_id=i, section_profile=section_profile,

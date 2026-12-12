@@ -7,20 +7,22 @@ All checks in this module apply only when the target language is Chinese
 Rules implemented:
 1. ``duplicate_em_dash`` — repeated or space-split em-dashes (e.g. ``—— ——``,
    ``———``) unless the source itself contains a duplicate em-dash pattern.
-2. ``heading_bilingual_gloss`` & ``untranslated_heading`` — heading lines that
-   keep an English title alongside a Chinese parenthetical gloss (e.g.
-   ``Tidelines（潮线）——``) or leave an English heading untranslated with only
-   added punctuation/dashes (e.g. ``Easy jets ——``).
+2. ``heading_bilingual_gloss`` & ``untranslated_heading`` — literary heading
+   lines that keep an English title alongside a Chinese parenthetical gloss
+   (e.g. ``Tidelines（潮线）——``) or leave an English heading untranslated with
+   only added punctuation/dashes (e.g. ``Easy jets ——``).  Technical/academic
+   headings and locked ``preserve`` entries are exempt (#849).
 3. ``literary_english_gloss`` — extraneous English parenthetical glosses after
-   Chinese words/phrases in literary fiction (including nested parentheses),
-   strictly gated on literary genre and exempted for source parentheticals,
-   work titles, quoted originals, acronyms, standard codes, units, and
-   citations.  Memoir/essay/biography and other nonfiction genres suppress this
-   rule: there the glosses are reader-facing apparatus (names, works, the
-   author's own terms), not pollution (#849).
+   Chinese words/phrases in literary prose (including nested parentheses).
+   Explicit nonfiction genres suppress the rule (memoir/essay/biography and
+   nonfiction *about* literature); ambiguous literary profiles default to on.
+   Proper names, person names, foreign terms, locked glossary entries, source
+   parentheticals, work titles, quoted originals, acronyms, codes, units and
+   citations are exempt so reader-facing apparatus is never auto-deleted (#849).
 4. ``zh_curly_single_quote`` — outer-level English curly single quote pairs
-   ``‘...’`` (U+2018…U+2019) not nested inside ``“...”`` (or ``「...」``/``『...』``),
-   while exempting legitimate nested single quotes and English apostrophes.
+   ``‘...’`` (U+2018…U+2019) not nested inside ``“...”``, ASCII ``"..."``, or
+   ``「...」``/``『...』``, while exempting legitimate nested single quotes and
+   English apostrophes.
 """
 from __future__ import annotations
 
@@ -59,11 +61,15 @@ _LITERARY_PROFILE_MARKERS = (
 )
 _NON_LITERARY_PROFILE_MARKERS = (
     "学术", "论文", "专著", "教材", "研究", "评论", "综述",
+    "理论", "写作", "报道", "新闻",
     "技术", "手册", "文档", "指南", "教程", "规范", "api", "白皮书",
     "法律", "合同", "协议", "条例", "法规", "判例", "诉讼",
     "宣传", "营销", "广告", "推广", "公关", "新闻稿",
     "商业", "商务", "金融", "经济", "医学", "临床", "工程", "计算机", "软件", "报告", "财经",
     "academic", "thesis", "paper", "monograph", "textbook", "review",
+    # Nonfiction *about* literature: "novel studies", "fiction writing",
+    # "drama criticism" must not be read as fiction genres (#849).
+    "studies", "criticism", "theory", "writing", "reportage", "journalism", "news",
     "technical", "manual", "documentation", "guide", "specification", "tutorial",
     "legal", "contract", "agreement", "statute", "regulation", "law",
     "marketing", "publicity", "advertising", "promotional", "press release",
@@ -78,16 +84,12 @@ _NON_LITERARY_STYLE_IDS = frozenset({
 #: author is discussing), not translation pollution (#849).
 _NONFICTION_GLOSS_MARKERS = (
     "回忆录", "自传", "传记", "纪实", "非虚构", "散文", "随笔", "游记",
-    "报告文学", "新闻特稿",
+    "报告文学", "新闻特稿", "理论", "写作", "报道", "新闻", "研究", "评论", "综述",
     "memoir", "autobiography", "biography", "nonfiction", "non-fiction",
     "essay", "travelogue", "reportage", "literary journalism",
-)
-#: Fiction genres where an extra English gloss breaks immersion.  A generic
-#: "literary" label or a bare 文学 domain is not enough: the #849 manuscript
-#: was literary nonfiction, so only an explicit fiction signal enables the rule.
-_FICTION_GLOSS_MARKERS = (
-    "小说", "长篇", "中篇", "短篇", "故事", "童话", "戏剧", "剧本", "虚构",
-    "fiction", "novel", "novella", "short story", "drama", "play", "fairy tale",
+    # Nonfiction about literature and news/reportage are not fiction: their
+    # English parentheticals are reader-facing apparatus (#849).
+    "studies", "criticism", "theory", "writing", "journalism", "news",
 )
 
 
@@ -194,19 +196,22 @@ def _profile_nonfiction_verdict(profile: Any) -> Optional[bool]:
 
 
 def _profile_fiction_verdict(profile: Any) -> Optional[bool]:
-    """Classify a profile as an explicitly fictional genre, if stated."""
+    """Classify a profile as an explicitly fictional genre, if stated.
+
+    Genre-less literary profiles deliberately return ``None`` instead of
+    guessing: the caller falls back to the conservative default (rule enabled,
+    proper names and terminology exempted).  The genre markers themselves come
+    from :mod:`folith.style_profile`, so this rule and the product's auto style
+    switch share one contract.
+    """
     if not isinstance(profile, dict) or not profile:
         return None
     if isinstance(profile.get("fiction"), bool):
         return profile["fiction"]
-    primary = " ".join(
-        str(profile.get(key) or "").strip().casefold()
-        for key in ("genre", "style", "role")
-    )
-    if primary.strip() and any(
-            marker in primary for marker in _FICTION_GLOSS_MARKERS):
-        return True
-    return None
+    genre = str(profile.get("genre") or "").strip()
+    if not genre:
+        return None
+    return bool(_style_profile.is_fiction_profile(profile))
 
 
 def is_english_gloss_context(
@@ -215,13 +220,16 @@ def is_english_gloss_context(
     *,
     literary: Optional[bool] = None,
 ) -> bool:
-    """Return True only for literary fiction, where an English gloss is pollution.
+    """Return True when the English-gloss style rule should run.
 
-    Nonfiction literary genres (memoir, essay, biography, travelogue, reportage)
-    keep English parentheticals for reader-facing names, work titles and the
-    author's own terms; they must not enter automatic repair (#849).  A generic
-    literary style or domain without a fiction genre stays silent: the real
-    manuscript that produced the 15 false positives was literary nonfiction.
+    The rule is a literary-prose rule, so an explicit non-literary style keeps
+    it off.  Explicit nonfiction genres (memoir, essay, biography, reportage,
+    literary studies) keep it off too: there the glosses are reader-facing
+    apparatus (#849).  Explicit fiction genres enable it.  When the profile is
+    literary but its genre is missing or ambiguous (``domain=文学`` with no
+    genre, a bare ``style=literary``, poetry), the conservative default is to
+    **enable** the rule and rely on the content-level proper-name / term
+    exemptions instead of silently turning the whole rule off.
     """
     if not is_literary_context(
             document_profile, section_profile, literary=literary):
@@ -236,7 +244,9 @@ def is_english_gloss_context(
         return True
     if literary is not None:
         return bool(literary)
-    return False
+    # Literary signal with no reliable fiction/nonfiction genre: conservative
+    # default is on; _is_reader_facing_gloss filters names and foreign terms.
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +271,9 @@ _ROMAN_LOWER_SMALL = frozenset({
 # Rule 1: duplicate / space-split em-dashes
 _DUPLICATE_EM_DASH_RE = re.compile(r"[—―]+(?:[ \t\u00a0\u3000]+[—―]+)+|[—―]{3,}")
 _SRC_DASH_RE = re.compile(r"[—―–]|--+")
+#: English manuscripts write em dashes as ``--``: a source that already has
+#: ``-- --`` or ``---`` is not evidence of Chinese punctuation pollution.
+_SRC_DUPLICATE_ASCII_DASH_RE = re.compile(r"-{3,}|-{2,}(?:[ \t\u00a0\u3000]+-{2,})+")
 
 # Rule 2: heading classification & patterns
 _HEADING_ROLE_MARKERS = (
@@ -449,6 +462,140 @@ def _is_whole_source_preserved(
     )
 
 
+def _is_locked_preserve_term(
+    text: str,
+    glossary: Optional[Sequence[Dict[str, Any]]] = None,
+) -> bool:
+    """Return True when *text* is a locked ``preserve`` glossary source term."""
+    if not glossary:
+        return False
+    text_norm = re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+    if not text_norm:
+        return False
+    return any(
+        isinstance(entry, dict)
+        and str(entry.get("behavior") or "") == "preserve"
+        and str(entry.get("status") or "") == "locked"
+        and re.sub(r"\s+", " ", str(entry.get("source") or "")).strip().casefold() == text_norm
+        for entry in glossary
+    )
+
+
+#: Lowercase particles allowed inside otherwise capitalized proper names.
+_NAME_PARTICLES = frozenset({
+    "de", "del", "della", "der", "di", "da", "van", "von", "le", "la", "du",
+    "bin", "ibn", "al", "the", "of", "and", "y",
+})
+#: Short discourse/interjection-only source lines are body dialogue, not headings.
+_DIALOGUE_ONLY_TOKENS = frozenset({
+    "okay", "ok", "yes", "yeah", "yep", "no", "nope", "hey", "hi", "hello",
+    "oh", "ah", "hmm", "well", "right", "sure", "wait", "stop", "please",
+    "thanks", "thank", "sorry", "good", "fine", "maybe", "perhaps", "indeed",
+    "wow", "ha", "haha", "huh", "um", "uh", "yo", "alright",
+})
+_EMPHASIS_MARKUP_RE = re.compile(
+    r"(?:<i>|<em>|\*|_)(?P<term>[^<*_]+?)(?:</i>|</em>|\*|_)",
+    re.IGNORECASE,
+)
+
+
+def _strip_emphasis_markup(text: str) -> str:
+    return re.sub(r"</?(?:i|em|b|strong)>", "", str(text or "")).strip(" *_")
+
+
+def _is_emphasized_in(text: str, term: str) -> bool:
+    """Return True when *term* is wrapped in italics/emphasis markup in *text*."""
+    term_s = str(term or "").strip()
+    if not term_s:
+        return False
+    for match in _EMPHASIS_MARKUP_RE.finditer(str(text or "")):
+        if match.group("term").strip().casefold() == term_s.casefold():
+            return True
+    return False
+
+
+def _looks_like_proper_phrase(text: str) -> bool:
+    """Return True for ``David Dao`` / ``the Beast`` / ``New Sincerity`` shapes."""
+    words = re.findall(r"[A-Za-z][A-Za-z'’\-]*", str(text or ""))
+    if len(words) < 2:
+        return False
+    capitalized = [w for w in words if w[0].isupper()]
+    if len(capitalized) < 2:
+        # ``de Chirico`` / ``the Beast``: one leading lowercase particle/name.
+        if len(capitalized) == 1 and words[0].casefold() in _NAME_PARTICLES:
+            return all(
+                w[0].isupper() or w.casefold() in _NAME_PARTICLES
+                for w in words
+            )
+        return False
+    return all(
+        w[0].isupper() or w.casefold() in _NAME_PARTICLES
+        for w in words
+    )
+
+
+def _is_reader_facing_gloss(
+    inner: str,
+    src: str,
+    glossary: Optional[Sequence[Dict[str, Any]]],
+    tgt_depth: int,
+) -> bool:
+    """Return True for proper-name / foreign-term glosses that readers expect.
+
+    The #793 rule targets translator-added English after a Chinese phrase, e.g.
+    ``条带区（Strip）``.  Proper names, person names, work titles and terms the
+    author already uses (``David Dao``, ``New Sincerity``, ``Dasein``, ``camp``)
+    are legitimate reader apparatus and must not be auto-deleted (#849).  A
+    top-level capitalized multi-word gloss is a name/title; a nested gloss
+    inside an existing parenthetical (the #793 ``‘醋雨’（Vinegar Rain）`` sample)
+    is still translator pollution.
+    """
+    term = _strip_emphasis_markup(inner)
+    if not term:
+        return False
+    if _is_locked_preserve_term(term, glossary):
+        return True
+    if _is_emphasized_in(src, term) or _is_emphasized_in(inner, term):
+        return True
+    if tgt_depth <= 1 and re.search(
+            r"[‘’“”\"']\s*" + re.escape(term) + r"\s*[‘’“”\"']", src):
+        # A top-level term the source itself sets off in quotation marks is an
+        # authorial title/nickname, not the translator's ad-hoc gloss.  A nested
+        # gloss inside an existing parenthetical stays actionable (#793 sample).
+        return True
+    if _looks_like_proper_phrase(term) and tgt_depth <= 1:
+        return True
+    words = re.findall(r"[A-Za-z][A-Za-z'’\-]*", term)
+    if len(words) != 1:
+        return False
+    word = words[0]
+    if "-" in word or "’" in word or "'" in word:
+        # ``not-yet`` and similar hyphenated theory terms.
+        return True
+    if word.isupper():
+        return True
+    # A bare capitalized single word (``Dasein``) is a proper/foreign term;
+    # an appellative the source introduces with a determiner (``The Strip``)
+    # is the common-noun case this rule is meant to catch.
+    determiner = re.search(
+        r"(?i)\b(?:the|a|an|this|that|these|those)\s+" + re.escape(word) + r"\b",
+        src,
+    )
+    if word[0].isupper():
+        return not determiner
+    # Lowercase singular words are usually borrowed terms (``camp``); an
+    # inflected plural concrete noun (``benders``) is a translator gloss.
+    if word.endswith("s") and not word.endswith("ss"):
+        return False
+    return not determiner
+
+
+def _looks_like_dialogue_only(src: str) -> bool:
+    """Return True for short body/dialogue lines like ``Okay —`` / ``Wait —``."""
+    words = [w.casefold() for w in _LATIN_WORD_RE.findall(str(src or ""))]
+    return bool(words) and all(word in _DIALOGUE_ONLY_TOKENS for word in words)
+
+
 def _is_heading_segment(
     src: str,
     tgt: str,
@@ -474,6 +621,11 @@ def _is_heading_segment(
     if "。" in tgt_s or tgt_s.endswith(("。", "！", "？")):
         return False
     if src_s and _SRC_TERMINAL_SENTENCE_RE.search(src_s):
+        return False
+    # A trailing em dash alone also ends short dialogue lines.  Without an
+    # explicit heading profile, an interjection-only line (``Okay —``) is body
+    # dialogue, not a chapter title (#849 B3b).
+    if _looks_like_dialogue_only(src_s):
         return False
 
     if _ZH_HEADING_PREFIX_RE.match(tgt_s):
@@ -518,7 +670,8 @@ def check_duplicate_em_dash(
 
     src_clean = _strip_preserved(src_s, preserve_re)
     tgt_clean = _strip_preserved(tgt_s, preserve_re)
-    if _DUPLICATE_EM_DASH_RE.search(src_clean):
+    if _DUPLICATE_EM_DASH_RE.search(src_clean) \
+            or _SRC_DUPLICATE_ASCII_DASH_RE.search(src_clean):
         return []
 
     match = _DUPLICATE_EM_DASH_RE.search(tgt_clean)
@@ -583,14 +736,32 @@ def check_heading_bilingual_gloss(
     segment_index: int = 0,
     *,
     section_profile: Optional[Dict[str, Any]] = None,
+    document_profile: Optional[Dict[str, Any]] = None,
+    whole_source_preserved: Optional[bool] = None,
+    glossary: Optional[Sequence[Dict[str, Any]]] = None,
     preserve_re: Optional[re.Pattern] = None,
 ) -> List[Dict[str, Any]]:
-    """Detect headings keeping an English title alongside a Chinese parenthetical gloss."""
+    """Detect headings keeping an English title alongside a Chinese parenthetical gloss.
+
+    This is a literary-heading rule.  Technical/academic/legal/business headings
+    commonly use ``English name（中文说明）`` (``Kubernetes（容器编排）``), so an
+    explicit non-literary profile keeps the rule off.  A locked ``preserve``
+    heading is also exempt (#849 B3a/B3e).
+    """
     if not is_chinese_target(target_lang):
         return []
     src_s = str(src or "").strip()
     tgt_s = str(tgt or "").strip()
     if not tgt_s or not _is_heading_segment(src_s, tgt_s, section_profile=section_profile):
+        return []
+    if not is_literary_context(document_profile, section_profile):
+        return []
+    preserved = (
+        whole_source_preserved
+        if whole_source_preserved is not None
+        else _is_whole_source_preserved(src_s, glossary)
+    )
+    if preserved or _is_locked_preserve_term(src_s, glossary):
         return []
 
     tgt_clean = _strip_preserved(tgt_s, preserve_re)
@@ -604,6 +775,8 @@ def check_heading_bilingual_gloss(
         if _ascii_letter_count(latin) < 2:
             continue
         if _is_roman_numeral(latin) or _is_exempt_english_token(latin):
+            continue
+        if _is_locked_preserve_term(latin, glossary):
             continue
         if _src_has_corresponding_heading_gloss(src_s, tgt_s, latin, gloss):
             continue
@@ -772,6 +945,8 @@ def check_literary_english_gloss(
     *,
     section_profile: Optional[Dict[str, Any]] = None,
     document_profile: Optional[Dict[str, Any]] = None,
+    whole_source_preserved: Optional[bool] = None,
+    glossary: Optional[Sequence[Dict[str, Any]]] = None,
     literary: Optional[bool] = None,
     preserve_re: Optional[re.Pattern] = None,
 ) -> List[Dict[str, Any]]:
@@ -784,6 +959,13 @@ def check_literary_english_gloss(
     src_s = str(src or "").strip()
     tgt_s = str(tgt or "").strip()
     if not tgt_s or not _HAN_RE.search(tgt_s):
+        return []
+    preserved = (
+        whole_source_preserved
+        if whole_source_preserved is not None
+        else _is_whole_source_preserved(src_s, glossary)
+    )
+    if preserved:
         return []
 
     findings: List[Dict[str, Any]] = []
@@ -812,6 +994,8 @@ def check_literary_english_gloss(
 
         tgt_depth = _paren_depth_before(tgt_s, match.start()) + 1
         if _src_has_parenthetical_gloss(src_s, inner, tgt_depth):
+            continue
+        if _is_reader_facing_gloss(inner, src_s, glossary, tgt_depth):
             continue
 
         full_span = match.group(0)
@@ -886,6 +1070,9 @@ def check_zh_curly_single_quote(
     corner_depth = 1 if (
         _starts_inside_quote(src_s, "「", "」") and _starts_inside_quote(tgt_s, "「", "」")
     ) else 0
+    # ASCII straight double quotes are also a valid outer level: a single quote
+    # nested inside ``"..."`` is not an outer quote mistake (#849 B3c).
+    ascii_double_depth = 0
 
     open_single_idx: Optional[int] = None
     outer_spans: List[Tuple[int, int]] = []
@@ -896,16 +1083,20 @@ def check_zh_curly_single_quote(
             open_single_idx = None
         elif ch == "”":
             double_depth = max(0, double_depth - 1)
+        elif ch == '"':
+            ascii_double_depth = 1 - ascii_double_depth
+            open_single_idx = None
         elif ch in ("「", "『"):
             corner_depth += 1
             open_single_idx = None
         elif ch in ("」", "』"):
             corner_depth = max(0, corner_depth - 1)
         elif ch == "‘":
-            if double_depth == 0 and corner_depth == 0:
+            if double_depth == 0 and ascii_double_depth == 0 and corner_depth == 0:
                 open_single_idx = idx
         elif ch == "’":
-            if open_single_idx is not None and double_depth == 0 and corner_depth == 0:
+            if open_single_idx is not None and double_depth == 0 \
+                    and ascii_double_depth == 0 and corner_depth == 0:
                 prev_ch = tgt_s[idx - 1] if idx > 0 else ""
                 next_ch = tgt_s[idx + 1] if idx + 1 < length else ""
                 if (
@@ -976,7 +1167,11 @@ def check_zh_literary_qa(
         src, tgt, target_lang, segment_index, preserve_re=preserve_re))
     findings.extend(check_heading_bilingual_gloss(
         src, tgt, target_lang, segment_index,
-        section_profile=section_profile, preserve_re=preserve_re))
+        section_profile=section_profile,
+        document_profile=document_profile,
+        whole_source_preserved=whole_source_preserved,
+        glossary=glossary,
+        preserve_re=preserve_re))
     findings.extend(check_untranslated_heading(
         src, tgt, target_lang, segment_index,
         section_profile=section_profile,
@@ -987,6 +1182,8 @@ def check_zh_literary_qa(
         src, tgt, target_lang, segment_index,
         section_profile=section_profile,
         document_profile=document_profile,
+        whole_source_preserved=whole_source_preserved,
+        glossary=glossary,
         literary=literary,
         preserve_re=preserve_re))
     findings.extend(check_zh_curly_single_quote(
