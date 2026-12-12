@@ -400,8 +400,8 @@ def test_auto_freeze_skips_work_title_targets_and_ordinary_noun_collisions(job_e
                for src in ("Poetry", "Citizen", "city", "the city"))
 
 
-def test_work_title_entries_match_source_case_exactly(job_env):
-    """返修回归（PR #851）：书名号译法按大小写精确匹配，普通小写用法不得报违规。"""
+def test_work_title_entries_exclude_ordinary_lowercase_usage(job_env):
+    """返修回归（PR #851）：书名号译法接受标题大小写变体，只排除普通小写用法。"""
     glossary = [
         _entry("Poetry", "《诗歌》"),
         _entry("Citizen", "《公民》"),
@@ -417,7 +417,7 @@ def test_work_title_entries_match_source_case_exactly(job_env):
             src, tgt, glossary, segment_id=index, target_lang="简体中文")
         assert findings == [], (src, findings)
 
-    # 精确大小写的作品名：仍是锁定术语，未用首选译名要报 actionable。
+    # 标题大小写的作品名：仍是锁定术语，未用首选译名要报 actionable。
     miss = terminology.check_glossary_compliance(
         "Poetry Quarterly published three essays that spring.",
         "诗歌季刊那年春天发表了三篇文章。",
@@ -427,7 +427,7 @@ def test_work_title_entries_match_source_case_exactly(job_env):
     assert miss[0].get("kind") != "glossary_source_leak"
     assert miss[0]["source_span"] == "Poetry"
 
-    # 精确大小写的作品名残留原文：仍是 blocking glossary_source_leak。
+    # 标题大小写的作品名残留原文：仍是 blocking glossary_source_leak。
     leak = terminology.check_glossary_compliance(
         "Poetry Quarterly published three essays that spring.",
         "Poetry 季刊那年春天发表了三篇文章。",
@@ -444,7 +444,7 @@ def test_work_title_entries_match_source_case_exactly(job_env):
         glossary, segment_id=12, target_lang="简体中文")
     assert ordinary_leak == []
 
-    # 跨段冲突扫描同样按大小写精确匹配：只有作品名段参与，普通小写段不参与。
+    # 跨段冲突扫描同样只看作品名段：普通小写段不参与。
     conflicts = terminology.detect_glossary_conflicts(
         [
             {"source": "Poetry Quarterly published three essays.",
@@ -455,6 +455,116 @@ def test_work_title_entries_match_source_case_exactly(job_env):
         glossary,
     )
     assert conflicts == []
+
+
+def test_work_title_uppercase_variants_are_still_enforced(job_env):
+    """B1（R4 复核）：全大写/标题大小写变体仍是同一作品名，不得静默漏报。
+
+    exact-case 只用于自动冻结与普通名词判定；合规、残留、冲突检测要把
+    ``Poetry`` / ``POETRY`` / ``PoEtRy`` 当作同一作品名，只排除普通小写 ``poetry``。
+    """
+    glossary = [_entry("Poetry", "《诗歌》")]
+
+    # 全大写标题漏用首选译名 -> actionable
+    uppercase_miss = terminology.check_glossary_compliance(
+        "POETRY QUARTERLY published three essays.",
+        "诗歌季刊发表了三篇文章。",
+        glossary, segment_id=0, target_lang="简体中文")
+    assert len(uppercase_miss) == 1, uppercase_miss
+    assert uppercase_miss[0]["severity"] == "actionable"
+    assert uppercase_miss[0].get("kind") != "glossary_source_leak"
+    assert uppercase_miss[0]["source_span"] == "Poetry"
+
+    # 全大写标题残留源词 -> blocking glossary_source_leak
+    uppercase_leak = terminology.check_glossary_compliance(
+        "POETRY QUARTERLY published three essays.",
+        "POETRY 季刊发表了三篇文章。",
+        glossary, segment_id=1, target_lang="简体中文")
+    assert len(uppercase_leak) == 1, uppercase_leak
+    assert uppercase_leak[0]["severity"] == "blocking"
+    assert uppercase_leak[0]["kind"] == "glossary_source_leak"
+    assert uppercase_leak[0]["target_span"] == "POETRY"
+
+    # 实际批次入口（core.check_translation_batch）同样命中，不是测试函数特有路径
+    batch = core.check_translation_batch(
+        ["POETRY QUARTERLY published three essays."],
+        ["诗歌季刊发表了三篇文章。"], glossary, "简体中文")
+    assert [f for f in batch
+            if f.get("category") == "terminology_consistency"], batch
+
+    # 反向：词条 source 全大写，正文标题大小写也是同一作品
+    uppercase_entry = [_entry("POETRY", "《诗歌》")]
+    reverse = terminology.check_glossary_compliance(
+        "Poetry Quarterly published three essays.",
+        "诗歌季刊发表了三篇文章。",
+        uppercase_entry, segment_id=2, target_lang="简体中文")
+    assert len(reverse) == 1, reverse
+    assert reverse[0]["severity"] == "actionable"
+
+    # 混合大小写（非全小写）同样按作品名处理
+    mixed = terminology.check_glossary_compliance(
+        "PoEtRy Quarterly published three essays.",
+        "诗歌季刊发表了三篇文章。",
+        glossary, segment_id=3, target_lang="简体中文")
+    assert len(mixed) == 1, mixed
+    assert mixed[0]["severity"] == "actionable"
+
+    # 普通小写仍完全放过（V-1 的目标，不能被本轮改回去）
+    for index, (src, tgt) in enumerate([
+        ("She wrote poetry every morning.", "她每天清晨写诗。"),
+        ("She wrote poetry every morning.", "她每天清晨写 poetry。"),
+    ], start=10):
+        assert terminology.check_glossary_compliance(
+            src, tgt, glossary, segment_id=index,
+            target_lang="简体中文") == []
+
+
+def test_work_title_uppercase_and_title_case_conflict_is_reported(job_env):
+    """B1：全大写段与标题大小写段使用不同译法时，跨段冲突必须报出。"""
+    glossary = [_entry("Poetry", "《诗歌》")]
+
+    conflicts = terminology.detect_glossary_conflicts(
+        [
+            {"source": "POETRY QUARTERLY published three essays.",
+             "target": "诗歌季刊发表了三篇文章。"},
+            {"source": "Poetry Quarterly published three essays.",
+             "target": "《诗歌》季刊发表了三篇文章。"},
+        ],
+        glossary,
+    )
+    assert conflicts, conflicts
+    assert {finding["segment_id"] for finding in conflicts} == {0, 1}
+
+
+def test_auto_freeze_mixed_case_paragraph_counts_as_ordinary_usage(job_env):
+    """非阻断 §2.1：同一段既有 ``Poetry`` 又有 ``poetry`` 时不算专名证据。"""
+    mixed = "Poetry Quarterly publishes poetry in every issue."
+    state = core.new_job_state("mixed-case.docx")
+    state["paras"] = [mixed, mixed, mixed]
+    state["auto_term_entries"] = [
+        models.normalize_glossary_entry({
+            "source": "Poetry", "target": "诗歌", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+    ]
+    working = glossary_ops.prepare_working_glossary(
+        "mixed-case-job", state, [], strict_terminology_governance=False)
+    assert working[0]["status"] == "provisional"
+    assert state.get("glossary_frozen") is None
+
+    # 自动冻结仍走严格逐字节口径：只有全大写标题（无精确 Poetry）也不冻结。
+    upper = "POETRY QUARTERLY publishes essays."
+    upper_state = core.new_job_state("uppercase.docx")
+    upper_state["paras"] = [upper, upper, upper]
+    upper_state["auto_term_entries"] = [
+        models.normalize_glossary_entry({
+            "source": "Poetry", "target": "诗歌", "status": "candidate",
+            "evidence": [{"evidence_type": "model_knowledge", "note": "自动抽取"}],
+        }),
+    ]
+    upper_working = glossary_ops.prepare_working_glossary(
+        "uppercase-job", upper_state, [], strict_terminology_governance=False)
+    assert upper_working[0]["status"] == "provisional"
 
 
 def test_auto_freeze_tolerates_sentence_start_article_capitalization(job_env):

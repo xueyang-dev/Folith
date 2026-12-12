@@ -278,14 +278,14 @@ def _match_form(form: str, text: str,
 
 def _search_form(form: str, text: str,
                  matcher: Optional['CompiledGlossary'], *,
-                 exact_case: bool = False) -> Optional[str]:
+                 title_case: bool = False) -> Optional[str]:
     if not form or not text:
         return None
     if _CJK_RE.search(form):
         return form if form in text else None
-    if exact_case:
+    if title_case:
         for match in _term_pattern(form).finditer(text):
-            if match.group(0) == form:
+            if _title_case_surface(form, match.group(0)):
                 return match.group(0)
         return None
     if matcher is not None:
@@ -306,11 +306,15 @@ def entry_matches(entry: Mapping[str, Any], text: str,
                for source in matching_source_forms(entry))
 
 
-# ---------------- 作品名级术语（书名号译法）与大小写精确匹配 ----------------
+# ---------------- 作品名级术语（书名号译法）与大小写变体匹配 ----------------
 # 译名带书名号（《》/〈〉/『』）的词条按作品名对待。这类词条常与普通名词同形
 # （刊物名 ``Poetry`` 与普通词 ``poetry``），大小写折叠匹配会把作品名译法强加
 # 给同形普通词，产生大量 actionable/blocking 误报并触发自动修订。故作品名级
-# 词条的原文命中要求大小写精确；普通词条保持历史的大小写不敏感语义。
+# 词条的原文命中接受标题大小写变体（``Poetry`` / ``POETRY`` / ``PoEtRy``），
+# 但排除普通小写的 ``poetry``；普通词条保持历史的大小写不敏感语义。
+#
+# 自动冻结路径（``has_ordinary_case_usage``）仍用严格逐字节口径：只要正文出现
+# 非原样大小写就交给人工，用户/模型把作品名写成全大写也不会触发自动锁定。
 _WORK_TITLE_TARGET_RE = re.compile(r"[《》〈〉『』]")
 
 
@@ -321,30 +325,50 @@ def is_work_title_entry(entry: Mapping[str, Any]) -> bool:
 
 
 def _form_case_usage(form: str, text: str) -> Tuple[bool, bool]:
-    """返回 ``(任意大小写命中, 原样大小写命中)``。"""
+    """返回 ``(任意大小写命中, 是否存在非原样大小写命中)``。
+
+    自动冻结用严格逐字节口径：同一段既有 ``Poetry`` 又有 ``poetry`` 时，
+    第二个（非原样）命中也要让调用方看到，不能提前判定为纯专名证据。
+    """
     has_any = False
+    has_non_exact = False
     for match in _term_pattern(form).finditer(text):
         has_any = True
-        if match.group(0) == form:
-            return True, True
-    return has_any, False
+        if match.group(0) != form:
+            has_non_exact = True
+            break
+    return has_any, has_non_exact
 
 
-def _exact_case_form_hit(form: str, text: str) -> bool:
+def _title_case_surface(form: str, matched: str) -> bool:
+    """命中的表面形式是否仍是同一作品名（允许标题大小写变体）。
+
+    ``Poetry`` / ``POETRY`` / ``PoEtRy`` 都指同一部作品；``poetry`` 是普通词。
+    源词形本身不含大写字母（CJK 或全小写书名）时保持原样匹配，不做大小写折叠。
+    """
+    if matched == form:
+        return True
+    if not any(ch.isupper() for ch in form):
+        return False
+    return matched.casefold() == form.casefold() and not matched.islower()
+
+
+def _title_case_form_hit(form: str, text: str) -> bool:
     if not form or not text:
         return False
     if _CJK_RE.search(form):
         return form in text
-    return _form_case_usage(form, text)[1]
+    return any(_title_case_surface(form, match.group(0))
+               for match in _term_pattern(form).finditer(text))
 
 
 def entry_source_hit(entry: Mapping[str, Any], text: str,
                      matcher: Optional['CompiledGlossary'] = None) -> bool:
-    """术语原文是否命中文本；作品名级词条要求大小写精确。"""
+    """术语原文是否命中文本；作品名级词条接受标题大小写变体，排除普通小写。"""
     if not text:
         return False
     if is_work_title_entry(entry):
-        return any(_exact_case_form_hit(form, text)
+        return any(_title_case_form_hit(form, text)
                    for form in matching_source_forms(entry))
     return entry_matches(entry, text, matcher)
 
@@ -354,9 +378,9 @@ def has_ordinary_case_usage(entry: Mapping[str, Any],
     """正文是否出现了术语的非原样大小写用法（专名与普通名词同形）。
 
     例如词条 ``Poetry`` 在正文里既有刊物名 ``Poetry`` 又有普通词 ``poetry``：
-    某个命中段只有小写用法时返回 True。冠词开头的词形（``the Strip``）不参与
-    判断，避免句首 ``The Strip`` 被误当成普通用法；仅对有大小写区分的拉丁
-    词形生效，CJK 与全小写词条返回 False。
+    任一段出现非原样大小写（包括 ``POETRY`` 或同段混排）就返回 True。冠词
+    开头的词形（``the Strip``）不参与判断，避免句首 ``The Strip`` 被误当成
+    普通用法；仅对有大小写区分的拉丁词形生效，CJK 与全小写词条返回 False。
     """
     forms = [form for form in matching_source_forms(entry)
              if not _CJK_RE.search(form)
@@ -369,8 +393,8 @@ def has_ordinary_case_usage(entry: Mapping[str, Any],
         if not text:
             continue
         for form in forms:
-            has_any, has_exact = _form_case_usage(form, text)
-            if has_any and not has_exact:
+            has_any, has_non_exact = _form_case_usage(form, text)
+            if has_any and has_non_exact:
                 return True
     return False
 
@@ -1456,10 +1480,10 @@ def _find_leaked_source_form(
         return None
     if entry_source_hit(entry, preferred, matcher):
         return None
-    exact_case = is_work_title_entry(entry)
+    title_case = is_work_title_entry(entry)
     forms = sorted(matching_source_forms(entry), key=len, reverse=True)
     for form in forms:
-        found = _search_form(form, tgt, matcher, exact_case=exact_case)
+        found = _search_form(form, tgt, matcher, title_case=title_case)
         if found:
             return found
     return None
