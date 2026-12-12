@@ -58,7 +58,7 @@
 | INV-T2 | 术语修订只产生候选、不写正文；采纳只写预览过的段落 | `tests/term_revision_test.py::test_staging_creates_candidates_and_writes_no_text`、`::test_selected_only_adoption_writes_previewed_segments` | 已有测试 |
 | INV-T3 | 术语替换/撤销不碰无关段落，也不覆盖之后的人工改写 | `tests/terminology_replacement_test.py::test_batch_apply_and_undo_preserve_unrelated_segments`、`::test_stale_preview_and_undo_do_not_overwrite_later_edits` | 已有测试 |
 | INV-T4 | 受保护的段落（人工改写过）永不被术语修订暂存或写入 | `tests/term_revision_test.py::test_protected_segments_are_never_staged_or_written` | 已有测试 |
-| INV-T5 | 模型不遵守锁定术语时，输出侧确定性检查必须拦截/修复 | — | 缺 |
+| INV-T5 | 模型不遵守锁定术语时，输出侧确定性检查必须拦截/修复 | `tests/terminology_freeze_inv_t5_794_test.py::test_inv_t5_locked_term_source_leak_blocking_and_auto_repair`、`::test_inv_t5_persistent_locked_term_violation_blocks_delivery_and_tm`、`::test_inv_t5_human_edited_segment_is_never_silently_overwritten` | 已有测试 |
 
 ## 4 人工改写
 
@@ -97,17 +97,14 @@
 
 ## 7 已知缺口（标「缺」的，留给后续）
 
-本单只补了四条的测试（INV-H4 / E4 / E5 / K4），下面这些**没有**直接用例，按优先级排列：
+本单补了四条（INV-H4 / E4 / E5 / K4），`INV-T5` 已由 #794 Slice 1（`tests/terminology_freeze_inv_t5_794_test.py`）补齐。下面这些**没有**直接用例，按优先级排列：
 
-1. **INV-T5 锁定术语的输出侧强制**（最要紧）。现在钉住的是提示层面（INV-T1）与术语修订路径
-   （INV-T2..T4）；模型不遵守时，`core` 的确定性检查（`check_batch` 里的锁定术语合规判定）
-   没有直接单测。破坏它不会被现有用例发现。
-2. **INV-L5 暂停状态跨重启**。`runtime_pause_test.py` 钉的是暂停/继续与「不假装成功」；
+1. **INV-L5 暂停状态跨重启**。`runtime_pause_test.py` 钉的是暂停/继续与「不假装成功」；
    「保存后重新打开仍是 paused、且没有 worker 时不会被改成 running」这条跨装载性质没有用例。
-3. **INV-E6 二进制产物的内容等价**。冻结快照本身是字节稳定的（INV-E1），但重建出来的
+2. **INV-E6 二进制产物的内容等价**。冻结快照本身是字节稳定的（INV-E1），但重建出来的
    DOCX/EPUB/PDF 字节带归档时间戳、`dcterms:modified` 与 PDF trailer ID，不可复现；
    要做这条不变量得先定义「内容等价」（例如解包后的 XML/页数与文本），本单没做。
-4. **术语替换与人工改写并发时的顺序**。`test_stale_preview_and_undo_do_not_overwrite_later_edits`
+3. **术语替换与人工改写并发时的顺序**。`test_stale_preview_and_undo_do_not_overwrite_later_edits`
    覆盖了「预览过期」，但两个进程/两个写者同时到达时没有用例。
 
 ## 8 怎么跑
