@@ -3469,11 +3469,11 @@ def project_detail(project_id: str, *, basis: str = "all",
         "term_counts": {"confirmed": len(terms), "pending": review["total"],
                         "all": len(terms) + review["total"]},
         "style_rule_count": len(project.get("style_rules") or []),
+        "style_guide": project.get("style_guide") or {},
         "conflict_count": len(conflicts),
         "review_tasks": len({r.get("job_id") for r in review["items"] if r.get("job_id")}),
     }
     return detail
-
 
 def project_rows_by_id() -> dict[str, dict]:
     return {str(r["project_id"]): r for r in project_rows()}

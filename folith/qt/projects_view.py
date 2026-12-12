@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from folith import language_assets as assets
+from folith import project_style_assets as style_assets
 
 from . import adapter
 from . import bootstrap
@@ -31,8 +32,10 @@ from . import prompts
 from . import status_voice
 from . import style as style_module
 from . import theme as theme_module
+from .style_guide_panel import StyleGuidePanel
 
-TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"))
+TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
+        ("style", "风格指南"))
 UNSORTED_TABS = (("terms", "各任务的术语"), ("tm", "共享翻译记忆"))
 #: 术语库里「待确认」的来源筛选。
 BASIS_FILTERS = (("all", "全部来源"), ("task", "任务术语表"), ("reviewed", "已审校译文"),
@@ -424,9 +427,13 @@ class ProjectsView(QWidget):
         self.page_overview = self._build_overview()
         self.page_terms = self._build_terms()
         self.page_tm = self._build_tm()
+        self.page_style = StyleGuidePanel()
+        self.page_style.saveRequested.connect(self._save_style_guide)
+        self.page_style.importRequested.connect(self._import_style_guide)
+        self.page_style.exportRequested.connect(self._export_style_guide)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
-                     self.page_unsorted_terms):
+                     self.page_style, self.page_unsorted_terms):
             self.pages.addWidget(page)
         box.addWidget(self.pages, 1)
         self.status = _text("", "meta", wrap=True)
@@ -486,7 +493,8 @@ class ProjectsView(QWidget):
     def _show_tab(self) -> None:
         unsorted = self._selected == "unsorted"
         target = {"overview": self.page_overview, "tm": self.page_tm,
-                  "terms": self.page_unsorted_terms if unsorted else self.page_terms}[self._tab]
+                  "terms": self.page_unsorted_terms if unsorted else self.page_terms,
+                  "style": self.page_style}[self._tab]
         self.pages.setCurrentWidget(target)
 
     # ================= 详情 =================
@@ -532,7 +540,53 @@ class ProjectsView(QWidget):
             self._fill_overview()
             self._fill_terms()
             self._fill_tm()
+            self.page_style.load(self._detail.get("style_guide") or {})
         self._show_tab()
+
+    # ================= 风格指南 =================
+    def _save_style_guide(self, guide: dict) -> None:
+        try:
+            style_assets.save(self._selected, guide)
+        except (OSError, ValueError) as exc:
+            self._note(i18n.tr('保存风格指南失败：{v0}', v0=str(exc)))
+            return
+        self._note(i18n.tr('项目风格指南已保存。'))
+        self.reloadRequested.emit()
+
+    def _import_style_guide(self, kind: str) -> None:
+        title = (i18n.tr('选择 Markdown 风格指南')
+                 if kind == "markdown" else i18n.tr('选择 Word 风格指南'))
+        files = (i18n.tr('Markdown 文件 (*.md *.markdown *.txt)')
+                 if kind == "markdown" else i18n.tr('Word 文档 (*.docx)'))
+        path, _selected = QFileDialog.getOpenFileName(self, title, "", files)
+        if not path:
+            return
+        try:
+            result = style_assets.import_from_path(self._selected, path, kind=kind)
+        except (OSError, ValueError) as exc:
+            self._note(i18n.tr('导入风格指南失败：{v0}', v0=str(exc)))
+            return
+        self.page_style.load(result.get("guide") or {})
+        warnings = list(result.get("warnings") or [])
+        self.page_style.set_warning(
+            i18n.tr('有无法识别的内容，已原样保留在「自由说明」里，请检查。')
+            if warnings else "")
+        self._note(i18n.tr('已导入风格指南。'))
+        self.reloadRequested.emit()
+
+    def _export_style_guide(self) -> None:
+        path, _selected = QFileDialog.getSaveFileName(
+            self, i18n.tr('导出风格指南为 Markdown'),
+            i18n.tr("项目风格指南.md"),
+            i18n.tr('Markdown 文件 (*.md)'))
+        if not path:
+            return
+        try:
+            style_assets.export_markdown_path(self._selected, path)
+        except OSError as exc:
+            self._note(i18n.tr('导出风格指南失败：{v0}', v0=str(exc)))
+            return
+        self._note(i18n.tr('已导出风格指南。'))
 
     # ================= 概览 =================
     def _build_overview(self) -> QWidget:
