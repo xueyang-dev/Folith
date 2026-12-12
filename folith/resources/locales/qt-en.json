@@ -3016,5 +3016,8 @@
   "；收进 {v0} 条术语": "; {v0} terms added",
   "；该段审校状态已刷新": "; its review status was refreshed",
   "；还需处理：{v0}": "; still to fix: {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}"
+  "；阻断 {v0} 项：{v1}": "; {v0} blocking item(s): {v1}",
+  "仅 Markdown": "Markdown only",
+  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Only for Markdown tasks: keeps heading levels, lists, links and inline code; only translatable text is replaced.",
+  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Only for Markdown tasks: a .md source file is required as the structural base."
 }

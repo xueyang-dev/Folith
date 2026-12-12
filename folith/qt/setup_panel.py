@@ -1527,6 +1527,7 @@ class TaskSetupPanel(QWidget):
             is_pdf = bool(self._view.get("is_pdf"))
             self._is_pdf = is_pdf
             is_docx = bool(self._view.get("is_docx"))
+            is_markdown = bool(self._view.get("is_markdown"))
             edited = "delivery" in self._dirty
             if edited:
                 delivery_config = self.delivery_selector.config()
@@ -1539,8 +1540,10 @@ class TaskSetupPanel(QWidget):
                 delivery_config = dict(self._view.get("delivery") or {})
             self.delivery_selector.load(
                 delivery_config,
-                unavailable=source_reasons(is_pdf=is_pdf, is_docx=is_docx),
-                source={"is_pdf": is_pdf, "is_docx": is_docx})
+                unavailable=source_reasons(
+                    is_pdf=is_pdf, is_docx=is_docx, is_markdown=is_markdown),
+                source={"is_pdf": is_pdf, "is_docx": is_docx,
+                        "is_markdown": is_markdown})
             self._set_combo_data(self.theory_box, self._view.get("translation_theory"))
 
             if is_pdf:

@@ -3017,5 +3017,8 @@
   "；收进 {v0} 条术语": "; {v0} termes ajoutés",
   "；该段审校状态已刷新": "; le statut de révision de ce segment a été actualisé",
   "；还需处理：{v0}": "; reste à traiter : {v0}",
-  "；阻断 {v0} 项：{v1}": "; {v0} élément(s) bloquant(s) : {v1}"
+  "；阻断 {v0} 项：{v1}": "; {v0} élément(s) bloquant(s) : {v1}",
+  "仅 Markdown": "Markdown uniquement",
+  "仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。": "Uniquement pour les tâches Markdown : conserve les niveaux de titre, les listes, les liens et le code en ligne ; seul le texte traduisible est remplacé.",
+  "仅 Markdown 任务可用：需要 .md 源文件作为结构基础。": "Uniquement pour les tâches Markdown : un fichier source .md est requis comme base structurelle."
 }

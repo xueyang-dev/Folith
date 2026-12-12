@@ -368,7 +368,8 @@ class EngineDialog(QDialog):
                     self.deliver_plain_box, self.deliver_bilingual_box, self.deliver_terms_box,
                     self.deliver_evidence_box, self.deliver_pdf_box,
                     self.deliver_original_pdf_box, self.deliver_original_docx_box,
-                    self.deliver_epub_box, self.deliver_bilingual_epub_box):
+                    self.deliver_epub_box, self.deliver_bilingual_epub_box,
+                    self.deliver_markdown_box):
             box.toggled.connect(self._immediate_changed)
         # 界面语言不进「立即生效」：改语言要先经过重启确认（#547）。
         for combo in (self.theme_box, self.ocr_backend_box,
@@ -781,6 +782,10 @@ class EngineDialog(QDialog):
         self.deliver_bilingual_epub_box.setToolTip(
             i18n.tr('实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；'
                     '默认关闭，尚未经实机阅读器验收。'))
+        self.deliver_markdown_box, markdown = fmt(
+            "deliver_markdown", 'Markdown（原格式）', False, i18n.tr('仅 Markdown'))
+        self.deliver_markdown_box.setToolTip(
+            i18n.tr('仅 Markdown 任务可用：保留标题层级、列表、链接与行内代码，只替换可译文本。'))
         self.deliver_terms_box, terms = fmt("deliver_terms_xlsx", '术语表 XLSX', True)
         self.deliver_evidence_box, evidence = fmt("deliver_evidence", '段落证据 JSONL', True)
         grid = QGridLayout()
@@ -788,7 +793,7 @@ class EngineDialog(QDialog):
         grid.setHorizontalSpacing(theme_module.SPACE["xl"])
         grid.setVerticalSpacing(theme_module.SPACE["sm"])
         for index, widget in enumerate((plain, bilingual, pdf, original, original_docx,
-                                        epub, bilingual_epub, terms, evidence)):
+                                        epub, bilingual_epub, markdown, terms, evidence)):
             grid.addWidget(widget, index // 2, index % 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
@@ -1161,7 +1166,8 @@ class EngineDialog(QDialog):
         "reviewer_base_url", "ocr_language", "ocr_mode", "ocr_backend",
         "deliver_plain_docx", "deliver_bilingual_docx", "deliver_terms_xlsx",
         "deliver_evidence", "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-        "deliver_epub", "deliver_bilingual_epub", "connections", "connection_roles", "connection_models",
+        "deliver_epub", "deliver_bilingual_epub", "deliver_markdown",
+        "connections", "connection_roles", "connection_models",
         "connection_levels", "default_translation_mode",
     })
 
@@ -1209,6 +1215,7 @@ class EngineDialog(QDialog):
         config.deliver_original_pdf = self.deliver_original_pdf_box.isChecked()
         config.deliver_original_docx = self.deliver_original_docx_box.isChecked()
         config.deliver_epub = self.deliver_epub_box.isChecked()
+        config.deliver_markdown = self.deliver_markdown_box.isChecked()
         config.deliver_bilingual_epub = self.deliver_bilingual_epub_box.isChecked()
         config.default_translation_mode = str(self.default_mode_box.currentData() or "标准")
         from folith.model_connections import effective_config

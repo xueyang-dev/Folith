@@ -335,7 +335,7 @@ def job_config_values(config: EngineConfig, state: dict | None = None) -> dict:
             "deliver_original_pdf": deliver_original_pdf,
             "deliver_original_docx": deliver_original_docx,
             "deliver_epub": config.deliver_epub,
-            "deliver_bilingual_epub": config.deliver_bilingual_epub,
+            "deliver_bilingual_epub": config.deliver_bilingual_epub, "deliver_markdown": config.deliver_markdown,
             "deliver_terms_xlsx": config.deliver_terms_xlsx,
             "deliver_evidence": config.deliver_evidence,
             "deliver_review_report": config.deliver_review_report,
@@ -4668,10 +4668,10 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
         state.get("delivery_config"),
         enable_report=state.get("report_enabled", False),
         enable_annotate=state.get("enable_annotate", False))
+    filename = state.get("filename", "")
     names = _task_setup.expected_delivery_asset_names(
-        configured,
-        include_original_docx=core.original_format_docx_applicable(
-            state.get("filename", "")))
+        configured, source_filename=filename,
+        include_original_docx=core.original_format_docx_applicable(filename))
     # 交付门禁**还要求审校就绪**（`folith.delivery` 里用的是同一个函数）。
     # 以前这里只问"有没有阻断项"，于是出现"预览说可以交付、真点下去被门禁拒绝"
     # 的不一致：按钮亮着，用户点了才被告知未就绪。
@@ -4860,10 +4860,10 @@ def delivery_supplement_view(job_id: str, state: dict) -> dict | None:
     is_docx = core.original_format_docx_applicable(filename, source)
     items = _task_setup.delivery_items_for_source(
         (*_task_setup.DELIVERY_TRANSLATION_ITEMS, *_task_setup.DELIVERY_ASSET_ITEMS),
-        is_pdf, is_docx)
+        is_pdf, is_docx, _task_setup.is_markdown_source(filename))
     offered = [{key: item[key] for key in ("key", "title", "format", "detail")}
                for item in items if not item.get("nested") and not current.get(item["key"])]
-    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx}
+    return {"config": current, "offered": offered, "is_pdf": is_pdf, "is_docx": is_docx, "is_markdown": _task_setup.is_markdown_source(filename)}
 
 
 def supplementable_outputs(job_id: str, state: dict | None = None) -> list[dict]:
@@ -6167,7 +6167,7 @@ def task_setup_view(config: EngineConfig, job_id: str,
         # #759: the panel needs to know a task is brand new so a remembered
         # delivery selection can seed it (a started task keeps its saved config).
         "pending": pending,
-        "is_pdf": filename.lower().endswith(".pdf"),
+        "is_pdf": filename.lower().endswith(".pdf"), "is_markdown": _task_setup.is_markdown_source(filename),
         "is_docx": core.original_format_docx_applicable(filename),
         "target_lang": str(_pick(state, "target_lang", config.target_lang)),
         # 原文语言在导入时确定（它是任务身份的一部分）；准备页只显示，不改。
