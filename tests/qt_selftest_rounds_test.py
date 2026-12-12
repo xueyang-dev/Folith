@@ -297,3 +297,143 @@ def test_ci_verdict_requires_rss_samples():
                                require_rss=True)
     assert verdict["ok"] is False
     assert any("rss" in problem for problem in verdict["problems"])
+
+
+# ---------------------------------------------------------------------------
+# #898: a hung probe/round must fail readably instead of holding a pipe open
+# ---------------------------------------------------------------------------
+
+def test_probe_timeout_is_unavailable_not_a_two_hour_hang(tmp_path, monkeypatch,
+                                                          capsys):
+    import subprocess
+
+    from scripts import qt_selftest_rounds_ci as driver
+
+    calls: dict = {}
+
+    def fake_bounded(command, **kwargs):
+        calls["command"] = list(command)
+        calls["timeout"] = kwargs["timeout"]
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(driver, "run_bounded", fake_bounded)
+    monkeypatch.setattr(driver, "discover",
+                        lambda app: (["fake-folith"], "frozen:fake-folith"))
+    assert driver.main(["--frozen-app", "ignored", "--out", str(tmp_path),
+                        "--discover-only"]) == 0
+    captured = capsys.readouterr()
+    assert calls["command"] == ["fake-folith", "--help"]
+    assert calls["timeout"] == driver.PROBE_TIMEOUT_S == 120
+    assert "timed out after 120s" in captured.err
+    entry = json.loads(captured.out.splitlines()[0])
+    assert entry["selftest_rounds_flag"] is False
+    assert "timed out" in entry["probe_note"]
+
+
+def test_round_log_is_split_by_the_product_progress_lines(tmp_path):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    text = (
+        "driver noise before round one\n"
+        "selftest-rounds: round 1/2 start pid=7\n"
+        '{"round": 1}\n'
+        "selftest-rounds: round 2/2 start pid=7\n"
+        '{"round": 2}\n'
+    )
+    written = driver.split_round_logs(text, tmp_path, rounds=2)
+    assert [path.name for path in written] == ["round-01.log", "round-02.log"]
+    first = (tmp_path / "round-01.log").read_text(encoding="utf-8")
+    second = (tmp_path / "round-02.log").read_text(encoding="utf-8")
+    assert "round 1/2 start" in first and '{"round": 1}' in first
+    assert "round 2/2 start" in second and '{"round": 2}' in second
+    assert "round 2/2" not in first and "round 1/2" not in second
+    assert "driver noise" not in first
+
+
+def test_rounds_print_a_progress_line_before_each_round(tmp_path, monkeypatch,
+                                                        capsys):
+    class FakeFlow:
+        def __init__(self, window, app, *, out_dir, timeout, screenshot=None):
+            pass
+
+        def run(self, adapter, core, fixtures):
+            return {"ok": True, "steps": []}
+
+    class FakeWindow:
+        def show(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr(selftest, "Flow", FakeFlow)
+    monkeypatch.setattr(selftest_rounds, "_app", lambda: object())
+    selftest_rounds.run_rounds_in_process(
+        rounds=2, out_dir=tmp_path / "out",
+        report_path=tmp_path / "summary.json",
+        factory=lambda number: FakeWindow(),
+        adapter=type("Adapter", (), {"core": object()})(), timeout=10,
+        rss_interval_s=60)
+    lines = [line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("selftest-rounds: round ")]
+    assert lines[0].startswith("selftest-rounds: round 1/2 start pid=")
+    assert lines[1].startswith("selftest-rounds: round 2/2 start pid=")
+
+
+def test_round_child_writes_a_file_instead_of_a_pipe(tmp_path, monkeypatch):
+    """#898: no capture_output, so a grandchild cannot block communicate()."""
+    import subprocess
+
+    from scripts import qt_selftest_rounds_ci as driver
+
+    out = tmp_path / "out"
+    out.mkdir()
+    captured: dict = {}
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            captured.update({"command": command, **kwargs})
+            log = kwargs["stdout"]
+            log.write("selftest-rounds: round 1/2 start pid=11\n"
+                      '{"round": 1}\n'
+                      "selftest-rounds: round 2/2 start pid=11\n"
+                      '{"round": 2}\n')
+            log.flush()
+            (out / "summary.json").write_text(json.dumps({
+                "ok": True, "rounds": 2, "failed": 0, "same_gui_process": True,
+                "isolation": {key: str(out) for key in
+                              ("out", "data", "logs", "settings")},
+                "rounds_detail": [{"ok": True}, {"ok": True}],
+                "rss": {"measured": True},
+            }), encoding="utf-8")
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    class FakeStub:
+        def __init__(self, directory):
+            pass
+
+        def start(self):
+            return "http://127.0.0.1:1/v1"
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(driver, "discover",
+                        lambda app: (["fake-folith"], "frozen:fake-folith"))
+    monkeypatch.setattr(driver, "probe_entry",
+                        lambda prefix: (False, "windowed build"))
+    monkeypatch.setattr(driver, "StubEndpoint", FakeStub)
+    monkeypatch.setattr(driver.subprocess, "Popen", FakePopen)
+
+    assert driver.main(["--rounds", "2", "--out", str(out)]) == 0
+    assert "capture_output" not in captured
+    assert captured["stderr"] is subprocess.STDOUT
+    assert captured["stdout"] is not subprocess.PIPE
+    assert (out / "rounds.log").is_file()
+    assert (out / "round-01.log").is_file()
+    assert (out / "round-02.log").is_file()
+    verdict = json.loads((out / "ci-verdict.json").read_text(encoding="utf-8"))
+    assert verdict["ok"] is True
