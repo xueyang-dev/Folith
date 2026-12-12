@@ -117,3 +117,19 @@ def test_handler_binding_is_by_action_id_not_tuple_order(qapp):
     assert handlers["next"] is not None
     assert "handler_by_action" in (ROOT / "folith/qt/review_panel.py").read_text(encoding="utf-8")
     panel.close()
+
+
+def test_runtime_definition_change_updates_binding_and_keycap(qapp, monkeypatch):
+    """Mutation check: both the QShortcut and the visible keycap follow platform_ui."""
+    from folith.qt.review_panel import ReviewPanel
+
+    monkeypatch.setattr(platform_ui, "shortcut", lambda action: QKeySequence("Z"))
+    monkeypatch.setattr(platform_ui, "shortcut_text", lambda action: "Z")
+    panel = ReviewPanel()
+    try:
+        assert all(shortcut.key() == QKeySequence("Z")
+                   for shortcut in panel._shortcuts)
+        caps = panel.shortcut_hint.findChildren(components.KeyHint)
+        assert caps and all(cap.text() == "Z" for cap in caps)
+    finally:
+        panel.close()

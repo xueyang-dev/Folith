@@ -482,16 +482,20 @@ class ReviewPanel(QWidget):
         queue_header_layout.setContentsMargins(16, 10, 16, 10)
         queue_header_layout.addWidget(self.queue_heading)
         queue_layout.addWidget(queue_header)
-        chip_row = components.FlowRow(spacing=6, fill=False)
-        queue_layout.addLayout(chip_row)
+        # #524: one row, inline counts, elided rather than wrapped.  A FlowRow
+        # here made four long translations stack into two rows and pushed the
+        # queue list down; ElideButton keeps every group visible on one line.
+        chip_row = QHBoxLayout()
         chip_row.setContentsMargins(12, 0, 12, 0)
+        chip_row.setSpacing(4)
+        queue_layout.addLayout(chip_row)
         for key in GROUP_ORDER:
-            chip = QPushButton("")
-            chip.setProperty("qaFilter", True)
-            chip.setCheckable(True)
+            chip = components.FilterChipButton()
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding,
+                               QSizePolicy.Policy.Fixed)
             chip.clicked.connect(
                 lambda _checked=False, name=key: self._focus_group(name))
-            chip_row.addWidget(chip)
+            chip_row.addWidget(chip, 1)
             self._filter_chips[key] = chip
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
@@ -1451,12 +1455,8 @@ class ReviewPanel(QWidget):
         self._rebuild_list()
 
     def _sync_filter_chips(self, counts: dict) -> None:
-        labels = {"must": GROUP_LABELS["must"],
-                  "suggested": GROUP_LABELS["suggested"],
-                  "auto": GROUP_LABELS["auto"],
-                  "reference": GROUP_LABELS["reference"]}
         for key, chip in self._filter_chips.items():
-            chip.setText(i18n.tr(labels[key]))
+            chip.set_data(i18n.tr(GROUP_LABELS[key]), int(counts.get(key) or 0))
             # 分诊关闭时没有「自动处理」这种能力：不显示这一片，避免出现一个
             # 会误导的 0。其余分组始终显示。
             chip.setVisible(not (key == "auto" and not self._triage_on))
