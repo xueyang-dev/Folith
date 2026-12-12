@@ -227,13 +227,16 @@ def current_occurrences(record, pairs, *, include_exceptions=True):
         if pair.get('excluded') or not any(term_matches(source, pair.get('source') or '') for source in sources if source):
             continue
         target = pair.get('target') or ''
-        excused = excused_by_segment.get(index, set())
+        protected_spans = entity_exceptions.spans(
+            target, excused_by_segment.get(index, ()))
         matched = list(dict.fromkeys(
             match.group() for match in pattern.finditer(target)
-            if spelling(match.group()).casefold() not in excused))
+            if not any(start <= match.start() and match.end() <= end
+                       for start, end in protected_spans)))
         if matched:
             rows.append({'index': index, 'source': pair.get('source') or '',
-                         'target': target, 'variants': matched})
+                         'target': target, 'variants': matched,
+                         'readonly': bool(pair.get('readonly'))})
     return rows
 
 
@@ -338,7 +341,8 @@ def preview(record, pairs, target, known_forms=()):
         after = safe_replace(row['target'], variants_to_replace, target, protected)
         if after != row['target']:
             changes.append({'index': row['index'], 'source': row['source'],
-                            'before': row['target'], 'after': after})
+                            'before': row['target'], 'after': after,
+                            'readonly': bool(row.get('readonly'))})
     return changes
 
 

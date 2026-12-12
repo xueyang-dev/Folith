@@ -638,6 +638,11 @@ def _apply_triage_after_freeze(state):
     finding_triage.apply_deterministic(state)
 
 
+def refresh_entity_consistency(state, *, actor="system"):
+    """Public re-sync used by edit/undo hooks after a segment changes."""
+    _refresh_entity_consistency(state, actor=actor)
+
+
 @_serialized_job_mutation
 def unfreeze_glossary(job_id):
     """返回修改：解除冻结（翻译开始前），回到 TERMS_PREPARED；旧冻结版本保留。"""
@@ -795,24 +800,31 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
 def _refresh_entity_consistency(state, *, actor="system", unified=None,
                                 unified_reviewed=None, unified_skipped=()):
     if unified:
+        from folith import consistency
         registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
         record = registry._find(unified)
         if record is not None:
             _entity_exceptions.record_residual_exceptions(
                 record, state.get("pairs") or [],
-                reviewed_indexes=unified_reviewed, skip_indexes=unified_skipped)
+                reviewed_indexes=unified_reviewed, skip_indexes=unified_skipped,
+                known_forms=consistency.collect_known_forms(state))
             state["entity_registry"] = registry.to_list()
     live = {item["source"]: item for item in entity_consistency_queue(state)}
     for finding in state.get("findings") or []:
-        if finding.get("type") != "entity_conflict" or finding.get("resolved"):
+        if finding.get("type") != "entity_conflict":
             continue
         current = live.get(finding.get("source"))
         if current is None:
-            finding["resolved"] = True
-            finding["resolution"] = {"action": "entity_consistency_rechecked",
-                "note": "当前译文已统一或语境变体已人工确认", "actor": actor,
-                "timestamp": _finalization.now_iso()}
+            if not finding.get("resolved"):
+                finding["resolved"] = True
+                finding["resolution"] = {"action": "entity_consistency_rechecked",
+                    "note": "当前译文已统一或语境变体已人工确认", "actor": actor,
+                    "timestamp": _finalization.now_iso()}
             continue
+        if finding.get("resolved"):
+            # A restored edit or a new bare variant can reopen a closed card.
+            finding.pop("resolved", None)
+            finding.pop("resolution", None)
         # A card that stays open must describe the current queue, never the
         # decision-time snapshot (#522), including a decision that skipped a
         # read-only segment.

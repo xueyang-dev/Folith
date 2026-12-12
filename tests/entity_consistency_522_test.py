@@ -72,7 +72,7 @@ def test_unify_closes_the_card_keeps_the_lock_and_flags_a_new_segment(outputs):
     assert record["status"] == "locked"
     assert record["preferred_target"] == "皇冠出版社"
     assert record["segment_exceptions"] == [
-        {"segment_id": 0, "variants": ["皇冠"]}]
+        {"segment_id": 0, "forms": ["皇冠标识"]}]
 
     # A bare variant in another segment is a new mismatch, not a context exception.
     updated["pairs"][1]["target"] = "皇冠又出版了它。"
@@ -193,3 +193,92 @@ def qapp():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+def test_same_reviewed_segment_bare_variant_after_edit_is_reported(outputs):
+    """The exception covers the protected compound, not a later bare 皇冠."""
+    job_id = _save(_crown_state())
+    preview = core.preview_entity_repair(core.load_job_state(job_id),
+                                         "Crown", "皇冠出版社")
+    updated, _indexes = core.apply_entity_repair(
+        job_id, "Crown", "皇冠出版社", preview)
+    updated["pairs"][0]["target"] = "皇冠出版社和皇冠是注册商标。"
+    live = core.entity_consistency_queue(updated)
+    assert [item["source"] for item in live] == ["Crown"]
+    rows = [row for row in live[0]["occurrences"] if "皇冠" in row["variants"]]
+    assert [row["index"] for row in rows] == [0]
+
+
+def test_restore_unify_reopens_the_card_and_clears_the_exception(outputs):
+    job_id = _save(_crown_state())
+    preview = core.preview_entity_repair(core.load_job_state(job_id),
+                                         "Crown", "皇冠出版社")
+    core.apply_entity_repair(job_id, "Crown", "皇冠出版社", preview)
+    restored = core.restore_translation_edit(job_id, 0)
+    assert restored["pairs"][0]["target"] == "皇冠和皇冠标识是注册商标。"
+    record = core._entity_registry.EntityRegistry(
+        restored["entity_registry"])._find("Crown")
+    assert record["segment_exceptions"] == []
+    live = core.entity_consistency_queue(restored)
+    assert [item["source"] for item in live] == ["Crown"]
+    stored = next(finding for finding in restored["findings"]
+                  if finding.get("type") == "entity_conflict")
+    assert not stored.get("resolved")
+    assert stored["preferred_target"] == "皇冠出版社"
+
+
+def test_structure_edit_clears_positional_entity_exceptions(outputs):
+    job_id = _save(_crown_state())
+    preview = core.preview_entity_repair(core.load_job_state(job_id),
+                                         "Crown", "皇冠出版社")
+    core.apply_entity_repair(job_id, "Crown", "皇冠出版社", preview)
+    changed = core.mutate_translation_segments(
+        job_id, 0, "source_edit",
+        source_text="Crown and the Crown colophon are registered marks.",
+        actor="user")
+    record = core._entity_registry.EntityRegistry(
+        changed["entity_registry"])._find("Crown")
+    assert record["segment_exceptions"] == []
+
+
+def test_readonly_rows_are_excluded_from_the_change_count(qapp, outputs):
+    from folith.qt.name_conflict import NameConflictWidget
+
+    state = _crown_state(extra_bare_segment=True, extra_readonly=True)
+    job_id = _save(state)
+    loaded = core.load_job_state(job_id)
+    live = core.entity_consistency_queue(loaded)
+    preview = core.preview_entity_repair(loaded, "Crown", "皇冠出版社")
+    assert [row["index"] for row in preview] == [0, 2]
+    assert [row["readonly"] for row in preview] == [False, True]
+
+    widget = NameConflictWidget()
+    try:
+        widget.set_entity(dict(live[0]))
+        assert widget.select("variant", "皇冠出版社")
+        widget.set_preview(preview, "Crown", "皇冠出版社")
+        labels = [button.text() for button in widget.group.buttons()]
+        assert any("将改 1 段" in text and "1 个锁定段" in text
+                   for text in labels), labels
+        selected = widget.selected_option()
+        assert selected["changes"] == 1 and selected["locked"] == 1
+        assert widget.confirm_button.isEnabled()
+
+        # After applying the editable row, only the read-only conflict remains:
+        # no actionable change is offered and confirm is disabled.
+        updated, indexes, skipped = core.apply_entity_repair_skipping_readonly(
+            job_id, "Crown", "皇冠出版社", preview)
+        assert indexes == [0] and skipped == 1
+        live = core.entity_consistency_queue(updated)
+        widget.set_entity(dict(live[0]))
+        assert widget.select("variant", "皇冠出版社")
+        rest = core.preview_entity_repair(updated, "Crown", "皇冠出版社")
+        widget.set_preview(rest, "Crown", "皇冠出版社")
+        labels = [button.text() for button in widget.group.buttons()]
+        assert any("将改 0 段" in text and "锁定段" in text for text in labels), labels
+        selected = widget.selected_option()
+        assert selected["changes"] == 0 and selected["locked"] == 1
+        assert not widget.confirm_button.isEnabled()
+    finally:
+        widget.hide()
+        widget.deleteLater()

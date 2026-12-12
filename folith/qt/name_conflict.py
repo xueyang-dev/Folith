@@ -51,11 +51,14 @@ def variant_groups(item: dict) -> list[dict]:
     for target, indexes in sorted(by_variant.items(), key=lambda pair: -len(pair[1])):
         if not target:
             continue
-        changes = sum(
-            1 for row in rows
+        relevant = [
+            row for row in rows
             if any(str(v).strip().casefold() != target.casefold()
-                   for v in row.get("variants") or []))
-        groups.append({"target": target, "indexes": indexes, "changes": changes})
+                   for v in row.get("variants") or [])]
+        changes = sum(1 for row in relevant if not row.get("readonly"))
+        locked = sum(1 for row in relevant if row.get("readonly"))
+        groups.append({"target": target, "indexes": indexes, "changes": changes,
+                       "locked": locked})
     return groups
 
 
@@ -179,8 +182,12 @@ class NameConflictWidget(QWidget):
     def _option_text(option: dict) -> str:
         kind = option["kind"]
         if kind == VARIANT:
-            return i18n.tr('统一为「{v0}」（将改 {v1} 段）',
+            text = i18n.tr('统一为「{v0}」（将改 {v1} 段）',
                            v0=option["target"], v1=option["changes"])
+            if option.get("locked"):
+                text += " " + i18n.tr('另有 {v0} 个锁定段会跳过。',
+                                      v0=option["locked"])
+            return text
         if kind == CUSTOM:
             return i18n.tr('其他：')
         return i18n.tr('保持原样（各自符合语境）')
@@ -193,6 +200,8 @@ class NameConflictWidget(QWidget):
         layout.setSpacing(0)
         text = self._option_text(option)
         radio = style_module.RadioButton(text)
+        if kind == VARIANT and not option.get("changes") and option.get("locked"):
+            radio.setEnabled(False)
         self.group.addButton(radio, position)
         if kind == CUSTOM:
             # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
@@ -318,13 +327,17 @@ class NameConflictWidget(QWidget):
         if self._requested is None:
             return
         target = str(self._requested[1] or "")
+        editable = sum(1 for change in self._preview if not change.get("readonly"))
+        locked = len(self._preview) - editable
         for position, option in enumerate(self._options):
             if option.get("kind") != VARIANT or option.get("target") != target:
                 continue
-            option["changes"] = len(self._preview)
+            option["changes"] = editable
+            option["locked"] = locked
             button = self.group.button(position)
             if button is not None:
                 button.setText(self._option_text(option))
+                button.setEnabled(bool(editable) or not locked)
             return
 
     def _preview_document_height(self) -> int:
@@ -363,7 +376,7 @@ class NameConflictWidget(QWidget):
         if kind == KEEP:
             ready = bool(self.source())
         else:
-            ready = bool(self._preview)
+            ready = any(not change.get("readonly") for change in self._preview)
         self.confirm_button.setEnabled(ready and not self._busy)
 
     def set_busy(self, busy: bool) -> None:

@@ -4,11 +4,18 @@ A human unify decision applies the reviewed preview only.  Some visible variants
 are deliberately left in place because they sit inside a longer valid form
 (``皇冠`` inside the registered compound ``皇冠标识``).  Keeping the entity lock
 must not keep reporting those reviewed exclusions forever, while a *new* bare
-variant in another segment still has to surface.  The record therefore stores
-one exception list per reviewed segment; detection filters exactly those
-variants, and only in that segment.
+variant in another segment -- or a bare variant re-introduced later in the same
+segment -- still has to surface.
+
+The record therefore stores the **protected longer forms** per reviewed segment,
+not the bare variant spelling.  Detection excuses a match only when it falls
+inside one of those forms in the current target; changing or undoing the target
+makes the exception stop applying on its own, and the normal edit hooks clear
+the stale record as well.
 """
 from __future__ import annotations
+
+import re
 
 
 def _segment(value):
@@ -23,8 +30,16 @@ def _clean(value) -> str:
     return consistency.spelling(value)
 
 
+def _contains(text: str, form: str) -> bool:
+    return bool(form) and bool(re.search(re.escape(form), str(text or ""), re.IGNORECASE))
+
+
 def normalize(raw) -> list[dict]:
-    """Normalize ``segment_exceptions`` to a sorted, de-duplicated list."""
+    """Normalize ``segment_exceptions`` to a sorted, de-duplicated list.
+
+    ``forms`` is the current shape (protected longer forms); legacy ``variants``
+    rows are accepted and upgraded on read.
+    """
     by_segment: dict[int, list[str]] = {}
     for item in raw or []:
         if not isinstance(item, dict):
@@ -39,8 +54,11 @@ def normalize(raw) -> list[dict]:
                     segment = None
         if segment is None:
             continue
+        forms = item.get("forms")
+        if forms is None:
+            forms = item.get("variants") or []
         variants = []
-        for value in item.get("variants") or []:
+        for value in forms or []:
             text = _clean(value)
             if text and text not in variants:
                 variants.append(text)
@@ -50,26 +68,61 @@ def normalize(raw) -> list[dict]:
         for text in variants:
             if text not in existing:
                 existing.append(text)
-    return [{"segment_id": segment, "variants": sorted(by_segment[segment])}
+    return [{"segment_id": segment, "forms": sorted(by_segment[segment])}
             for segment in sorted(by_segment)]
 
 
 def exception_index(record) -> dict[int, set[str]]:
-    """Case-folded excused variants keyed by segment, built once per scan."""
+    """Case-folded protected forms keyed by segment, built once per scan."""
     return {
-        item["segment_id"]: {value.casefold() for value in item["variants"]}
+        item["segment_id"]: {value.casefold() for value in item["forms"]}
         for item in normalize(record.get("segment_exceptions"))
     }
 
 
+def spans(text: str, forms) -> list[tuple[int, int]]:
+    """Spans of the protected forms in *text*; matches inside them are excused."""
+    output = []
+    for form in forms or ():
+        for match in re.finditer(re.escape(form), str(text or ""), re.IGNORECASE):
+            output.append((match.start(), match.end()))
+    return output
+
+
+def clear_segments(state, indexes=None) -> bool:
+    """Drop exceptions for *indexes* (all when None); return whether anything changed."""
+    if not isinstance(state, dict):
+        return False
+    records = state.get("entity_registry")
+    if not isinstance(records, list):
+        return False
+    wanted = None if indexes is None else {
+        _segment(index) for index in indexes if _segment(index) is not None}
+    changed = False
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        current = normalize(record.get("segment_exceptions"))
+        if wanted is None:
+            kept = []
+        elif not current:
+            continue
+        else:
+            kept = [item for item in current if item["segment_id"] not in wanted]
+        if kept != current:
+            record["segment_exceptions"] = kept
+            changed = True
+    return changed
+
+
 def record_residual_exceptions(record, pairs, *, reviewed_indexes=None,
-                               skip_indexes=()) -> list[dict]:
-    """Store reviewed segments whose non-preferred variants survived the repair.
+                               skip_indexes=(), known_forms=()) -> list[dict]:
+    """Store reviewed segments whose non-preferred variants survived in a longer form.
 
     ``reviewed_indexes`` is the occurrence set the user actually saw before the
-    decision (the preview scans those rows).  Segments outside it were never
-    reviewed and must not be excused; ``skip_indexes`` are read-only rows the
-    apply path deliberately left untouched, so they must stay visible too.
+    decision.  A variant is only excused when a **longer known form** containing
+    it still exists in that segment; a bare variant that survived (or a bare
+    form re-introduced later) is intentionally left visible in the queue.
     """
     from . import consistency
 
@@ -80,6 +133,12 @@ def record_residual_exceptions(record, pairs, *, reviewed_indexes=None,
                if _segment(index) is not None}
     rows = consistency.current_occurrences(record, pairs, include_exceptions=False)
     preferred = consistency.spelling(record.get("preferred_target")).casefold()
+    known = []
+    for value in known_forms or ():
+        form = consistency.spelling(value)
+        if (form and form not in known
+                and form.casefold() != preferred):
+            known.append(form)
     by_segment: dict[int, list[str]] = {}
     for row in rows:
         index = row.get("index")
@@ -89,14 +148,23 @@ def record_residual_exceptions(record, pairs, *, reviewed_indexes=None,
             continue
         if index in skipped:
             continue
-        variants = []
+        target = row.get("target") or ""
+        protected = []
         for value in row.get("variants") or []:
-            text = consistency.spelling(value)
-            if text and text.casefold() != preferred and text not in variants:
-                variants.append(text)
-        if variants:
-            by_segment[index] = variants
+            variant = consistency.spelling(value)
+            if not variant:
+                continue
+            for form in known:
+                if len(form) <= len(variant):
+                    continue
+                if variant.casefold() not in form.casefold():
+                    continue
+                if not _contains(target, form) or form in protected:
+                    continue
+                protected.append(form)
+        if protected:
+            by_segment[index] = protected
     record["segment_exceptions"] = normalize([
-        {"segment_id": index, "variants": variants}
-        for index, variants in by_segment.items()])
+        {"segment_id": index, "forms": forms}
+        for index, forms in by_segment.items()])
     return record["segment_exceptions"]
