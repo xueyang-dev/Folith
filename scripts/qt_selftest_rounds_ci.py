@@ -57,10 +57,12 @@ PROBE_TIMEOUT_S = 120
 #: They mirror the frozen-rounds values and stay below its 20/45-minute job.
 ROUNDS_TIMEOUT_BY_PLATFORM = {"darwin": 12 * 60, "win32": 35 * 60}
 ROUNDS_TIMEOUT_S = ROUNDS_TIMEOUT_BY_PLATFORM.get(sys.platform, 35 * 60)
-#: Worst-case time for a tree kill: Windows ``taskkill`` has its own 10s bound
-#: plus this grace wait, so callers reserve :data:`KILL_BUDGET_S` in the job.
+#: Worst-case time for a tree kill: Windows ``taskkill`` has its own 10s bound,
+#: and ``kill_process_tree`` can wait the grace twice (after the tree kill and
+#: after the direct ``kill`` fallback).  Callers reserve :data:`KILL_BUDGET_S`
+#: in the job so the remaining job margin stays a real upper bound.
 KILL_GRACE_S = 10
-KILL_BUDGET_S = 20
+KILL_BUDGET_S = 35
 #: Shared with ``folith.qt.selftest_rounds.PROGRESS_ENV``.  The product writes
 #: one line per round here, so the driver never depends on the app's stdout.
 PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"

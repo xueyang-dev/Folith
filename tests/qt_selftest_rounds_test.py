@@ -568,6 +568,15 @@ def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
     assert total < job_minutes * 60, (total, job_minutes * 60)
 
 
+def test_kill_budget_covers_the_tree_kill_worst_case():
+    from folith import subprocess_bounds
+    from scripts import qt_selftest_rounds_ci as driver
+
+    # taskkill timeout + two bounded grace waits in kill_process_tree.
+    assert driver.KILL_BUDGET_S >= (subprocess_bounds.TASKKILL_TIMEOUT
+                                    + 2 * driver.KILL_GRACE_S)
+
+
 def test_timeout_seconds_must_be_positive_and_finite(tmp_path, capsys):
     from scripts import qt_selftest_rounds_ci as driver
 
