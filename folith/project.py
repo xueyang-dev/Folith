@@ -870,9 +870,8 @@ def injection_for(project: Mapping[str, Any], *, glossary_limit: int = 400,
         str(rule.get("rule") or rule.get("text") or "").strip()
         for rule in project["style_rules"][:max(0, style_limit)]
         if str(rule.get("rule") or rule.get("text") or "").strip())
-    guide_text = _style_guide.prompt_block(project.get("style_guide"))
-    if guide_text:
-        rules = f"{guide_text}\n{rules}".strip()
+    rules = _style_guide.bounded_style_rules(
+        rules, project.get("style_guide"))
     return {"glossary": entries, "style_rules": rules,
             "style_guide": dict(project["style_guide"]),
             "glossary_version": (latest_glossary_version(project) or {}).get("version"),

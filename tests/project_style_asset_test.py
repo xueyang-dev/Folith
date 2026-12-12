@@ -116,3 +116,56 @@ def test_review_persists_project_style_guide_findings(output_dir):
                    if f.get("kind") == "project_style_banned_word")
     assert finding["severity"] == "actionable"
     assert "项目风格指南" in finding["rule_source"]
+
+
+def test_injection_for_caps_confirmed_rules_plus_long_guide(output_dir):
+    project = core.create_project("预算项目", target_lang="简体中文")
+    project = {
+        **project,
+        "style_rules": [
+            {"rule": f"确认规则 {index}：" + "甲" * 86, "status": "confirmed"}
+            for index in range(40)
+        ],
+        "style_guide": style.normalize_style_guide({
+            "register": "乙" * 2000, "banned_words": ["进行"],
+        }),
+    }
+    injection = core._project.injection_for(project)
+    assert len(injection["style_rules"]) <= style.MAX_PROMPT_CHARS
+    assert injection["style_rules"].startswith("确认规则 0：")
+
+
+def test_injection_for_empty_guide_is_unchanged_by_style_guide(output_dir):
+    project = core.create_project("空指南项目", target_lang="简体中文")
+    project = {
+        **project,
+        "style_rules": [{"rule": "保持短句", "status": "confirmed"}],
+    }
+    injection = core._project.injection_for(project)
+    assert injection["style_rules"] == "保持短句"
+
+
+def test_system_project_style_guide_is_never_injected(output_dir):
+    system = core.ensure_system_project()
+    assets.save(system["project_id"], {"register": "不应注入"})
+    _entries, style_text, meta = core._project_memory_injection(
+        {"project_id": system["project_id"], "target_lang": "简体中文"},
+        target_lang="简体中文")
+    assert style_text == ""
+    assert meta == {}
+
+
+def test_direction_mismatch_style_guide_is_never_injected(output_dir):
+    project = core.create_project(
+        "英文项目", source_lang="简体中文", target_lang="English")
+    assets.save(project["project_id"], {"register": "English register"})
+    _entries, style_text, meta = core._project_memory_injection(
+        {"project_id": project["project_id"], "target_lang": "简体中文"},
+        target_lang="简体中文")
+    assert style_text == ""
+    assert meta == {}
+    good_entries, good_text, good_meta = core._project_memory_injection(
+        {"project_id": project["project_id"], "target_lang": "English"},
+        target_lang="English")
+    assert "English register" in good_text
+    assert good_meta["style_guide"]["register"] == "English register"

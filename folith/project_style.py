@@ -289,8 +289,15 @@ def _truncate(text: str, limit: int) -> str:
     return text[:max(0, limit - 1)].rstrip() + "…"
 
 
-def prompt_block(value: Any, *, max_chars: int = MAX_PROMPT_CHARS) -> str:
-    """Bounded, deterministic style-guide block for translation/review prompts."""
+def prompt_block(
+    value: Any, *, max_chars: int = MAX_PROMPT_CHARS,
+    truncated_marker: str = "",
+) -> str:
+    """Bounded, deterministic style-guide block for translation/review prompts.
+
+    When the block does not fit, it is cut at a paragraph/field boundary and
+    the caller may pass ``truncated_marker`` so the prompt says it was cut.
+    """
     guide = normalize_style_guide(value)
     parts: List[str] = []
     # Banned words come first: they are short and must survive the final bound.
@@ -300,17 +307,132 @@ def prompt_block(value: Any, *, max_chars: int = MAX_PROMPT_CHARS) -> str:
     for field in STYLE_GUIDE_FIELDS:
         body = str(guide.get(field) or "").strip()
         if body:
-            parts.append(f"{STYLE_GUIDE_LABELS[field]}：{_truncate(body, 220)}")
+            parts.append(f"{STYLE_GUIDE_LABELS[field]}：{body}")
     notes = str(guide.get("free_notes") or "").strip()
     if notes:
-        parts.append(f"自由说明：{_truncate(notes, 220)}")
+        parts.append(f"自由说明：{notes}")
     if not parts:
         return ""
-    return _truncate("【项目风格指南】\n" + "\n".join(parts), int(max_chars))
+    text = _truncate_fields("【项目风格指南】", parts, int(max_chars),
+                            truncated_marker)
+    return text
+
+
+def _truncate_fields(header: str, parts: Sequence[str], limit: int,
+                     marker: str) -> str:
+    """Keep whole fields/paragraphs up to *limit*; mark a real truncation."""
+    limit = max(0, int(limit))
+    marker = str(marker or "").strip()
+    full = "\n".join([header, *parts])
+    if len(full) <= limit:
+        return full
+    budget = max(0, limit - (len(marker) + 1 if marker else 0))
+    kept: List[str] = []
+    used = len(header)
+    for part in parts:
+        candidate = used + 1 + len(part)
+        if candidate > budget:
+            break
+        kept.append(part)
+        used = candidate
+    if not kept and not header.strip():
+        return marker[:limit]
+    body = "\n".join([header, *kept]) if kept else header
+    if marker:
+        body = f"{body.rstrip()}\n{marker}"
+    if len(body) > limit:
+        body = body[:max(0, limit - 1)].rstrip() + "…"
+    return body
 
 
 def _is_latin_word(word: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z][A-Za-z'’\- ]*", word))
+
+
+#: Quoted citations, inline code, URLs and e-mails are reader-facing text:
+#: deterministic style checks must not rewrite words/numbers inside them.
+_PROTECTED_SPAN_PATTERNS = (
+    re.compile(r"`[^`\n]{0,800}`"),
+    re.compile(r"“[^”\n]{0,800}”"),
+    re.compile(r"‘[^’\n]{0,800}’"),
+    re.compile(r"「[^」\n]{0,800}」"),
+    re.compile(r"『[^』\n]{0,800}』"),
+    re.compile(r'"[^"\n]{0,800}"'),
+    re.compile(r"(?<![A-Za-z])'[^'\n]{0,800}'(?![A-Za-z])"),
+    re.compile(r"https?://\S+", re.IGNORECASE),
+    re.compile(r"www\.\S+", re.IGNORECASE),
+    re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
+)
+MAX_PROTECTED_TERMS = 400
+
+
+def _protected_spans(text: str, terms: Sequence[str] = ()) -> List[Tuple[int, int]]:
+    spans: List[Tuple[int, int]] = []
+    for pattern in _PROTECTED_SPAN_PATTERNS:
+        spans.extend((match.start(), match.end()) for match in pattern.finditer(text))
+    for term in list(terms)[:MAX_PROTECTED_TERMS]:
+        term_text = str(term or "").strip()
+        if len(term_text) < 2:
+            continue
+        if _is_latin_word(term_text):
+            regex = re.compile(
+                r"(?<![A-Za-z])" + re.escape(term_text) + r"(?![A-Za-z])",
+                re.IGNORECASE)
+        else:
+            regex = re.compile(re.escape(term_text))
+        spans.extend((match.start(), match.end()) for match in regex.finditer(text))
+    return spans
+
+
+def _mask_protected(text: str, terms: Sequence[str] = ()) -> str:
+    if not text:
+        return ""
+    chars = list(text)
+    for start, end in _protected_spans(text, terms):
+        for index in range(max(0, start), min(len(chars), end)):
+            if chars[index] not in "\n\r":
+                chars[index] = " "
+    return "".join(chars)
+
+
+def _protected_terms_from_state(state: Any) -> List[str]:
+    """Registered glossary terms and entity/proper-name forms to protect."""
+    if not isinstance(state, Mapping):
+        return []
+    terms: List[str] = []
+    seen = set()
+
+    def add(value: Any) -> None:
+        text = str(value or "").strip()
+        if len(text) < 2:
+            return
+        key = text.casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        terms.append(text)
+
+    for entry in state.get("glossary") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for key in ("source", "preferred", "target"):
+            add(entry.get(key))
+        for key in ("forbidden", "aliases"):
+            values = entry.get(key)
+            if isinstance(values, (list, tuple)):
+                for value in values:
+                    add(value)
+    for record in state.get("entity_registry") or []:
+        if not isinstance(record, Mapping):
+            continue
+        for key in ("source_form", "preferred_target", "observed_target"):
+            add(record.get(key))
+        for alias in record.get("aliases") or []:
+            add(alias)
+        for item in record.get("observations") or []:
+            if isinstance(item, Mapping):
+                add(item.get("target") or item.get("observed_target"))
+    return terms
 
 
 def _banned_hits(word: str, text: str) -> List[str]:
@@ -335,15 +457,22 @@ def _style_finding(segment_index: int, *, kind: str, rule: str,
 
 def check_style_guide(
     src: str, tgt: str, value: Any, segment_index: int = 0,
+    *, protected_terms: Sequence[str] = (),
 ) -> List[Dict[str, Any]]:
-    """Deterministic project-style checks: banned words and number formatting."""
+    """Deterministic project-style checks: banned words and number formatting.
+
+    Quoted citations, inline code, URLs/e-mails and registered terms/proper
+    names are masked before matching, so a deterministic style rule never asks
+    the translator to rewrite protected text.
+    """
     guide = normalize_style_guide(value)
     target = str(tgt or "")
     if not target:
         return []
+    protected = _mask_protected(target, protected_terms)
     findings: List[Dict[str, Any]] = []
     for word in list(guide.get("banned_words") or [])[:MAX_CHECK_FINDINGS]:
-        hits = _banned_hits(word, target)
+        hits = _banned_hits(word, protected)
         if not hits:
             continue
         span = hits[0]
@@ -360,7 +489,7 @@ def check_style_guide(
     rules = str(guide.get("numbers_units") or "").strip()
     lowered = rules.casefold()
     if any(marker in lowered for marker in _THOUSANDS_MARKERS):
-        for match in _THOUSANDS_RE.finditer(target):
+        for match in _THOUSANDS_RE.finditer(protected):
             number = match.group(1)
             findings.append(_style_finding(
                 segment_index, kind="project_style_number_format",
@@ -373,7 +502,7 @@ def check_style_guide(
             if len(findings) >= MAX_CHECK_FINDINGS:
                 return findings
     if any(marker in lowered for marker in _FULLWIDTH_MARKERS):
-        for match in _ASCII_DIGIT_RUN_RE.finditer(target):
+        for match in _ASCII_DIGIT_RUN_RE.finditer(protected):
             findings.append(_style_finding(
                 segment_index, kind="project_style_number_format",
                 rule="数字与单位（全半角）",
@@ -385,7 +514,7 @@ def check_style_guide(
             if len(findings) >= MAX_CHECK_FINDINGS:
                 return findings
     elif any(marker in lowered for marker in _HALFWIDTH_MARKERS):
-        for match in _FULLWIDTH_DIGIT_RUN_RE.finditer(target):
+        for match in _FULLWIDTH_DIGIT_RUN_RE.finditer(protected):
             findings.append(_style_finding(
                 segment_index, kind="project_style_number_format",
                 rule="数字与单位（全半角）",
@@ -401,12 +530,14 @@ def check_style_guide(
 
 def check_batch(
     sources: Sequence[str], targets: Sequence[str], value: Any,
-    first_index: int = 0,
+    first_index: int = 0, *, protected_terms: Sequence[str] = (),
 ) -> List[Dict[str, Any]]:
     """Vector wrapper used by the review batch preparer."""
     findings: List[Dict[str, Any]] = []
     for offset, (src, tgt) in enumerate(zip(sources, targets)):
-        findings.extend(check_style_guide(src, tgt, value, first_index + offset))
+        findings.extend(check_style_guide(
+            src, tgt, value, first_index + offset,
+            protected_terms=protected_terms))
     return findings
 
 
@@ -419,7 +550,9 @@ def check_state_batch(
     guide = (memory or {}).get("style_guide") if isinstance(memory, Mapping) else {}
     if not guide:
         return []
-    return check_batch(sources, targets, guide, first_index)
+    return check_batch(
+        sources, targets, guide, first_index,
+        protected_terms=_protected_terms_from_state(state))
 
 
 def new_review_records(
@@ -455,3 +588,41 @@ def new_review_records(
         existing.add(item_key)
         records.append(make_record(dict(item)))
     return records
+
+
+def _truncate_confirmed(rules: str, limit: int) -> str:
+    marker = "（项目风格规则已截断）"
+    limit = max(0, int(limit))
+    if len(rules) <= limit:
+        return rules
+    budget = max(0, limit - len(marker) - 1)
+    cut = rules[:budget]
+    if "；" in cut:
+        cut = cut.rsplit("；", 1)[0]
+    body = f"{cut.rstrip('； ')}\n{marker}".strip()
+    return body[:limit]
+
+
+def bounded_style_rules(
+    confirmed_rules: str, guide: Any, *, max_chars: int = MAX_PROMPT_CHARS,
+) -> str:
+    """Merge confirmed style rules and a guide into one bounded prompt block.
+
+    Confirmed rules win the budget: they are kept first and only then does the
+    guide fill the remaining characters.  A guide that cannot fit is cut at a
+    field/paragraph boundary and explicitly marked as truncated, so the model
+    never receives an over-budget or silently half-sentence prompt block.
+    """
+    confirmed = str(confirmed_rules or "").strip()
+    limit = max(0, int(max_chars))
+    if len(confirmed) >= limit:
+        return _truncate_confirmed(confirmed, limit)
+    remaining = limit - (len(confirmed) + 1 if confirmed else 0)
+    guide_text = prompt_block(
+        guide, max_chars=remaining,
+        truncated_marker="（项目风格指南已截断）") if remaining > 0 else ""
+    if confirmed and guide_text:
+        return (f"{confirmed}\n{guide_text}")[:limit]
+    if confirmed:
+        return confirmed[:limit]
+    return guide_text[:limit]

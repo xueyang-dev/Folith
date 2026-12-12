@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 
+import pytest
+
 from folith import project_style as style
 
 
@@ -172,3 +174,131 @@ def test_check_batch_offsets_segment_index():
     findings = style.check_batch(
         ["a", "b"], ["我们需要进行。", "正常。"], guide, first_index=10)
     assert [f["segment_index"] for f in findings] == [10]
+
+
+# ---------------------------------------------------------------------------
+# Protected contexts (R2 B1)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("target", [
+    "他说：“进行”是禁用词。",
+    "她写道：‘进行’这个词要避开。",
+    "调用 `进行` 函数。",
+    "见 https://example.com/进行。",
+    "联系 editor+进行@example.com。",
+    "「进行」是引文。",
+])
+def test_banned_word_is_not_flagged_in_protected_contexts(target):
+    guide = style.normalize_style_guide({"banned_words": ["进行"]})
+    assert style.check_style_guide("...", target, guide) == []
+
+
+def test_banned_word_still_flags_plain_body_text():
+    guide = style.normalize_style_guide({"banned_words": ["进行"]})
+    findings = style.check_style_guide("...", "我们需要进行这项操作。", guide)
+    assert [f["kind"] for f in findings] == ["project_style_banned_word"]
+
+
+def test_registered_terms_and_entity_names_are_protected():
+    guide = style.normalize_style_guide({"banned_words": ["Apple", "Gatsby"]})
+    # Unregistered body use is still a real finding.
+    assert style.check_style_guide(
+        "...", "Apple 发布了产品。", guide)
+    # A registered glossary term / entity form is protected.
+    assert style.check_style_guide(
+        "...", "Apple Inc. 发布了产品。", guide,
+        protected_terms=["Apple Inc."]) == []
+    assert style.check_style_guide(
+        "...", "Gatsby 站在码头。", guide,
+        protected_terms=["Gatsby"]) == []
+
+
+@pytest.mark.parametrize("target", [
+    "他说：“12345”。",
+    "她写道：‘12345’。",
+    "调用 `12345`。",
+    "见 https://example.com/12345。",
+    "联系 user12345@example.com。",
+    "「12345」",
+])
+def test_number_format_is_not_checked_in_protected_contexts(target):
+    guide = style.normalize_style_guide({"numbers_units": "千分位"})
+    assert style.check_style_guide("...", target, guide) == []
+
+
+def test_number_format_still_flags_plain_body_text():
+    guide = style.normalize_style_guide({"numbers_units": "千分位"})
+    findings = style.check_style_guide("...", "金额 12345 元。", guide)
+    assert [f["kind"] for f in findings] == ["project_style_number_format"]
+
+
+def test_state_batch_collects_glossary_and_entity_protection():
+    state = {
+        "project_memory": {"style_guide": {
+            "banned_words": ["Apple", "Gatsby"],
+            "numbers_units": "千分位",
+        }},
+        "glossary": [{"source": "Apple Inc.", "target": "苹果公司",
+                      "preferred": "苹果公司", "status": "locked"}],
+        "entity_registry": [{"source_form": "Gatsby",
+                             "preferred_target": "盖茨比",
+                             "aliases": ["Gatz"]}],
+    }
+    assert style.check_state_batch(
+        ["..."], ["Apple Inc. 发布了「12345」台设备。"], state) == []
+    findings = style.check_state_batch(
+        ["..."], ["Apple 发布了 12345 台设备。"], state)
+    assert {f["kind"] for f in findings} == {
+        "project_style_banned_word", "project_style_number_format"}
+
+
+# ---------------------------------------------------------------------------
+# Overall prompt budget (R2 B2)
+# ---------------------------------------------------------------------------
+
+def test_bounded_style_rules_keeps_confirmed_rules_first_and_caps_total():
+    confirmed = "；".join(f"确认规则 {index}：" + "甲" * 86 for index in range(40))
+    guide = {"register": "乙" * 1200, "banned_words": ["进行"]}
+    merged = style.bounded_style_rules(confirmed, guide)
+    assert len(merged) <= style.MAX_PROMPT_CHARS
+    assert merged.startswith("确认规则 0：")
+    assert style.MAX_PROMPT_CHARS <= 1200
+
+
+def test_bounded_style_rules_marks_a_truncated_guide():
+    confirmed = "确认规则：" + "甲" * 300
+    guide = {"register": "乙" * 3000}
+    merged = style.bounded_style_rules(confirmed, guide)
+    assert len(merged) <= style.MAX_PROMPT_CHARS
+    assert "（项目风格指南已截断）" in merged
+    assert confirmed in merged
+
+
+def test_bounded_style_rules_without_guide_is_unchanged():
+    confirmed = "第一条；第二条"
+    assert style.bounded_style_rules(confirmed, {}) == confirmed
+
+
+def test_bounded_style_rules_truncates_oversized_confirmed_rules():
+    confirmed = "；".join("甲" * 90 for _ in range(40))
+    merged = style.bounded_style_rules(confirmed, {"register": "乙" * 500})
+    assert len(merged) <= style.MAX_PROMPT_CHARS
+    assert "（项目风格规则已截断）" in merged
+
+
+# ---------------------------------------------------------------------------
+# Review-record dedup (R2 non-blocking)
+# ---------------------------------------------------------------------------
+
+def test_new_review_records_skips_open_duplicates_but_keeps_new_spans():
+    guide = {"banned_words": ["进行"]}
+    first = style.check_style_guide("...", "我们需要进行。", guide, 3)
+    records = style.new_review_records(first, [], lambda item: dict(item))
+    assert len(records) == 1
+    assert records[0]["segment_id"] == 3
+    # A second pass on the same open finding must not append it again.
+    assert style.new_review_records(first, records, lambda item: dict(item)) == []
+    # A resolved record no longer suppresses a fresh finding.
+    resolved = [{**records[0], "resolved": True}]
+    assert len(style.new_review_records(
+        first, resolved, lambda item: dict(item))) == 1
