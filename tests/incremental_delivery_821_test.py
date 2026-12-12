@@ -113,6 +113,16 @@ def test_incremental_resolves_cross_segment_entity_finding():
     assert resolved == core.validate_delivery_translation_state(copy.deepcopy(state))
 
 
+def test_incremental_document_profile_change_falls_back_to_full():
+    state = _state(20)
+    state["document_profile"] = {"domain": "计算机科学", "genre": "学术论文"}
+    inc.validate_delivery_translation_state_incremental(state, [0])
+    state["document_profile"] = {"domain": "文学", "genre": "长篇小说"}
+    report = inc.validate_delivery_translation_state_incremental(state, [0])
+    assert inc.last_run_stats()["full_fallback"] is True
+    assert report == core.validate_delivery_translation_state(copy.deepcopy(state))
+
+
 def test_incremental_glossary_change_falls_back_to_full():
     state = _state(30)
     state["glossary"] = [{

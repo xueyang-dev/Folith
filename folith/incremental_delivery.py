@@ -82,6 +82,7 @@ def _context_signature(state: Dict[str, Any], pair_sigs: Sequence[Sequence[Any]]
         "target_lang": str(state.get("target_lang") or "简体中文"),
         "glossary": _glossary_signature(state),
         "source_links": _json_sig(_source_links(state)),
+        "document_profile": _json_sig(state.get("document_profile")),
         "pair_count": len(pair_sigs),
     }
 
@@ -120,6 +121,7 @@ def _segment_result(
     glossary: Sequence[Dict[str, Any]],
     target_lang: str,
     source_links: Any,
+    document_profile: Any = None,
 ) -> Dict[str, Any]:
     from folith import translation_target
 
@@ -132,7 +134,7 @@ def _segment_result(
     from folith.engine._link import core as _c
     qa_findings = _c.check_translation_batch(
         [str(source or "")], [str(target or "")], glossary or [], target_lang,
-        source_links=source_links,
+        source_links=source_links, document_profile=document_profile,
     )
     if not str(target or "").strip():
         # Mirrors validate_translation_pairs(..., allow_empty=True): an empty
@@ -335,11 +337,13 @@ def validate_delivery_translation_state_incremental(
     glossary = state.get("glossary") or []
     target_lang = str(state.get("target_lang") or "简体中文")
     source_links = _source_links(state)
+    document_profile = state.get("document_profile")
     segments = [dict(row) for row in previous]
     for index in changed:
         segments[index] = {
             "sig": list(pair_sigs[index]),
-            **_segment_result(index, pairs[index], glossary, target_lang, source_links),
+            **_segment_result(index, pairs[index], glossary, target_lang,
+                              source_links, document_profile),
         }
 
     source_context = _source_quality_context(state, pairs)
