@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-RULES_VERSION = 8
+RULES_VERSION = 9
 MIGRATION_VERSION = 1
 DEFAULT_MODE = "sentence"
 SUPPORTED_MODES = ("sentence", "paragraph")
@@ -66,6 +66,39 @@ _SENTENCE_CHARS = set(".!?。！？؟۔")
 # 30–95 处且绝大多数是合法句（``Apart from that.`` / ``Time slipped by.``）。
 # 白名单越长越会误杀，所以这里只留最窄的一种。
 _NON_TERMINAL_ARTICLES = {"the", "a", "an"}
+
+# 序数句点守卫（#890）。德文把序数写成「数字 + 句点」：
+# ``21. Jahrhundert``、``am 3. Mai``、``der 2. Weltkrieg``。这个句点属于同一个
+# 名词短语，切开会把 ``Jahrhundert`` 单独送进模型，译文丢掉「世纪」（2026-12-11
+# Run 002 的 Critical）。真正的句末数字（``in 2021.``）是 3–4 位年份，仍按原规则
+# 切分；因此这里只压制 1–2 位数字后的边界。
+#
+# 判据只对德语启用，且只接受两种高精度上下文：数字前是德语限定词/介词
+# （``die 3. Etage`` / ``im 3. Stock`` / ``das 21. Jahrhundert``），或数字后是
+# 德语月份（``am 3. Mai``）。不再使用语言无关的序数名词词表：``dauerte 2.
+# Kinder`` 这类真句末，以及 English ``3. April`` / French ``3. mai`` 都按 main
+# 的规则切分。
+_DOT_ORDINAL_MAX_DIGITS = 2
+#: German language identifiers: ``de``/``de-*``/``de_*``/``ger*``/``German*``.
+#: Only German gets the ordinal-period guard; other languages keep their main
+#: behaviour byte for byte.
+_GERMAN_LANGUAGE_TOKENS = frozenset({"de", "deu", "ger", "deutsch", "german"})
+#: German determiners/contracted prepositions that reliably introduce an
+#: ordinal noun phrase (``die 3. Etage``, ``im 3. Stock``, ``das 21. Jahrhundert``).
+#: A number after a verb (``dauerte 2. Kinder``) is not in this set, so the
+#: sentence still splits.
+_GERMAN_ORDINAL_PREV = frozenset({
+    "der", "die", "das", "dem", "den", "des",
+    "ein", "eine", "einer", "eines", "einem", "einen",
+    "am", "im", "zum", "zur", "vom", "beim", "seit", "bis", "ab", "um",
+    # Citation abbreviations whose following number is a structural ordinal
+    # (``Vgl. 3. Auflage``); they do not end a sentence either.
+    "vgl", "cf",
+})
+_GERMAN_MONTHS = frozenset({
+    "januar", "februar", "märz", "april", "mai", "juni", "juli",
+    "august", "september", "oktober", "november", "dezember",
+})
 _OPENING_PAIRS = {"‘": "’", "“": "”", "«": "»", "「": "」", "『": "』"}
 
 
@@ -160,7 +193,78 @@ def _token_before(text: str, index: int) -> str:
     return match.group(1) if match else ""
 
 
-def _dot_is_boundary(text: str, index: int) -> bool:
+def _word_before_number(text: str, index: int) -> str:
+    """Return the word before the digit run ending at ``index`` (casefolded).
+
+    OCR sometimes puts a space between the digits and the period (``3 . Mai``);
+    skip that space before looking for the digit run.  The prefix is bounded so
+    a paragraph with thousands of numbered lines does not scan O(n²).
+    """
+    end = index
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    digit_end = end
+    while end > 0 and text[end - 1].isdigit():
+        end -= 1
+    if end == digit_end:
+        return ""
+    prefix = text[max(0, end - 64):end].rstrip()
+    # Keep the word even when abbreviation punctuation follows it (``Vgl. 3.``).
+    match = re.search(r"([^\W\d_]+)[^\w]*$", prefix)
+    return match.group(1).casefold() if match else ""
+
+
+def _word_after(text: str, index: int) -> str:
+    """Return the word after the period at ``index`` (original case)."""
+    pos = index + 1
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    match = re.match(r"[^\W\d_](?:[^\W\d_]|['’\-])*", text[pos:pos + 80])
+    return match.group(0) if match else ""
+
+
+def _dot_ordinal_language(language: Any) -> bool:
+    """True only for German, including ``de-DE`` / ``de_DE`` / ``ger*`` / ``German*``."""
+    key = str(language or "").strip().casefold().replace("_", "-")
+    if not key:
+        return False
+    token = re.split(r"[\s()\[\]{},;\-_.]+", key, maxsplit=1)[0]
+    return token in _GERMAN_LANGUAGE_TOKENS
+
+
+def _dot_is_ordinal(text: str, index: int, language: Any = "") -> bool:
+    """True when ``21.`` / ``3.`` is an ordinal, not a sentence end (#890).
+
+    Only 1–2 digit numbers are considered: three/four digit tokens are much
+    more likely to be years (``in 2021.``), which must keep their boundary.
+    """
+    end = index
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    start = end
+    while start > 0 and text[start - 1].isdigit():
+        start -= 1
+    digits = text[start:end]
+    if not digits or len(digits) > _DOT_ORDINAL_MAX_DIGITS:
+        return False
+    if index + 1 >= len(text) or not text[index + 1].isspace():
+        return False
+    if not _dot_ordinal_language(language):
+        return False
+    next_word = _word_after(text, index)
+    if not next_word:
+        return False
+    if next_word.casefold() in _GERMAN_MONTHS:
+        return True
+    before = _word_before_number(text, index)
+    if not before:
+        # A number at the very start of the text/line cannot be the end of a
+        # previous sentence; ``3. Etage`` is an ordinal heading.
+        return True
+    return before in _GERMAN_ORDINAL_PREV
+
+
+def _dot_is_boundary(text: str, index: int, language: Any = "") -> bool:
     """Decide whether a period is sentence punctuation rather than an inline dot."""
     if index + 1 < len(text) and text[index + 1] == ".":
         return False
@@ -179,6 +283,10 @@ def _dot_is_boundary(text: str, index: int) -> bool:
             and after and not after.isspace():
         return False
     word = _token_before(text, index).casefold().rstrip(".")
+    # ``Vgl.`` is a German citation abbreviation; keep the special case scoped
+    # to German so other languages keep main's exact behaviour.
+    if word == "vgl" and _dot_ordinal_language(language):
+        return False
     if word in _ABBREVIATIONS:
         if word in _NON_TERMINAL_ABBREVIATIONS:
             return False
@@ -213,6 +321,9 @@ def _dot_is_boundary(text: str, index: int) -> bool:
         return _starts_sentence(next_char)
     if after and not after.isspace():
         # A period embedded in a word or URL cannot finish the sentence.
+        return False
+    # 序数句点守卫（#890）：``21. Jahrhundert`` / ``am 3. Mai`` 不在这里断句。
+    if _dot_is_ordinal(text, index, language):
         return False
     if not after:
         return True
@@ -362,7 +473,7 @@ def _gate_sentence_parts(raw: str, parts: List[str]) -> Tuple[List[str], Dict[st
     }
 
 
-def _split_sentences(raw: str) -> List[str]:
+def _split_sentences(raw: str, *, language: Any = "") -> List[str]:
     text = _normalise_spaces(raw)
     if not text:
         return []
@@ -390,7 +501,8 @@ def _split_sentences(raw: str) -> List[str]:
             if close_pos != -1 and (close_pos - index) <= 250:
                 active_quote_close = close_pos
 
-        boundary = char in "!?。！？؟۔" or (char == "." and _dot_is_boundary(text, index))
+        boundary = char in "!?。！？؟۔" or (
+            char == "." and _dot_is_boundary(text, index, language))
         if boundary:
             end = _boundary_end(text, index)
             # If we are inside an active quotation that closes LATER than this boundary,
@@ -442,7 +554,7 @@ def segment_paragraphs(
         ranges = []
         for paragraph_index, paragraph in enumerate(values):
             start = len(segments)
-            raw_parts = _split_sentences(paragraph)
+            raw_parts = _split_sentences(paragraph, language=source_lang)
             parts, gate = _gate_sentence_parts(paragraph, raw_parts)
             separators, exact = _locate_parts(paragraph, parts)
             gate = {
@@ -500,12 +612,14 @@ def segment_paragraphs(
     return segments, metadata
 
 
-def _split_text_field(value: Any, expected: int) -> List[str] | None:
+def _split_text_field(value: Any, expected: int, *,
+                      language: Any = "") -> List[str] | None:
     """Split a translated text field only when its sentence count is exact."""
     text = str(value or "")
     if not text.strip():
         return [""] * expected
-    parts, gate = _gate_sentence_parts(text, _split_sentences(text))
+    parts, gate = _gate_sentence_parts(
+        text, _split_sentences(text, language=language))
     if gate.get("status") != "passed" or len(parts) != expected:
         return None
     return parts
@@ -582,10 +696,13 @@ def migrate_legacy_state(state: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[st
             # A human may already have edited the source cell.  Never replace
             # that text with the old cleaned paragraph during migration.
             source = str(pair.get("source") or "").strip()
-        source_parts, source_gate = _gate_sentence_parts(source, _split_sentences(source))
+        source_parts, source_gate = _gate_sentence_parts(
+            source, _split_sentences(source, language=state.get("source_lang")))
         target_parts = None
         if pair is not None and str(pair.get("target") or "").strip():
-            target_parts = _split_text_field(pair.get("target"), len(source_parts))
+            target_parts = _split_text_field(
+                pair.get("target"), len(source_parts),
+                language=state.get("target_lang"))
         if pair_source_mismatch or source_gate.get("status") != "passed" or (
                 pair is not None and str(pair.get("target") or "").strip()
                 and target_parts is None):
