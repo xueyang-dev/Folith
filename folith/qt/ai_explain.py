@@ -10,9 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any, Callable
 
 from folith.privacy_mode import PrivacyModeBlockedError, privacy_mode_blocks
+
+from . import explain_outcome as _explain_outcome
+
+_log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are a read-only terminology reviewer. Judge whether the reported "
@@ -270,11 +275,18 @@ def explain(packet: dict[str, Any], *, call: Callable[..., str],
     except Exception as exc:  # noqa: BLE001 - surfaced as an error state, never swallowed
         return {"ok": False, "error": str(exc), "cached": False, "calls": 1}
     rendered_text = str(text or "")
+    if not rendered_text.strip():
+        failure = _explain_outcome.classify(text)
+        _log.warning("%s", _explain_outcome.log_line(failure, text))
+        return {"ok": False, "text": "", "error": "", "failure": failure,
+                "cached": False, "calls": 1,
+                **_explain_outcome.diagnostics(text)}
     in_tokens = _rough_token_count(SYSTEM_PROMPT) + _rough_token_count(user_prompt)
     out_tokens = _rough_token_count(rendered_text)
     result = {
         "ok": True,
         "text": rendered_text,
+        "failure": "",
         "cached": False,
         "calls": 1,
         "tokens": {
