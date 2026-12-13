@@ -2449,6 +2449,7 @@ class WorkbenchView(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = preferences.settings()
+        self.studio = None
         self.job_id = ""
         self.config: adapter.EngineConfig | None = None
         self._all_rows: list[adapter.SegmentRow] = []
@@ -2652,17 +2653,10 @@ class WorkbenchView(QWidget):
         for button in (self.start_button, self.pause_button, self.stage_action_button):
             run_controls.addWidget(button)
 
-        # ---- Golden Gate 统一工具栏（一行，贴住窗口顶边，底部一条发丝线） ----------
-        #   返回 · 文件名（下面一行是状态芯片 + 运行说明） · 阶段胶囊（居中）
-        #   · 术语/更多 · 进度 · 运行动作
-        # 文件名一行。任务状态不再在这里另起一枚芯片：步骤条已经说了每一步的状态，
-        # 主按钮说下一步（设计审校 40 号第四节：一件事只在一处说）。
-        identity = QVBoxLayout()
-        identity.setContentsMargins(0, 0, 0, 0)
-        identity.setSpacing(0)
-        identity.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         identity_box = QWidget()
-        identity_box.setLayout(identity)
+        identity = QVBoxLayout(identity_box)
+        identity.setContentsMargins(0, 0, 0, 0)
+        identity.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         # The title elides; it must not keep the entire workbench above a
         # narrow desktop width after the stage hints and run status compact.
         identity_box.setMinimumWidth(120)
@@ -3817,7 +3811,6 @@ class WorkbenchView(QWidget):
             "review": self.review_panel, "deliver": delivery_page,
             "report": self.report_panel, "cases": self.cases_panel,
             "qa": self.qa_panel,
-
         }
         self.tabs.currentChanged.connect(lambda _index: self._sync_stage_page())
         self._followup_count = 0
@@ -3828,8 +3821,7 @@ class WorkbenchView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(header_card)
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
-        body = QVBoxLayout()
+        body = self._body = QVBoxLayout()
         layout.addLayout(body, 1)
         body.setContentsMargins(20, 12, 20, 12)
         body.setSpacing(10)
@@ -3908,15 +3900,15 @@ class WorkbenchView(QWidget):
     def load(self, job_id: str, config: adapter.EngineConfig,
              state: dict, rows: list[adapter.SegmentRow],
              snapshots: list[dict], *, prepared: dict | None = None, defer_projections: bool = False) -> None:
-        """Attach a job.  Only call this when switching jobs."""
+        """Attach a job and read the local workspace preference once."""
         for saved_index in self.row_delegate.saved:
             self._motion.stop(f"saved:{saved_index}")
         self.row_delegate.saved.clear()
         if self.job_id and self.job_id != job_id:
             self.flush_draft()
             self._note_saver.flush()
-        # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
-        # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
+        from .studios import open_workspace
+        open_workspace(self)
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
         self.show_page("translate")
@@ -4959,6 +4951,8 @@ class WorkbenchView(QWidget):
 
     def _sync_left_buttons(self) -> None:
         self.terms_button.setChecked(self.terms_open())
+        if self.studio is not None:
+            self.studio.sync_selection()
         self.outline_button.setChecked(self.outline_open())
         self.concordance_button.setChecked(self.concordance_open())
 
@@ -5268,6 +5262,8 @@ class WorkbenchView(QWidget):
 
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
+        if self.studio is not None:
+            self.studio.sync_selection()
         self._sync_stage_action()
         # CX-96: the hint belongs to the translate table only; the review page has
         # its own scroll position and must not inherit it.
@@ -5363,6 +5359,8 @@ class WorkbenchView(QWidget):
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
             blocking=blocking)
         self.stage_bar.set_stages(view)
+        if self.studio is not None:
+            self.studio.refresh(view, blocking)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。
         started = self._task_started()

@@ -145,7 +145,9 @@ def _translate_step(translated: bool, runtime: Mapping, state: Mapping,
                    if isinstance(pair, Mapping) and str(pair.get("target") or "").strip())
         hint = i18n.tr("{v0}/{v1} {v2}", v0=f"{done:,}", v1=f"{total:,}",
                        v2=i18n.tr("段")) if total else ""
-    return _step(TRANSLATE, ATTENTION if status in _TROUBLED else CURRENT, hint)
+    step = _step(TRANSLATE, ATTENTION if status in _TROUBLED else CURRENT, hint)
+    step["fraction"] = min(done / total, 1.0) if total else 0.0
+    return step
 
 
 def _review_step(translated: bool, review: Mapping, blocking_override: int | None = None) -> tuple[dict, bool]:
