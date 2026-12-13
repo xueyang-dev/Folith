@@ -41,6 +41,7 @@ from folith import export_flow as _export_flow
 from folith import snapshots as _snapshots
 from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
+from folith import task_usage as _task_usage
 from folith import translation_evidence
 from folith import workbench_rows as _workbench_rows
 from folith import retrospective as _retrospective
@@ -65,6 +66,7 @@ from folith.application.settings import (
 
 import core
 
+from . import note_store as _note_store
 from . import review_role
 from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
 
@@ -980,38 +982,21 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
 
 #: 批注单独存一个文件：它是译者 / 审校之间的留言，不是文档内容，写进任务状态会让
 #: 已冻结的交付"偏离"（快照按状态内容判断），也会让审校回执失效。
-SEGMENT_NOTES_FILE = "segment_notes.json"
+SEGMENT_NOTES_FILE = _note_store.SEGMENT_NOTES_FILE
 
 
 def _notes_path(job_id: str) -> Path:
-    return core.job_dir(job_id) / SEGMENT_NOTES_FILE
+    return _note_store.notes_path(job_id)
 
 
 def segment_notes(job_id: str) -> dict[str, dict]:
     """``{segment_uid: {"text", "updated_at"}}``；读不到就是没有批注。"""
-    try:
-        data = json.loads(_notes_path(job_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {str(key): dict(value) for key, value in (data or {}).items()
-            if isinstance(value, dict) and str(value.get("text") or "").strip()}
+    return _note_store.read_notes(job_id)
 
 
 def save_segment_note(job_id: str, segment_uid: str, text: str) -> None:
     """保存（或清空）一段的批注。原子写入，空批注即删除。"""
-    notes = segment_notes(job_id)
-    text = str(text or "").strip()
-    if text:
-        notes[str(segment_uid)] = {
-            "text": text,
-            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    else:
-        notes.pop(str(segment_uid), None)
-    path = _notes_path(job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    _note_store.write_note(job_id, segment_uid, text)
 
 
 def _repetition_key(text: str) -> str:
@@ -2319,9 +2304,29 @@ def pdf_page_count(job_id: str) -> int:
 
 def pdf_page_png(job_id: str, page: int, rects: Sequence[Sequence[float]] | None = None,
                  dpi: int = 150) -> bytes | None:
+    """Base page PNG; highlights are composed by the panel on top (#831)."""
     from folith import pdf_preview
 
     return pdf_preview.render_pdf_page_image(job_id, int(page), list(rects or []), dpi=int(dpi))
+
+
+def pdf_page_render(job_id: str, page: int, dpi: int = 150) -> dict | None:
+    """Page raster plus its rotated geometry for the preview panel (#831)."""
+    from folith import pdf_preview
+
+    return pdf_preview.render_pdf_page(job_id, int(page), dpi=int(dpi))
+
+
+def pdf_source_signature(job_id: str) -> tuple:
+    from folith import pdf_preview
+
+    return pdf_preview.source_signature(job_id)
+
+
+def pdf_display_rects(rects, rotation: int, width: float, height: float) -> list:
+    from folith import pdf_preview
+
+    return pdf_preview.display_rects(rects, rotation, width, height)
 
 
 def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
@@ -2329,29 +2334,8 @@ def segment_pdf_location(job_id: str, index: int, state: dict | None = None,
     """某一段在 PDF 里的位置：``{page, rects, hint}``（找不到时 page 为 None）。"""
     from folith import pdf_preview
 
-    state = state if state is not None else load_state(job_id)
-    pairs = state.get("pairs") or []
-    paras = state.get("paras") or []
-    text = ""
-    if 0 <= index < len(pairs):
-        text = str(pairs[index].get("source") or "")
-    elif 0 <= index < len(paras):
-        text = str(paras[index] or "")
-    if not text:
-        return {"page": None, "rects": [], "hint": "这一段没有原文，无法定位。"}
-    from folith.storage.cold_state import ColdStateError
-
-    try:
-        locations = pdf_preview.get_segment_source_locations(job_id, index, state=state)
-    except ColdStateError as exc:
-        return {"page": None, "rects": [], "hint": str(exc)}
-    current = next((loc for loc in locations if loc[0] == current_page), None)
-    page, rects = current or pdf_preview.get_cached_segment_location(
-        job_id, index, text, start_page_hint=current_page)
-    if page is None:
-        return {"page": None, "rects": [], "hint": "没能在 PDF 里定位这一段。"}
-    return {"page": int(page), "rects": [list(r) for r in rects or []],
-            "hint": ("已高亮" if rects else "在本页（仅定位页面，没有行级坐标，不画高亮）")}
+    return pdf_preview.segment_pdf_location(job_id, index, state=state,
+                                            current_page=current_page)
 
 
 # ================= 流式源的原位置上下文（#61） =================
@@ -2507,11 +2491,6 @@ def followup_view(job_id: str, state: dict | None = None) -> dict:
     }
 
 
-#: 用量账本里的角色 → 界面标签（目录键）。
-USAGE_ROLE_LABELS = {"translation": "翻译", "vision": "视觉（读页）",
-                     "review": "审校", "auxiliary": "辅助（画像、理解、标注）"}
-
-
 def run_facts(state: dict) -> dict:
     """运行透明度：用量、复用、全文理解结果、失败批次（纯函数，只读任务状态）。
 
@@ -2535,39 +2514,7 @@ def run_facts(state: dict) -> dict:
             return 0
 
     ledger = state.get("llm_usage") if isinstance(state.get("llm_usage"), dict) else {}
-    calls = as_int(ledger.get("calls"))
-    exact_calls = as_int(ledger.get("exact_token_calls"))
-    roles = []
-    for key, slot in (ledger.get("by_role") or {}).items():
-        if isinstance(slot, dict) and as_int(slot.get("calls")):
-            roles.append({"role": str(key), "label": USAGE_ROLE_LABELS.get(str(key), str(key)),
-                          "calls": as_int(slot.get("calls")),
-                          "failures": as_int(slot.get("failures")),
-                          "tokens": as_int(slot.get("total_tokens"))})
-    roles.sort(key=lambda item: list(USAGE_ROLE_LABELS).index(item["role"])
-               if item["role"] in USAGE_ROLE_LABELS else 99)
-    models = []
-    for key, slot in (ledger.get("by_provider_model") or {}).items():
-        if isinstance(slot, dict) and as_int(slot.get("calls")):
-            provider, _, model = str(key).partition("::")
-            models.append({"label": " · ".join(part for part in (provider, model)
-                                                if part and part != "unknown") or str(key),
-                           "calls": as_int(slot.get("calls")),
-                           "tokens": as_int(slot.get("total_tokens"))})
-    models.sort(key=lambda item: -item["tokens"])
-    usage = {
-        "available": calls > 0,
-        "calls": calls,
-        "failures": as_int(ledger.get("failures")),
-        "seconds": round(float(ledger.get("latency_seconds") or 0.0), 1),
-        "total_tokens": as_int(ledger.get("total_tokens")),
-        "prompt_tokens": as_int(ledger.get("prompt_tokens")),
-        "completion_tokens": as_int(ledger.get("completion_tokens")),
-        # 全部调用都有提供方回报的 token 才算"精确"；只要有一次是估算就整体标为估算。
-        "estimated": calls > 0 and exact_calls < calls,
-        "roles": roles,
-        "models": models,
-    }
+    usage = _task_usage.usage_view(ledger)
 
     cache = state.get("translation_cache") if isinstance(state.get("translation_cache"), dict) else {}
     reuse = {
@@ -2644,13 +2591,11 @@ def extraction_report_view(state: dict) -> dict:
         return {"available": False}
     extracted = report.get("extracted") or {}
     ocr = report.get("ocr") or {}
-    if ocr.get("ocr_used") is False:
-        ocr = {}
-    pages = extracted.get("pages")
+    ocr = {} if ocr.get("ocr_used") is False else ocr
     return {
         "available": True,
         "paragraphs": int(extracted.get("paragraphs") or 0),
-        "pages": pages if isinstance(pages, int) else None,
+        "pages": extracted.get("pages") if isinstance(extracted.get("pages"), int) else None,
         "ocr_used": bool(extracted.get("ocr_used")),
         "ocr_engine": str(ocr.get("actual_engine") or ocr.get("model") or ""),
         "pages_incomplete": bool(ocr) and not ocr.get("all_pages_completed", True),
@@ -2662,6 +2607,8 @@ def extraction_report_view(state: dict) -> dict:
         "warnings": [str(item) for item in report.get("warnings") or [] if str(item).strip()
                      and not _UNDERSTANDING_WARNING.search(str(item))
                      and not _PROFILE_WARNING.search(str(item))],
+        "verbatim_blocks": [dict(item) for item in report.get("verbatim_blocks") or [] if isinstance(item, dict)],
+        "notes": [str(item) for item in report.get("notes") or [] if str(item).strip()],
     }
 
 
@@ -3471,11 +3418,11 @@ def project_detail(project_id: str, *, basis: str = "all",
         "term_counts": {"confirmed": len(terms), "pending": review["total"],
                         "all": len(terms) + review["total"]},
         "style_rule_count": len(project.get("style_rules") or []),
+        "style_guide": project.get("style_guide") or {},
         "conflict_count": len(conflicts),
         "review_tasks": len({r.get("job_id") for r in review["items"] if r.get("job_id")}),
     }
     return detail
-
 
 def project_rows_by_id() -> dict[str, dict]:
     return {str(r["project_id"]): r for r in project_rows()}
@@ -5967,7 +5914,7 @@ def _cost_report_group(report: dict):
         rows.append(("合计 token", " · ".join(total_parts)))
     for entry in report.get("by_role") or []:
         role = str(entry.get("role") or "unknown")
-        rows.append((USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
+        rows.append((_task_usage.USAGE_ROLE_LABELS.get(role, role), _cost_usage_text(entry)))
     models = report.get("by_model") or []
     if len(models) > 1:
         for entry in models:
