@@ -957,6 +957,14 @@ class NoteBox(QWidget):
         self.save_button.setEnabled(False)
         self.save_button.setVisible(bool(self._saved))
 
+    def apply_saved(self, note: dict | None) -> None:
+        """Record a background save without replacing newer text in the editor."""
+        note = note or {}
+        self._saved = str(note.get("text") or "")
+        stamp = str(note.get("updated_at") or "")[:16].replace("T", " ")
+        self.meta.setText(i18n.tr('更新于 {v0}', v0=stamp) if stamp else "")
+        self._changed()
+
     def _changed(self) -> None:
         dirty = self.edit.toPlainText().strip() != self._saved.strip()
         self.save_button.setEnabled(dirty)

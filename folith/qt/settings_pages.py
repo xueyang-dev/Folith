@@ -91,7 +91,7 @@ class StoragePage(QWidget):
         self._set_status = _set_status
         self._view: dict = {}
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["sm"])
 
         where, where_body = _panel(
@@ -1052,7 +1052,7 @@ class ReadingPage(QWidget):
         from .dialogs import _panel
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, theme_module.SPACE["sm"], 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["sm"])
 
         card, body = _panel(i18n.tr('阅读字体'), i18n.tr(
