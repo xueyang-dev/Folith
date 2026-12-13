@@ -102,15 +102,21 @@ def test_review_finding_is_resolved_from_the_window(client):
     state = _plain_state(core, findings=[{
         "segment_index": 0, "type": "check", "severity": "blocking",
         "category": "format_integrity", "summary": "占位符未被保留", "reason": "占位符丢失"}])
-    _save(core, "wmreview0000001", state)
-    window = _open(client, "wmreview0000001")
+    job_id = _save(core, "wmreview0000001", state)
+    window = _open(client, job_id)
     panel = window.workbench.review_panel
     assert panel.list.count() >= 1
     panel.confirm_button.click()
+    client["app"].processEvents()
+    assert adapter.unresolved_blocking(job_id)
+    assert not any(a.get("action") == "human_fixed"
+                   for a in adapter.load_state(job_id).get("human_actions") or [])
+
+    panel.confirm_button.click()
     _pump(client["app"], 1.0)
-    assert not adapter.unresolved_blocking("wmreview0000001")
+    assert not adapter.unresolved_blocking(job_id)
     assert any(a.get("action") == "human_fixed"
-               for a in adapter.load_state("wmreview0000001").get("human_actions") or [])
+               for a in adapter.load_state(job_id).get("human_actions") or [])
 
 
 def test_segment_structure_edit_from_the_window(client):
