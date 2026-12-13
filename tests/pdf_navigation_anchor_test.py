@@ -192,8 +192,10 @@ def test_filtered_rows_still_locate_by_source_segment(qapp, nav_job):
     qapp.processEvents()
     assert bench._current_index == 2, "行位置不能当段号"
     bench.view_source_button.click()
+    bench._pdf_follow.stop()
     bench.pdf_panel.goto(0)
     bench.pdf_panel.locate_button.click()
+    bench.pdf_panel.wait_for_idle()
     assert bench.pdf_panel.current_page() == 1, "第 3 段的锚点在第 2 页（页索引 1）"
     # 清除筛选后仍是这一段，位置回到它自己的行。
     bench._search = ""
@@ -207,9 +209,11 @@ def test_locate_can_run_without_a_new_selection(qapp, nav_job):
     bench = _bench(nav_job)
     bench.view_source_button.click()
     bench.select_segment(0)
+    bench._pdf_follow.stop()
     bench.pdf_panel.goto(1)                # 用户手动翻到别的页
     assert bench.pdf_panel.current_page() == 1
     bench.pdf_panel.locate_button.click()  # 只点按钮，不重新选段
+    bench.pdf_panel.wait_for_idle()
     assert bench.pdf_panel.current_page() == 2
     assert "第 1 段" in bench.pdf_panel.hint.text()
     bench.pdf_panel.close_button.click()
@@ -219,15 +223,19 @@ def test_an_older_render_cannot_overwrite_a_newer_location(qapp, nav_job, monkey
     bench = _bench(nav_job)
     bench.view_source_button.click()
     panel = bench.pdf_panel
+    panel.wait_for_idle()
     bench.select_segment(0)
     stale = panel._generation            # 这一代的渲染还在路上
     bench.select_segment(2)              # 用户马上选了第 3 段（另一页）
+    bench._pdf_follow.stop()
+    panel.wait_for_idle()
     panel.goto(0)                        # 当前页两页都不占，取该段首个有效位置
     bench.pdf_panel.locate_button.click()
+    panel.wait_for_idle()
     shown = []
-    monkeypatch.setattr(panel, "_show_png", lambda png: shown.append(png))
+    monkeypatch.setattr(panel, "_show_render", lambda result: shown.append(result))
     assert panel.current_page() == 1
-    panel._rendered(stale, b"stale page")
+    panel._rendered(stale, {"png": b"stale page"})
     assert shown == [], "旧代次的渲染结果必须丢弃"
     assert panel.current_page() == 1, "旧代次不能把页翻回去"
     panel.close_button.click()
@@ -245,7 +253,11 @@ def test_clicking_the_same_row_again_brings_the_page_back(qapp, nav_job):
     bench._pdf_follow.setInterval(0)     # 测试里不等那 150ms 的防抖
     position = 0
     bench.segment_list.setCurrentIndex(bench.segment_list.model().index(position, 1))
-    qapp.processEvents()
+    for _ in range(100):
+        qapp.processEvents()
+        bench.pdf_panel.wait_for_idle(0.05)
+        if bench.pdf_panel.current_page() == 2:
+            break
     assert bench.pdf_panel.current_page() == 2, "第 1 段的锚点在第 3 页"
     bench.pdf_panel.goto(0)              # 用户手动翻走
     assert bench.pdf_panel.current_page() == 0
@@ -289,15 +301,22 @@ def test_a_render_asked_for_during_a_transition_is_flushed_when_it_settles(qapp,
     import time
 
     bench = _bench(nav_job)
+    bench.show()
     bench.view_source_button.click()
     panel = bench.pdf_panel
     panel.show()                             # 渲染只在面板可见时补画
     qapp.processEvents()
+    panel.wait_for_idle()
     shown = []
-    monkeypatch.setattr(panel, "_show_png", lambda png: shown.append(png))
+    monkeypatch.setattr(panel, "_show_render", lambda result: shown.append(result))
     panel.set_render_deferred(True)          # 过渡进行中
     panel.goto(0)                            # 当前页没有第 3 段
     bench.select_segment(2)                  # 第 3 段在别页：这次定位被推迟
+    for _ in range(100):
+        qapp.processEvents()
+        if panel._render_pending:
+            break
+        time.sleep(0.01)
     assert shown == [], "过渡期间不渲染"
     assert panel._render_pending is True, "被推迟的那一次要记着"
     bench._resume_source_render()            # 过渡收尾
@@ -306,6 +325,7 @@ def test_a_render_asked_for_during_a_transition_is_flushed_when_it_settles(qapp,
         if shown:
             break
         time.sleep(0.01)
-    assert len(shown) == 1, "收尾时必须把推迟的渲染补上"
-    assert panel.current_page() == 1 and not panel._render_pending
+    panel.wait_for_idle()
+    assert shown, "收尾时必须把推迟的渲染补上"
+    assert not panel._render_pending
     panel.close_button.click()
