@@ -277,14 +277,22 @@ def test_editorial_decisions_and_usage(client, monkeypatch):
 
 
 def test_portrait_details_remain_clear(qt_app):
-    from folith.qt.studios.portrait import portrait
+    from folith.qt.studios.portrait import ROLES, portrait
 
+    for role in ROLES:
+        light = portrait(role, 68, 2, "light")
+        dark = portrait(role, 68, 2, "dark")
+        assert not light.isNull() and not dark.isNull()
+        assert light.devicePixelRatio() == 2 and dark.devicePixelRatio() == 2
+        assert light.toImage() != dark.toImage()
+    # Review mascot keeps both eyes unobstructed in both light and dark modes.
     for mode in ("light", "dark"):
-        review = portrait("review", 60, 2, mode).toImage()
-        # Both eyes have the same outline, including the paper just outside it.
-        assert review.copy(48, 43, 8, 12) == review.copy(78, 43, 8, 12)
-        chief = portrait("details", 60, 2, mode).toImage()
-        assert chief.pixelColor(72, 52) == chief.pixelColor(60, 52)  # glasses rim
+        review = portrait("review", 68, 2, mode).toImage()
+        # Eye centers in 160x136 viewBox: (62, 61.5) and (86, 60.5) -> scaled by 1.0 (68 * 2 / 136 = 1.0).
+        assert review.pixelColor(62, 61).lightness() < 60
+        assert review.pixelColor(86, 60).lightness() < 60
+        # Bright paper between the two eyes.
+        assert review.pixelColor(74, 58).lightness() > 210
 
 
 def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):

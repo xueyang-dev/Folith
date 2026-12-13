@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 136">
+  <defs>
+    <linearGradient id="bg-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1967FF"/>
+      <stop offset="68%" stop-color="#0E7CFF"/>
+      <stop offset="100%" stop-color="#1FE0FF"/>
+    </linearGradient>
+    <linearGradient id="fold-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E84FF"/>
+      <stop offset="100%" stop-color="#00C4FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Cobalt-to-cyan back page -->
+  <path d="M30 43 L20 45 C14 46 12 52 13 59 L19 107 C20 114 26 118 33 118 L107 123 C114 123 118 119 119 113 L118 106 Z" fill="url(#bg-blue)"/>
+  <!-- Chunky cute legs and outward feet -->
+  <path d="M50 111 L57 111 L57 124 C57 127 54 128.5 49.5 128.5 C46 128.5 45.5 124.5 49 123 L50 123 Z" fill="#0F1D3A"/>
+  <path d="M82 112 L89 112 L89 124 L90.5 124 C94 125 93.5 129 89.5 129 C85 129 82 127.5 82 124.5 Z" fill="#0F1D3A"/>
+  <!-- White front folded-page body -->
+  <path d="M35 24 C45 14 58 13 88 17 C106 20 119 29 125 38 C127 42 127 46 126 52 L121 106 C120 113 114 117 106 117 L41 114 C33 113 28 108 27 100 L22 39 C21 31 27 26 35 24 Z" fill="#FFFFFF" stroke="#0F1D3A" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Dog-ear folded corner with white cursor arrow -->
+  <path d="M87 17 C104 20 119 29 125 38 C126 40 126 43 126 45 C119 42 108 42 100 41 C95 40 93 36 91 31 Z" fill="url(#fold-blue)" stroke="#0F1D3A" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M98 23 L115 32 L106 34.5 L102.5 41 Z" fill="#FFFFFF"/>
+  <!-- Top-left periwinkle bookmark ribbon -->
+  <path d="M35 16 C35 10 47 7 53 12 L61 36 L49.5 31.5 L42 41 Z" fill="#82B1FF" stroke="#0F1D3A" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Cute eyes and cheerful smile -->
+  <ellipse cx="66.5" cy="60" rx="4.0" ry="4.7" fill="#0F1D3A"/>
+  <ellipse cx="92" cy="59" rx="4.0" ry="4.7" fill="#0F1D3A"/>
+  <path d="M76 64.5 C77.5 68 81.5 68 83 64.5" fill="none" stroke="#0F1D3A" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Chunky tilted blue pencil -->
+  <g transform="translate(106 86) rotate(-46)">
+    <!-- Pencil barrel -->
+    <rect x="-36" y="-9.5" width="54" height="19" rx="9" fill="#6DA3FF" stroke="#0F1D3A" stroke-width="3"/>
+    <!-- Wood cone -->
+    <path d="M16 -9.5 L35 0 L16 9.5 C18 5 18 -5 16 -9.5 Z" fill="#FBF2DC" stroke="#0F1D3A" stroke-width="2.8" stroke-linejoin="round"/>
+    <!-- Graphite lead tip -->
+    <path d="M27.5 -3.8 L35 0 L27.5 3.8 Z" fill="#0F1D3A"/>
+  </g>
+  <!-- Sparkle dashes radiating from pencil tip -->
+  <g stroke="#5B95FF" stroke-width="3.2" stroke-linecap="round">
+    <path d="M135 45 L138 35"/>
+    <path d="M142 52 L150 46"/>
+    <path d="M145 60 L153 59"/>
+  </g>
+  <!-- Expressive arms gripping pencil -->
+  <path d="M58 92 C63 98 70 100 78 97" fill="none" stroke="#0F1D3A" stroke-width="5.5" stroke-linecap="round"/>
+  <ellipse cx="79" cy="96.5" rx="6.2" ry="5.2" fill="#0F1D3A"/>
+  <ellipse cx="117" cy="90.5" rx="5.8" ry="6.2" fill="#0F1D3A"/>
+</svg>
