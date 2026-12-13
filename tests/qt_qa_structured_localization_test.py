@@ -100,7 +100,8 @@ def test_model_generated_summary_is_preserved_not_translated(qapp):
                           and str(i.get("summary") or "").startswith("模型解释"))
         panel = rp.ReviewPanel()
         panel.apply(view)
-        assert _select(panel, model_item["id"])
+        # Copy-through can put the first finding in a different, expanded group.
+        assert panel.select_item_id(model_item["id"])
         body = panel.item_body.toPlainText()
         # Model text preserved verbatim (not a program-owned template).
         assert "模型解释：此句语气略生硬。" in body, body
