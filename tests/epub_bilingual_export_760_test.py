@@ -267,12 +267,17 @@ def test_pdf_source_bilingual_epub_keeps_images_and_captions():
     data, report = build_bilingual_epub(state, source, job_id="pdf-bi-760")
     _parse_all_xml_with_lxml_and_et(data)
     assert report["image_count"] == 1
-    assert report["original_caption_count"] == 1
+    # #874 imports PDF captions as translatable pairs.
+    assert report["original_caption_count"] == 0
+    caption = next(pair for pair in state["pairs"] if "blue illustration" in pair["source"])
 
     elements = _chapter_elements(data, "chapter-0001.xhtml")
     tags_and_classes = [(_local_tag(el), el.get("class")) for el in elements]
     assert ("figure", None) in tags_and_classes
-    assert ("p", "caption") in tags_and_classes
+    assert ("p", "caption") not in tags_and_classes
+    paragraphs = [(el.get("class"), "".join(el.itertext())) for el in elements]
+    pos = paragraphs.index(("bilingual-source", caption["source"]))
+    assert paragraphs[pos + 1] == ("bilingual-target", caption["target"])
     assert ("p", "bilingual-source") in tags_and_classes
     assert ("p", "bilingual-target") in tags_and_classes
 
