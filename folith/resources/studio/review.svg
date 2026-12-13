@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 136">
+  <defs>
+    <linearGradient id="bg-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1967FF"/>
+      <stop offset="68%" stop-color="#0E7CFF"/>
+      <stop offset="100%" stop-color="#1FE0FF"/>
+    </linearGradient>
+    <linearGradient id="fold-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E84FF"/>
+      <stop offset="100%" stop-color="#00C4FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Cobalt-to-cyan back page -->
+  <path d="M28 43 L18 45 C12 46 10 52 11 59 L17 107 C18 114 24 118 31 118 L105 123 C112 123 116 119 117 113 L116 106 Z" fill="url(#bg-blue)"/>
+  <!-- Chunky cute legs and outward feet -->
+  <path d="M48 111 L55 111 L55 124 C55 127 52 128.5 47.5 128.5 C44 128.5 43.5 124.5 47 123 L48 123 Z" fill="#0F1D3A"/>
+  <path d="M80 112 L87 112 L87 124 L88.5 124 C92 125 91.5 129 87.5 129 C83 129 80 127.5 80 124.5 Z" fill="#0F1D3A"/>
+  <!-- White front folded-page body -->
+  <path d="M33 24 C43 14 56 13 86 17 C104 20 117 29 123 38 C125 42 125 46 124 52 L119 106 C118 113 112 117 104 117 L39 114 C31 113 26 108 25 100 L20 39 C19 31 25 26 33 24 Z" fill="#FFFFFF" stroke="#0F1D3A" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Dog-ear folded corner with white cursor arrow -->
+  <path d="M85 17 C102 20 117 29 123 38 C124 40 124 43 124 45 C117 42 106 42 98 41 C93 40 91 36 89 31 Z" fill="url(#fold-blue)" stroke="#0F1D3A" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M96 23 L113 32 L104 34.5 L100.5 41 Z" fill="#FFFFFF"/>
+  <!-- Top-left royal blue bookmark ribbon -->
+  <path d="M33 16 C33 10 45 7 51 12 L59 36 L47.5 31.5 L40 41 Z" fill="#1366FF" stroke="#0F1D3A" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Cute eyes (both cleanly unobstructed!) and smile -->
+  <ellipse cx="62" cy="61.5" rx="4.0" ry="4.7" fill="#0F1D3A"/>
+  <ellipse cx="86" cy="60.5" rx="4.0" ry="4.7" fill="#0F1D3A"/>
+  <path d="M70.5 66 C72 69.5 76 69.5 77.5 66" fill="none" stroke="#0F1D3A" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Left arm resting cheerfully -->
+  <path d="M46 92 C52 98 59 99 65 96" fill="none" stroke="#0F1D3A" stroke-width="5.5" stroke-linecap="round"/>
+  <ellipse cx="65.5" cy="95.5" rx="6.2" ry="5.0" fill="#0F1D3A"/>
+  <!-- Right arm holding magnifying glass handle -->
+  <path d="M119 91 C124 91 128 89 130 85" fill="none" stroke="#0F1D3A" stroke-width="5.2" stroke-linecap="round"/>
+  <!-- Magnifying glass handle -->
+  <path d="M124 81 L130 96" stroke="#0F1D3A" stroke-width="8.5" stroke-linecap="round"/>
+  <path d="M123.5 80.5 L127.5 90" stroke="#F5B849" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- Right hand gripping handle -->
+  <ellipse cx="130" cy="89" rx="5.6" ry="5.4" fill="#0F1D3A"/>
+  <!-- Chunky warm-gold magnifying glass frame + soft glowing lens -->
+  <circle cx="117.5" cy="63" r="19" fill="#F7BE54" stroke="#0F1D3A" stroke-width="3"/>
+  <circle cx="117.5" cy="63" r="12.5" fill="#FFF7E6" stroke="#0F1D3A" stroke-width="2.6"/>
+  <path d="M110.5 58 C112 54.5 116 53 119.5 54" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Amber sparkle dashes -->
+  <g stroke="#E99B26" stroke-width="3.2" stroke-linecap="round">
+    <path d="M135 41 L138 32"/>
+    <path d="M142 47 L150 42"/>
+    <path d="M145 55 L153 54"/>
+  </g>
+</svg>
