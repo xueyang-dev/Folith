@@ -30,6 +30,7 @@ from . import adapter
 from . import components
 from . import i18n
 from . import platform_ui
+from folith import review_queues
 from . import theme as theme_module
 from . import icons
 from . import pdf_panel as pdf_panel_module
@@ -540,6 +541,33 @@ class ReviewPanel(QWidget):
                 lambda _checked=False, name=key: self._focus_group(name))
             chip_row.addWidget(chip)
             self._filter_chips[key] = chip
+        self._queue_filter = "all"
+        self.queue_filter = components.FilterChips([
+            ("all", i18n.tr("全部")),
+            (review_queues.MUST_REVIEW, i18n.tr("必审")),
+            (review_queues.SPOT_CHECK, i18n.tr("抽查")),
+            (review_queues.LOW_RISK, i18n.tr("低风险")),
+        ])
+        self.queue_filter.changed.connect(self._queue_filter_changed)
+        self.queue_filter.setAccessibleName(i18n.tr('审校队列筛选'))
+        self._queue_shortcuts: dict[str, QShortcut] = {}
+        for action, label in platform_ui.REVIEW_QUEUE_ACTIONS:
+            key = action.removeprefix("review_queue_")
+            key = "all" if key == "all" else (
+                review_queues.MUST_REVIEW if key == "must" else
+                review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
+            chip_button = self.queue_filter.button(key)
+            hint = platform_ui.shortcut_text(action)
+            if chip_button is not None:
+                chip_button.setAccessibleName(i18n.tr(label))
+                chip_button.setAccessibleDescription(
+                    i18n.tr('切换到{v0}队列', v0=i18n.tr(label)))
+                chip_button.setToolTip(
+                    i18n.tr('{v0}（{v1}）', v0=i18n.tr(label), v1=hint))
+            shortcut = QShortcut(platform_ui.shortcut(action), self)
+            shortcut.activated.connect(lambda k=key: self._select_queue(k))
+            self._queue_shortcuts[key] = shortcut
+        queue_layout.addWidget(self.queue_filter)
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
@@ -1001,6 +1029,7 @@ class ReviewPanel(QWidget):
             else:
                 self._expanded["reference"] = True
         self._rebuild_list()
+        self._sync_review_queues()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
 
@@ -1101,6 +1130,25 @@ class ReviewPanel(QWidget):
                 separator.setVisible(visible)
         cell.setVisible(visible)
 
+    def _sync_review_queues(self) -> None:
+        routes = self._view.get("review_queues") or {}
+        counts = routes.get("counts") or {}
+        for key, label in (("all", "全部"), (review_queues.MUST_REVIEW, "必审"),
+                           (review_queues.SPOT_CHECK, "抽查"),
+                           (review_queues.LOW_RISK, "低风险")):
+            button = self.queue_filter.button(key)
+            if button is not None:
+                button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
+
+    def _queue_filter_changed(self, key: str) -> None:
+        self._queue_filter = key or "all"
+        self._rebuild_list()
+
+    def _select_queue(self, key: str) -> None:
+        button = self.queue_filter.button(key)
+        if button is not None:
+            button.click()
+
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
         if group in GROUP_ORDER:
@@ -1122,13 +1170,19 @@ class ReviewPanel(QWidget):
 
     def _rebuild_list(self) -> None:
         wanted = self._selected_id
+        queue_filter = getattr(self, "_queue_filter", "all")
+        items = [item for item in self._items
+                 if queue_filter == "all"
+                 or item.get("review_queue") == queue_filter]
+        handled = [] if queue_filter != "all" else self._handled
+        audit = [] if queue_filter != "all" else self._auto
         buckets: dict[str, list[dict]] = {key: [] for key in GROUP_ORDER}
-        for item in self._items:
+        for item in items:
             buckets[self._group_of(item)].append(item)
-        for item in self._handled:
+        for item in handled:
             buckets["reference"].append(item)
         # #289: 审计组保持投影给出的顺序（按记录创建时间），不再按优先级重排。
-        buckets["auto"] = list(self._auto)
+        buckets["auto"] = list(audit)
         for key, rows in buckets.items():
             if key != "auto":
                 buckets[key] = self._sorted(rows)
@@ -1166,9 +1220,11 @@ class ReviewPanel(QWidget):
             self._reset_explanation()
         self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and self._auto))
+            self._expanded["auto"] and audit))
         self.empty_label.setText(
-            i18n.tr('展开分组查看其中的项目。')
+            i18n.tr('这一队没有项目。')
+            if queue_filter != "all"
+            else i18n.tr('展开分组查看其中的项目。')
             if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
