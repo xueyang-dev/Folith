@@ -128,7 +128,7 @@ def test_runtime_definition_change_updates_binding_and_keycap(qapp, monkeypatch)
     panel = ReviewPanel()
     try:
         assert all(shortcut.key() == QKeySequence("Z")
-                   for shortcut in panel._shortcuts)
+                   for shortcut in panel._shortcuts.values())
         caps = panel.shortcut_hint.findChildren(components.KeyHint)
         assert caps and all(cap.text() == "Z" for cap in caps)
     finally:

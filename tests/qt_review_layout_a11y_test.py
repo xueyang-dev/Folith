@@ -134,6 +134,28 @@ def test_review_scroll_background_matches_workspace_with_contrasting_palette(qt_
         style.apply_theme(qt_app, "light")
 
 
+@pytest.mark.parametrize("lang", ["zh-CN", "ar"])
+def test_review_panels_keep_gutters_and_inset_dividers(qt_app, lang):
+    i18n.set_language(lang)
+    panel = _panel(_item(decision_label="确认已解决"))
+    try:
+        if not panel.evidence_area.isVisible():
+            panel.evidence_toggle.click()
+        qt_app.processEvents()
+        areas = sorted([panel.queue_area, panel.workspace_area, panel.evidence_area],
+                       key=lambda area: area.x())
+        gap = areas[0].y() - panel.toolbar.geometry().bottom() - 1
+        assert gap > 0
+        for left, right in zip(areas, areas[1:]):
+            assert left.y() == right.y() and left.height() == right.height()
+            assert right.x() - left.geometry().right() - 1 == gap
+        for child in (panel.list, panel.action_bar, panel.evidence_body):
+            assert child.x() > 0
+            assert child.geometry().right() < child.parentWidget().width() - 1
+    finally:
+        panel.close()
+
+
 @pytest.mark.parametrize("lang", LANGS)
 def test_panel_fits_the_default_window_in_every_ui_language(qt_app, lang):
     i18n.set_language(lang)
@@ -426,3 +448,19 @@ def test_default_chinese_coverage_copy_is_byte_identical_to_core(qt_app):
             assert panel.detail.text() == view["readiness"]["detail"]
         finally:
             panel.close()
+
+
+def test_overview_labels_remain_readable_after_resize(qt_app):
+    from PySide6.QtWidgets import QLabel
+
+    panel = _panel(_item())
+    try:
+        for width in (980, 1440):
+            panel.resize(width, 800)
+            qt_app.processEvents()
+            for key in ("must", "suggested", "auto", "reference"):
+                label = panel.overview.cell(key).findChild(QLabel, "statLabel")
+                assert label.text() == label.fullText()
+                assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+    finally:
+        panel.close()

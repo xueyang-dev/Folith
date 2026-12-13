@@ -142,7 +142,8 @@ def test_typing_in_the_note_field_does_not_trigger_actions(panel):
     assert panel.selected_item()["id"] == "finding:1"
     panel.list.setFocus()
     QApplication.processEvents()
-    assert all(shortcut.isEnabled() for shortcut in panel._shortcuts)
+    enabled = {shortcut.key().toString() for shortcut in panel._shortcuts.values() if shortcut.isEnabled()}
+    assert enabled == {"N", "O", "C", "K", "E"}  # 没有建议译文，不接管 A。
     panel.close()
 
 

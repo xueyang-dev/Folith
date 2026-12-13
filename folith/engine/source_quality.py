@@ -88,6 +88,8 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
                              unsupported=None, facts=None, warnings=None):
     values = [str(item or "") for item in paragraphs or []]
     unsupported = [item for item in unsupported or [] if item.get("count")]
+    verbatim_blocks = [item for item in (facts or {}).get("verbatim_blocks") or []
+                       if isinstance(item, dict) and str(item.get("text") or "").strip()]
     notes = []
     ext = Path(str(filename or "")).suffix.lower() or "未知格式"
     if ocr_used:
@@ -95,6 +97,14 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
     if unsupported:
         notes.append("未纳入翻译的内容已在下方逐项列出；它们保留在源文件里，"
                      "不会出现在译文文档中。")
+    preserved = [item for item in verbatim_blocks if not item.get("hidden")]
+    hidden = [item for item in verbatim_blocks if item.get("hidden")]
+    if preserved:
+        notes.append(f"{len(preserved)} 个代码块/引文不参与翻译，按原文原样保留"
+                     "在译文 DOCX、双语 DOCX、译文 EPUB 与译文 PDF 中（缩进和换行不变）。")
+    if hidden:
+        notes.append(f"{len(hidden)} 个代码块/引文被源样式隐藏，不会出现在任何译文"
+                     "交付格式中。")
     if ext in {".epub", ".docx", ".pdf"}:
         notes.append("导出是**重建的译文文档**，不是原文件的格式保真输出："
                      "排版、表格与样式不还原。源文件有图时，图片仅保留在译文 EPUB、"
@@ -118,10 +128,13 @@ def _build_extraction_report(filename, paragraphs, *, ocr_used=False,
             "text_pages": (facts or {}).get("text_pages"),
             "empty_pages": (facts or {}).get("empty_pages"),
             "images": (facts or {}).get("images", 0),
+            "verbatim_blocks": len(preserved),
+            "hidden_verbatim_blocks": len(hidden),
             "ocr_used": bool(ocr_used),
         },
         "unsupported": unsupported,
         "unsupported_total": sum(int(item.get("count") or 0) for item in unsupported),
+        "verbatim_blocks": [dict(item) for item in verbatim_blocks],
         "notes": notes,
         "warnings": [str(item) for item in warnings or []],
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -229,8 +242,14 @@ def cleanup_constraints(extraction_report, count):
     返回 ``cleanup_source_paragraphs`` 的关键字参数；不是混合来源时为空。
     """
     report = extraction_report if isinstance(extraction_report, dict) else {}
+    # #875：代码块/引文被移出可翻译段落，但它两侧的段落不能因此被合并——
+    # 否则交付时块的位置就只能猜。块的前一段之后是硬断点。
+    from folith import verbatim_blocks as _verbatim
+    verbatim_breaks = [block["at"] - 1 for block in _verbatim.blocks(report)
+                       if 1 <= block["at"] <= count]
     if report.get("semantic_source") != "mixed":
-        return {}
+        return ({"hard_breaks_after": sorted(set(verbatim_breaks))}
+                if verbatim_breaks else {})
     document = report.get("document_ir") or {}
     blocks = {b.get("block_id"): b for b in document.get("blocks") or []}
     pages = {p.get("page_id"): p.get("page_index") for p in document.get("pages") or []}
@@ -248,6 +267,7 @@ def cleanup_constraints(extraction_report, count):
     hard_breaks = [index for index in range(len(ids) - 1)
                    if index in page_of and index + 1 in page_of
                    and page_of[index + 1][0] - page_of[index][1] > 1]
+    hard_breaks = list(dict.fromkeys([*hard_breaks, *sorted(verbatim_breaks)]))
     return {"frozen_indices": frozen, "hard_breaks_after": hard_breaks}
 
 
