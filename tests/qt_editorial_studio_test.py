@@ -285,3 +285,29 @@ def test_portrait_details_remain_clear(qt_app):
         assert review.copy(48, 43, 8, 12) == review.copy(78, 43, 8, 12)
         chief = portrait("details", 60, 2, mode).toImage()
         assert chief.pixelColor(72, 52) == chief.pixelColor(60, 52)  # glasses rim
+
+
+def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
+    b = _open(client, findings=[
+        {"finding_id": "f1", "segment_index": 2, "severity": "blocking",
+         "reason": "请核对本章中的称谓。", "resolved": False},
+    ])
+    desk = b.studio.editorial
+    window = client["window"]
+    window.resize(1440, 873)
+    client["app"].processEvents()
+    assert desk.top_rule.isVisible() and desk.footer_rule.isVisible()
+    assert desk.review.accessibleName() == desk.review.text()
+    assert not desk.grab().isNull()
+    QTest.keyClick(desk.review, Qt.Key.Key_Return)
+    assert b.current_page_id() == "review"
+    window.resize(980, 800)
+    client["app"].processEvents()
+    assert desk.top_rule.isHidden() and desk.footer_rule.isHidden()
+    assert not desk.grab().isNull()
+    # Find & Replace and Concordance must not collapse to two identical magnifying glasses.
+    assert b.find_replace_button.icon().pixmap(16, 16).toImage() != (
+        b.concordance_button.icon().pixmap(16, 16).toImage()
+    )
+    # Studio keeps a single primary CTA in the Editorial Desk instead of duplicating it in the top bar.
+    assert b.start_button.property("kind") == "secondary"

@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QLinearGradient, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import adapter, components, i18n, stage, style, theme
+from .. import adapter, components, i18n, icons, stage, style, theme
 from .member import Member
 from .chapter_map import ChapterMap
 from .editorial_desk import EditorialDesk
@@ -104,6 +104,8 @@ class StudioDesk(QWidget):
         self.bench.stage_bar.track.setVisible(not enabled)
         self.filter.setVisible(enabled)
         b = self.bench
+        style.set_button(b.start_button, "secondary" if enabled else "primary")
+        b.start_button.setIcon(icons.icon("play", 16, "text-secondary" if enabled else "text-on-accent"))
         b.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored if enabled
                              else QSizePolicy.Policy.Preferred)
         b.status_segments.setVisible(not enabled)
@@ -382,7 +384,7 @@ class StudioDesk(QWidget):
         for stop, opacity in ((0, .12), (.23, .25), (.25, .32), (1, .18)):
             warm.setAlphaF(opacity)
             wood.setColorAt(stop, warm)
-        p.fillRect(0, top, self.width(), 40, wood)
+        p.fillRect(0, top, self.width(), self.height() - top - 1, wood)
         p.fillRect(0, top, self.width(), 1, theme.qcolor(tokens["bg-surface"]))
-        p.fillRect(0, self.height() - 3, self.width(), 3, theme.qcolor(tokens["border-strong"]))
+        p.fillRect(0, self.height() - 1, self.width(), 1, theme.qcolor(tokens["border-divider"]))
         p.end()

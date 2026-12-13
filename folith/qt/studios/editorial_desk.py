@@ -1,10 +1,109 @@
 """Read-only decisions and evidence. Mutations go through existing workbench controls."""
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtGui import QFont, QPainter, QPen
+from PySide6.QtWidgets import QAbstractButton, QGridLayout, QSizePolicy, QWidget
 
 from folith import privacy_mode, task_usage
-from .. import i18n, style
+from .. import i18n, style, theme
+
+
+class _Hairline(QWidget):
+    """Theme-aware 1 px horizontal divider."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(1)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event):  # noqa: N802
+        tokens = theme.tokens(style.current_theme())
+        p = QPainter(self)
+        p.fillRect(self.rect(), theme.qcolor(tokens["border-hairline"]))
+        p.end()
+
+
+class _DeskLink(QAbstractButton):
+    """Left-aligned (RTL-mirrored) interactive row with a subtle trailing chevron."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        font = QFont(self.font())
+        font.setPixelSize(theme.FONT_SIZES["label"])
+        font.setWeight(QFont.Weight.DemiBold)
+        self.setFont(font)
+
+    def setText(self, text):  # noqa: N802
+        super().setText(text)
+        self.setAccessibleName(text)
+        self.setToolTip(text)
+        self.update()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+        else:
+            super().keyPressEvent(event)
+
+    def enterEvent(self, event):  # noqa: N802
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):  # noqa: N802
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802
+        tokens = theme.tokens(style.current_theme())
+
+        def color(key):
+            return theme.qcolor(tokens[key])
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        enabled = self.isEnabled()
+        hovered = enabled and self.underMouse()
+        if enabled and self.isDown():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color("bg-selected"))
+            p.drawRoundedRect(rect, 6, 6)
+        elif hovered:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color("bg-hover"))
+            p.drawRoundedRect(rect, 6, 6)
+        if self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(color("accent"), 1.5))
+            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+        rtl = self.isRightToLeft()
+        pad_lead = 6 if hovered or self.hasFocus() else 0
+        chevron_space = 18
+        text_rect = QRectF(
+            rect.left() + (chevron_space if rtl else pad_lead),
+            rect.top(),
+            max(0.0, rect.width() - pad_lead - chevron_space),
+            rect.height(),
+        )
+        ink = color("accent-hover" if hovered else "accent" if enabled else "disabled-ink")
+        p.setPen(ink)
+        elided = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
+        p.drawText(text_rect, align, elided)
+        if enabled and self.text() and self.text() != "—":
+            cx = rect.left() + 8 if rtl else rect.right() - 8
+            cy = rect.center().y()
+            dx = -3 if rtl else 3
+            p.setPen(QPen(color("accent" if hovered else "text-muted"), 1.4,
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(cx - dx, cy - 3.5), QPointF(cx, cy))
+            p.drawLine(QPointF(cx, cy), QPointF(cx - dx, cy + 3.5))
+        p.end()
 
 
 def usage_line(state):
@@ -69,20 +168,19 @@ class EditorialDesk(style.Surface):
         style.mark_primary(self.primary)
         self.primary.setMinimumHeight(34)
         self.primary.clicked.connect(self.run)
+        self.top_rule = _Hairline(self)
         self.chapter = label("section")
-        self.local = QPushButton()
+        self.local = _DeskLink(self)
         self.local.clicked.connect(self.local_issue)
         self.context = label("body")
         self.reason = label("body")
         self.handoff = label("meta")
         self.handoff.hide()  # Reserved for a persisted RoleEvent with an artifact.
-        self.review = QPushButton()
+        self.review = _DeskLink(self)
         self.review.clicked.connect(lambda: studio.visit("review"))
-        self.gate = QPushButton()
+        self.gate = _DeskLink(self)
         self.gate.clicked.connect(lambda: self.navigate("fix"))
-        for button in (self.local, self.review, self.gate):
-            style.set_button(button, "plain", small=True)
-            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.footer_rule = _Hairline(self)
         self.usage = label("meta")
         self.privacy = label("meta")
         self.audit = label("meta")
@@ -107,25 +205,47 @@ class EditorialDesk(style.Surface):
         if self.narrow == narrow:
             return
         self.narrow = narrow
-        widgets = (self.heading, self.title, self.primary, self.chapter, self.local, self.context,
-                   self.handoff, self.review, self.gate, self.usage, self.privacy, self.audit)
-        for widget in widgets:
+        all_widgets = (
+            self.heading, self.title, self.primary, self.top_rule, self.chapter, self.local,
+            self.context, self.reason, self.handoff, self.review, self.gate, self.footer_rule,
+            self.usage, self.privacy, self.audit,
+        )
+        for widget in all_widgets:
             self.grid.removeWidget(widget)
-        self.grid.setContentsMargins(16, 8 if narrow else 16, 16, 8 if narrow else 16)
-        self.grid.setVerticalSpacing(4 if narrow else 12)
-        self.grid.removeWidget(self.reason)
-        self.grid.setRowStretch(10, 0 if narrow else 1)
-        self.grid.addWidget(self.reason, 3 if narrow else 6, 1 if narrow else 0, 1, 2 if narrow else 1)
+        self.grid.setContentsMargins(16, 10 if narrow else 16, 16, 10 if narrow else 16)
+        self.grid.setHorizontalSpacing(16 if narrow else 8)
+        self.grid.setVerticalSpacing(4 if narrow else 10)
+        for col in range(4):
+            self.grid.setColumnStretch(col, 0)
+        self.grid.setRowStretch(11, 0 if narrow else 1)
+        self.top_rule.setVisible(not narrow)
+        self.footer_rule.setVisible(not narrow)
         self.setMinimumWidth(0 if narrow else 296)
         self.setMaximumWidth(16777215 if narrow else 304)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum if narrow
                            else QSizePolicy.Policy.Expanding)
         if narrow:
-            for index, widget in enumerate(widgets):
-                self.grid.addWidget(widget, index % 3, index // 3)
+            for col, stretch in ((0, 2), (1, 3), (2, 2), (3, 2)):
+                self.grid.setColumnStretch(col, stretch)
+            narrow_slots = (
+                (self.heading, 0, 0), (self.title, 1, 0), (self.primary, 2, 0),
+                (self.chapter, 0, 1), (self.local, 1, 1), (self.context, 2, 1),
+                (self.review, 0, 2), (self.gate, 1, 2), (self.handoff, 2, 2),
+                (self.usage, 0, 3), (self.privacy, 1, 3), (self.audit, 2, 3),
+            )
+            for widget, row, col in narrow_slots:
+                self.grid.addWidget(widget, row, col)
+            self.grid.addWidget(self.reason, 3, 1, 1, 2)
         else:
-            for index, widget in enumerate(widgets):
-                self.grid.addWidget(widget, index + int(index >= 6) + int(index >= 9), 0)
+            self.grid.setColumnStretch(0, 1)
+            wide_rows = (
+                (0, self.heading), (1, self.title), (2, self.primary), (3, self.top_rule),
+                (4, self.chapter), (5, self.local), (6, self.context), (7, self.reason),
+                (8, self.handoff), (9, self.review), (10, self.gate),
+                (12, self.footer_rule), (13, self.usage), (14, self.privacy), (15, self.audit),
+            )
+            for row, widget in wide_rows:
+                self.grid.addWidget(widget, row, 0)
 
     def refresh(self, must, blocking):
         self.must, self.blocking = must, blocking

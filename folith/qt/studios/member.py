@@ -99,7 +99,7 @@ class Member(QAbstractButton):
         p.drawPixmap(QPointF(mid - pixmap.deviceIndependentSize().width() / 2,
                              6 if self.isDown() else 4), pixmap)
         width = min(w - 12, self.fontMetrics().horizontalAdvance(self.text()) + 36)
-        plaque = QRectF(mid - width / 2, h - 37, width, 27)
+        plaque = QRectF(mid - width / 2, h - 36, width, 28)
         p.setBrush(color("bg-surface"))
         active = self.isChecked() or self.hasFocus() or self.underMouse()
         p.setPen(QPen(color("accent" if active else "control-border"),
@@ -110,14 +110,22 @@ class Member(QAbstractButton):
             p.setPen(QPen(color("accent"), 1.5))
             p.drawRoundedRect(plaque.adjusted(-3, -3, 3, 3), 9, 9)
         rtl = self.isRightToLeft()
+        has_bar = self.role == "translate" and bool(self.fraction)
+        y_shift = -1.5 if has_bar else 0.0
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color(theme.STATUS_TONES[self.tone]))
         p.drawEllipse(QPointF(plaque.right() - 12 if rtl else plaque.left() + 12,
-                              plaque.center().y()), 3, 3)
+                              plaque.center().y() + y_shift), 3, 3)
         p.setPen(color("text-primary"))
-        p.drawText(plaque.translated(-6 if rtl else 6, 0), Qt.AlignmentFlag.AlignCenter, self.text())
-        if self.role == "translate" and self.fraction:
-            length = (width - 16) * self.fraction
-            x = plaque.right() - 8 - length if rtl else plaque.left() + 8
-            p.fillRect(QRectF(x, plaque.bottom() - 3, length, 2), color("accent"))
+        label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight,
+                                              max(0, int(width - 26)))
+        p.drawText(plaque.translated(-6 if rtl else 6, y_shift), Qt.AlignmentFlag.AlignCenter, label)
+        if has_bar:
+            track_w = max(0.0, width - 20)
+            track_x = plaque.left() + 10
+            bar_y = plaque.bottom() - 5
+            p.fillRect(QRectF(track_x, bar_y, track_w, 2), color("border-subtle"))
+            length = track_w * self.fraction
+            x = track_x + track_w - length if rtl else track_x
+            p.fillRect(QRectF(x, bar_y, length, 2), color("accent"))
         p.end()

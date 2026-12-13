@@ -2788,7 +2788,7 @@ class WorkbenchView(QWidget):
         self.concordance_button.setObjectName("toolbarButton")
         self.concordance_button.setCheckable(True)
         self.concordance_button.setText(i18n.tr('语料检索'))
-        self.concordance_button.setIcon(icons.icon("search", 16, "text-secondary"))
+        self.concordance_button.setIcon(icons.icon("book-open", 16, "text-secondary"))
         self.concordance_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
