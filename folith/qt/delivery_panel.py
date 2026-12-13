@@ -59,6 +59,7 @@ ASSET_GROUPS: dict[str, str] = {
     "translation.docx": "translation",
     "translation.pdf": "translation",
     "translation.epub": "translation",
+    "translation.md": "translation",
     "original_format.docx": "translation",
     "original_layout.pdf": "translation",
     "bilingual.docx": "bilingual",
@@ -978,7 +979,9 @@ class DeliveryWorkspace(QWidget):
             self.delivery_selector.set_choices(choices)
         config = view["config"]
         offered = {item["key"] for item in view["offered"]}
-        unavailable = source_reasons(is_pdf=view["is_pdf"], is_docx=view["is_docx"])
+        unavailable = source_reasons(
+            is_pdf=view["is_pdf"], is_docx=view["is_docx"],
+            is_markdown=view.get("is_markdown"))
         locked = {}
         for key in self.delivery_selector.buttons:
             if key in offered or key in unavailable:
@@ -989,7 +992,10 @@ class DeliveryWorkspace(QWidget):
                 unavailable[key] = i18n.tr('此文件需在翻译前选择。')
         self.delivery_selector.set_research_visible(
             any(config.get(key) for key in self._research_output_keys))
-        self.delivery_selector.load(config, unavailable=unavailable, locked=locked)
+        self.delivery_selector.load(
+            config, unavailable=unavailable, locked=locked,
+            source={"is_pdf": view["is_pdf"], "is_docx": view["is_docx"],
+                    "is_markdown": view.get("is_markdown", False)})
         self._sync_supplement_selection()
 
     def _sync_supplement_selection(self) -> None:

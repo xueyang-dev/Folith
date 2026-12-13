@@ -46,6 +46,7 @@ __all__ = [
     "default_delivery_config",
     "delivery_config_for_outputs",
     "delivery_items_for_source",
+    "is_markdown_source",
     "delivery_preset_for",
     "expected_delivery_asset_names",
     "research_outputs_visible",
@@ -162,7 +163,7 @@ DELIVERY_OUTPUT_KEYS: Tuple[str, ...] = (
     "enable_annotate", "enable_report", "deliver_plain_docx",
     "deliver_bilingual_docx", "deliver_pdf", "deliver_original_pdf",
     "deliver_original_docx", "deliver_epub", "deliver_bilingual_epub",
-    "deliver_terms_xlsx",
+    "deliver_markdown", "deliver_terms_xlsx",
     "deliver_tbx", "deliver_tmx", "deliver_jsonl", "deliver_evidence",
     "deliver_cases", "deliver_academic_workspace", "deliver_review_report",
 )
@@ -171,18 +172,27 @@ DELIVERY_OUTPUT_KEYS: Tuple[str, ...] = (
 CLIENT_DELIVERY_DEFAULT_KEYS: Tuple[str, ...] = (
     "deliver_plain_docx", "deliver_bilingual_docx",
     "deliver_pdf", "deliver_original_pdf", "deliver_original_docx",
-    "deliver_epub", "deliver_bilingual_epub",
+    "deliver_epub", "deliver_bilingual_epub", "deliver_markdown",
     "deliver_terms_xlsx",
     "deliver_evidence", "deliver_review_report",
 )
+
+
+def is_markdown_source(filename: Any) -> bool:
+    """Whether a task's source has Markdown syntax that can be written back."""
+    return str(filename or "").lower().endswith((".md", ".markdown"))
 
 
 def expected_delivery_asset_names(
     configured: Mapping[str, Any],
     *,
     include_original_docx: bool = True,
+    include_markdown: bool | None = None,
+    source_filename: Any = "",
 ) -> list[str]:
     """Preview asset filenames promised by a normalized ``delivery_config``."""
+    if include_markdown is None:
+        include_markdown = is_markdown_source(source_filename)
     names: list[str] = []
     mapping = (
         ("deliver_plain_docx", "translation.docx"),
@@ -192,11 +202,14 @@ def expected_delivery_asset_names(
         ("deliver_original_docx", "original_format.docx"),
         ("deliver_epub", "translation.epub"),
         ("deliver_bilingual_epub", "bilingual.epub"),
+        ("deliver_markdown", "translation.md"),
         ("deliver_terms_xlsx", "terms.xlsx"),
         ("deliver_evidence", "segment_evidence.jsonl"),
     )
     for key, asset_name in mapping:
         if key == "deliver_original_docx" and not include_original_docx:
+            continue
+        if key == "deliver_markdown" and not include_markdown:
             continue
         if configured.get(key):
             names.append(asset_name)
@@ -269,7 +282,7 @@ DELIVERY_PRESET_CONFIGS: Dict[str, Dict[str, Any]] = {
 DELIVERY_WIDGET_KEYS: Tuple[str, ...] = (
     "deliver_plain_docx", "deliver_bilingual_docx", "deliver_pdf",
     "deliver_original_pdf", "deliver_original_docx", "deliver_epub",
-    "deliver_bilingual_epub",
+    "deliver_bilingual_epub", "deliver_markdown",
     "output_annotate", "deliver_terms_xlsx", "deliver_tmx", "deliver_tbx",
     "deliver_jsonl", "output_report", "deliver_evidence", "deliver_cases",
     "deliver_academic_workspace", "deliver_review_report",
@@ -343,6 +356,13 @@ DELIVERY_TRANSLATION_ITEMS: Tuple[Dict[str, Any], ...] = (
         "file_units": (("EPUB", 1),),
     },
     {
+        "key": "deliver_markdown", "title": "Markdown（原格式）", "format": "MD",
+        "detail": "保留标题层级、列表、链接与行内代码，只替换可译文本。",
+        "file_units": (("MD", 1),),
+        # Only a Markdown source has syntax that can be written back into.
+        "md_only": True,
+    },
+    {
         "key": "deliver_bilingual_epub", "title": "双语电子书（实验）", "format": "EPUB",
         "detail": "实验功能：每段原文在上、译文在下交替排版，保留图片与章节目录，支持阅读器调整字号；"
                   "默认关闭，尚未经实机阅读器验收。",
@@ -403,16 +423,21 @@ DELIVERY_RESEARCH_ITEMS: Tuple[Dict[str, Any], ...] = (
 
 def delivery_items_for_source(items: Iterable[Mapping[str, Any]],
                               source_is_pdf: bool,
-                              source_is_docx: bool | None = None) -> Tuple[Mapping[str, Any], ...]:
+                              source_is_docx: bool | None = None,
+                              source_is_markdown: bool | None = None,
+                              ) -> Tuple[Mapping[str, Any], ...]:
     """Drop rows that can never be produced for this source.
 
     PDF-only rows go for a non-PDF source.  DOCX-only rows go for a non-DOCX
-    source when the caller says whether it is one (``None`` keeps them).
+    source when the caller says whether it is one (``None`` keeps them); the
+    same holds for Markdown-only rows.
     """
     return tuple(
         item for item in items
         if (source_is_pdf or not item.get("pdf_only"))
-        and (source_is_docx is None or source_is_docx or not item.get("docx_only")))
+        and (source_is_docx is None or source_is_docx or not item.get("docx_only"))
+        and (source_is_markdown is None or source_is_markdown
+             or not item.get("md_only")))
 
 
 #: Keys the preparation surface writes for its own round-trip.
