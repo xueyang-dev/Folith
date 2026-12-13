@@ -38,6 +38,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from .llm_response import gemini_response_text, openai_response_text  # noqa: F401  (re-exported for core)
+
 # Timeouts used by ``core.call_llm`` for the OpenAI-compatible route.  They live
 # here so the identity key and the client factory can never drift apart.
 OPENAI_TIMEOUT: Tuple[float, float] = (15.0, 180.0)

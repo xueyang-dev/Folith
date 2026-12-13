@@ -32,24 +32,36 @@ def qt_app():
     return QApplication.instance() or QApplication([])
 
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch, qt_app):
+_CLIENTS: list[dict] = []
+
+
+def _window_alive(window) -> bool:
+    try:
+        from shiboken6 import isValid
+    except ImportError:
+        return True
+    return isValid(window)
+
+
+def _build_client(qt_app, tmp_path_factory) -> dict:
+    mp = pytest.MonkeyPatch()
+    tmp_path = tmp_path_factory.mktemp("topbar-763")
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    mp.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
 
     import core
 
-    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    mp.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
 
     from folith.desktop import paths as desktop_paths
     from folith.qt import adapter, i18n, preferences
     from folith.qt import window as window_module
     from folith.storage import job_repository as repo
 
-    monkeypatch.setenv(preferences.SETTINGS_DIR_ENV, str(tmp_path / "settings"))
+    mp.setenv(preferences.SETTINGS_DIR_ENV, str(tmp_path / "settings"))
     settings = preferences.settings()
     settings.remove("appearance/language")
     settings.sync()
@@ -66,17 +78,49 @@ def client(tmp_path, monkeypatch, qt_app):
     window.resize(1280, 860)
     window.show()
     qt_app.processEvents()
-    try:
-        yield {"window": window, "core": core, "adapter": adapter, "app": qt_app}
-    finally:
-        from qt_workers import drain_job_workers
+    return {"window": window, "core": core, "adapter": adapter,
+            "app": qt_app, "tmp": tmp_path, "mp": mp,
+            "saved_language": saved_language}
 
-        drain_job_workers(core)
-        i18n.set_language(saved_language)
-        window.timer.stop()
-        window._closing_accepted = True
-        window.close()
-        repo.invalidate_cache()
+
+@pytest.fixture()
+def client(qt_app, tmp_path_factory):
+    """Reuse one window; recreate only if the test harness deleted it.
+
+    ``tests/conftest.py`` deletes top-level widgets after every test on macOS.
+    Linux (the CI perf target) keeps that cleanup off, so this module builds the
+    window once there instead of twelve times.
+    """
+    if not _CLIENTS or not _window_alive(_CLIENTS[-1]["window"]):
+        _CLIENTS.append(_build_client(qt_app, tmp_path_factory))
+    from folith.qt import i18n
+
+    # Each case starts from the module's baseline language instead of inheriting
+    # the previous parametrized value (zh-CN / en / ar).
+    i18n.set_language("zh-CN")
+    yield _CLIENTS[-1]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_clients():
+    yield
+    from qt_workers import drain_job_workers
+    from folith.qt import i18n
+    from folith.storage import job_repository as repo
+
+    if _CLIENTS:
+        i18n.set_language(_CLIENTS[0]["saved_language"])
+    for entry in _CLIENTS:
+        try:
+            drain_job_workers(entry["core"])
+            entry["window"].timer.stop()
+            entry["window"]._closing_accepted = True
+            entry["window"].close()
+        except RuntimeError:
+            pass
+        entry["mp"].undo()
+    repo.invalidate_cache()
+    _CLIENTS.clear()
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "en", "ar"])
@@ -150,7 +194,7 @@ def _open_stalled_task(client, filename=LONG_NAME) -> str:
                  lambda: window.workbench.title_label.text() not in ("", "—")
                  and window._opening_job_id == "")
     window.refresh_workbench(force=True)
-    _wait(client["app"], lambda: not window._opening_job_id)
+    assert _wait(client["app"], lambda: not window._opening_job_id)
     return job_id
 
 
@@ -188,7 +232,7 @@ def test_book_name_keeps_its_width_at_1280(client):
     _open_stalled_task(client)
     bench = client["window"].workbench
     client["window"].resize(1280, 860)
-    _wait(client["app"], lambda: client["window"].width() == 1280)
+    assert _wait(client["app"], lambda: client["window"].width() == 1280)
     text = bench.title_label.text()
     # With 取消任务/重试 no longer occupying the same row, 1280px keeps a readable
     # prefix of a book-length filename (pre-fix it elided to 14 characters at

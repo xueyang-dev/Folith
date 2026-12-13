@@ -493,7 +493,8 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
         # own decision entry below names the suggestion that was chosen.  Two
         # subjects, two actions -- never one record pretending to be both.
         **truth_kwargs)
-    _c._recheck_delivery_invariants_for_segments(state, [index], actor=actor)
+    _c._recheck_delivery_invariants_for_segments(
+            state, [index], actor=actor, job_id=job_id)
 
     new_revision = int((state.get("translation_truth") or {}).get("version") or revision + 1)
     record["status"] = _cand.STATUS_ADOPTED

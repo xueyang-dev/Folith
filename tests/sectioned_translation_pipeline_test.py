@@ -311,3 +311,51 @@ def test_the_scheduling_marker_is_persisted_before_the_first_batch(tmp_path, mon
     assert scheduling_at_save, "the stage never persisted its state"
     assert scheduling_at_save[0].get("mode") == "section_pipeline", scheduling_at_save[0]
     assert all(item.get("mode") == "section_pipeline" for item in scheduling_at_save)
+
+
+def test_uneven_chapters_keep_each_sections_own_previous_targets(tmp_path, monkeypatch):
+    """#657: dynamic lane claiming must not leak another section into the prompt.
+
+    Six chapters of 10/8/6/4/2/2 segments (batch_size 2, concurrency 4) exercise
+    the uneven-chapter path: lanes claim chapters dynamically and the in-flight
+    window widens.  Each batch must still see only its own chapter's earlier
+    translations, and commits stay in global batch order.
+    """
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    sizes = [10, 8, 6, 4, 2, 2]
+    sections, start = [], 0
+    for number, size in enumerate(sizes):
+        sections.append({"unit_id": f"unit-{number + 1}",
+                         "start_segment": start, "end_segment": start + size - 1})
+        start += size
+    paragraphs = [f"Source segment {index} of the uneven book."
+                  for index in range(sum(sizes))]
+    provider = _RecordingProvider(paragraphs, delay=0.01)
+    monkeypatch.setattr(core, "call_llm", provider)
+    job_id = "sectioned-uneven"
+    state = core.new_job_state("uneven.docx")
+    state.update({"paras": paragraphs, "pairs": [], "p1_done": True,
+                  "p2_done": False, "target_lang": "简体中文",
+                  "semantic_units": sections})
+    core.save_job_state(job_id, state)
+
+    result = _run(job_id, state, provider, concurrency=4, batch_size=2)
+
+    assert result["batch_plan"]["scheduling"]["mode"] == "section_pipeline"
+    assert result["batch_plan"]["scheduling"]["sections"] == len(sizes)
+    owner = {}
+    for number, section in enumerate(sections):
+        for index in range(section["start_segment"], section["end_segment"] + 1):
+            owner[index] = number
+    by_batch = provider.by_first_index()
+    assert sorted(by_batch) == list(range(0, len(paragraphs), 2))
+    for first, previous in by_batch.items():
+        section = owner[first]
+        assert all(owner[index] == section for index in previous), (first, previous)
+        if first > sections[section]["start_segment"]:
+            assert {first - 2, first - 1} <= set(previous), (first, previous)
+        else:
+            assert previous == (), (first, previous)
+    assert [event["batch"] for event in _commit_events(job_id)] == list(range(16))
+    assert [pair["target"] for pair in result["pairs"]] == [
+        f"译文 {index}" for index in range(len(paragraphs))]

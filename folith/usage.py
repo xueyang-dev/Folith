@@ -19,6 +19,13 @@ SCHEMA_VERSION = 1
 _LOCK = threading.RLock()
 CURRENT_ROLE = contextvars.ContextVar("folith_llm_role", default="unknown")
 
+#: Usage of the provider call that just finished on this thread (#878).
+#: ``core.call_llm`` stores it next to the reply text; ``tracked_call`` consumes
+#: it before recording, so the task ledger gets the provider's numbers instead
+#: of re-estimating from characters.  A thread-local (not a contextvar) because
+#: the caller and the recorder are the same worker thread.
+_LAST_PROVIDER_USAGE = threading.local()
+
 
 def _nonnegative_int(value: Any) -> int:
     try:
@@ -47,6 +54,66 @@ def estimate_text_tokens(text: Any) -> int:
     return _estimate_tokens(len(str(text or "")))
 
 
+def _field(value: Any, *names: str) -> Any:
+    """Read the first present field from an SDK object or a plain dict."""
+    if value is None:
+        return None
+    for name in names:
+        read = value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+        if read is not None:
+            return read
+    return None
+
+
+def normalize_provider_usage(usage: Any) -> Optional[Dict[str, Any]]:
+    """Normalize OpenAI-compatible / Gemini usage into the ledger's field names.
+
+    The trace and the task ledger must describe the same request with the same
+    numbers.  Values the provider did not report stay ``None`` (unknown), never
+    zero; a missing cached or reasoning field is not "0 cache hits".
+    """
+    if usage is None:
+        return None
+    prompt = _field(usage, "prompt_tokens", "prompt_token_count")
+    completion = _field(usage, "completion_tokens", "candidates_token_count")
+    total = _field(usage, "total_tokens", "total_token_count")
+    cached = _field(usage, "cached_tokens", "prompt_cache_hit_tokens",
+                    "cached_content_token_count")
+    if cached is None:
+        cached = _field(_field(usage, "prompt_tokens_details"), "cached_tokens")
+    reasoning = _field(usage, "reasoning_tokens", "thoughts_token_count")
+    if reasoning is None:
+        reasoning = _field(_field(usage, "completion_tokens_details"),
+                           "reasoning_tokens")
+    if all(value is None for value in (prompt, completion, total, cached, reasoning)):
+        return None
+    return {"prompt_tokens": prompt, "completion_tokens": completion,
+            "total_tokens": total, "cached_tokens": cached,
+            "reasoning_tokens": reasoning}
+
+
+def capture_provider_usage(text: str, usage: Any) -> str:
+    """Remember the usage of the call that just returned, then pass ``text`` on.
+
+    Called by ``core.call_llm`` at the provider boundary: it is one expression,
+    so neither the caller's return value nor the core file's line budget grows.
+    """
+    _LAST_PROVIDER_USAGE.value = normalize_provider_usage(usage)
+    return text
+
+
+def take_provider_usage() -> Optional[Dict[str, Any]]:
+    """Consume (and clear) the usage captured for the current thread."""
+    value = getattr(_LAST_PROVIDER_USAGE, "value", None)
+    _LAST_PROVIDER_USAGE.value = None
+    return value
+
+
+def clear_provider_usage() -> None:
+    """Drop a capture that belongs to no current call (e.g. before a retry)."""
+    _LAST_PROVIDER_USAGE.value = None
+
+
 def empty_usage() -> Dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -58,11 +125,14 @@ def empty_usage() -> Dict[str, Any]:
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "cached_tokens": 0,
+        "reasoning_tokens": 0,
         "total_tokens": 0,
         "estimated_prompt_tokens": 0,
         "estimated_completion_tokens": 0,
         "estimated_total_tokens": 0,
         "exact_token_calls": 0,
+        "cached_token_calls": 0,
+        "reasoning_token_calls": 0,
         "by_role": {},
         "by_provider_model": {},
     }
@@ -85,7 +155,8 @@ def _slot(ledger: Dict[str, Any], group: str, key: str) -> Dict[str, Any]:
         "calls": 0, "failures": 0, "latency_seconds": 0.0,
         "prompt_chars": 0, "completion_chars": 0,
         "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0,
-        "total_tokens": 0, "estimated_total_tokens": 0,
+        "reasoning_tokens": 0, "total_tokens": 0, "estimated_total_tokens": 0,
+        "cached_token_calls": 0, "reasoning_token_calls": 0,
     }
     slots = ledger.setdefault(group, {})
     slot = slots.setdefault(key, dict(defaults))
@@ -118,8 +189,14 @@ def record_call(
     completion_tokens = _usage_value(usage, "completion_tokens")
     total_tokens = _usage_value(usage, "total_tokens")
     cached_tokens = _usage_value(usage, "cached_tokens")
-    exact = (prompt_tokens is not None and completion_tokens is not None
-             and total_tokens is not None)
+    reasoning_tokens = _usage_value(usage, "reasoning_tokens")
+    cached_reported = cached_tokens is not None
+    reasoning_reported = reasoning_tokens is not None
+    # Prompt + completion are the provider's core report; total is derivable
+    # when only those two arrived (same rule the request trace uses).
+    exact = prompt_tokens is not None and completion_tokens is not None
+    if exact and total_tokens is None:
+        total_tokens = _nonnegative_int(prompt_tokens) + _nonnegative_int(completion_tokens)
     prompt_tokens = (_nonnegative_int(prompt_tokens)
                      if prompt_tokens is not None else _estimate_tokens(prompt_chars))
     completion_tokens = (_nonnegative_int(completion_tokens)
@@ -128,8 +205,11 @@ def record_call(
     total_tokens = (_nonnegative_int(total_tokens)
                     if total_tokens is not None
                     else prompt_tokens + completion_tokens)
-    # Cached input tokens are a subset of the prompt; unknown means none reported.
+    # Cached input and reasoning output are subsets/companions the provider may
+    # omit independently; unknown stays 0 tokens but is counted as unreported.
     cached_tokens = _nonnegative_int(cached_tokens) if cached_tokens is not None else 0
+    reasoning_tokens = (_nonnegative_int(reasoning_tokens)
+                        if reasoning_tokens is not None else 0)
     role_key = str(role or "unknown")
     provider_model_key = f"{provider or 'unknown'}::{model or 'unknown'}"
     with _LOCK:
@@ -141,7 +221,8 @@ def record_call(
         ledger["latency_seconds"] = round(float(ledger.get("latency_seconds") or 0.0) + latency, 6)
         for name, value in (("prompt_chars", prompt_chars), ("completion_chars", completion_chars),
                             ("prompt_tokens", prompt_tokens), ("completion_tokens", completion_tokens),
-                            ("cached_tokens", cached_tokens), ("total_tokens", total_tokens)):
+                            ("cached_tokens", cached_tokens), ("reasoning_tokens", reasoning_tokens),
+                            ("total_tokens", total_tokens)):
             ledger[name] = _nonnegative_int(ledger.get(name)) + _nonnegative_int(value)
         if exact:
             ledger["exact_token_calls"] = _nonnegative_int(ledger.get("exact_token_calls")) + 1
@@ -152,6 +233,12 @@ def record_call(
                 ledger.get("estimated_completion_tokens")) + completion_tokens
             ledger["estimated_total_tokens"] = _nonnegative_int(
                 ledger.get("estimated_total_tokens")) + total_tokens
+        if cached_reported:
+            ledger["cached_token_calls"] = _nonnegative_int(
+                ledger.get("cached_token_calls")) + 1
+        if reasoning_reported:
+            ledger["reasoning_token_calls"] = _nonnegative_int(
+                ledger.get("reasoning_token_calls")) + 1
         for group, key in (("by_role", role_key), ("by_provider_model", provider_model_key)):
             slot = _slot(ledger, group, key)
             slot["calls"] += 1
@@ -162,21 +249,26 @@ def record_call(
             slot["prompt_tokens"] += prompt_tokens
             slot["completion_tokens"] += completion_tokens
             slot["cached_tokens"] += cached_tokens
+            slot["reasoning_tokens"] += reasoning_tokens
             slot["total_tokens"] += total_tokens
             slot["estimated_total_tokens"] += total_tokens if not exact else 0
+            slot["cached_token_calls"] += 1 if cached_reported else 0
+            slot["reasoning_token_calls"] += 1 if reasoning_reported else 0
     _add_daily(total_tokens, 0 if exact else total_tokens)
 
 
 #: Numeric fields folded by :func:`merge_ledger`.
 _LEDGER_SCALARS = (
     "calls", "failures", "prompt_chars", "completion_chars", "prompt_tokens",
-    "completion_tokens", "cached_tokens", "total_tokens",
+    "completion_tokens", "cached_tokens", "reasoning_tokens", "total_tokens",
     "estimated_prompt_tokens", "estimated_completion_tokens",
-    "estimated_total_tokens", "exact_token_calls",
+    "estimated_total_tokens", "exact_token_calls", "cached_token_calls",
+    "reasoning_token_calls",
 )
 _SLOT_SCALARS = (
     "calls", "failures", "prompt_chars", "completion_chars", "prompt_tokens",
-    "completion_tokens", "cached_tokens", "total_tokens", "estimated_total_tokens",
+    "completion_tokens", "cached_tokens", "reasoning_tokens", "total_tokens",
+    "estimated_total_tokens", "cached_token_calls", "reasoning_token_calls",
 )
 
 
@@ -274,14 +366,17 @@ def tracked_call(call_fn, ledger: Dict[str, Any], *, role: str):
         started = time.perf_counter()
         result = ""
         role_token = CURRENT_ROLE.set(role)
+        clear_provider_usage()
         try:
             result = call_fn(provider, api_key, model, system_prompt, user_prompt, **kwargs)
             record_call(ledger, role=role, provider=provider, model=model,
                         system_prompt=system_prompt, user_prompt=user_prompt,
-                        completion=result, latency_seconds=time.perf_counter() - started,
+                        completion=result, usage=take_provider_usage(),
+                        latency_seconds=time.perf_counter() - started,
                         success=True)
             return result
         except Exception:
+            take_provider_usage()  # a failed call has no reply usage to fold in
             record_call(ledger, role=role, provider=provider, model=model,
                         system_prompt=system_prompt, user_prompt=user_prompt,
                         completion=result, latency_seconds=time.perf_counter() - started,
