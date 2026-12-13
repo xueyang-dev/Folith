@@ -576,3 +576,20 @@ def test_a_failed_profile_is_reported_instead_of_being_silently_skipped():
     state.update(profile_done=True, profile_warnings=[],
                  document_profile={"domain": "文学", "genre": "回忆录"})
     assert adapter.followup_view("no-such-job", state)["profile"]["missing"] is False
+
+
+def test_extraction_card_names_retained_and_hidden_blocks(qapp):
+    from folith.qt.followup_panel import FollowupPanel
+
+    state = _report_state()
+    state["extraction_report"]["verbatim_blocks"] = [
+        {"kind": "code", "text": "SECRET", "at": 1},
+        {"kind": "quote", "text": "HIDDEN", "at": 2, "hidden": True},
+    ]
+    panel = FollowupPanel()
+    panel.apply({"extraction": adapter.extraction_report_view(state)})
+    assert "代码块/预排版块" in panel.extraction_summary.text()
+    assert "隐藏" in panel.extraction_summary.text()
+    assert "原样保留" in panel.extraction_details.text()
+    assert "源样式隐藏" in panel.extraction_details.text()
+    assert "没有检测到" not in panel.extraction_details.text()

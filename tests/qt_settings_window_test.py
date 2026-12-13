@@ -901,3 +901,116 @@ def test_understanding_echo_with_chapter_fragment_is_scrubbed_before_profile_rul
         "通用 warnings 里的理解错误副本未被整条替换（清理顺序问题）"
     assert ordinary in exported["warnings"], "普通画像提示被误改"
     assert support.EXPORT_CLEANED_ERROR_TEXT in exported["understanding_warnings"]
+
+
+def test_settings_keep_user_size_and_position_across_all_pages(app):
+    from PySide6.QtTest import QTest
+    from folith.qt import style
+
+    style.apply_theme(app, "light")
+    dialog = dialogs.EngineDialog(_config(), _SyncRunner())
+    dialog.show()
+    try:
+        dialog.resize(780, 520)
+        app.processEvents()
+        geometry = dialog.geometry()
+        for key in dialog.pages:
+            dialog.tab_buttons[key].click()
+            app.processEvents()
+            assert dialog.current_page() == key
+            assert dialog.geometry() == geometry
+        QTest.qWait(350)  # 旧版切换页签后还有一段延迟的高度动画。
+        assert dialog.geometry() == geometry
+    finally:
+        dialog.close()
+
+
+def test_connections_compact_then_scroll_without_moving_controls(app):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QWheelEvent
+    from folith.qt import style
+
+    style.apply_theme(app, "light")
+    dialog = dialogs.EngineDialog(_config(), _SyncRunner())
+    dialog.show_page("models")
+    dialog.show()
+    app.processEvents()
+    try:
+        library = dialog.connection_library
+        scroll = library.list_scroll
+        bar = scroll.verticalScrollBar()
+        first, _ = library._entries[0]
+        assert first.height() == first.sizeHint().height()
+        assert scroll.height() <= first.height() + 20
+        assert library.search.isHidden() and bar.maximum() == 0
+        initial = dialog.geometry()
+        for index in range(20):
+            library.profiles.append(dict(library.profiles[0], id=f"demo-{index}",
+                                         name="翻译与本地化" * 18 + str(index),
+                                         model=f"test-model-{index:02d}"))
+        library.refresh()
+        # 列表先更新高度上限，再由父布局分配视口。滚动前让两级布局生效。
+        library.list_group.layout().activate()
+        library.layout().activate()
+        app.processEvents()
+        assert dialog.geometry() == initial
+        assert scroll.horizontalScrollBar().maximum() == 0 and bar.maximum() > 0
+        # 主线还包含本地模型管理，外层页面可滚动，连接列表滚动时它应保持原位。
+        page_scroll = dialog.pages["models"].verticalScrollBar()
+        top = page_scroll.value()
+        fixed = [library.add_button, library.selectors["translation"], dialog.models_apply_button]
+        positions = [button.mapTo(dialog, QPoint()) for button in fixed]
+        assert all(dialog.rect().contains(point) for point in positions)
+        viewport = scroll.viewport()
+        point = viewport.rect().center()
+        app.sendEvent(viewport, QWheelEvent(point, viewport.mapToGlobal(point), QPoint(),
+                                           QPoint(0, -120), Qt.MouseButton.NoButton,
+                                           Qt.KeyboardModifier.NoModifier,
+                                           Qt.ScrollPhase.ScrollUpdate, False))
+        assert bar.value() > 0 and page_scroll.value() == top
+        bar.setValue(bar.maximum())
+        app.processEvents()
+        last, _ = library._entries[-1]
+        assert last.visibleRegion().boundingRect() == last.rect()
+        assert [button.mapTo(dialog, QPoint()) for button in fixed] == positions
+        dialog.show_page("general")
+        dialog.show_page("models")
+        app.processEvents()
+        assert bar.value() == bar.maximum()
+        library.search.setText("MODEL-19")
+        app.processEvents()
+        assert [row for row, _ in library._entries if row.isVisible()] == [last]
+        assert last.height() == last.sizeHint().height()
+        assert [button.mapTo(dialog, QPoint()) for button in fixed] == positions
+        assert bar.value() == 0
+        library.search.setText("no-such-profile")
+        assert library.empty.isVisible()
+        library.search.clear()
+        app.processEvents()
+        assert not library.empty.isVisible() and bar.maximum() > 0
+        assert len(library.profiles) == 21
+    finally:
+        dialog.close()
+
+
+def test_custom_editor_scrolls_with_actions_in_view(app):
+    from PySide6.QtCore import QPoint
+    dialog = dialogs.EngineDialog(_config(), _SyncRunner())
+    library = dialog.connection_library
+    library.kind.set_value("custom")
+    library.change_kind("custom")
+    editor = library.editor
+    editor.resize(620, 390)
+    editor.show()
+    app.processEvents()
+    try:
+        scroll = library.editor_scroll
+        assert scroll.verticalScrollBar().maximum() > 0
+        assert scroll.horizontalScrollBar().maximum() == 0
+        pos = library.save_button.mapTo(editor, QPoint())
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        assert library.save_button.mapTo(editor, QPoint()) == pos
+        assert editor.rect().contains(library.save_button.geometry())
+    finally:
+        editor.close()
+        dialog.close()

@@ -38,8 +38,11 @@ def test_markdown_readable_text_and_explicit_omissions(suffix):
     paragraphs, warnings, report = core.extract_document_paragraphs_with_report("source" + suffix, source.encode())
     assert paragraphs[:4] == ["Heading", "A bold link.", "One", "Two"]
     assert any("C" in text and "D" in text for text in paragraphs)
+    # #875: the fence stays out of the translatable sequence, but it is carried
+    # verbatim by the deliverables and must not be reported as omitted code.
     assert "SECRET_CODE" not in "\n".join(paragraphs)
-    assert {item["kind"] for item in report["unsupported"]} == {"code", "image"}
+    assert [block["text"] for block in report["verbatim_blocks"]] == ["SECRET_CODE"]
+    assert {item["kind"] for item in report["unsupported"]} == {"image"}
     assert report["status"] == "partial"
     assert not warnings
 

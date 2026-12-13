@@ -39,11 +39,21 @@ DEFAULT_REVIEW_MODE = REVIEW_MODE_RISK_SELECTIVE
 #: reviewed because deterministic gating proved it low risk.
 SKIPPED_LOW_RISK = "skipped_low_risk"
 
+#: Findings in these categories report source text still sitting in the target.
+#: Only an actionable/blocking one forces review (#883); informational rows
+#: (e.g. capitalized proper-noun residue) must not inflate TM review volume.
+COMPLETENESS_CATEGORIES = frozenset({
+    "translation_completion",
+    "source_language_residue",
+})
+
 #: Ordered (signal, reason) pairs.  The first signal that fires decides, so the
 #: reason recorded in the audit trail is the strongest one present.
 RISK_RULES: Tuple[Tuple[str, str], ...] = (
     ("blocking_findings", "blocking deterministic finding in batch"),
     ("actionable_findings", "actionable deterministic finding in batch"),
+    ("completeness_findings",
+     "deterministic completion or source-language residue finding in batch"),
     ("repair_attempted", "deterministic repair changed this batch"),
     ("protocol_failure", "provider protocol failure during generation"),
     ("malformed_output", "empty, truncated or structurally invalid target"),
@@ -103,9 +113,15 @@ def batch_risk_signals(
                    if isinstance(f, Mapping) and f.get("severity") == "blocking")
     actionable = sum(1 for f in findings
                      if isinstance(f, Mapping) and f.get("severity") == "actionable")
+    completeness = sum(
+        1 for f in findings
+        if isinstance(f, Mapping)
+        and str(f.get("category") or "") in COMPLETENESS_CATEGORIES
+        and str(f.get("severity") or "") in {"actionable", "blocking"})
     return {
         "blocking_findings": blocking,
         "actionable_findings": actionable,
+        "completeness_findings": completeness,
         "unresolved_before_repair": len([f for f in fixable if isinstance(f, Mapping)]),
         "repair_attempted": bool(repair_attempted),
         "protocol_failure": bool(protocol_failure),
@@ -123,11 +139,6 @@ def should_run_independent_review(signals: Mapping[str, Any]) -> Tuple[bool, str
     ``reason`` is a stable machine-readable token, so the audit trail explains
     exactly which signal justified the decision.
     """
-    if signals.get("all_from_tm"):
-        # Every segment in the batch came from reviewed translation memory: the
-        # exact content already passed an independent review when it was
-        # promoted, so re-reviewing it buys nothing.
-        return False, "already_reviewed_tm"
     for key, reason in RISK_RULES:
         value = signals.get(key)
         if isinstance(value, bool):
@@ -140,6 +151,8 @@ def should_run_independent_review(signals: Mapping[str, Any]) -> Tuple[bool, str
         except (TypeError, ValueError):
             if value:
                 return True, reason
+    if signals.get("all_from_tm"):
+        return False, "already_reviewed_tm"
     return False, "clean_deterministic"
 
 

@@ -163,13 +163,12 @@ def test_get_cached_segment_location(sample_pdf_job):
     assert loc1 == loc2
 
 
-def test_render_pdf_page_image_prerenders_adjacent_pages(sample_pdf_job):
+def test_render_pdf_page_image_no_longer_blocks_on_adjacent_pages(sample_pdf_job):
+    """#831: the current page returns first; neighbours are warmed separately."""
     job_id, _ = sample_pdf_job
     pdf_preview._IMAGE_CACHE.clear()
 
-    # Render Page 1 (middle page of 3-page document)
     _ = pdf_preview.render_pdf_page_image(job_id, 1, dpi=100)
 
-    # Adjacent pages 0 and 2 should have been pre-rendered into cache
-    assert (job_id, 0, (), 100) in pdf_preview._IMAGE_CACHE
-    assert (job_id, 2, (), 100) in pdf_preview._IMAGE_CACHE
+    pages = [key[2] for key in pdf_preview._IMAGE_CACHE]
+    assert pages == [1], "底图渲染不能在返回前顺手预画邻页"
