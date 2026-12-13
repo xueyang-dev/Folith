@@ -898,7 +898,8 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
         _c._invalidate_final_delivery_state(state)
     _refresh_entity_consistency(state, actor=actor, unified=source_form,
                                 unified_reviewed=reviewed)
-    _c._recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
+    _c._recheck_delivery_invariants_for_segments(
+        state, indexes, actor=actor, job_id=job_id)
     _c.save_job_state(job_id, state)
     return state, indexes
 
@@ -924,13 +925,14 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
         "note": f"确认语境允许这些译名：{record['accepted_variants']}",
         "timestamp": _finalization.now_iso(), "actor": actor})
     _refresh_entity_consistency(state, actor=actor)
-    _c._recheck_delivery_invariants_for_segments(state, [], actor=actor)
+    _c._recheck_delivery_invariants_for_segments(
+        state, [], actor=actor, job_id=job_id)
     _c.save_job_state(job_id, state)
     return state
 
 
 def _refresh_entity_consistency(state, *, actor="system", unified=None,
-                                unified_reviewed=None, unified_skipped=()):
+                                unified_reviewed=None, unified_skipped=(), findings=None):
     if unified:
         from folith import consistency
         registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
@@ -941,7 +943,8 @@ def _refresh_entity_consistency(state, *, actor="system", unified=None,
                 reviewed_indexes=unified_reviewed, skip_indexes=unified_skipped,
                 known_forms=consistency.collect_known_forms(state))
             state["entity_registry"] = registry.to_list()
-    live = {item["source"]: item for item in entity_consistency_queue(state)}
+    live = {item["source"]: item for item in (
+        findings if findings is not None else entity_consistency_queue(state))}
     for finding in state.get("findings") or []:
         if finding.get("type") != "entity_conflict":
             continue
@@ -1099,7 +1102,8 @@ def _apply_terminology_changes(job_id, state, changes, key, *, actor, action):
                                      state_target_lang(state), reason='术语译文已修改，需要重新审校')
     if changed_tm:
         _c.save_tm(tm, tm_project_id(state))
-    _c._recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
+    _c._recheck_delivery_invariants_for_segments(
+        state, indexes, actor=actor, job_id=job_id)
     _refresh_segment_term_conflicts(state, indexes=indexes)
 
 

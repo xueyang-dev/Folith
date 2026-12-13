@@ -216,7 +216,7 @@ def _visible_actions(panel) -> list[str]:
 
 def test_the_legend_shows_only_what_works_on_a_conflict_item():
     item = _conflict_item()
-    panel = _panel([item], entities=ENTITIES)
+    panel = _panel([item, _finding_item(priority=6)], entities=ENTITIES)
     try:
         _select(panel, item)
         assert _visible_actions(panel) == ["review_next"], \
@@ -225,13 +225,13 @@ def test_the_legend_shows_only_what_works_on_a_conflict_item():
         panel.close()
 
 
-def test_the_legend_shows_every_binding_on_a_finding():
+def test_the_legend_omits_next_on_the_last_finding():
     item = _finding_item()
     panel = _panel([item])
     try:
         _select(panel, item)
         assert _visible_actions(panel) == [action for action, _label
-                                           in platform_ui.REVIEW_ACTIONS]
+                                           in platform_ui.REVIEW_ACTIONS if action != "review_next"]
     finally:
         panel.close()
 
@@ -267,7 +267,7 @@ def test_the_legend_follows_an_automatic_selection_move():
     """
     conflict = _conflict_item()                     # 建议 group
     finding = _finding_item(filter_group="pending")  # 必须处理 group
-    panel = _panel([conflict, finding], entities=ENTITIES)
+    panel = _panel([conflict, _finding_item(id="finding:b", priority=6), finding], entities=ENTITIES)
     try:
         # Both groups visible: expand the one the conflict lives in.
         if not panel._expanded.get("suggested"):
@@ -283,7 +283,7 @@ def test_the_legend_follows_an_automatic_selection_move():
         assert panel.selected_item().get("id") == finding.get("id"), \
             "折叠后选中项应自动换成别的分组里的条目"
         assert _visible_actions(panel) == [action for action, _label
-                                           in platform_ui.REVIEW_ACTIONS], \
+                                           in platform_ui.REVIEW_ACTIONS if action != "review_next"], \
             "自动换项后图例必须跟着换，不能停在上一项"
     finally:
         panel.close()
@@ -292,7 +292,7 @@ def test_the_legend_follows_an_automatic_selection_move():
 def test_the_legend_empties_out_when_the_collapse_leaves_nothing_selected():
     """The mirror case: no selection left means no legend to describe it."""
     conflict = _conflict_item()
-    panel = _panel([conflict], entities=ENTITIES)
+    panel = _panel([conflict, _finding_item(priority=6)], entities=ENTITIES)
     try:
         _select(panel, conflict)
         assert panel.shortcut_hint.isVisible()

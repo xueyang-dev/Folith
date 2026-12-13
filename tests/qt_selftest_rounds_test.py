@@ -81,6 +81,36 @@ def test_run_rounds_rejects_zero_rounds(tmp_path):
         selftest_rounds.run_rounds(rounds=0, out_dir=tmp_path, argv=[])
 
 
+def test_windows_process_memory_counters_has_the_full_windows_layout():
+    """CX-104: the Windows RSS struct must match PROCESS_MEMORY_COUNTERS.
+
+    The missing ``QuotaPeakNonPagedPoolUsage`` made ``GetProcessMemoryInfo``
+    reject the 64-byte struct, so frozen rounds reported ``rss was not
+    measured`` and failed CI.  This layout check runs on every platform.
+    """
+    import ctypes
+
+    counters = selftest_rounds._WindowsMemoryCounters
+    fields = [name for name, _kind in counters._fields_]
+    assert fields == [
+        "cb", "PageFaultCount", "PeakWorkingSetSize", "WorkingSetSize",
+        "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+        "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+        "PagefileUsage", "PeakPagefileUsage",
+    ]
+    assert ctypes.sizeof(counters) == 2 * 4 + 8 * ctypes.sizeof(ctypes.c_size_t)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process memory API")
+def test_windows_current_rss_mb_is_actually_measured():
+    """Windows CI must prove the frozen rounds' RSS evidence exists."""
+    value = selftest_rounds.current_rss_mb()
+    assert value is not None, (
+        "GetProcessMemoryInfo returned no value; frozen rounds would fail "
+        "validate_summary(require_rss=True) with 'rss was not measured'")
+    assert value > 0
+
+
 def test_in_process_rounds_share_one_gui_and_sample_rss(tmp_path, monkeypatch):
     calls: list[int] = []
 

@@ -6,9 +6,9 @@
       "widget": "header"
     },
     {
+      "queue_id": "finding:f-block-289",
       "text": "第 3 段 · “%s”\n占位符未被保留",
-      "widget": "",
-      "queue_id": "finding:f-block-289"
+      "widget": ""
     },
     {
       "queue_id": "",
@@ -115,6 +115,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "blocking_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在阻断问题",
+              "reason": "「确定性检查：存在阻断问题」触发审校风险（权重 0.48）",
+              "weight": 0.48
+            }
+          ],
+          "score": 0.48,
+          "segment_id": 2,
+          "segment_index": 2,
+          "skipped": ""
+        },
         "segment_id": 2,
         "segment_index": 2,
         "segment_number": 3,
@@ -170,6 +186,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 3,
+          "segment_index": 3,
+          "skipped": ""
+        },
         "segment_id": 3,
         "segment_index": 3,
         "segment_indexes": [
@@ -262,6 +294,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "blocking_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在阻断问题",
+              "reason": "「确定性检查：存在阻断问题」触发审校风险（权重 0.48）",
+              "weight": 0.48
+            }
+          ],
+          "score": 0.48,
+          "segment_id": 2,
+          "segment_index": 2,
+          "skipped": ""
+        },
         "segment_id": 2,
         "segment_index": 2,
         "segment_number": 3,
@@ -320,6 +368,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "2 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 0,
+          "segment_index": 0,
+          "skipped": ""
+        },
         "segment_id": 0,
         "segment_index": 0,
         "segment_number": 1,
@@ -378,6 +442,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "2 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 0,
+          "segment_index": 0,
+          "skipped": ""
+        },
         "segment_id": 0,
         "segment_index": 0,
         "segment_number": 1,
@@ -432,6 +512,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "entity_conflict",
+              "detail": "3 finding(s)",
+              "label": "实体冲突",
+              "reason": "「实体冲突」触发审校风险（权重 0.36）",
+              "weight": 0.36
+            }
+          ],
+          "score": 0.36,
+          "segment_id": 1,
+          "segment_index": 1,
+          "skipped": ""
+        },
         "segment_id": 1,
         "segment_index": 1,
         "segment_indexes": [
@@ -492,6 +588,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "entity_conflict",
+              "detail": "3 finding(s)",
+              "label": "实体冲突",
+              "reason": "「实体冲突」触发审校风险（权重 0.36）",
+              "weight": 0.36
+            }
+          ],
+          "score": 0.36,
+          "segment_id": 1,
+          "segment_index": 1,
+          "skipped": ""
+        },
         "segment_id": 1,
         "segment_index": 1,
         "segment_indexes": [
@@ -552,6 +664,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 3,
+          "segment_index": 3,
+          "skipped": ""
+        },
         "segment_id": 3,
         "segment_index": 3,
         "segment_number": 4,
@@ -606,6 +734,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "entity_conflict",
+              "detail": "3 finding(s)",
+              "label": "实体冲突",
+              "reason": "「实体冲突」触发审校风险（权重 0.36）",
+              "weight": 0.36
+            }
+          ],
+          "score": 0.36,
+          "segment_id": 1,
+          "segment_index": 1,
+          "skipped": ""
+        },
         "segment_id": 1,
         "segment_index": 1,
         "segment_indexes": [
@@ -666,6 +810,22 @@
         "requires_human_confirmation": false,
         "review_event_id": null,
         "review_evidence": [],
+        "risk": {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 3,
+          "segment_index": 3,
+          "skipped": ""
+        },
         "segment_id": 3,
         "segment_index": 3,
         "segment_number": 4,
@@ -717,6 +877,78 @@
       "current": false,
       "current_records": [],
       "stale_count": 0
+    },
+    "segment_risk": {
+      "flagged": [
+        {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "2 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 0,
+          "segment_index": 0,
+          "skipped": ""
+        },
+        {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "entity_conflict",
+              "detail": "3 finding(s)",
+              "label": "实体冲突",
+              "reason": "「实体冲突」触发审校风险（权重 0.36）",
+              "weight": 0.36
+            }
+          ],
+          "score": 0.36,
+          "segment_id": 1,
+          "segment_index": 1,
+          "skipped": ""
+        },
+        {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "blocking_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在阻断问题",
+              "reason": "「确定性检查：存在阻断问题」触发审校风险（权重 0.48）",
+              "weight": 0.48
+            }
+          ],
+          "score": 0.48,
+          "segment_id": 2,
+          "segment_index": 2,
+          "skipped": ""
+        },
+        {
+          "flagged": true,
+          "reasons": [
+            {
+              "code": "actionable_findings",
+              "detail": "1 finding(s)",
+              "label": "确定性检查：存在可修正问题",
+              "reason": "「确定性检查：存在可修正问题」触发审校风险（权重 0.28）",
+              "weight": 0.28
+            }
+          ],
+          "score": 0.28,
+          "segment_id": 3,
+          "segment_index": 3,
+          "skipped": ""
+        }
+      ],
+      "flagged_count": 4,
+      "scored_count": 5,
+      "skipped_count": 0,
+      "threshold": 0.25
     }
   }
 }
