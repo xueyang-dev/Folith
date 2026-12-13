@@ -1904,7 +1904,7 @@ class ReviewPanel(QWidget):
             if value and not any(value in part for part in problem_parts):
                 muted = style_module.html_color("text-secondary", over="bg-surface")
                 problem_parts.append(
-                    f'<p style="font-size:12px;color:{muted};line-height:140%">'
+                    f'<p style="font-size:12px;color:{muted};margin:4px 0;line-height:140%">'
                     f"<b>{_escape(i18n.tr(label))}{sep}</b>{_escape(value)}</p>")
         item_risk = item.get("risk") or {}
         risk_reasons = list(item_risk.get("reasons") or [])
@@ -1913,7 +1913,7 @@ class ReviewPanel(QWidget):
             reason_lines = "<br/>".join(
                 _escape(_risk_reason_line(reason)) for reason in risk_reasons)
             problem_parts.append(
-                f'<p style="font-size:12px;color:{muted};line-height:140%">'
+                f'<p style="font-size:12px;color:{muted};margin:4px 0;line-height:140%">'
                 f"<b>{_escape(i18n.tr('风险原因'))}{sep}</b>{reason_lines}</p>")
         # Keep the concise finding first, then prioritize bilingual reading;
         # the complete explanation remains available below it in the same view.
