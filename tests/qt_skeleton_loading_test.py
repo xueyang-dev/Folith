@@ -8,7 +8,9 @@ paints synchronously from a worker callback.
 """
 from __future__ import annotations
 
+import gc
 import os
+import sys
 import time
 
 import pytest
@@ -136,6 +138,29 @@ def test_skeleton_panel_keeps_the_minimum_visible_time_then_fades(app, monkeypat
     assert _pump(app, 0.6, lambda: not panel.visible())
     assert time.monotonic() - started >= 0.2, "finish must not hide instantly"
     assert panel._ghost is not None, "the switch uses a short cross-fade"
+
+
+@pytest.mark.parametrize("skeleton_visible", [False, True])
+def test_skeleton_panel_is_silent_while_a_collected_host_is_destroyed(
+        app, monkeypatch, skeleton_visible):  # noqa: F811
+    errors: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, value, _tb: errors.append(value))
+    monkeypatch.setattr(sys, "unraisablehook", lambda hook: errors.append(hook.exc_value))
+    host = QWidget()
+    host.resize(720, 420)
+    host.show()
+    panel = components.SkeletonPanel(host, components.HOME_LIST_SKELETON)
+    if skeleton_visible:
+        panel._show()
+        host.resize(800, 500)
+        app.processEvents()
+        assert panel._view.size() == host.size(), "the skeleton follows the host"
+    # Dropping the last reference destroys the shown host: PySide clears the
+    # child's attributes first, then Qt still sends the host its hide events.
+    del panel, host
+    gc.collect()
+    app.processEvents()
+    assert not errors
 
 
 def test_begin_does_not_paint_synchronously(app, monkeypatch):  # noqa: F811

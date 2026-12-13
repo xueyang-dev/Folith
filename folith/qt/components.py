@@ -2165,8 +2165,14 @@ class SkeletonPanel(QObject):
         self._ghost: _SkeletonGhost | None = None
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if watched is self._host and event.type() == QEvent.Type.Resize                 and self._view.isVisible():
-            self._view.setGeometry(self._host.rect())
+        # A parentless host collected from Python still sends events while it is
+        # destroyed, after PySide has cleared this child's attributes: filter on
+        # the event type before touching self, and tolerate their absence.
+        if event.type() == QEvent.Type.Resize \
+                and watched is getattr(self, "_host", None):
+            view = getattr(self, "_view", None)
+            if view is not None and view.isVisible():
+                view.setGeometry(watched.rect())
         return False
 
     def visible(self) -> bool:
