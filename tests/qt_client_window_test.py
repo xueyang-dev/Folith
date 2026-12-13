@@ -2650,7 +2650,8 @@ def test_excluding_an_earlier_segment_keeps_the_editor_on_the_same_segment(clien
     assert by_uid["s1"]["target"] == "B.", "不能改到别的段落"
 
 
-def test_save_and_next_commits_this_segment_and_moves_on(client):
+@pytest.mark.parametrize("autosaved", [False, True])
+def test_save_and_next_commits_this_segment_and_moves_on(client, autosaved):
     """「保存并进入下一段」必须：提交当前段 → 前进到下一段 → 编辑器换成下一段。
 
     这是 R11 加进来的交互，此前没有用例；如果它只"前进"不"提交"，用户的修改
@@ -2683,7 +2684,16 @@ def test_save_and_next_commits_this_segment_and_moves_on(client):
     app.processEvents()
     workbench.set_editor_text_for_test("B 的人工修改。")
     app.processEvents()
-    workbench.save_next_button.click()
+    if autosaved:
+        from PySide6.QtTest import QTest
+
+        workbench.target_edit.setFocus()
+        assert _pump(app, 5, lambda: not workbench.has_unsaved_editor_text())
+        assert core.load_translation_drafts(job_id)["s1"]["text"] == "B 的人工修改。"
+        QTest.keyClick(workbench.target_edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        assert window.edits_pending()
+    else:
+        workbench.save_next_button.click()
 
     # 提交落盘 + 前进到下一段（s2），编辑器显示 s2 的译文。
     assert _pump(app, 180, lambda: any(
