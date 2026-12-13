@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from .workflow_errors import raise_if_fatal
 
 
@@ -1173,6 +1173,12 @@ def compile_context_packet(
     entity_hints: Optional[Sequence[Dict[str, Any]]] = None,
     context_budget_chars: int = DEFAULT_CONTEXT_BUDGET_CHARS,
     instruction: str = "",
+    glossary_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+    tm: Optional[Mapping[str, Any]] = None,
+    tm_index: Any = None,
+    tm_segment_indexes: Optional[Sequence[int]] = None,
+    target_lang: str = "",
+    pipeline_config: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compile a stable-order packet for generation/review prompts.
 
@@ -1234,6 +1240,17 @@ def compile_context_packet(
             0, raw_previous_source_count - len(previous_source)
         ) + max(0, raw_next_source_count - len(next_source)),
     }
+    if tm:
+        from . import tm_prompt as _tm_prompt
+        references = _tm_prompt.references_for_batch(
+            current, tm, target_lang,
+            index=tm_index,
+            segment_indexes=tm_segment_indexes,
+            glossary_entries=glossary_entries or (),
+            pipeline_config=pipeline_config,
+        )
+        if references:
+            packet["tm_reference_context"] = references
     # Only present when there is one: the packet's key set is a compatibility
     # surface (`folith.dynamic_context` must stay shape-compatible), and a batch
     # translation never carries a per-run instruction.
@@ -1241,6 +1258,13 @@ def compile_context_packet(
     if cleaned_instruction:
         packet["instruction"] = cleaned_instruction
     return packet
+
+
+def build_tm_prompt_index(tm: Mapping[str, Any], target_lang: str,
+                          pipeline_config: Optional[Mapping[str, Any]] = None) -> Any:
+    """Build the fuzzy-TM candidate index once per run for #677."""
+    from . import tm_prompt as _tm_prompt
+    return _tm_prompt.build_index(tm, target_lang, pipeline_config)
 
 
 def _compact_profile(profile: Dict[str, Any]) -> str:
@@ -1278,6 +1302,7 @@ PROMPT_COST_CATEGORIES = {
     "【全文翻译提示】": "document_context",
     "【当前语义单元摘要】": "document_context",
     "【当前单元翻译提示】": "document_context",
+    "【模糊翻译记忆参考（仅参考，不可照抄；按当前原文调整）】": "tm_context",
     "【当前单元叙事线索】": "document_context",
     "【文体与翻译规则】": "style",
     "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
@@ -1466,6 +1491,15 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     # these keys are absent (every `fixed` packet) the rendered output is
     # byte-identical to the pre-dynamic renderer.
     dynamic_sections = []
+    tm_reference_items = packet.get("tm_reference_context") or []
+    if tm_reference_items:
+        dynamic_sections.append((
+            "【模糊翻译记忆参考（仅参考，不可照抄；按当前原文调整）】",
+            "\n".join(
+                f"- 段 {item.get('segment_index', '?')}（相似度 {int(item.get('score') or 0)}%）"
+                f"原文：{item.get('source', '')}"
+                f"\n  参考译文：{item.get('target', '')}"
+                for item in tm_reference_items if isinstance(item, dict))))
     tm_items = packet.get("tm_context") or []
     if tm_items:
         dynamic_sections.append((
