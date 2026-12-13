@@ -1019,6 +1019,7 @@ def _project_memory_injection(state, target_lang=None):
         "project_id": project_id,
         "glossary_version": injection.get("glossary_version"),
         "glossary_hash": injection.get("glossary_hash") or "",
+        "style_guide": injection.get("style_guide") or {},
     }
     return injection["glossary"], injection["style_rules"], meta
 
