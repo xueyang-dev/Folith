@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from . import adapter, components, i18n, icons, platform_ui
 from . import style as style_module
 from . import theme as theme_module
+from .delivery_notes import render_notes
 from .delivery_selector import DeliverySelector, source_reasons
 from .delivery_summary import DeliverySummaryRow
 
@@ -210,6 +211,9 @@ class DeliveryModel:
     groups: tuple[GroupEntry, ...] = ()
     technical: GroupEntry | None = None
     integrity: bool = True
+    original_layout_status: str = ""
+    original_layout_note: str = ""
+    renderer_notes: tuple[str, ...] = ()
 
     @property
     def all_files(self) -> tuple[FileEntry, ...]:
@@ -235,7 +239,8 @@ class DeliveryModel:
     def signature(self) -> tuple:
         """内容签名：只有它变了才重建控件树（后台每秒刷新，重建会产生 AX churn）。"""
         return (self.frozen, self.version, self.created_at, self.source_name,
-                self.integrity,
+                self.integrity, self.original_layout_status,
+                self.original_layout_note, self.renderer_notes,
                 tuple((item.name, item.size, item.sha256, item.missing, item.path)
                       for item in self.all_files))
 
@@ -259,6 +264,34 @@ def _entry(asset: dict, *, group: str, icon: str, resolve) -> FileEntry:
         sha256=str(asset.get("sha256") or ""), missing=missing, path=path)
 
 
+def _original_layout_view(latest: dict) -> tuple[str, str]:
+    """Localized persistent status for the original-layout PDF (#884)."""
+    original = latest.get("original_layout")
+    original = original if isinstance(original, dict) else {}
+    status = str(original.get("status") or "")
+    placed = int(original.get("placed") or 0)
+    slots = int(original.get("slots") or 0)
+    unresolved = int(original.get("unresolved_items") or 0)
+    skipped = latest.get("skipped_assets")
+    skipped_reason = ""
+    if isinstance(skipped, dict):
+        skipped_reason = str(skipped.get("original_layout.pdf") or "")
+    assets = {str(item.get("name") or "") for item in latest.get("assets") or []
+              if isinstance(item, dict)}
+    if status == "empty":
+        return status, i18n.tr(
+            "原排版 PDF 未生成：写入 0 段，未定位 {v0} 段。请改用纯译文 PDF（translation.pdf）或双语 DOCX（bilingual.docx），并检查扫描件识别定位。",
+            v0=unresolved)
+    if status == "partial":
+        return status, i18n.tr(
+            "原排版 PDF 已写入 {v0}/{v1} 段，未定位 {v2} 段。",
+            v0=placed, v1=slots, v2=unresolved)
+    if status == "skipped" or (skipped_reason and "original_layout.pdf" not in assets):
+        return "skipped", i18n.tr(
+            "原排版 PDF 未生成，请改用纯译文 PDF（translation.pdf）或双语 DOCX（bilingual.docx）。")
+    return status, ""
+
+
 def build_model(latest: dict | None, *, resolve=None, source_name: str = "",
                 integrity: bool = True) -> DeliveryModel:
     """manifest -> 页面模型。``resolve`` 由调用方注入（快照资产路径），纯函数、可单测。"""
@@ -266,9 +299,14 @@ def build_model(latest: dict | None, *, resolve=None, source_name: str = "",
     assets = [item for item in (latest.get("assets") or [])
               if str(item.get("name") or "")]
     created_at = str(latest.get("created_at") or "")
+    original_status, original_note = _original_layout_view(latest)
+    renderer_notes = tuple(render_notes(latest.get("renderer_notes") or []))
     if not assets:
         return DeliveryModel(frozen=False, source_name=source_name,
-                             created_at=created_at, integrity=bool(integrity))
+                             created_at=created_at, integrity=bool(integrity),
+                             original_layout_status=original_status,
+                             original_layout_note=original_note,
+                             renderer_notes=renderer_notes)
     grouped: dict[str, list[FileEntry]] = {}
     for asset in assets:
         group, icon = asset_group(str(asset.get("name")))
@@ -293,7 +331,8 @@ def build_model(latest: dict | None, *, resolve=None, source_name: str = "",
         frozen=True, version=latest.get("snapshot_version"), created_at=created_at,
         frozen_at=local_stamp(created_at),
         source_name=source_name, groups=tuple(ordered), technical=technical,
-        integrity=bool(integrity))
+        integrity=bool(integrity), original_layout_status=original_status,
+        original_layout_note=original_note, renderer_notes=renderer_notes)
 
 
 def local_stamp(value: str) -> str:
@@ -904,6 +943,10 @@ class DeliveryWorkspace(QWidget):
         self.diverged_notice.setVisible(False)
         layout.addWidget(self.diverged_notice)
 
+        self.original_layout_notice = style_module.NoticeStrip("", tone="warn", parent=self)
+        self.original_layout_notice.setVisible(False)
+        layout.addWidget(self.original_layout_notice)
+
         self.sections = QWidget(self)
         self.sections_layout = QVBoxLayout(self.sections)
         self.sections_layout.setContentsMargins(0, 0, 0, 0)
@@ -1091,6 +1134,7 @@ class DeliveryWorkspace(QWidget):
         self._sync_size_column()
         self._sync_tab_order()
         self._sync_missing_notice(model)
+        self._sync_original_layout_notice(model)
         self._sync_download_state(model)
         self._sync_empty(model)
 
@@ -1136,6 +1180,17 @@ class DeliveryWorkspace(QWidget):
             self.notice.set_text(i18n.tr('冻结交付完整性校验未通过：文件内容与记录不一致，请重新冻结交付。'))
         else:
             self.notice.set_text("")
+
+    def _sync_original_layout_notice(self, model: DeliveryModel) -> None:
+        lines = []
+        if model.original_layout_note:
+            lines.append(model.original_layout_note)
+        lines.extend(note for note in model.renderer_notes
+                     if note.strip() and note not in lines)
+        tone = ("warn" if model.original_layout_status in {"empty", "skipped"}
+                else "info")
+        self.original_layout_notice.set_tone(tone)
+        self.original_layout_notice.set_text("\n".join(lines))
 
     def _sync_size_column(self) -> None:
         """按当前语言量出大小/「文件缺失」列宽：既不裁字，也不让各行的列对不齐。"""
