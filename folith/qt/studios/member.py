@@ -12,7 +12,7 @@ class Member(QAbstractButton):
         super().__init__(parent)
         self.role = role
         self.template = template
-        self.attention = False
+        self.tone = "idle"
         self.fraction = 0.0
         self._glow = 0.0
         self._motion = motion.Motion(self)
@@ -30,8 +30,16 @@ class Member(QAbstractButton):
         # Selection follows the actual page, including a vetoed draft save.
         pass
 
+    @property
+    def attention(self):
+        return self.tone in ("attention", "error")
+
     def keyPressEvent(self, event):  # noqa: N802
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            seats = [m for m in self.parentWidget().members.values() if m.isEnabled()]
+            step = 1 if (event.key() == Qt.Key.Key_Right) != self.isRightToLeft() else -1
+            seats[(seats.index(self) + step) % len(seats)].setFocus(Qt.FocusReason.TabFocusReason)
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
         else:
             super().keyPressEvent(event)
@@ -44,11 +52,11 @@ class Member(QAbstractButton):
         self._glow = value
         self.update()
 
-    def present(self, status, *, attention=False, fraction=0.0):
+    def present(self, status, *, tone="idle", fraction=0.0):
         text = i18n.tr(self.template, status=status)
-        if (text, attention, fraction) == (self.text(), self.attention, self.fraction):
+        if (text, tone, fraction) == (self.text(), self.tone, self.fraction):
             return
-        self.attention, self.fraction = attention, fraction
+        self.tone, self.fraction = tone, fraction
         self.setText(text)
         self.setAccessibleName(text)
         self.setToolTip(text)
@@ -82,10 +90,15 @@ class Member(QAbstractButton):
             light.setAlpha(0)
             halo.setColorAt(1, light)
             p.fillRect(0, 0, w, h - 40, halo)
+        shadow = color("text-primary")
+        shadow.setAlpha(25)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(shadow)
+        p.drawEllipse(QPointF(mid, h - 43), size * .52, 3)
         pixmap = portrait(self.role, size, self.devicePixelRatioF(), mode)
         p.drawPixmap(QPointF(mid - pixmap.deviceIndependentSize().width() / 2,
                              6 if self.isDown() else 4), pixmap)
-        width = min(w - 12, self.fontMetrics().horizontalAdvance(self.text()) + 28)
+        width = min(w - 12, self.fontMetrics().horizontalAdvance(self.text()) + 36)
         plaque = QRectF(mid - width / 2, h - 37, width, 27)
         p.setBrush(color("bg-surface"))
         active = self.isChecked() or self.hasFocus() or self.underMouse()
@@ -96,18 +109,15 @@ class Member(QAbstractButton):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(color("accent"), 1.5))
             p.drawRoundedRect(plaque.adjusted(-3, -3, 3, 3), 9, 9)
-        p.setPen(color("warning" if self.attention else
-                       "accent" if self.isChecked() else "text-primary"))
-        label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight,
-                                              max(0, width - 12))
-        p.drawText(plaque, Qt.AlignmentFlag.AlignCenter, label)
-        # Each button owns just its part of the contiguous, mirrored track.
-        length = round(w * self.fraction)
-        if length:
-            p.fillRect(w - length if self.isRightToLeft() else 0, h - 3, length, 3,
-                       color("success" if self.fraction == 1 else "accent"))
-        if self.attention:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color("warning"))
-            p.drawEllipse(QPointF(mid, h - 3.5), 3.5, 3.5)
+        rtl = self.isRightToLeft()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color(theme.STATUS_TONES[self.tone]))
+        p.drawEllipse(QPointF(plaque.right() - 12 if rtl else plaque.left() + 12,
+                              plaque.center().y()), 3, 3)
+        p.setPen(color("text-primary"))
+        p.drawText(plaque.translated(-6 if rtl else 6, 0), Qt.AlignmentFlag.AlignCenter, self.text())
+        if self.role == "translate" and self.fraction:
+            length = (width - 16) * self.fraction
+            x = plaque.right() - 8 - length if rtl else plaque.left() + 8
+            p.fillRect(QRectF(x, plaque.bottom() - 3, length, 2), color("accent"))
         p.end()
