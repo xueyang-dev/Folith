@@ -1,6 +1,7 @@
 """Review current entity spellings and preview narrowly scoped human repairs."""
 import re
 
+from . import entity_exceptions
 from .terminology import term_matches
 
 
@@ -201,7 +202,7 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
-def current_occurrences(record, pairs):
+def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=()):
     variants = {spelling(item.get('target')) for item in record.get('observations') or []}
     variants.add(spelling(record.get('preferred_target')))
     pattern = _pattern(variants)
@@ -212,21 +213,35 @@ def current_occurrences(record, pairs):
     recorded_indexes = set(record.get('occurrences') or []) | {
         item.get('segment_id') for item in record.get('observations') or []}
     recorded_indexes.add(record.get('first_seen_segment'))
-    indexes = sorted(index for index in recorded_indexes
-                     if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(pairs))
-    for index in indexes or range(len(pairs)):
+    recorded = sorted(index for index in recorded_indexes
+                      if isinstance(index, int) and not isinstance(index, bool)
+                      and 0 <= index < len(pairs))
+    # A human decision (locked entity) may reveal a new bare variant in a segment
+    # that was not recorded at import time; undecided entities keep the old scope.
+    indexes = range(len(pairs)) if record.get('status') == 'locked' \
+        else (recorded or range(len(pairs)))
+    excused_by_segment = (entity_exceptions.exception_index(
+        record, pairs=pairs, known_forms=known_forms)
+        if include_exceptions else {})
+    for index in indexes:
         pair = pairs[index]
         if pair.get('excluded') or not any(term_matches(source, pair.get('source') or '') for source in sources if source):
             continue
         target = pair.get('target') or ''
-        matched = list(dict.fromkeys(match.group() for match in pattern.finditer(target)))
+        protected_spans = entity_exceptions.spans(
+            target, excused_by_segment.get(index, ()))
+        matched = list(dict.fromkeys(
+            match.group() for match in pattern.finditer(target)
+            if not any(start <= match.start() and match.end() <= end
+                       for start, end in protected_spans)))
         if matched:
             rows.append({'index': index, 'source': pair.get('source') or '',
-                         'target': target, 'variants': matched})
+                         'target': target, 'variants': matched,
+                         'readonly': bool(pair.get('readonly'))})
     return rows
 
 
-def findings(records, pairs, concept_decisions=None):
+def findings(records, pairs, concept_decisions=None, known_forms=()):
     """产出 entity_conflict。
 
     ``concept_decisions``（issue #96）可选：记录所属概念已有决策时（按
@@ -244,13 +259,20 @@ def findings(records, pairs, concept_decisions=None):
             keys = [_tv.casefold_key(record.get('source_form'))]
             keys += [_tv.casefold_key(alias) for alias in record.get('aliases') or []]
             return _cc.decision_for_keys(concept_decisions, keys)
+    known_forms = list(known_forms or ())
+    for candidate in records:
+        for value in [candidate.get('preferred_target')] + [
+                item.get('target') for item in candidate.get('observations') or []]:
+            text = spelling(value)
+            if text and text not in known_forms:
+                known_forms.append(text)
     output = []
     for record in records:
         if record.get('status') == 'rejected':
             continue
         if record.get('status') != 'locked' and is_common_noun(record.get('source_form')):
             continue
-        rows = current_occurrences(record, pairs)
+        rows = current_occurrences(record, pairs, known_forms=known_forms)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
         preferred = spelling(record.get('preferred_target')).casefold()
@@ -310,7 +332,7 @@ def preview(record, pairs, target, known_forms=()):
     # Base protected set: target always protected + caller-supplied extras that
     # contain at least one variant as a proper substring.
     changes = []
-    for row in current_occurrences(record, pairs):
+    for row in current_occurrences(record, pairs, known_forms=known_forms):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target.casefold()]
         if not variants_to_replace:
@@ -327,7 +349,8 @@ def preview(record, pairs, target, known_forms=()):
         after = safe_replace(row['target'], variants_to_replace, target, protected)
         if after != row['target']:
             changes.append({'index': row['index'], 'source': row['source'],
-                            'before': row['target'], 'after': after})
+                            'before': row['target'], 'after': after,
+                            'readonly': bool(row.get('readonly'))})
     return changes
 
 
@@ -351,7 +374,7 @@ def change_snippets(record, pairs, target, known_forms=()):
     if not target_sp:
         return []
     result = []
-    for row in current_occurrences(record, pairs):
+    for row in current_occurrences(record, pairs, known_forms=known_forms):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target_sp.casefold()]
         if not variants_to_replace:
