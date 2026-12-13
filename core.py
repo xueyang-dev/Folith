@@ -112,6 +112,7 @@ from folith import translation_target as _translation_target
 from folith import finalization as _finalization
 from folith import rendered_qa as _rendered_qa
 from folith import project as _project
+from folith import project_style as _project_style
 from folith import translation_memory as _tm_scope
 from folith import concordance as _concordance
 from folith import retrospective as _retrospective
@@ -123,7 +124,7 @@ from folith import usage as _usage
 from folith import llm_transport as _llm_transport
 from folith import request_control as _request_control
 from folith import workflow_errors as _workflow_errors
-from folith import numerals as _numerals
+from folith import numerals as _numerals, partial_leak as _partial_leak
 from folith import job_lock as _job_lock
 from folith import store_lock as _store_lock
 from folith import review_scheduler as _review_scheduler
@@ -474,9 +475,7 @@ _RUNTIME_ENGINE_OWNERS = {}
 _RUNTIME_ENGINE_OWNERS_LOCK = threading.RLock()
 
 
-
 _REASONING_EFFORT_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-
 
 
 def _runtime_job_id():
@@ -496,7 +495,6 @@ def _runtime_worker_job_id():
     return job_id
 
 
-
 # ================= 权威状态的跨进程事务锁 =================
 # `state.json` / `project.json` 的原子替换只保证"文件不会被写坏"，不保证
 # "读 → 改 → 写"整体是一个事务：两个进程可以各自读到同一版本，然后互相覆盖
@@ -505,7 +503,6 @@ def _runtime_worker_job_id():
 #
 # 锁序只有一种：**state 锁 → project 锁**。worker 不参与该锁（它的独占性由
 # `.worker.lock` 提供），因此不会出现反向的 project → state 嵌套。
-
 
 
 def _annotation_fail_stop_check():
@@ -683,7 +680,6 @@ def inject_pending_restart(job_id, *, filename=None, kwargs=None, base_url=None)
     return True
 
 
-
 def _runtime_pause_checkpoint(job_id, paused_message=None):
     """Pause cooperatively between operations; keep in-memory results and lease.
 
@@ -777,7 +773,6 @@ def continue_job(job_id, *, restart_kwargs=None, base_url=None, filename=None):
 # ================= 基础工具函数 =================
 
 
-
 def _llm_cancel_check():
     """Cancellation probe bound to the job currently running on this thread."""
     job_id = _runtime_worker_job_id()
@@ -791,12 +786,10 @@ def _llm_cancel_check():
     return check
 
 
-
 # Per-thread provider accounting. One translation batch runs entirely on one
 # worker thread, so a before/after delta gives that batch's real API latency,
 # request count and failure count without any cross-thread bookkeeping.
 _LLM_LATENCY_CTX = threading.local()
-
 
 
 # ================= PDF 确定性段落提取 =================
@@ -2234,7 +2227,6 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                           "ocr_mode": resolved_ocr_mode,
                           "text_layer_quality": text_layer_report.get("status")},
             ) if profiler is not None else None
-            paragraphs = []
             # Computed lazily; stored so native_pdf_document can reuse it.
             _pdf_layouts = None
             if use_text_layer:
@@ -2371,6 +2363,8 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
                     if not (ocr_details or {}).get("ocr_error"):
                         warnings.append(
                             "OCR 未生成可用段落；请安装语言包或手动选择风格")
+            unsupported = _pdf_ingestion.readable_omissions(_pdf_layouts or [], paragraphs)
+            warnings.extend(f"{item['detail']}" for item in unsupported)
             images = int(facts.get("images") or 0)
             if images:
                 unsupported.append({
@@ -2455,7 +2449,6 @@ def extract_document_paragraphs_with_report(filename, file_bytes, *,
             layouts=_pdf_layouts)
         report["semantic_source"] = "native_pdf"
     return paragraphs, warnings, report
-
 
 
 def _apply_source_segmentation(state, cleaned_paragraphs, *, mode=None, cleanup_meta=None):
@@ -2882,7 +2875,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                     contents=user_prompt,
                     config=_lazy("genai").types.GenerateContentConfig(**config_kwargs),
                 ), _request_cancel_check(runtime_job_id))
-            out_text = (res.text or "").strip()
+            out_text = _llm_transport.gemini_response_text(res)
             usage = getattr(res, "usage_metadata", None)
             run = trace.get_active_run(runtime_job_id)
             if run and started_at is not None:
@@ -2907,7 +2900,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
                 # Escape hatch: without a pool nobody owns the client, so this
                 # request must release it instead of leaking one per call.
                 _llm_transport.close_client(client)
-        return out_text
+        return _usage.capture_provider_usage(out_text, usage)
 
     # OpenAI 官方与所有 OpenAI 兼容接口共用 SDK 路由
     resolved_base, client = _acquire_openai_compat_client(cfg, provider, api_key, base_url)
@@ -2937,7 +2930,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
             session_id = str(uuid.uuid4())
             _LLM_CTX.opencode_session = session_id
         request["extra_headers"] = {
-            "User-Agent": "Folith/0.8.6.1",
+            "User-Agent": "Folith/0.8.7",
             "x-opencode-session": str(session_id),
         }
     if provider == "Local Gateway" and not api_key:
@@ -2950,7 +2943,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
         res = _request_control.call_cancellable(
             lambda: client.chat.completions.create(**request),
             _request_cancel_check(runtime_job_id))
-        out_text = (res.choices[0].message.content or "").strip()
+        out_text = _llm_transport.openai_response_text(res)
         usage = getattr(res, "usage", None)
         pt_details = getattr(usage, "prompt_tokens_details", None) if usage else None
         ct_details = getattr(usage, "completion_tokens_details", None) if usage else None
@@ -2983,8 +2976,7 @@ def _call_llm_transport(cfg, provider, api_key, model, system_prompt, user_promp
             # Escape hatch: without a pool nobody owns the client, so this
             # request must release it instead of leaking one per call.
             _llm_transport.close_client(client)
-    return out_text
-
+    return _usage.capture_provider_usage(out_text, usage)
 
 
 def _proxy_hint(provider, base_url, exc):
@@ -3333,6 +3325,7 @@ def check_translation_batch(sources, targets, glossary, target_lang,
         findings.extend(_qt.check_preserved_tokens(
             src, tgt, target_lang, i, source_links=source_links))
         findings.extend(_qt.check_source_residuals(src, tgt, target_lang, i))
+        findings.extend(_partial_leak.safe_findings(i, src, tgt, target_lang, normalized_glossary, findings))
         # #101: numbers / units / markup tags are mechanical structure checks.
         # They only add findings; grouping and handling live in finding_groups.
         findings.extend(check_token_structure(src, tgt, target_lang, i))
@@ -7047,6 +7040,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             ]
             reviewable_segment_ids = [offset + index
                                       for index in reviewable_local_indexes]
+            findings.extend(_project_style.check_state_batch(
+                batch_sources, batch_targets, state))
             repair_overlays_to_record = []
             review_evidence_to_record = []
             if fixable and len(fixable) <= 8:
@@ -11056,7 +11051,7 @@ def save_translation_edit(job_id, index, target, actor="user"):
     _mark_translation_truth_changed(
         job_id, state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
         actor=actor, action="translation_edit")
-    _recheck_delivery_invariants_for_segments(state, [index], actor=actor)
+    _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
     save_job_state(job_id, state)
@@ -11548,7 +11543,7 @@ def _original_format_docx_notes(report):
 
 def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     """Build the configured delivery set used by both preview and snapshots."""
-    from folith import assets as _assets
+    from folith import assets as _assets, verbatim_blocks as _verbatim
     from folith import report_evidence as _report_evidence
 
     renderer_notes: list = []
@@ -11579,7 +11574,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
             configured, enable_report=state.get("report_enabled", False),
             enable_annotate=state.get("enable_annotate", False))
         bundle = {}
-        pairs = state.get("pairs") or []
+        pairs = _verbatim.delivery_pairs(state)
         glossary = state.get("glossary") or []
         # Requested artifacts that cannot exist for this source.  Initialised
         # outside the translation branch because the delivery manifest is built
@@ -11691,7 +11686,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         # 被排除的内容不进译文文档，但必须在交付包里留下痕迹：否则"我排除了
         # 12 段"会变成一次静默删除，用户在交付物上再也看不到它。
         excluded_manifest = excluded_segments_manifest(state)
-        if excluded_manifest["count"]:
+        if excluded_manifest["count"] or excluded_manifest.get("verbatim_blocks"):
             bundle["excluded_segments.md"] = _excluded_segments_md(
                 excluded_manifest).encode("utf-8")
             bundle["excluded_segments.json"] = (
@@ -11740,7 +11735,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
         bundle["auto_terms.xlsx"] = _bytes(dict_to_excel(state["auto_terms"]))
     if state.get("p2_done") and state.get("pairs"):
         bundle["stage2_bilingual.docx"] = _bytes(pairs_to_word(
-            state["pairs"], annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
+            _verbatim.delivery_pairs(state), annotations=state.get("annotations"), colors=ANNOTATION_COLORS,
             source_lang=state.get("source_lang"), target_lang=state.get("target_lang") or target_lang))
     if state.get("p3_md"):
         report_docx = report_docx_bytes(job_id, state)
@@ -11752,7 +11747,7 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     # 旧任务没有保存过 delivery_config，但排除段仍然必须在交付包中
     # 留下可追溯清单；否则历史任务会把排除误表现成静默删除。
     excluded_manifest = excluded_segments_manifest(state)
-    if excluded_manifest["count"]:
+    if excluded_manifest["count"] or excluded_manifest.get("verbatim_blocks"):
         bundle["excluded_segments.md"] = _excluded_segments_md(
             excluded_manifest).encode("utf-8")
         bundle["excluded_segments.json"] = (
@@ -12641,6 +12636,8 @@ def review_translation_segments(
             section_profile=section_profile,
             document_profile=state.get("document_profile"),
             source_links=_link_integrity.source_links_from_state(state) or None), ids[0])
+        deterministic.extend(_project_style.check_state_batch(
+            sources, targets, state, ids[0]))
         review_context = _runtime_review_context(
             state, ids[0], len(ids), glossary_text, style_rules, target_lang)
         if review_focus:
@@ -12691,6 +12688,9 @@ def review_translation_segments(
             f"translation-review-{job_id}-refresh-{span}-"
             f"{len(state.get('review_evidence') or [])}")
         records = [_review_finding_record(item, event_id) for item in findings]
+        records.extend(_project_style.new_review_records(
+            prepared["deterministic"], state.get("findings") or (),
+            lambda item: _review_finding_record(item, event_id)))
         state.setdefault("findings", []).extend(records)
         _translation_evidence.register_runtime_review_event(
             state, trace, records, event_id, ids)
@@ -15258,6 +15258,6 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
         else:
             _invalidate_final_delivery_state(state)
         _refresh_entity_consistency(state, actor=actor)
-        _recheck_delivery_invariants_for_segments(state, indexes, actor=actor)
+        _recheck_delivery_invariants_for_segments(state, indexes, actor=actor, job_id=job_id)
         save_job_state(job_id, state)
         return state, indexes, skipped
