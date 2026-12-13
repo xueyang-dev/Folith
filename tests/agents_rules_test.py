@@ -1,4 +1,4 @@
-"""AGENTS.md 里**机器能查**的四条平台规则（#459）。
+"""AGENTS.md 里**机器能查**的平台规则（#459 起四条，后续逐条并入）。
 
 为什么要有这些测试：AGENTS.md 的规则是写给人和 agent 看的，违反了没人会红。
 把能机械判定的四条变成测试之后，规则从"提示"变成"门"：
@@ -9,6 +9,8 @@
 3. **界面里不写死快捷键文本**：快捷键的绑定与可见提示都要来自
    `folith/qt/platform_ui.py` 的同一份定义；
 4. **`folith/application` 不 import Qt**：应用层不能依赖界面框架。
+5. **快捷键不写成字面量**：`QKeySequence` / `QShortcut` / `setShortcut` 的参数只能来自
+   `platform_ui`（或 `QKeySequence.StandardKey`），不能是 `"Esc"` 这类字符串。
 
 每条规则允许一份**写明理由**的豁免名单（`ALLOWED`），豁免条目本身就是评审记录：
 加一条就要在 PR 里解释为什么它属于例外。这里只做静态检查，不运行被测代码。
@@ -237,3 +239,57 @@ def test_the_application_layer_does_not_import_qt():
             offenders.append(f"{_rel(path)}: {', '.join(hit)}")
     assert not offenders, (
         "folith/application 是应用层，不能依赖界面框架：\n  " + "\n  ".join(offenders))
+
+
+# ---------------------------------------------------------------------------
+# 5. 快捷键不写成字面量：QKeySequence / QShortcut / setShortcut 的第一个参数
+#    不能是字符串常量，只能来自 platform_ui（绑定与提示同源）。
+#    第 3 条只查字符串里的 ⌘/Ctrl+ 符号，抓不到 QKeySequence("Esc") 这类写法。
+# ---------------------------------------------------------------------------
+
+_SHORTCUT_CALLS = {"QKeySequence", "QShortcut", "setShortcut"}
+
+
+def _literal_shortcut_calls(tree: ast.Module) -> list[ast.Call]:
+    found: list[ast.Call] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        first = node.args[0]
+        if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+            continue
+        if _call_name(node).rsplit(".", 1)[-1] in _SHORTCUT_CALLS:
+            found.append(node)
+    return found
+
+
+def test_shortcuts_are_not_written_as_literal_key_strings():
+    offenders = []
+    for path in _product_files():
+        rel = _rel(path)
+        if rel == SHORTCUT_HOME or rel in SHORTCUT_ALLOWED:
+            continue
+        for node in _literal_shortcut_calls(_tree(path)):
+            offenders.append(f"{rel}:{node.lineno}: {_call_name(node)}({node.args[0].value!r})")
+    assert not offenders, (
+        "快捷键必须用 platform_ui.shortcut(...) / QKeySequence.StandardKey，不能写字面量：\n  "
+        + "\n  ".join(offenders))
+
+
+def test_the_literal_shortcut_detector_sees_the_known_bad_forms():
+    """检测器自身的回归：这几种写法都必须被抓到，否则第 5 条是假门。"""
+    bad = [
+        'QKeySequence("Esc").toString()',
+        'action.setShortcut(QKeySequence("Ctrl+K"))',
+        'action.setShortcut("Esc")',
+        'QShortcut("F3", widget)',
+    ]
+    good = [
+        'QKeySequence(platform_ui.shortcut("escape"))',
+        'action.setShortcut(platform_ui.shortcut("escape"))',
+        'QKeySequence(QKeySequence.StandardKey.Save)',
+    ]
+    for source in bad:
+        assert _literal_shortcut_calls(ast.parse(source)), f"漏检：{source}"
+    for source in good:
+        assert not _literal_shortcut_calls(ast.parse(source)), f"误报：{source}"
