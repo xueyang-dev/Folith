@@ -367,17 +367,17 @@ def _difficulty_value(
     for key in ("editorial_difficulty", "difficulty"):
         if key in pair:
             return pair.get(key)
-    # Optional future dependency (#675 / PR #903): no second feature extractor.
+    # Reuse editorial scoring (#675): no second feature extractor.
     try:
-        from . import editorial_polish as _editorial
-    except Exception:  # noqa: BLE001 - the slice may not be merged yet
+        from .editorial_polish import score_segment_difficulty
+    except ImportError:
         return None
     text_pair = {
         key: value for key, value in pair.items()
         if key not in {"qe_score", "quality_score", "confidence"}
     }
     try:
-        return _editorial.score_segment_difficulty(
+        return score_segment_difficulty(
             text_pair, index=index, glossary=glossary, findings=())
     except Exception:  # noqa: BLE001 - optional dependency must never break QA
         return None
