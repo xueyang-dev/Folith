@@ -1,7 +1,7 @@
 # S8 — Qt 架构决策与迁移估算
 
 - 日期：2026-10-03
-- 范围：`docs/qt-beta-loop-engineering-prompt.md` §4 的 Spike 决策；证据见 [证据日志](../qt-spike/evidence-log.md)，状态见 [Beta 状态](status.md)。
+- 范围：已移除的 v0.5 loop 提示词（原 `docs/qt-beta-loop-engineering-prompt.md`）§4 的 Spike 决策；证据见 [证据日志](../qt-spike/evidence-log.md)，状态见 [Beta 状态](status.md)。
 - 候选身份：`app_version=0.5.0`、`build_id=git:1260a82`、`worktree_dirty=true`、macOS arm64、PyInstaller 6.22.3。
 - 验收系统：macOS 27.0.1 / Apple Silicon（开发机）。声明最低系统：**macOS 15.0**（实测，见下）。
 

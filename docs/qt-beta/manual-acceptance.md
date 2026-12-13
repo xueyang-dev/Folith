@@ -1,6 +1,6 @@
 # Qt 桌面端 — 人工验收清单与回传记录
 
-用于 `docs/qt-beta-loop-engineering-prompt.md` §6 中**不能由自动化替代**的项：
+用于已移除的 v0.5 loop 提示词（原 `docs/qt-beta-loop-engineering-prompt.md`）§6 中**不能由自动化替代**的项：
 真实输入法、系统文件面板、睡眠/唤醒、真实模型服务、干净机器安装与主流程。
 
 ## 本次候选（请按这一份验收）
