@@ -24,6 +24,7 @@ import inspect
 import json
 import sys
 import textwrap
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -853,6 +854,43 @@ def test_operation_percentiles_are_per_phase_and_never_a_zero_latency():
     assert reporter["operations"]["scroll"]["phases"]["complete"]["count"] == 1
     assert "select_segment" in reporter["missing"]
     assert set(reporter["operations"]) >= set(runner.CORE_OPERATIONS)
+
+
+def test_operation_timing_uses_a_high_resolution_clock():
+    """Windows ``time.monotonic`` (~15.6 ms tick) recorded scroll as 0.0 ms.
+
+    W-89 had 13–14 scroll samples and a 0.0 p95 on every round.  The operation
+    timer and the two drivers that feed it must use ``perf_counter`` instead;
+    the report must say which clock produced the number.
+    """
+    assert inspect.signature(runner.OperationTimer).parameters["clock"].default \
+        is time.perf_counter
+    assert inspect.signature(runner._ScenarioDriver).parameters["clock"].default \
+        is time.perf_counter
+    assert inspect.signature(runner._TaskSwitchDriver).parameters["clock"].default \
+        is time.perf_counter
+    clock_note = runner.OperationRecorder().report()["clock"]
+    assert "perf_counter" in clock_note
+    assert "15.6" in clock_note
+
+
+def test_all_zero_samples_are_flagged_as_a_lower_bound():
+    recorder = runner.OperationRecorder()
+    for _ in range(3):
+        recorder.add("scroll", "complete", 0.0)
+    recorder.add("select_segment", "complete", 0.0)
+    recorder.add("select_segment", "complete", 120.0)
+    report = recorder.report()["operations"]
+
+    scroll = report["scroll"]["phases"]["complete"]
+    assert scroll["measured"] is True and scroll["zero_samples"] == 3
+    assert scroll["at_clock_floor"] is True
+    assert "lower bound" in scroll["note"]
+
+    select = report["select_segment"]["phases"]["complete"]
+    assert select["zero_samples"] == 1
+    assert "at_clock_floor" not in select
+    assert "note" not in select
 
 
 def test_operation_budget_failure_is_reported_as_a_failure():

@@ -422,6 +422,17 @@ def _count_lines(path: Path) -> int:
 # Per-operation latency (plan §10 / §13 G3)
 # ---------------------------------------------------------------------------
 
+#: Monotonic high-resolution clock for operation spans.  ``time.monotonic`` on
+#: Windows is built on ``GetTickCount64`` with ~15.6 ms resolution, so a
+#: sub-tick scroll measured 0.0 ms even though samples existed (W-89, #456);
+#: ``perf_counter`` uses QueryPerformanceCounter and reports the real span.
+OPERATION_CLOCK = time.perf_counter
+OPERATION_CLOCK_DESCRIPTION = (
+    "time.perf_counter (high-resolution monotonic) around the operation call "
+    "(synchronous GUI-thread span); time.monotonic's ~15.6 ms Windows tick is "
+    "too coarse to measure a scroll"
+)
+
 #: The five core operations whose p95 the plan budgets on a 10,000-segment task.
 #: ``budget_ms`` is the plan §10 number; ``first_budget_ms`` is the separate
 #: allowance for the first (cold) open of a page.
@@ -498,7 +509,7 @@ class OperationRecorder:
             operations[name] = entry
         return {
             "unit": "ms",
-            "clock": "time.monotonic around the operation call (synchronous GUI-thread span)",
+            "clock": OPERATION_CLOCK_DESCRIPTION,
             "phases": list(OPERATION_PHASES),
             "phase_meaning": {
                 "setup": "before the translation started (import, open, start)",
@@ -518,6 +529,13 @@ class OperationRecorder:
         entry: dict = {"measured": True}
         for key, value in raw.items():
             entry[key] = int(value) if key == "count" else round(float(value), 3)
+        zero_samples = sum(1 for value in values if float(value) <= 0.0)
+        entry["zero_samples"] = zero_samples
+        if zero_samples == len(values):
+            entry["at_clock_floor"] = True
+            entry["note"] = (
+                "every sample rounded to 0.0 ms; this is a lower bound at the "
+                "timer's resolution, not an unmeasured operation")
         if spec.get("budget_ms") is not None:
             entry["budget_ms"] = float(spec["budget_ms"])
             entry["p95_within_budget"] = bool(raw["p95"] <= float(spec["budget_ms"]))
@@ -533,7 +551,7 @@ class OperationTimer:
     """``with timer("scroll"):`` around one user-visible operation."""
 
     def __init__(self, recorder: OperationRecorder, name: str, *,
-                 phase: str | None = None, clock=time.monotonic) -> None:
+                 phase: str | None = None, clock=OPERATION_CLOCK) -> None:
         self.recorder = recorder
         self.name = name
         self.phase = phase
@@ -1074,7 +1092,7 @@ class _ScenarioDriver:
     """
 
     def __init__(self, *, app, window, adapter, jank, fixture, seconds,
-                 settle_timeout, result, operations=None, clock=time.monotonic,
+                 settle_timeout, result, operations=None, clock=OPERATION_CLOCK,
                  r_only: bool = False, r_window=(0.0, 0.0)):
         self.app = app
         self.window = window
@@ -1449,7 +1467,7 @@ class _TaskSwitchDriver:
     """
 
     def __init__(self, *, app, window, adapter, jank, fixtures, seconds,
-                 settle_timeout, result, operations=None, clock=time.monotonic,
+                 settle_timeout, result, operations=None, clock=OPERATION_CLOCK,
                  reuse_tasks: bool = False):
         self.reuse_tasks = bool(reuse_tasks)
         self.seed_template = ""
@@ -2792,6 +2810,9 @@ def g3_report(operations: OperationRecorder, *, segments: int,
                       "count": entry.get("count"),
                       "budget_ms": float(spec.get("budget_ms")),
                       "within_budget": within}
+        if entry.get("at_clock_floor"):
+            rows[name]["clock_floor"] = True
+            rows[name]["note"] = entry.get("note")
     # B-44: two more things a user feels first -- how long the app takes to be
     # usable (start to interactive) and how long opening a task takes -- are
     # reported beside the five, with no budget and no say in pass/fail, because

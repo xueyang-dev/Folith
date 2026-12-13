@@ -15,6 +15,7 @@ rounds actually failed rather than stopping at the first one.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -69,6 +70,25 @@ def force_isolation(target: dict[str, str], dirs: dict[str, Path]) -> None:
     target.update(isolation_env(dirs))
 
 
+#: ``PROCESS_MEMORY_COUNTERS`` in the order Windows defines it.  It is
+#: declared at module scope so a cross-platform test can pin the full layout:
+#: the Windows reader previously omitted ``QuotaPeakNonPagedPoolUsage``,
+#: reported a 64-byte struct where Windows expects 72, and silently returned
+#: None (frozen rounds then failed "rss was not measured").
+class _WindowsMemoryCounters(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+
 def current_rss_mb() -> float | None:
     """RSS of this process in MB, or None where the platform refuses the read.
 
@@ -96,19 +116,8 @@ def current_rss_mb() -> float | None:
             pass
     elif sys.platform == "win32":
         try:
-            import ctypes
             from ctypes import wintypes
 
-            class Counters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD),
-                            ("PageFaultCount", wintypes.DWORD),
-                            ("PeakWorkingSetSize", ctypes.c_size_t),
-                            ("WorkingSetSize", ctypes.c_size_t),
-                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                            ("PagefileUsage", ctypes.c_size_t),
-                            ("PeakPagefileUsage", ctypes.c_size_t)]
             # GetProcessMemoryInfo lives in psapi.dll, not kernel32: calling
             # it on kernel32 raised AttributeError here, so Windows rounds
             # silently reported "RSS not measured" (CX-104).
@@ -117,10 +126,11 @@ def current_rss_mb() -> float | None:
             kernel32.GetCurrentProcess.restype = ctypes.c_void_p
             kernel32.GetCurrentProcess.argtypes = []
             psapi.GetProcessMemoryInfo.argtypes = [
-                ctypes.c_void_p, ctypes.POINTER(Counters), wintypes.DWORD]
+                ctypes.c_void_p, ctypes.POINTER(_WindowsMemoryCounters),
+                wintypes.DWORD]
             psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-            counters = Counters()
-            counters.cb = ctypes.sizeof(Counters)
+            counters = _WindowsMemoryCounters()
+            counters.cb = ctypes.sizeof(_WindowsMemoryCounters)
             ok = psapi.GetProcessMemoryInfo(
                 kernel32.GetCurrentProcess(), ctypes.byref(counters),
                 wintypes.DWORD(counters.cb))
@@ -182,6 +192,37 @@ class RssSampler:
             "note": ("same GUI process across all rounds; on platforms where "
                      "current RSS is refused, samples are peak RSS via getrusage"),
         }
+
+
+#: The driver points this at a file inside the run's output directory.  A
+#: windowed frozen build can have no stdout/stderr at all (#898), so the
+#: per-round progress line must not depend on a console stream.
+PROGRESS_ENV = "FOLITH_QT_SELFTEST_PROGRESS"
+
+
+def print_round_start(number: int, rounds: int) -> None:
+    """Announce a round before it starts, to a progress file and stdout.
+
+    #898: a frozen windowed build can hang inside a round, and it may have no
+    ``sys.stdout`` to print to.  The driver sets :data:`PROGRESS_ENV` and tails
+    that file into the CI log; the driver also splits it into ``round-<nn>.log``
+    so a hang names its round without reading the application's stdout.
+    """
+    line = f"selftest-rounds: round {number}/{rounds} start pid={os.getpid()}"
+    progress = os.environ.get(PROGRESS_ENV)
+    if progress:
+        try:
+            with open(progress, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+                handle.flush()
+        except OSError:
+            # The file is diagnostic; never stop a round because it is missing.
+            pass
+    try:
+        print(line, flush=True)
+    except (AttributeError, OSError, ValueError):
+        # A windowed frozen build may have no console stream at all.
+        pass
 
 
 def write_summary(summary: dict[str, Any], report_path: Path | None) -> None:
@@ -294,6 +335,7 @@ def run_rounds(*, rounds: int, out_dir: Path, argv: list[str],
         round_dir = out_dir / f"round-{number:02d}"
         child = dict(child_env)
         child["FOLITH_QT_SELFTEST_ROUND"] = str(number)
+        print_round_start(number, rounds)
         round_started = time.monotonic()
         exit_code, payload, tail = runner(number, round_dir, list(argv), child)
         row: dict[str, Any] = {
@@ -360,6 +402,7 @@ def run_rounds_in_process(*, rounds: int, out_dir: Path, report_path: Path,
         for number in range(1, rounds + 1):
             round_dir = dirs["out"] / f"round-{number:02d}"
             round_dir.mkdir(parents=True, exist_ok=True)
+            print_round_start(number, rounds)
             round_started = time.monotonic()
             window = None
             round_fixtures: list[Path] = []

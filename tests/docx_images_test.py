@@ -38,7 +38,11 @@ def test_source_images_between_translated_paragraphs(filename, maker):
             assert illustration() in [archive.read(name) for name in archive.namelist()
                                       if name.startswith('word/media/')]
     else:
-        assert parts.index('[image]') < parts.index('Figure 1. A blue illustration.') < second
+        # #874: PDF captions are translated units in pair order, after the
+        # following paragraph in this fixture. The image still precedes both.
+        caption = next(pair['target'] for pair in state['pairs']
+                       if 'blue illustration' in pair['source'])
+        assert parts.index('[image]') < second < parts.index(caption)
 
 
 def test_split_merge_exclude_restore_do_not_duplicate_or_remove_picture(tmp_path, monkeypatch):

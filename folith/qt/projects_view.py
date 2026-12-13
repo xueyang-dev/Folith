@@ -14,12 +14,13 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from folith import language_assets as assets
+from folith import project_style_assets as style_assets
 
 from . import adapter
 from . import bootstrap
@@ -31,8 +32,10 @@ from . import prompts
 from . import status_voice
 from . import style as style_module
 from . import theme as theme_module
+from .style_guide_panel import StyleGuidePanel
 
-TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"))
+TABS = (("overview", "概览"), ("terms", "术语库"), ("tm", "翻译记忆"),
+        ("style", "风格指南"))
 UNSORTED_TABS = (("terms", "各任务的术语"), ("tm", "共享翻译记忆"))
 #: 术语库里「待确认」的来源筛选。
 BASIS_FILTERS = (("all", "全部来源"), ("task", "任务术语表"), ("reviewed", "已审校译文"),
@@ -163,39 +166,63 @@ def _table(headers: list[str]) -> QTableWidget:
     return table
 
 
-class _ListRow(style_module.Surface):
-    """左栏里的一行（未分类 / 项目）：图标 + 名称 + 副标题 + 待确认角标。"""
+class _ListRow(QPushButton):
+    """项目导航：整行可点击，选中标记和键盘焦点分别显示。"""
 
-    clicked = Signal(str)
-
-    def __init__(self, key: str, name: str, meta: str, pending: int, *, icon: str,
-                 selected: bool, tone: str = "text-secondary") -> None:
-        super().__init__(elevation="raised" if selected else "flat",
-                         fill="bg-surface" if selected else "none")
+    def __init__(self, key: str, name: str, meta: str, pending: int, *, icon: str) -> None:
+        super().__init__()
         self.key = key
-        self.set_selected(False)
+        self.setObjectName("navProject")
+        self.setCheckable(True)
+        self.setAutoDefault(False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(name)
+        self.setAccessibleDescription(meta + (
+            " · " + i18n.tr('待确认') + f" {pending}" if pending else ""))
+        self.setToolTip(f"{name}\n{meta}")
         row = QHBoxLayout(self)
-        row.setContentsMargins(10, 6, 10, 6)
-        row.setSpacing(10)
-        row.addWidget(icons.IconLabel(icon, 18, "accent" if selected else tone))
-        # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
+        row.setContentsMargins(5, 8, 8, 8)
+        row.setSpacing(7)
+        self.marker = QFrame()
+        self.marker.setObjectName("currentProjectMark")
+        self.marker.setFixedSize(4, 26)
+        policy = self.marker.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.marker.setSizePolicy(policy)
+        self.marker.hide()
+        row.addWidget(self.marker)
+        self.symbol = icons.IconLabel(icon, 17)
+        row.addWidget(self.symbol)
         text = QVBoxLayout()
         row.addLayout(text, 1)
-        text.setSpacing(0)
-        title = _elide(name, "name")
-        self.meta = _elide(meta, "time")
-        text.addWidget(title)
-        text.addWidget(self.meta)
+        text.setSpacing(3)
+        self.title = _elide(name, "name")
+        self.title.set_elide_mode(Qt.TextElideMode.ElideMiddle)
+        self.title.setObjectName("projectRowName")
+        self.meta = _elide(meta, "meta")
+        for label in (self.title, self.meta):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setAlignment(Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter)
+            text.addWidget(label)
         if pending:
             row.addWidget(components.CountBadge(str(pending), "muted" if key == "unsorted" else "info"))
-        self.setToolTip(f"{name}\n{meta}")
+        for child in self.findChildren(QWidget):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._icon_name = icon
+        self.toggled.connect(self._sync_selection)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.key)
-        super().mousePressEvent(event)
+    def _sync_selection(self, checked: bool) -> None:
+        self.marker.setVisible(checked)
+        self.symbol.set_icon(self._icon_name, "accent" if checked else "text-secondary",
+                             duotone=checked)
+        self.title.setProperty("currentProject", checked)
+        style_module.repolish(self.title)
+
+    def sizeHint(self):  # noqa: N802
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):  # noqa: N802
+        return self.layout().minimumSize()
 
 
 class ProjectsView(QWidget):
@@ -250,25 +277,25 @@ class ProjectsView(QWidget):
         row.setContentsMargins(*margins)
         row.setSpacing(0)
         row.addWidget(self.nav)
-        divider = QFrame()
-        divider.setFixedWidth(1)
-        divider.setObjectName("hairline")
-        row.addWidget(divider)
         row.addWidget(self.content, 1)
         self.apply_overview({})
 
     # ================= 左栏 =================
     def _build_nav(self) -> QWidget:
-        nav = QWidget()
+        nav = QFrame()
+        nav.setObjectName("projectNavigator")
         nav.setFixedWidth(216)
+        self._nav_group = QButtonGroup(nav)
+        self._nav_group.buttonClicked.connect(lambda row: self.select(row.key))
         box = QVBoxLayout(nav)
-        box.setContentsMargins(4, 12, 8, 8)
+        box.setContentsMargins(8, 12, 8, 8)
         box.setSpacing(2)
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
         head = QHBoxLayout()
         box.addLayout(head)
         head.setContentsMargins(10, 0, 0, 8)
         title = _text(i18n.tr('项目'), "page-title")
+        title.setAlignment(Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter)
         head.addWidget(title, 1)
         self.new_button = style_module.icon_button("plus", i18n.tr('新建项目'))
         self.new_button.setAccessibleName(i18n.tr('新建项目'))
@@ -284,18 +311,18 @@ class ProjectsView(QWidget):
         box.addLayout(self.unsorted_slot)
         self.rule = QFrame()
         self.rule.setFixedHeight(1)
-        self.rule.setObjectName("hairline")
+        self.rule.setObjectName("projectDivider")
         box.addSpacing(6)
         box.addWidget(self.rule)
         box.addSpacing(6)
-        scroll = _scroll_area()
+        self.project_scroll = _scroll_area()
         holder = QWidget()
         holder.setObjectName("transparent")
         self.list_box = QVBoxLayout(holder)
         self.list_box.setContentsMargins(0, 0, 0, 0)
         self.list_box.setSpacing(2)
-        scroll.setWidget(holder)
-        box.addWidget(scroll, 1)
+        self.project_scroll.setWidget(holder)
+        box.addWidget(self.project_scroll, 1)
         self.archived_button = QPushButton("")
         style_module.set_button(self.archived_button, "plain")
         self.archived_button.clicked.connect(self._toggle_archived)
@@ -325,11 +352,10 @@ class ProjectsView(QWidget):
         return any(p["project_id"] == key for p in self._overview.get("projects") or [])
 
     def _fill_nav(self) -> None:
+        for button in self._nav_group.buttons():
+            self._nav_group.removeButton(button)
         for layout in (self.unsorted_slot, self.list_box):
-            while layout.count():
-                item = layout.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+            self._clear(layout)
         unsorted = self._overview.get("unsorted")
         if unsorted:
             count = int(unsorted.get("job_count") or 0)
@@ -356,6 +382,18 @@ class ProjectsView(QWidget):
         self.archived_button.setVisible(bool(archived))
         self.archived_button.setText(
             ("▾ " if self._archived_open else "▸ ") + i18n.tr('已归档 · {v0}', v0=len(archived)))
+        # 重建后等布局更新滚动范围，再定位当前项目。
+        if self.isVisible():
+            QTimer.singleShot(0, self, self._reveal_current_project)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._reveal_current_project()
+
+    def _reveal_current_project(self) -> None:
+        row = self._nav_group.checkedButton()
+        if row is not None and row.key != "unsorted":
+            self.project_scroll.ensureWidgetVisible(row, 0, 4)
 
     def _make_project_row(self, project: dict) -> _ListRow:
         meta = f"{_dir(project.get('direction_label') or i18n.tr('未设定'))} · " \
@@ -364,8 +402,9 @@ class ProjectsView(QWidget):
                               int(project.get("pending") or 0), "folder")
 
     def _make_row(self, key, name, meta, pending, icon) -> _ListRow:
-        row = _ListRow(key, name, meta, pending, icon=icon, selected=key == self._selected)
-        row.clicked.connect(self.select)
+        row = _ListRow(key, name, meta, pending, icon=icon)
+        self._nav_group.addButton(row)
+        row.setChecked(key == self._selected)
         return row
 
     def _toggle_archived(self) -> None:
@@ -379,7 +418,13 @@ class ProjectsView(QWidget):
         self._tab = "terms" if key == "unsorted" else "overview"
         self._basis, self._show_singles, self._term_status = "all", False, "all"
         self._keep_source = ""
-        self._fill_nav()
+        # 直接切换选中项，保留键盘焦点和滚动位置。搜索隐藏目标时清除旧选区。
+        target = next((row for row in self._nav_group.buttons() if row.key == key), None)
+        if target is not None:
+            target.setChecked(True)
+            self._reveal_current_project()
+        elif self._nav_group.checkedButton() is not None:
+            self._fill_nav()
         self._request_detail()
 
     def selected_key(self) -> str:
@@ -401,8 +446,12 @@ class ProjectsView(QWidget):
         titles = QVBoxLayout()
         head.addLayout(titles, 1)
         titles.setSpacing(2)
-        self.title = _text("", "page-title")
-        self.subtitle = _text("", "meta")
+        self.title = _elide("", "page-title")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.set_elide_mode(Qt.TextElideMode.ElideMiddle)
+        self.subtitle = _elide("", "meta")
+        for label in (self.title, self.subtitle):
+            label.setAlignment(Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter)
         titles.addWidget(self.title)
         titles.addWidget(self.subtitle)
         self.export_button = QPushButton(i18n.tr('导出记忆'))
@@ -424,9 +473,13 @@ class ProjectsView(QWidget):
         self.page_overview = self._build_overview()
         self.page_terms = self._build_terms()
         self.page_tm = self._build_tm()
+        self.page_style = StyleGuidePanel()
+        self.page_style.saveRequested.connect(self._save_style_guide)
+        self.page_style.importRequested.connect(self._import_style_guide)
+        self.page_style.exportRequested.connect(self._export_style_guide)
         self.page_unsorted_terms = self._build_unsorted_terms()
         for page in (self.page_overview, self.page_terms, self.page_tm,
-                     self.page_unsorted_terms):
+                     self.page_style, self.page_unsorted_terms):
             self.pages.addWidget(page)
         box.addWidget(self.pages, 1)
         self.status = _text("", "meta", wrap=True)
@@ -486,7 +539,8 @@ class ProjectsView(QWidget):
     def _show_tab(self) -> None:
         unsorted = self._selected == "unsorted"
         target = {"overview": self.page_overview, "tm": self.page_tm,
-                  "terms": self.page_unsorted_terms if unsorted else self.page_terms}[self._tab]
+                  "terms": self.page_unsorted_terms if unsorted else self.page_terms,
+                  "style": self.page_style}[self._tab]
         self.pages.setCurrentWidget(target)
 
     # ================= 详情 =================
@@ -532,7 +586,53 @@ class ProjectsView(QWidget):
             self._fill_overview()
             self._fill_terms()
             self._fill_tm()
+            self.page_style.load(self._detail.get("style_guide") or {})
         self._show_tab()
+
+    # ================= 风格指南 =================
+    def _save_style_guide(self, guide: dict) -> None:
+        try:
+            style_assets.save(self._selected, guide)
+        except (OSError, ValueError) as exc:
+            self._note(i18n.tr('保存风格指南失败：{v0}', v0=str(exc)))
+            return
+        self._note(i18n.tr('项目风格指南已保存。'))
+        self.reloadRequested.emit()
+
+    def _import_style_guide(self, kind: str) -> None:
+        title = (i18n.tr('选择 Markdown 风格指南')
+                 if kind == "markdown" else i18n.tr('选择 Word 风格指南'))
+        files = (i18n.tr('Markdown 文件 (*.md *.markdown *.txt)')
+                 if kind == "markdown" else i18n.tr('Word 文档 (*.docx)'))
+        path, _selected = QFileDialog.getOpenFileName(self, title, "", files)
+        if not path:
+            return
+        try:
+            result = style_assets.import_from_path(self._selected, path, kind=kind)
+        except (OSError, ValueError) as exc:
+            self._note(i18n.tr('导入风格指南失败：{v0}', v0=str(exc)))
+            return
+        self.page_style.load(result.get("guide") or {})
+        warnings = list(result.get("warnings") or [])
+        self.page_style.set_warning(
+            i18n.tr('有无法识别的内容，已原样保留在「自由说明」里，请检查。')
+            if warnings else "")
+        self._note(i18n.tr('已导入风格指南。'))
+        self.reloadRequested.emit()
+
+    def _export_style_guide(self) -> None:
+        path, _selected = QFileDialog.getSaveFileName(
+            self, i18n.tr('导出风格指南为 Markdown'),
+            i18n.tr("项目风格指南.md"),
+            i18n.tr('Markdown 文件 (*.md)'))
+        if not path:
+            return
+        try:
+            style_assets.export_markdown_path(self._selected, path)
+        except OSError as exc:
+            self._note(i18n.tr('导出风格指南失败：{v0}', v0=str(exc)))
+            return
+        self._note(i18n.tr('已导出风格指南。'))
 
     # ================= 概览 =================
     def _build_overview(self) -> QWidget:
@@ -550,6 +650,8 @@ class ProjectsView(QWidget):
         while layout.count():
             item = layout.takeAt(0)
             if item.widget():
+                # 删除在下一轮事件循环生效，先隐藏旧行，避免透过新行看到旧选区。
+                item.widget().hide()
                 item.widget().deleteLater()
             elif item.layout():
                 self._clear(item.layout())
