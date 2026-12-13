@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import uuid
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtWidgets import (QHBoxLayout, QLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea,
                                QSizePolicy, QStyle, QStyleOptionComboBox,
                                QToolButton, QVBoxLayout, QWidget)
@@ -42,8 +42,6 @@ class ConnectionLibrary(QWidget):
     STATE_TONE = {"ok": "done", "failed": "error", "untested": "attention",
                   "missing": "attention"}
     ROLES = (("translation", "翻译"), ("reviewer", "审校"), ("auxiliary", "辅助"), ("vision", "视觉"))
-    #: 超过这个数量的连接先折叠，省下的高度留给「用途」（#517）。
-    COLLAPSE_AFTER = 4
 
     def __init__(self, dialog):
         super().__init__()
@@ -62,8 +60,6 @@ class ConnectionLibrary(QWidget):
         self._catalog_modalities = {}
         #: 「测试视觉」进行中：按钮去抖。
         self._vision_probe_busy = False
-        #: 长列表是否已展开（#517）：折叠时只显示前 COLLAPSE_AFTER 条。
-        self._show_all = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme_module.SPACE["md"])
@@ -74,8 +70,35 @@ class ConnectionLibrary(QWidget):
         self.add_button.setIcon(icons.icon("plus", 14, "accent"))
         self.add_button.setIconSize(QSize(14, 14))
         self.add_button.clicked.connect(self.open_editor)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(i18n.tr('搜索连接或模型'))
+        self.search.setAccessibleName(self.search.placeholderText())
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(208)
+        self.search.textChanged.connect(self._filter_rows)
+        self.count = QLabel()
+        style.set_text_role(self.count, "meta")
         self.list_group = components.FormGroup()
-        layout.addWidget(self.list_group)
+        # 把视口的高度上限传给整组，单条连接时不让标题或行分走剩余空间。
+        self.list_group.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+        self.list_group.layout().setContentsMargins(4, 2, 4, 8)
+        header = self._group_header(i18n.tr('连接'), self.search, self.add_button, count=self.count)
+        self.list_group.add_row(header)
+        self.rows = components.FormGroup()
+        self.rows.set_fill("none")
+        self.rows.layout().setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.list_scroll = QScrollArea()
+        self.list_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.list_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.list_scroll.setWidgetResizable(True)
+        self.list_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_scroll.setAccessibleName(i18n.tr('连接'))
+        self.list_scroll.setWidget(self.rows)
+        self.list_scroll.viewport().setAutoFillBackground(False)
+        self.rows.setAutoFillBackground(False)
+        self.list_scroll.verticalScrollBar().setSingleStep(18)
+        self.list_group.add_row(self.list_scroll)
+        layout.addWidget(self.list_group, 1)
 
         # ---- 用途：翻译 / 审校 / 视觉，各选一个已保存的连接和它的模型 ----------------
         dialog._vision_view = adapter.vision_connection_view()
@@ -128,14 +151,18 @@ class ConnectionLibrary(QWidget):
         self._prefill_from_config()
 
     @staticmethod
-    def _group_header(title, *controls):
+    def _group_header(title, *controls, count=None):
         holder = QWidget()
+        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout(holder)
         row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
                                theme_module.SPACE["sm"], theme_module.SPACE["xs"])
         label = QLabel(title)
         style.set_text_role(label, "section")
-        row.addWidget(label, 1)
+        row.addWidget(label)
+        if count is not None:
+            row.addWidget(count)
+        row.addStretch(1)
         for control in controls:
             row.addWidget(control)
         return holder
@@ -169,21 +196,27 @@ class ConnectionLibrary(QWidget):
 
     # ---- 添加 / 编辑连接的面板 ------------------------------------------------------
     def _build_editor(self):
-        from .dialogs import _setting_row
+        from .dialogs import _scroll_page, _setting_row
         dialog = self.dialog
         from .dialog_fit import FittedDialog
         self.editor = FittedDialog(dialog)
         self.editor.setObjectName("connectionEditor")
         self.editor.setWindowTitle(i18n.tr('添加连接'))
         self.editor.setModal(True)
-        self.editor.setMinimumWidth(520)
-        body = QVBoxLayout(self.editor)
-        body.setContentsMargins(theme_module.SPACE["xl"], theme_module.SPACE["lg"],
-                                theme_module.SPACE["xl"], theme_module.SPACE["lg"])
-        body.setSpacing(theme_module.SPACE["md"])
+        self.editor.setMinimumSize(560, 360)
+        self.editor.resize(620, dialog.height())
+        shell = QVBoxLayout(self.editor)
+        shell.setContentsMargins(20, 16, 20, 16)
+        shell.setSpacing(theme_module.SPACE["md"])
         self.editor_title = QLabel(i18n.tr('添加连接'))
         style.set_text_role(self.editor_title, "card-title")
-        body.addWidget(self.editor_title)
+        shell.addWidget(self.editor_title)
+        form = QWidget()
+        body = QVBoxLayout(form)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(theme_module.SPACE["sm"])
+        self.editor_scroll = _scroll_page(form)
+        shell.addWidget(self.editor_scroll, 1)
         self.kind = style.SegmentedControl([
             ("catalog", i18n.tr('模型提供商')), ("custom", i18n.tr('自定义 API'))])
         self.kind.set_value("catalog")
@@ -269,7 +302,7 @@ class ConnectionLibrary(QWidget):
         body.addWidget(dialog.test_label)
 
         footer = QHBoxLayout()
-        body.addLayout(footer)
+        shell.addLayout(footer)
         footer.addStretch(1)
         cancel = QPushButton(i18n.tr('取消'))
         cancel.clicked.connect(self.close_editor)
@@ -403,6 +436,7 @@ class ConnectionLibrary(QWidget):
             self.model_list.currentItem() is not None and not self._vision_probe_busy)
 
     def open_editor(self, key=""):
+        self.editor_scroll.verticalScrollBar().setValue(0)
         if key:
             self.edit(key)
         else:
@@ -509,34 +543,26 @@ class ConnectionLibrary(QWidget):
         self.change_kind("catalog")
 
     def refresh(self):
-        self.list_group.clear()
-        self.list_group.add_row(self._group_header(i18n.tr('连接'), self.add_button))
-        if not self.profiles:
-            empty = QLabel(i18n.tr('还没有连接。点「添加连接」填写提供商和密钥。'))
-            style.set_text_role(empty, "meta")
-            holder = QWidget()
-            row = QHBoxLayout(holder)
-            row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],
-                                   theme_module.SPACE["md"], theme_module.SPACE["md"])
-            row.addWidget(empty)
-            self.list_group.add_row(holder)
-        else:
-            collapsed = (not self._show_all and len(self.profiles) > self.COLLAPSE_AFTER)
-            visible = self.profiles[:self.COLLAPSE_AFTER] if collapsed else self.profiles
-            for p in visible:
-                self.list_group.add_row(self._connection_row(p))
-            if collapsed:
-                holder = QWidget()
-                row = QHBoxLayout(holder)
-                row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
-                                       0, 0)
-                self.show_all_button = QPushButton(
-                    i18n.tr('显示全部 ({v0})', v0=len(self.profiles)))
-                style.set_button(self.show_all_button, "plain", small=True)
-                self.show_all_button.clicked.connect(self._show_all_connections)
-                row.addWidget(self.show_all_button)
-                row.addStretch(1)
-                self.list_group.add_row(holder)
+        self.rows.clear()
+        self._entries = []
+        for profile in self.profiles:
+            row = self.rows.add_row(self._connection_row(profile))
+            words = [profile["name"], profile["provider"], profile["model"],
+                     *profile.get("models", [])]
+            self._entries.append((row, " ".join(words).casefold()))
+        self.empty = QLabel()
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setMinimumHeight(48)
+        style.set_text_role(self.empty, "meta")
+        self.rows.add_row(self.empty)
+        # 按完整列表决定视口上限，搜索时不要让下方控件随结果数上下移动。
+        self._filter_rows("")
+        height = max(52, self.rows.sizeHint().height())
+        self.list_scroll.setMinimumHeight(min(144, height))
+        self.list_scroll.setMaximumHeight(height)
+        if self.search.text():
+            self._filter_rows(self.search.text())
         for role, box in self.selectors.items():
             self.fill_selector(box, role)
         if hasattr(self.dialog, "vision_connection_box"):
@@ -581,18 +607,25 @@ class ConnectionLibrary(QWidget):
         self.role_models = old_models
         return False
 
-    def _show_all_connections(self):
-        self._show_all = True
-        self.refresh()
-        # 展开后回到列表顶部：按钮原本在折叠列表的末尾，保留旧滚动位置会把表头裁掉。
-        area = self.dialog.pages.get("models")
-        if isinstance(area, QScrollArea):
-            area.verticalScrollBar().setValue(0)
+    def _filter_rows(self, text):
+        needle = text.strip().casefold()
+        shown = 0
+        for row, words in self._entries:
+            matches = needle in words
+            row.setVisible(matches)
+            shown += int(matches)
+        total = len(self._entries)
+        self.count.setText(f"{shown} / {total}" if needle else str(total))
+        self.search.setVisible(total > 1 or bool(needle))
+        self.empty.setText(i18n.tr('没有匹配的连接。') if total else
+                           i18n.tr('还没有连接。点「添加连接」填写提供商和密钥。'))
+        self.empty.setVisible(not shown)
+        self.list_scroll.verticalScrollBar().setValue(0)
 
     def _connection_row(self, p):
         """连接行：圆点 · 名称 · 可折行的模型摘要 · 状态 · ⋯ 操作菜单。
 
-        #517：编辑 / 删除收进「⋯」，一行就够；折叠长列表后「用途」不必滚就能看见。
+        #517：编辑 / 删除收进「⋯」，一行就够；滚动长列表时「用途」不必滚就能看见。
         """
         cfg = effective_config(self.dialog.config, [p], {"translation": p["id"]})
         cfg.model = p["model"]
@@ -605,7 +638,10 @@ class ConnectionLibrary(QWidget):
         row.setSpacing(theme_module.SPACE["sm"])
         row.addWidget(components.StatusDot(theme_module.STATUS_TONES[tone]), 0,
                       Qt.AlignmentFlag.AlignVCenter)
-        name = QLabel(p["name"])
+        name = style.PreferredElideLabel(p["name"])
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.set_elide_mode(Qt.TextElideMode.ElideMiddle)
+        name.setMaximumWidth(172)
         style.set_text_role(name, "name")
         row.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
         if p.get("custom"):
@@ -636,6 +672,7 @@ class ConnectionLibrary(QWidget):
         row.addWidget(meta, 1, Qt.AlignmentFlag.AlignVCenter)
         state = components.StatusLabel(i18n.tr(self.STATE_TEXT.get(status["state"], "")), tone)
         state.dot.hide()
+        state.label.setMinimumWidth(state.label.sizeHint().width())
         state.setToolTip(i18n.tr_dynamic(status["message"]))
         row.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)
         # 编辑 / 删除收进「⋯」：一行里不再摆两个整按钮（#517）。
@@ -656,6 +693,8 @@ class ConnectionLibrary(QWidget):
             lambda _checked=False, key=p["id"], name=p["name"]: self.confirm_delete(key, name))
         actions.setMenu(menu)
         row.addWidget(actions, 0, Qt.AlignmentFlag.AlignVCenter)
+        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        holder.setMinimumHeight(holder.sizeHint().height())
         return holder
 
     def fill_selector(self, box, role):
@@ -978,7 +1017,11 @@ class ConnectionLibrary(QWidget):
         for role in self.roles:
             self.update_model_selector(role)
         if self.persist():
+            self.search.clear()
             self.refresh()
+            index = next(i for i, profile in enumerate(self.profiles) if profile["id"] == p["id"])
+            target = self._entries[index][0]
+            QTimer.singleShot(0, target, lambda: self.list_scroll.ensureWidgetVisible(target))
             self.reset()
             return True
         self.profiles = old
