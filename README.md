@@ -10,7 +10,7 @@ Understand the whole document. Translate with context. Review with control. Deli
 
 [**Website (folith.de)**](https://folith.de) · [**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![Website](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de) [![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![Website](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de) [![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25162975.svg)](https://doi.org/10.5281/zenodo.25162975) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
