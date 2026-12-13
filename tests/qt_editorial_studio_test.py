@@ -92,6 +92,7 @@ def test_queue_and_gate_stay_visible_while_browsing(client):
     assert b.current_page_id() == "review"
     assert desk.members["review"].accessibleName() == "审校 · 1 待核"
     assert desk.members["deliver"].accessibleName() == "交付 · 1 项阻断"
+    assert desk.members["deliver"].tone == "error" and desk.members["review"].tone == "attention"
     desk.members["translate"].click()
     b.apply_runtime({"status": "running", "progress_total": 12, "progress_completed": 6})
     assert b.current_page_id() == "translate"
@@ -137,3 +138,150 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     assert len(desk.menu.actions()) == 5
     desk.actions["translate"].trigger()
     assert translate.isChecked() and b.current_page_id() == "translate"
+
+
+def test_chapter_health_is_virtual_and_incremental(qt_app):
+    from dataclasses import replace
+    from folith.qt.studios.chapter_map import ChapterMap
+    from folith.workbench_rows import WorkbenchRow
+
+    rows = [WorkbenchRow(i, str(i), "s", "t" if i < 99 else "", "", False, False, False,
+                         readonly=i == 1) for i in range(10000)]
+    rail = ChapterMap()
+    model = rail.model()
+    queue = [{"segment_index": 2, "list_group": "must"},
+             {"segment_index": 3, "list_group": "must"}]
+    model.rebuild(rows, {}, {}, queue, [{"segment_index": 3}])
+    assert model.rowCount() == 100
+    assert model.chapters[0].counts == [96, 1, 1, 1, 1]
+    assert model.chapters[0].pending == 2 and model.chapters[0].issue == 3
+    assert "阻断 1" in model.index(0).data(Qt.ItemDataRole.AccessibleTextRole)
+    assert model.index(99).data() == "第 9901–10000 段"
+    rail.resize(224, 420)
+    rail.show()
+    rail.scrollToBottom()
+    assert rail.uniformItemSizes() and rail.indexWidget(model.index(99)) is None
+    changes = []
+    model.dataChanged.connect(lambda start, *_: changes.append(start.row()))
+    model.patch([replace(rows[9999], target="t")])
+    assert changes == [99] and model.chapters[-1].counts == [1, 0, 0, 0, 99]
+    rail.close()
+
+
+def test_chapter_navigation_and_tools_preserve_the_editor(client, monkeypatch):
+    b = _open(client)
+    studio = b.studio
+    calls = []
+    for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
+                   b.retranslateRequested, b.deliverRequested):
+        signal.connect(lambda *args: calls.append(args))
+    b.update_outline({"outline": {"nodes": [{"id": "a", "title": "开始"},
+                                              {"id": "b", "title": "结尾"}]}},
+                     {"nodes": {"a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
+                                "b": dict(state="resolved", first_segment_index=6, last_segment_index=11)}})
+    assert studio.chapters.model().rowCount() == 2
+    b.select_segment(2)
+    b.set_editor_text_for_test("草稿")
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise OSError("full")
+
+        patch.setattr(client["adapter"], "save_draft", fail)
+        studio.combo.setCurrentIndex(1)
+        studio.jump(1)
+        assert b.current_index() == 2 and studio.combo.currentIndex() == 0
+        assert b.has_unsaved_editor_text()
+    studio.chapters.setCurrentIndex(studio.chapters.model().index(1))
+    QTest.keyClick(studio.chapters, Qt.Key.Key_Return)
+    assert b.current_index() == 6
+    assert studio.editorial.chapter.fullText() == "结尾"
+    assert client["core"].load_translation_drafts(b.job_id)["u2"]["text"] == "草稿"
+    assert studio.edit.isHidden() and b.right_panel.isHidden()
+    studio.tools.click()
+    assert b.right_panel.isVisible() and studio.editorial.isHidden()
+    studio.tools.click()
+    assert b.right_panel.isHidden() and studio.editorial.isVisible()
+    assert not calls
+
+
+def test_studio_navigation_and_responsive_layout(client):
+    from folith.qt.studios.portrait import portrait
+
+    b = _open(client)
+    s = b.studio
+    window = client["window"]
+    for direction, key in ((Qt.LayoutDirection.LeftToRight, Qt.Key.Key_Right),
+                           (Qt.LayoutDirection.RightToLeft, Qt.Key.Key_Left)):
+        s.setLayoutDirection(direction)
+        s.members["deliver"].setFocus()
+        QTest.keyClick(s.members["deliver"], key)
+        assert s.members["details"].hasFocus()
+        assert s.members["translate"].isChecked()
+    for role in s.members:
+        assert not portrait(role, 60, 2, "dark").isNull()
+    window.resize(1440, 873)
+    client["app"].processEvents()
+    assert s.rail.isVisible() and 220 <= s.rail.width() <= 240
+    assert 296 <= s.editorial.width() <= 320
+    s.collapse(True)
+    assert s.rail.isHidden() and s.expand.isVisible()
+    s.expand.click()
+    window.resize(980, 800)
+    client["app"].processEvents()
+    assert window.width() == 980 and window.height() == 800
+    assert s.combo.isVisible() and s.rail.isHidden()
+    assert s.editorial.y() >= b.tabs.geometry().bottom()
+    assert b.tabs.width() > 900
+
+
+def test_editorial_decisions_and_usage(client, monkeypatch):
+    from folith import privacy_mode
+    from folith.qt.studios.editorial_desk import decision, usage_line
+
+    b = _open(client)
+    panel = b.studio.editorial
+    monkeypatch.setattr(privacy_mode, "is_enabled", lambda: True)
+    b.start_button.hide()
+    b._delivery_preview = {}
+    b._last_runtime = {"status": "running"}
+    assert decision(b, 0, 0)[2] == "translate"
+    assert decision(b, 0, 1)[2] == "fix"
+    assert decision(b, 2, 1)[2] == "review"
+    b._terms_blocked = True
+    assert decision(b, 2, 1)[2] == "terms"
+    b._terms_blocked = False
+    b._delivery_preview = {"can_deliver": True}
+    b.deliver_button.setEnabled(True)
+    assert decision(b, 0, 0)[2] == "freeze"
+    b._delivery_preview["snapshot"] = {"current": True}
+    assert decision(b, 0, 0)[2] == "deliver"
+    b._projections_loading = True
+    assert decision(b, 0, 0) == ("—", "", "")
+    b._projections_loading = False
+    assert usage_line({}).count("未上报") == 2
+    assert "未上报" in usage_line({"llm_usage": {"calls": 2, "total_tokens": 100}})
+    assert "100" in usage_line({"llm_usage": {"calls": 2, "exact_token_calls": 2, "total_tokens": 100}})
+    audit = dict(fully_local=True, disable_id="", coverage_complete=True, privacy_mode_only=True,
+                 privacy_mode_started=True, all_calls_local=True, local_call_count=2)
+    for fields, verified in (({}, True), ({"coverage_complete": False}, False),
+                             ({"privacy_mode_started": False}, False),
+                             ({"non_local_call_count": 1}, False), ({"local_call_count": 0}, False)):
+        monkeypatch.setitem(b._state, "privacy_audit", {**audit, **fields})
+        panel.refresh(0, 0)
+        assert panel.privacy.fullText() == "隐私模式开启中"
+        assert (panel.audit.fullText() == "本任务全程本机") == verified
+    client["window"].refresh_privacy_mode()
+    monkeypatch.setattr(privacy_mode, "is_enabled", lambda: False)
+    client["window"].refresh_privacy_mode()
+    assert panel.privacy.fullText() == "隐私模式已关闭"
+
+
+def test_portrait_details_remain_clear(qt_app):
+    from folith.qt.studios.portrait import portrait
+
+    for mode in ("light", "dark"):
+        review = portrait("review", 60, 2, mode).toImage()
+        # Both eyes have the same outline, including the paper just outside it.
+        assert review.copy(48, 43, 8, 12) == review.copy(78, 43, 8, 12)
+        chief = portrait("details", 60, 2, mode).toImage()
+        assert chief.pixelColor(72, 52) == chief.pixelColor(60, 52)  # glasses rim

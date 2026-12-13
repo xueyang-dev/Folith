@@ -52,12 +52,26 @@ def portrait(role: str, height: int, dpi: float, mode: str) -> QPixmap:
     polygon((42, 2), (58, 17), (50, 16), (47, 21))
     outline(ribbon, ribbon, 1)
     polygon((23, 5), (30, 5), (30, 16), (26.5, 13), (23, 16))
+    if role == "review":
+        p.translate(-4, -2)  # Leave a clear gap between the eye and the lens rim.
     outline(ink, ink, 1)
     for x in (30, 45):
         box(x - 1.3, 24, 2.6, 5, 1.3)
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.setPen(QPen(ink, 1.6))
     p.drawArc(QRectF(34, 28, 7, 6), 205 * 16, 130 * 16)
+
+    if role == "review":
+        p.translate(4, 2)
+
+    def arm(x, y, end_x, end_y):
+        p.save()
+        for color, width in ((ink, 9), (paper, 6)):
+            p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(x, y, end_x, end_y)
+        p.restore()
+
+    arm(14, 38, 25, 48)
     if role == "details":
         circle(30, 26, 6)
         circle(45, 26, 6)
@@ -91,13 +105,13 @@ def portrait(role: str, height: int, dpi: float, mode: str) -> QPixmap:
         p.drawLine(9, -1, 29, -1)
     elif role == "review":
         p.setPen(QPen(ink, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(56, 38, 68, 52)
+        p.drawLine(58, 40, 70, 54)
         glass = blue.lighter(180)
         glass.setAlpha(90)
         outline(glass, ink, 3)
-        circle(47, 28, 13)
+        circle(52, 33, 9)
         p.setPen(QPen(paper, 2))
-        p.drawArc(QRectF(37, 18, 20, 20), 20 * 16, 56 * 16)
+        p.drawArc(QRectF(46, 27, 12, 12), 20 * 16, 56 * 16)
     else:
         outline(gold)
         box(28, 38, 38, 18)
@@ -108,5 +122,11 @@ def portrait(role: str, height: int, dpi: float, mode: str) -> QPixmap:
         box(26, 36, 42, 5)
         box(44, 31, 6, 6)
         box(39, 29, 16, 3)
+    p.resetTransform()
+    p.scale(scale, scale)
+    left, right = {"details": (34, 60), "terms": (28, 62), "translate": (30, 52),
+                   "review": (27, 62), "deliver": (29, 63)}[role]
+    arm(21, 46, left, 49)
+    arm(56, 49, right, 44)
     p.end()
     return image
