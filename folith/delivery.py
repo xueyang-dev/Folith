@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from . import copy_through as _copy_through
 from . import translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
@@ -177,12 +178,27 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
 
 
 def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [
-        {**finding, "severity": "actionable"}
-        if isinstance(finding, dict) and is_missing_translation_finding(state, finding)
-        else finding
-        for finding in state.get("findings") or []
-    ]
+    findings: List[Dict[str, Any]] = []
+    for finding in state.get("findings") or []:
+        if not isinstance(finding, dict):
+            findings.append(finding)
+            continue
+        if is_missing_translation_finding(state, finding):
+            findings.append({**finding, "severity": "actionable"})
+            continue
+        # #883: a whole segment still identical to its source, with no target-
+        # language letters left, is not a "suggestion" even when the detector
+        # recorded it as actionable.  Promotion happens only at the delivery
+        # boundary, so the finding keeps its detection severity everywhere else.
+        if _copy_through.is_unresolved_copy_through(state, finding):
+            findings.append({
+                **finding,
+                "severity": "blocking",
+                "delivery_blocker": _copy_through.DELIVERY_BLOCKER,
+            })
+            continue
+        findings.append(finding)
+    return findings
 
 
 def unresolved_counts(state: Dict[str, Any]) -> Dict[str, int]:
@@ -405,7 +421,7 @@ def unresolved_blocking(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     while skipping SHA-256 ``finding_id`` computation for actionable rows whose
     ``(type, segment_index)`` and legacy ID cannot collide with any blocking row.
     """
-    raw = state.get("findings") or []
+    raw = _delivery_findings(state)
     if not raw:
         return []
     candidates: List[tuple[bool, Dict[str, Any]]] = []
@@ -866,7 +882,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                              model: str, target_lang: str, glossary_text: str,
                              style_rules: str, glossary: List[Dict[str, Any]],
                              section_profile: Any,
-                             context_packet: Optional[Dict[str, Any]] = None
+                             context_packet: Optional[Dict[str, Any]] = None,
+                             document_profile: Optional[Dict[str, Any]] = None,
                              ) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
 
@@ -891,7 +908,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
     target = core.clean_xml_chars(target).replace("\n", " ")
     findings = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links)
+        source_links=source_links, document_profile=document_profile)
     fixable = [item for item in findings
                if item.get("severity") in ("blocking", "actionable")]
     if fixable:
@@ -903,7 +920,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
             target = core.clean_xml_chars(repaired[0]).replace("\n", " ")
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links)
+        source_links=source_links, document_profile=document_profile)
     return {
         "candidate_target": target,
         "checks": {
@@ -992,7 +1009,8 @@ def retranslate_segments(
             result = _generate_candidate_text(
                 request, provider, api_key, model, target_lang,
                 scoped_glossary_text, style_rules, glossary, section_profile,
-                context_packet=context_packet)
+                context_packet=context_packet,
+                document_profile=state.get("document_profile"))
             if not str(result["candidate_target"] or "").strip():
                 raise ValueError("模型没有返回译文")
             drafts.append({

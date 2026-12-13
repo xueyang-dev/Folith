@@ -235,7 +235,11 @@ _FICTION_GENRE_MARKERS = (
 )
 _NONFICTION_GENRE_MARKERS = (
     "学术", "论文", "专著", "教材", "研究", "评论", "综述",
+    "理论", "写作", "报道", "新闻",
     "academic", "thesis", "paper", "monograph", "textbook", "review",
+    # "novel studies" / "fiction writing" / "drama criticism" are nonfiction
+    # *about* literature, not fiction themselves (#849).
+    "studies", "criticism", "theory", "writing", "reportage", "journalism", "news",
 )
 
 #: 任务状态里记录自动切换的键：{"from": 原规则, "to": 文学规则}。

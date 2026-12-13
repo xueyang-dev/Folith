@@ -62,7 +62,7 @@ def test_translate_stage_serial_execution(tmp_path: Path, monkeypatch):
 
     def mock_llm(provider, api_key, model, system_prompt, user_prompt, **kwargs):
         lines = [line.strip() for line in user_prompt.splitlines() if line.strip() and line[0].isdigit()]
-        results = [f"T: {line.split('. ', 1)[1]}" for line in lines]
+        results = [f"译：{line.split('. ', 1)[1]}" for line in lines]
         return json.dumps(results)
 
     monkeypatch.setattr(core, "call_llm", mock_llm)
@@ -77,7 +77,7 @@ def test_translate_stage_serial_execution(tmp_path: Path, monkeypatch):
     assert len(result["pairs"]) == 6
     for i, pair in enumerate(result["pairs"]):
         assert pair["source"] == paragraphs[i]
-        assert pair["target"] == f"T: {paragraphs[i]}"
+        assert pair["target"] == f"译：{paragraphs[i]}"
 
 
 def test_paragraph_segmentation_mode_preserves_full_paragraphs(tmp_path: Path, monkeypatch):

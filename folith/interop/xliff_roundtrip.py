@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import lxml.etree as LET
 
 from folith.interop import mqxliff as _mq
+from folith import segment_locks as _segment_locks
 from folith.interop import sdlxliff as _sdl
 
 CONTRACT_VERSION = "xliff-v1"
@@ -1389,6 +1390,11 @@ def _resolve_state_units(source_bytes: bytes,
         if str(pair.get("source") or "").replace("\n", " ") != unit.source.replace("\n", " "):
             raise XliffRoundtripError(f"单元 '{unit.instance_id}' 的源文已变化，无法安全写回。")
         unit.target = str(pair.get("target") or "")
+        if _segment_locks.writable_after_unlock(pair):
+            # The user lifted an imported lock in this task.  Write the new
+            # target, but never rewrite the file's own lock attribute.
+            unit.state["original_locked"] = True
+            unit.state["translate_no"] = False
         confirmed = bool(pair.get("reviewed") or pair.get("human_accepted"))
         # 2.0 的 reviewed/final 在改译后可以被人工重新确认；不能再要求
         # “文件原本未审”，否则重新确认会被 _revoke_reviewed 覆盖回 translated。
@@ -1493,6 +1499,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
     untouched = 0
     locked_units = 0
     promoted = 0
+    modified_original_locked = 0
     for unit in units:
         node = nodes[unit.instance_id]
         if unit.locked:
@@ -1509,6 +1516,8 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
             _write_unit_target(node, unit, ns, manifest,
                                target_mrks=target_mrks)
             modified += 1
+            if unit.state.get("original_locked"):
+                modified_original_locked += 1
         orig_reviewed = bool(unit.state.get("file_reviewed", unit.reviewed))
         confirm = bool(unit.state.get("promote_reviewed"))
         promote = (
@@ -1552,6 +1561,7 @@ def write_roundtrip_xliff(source_bytes: bytes, units_or_state: Any, *,
         "output_hash": hashlib.sha256(output).hexdigest(),
         "units": len(units),
         "modified_units": modified,
+        "modified_original_locked_units": modified_original_locked,
         "untouched_units": untouched,
         "locked_units": locked_units,
         "promoted_review_units": promoted,

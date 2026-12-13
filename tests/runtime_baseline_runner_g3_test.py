@@ -132,6 +132,26 @@ def test_an_operation_over_budget_fails_and_is_named():
     assert report["operations"]["scroll"]["within_budget"] is False
 
 
+def test_a_zero_scroll_is_labelled_a_clock_floor_not_a_silent_zero():
+    """W-89 scroll p95 was 0.0 on every Windows round, with samples present.
+
+    The runner now times with perf_counter; if a machine still reports all-zero
+    samples, the row must say it is the timer's lower bound instead of letting a
+    0.0 look like a measured zero-cost operation.
+    """
+    mod = _module()
+    recorder = _recorder(mod, {
+        "scroll": [0.0] * 13,
+        "select_segment": [40.0], "type_echo": [5.0],
+        "page_switch": [5.0], "open_panel": [5.0],
+    })
+    report = mod.g3_report(recorder, segments=10000)
+    scroll = report["operations"]["scroll"]
+    assert scroll["p95_ms"] == 0.0
+    assert scroll["clock_floor"] is True
+    assert "lower bound" in scroll["note"]
+
+
 def test_a_missing_operation_is_a_failure_not_a_silent_pass():
     mod = _module()
     recorder = _recorder(mod, {

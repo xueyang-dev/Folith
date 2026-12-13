@@ -77,9 +77,12 @@ def test_pdf_layout_roles_keep_caption_and_furniture_out_of_body():
 
     paragraphs = core.extract_pdf_paragraphs(pdf_bytes)
     joined = " ".join(paragraphs)
-    assert "The winds, temperature, and air pressure all play a part, and" in joined
+    assert "The winds, temperature, and" in joined
+    assert "air pressure all play a part, and" in joined
     assert "the experiment continues on the next page." in joined
-    assert "Odilon Redon" not in joined
+    # #874: a readable figure caption is content, not furniture; it enters the
+    # translation units and keeps its page provenance.
+    assert "Odilon Redon" in joined
     assert "This footnote must not enter the body" not in joined
     assert "running header" not in joined
     assert not any(re.fullmatch(r"\d{1,4}", paragraph) for paragraph in paragraphs)

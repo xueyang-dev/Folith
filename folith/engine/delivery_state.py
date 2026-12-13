@@ -259,14 +259,16 @@ def validate_translation_target(source, target, *, segment_index=None,
 
 
 def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
-                               allow_empty=False, source_links=None):
+                               allow_empty=False, source_links=None,
+                               document_profile=None):
     """Validate pairs independently of the model response parser."""
     pairs = list(pairs or [])
     target_report = _translation_target.validate_translation_pairs(pairs, allow_empty=allow_empty)
     qa_findings = _c.check_translation_batch(
         [str(pair.get("source") or "") for pair in pairs if isinstance(pair, dict)],
         [str(pair.get("target") or "") for pair in pairs if isinstance(pair, dict)],
-        glossary or [], target_lang or "简体中文", source_links=source_links)
+        glossary or [], target_lang or "简体中文", source_links=source_links,
+        document_profile=document_profile)
     if allow_empty:
         for finding in qa_findings:
             index = finding.get("segment_index")
@@ -285,20 +287,32 @@ def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
     }
 
 
-def validate_delivery_translation_state(state):
-    """Run the final, state-level translation gate before any delivery asset."""
+def validate_delivery_translation_state(state, *, pairs_report=None,
+                                        source_quality_gate=None,
+                                        entity_findings=None):
+    """Run the final, state-level translation gate before any delivery asset.
+
+    ``pairs_report`` / ``source_quality_gate`` / ``entity_findings`` are optional
+    pre-computed components used by the incremental single-segment path
+    (#821); the final delivery call passes none and still runs the full gate.
+    """
     state = state if isinstance(state, dict) else {}
     pairs = state.get("pairs") or []
-    source_quality_gate = _c._audit_source_quality_for_state(state)
+    if source_quality_gate is None:
+        source_quality_gate = _c._audit_source_quality_for_state(state)
     source_quality_findings = [
         _source_quality_finding(flag)
         for flag in source_quality_gate.get("flags") or []
         if isinstance(flag, dict) and isinstance(flag.get("segment_index"), int)
     ]
-    report = validate_translation_pairs(
-        pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-        allow_empty=True,
-        source_links=(state.get("extraction_report") or {}).get("source_links") or None)
+    if pairs_report is None:
+        report = validate_translation_pairs(
+            pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
+            allow_empty=True,
+            source_links=(state.get("extraction_report") or {}).get("source_links") or None,
+            document_profile=state.get("document_profile"))
+    else:
+        report = dict(pairs_report)
     from folith import delivery as _delivery
     for finding in source_quality_findings:
         if _delivery.is_missing_translation_finding(state, finding):
@@ -325,9 +339,10 @@ def validate_delivery_translation_state(state):
     # CX-127: the review queue resolves conflicts through accepted concept
     # decisions (e.g. "keep variants"); the delivery validation must use the
     # same decisions or an accepted variant is re-flagged as a conflict.
-    entity_findings = _entity_registry.EntityRegistry(
-        state.get("entity_registry") or []
-    ).consistency_findings(pairs, state.get("concept_decisions"))
+    if entity_findings is None:
+        entity_findings = _entity_registry.EntityRegistry(
+            state.get("entity_registry") or []
+        ).consistency_findings(pairs, state.get("concept_decisions"))
     return {
         **report,
         "issues": issues,
@@ -601,7 +616,11 @@ def reconcile_delivery_gate(job_id, *, actor="system"):
 def _record_delivery_validation_findings(state, report, *, actor="system"):
     """Persist invariant/entity/QA findings for the review queue and re-count."""
     from folith import delivery as _delivery
-    _refresh_entity_consistency(state)
+    cached_entity_findings = report.get("entity_findings")
+    _refresh_entity_consistency(
+        state,
+        findings=(cached_entity_findings
+                  if isinstance(cached_entity_findings, list) else None))
     active_source_indexes = {
         finding.get("segment_index") for finding in report.get("source_quality_findings") or []
     }
