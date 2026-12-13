@@ -204,13 +204,14 @@ def build_qss(theme: str) -> str:
         return max(0, c[token] - 2 * pad_y - 2 * border)
 
     def chip_rules() -> str:
+        # Qt 不会把超出半高的圆角自动夹到半高，过大的半径会退回直角。
         rules = []
         for tone, (bg, fg) in CHIP_TONES.items():
             rules.append(
                 f'QLabel[tone="{tone}"] {{'
                 f' background: {t[bg]}; color: {t[fg]};'
                 f' border: 1px solid {t["border-hairline"]};'
-                f' border-radius: {r["pill"]}px; padding: 2px 10px;'
+                f' border-radius: {r["sm"]}px; padding: 2px 10px;'
                 f' font-size: {f["caption"]}px; font-weight: 600; }}')
         return "\n".join(rules)
 
@@ -359,7 +360,7 @@ QFrame#deliveryMetaDivider {{ background: {t['border-hairline']}; border: none;
 /* 内容分组：扁平的一张面，只有发丝线，没有投影——参考图的文件列表就是这种分层。 */
 QFrame#deliveryGroup {{
     background: {t['bg-surface']};
-    border: 1px solid {t['border-hairline']};
+    border: 1px solid {t['border-subtle']};
     border-radius: {r['md']}px;
 }}
 QLabel#deliveryGroupTitle {{ font-size: {f['card']}px; font-weight: 600; color: {t['text-primary']}; }}
@@ -375,13 +376,13 @@ QFrame#deliveryTile[tone="technical"] {{ background: {t['bg-surface-sunken']}; }
 QFrame#frozenPill {{
     background: {t['success-soft']};
     border: 1px solid {t['border-hairline']};
-    border-radius: {r['pill']}px;
+    border-radius: {r['md']}px;
 }}
 QLabel#frozenPillText {{ font-size: {f['footnote']}px; font-weight: 600;
     color: {t['success']}; background: transparent; }}
 QLabel#formatBadge {{ font-size: {f['micro']}px; font-weight: 600;
     background: {t['bg-surface-sunken']}; color: {t['text-secondary']};
-    border: 1px solid {t['border-hairline']}; border-radius: {r['pill']}px;
+    border: 1px solid {t['border-hairline']}; border-radius: {r['sm']}px;
     padding: 1px 6px; }}
 QLabel#formatBadge[format="accent"] {{ background: {t['accent-soft']}; color: {t['accent']}; }}
 QLabel#formatBadge[format="success"] {{ background: {t['success-soft']}; color: {t['success']}; }}
@@ -430,8 +431,7 @@ QToolButton#iconButton::menu-indicator {{ image: none; width: 0px; }}
 {chip_rules()}
 
 /* ================= 面（卡片） ================= */
-/* 卡片一层（E 层次 v2）：面由 style.Surface 自己画（填充 + 投影），QSS 只负责让它透明、
-   不画描边——层级靠投影和亮度，不靠发丝线。 */
+/* 填充、内描边和投影由 Surface 统一绘制，QSS 不重复占用边距。 */
 QFrame#card, QWidget#card, QFrame#headerCard, QWidget#headerCard,
 QFrame#sectionCard, QFrame#settingsGroup, QFrame#continueCard, QFrame#surface,
 QFrame#gridCard {{
@@ -629,7 +629,7 @@ QPushButton#navItem:hover {{ background: {t['bg-hover']}; color: {t['text-primar
    QIcon.State.On 给出）。 */
 QPushButton#navItem:checked {{
     background: {glass_fill}; border-color: {glass_rim};
-    color: {t['text-primary']}; font-weight: 500;
+    color: {t['accent-active']}; font-weight: 600;
 }}
 /* 侧栏小节标题（"最近项目"）与项目条目 */
 QLabel#navSection {{ font-size: {f['body']}px; font-weight: 600; color: {t['text-muted']}; }}
@@ -642,8 +642,28 @@ QPushButton#navProject {{
 QPushButton#navProject:hover {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}
 QPushButton#navProject:checked {{
     background: {glass_fill}; border-color: {glass_rim};
-    color: {t['text-primary']}; font-weight: 600;
+    color: {t['accent-active']}; font-weight: 600;
 }}
+QPushButton#navItem:focus, QPushButton#navProject:focus {{ border-color: {t['accent']}; }}
+
+/* 项目主从导航：用一个公共底面承载全部行，侧标记跟随文字方向。 */
+QFrame#projectNavigator {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['md']}px;
+}}
+QFrame#projectDivider {{ background: {t['border-subtle']}; border: none; }}
+QFrame#projectNavigator QPushButton#navProject {{
+    background: transparent; border: 1px solid transparent; border-radius: {r['sm']}px;
+    padding: 0; min-height: 54px;
+}}
+QFrame#projectNavigator QPushButton#navProject:hover {{ background: {t['bg-surface-sunken']}; }}
+QFrame#projectNavigator QPushButton#navProject:checked,
+QFrame#projectNavigator QPushButton#navProject:pressed {{
+    background: {t['accent-soft-hover']};
+}}
+QFrame#projectNavigator QPushButton#navProject:focus {{ border-color: {t['accent']}; }}
+QFrame#currentProjectMark {{ background: {t['accent']}; border: none; border-radius: 2px; }}
+QLabel#projectRowName[currentProject="true"] {{ color: {t['accent-active']}; }}
 /* 侧栏底部（引擎状态 + 配置入口）：一条 1px 分隔 + 透明底，不再是一张浮起的小卡。
    它贴着侧栏底边，是"常驻的属性区"，不是内容卡片。 */
 QFrame#sidebarFooter {{
@@ -673,12 +693,13 @@ QLabel#engineDot[state="muted"] {{ background: {t['text-muted']}; }}
 QLabel#engineDot[state="error"] {{ background: {t['danger']}; }}
 /* 设置窗口顶部的页签（macOS 设置窗口的工具栏样式：图标在上、文字在下）。 */
 QToolButton#settingsTab {{
-    background: transparent; border: none; border-radius: {r['sm']}px;
-    padding: {sp['xs']}px {sp['sm']}px; color: {t['text-secondary']};
+    background: transparent; border: 1px solid transparent; border-radius: {r['sm']}px;
+    padding: {sp['xs'] - 1}px {sp['sm'] - 1}px; color: {t['text-secondary']};
     font-size: {f['caption']}px; min-width: 64px;
 }}
 QToolButton#settingsTab:hover {{ background: {t['bg-hover']}; }}
-QToolButton#settingsTab:checked {{ background: {t['bg-selected']}; color: {t['text-primary']}; }}
+QToolButton#settingsTab:checked {{ background: {t['accent-soft-hover']}; color: {t['accent-active']}; }}
+QToolButton#settingsTab:focus {{ border-color: {t['accent']}; }}
 QFrame#settingsToolbar {{ background: {t['bg-surface']}; border: none;
     border-bottom: 1px solid {t['border-hairline']}; }}
 /* C-35 (U-7)：设置底栏与内容同色，只用一条发丝线分隔，状态与按钮同一行。 */
@@ -752,14 +773,20 @@ QLabel#groupCaption {{ font-size: {f['label']}px; font-weight: 600; color: {t['t
 QListWidget#issueList {{ background: {t['bg-surface-sunken']}; border: none;
     border-radius: {r['md']}px; font-size: {f['caption']}px; }}
 /* 审校队列：与"检查与修复"的列表同一套沉底面板，不用输入框的描边盒子。 */
-QListWidget#reviewQueue {{ background: transparent; border: none;
-    border-radius: 0; font-size: {f['label']}px; }}
-QListWidget#reviewQueue::item {{ border-radius: 0; padding: 4px 12px; }}
-QListWidget#reviewQueue::item:selected {{ background: {t['qa-selected']};
-    color: {t['text-primary']}; }}
-/* #767：整列都套一圈粗蓝框，会让人以为"整列被选中"。焦点提示保留，但只在
-   列表本身需要键盘焦点时才用一条浅色内描边，选中行的高亮仍然是主角。 */
-QListWidget#reviewQueue:focus {{ border: 1px solid {t['qa-hover']}; }}
+QListWidget#reviewQueue {{ background: transparent; border: 1px solid transparent;
+    border-radius: {r['sm']}px; font-size: {f['label']}px; }}
+QListWidget#reviewQueue::item {{ border-radius: {r['sm']}px; padding: 4px 9px; }}
+QListWidget#reviewQueue::item:hover {{ background: {t['qa-hover']}; }}
+QListWidget#reviewQueue::item:selected {{
+    background: {t['accent-soft-hover']}; color: {t['accent-active']};
+    border: 1px solid {t['accent-border']}; border-left: 3px solid {t['accent']};
+    padding: 3px 8px 3px 6px;
+}}
+QListWidget#reviewQueue[rtl="true"]::item:selected {{
+    border-left: 1px solid {t['accent-border']}; border-right: 3px solid {t['accent']};
+    padding: 3px 6px 3px 8px;
+}}
+QListWidget#reviewQueue:focus {{ border-color: {t['qa-hover']}; }}
 /* 决策工作台：分组标题是一行轻量的分节标题，不是一排大按钮——扁平、左对齐、
    只在悬停时给极浅底色，让左栏读起来像一份队列而不是一排控件。 */
 QPushButton#reviewGroupHeader {{
@@ -769,11 +796,11 @@ QPushButton#reviewGroupHeader {{
 }}
 QPushButton#reviewGroupHeader:hover {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}
 QPushButton#reviewGroupHeader:checked {{ background: transparent; color: {t['text-primary']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"] {{ text-align: left; padding: 4px 6px; border: none;
-    border-radius: 2px; background: transparent; color: {t['text-secondary']}; }}
+QFrame#qaQueue QPushButton[qaFilter="true"] {{ text-align: left; padding: 3px 5px; border: 1px solid transparent;
+    border-radius: {r['sm']}px; background: transparent; color: {t['text-secondary']}; }}
 QFrame#qaQueue QPushButton[qaFilter="true"]:hover {{ background: {t['qa-hover']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:checked {{ background: {t['qa-selected']}; color: {t['accent']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:focus {{ border: 1px solid {t['qa-focus']}; }}
+QFrame#qaQueue QPushButton[qaFilter="true"]:checked {{ background: {t['accent-soft-hover']}; color: {t['accent-active']}; }}
+QFrame#qaQueue QPushButton[qaFilter="true"]:focus {{ border-color: {t['qa-focus']}; }}
 QLabel#attentionHeading {{ font-size: {f['label']}px; font-weight: 700; color: {t['warning']}; }}
 /* 底栏字数：本身可点（打开字数浮窗）。 */
 QLabel#wordTotal {{ color: {t['text-secondary']}; font-size: {f['caption']}px; background: transparent; }}
@@ -794,7 +821,8 @@ QToolButton#roundButton[check="warning"] {{ border-color: {t['warning']}; backgr
 QToolButton#roundButton[check="danger"] {{ border-color: {t['danger']}; background: {t['danger-soft']}; }}
 QLabel#countBadge {{
     background: {t['danger']}; color: {t['text-on-status']}; border-radius: 7px;
-    min-width: 14px; max-height: 14px; padding: 0 3px; font-size: {f['micro']}px; font-weight: 600;
+    min-width: 8px; min-height: 14px; max-height: 14px; padding: 0 3px;
+    font-size: {f['micro']}px; font-weight: 600;
 }}
 QToolButton#roundButton[check="warning"] QLabel#countBadge {{ background: {t['warning']}; }}
 
@@ -1113,7 +1141,6 @@ QLabel#presetDesc {{ font-size: {f['caption']}px; color: {t['text-secondary']}; 
 /* 译前准备：macOS「系统设置」式的分组列表。分组是一块圆角面，行之间是从标题起的
    缩进发丝线（不穿过左侧图标块）；分组上方是一行小标题。 */
 QFrame#settingsGroup QWidget#groupRow, QFrame#settingsGroup QLabel {{ background: transparent; }}
-QFrame#rowRule {{ background: {t['border-divider']}; border: none; }}
 QLabel#rowTitle {{ font-size: {f['body']}px; color: {t['text-primary']}; }}
 QLabel#rowValue {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
 QComboBox#primaryCombo {{ font-size: {f['card']}px; padding-left: 12px; }}
@@ -1194,19 +1221,18 @@ QTextBrowser#reviewDetail {{
     font-size: {f['reading']}px;
     color: {t['text-primary']};
 }}
-/* Scoped workspace materials; the rest of Folith retains its existing surfaces. */
-QFrame#qaToolbar {{ background: {t['qa-toolbar']}; border-bottom: 1px solid {t['qa-border']}; }}
+/* 审校：独立区域各自闭合。标题与操作区的分隔线跟随内容缩进，不覆盖外框。 */
+QFrame#qaToolbar, QFrame#qaQueue, QFrame#qaWorkspace, QFrame#qaEvidence {{
+    background: {t['qa-workspace']}; border: 1px solid {t['qa-border']};
+    border-radius: {r['md']}px;
+}}
 QFrame#qaToolbar QLabel#statLabel {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
 QFrame#qaToolbar QLabel#statValue {{ font-size: {f['body']}px; font-weight: 600; }}
-QFrame#qaQueue {{ background: {t['qa-queue']}; border: none; }}
-QFrame#qaWorkspace {{ background: {t['qa-workspace']};
-    border-left: 1px solid {t['qa-border']}; border-right: 1px solid {t['qa-border']}; }}
 QWidget#qaReviewContent {{ background: {t['qa-workspace']}; }}
-QFrame#qaEvidence {{ background: {t['qa-inspector']}; border: none; }}
 QFrame#qaPanelHeader {{ background: transparent; border-bottom: 1px solid {t['qa-border']}; }}
-QFrame#qaActionBar {{ background: {t['qa-toolbar']}; border-top: 1px solid {t['qa-border']}; }}
+QFrame#qaActionBar {{ background: transparent; border-top: 1px solid {t['qa-border']}; }}
 QTextBrowser#reviewEvidence {{ background: transparent; border: none;
-    padding: 8px 12px; color: {t['text-primary']}; font-size: {f['body']}px; }}
+    padding: 4px 0; color: {t['text-primary']}; font-size: {f['body']}px; }}
 QComboBox {{
     background: {t['bg-surface']};
     color: {t['text-primary']};
@@ -1277,10 +1303,10 @@ QGroupBox::title {{ subcontrol-origin: margin; left: {sp['sm']}px; padding: 0 {s
 /* ================= 列表 / 表格 ================= */
 QListWidget, QTableWidget, QTreeWidget, QTableView#segmentGrid {{
     background: {t['bg-surface']};
-    border: 1px solid {t['border-hairline']};
+    border: 1px solid {t['border-subtle']};
     border-radius: {r['md']}px;
     outline: none;
-    gridline-color: {t['border-hairline']};
+    gridline-color: {t['border-subtle']};
     alternate-background-color: {t['bg-surface-subtle']};
 }}
 QListWidget::item {{ padding: {sp['xs']}px {sp['sm']}px; border-radius: {r['sm']}px; }}
@@ -1301,7 +1327,9 @@ QHeaderView::section {{
     font-weight: 700;
     font-size: {f['label']}px;
 }}
-QTableCornerButton::section {{ background: {t['bg-surface-subtle']}; border: none; }}
+/* 圆角由表格外框绘制，横向表头只保留底部分隔线。 */
+QTableWidget QHeaderView::section:horizontal {{ background: transparent; }}
+QTableCornerButton::section {{ background: transparent; border: none; }}
 /* 文档结构（#187）：树只表达层级，不再套一层盒子；不可跳转的节点弱化成说明文字。 */
 QTreeWidget#outlineTree {{
     background: transparent;
@@ -1313,10 +1341,13 @@ QTreeWidget#outlineTree::item {{
     border-radius: {r['sm']}px;
     color: {t['text-secondary']};
 }}
-QTreeWidget#outlineTree::item:hover {{ color: {t['text-primary']}; }}
-QTreeWidget#outlineTree::item:selected {{
-    background: {t['bg-selected']};
-    color: {t['text-primary']};
+QTreeWidget#outlineTree::item:hover, QListWidget#sourceOutlineList::item:hover,
+QListWidget#ruleList::item:hover, QListWidget#issueList::item:hover {{
+    background: {t['bg-hover']}; color: {t['text-primary']};
+}}
+QTreeWidget#outlineTree::item:selected, QListWidget#sourceOutlineList::item:selected,
+QListWidget#ruleList::item:selected, QListWidget#issueList::item:selected {{
+    background: {t['accent-soft-hover']}; color: {t['accent-active']};
 }}
 /* 列表脚注（选中操作 + 选中摘要）：与表格**同一条底边**，只隔一条 1px 发丝线，
    不再是一个浮在 16px 空白里的独立行。 */
@@ -1330,13 +1361,13 @@ QFrame#listFooter QLabel {{ background: transparent; }}
 QProgressBar {{
     background: {t['bg-surface-sunken']};
     border: none;
-    border-radius: {r['pill']}px;
+    border-radius: 2px;
     height: 6px;
     text-align: center;
     color: {t['text-secondary']};
     font-size: {f['micro']}px;
 }}
-QProgressBar::chunk {{ background: {t['accent']}; border-radius: {r['pill']}px; }}
+QProgressBar::chunk {{ background: {t['accent']}; border-radius: 2px; }}
 QSplitter::handle {{ background: {t['border-hairline']}; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
 QSplitter::handle:vertical {{ height: 1px; }}
@@ -1370,7 +1401,7 @@ QStatusBar QLabel#statusPath {{ color: {t['text-muted']}; font-size: {f['micro']
 /* 细一点（试用反馈 H5：常显的粗滚动条把列表框成"页面里又一层"）：手柄 5px。 */
 QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px; }}
 QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 2px; }}
-QScrollBar::handle {{ background: {t['border-strong']}; border-radius: {r['pill']}px; min-height: 28px; min-width: 28px; }}
+QScrollBar::handle {{ background: {t['border-strong']}; border-radius: 2px; min-height: 28px; min-width: 28px; }}
 QScrollBar::handle:hover {{ background: {t['text-muted']}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
@@ -1459,7 +1490,7 @@ QFrame#sectionHeader {{
 }}
 QFrame#sectionCard QWidget#pageCanvas {{ background: transparent; }}
 QFrame#plainSection, QFrame#plainSection QFrame#sectionHeader {{ background: transparent; border: none; }}
-QFrame#plainSection QTableWidget, QFrame#plainSection QTableView#segmentGrid {{ background: {t['bg-surface']}; border: none; border-radius: {r['md']}px; }}
+QFrame#plainSection QTableWidget, QFrame#plainSection QTableView#segmentGrid {{ background: {t['bg-surface']}; border: 1px solid {t['border-subtle']}; border-radius: {r['md']}px; }}
 QFrame#sectionCard QTableWidget, QFrame#sectionCard QTableView#segmentGrid {{
     border: none; border-radius: 0; background: transparent;
 }}
@@ -1907,7 +1938,7 @@ def paint_selection_ring(painter: QPainter, rect: QRectF, radius: float) -> None
 
 
 class Surface(QFrame):
-    """E 层次 v2 的"卡片"一层：最亮的面，**没有描边**，层级只靠自己画的投影。
+    """内容面板用内侧细线区分相邻底色。悬浮层额外绘制投影。
 
     QSS 没有 box-shadow，``QGraphicsDropShadowEffect`` 又只有一层且会让文字失去
     次像素抗锯齿，所以面自己画。**纸面就是控件自己的矩形**（2026-11-04 审查 F14：
@@ -1970,7 +2001,9 @@ class Surface(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = self.paper_rect()
         if self._elevation != "flat":
-            paint_paper_shadow(painter, rect, self.RADIUS, self._elevation, strength=1.0 - self._lift)
+            strength = 0.5 if self._elevation == "raised" else 1.0
+            paint_paper_shadow(painter, rect, self.RADIUS, self._elevation,
+                               strength=strength * (1.0 - self._lift))
             if self._lift:
                 paint_paper_shadow(painter, rect, self.RADIUS, "floating", strength=self._lift)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -1978,6 +2011,12 @@ class Surface(QFrame):
         if self._fill != "none":          # "none"：内容直接放在页面上，不画面
             painter.setBrush(theme_module.qcolor(tokens.get(self._fill, tokens["bg-surface"])))
             painter.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+            # 只勾勒中性内容面。透明容器、选中色和警告底色保留自己的语义。
+            if self._fill in ("bg-surface", "bg-surface-subtle") and not self._selected:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(theme_module.qcolor(tokens["border-subtle"]), 1.0))
+                painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                                        self.RADIUS - 0.5, self.RADIUS - 0.5)
         if self._selected:
             paint_selection_ring(painter, rect, self.RADIUS)
         painter.end()
@@ -1985,7 +2024,7 @@ class Surface(QFrame):
 
 
 class Card(Surface):
-    """内容卡片：最亮的面 + 投影，没有发丝线（层级靠"面"，不靠边框堆叠）。
+    """内容卡片：沿用共享面板的细边线与圆角。
 
     ``raised=True`` 是旧的"抬起卡"（页头卡），现在与普通卡同一档投影——全界面只有
     "卡片"这一种静止层级。
@@ -2410,6 +2449,21 @@ class SegmentedControl(QFrame):
         return self._buttons.get(value)
 
 
+class PreferredElideLabel(ElideLabel):
+    """有空间时紧贴全文宽度，空间不足时允许省略。"""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(1)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        # 首次布局或窄窗里已经省略过的文本不能决定下一次布局的宽度。
+        hint = super().sizeHint()
+        hint.setWidth(self.fontMetrics().horizontalAdvance(self.fullText()) + 2)
+        return hint
+
+
 class StatStrip(QFrame):
     """内联指标条：一行里若干「标签 + 数值」，用 1px 发丝线分隔。
 
@@ -2445,7 +2499,7 @@ class StatStrip(QFrame):
             # 指标名可省略：长语言（西语/俄语）里四个指标横排能把审校页的最小
             # 宽度撑到 1000+，窗口因此拒绝缩到窄窗（S3-04）。数值永远完整，
             # 名称放不下时省略、完整文字进悬停提示。
-            name = ElideLabel(label)
+            name = PreferredElideLabel(label)
             name.setObjectName("statLabel")
             # #523：ElideLabel 的 sizePolicy 是 Ignored（最小宽 0），加上 row 末尾的
             # stretch，四个标签会被挤成 0 宽、名字全没了。给名称一个最小宽度，
@@ -2870,7 +2924,7 @@ def icons_pixmap(name: str, size: int = 16, token: str = "text-secondary"):
     return icons.pixmap(name, size, token)
 
 
-def fit_button(button, *, max_width: int = 200) -> None:
+def fit_button(button, *, max_width: int = 200, mode=Qt.TextElideMode.ElideRight) -> None:
     """按钮文字过长时省略显示，并把完整文字放进悬停提示。
 
     英文/俄文/阿拉伯文的界面文案普遍比中文长（1.5–2 倍）。248px 的侧栏会把
@@ -2888,7 +2942,7 @@ def fit_button(button, *, max_width: int = 200) -> None:
     available = max(60, max_width)
     button.setToolTip(text)
     if metrics.horizontalAdvance(text) > available:
-        button.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, available))
+        button.setText(metrics.elidedText(text, mode, available))
 
 
 def icon_button(name: str, tooltip: str = "", *, size: int = 16,
