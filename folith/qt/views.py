@@ -7286,8 +7286,7 @@ class WorkbenchView(QWidget):
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
-        row = self._rows_by_index.get(self._current_index)
-        if self._dirty or (row is not None and row.has_draft):
+        if self.has_uncommitted_editor_change():
             self.save_and_next()
         else:
             self._step(1)
@@ -7395,7 +7394,8 @@ class WorkbenchView(QWidget):
         if not self._loaded_uid:
             return False
         row = self._rows_by_uid.get(self._loaded_uid)
-        return bool(row and row.has_draft)
+        # 自动保存已经清掉 _dirty，行快照却可能还没有草稿标记。
+        return bool(row and (row.has_draft or self.draft_text() not in (self._loaded_text, row.target)))
 
     def selected_indexes(self) -> list[int]:
         """Segment indexes currently selected in the grid, in grid order."""
