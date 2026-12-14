@@ -282,7 +282,7 @@ class SeatOverlay(QAbstractButton):
         p.drawPixmap(QPointF(mid - pw / 2.0, sprite_top), pix)
         p.end()
 
-    def paint_pill_and_badge(self, p: QPainter, offset: QPointF) -> None:
+    def paint_pill_and_badge(self, p: QPainter, offset: QPointF, stage_w: int) -> None:
         """Draw crisp floating status pill & badge on top of desks and sprites."""
         mode = style.current_theme()
         tokens = theme.tokens(mode)
@@ -291,16 +291,18 @@ class SeatOverlay(QAbstractButton):
             return theme.qcolor(tokens[key])
 
         p.save()
-        p.translate(offset)
         p.setFont(self.font())
         w = self.width()
-        mid = w / 2.0
+        center_x = offset.x() + w / 2.0
         selected = self.isChecked()
         pill_h = 22.0
         fm = self.fontMetrics()
         label_text = self.state.pill or self.state.title
-        pill_w = min(float(w - 4), float(fm.horizontalAdvance(label_text) + 24))
-        pill_rect = QRectF(mid - pill_w / 2.0, 2.0, pill_w, pill_h)
+        max_pill_w = max(48.0, min(180.0, float(stage_w - 8)))
+        pill_w = min(max_pill_w, float(fm.horizontalAdvance(label_text) + 22))
+        px = max(4.0, min(float(stage_w) - pill_w - 4.0, center_x - pill_w / 2.0))
+        py = max(4.0, offset.y() + 2.0)
+        pill_rect = QRectF(px, py, pill_w, pill_h)
         bg = color("bg-surface")
         bg.setAlpha(240 if mode == "light" else 232)
         p.setBrush(bg)
@@ -325,11 +327,10 @@ class SeatOverlay(QAbstractButton):
             bf.setWeight(QFont.Weight.Bold)
             p.setFont(bf)
             bfm = p.fontMetrics()
-            bw = bfm.horizontalAdvance(self.state.badge) + 12.0
+            bw = max(18.0, bfm.horizontalAdvance(self.state.badge) + 10.0)
             bh = 18.0
-            pw = self._sprite_h * 1.15
-            bx = min(float(w) - bw - 2.0, mid + pw * 0.22)
-            by = pill_h + 8.0
+            bx = max(4.0, min(float(stage_w) - bw - 4.0, center_x + self._sprite_h * 0.24))
+            by = py + pill_h + 4.0
             brect = QRectF(bx, by, bw, bh)
             b_tone = theme.STATUS_TONES.get(self.state.badge_tone, "warning")
             p.setPen(Qt.PenStyle.NoPen)
@@ -404,7 +405,7 @@ class _ForegroundLayer(QWidget):
         for sid in self.stage._seat_order:
             seat = self.stage._seats.get(sid)
             if seat is not None and not seat.isHidden():
-                seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()))
+                seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()), self.width())
 
         # Foreground label above Chief Editor's Desk tray
         p.setFont(zf)
@@ -783,10 +784,12 @@ class StudioStage(QWidget):
             rh = w / aspect
             y_off = max(h - rh, -0.22 * rh)
             return QRectF(0.0, y_off, rw, rh)
-        # Taller than 16:9: expand width slightly, centered horizontally.
-        rh = h
-        rw = h * aspect
-        return QRectF((w - rw) / 2.0, 0.0, rw, rh)
+        # Narrow / tall stage (e.g. 1024x900): cap horizontal zoom so the active desk span
+        # rx in [0.09, 0.91] always stays inside the viewport with zero seat pile-up.
+        max_rw = w / 0.82
+        rw = min(h * aspect, max_rw)
+        rh = rw / aspect
+        return QRectF((w - rw) / 2.0, (h - rh) / 2.0, rw, rh)
 
     def _to_stage(self, rx: float, ry: float) -> QPointF:
         room = self._room_rect()
@@ -817,12 +820,12 @@ class StudioStage(QWidget):
             seat = self._seats.get(seat_id)
             if seat is None or seat.isHidden():
                 return
-            sprite_h = max(48, round(room.height() * h_frac))
+            sprite_h = max(44, round(room.height() * h_frac))
             seat.set_sprite_height(sprite_h)
-            fm = seat.fontMetrics()
-            pill_w = fm.horizontalAdvance(seat.state.pill or seat.state.title) + 30
-            box_w = max(round(sprite_h * 1.45), pill_w + 10)
-            box_h = sprite_h + 34
+            # Keep the clickable hitbox tight to the mascot silhouette so adjacent seats
+            # never steal each other's center-point clicks (pills paint in _ForegroundLayer).
+            box_w = max(44, round(sprite_h * 0.94))
+            box_h = sprite_h + 28
             pt = self._to_stage(rx, ry)
             x = max(4, min(self.width() - box_w - 4, round(pt.x() - box_w / 2.0)))
             y = max(4, min(self.height() - box_h - 4, round(pt.y() - box_h + 6)))
@@ -855,14 +858,15 @@ class StudioStage(QWidget):
         for _ry, seat in sorted(placed, key=lambda item: item[0]):
             seat.raise_()
 
-        # Foreground Chief Editor's Desk manuscript dossier tray
+        # Foreground Chief Editor's Desk manuscript dossier tray — anchored to the wooden desk!
         cx, cy = table["chief_desk"]
         center = self._to_stage(cx, cy)
         tray_w = max(276, min(370, self.width() - 32))
         self.chief_tray.setFixedWidth(tray_w)
         tx = max(12, min(self.width() - tray_w - 12, round(center.x() - tray_w / 2.0)))
-        ty = max(self.height() - self.chief_tray.height() - 12, round(center.y() - self.chief_tray.height() / 2.0))
-        ty = min(self.height() - self.chief_tray.height() - 10, ty)
+        desk_bottom = min(self.height() - 10, round(room.bottom()) - 8)
+        ty = min(desk_bottom - self.chief_tray.height(), round(center.y() - self.chief_tray.height() / 2.0))
+        ty = max(12, ty)
         self.chief_tray.setGeometry(tx, ty, tray_w, self.chief_tray.height())
 
         self._fg_layer.setGeometry(self.rect())

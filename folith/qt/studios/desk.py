@@ -202,6 +202,16 @@ class StudioDesk(QWidget):
         self.arrange()
         self._refresh_panorama()
 
+    def leave_panorama(self) -> None:
+        """Exit the panoramic view into the CAT Workbench when an explicit navigation occurs."""
+        if not self.in_panorama():
+            return
+        self._panorama = False
+        self._initial = False
+        self.arrange()
+        self.sync_selection()
+        self.bench._layout_translation_columns()
+
     def enter_workbench(self, page: str | None = None, segment_index: int | None = None) -> None:
         """Open the delivered manuscript into the full shared Folith CAT Workbench."""
         if not self.enabled:
