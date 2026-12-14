@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QGraphicsEffect
 from . import platform_motion
 
 DURATION = {"select": 140, "local": 180, "panel": 240, "view": 300,
-            "body": 250, "source": 280, "progress": 250, "popover": 200, "popover-close": 150, "save": 400}
+            "body": 250, "source": 280, "progress": 250, "popover": 200, "popover-close": 150,
+            "save": 400, "studio-action": 720}
 EASING = {"select": QEasingCurve.Type.OutCubic,
           "local": QEasingCurve.Type.OutCubic,
           "panel": QEasingCurve.Type.InOutCubic,
@@ -29,7 +30,8 @@ EASING = {"select": QEasingCurve.Type.OutCubic,
           "progress": QEasingCurve.Type.OutCubic,
           "popover": QEasingCurve.Type.OutCubic,
           "popover-close": QEasingCurve.Type.OutCubic,
-          "save": QEasingCurve.Type.OutCubic}
+          "save": QEasingCurve.Type.OutCubic,
+          "studio-action": QEasingCurve.Type.Linear}
 
 #: Re-read the system setting at most this often (it can change while running).
 _SYSTEM_TTL_S = 5.0
