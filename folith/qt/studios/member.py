@@ -27,6 +27,7 @@ class Member(QAbstractButton):
         font.setWeight(QFont.Weight.Medium)
         self.setFont(font)
         self.toggled.connect(self._select)
+        self.clicked.connect(self.play_action)
 
     def nextCheckState(self):  # noqa: N802
         # Selection follows the actual page, including a vetoed draft save.
@@ -56,8 +57,11 @@ class Member(QAbstractButton):
         self._glow = value
         self.update()
 
+    _ACTION_STEPS = (1, 2, 2, 3, 0)
+
     def _set_action(self, value):
-        frame = min(3, int(value))
+        index = min(len(self._ACTION_STEPS) - 1, max(0, int(value * len(self._ACTION_STEPS))))
+        frame = self._ACTION_STEPS[index]
         if frame != self._frame:
             self._frame = frame
             self.update()
@@ -68,9 +72,9 @@ class Member(QAbstractButton):
             self.update()
 
     def play_action(self):
-        """Play one interruptible 4-frame signature action and return to idle frame 0."""
-        self._motion.animate("action", 1.0, 4.0, self._set_action,
-                             kind="save", finished=self._finish_action)
+        """Play one interruptible 4-frame signature action and settle cleanly on idle frame 0."""
+        self._motion.animate("action", 0.0, 1.0, self._set_action,
+                             kind="studio-action", finished=self._finish_action)
 
     def present(self, status, *, tone="idle", fraction=0.0):
         text = i18n.tr(self.template, status=status)
