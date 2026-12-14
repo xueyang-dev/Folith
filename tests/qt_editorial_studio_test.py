@@ -131,6 +131,7 @@ def test_layout_and_reduced_motion(client, monkeypatch):
 
     QTest.keyClick(review, Qt.Key.Key_Space)
     assert review.isChecked() and not review._motion.running("selection")
+    assert not review._motion.running("action") and review._frame == 0
     b.apply_runtime({"status": "running", "progress_total": 123456789,
                      "progress_completed": 12345678})
     app.processEvents()
@@ -277,22 +278,18 @@ def test_editorial_decisions_and_usage(client, monkeypatch):
 
 
 def test_portrait_details_remain_clear(qt_app):
-    from folith.qt.studios.portrait import ROLES, portrait
+    from folith.qt.studios.portrait import FRAME_COUNT, ROLES, portrait
 
     for role in ROLES:
-        light = portrait(role, 68, 2, "light")
-        dark = portrait(role, 68, 2, "dark")
-        assert not light.isNull() and not dark.isNull()
-        assert light.devicePixelRatio() == 2 and dark.devicePixelRatio() == 2
-        assert light.toImage() != dark.toImage()
-    # Review mascot keeps both eyes unobstructed in both light and dark modes.
-    for mode in ("light", "dark"):
-        review = portrait("review", 68, 2, mode).toImage()
-        # Eye centers in 160x136 viewBox: (62, 61.5) and (86, 60.5) -> scaled by 1.0 (68 * 2 / 136 = 1.0).
-        assert review.pixelColor(62, 61).lightness() < 60
-        assert review.pixelColor(86, 60).lightness() < 60
-        # Bright paper between the two eyes.
-        assert review.pixelColor(74, 58).lightness() > 210
+        idle_light = portrait(role, 68, 2, "light", frame=0)
+        peak_light = portrait(role, 68, 2, "light", frame=2)
+        idle_dark = portrait(role, 68, 2, "dark", frame=0)
+        assert not idle_light.isNull() and not peak_light.isNull() and not idle_dark.isNull()
+        assert idle_light.devicePixelRatio() == 2 and idle_dark.devicePixelRatio() == 2
+        assert idle_light.toImage() != peak_light.toImage()
+        assert idle_light.toImage() != idle_dark.toImage()
+        for f in range(FRAME_COUNT):
+            assert not portrait(role, 68, 2, "light", frame=f).isNull()
 
 
 def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):

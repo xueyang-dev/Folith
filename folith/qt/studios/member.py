@@ -15,6 +15,8 @@ class Member(QAbstractButton):
         self.tone = "idle"
         self.fraction = 0.0
         self._glow = 0.0
+        self._frame = 0
+        self._initialized = False
         self._motion = motion.Motion(self)
         self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -47,19 +49,41 @@ class Member(QAbstractButton):
     def _select(self, checked):
         self._motion.animate("selection", self._glow, float(checked),
                              self._set_glow, kind="select")
+        if checked:
+            self.play_action()
 
     def _set_glow(self, value):
         self._glow = value
         self.update()
 
+    def _set_action(self, value):
+        frame = min(3, int(value))
+        if frame != self._frame:
+            self._frame = frame
+            self.update()
+
+    def _finish_action(self):
+        if self._frame != 0:
+            self._frame = 0
+            self.update()
+
+    def play_action(self):
+        """Play one interruptible 4-frame signature action and return to idle frame 0."""
+        self._motion.animate("action", 1.0, 4.0, self._set_action,
+                             kind="save", finished=self._finish_action)
+
     def present(self, status, *, tone="idle", fraction=0.0):
         text = i18n.tr(self.template, status=status)
         if (text, tone, fraction) == (self.text(), self.tone, self.fraction):
             return
+        real_update = self._initialized and status not in ("—", "")
         self.tone, self.fraction = tone, fraction
         self.setText(text)
         self.setAccessibleName(text)
         self.setToolTip(text)
+        self._initialized = True
+        if real_update and self.isVisible():
+            self.play_action()
         self.update()
 
     def enterEvent(self, event):  # noqa: N802
@@ -95,7 +119,7 @@ class Member(QAbstractButton):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(shadow)
         p.drawEllipse(QPointF(mid, h - 43), size * .52, 3)
-        pixmap = portrait(self.role, size, self.devicePixelRatioF(), mode)
+        pixmap = portrait(self.role, size, self.devicePixelRatioF(), mode, self._frame)
         p.drawPixmap(QPointF(mid - pixmap.deviceIndependentSize().width() / 2,
                              6 if self.isDown() else 4), pixmap)
         width = min(w - 12, self.fontMetrics().horizontalAdvance(self.text()) + 36)
