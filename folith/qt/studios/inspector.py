@@ -148,6 +148,8 @@ class LiveInspector(style.Surface):
             self.locate_btn.setText(i18n.tr("处理术语"))
         elif state.role == "deliver":
             self.locate_btn.setText(i18n.tr("查看交付"))
+        elif state.role == "translate":
+            self.locate_btn.setText(i18n.tr("查看译文"))
         else:
             self.locate_btn.setText(i18n.tr("打开完整工作台"))
         self.sync_footer()

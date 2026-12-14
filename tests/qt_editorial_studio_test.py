@@ -348,11 +348,18 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     assert studio.panorama_host.isVisible() and b.tabs.isHidden()
     assert studio.back_to_office.isHidden()
 
+    # Production runtime puts in_flight under stage_progress; with 1 in-flight batch out of 4,
+    # ONLY translator-0 should be working and translators 1..3 must stay idle.
     b.apply_runtime({
         "status": "running",
-        "in_flight": [1, 2, 3, 4],
+        "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 2, "total": 6, "in_flight": [3]},
+        "active_connection": {
+            "label": "ProviderA · ModelA",
+            "reviewer_label": "ProviderB · ModelB",
+        },
         "progress_total": 12,
-        "progress_completed": 8,
+        "progress_completed": 6,
     })
     app.processEvents()
 
@@ -367,9 +374,29 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     ]
     assert len(visible_translators) == 4
     assert len(visible_reviewers) == 2
-    assert "4 路并行" in stage._zone_labels["translate"]
+    assert stage._seats["translate-0"].state.activity == "working"
+    assert "#3" in stage._seats["translate-0"].state.pill
+    assert all(stage._seats[sid].state.activity == "idle"
+               for sid in ("translate-1", "translate-2", "translate-3"))
+    assert stage._seats["translate-0"].state.segment_index is None
+    assert "1/4 路在途" in stage._zone_labels["translate"]
     assert "2 路并行" in stage._zone_labels["review"]
-    assert any(stage._seats[sid].state.activity == "working" for sid in visible_translators)
+
+    # Real per-role active_connection (never settings dialog bench.config).
+    assert stage._seats["translate-0"].state.connection == "ProviderA · ModelA"
+    assert stage._seats["review-0"].state.connection == "ProviderB · ModelB"
+
+    # When 4 real batches are in flight, all 4 translators become active.
+    b.apply_runtime({
+        "status": "running",
+        "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 2, "total": 6, "in_flight": [1, 2, 3, 4]},
+        "progress_total": 12,
+        "progress_completed": 8,
+    })
+    app.processEvents()
+    assert all(stage._seats[sid].state.activity == "working" for sid in visible_translators)
+    assert "4/4 路在途" in stage._zone_labels["translate"]
 
     # Clicking any seated mascot updates LiveInspector with 0 model requests.
     stage._seats["translate-2"].click()
@@ -397,11 +424,20 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
                    b.retranslateRequested, b.deliverRequested):
         signal.connect(lambda *args: commands.append(args))
 
-    # Simulate delivery becoming ready: reduced motion snaps Delivery mascot to Chief's Desk.
+    # P1 #1: can_deliver=True WITHOUT snapshot.current MUST NOT claim delivered or run handoff!
+    b._delivery_preview = {"can_deliver": True, "snapshot": {"current": False}}
+    studio._refresh_panorama()
+    assert stage._deliver_progress == 0.0
+    assert stage.chief_tray.delivered is False
+    assert "可冻结" in stage._seats["deliver"].state.pill
+    assert "已递交" not in stage.chief_tray.subtitle
+
+    # Only snapshot.current=True proves a frozen delivery artifact exists and triggers handoff.
     b._delivery_preview = {"can_deliver": True, "snapshot": {"current": True}}
     studio._refresh_panorama()
     assert stage._deliver_progress == 1.0
     assert stage.chief_tray.delivered is True
+    assert "已送达" in stage._seats["deliver"].state.pill
 
     # Clicking foreground Chief's Desk manuscript dossier opens the full shared CAT Workbench.
     stage.chief_tray.click()
@@ -426,29 +462,100 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     assert not commands
 
 
-def test_living_studio_responsive_themes_and_rtl(client):
-    b = _open(client, batch_plan={"concurrency": 4})
+def test_living_studio_external_navigation_exits_panorama(client):
+    b = _open(client)
     studio = b.studio
+    assert studio.in_panorama()
+
+    # P1 #2a: Project Library / review jump via show_segment_for_edit exits panorama.
+    b.show_segment_for_edit(5)
+    assert not studio.in_panorama()
+    assert b.tabs.isVisible() and b.current_index() == 5 and studio.back_to_office.isVisible()
+
+    # Return to panorama, then open Academic Report via show_page("report").
+    studio.back_to_office.click()
+    assert studio.in_panorama()
+    b.show_page("report")
+    assert not studio.in_panorama()
+    assert b.tabs.isVisible() and b.current_page_id() == "report"
+
+
+def test_living_studio_coverage_percent_and_terms_preferred_isolation(client):
+    # P2 #6: 6 translated + 1 untranslated blocking segment out of 12 must report 50%, not 58%.
+    pairs = [
+        {"source": f"s{i}", "target": f"t{i}" if i < 6 else "", "reviewed": False, "segment_uid": f"u{i}"}
+        for i in range(12)
+    ]
+    b = _open(
+        client,
+        pairs=pairs,
+        findings=[
+            {"finding_id": "f_empty", "segment_index": 7, "severity": "blocking",
+             "reason": "空译文阻断", "resolved": False},
+        ],
+    )
+    studio = b.studio
+    assert studio.stage.chief_tray.percent == 50
+
+    # P2 #7: Terms reads `preferred` and clears stale rows while _projections_loading is True.
+    b.terms_panel._view = {"rows": [{"source": "Synthetic", "preferred": "合成"}]}
+    studio._refresh_panorama()
+    assert studio.stage._seats["terms"].state.sample_source == "Synthetic"
+    assert studio.stage._seats["terms"].state.sample_target == "合成"
+
+    b._projections_loading = True
+    studio._refresh_panorama()
+    assert studio.stage._seats["terms"].state.sample_source == "—"
+    assert studio.stage._seats["terms"].state.sample_target == "—"
+    b._projections_loading = False
+
+
+def test_living_studio_responsive_themes_hit_testing_and_rtl(client):
+    b = _open(
+        client,
+        batch_plan={"concurrency": 4, "review_overlap_in_flight_cap": 2},
+        findings=[
+            {"finding_id": "f1", "segment_index": 5, "severity": "blocking",
+             "reason": "待核", "resolved": False},
+        ],
+    )
+    studio = b.studio
+    stage = studio.stage
     window, app = client["window"], client["app"]
 
-    for theme_name in ("light", "dark"):
+    # P2 #4: Real center-point hit testing across desktop, narrow/tall, and stacked sizes!
+    for w, h, theme_name in (
+        (1440, 873, "light"),
+        (1440, 873, "dark"),
+        (1100, 820, "light"),
+        (1024, 900, "light"),
+        (980, 800, "light"),
+    ):
         window.settings.setValue("appearance/theme", theme_name)
         window.apply_theme_preference()
-        window.resize(1440, 873)
+        window.resize(w, h)
+        app.processEvents()
         app.processEvents()
         assert studio.in_panorama()
-        assert studio.inspector.x() > studio.stage.x()
-        assert not studio.stage.grab().isNull()
+        assert not stage.grab().isNull()
+        for sid in list(stage._seat_order):
+            seat = stage._seats[sid]
+            center = seat.geometry().center()
+            assert stage.childAt(center) is seat, f"Hit-test mismatch for {sid} at {w}x{h}"
+            QTest.mouseClick(seat, Qt.MouseButton.LeftButton)
+            assert stage.selected_seat_id() == sid
 
-    # Narrow 980px docks LiveInspector cleanly below the panoramic stage.
+    # Verify responsive layout positions
+    window.resize(1440, 873)
+    app.processEvents()
+    assert studio.inspector.x() > stage.x()
     window.resize(980, 800)
     app.processEvents()
-    assert studio.inspector.y() >= studio.stage.geometry().bottom()
-    assert not studio.stage.grab().isNull()
+    assert studio.inspector.y() >= stage.geometry().bottom()
 
     # RTL mirrors left/right seat positions cleanly.
     window.resize(1440, 873)
-    studio.stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-    studio.stage._layout_overlays()
+    stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    stage._layout_overlays()
     app.processEvents()
-    assert studio.stage._seats["details"].x() > studio.stage._seats["deliver"].x()
+    assert stage._seats["details"].x() > stage._seats["deliver"].x()

@@ -3911,7 +3911,7 @@ class WorkbenchView(QWidget):
         open_workspace(self)
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
-        self.show_page("translate")
+        self.tabs.setCurrentWidget(self._pages["translate"])
         if defer_projections:
             self._restore_outline_on_load = self.settings.value(
                 self.OUTLINE_OPEN_KEY, False, type=bool)
@@ -4318,6 +4318,8 @@ class WorkbenchView(QWidget):
                 self._pending_projection_page = page_id
                 return
             self._pending_projection_page = ""
+        if self.studio and page_id not in ("details", "activity", "followup"):
+            self.studio.leave_panorama()
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return
