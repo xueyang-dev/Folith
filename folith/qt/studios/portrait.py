@@ -21,11 +21,11 @@ def _sheet_image(role: str, mode: str) -> QImage:
     image = QImage(str(path)).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     if image.isNull() or mode != "dark":
         return image
-    # Gently soften bright white paper highlights on graphite dark surfaces via C++ QPainter.
+    # Gently lower brightness & highlight glare on dark graphite studio surfaces via C++ QPainter.
     tinted = image.copy()
     p = QPainter(tinted)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
-    p.fillRect(tinted.rect(), QColor(232, 235, 240, 255))
+    p.fillRect(tinted.rect(), QColor(214, 218, 226, 255))
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
     p.drawImage(0, 0, image)
     p.end()

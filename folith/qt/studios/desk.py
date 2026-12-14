@@ -1,8 +1,8 @@
 """Opt-in Living Editorial Studio: Panoramic Office <-> Full Folith CAT Workbench."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QLinearGradient, QPainter
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -36,18 +36,9 @@ class _CompactBar(QWidget):
             return
         tokens = theme.tokens(style.current_theme())
         p = QPainter(self)
-        top = self.height() - 43
-        wash = theme.qcolor(tokens["accent"])
-        wash.setAlpha(9)
-        p.fillRect(0, 0, self.width(), top, wash)
+        bg = theme.qcolor(tokens["bg-surface-subtle"])
+        p.fillRect(self.rect(), bg)
         p.fillRect(0, 0, self.width(), 1, theme.qcolor(tokens["border-hairline"]))
-        wood = QLinearGradient(0, top, 0, self.height())
-        warm = theme.qcolor(tokens["warning"])
-        for stop, opacity in ((0, .12), (.23, .25), (.25, .32), (1, .18)):
-            warm.setAlphaF(opacity)
-            wood.setColorAt(stop, warm)
-        p.fillRect(0, top, self.width(), self.height() - top - 1, wood)
-        p.fillRect(0, top, self.width(), 1, theme.qcolor(tokens["bg-surface"]))
         p.fillRect(0, self.height() - 1, self.width(), 1, theme.qcolor(tokens["border-divider"]))
         p.end()
 
@@ -158,8 +149,8 @@ class StudioDesk(QWidget):
 
         # Wire Living Stage <-> Inspector <-> Full CAT Workbench
         self.stage.seatSelected.connect(self._on_stage_seat_selected)
-        self.stage.openWorkbenchRequested.connect(self.enter_workbench)
-        self.inspector.openWorkbenchRequested.connect(self.enter_workbench)
+        self.stage.openWorkbenchRequested.connect(self._on_tray_open_workbench)
+        self.inspector.openWorkbenchRequested.connect(lambda: self.enter_workbench(page="translate"))
         self.inspector.locateRequested.connect(lambda idx: self.enter_workbench(segment_index=idx))
         self.inspector.openPageRequested.connect(lambda page: self.enter_workbench(page=page))
 
@@ -202,6 +193,9 @@ class StudioDesk(QWidget):
         self.arrange()
         self._refresh_panorama()
 
+    def _on_tray_open_workbench(self, page: str) -> None:
+        self.enter_workbench(page=page or "translate")
+
     def leave_panorama(self) -> None:
         """Exit the panoramic view into the CAT Workbench when an explicit navigation occurs."""
         if not self.in_panorama():
@@ -211,6 +205,8 @@ class StudioDesk(QWidget):
         self.arrange()
         self.sync_selection()
         self.bench._layout_translation_columns()
+        self.bench._update_offscreen_hint()
+        QTimer.singleShot(0, self, self.bench._update_offscreen_hint)
 
     def enter_workbench(self, page: str | None = None, segment_index: int | None = None) -> None:
         """Open the delivered manuscript into the full shared Folith CAT Workbench."""
@@ -226,6 +222,8 @@ class StudioDesk(QWidget):
         else:
             self.sync_selection()
             self.bench._layout_translation_columns()
+        self.bench._update_offscreen_hint()
+        QTimer.singleShot(0, self, self.bench._update_offscreen_hint)
 
     def _on_stage_seat_selected(self, _seat_id: str) -> None:
         self.inspector.show_seat(self.stage.selected_state())
@@ -317,7 +315,7 @@ class StudioDesk(QWidget):
             self.setMaximumHeight(16777215)
             b._body.setStretchFactor(self, 1)
             b._body.setStretchFactor(b.workspace_grid, 0)
-            self._layout_panorama(width <= 980)
+            self._layout_panorama(width <= 1080)
             b.tabs.hide()
             self.rail.hide()
             self.editorial.hide()
@@ -340,8 +338,15 @@ class StudioDesk(QWidget):
         narrow = width <= 980 or (not translation and width < 1240)
         tools = translation and self.tools.isChecked()
         self.tools.setVisible(active and translation and bool(b._all_rows))
-        drawer = narrow or (not translation and width < 1400) or (translation and b.left_open()) or tools
-        self.combo.setVisible(active and drawer)
+        single_chapter = self.chapters.model().rowCount() <= 1
+        # Keep >= 660 px for the central CAT editor & toolbar: collapse the 224 px chapter rail
+        # into the top-bar dropdown whenever width < 1280 or the book has only a single scope.
+        drawer = (
+            narrow or width < 1280 or single_chapter
+            or (not translation and width < 1400)
+            or (translation and b.left_open()) or tools
+        )
+        self.combo.setVisible(active and drawer and not single_chapter)
         self.expand.setVisible(active and not drawer and self.collapsed)
         self.rail.setVisible(active and not drawer and not self.collapsed)
         if active and (self.editorial.narrow != narrow or b.workspace_grid.indexOf(self.editorial) < 0):
@@ -405,6 +410,8 @@ class StudioDesk(QWidget):
         self.follow()
         if self.in_panorama():
             self._refresh_panorama()
+        elif self.enabled:
+            self.arrange()
 
     def rebuild(self) -> None:
         b = self.bench
@@ -415,6 +422,8 @@ class StudioDesk(QWidget):
         self.follow()
         if self.in_panorama():
             self._refresh_panorama()
+        elif self.enabled:
+            self.arrange()
 
     def visit(self, role: str) -> None:
         b = self.bench
@@ -452,7 +461,12 @@ class StudioDesk(QWidget):
             row = b._rows[position] if 0 <= position < len(b._rows) else None
         self.edit.setEnabled(row is not None and not row.excluded
                              and not adapter.segment_is_readonly(b._state, row.index))
-        self.edit.setVisible(self.edit.isEnabled() and (b.current_page_id() != "translate" or b.terms_open()))
+        # Avoid duplicating ReviewPanel's own in-page "修改译文" CTA when on the review page.
+        self.edit.setVisible(
+            self.edit.isEnabled()
+            and b.current_page_id() not in ("translate", "review")
+            or (self.edit.isEnabled() and b.current_page_id() == "translate" and b.terms_open())
+        )
         self.editorial.sync_decision()
 
     def edit_current(self) -> None:
@@ -483,7 +497,10 @@ class StudioDesk(QWidget):
         for role, button in self.members.items():
             button.setChecked(role == page)
             self.actions[role].setChecked(role == page)
-        self.edit.setVisible(not self._panorama and self.edit.isEnabled() and page not in ("translate", "details"))
+        self.edit.setVisible(
+            not self._panorama and self.edit.isEnabled()
+            and page not in ("translate", "details", "review")
+        )
         self.arrange()
 
     def refresh(self, view: dict, blocking: int) -> None:
@@ -573,9 +590,9 @@ class StudioDesk(QWidget):
                 self.summary.setText(label)
             height = 36
         elif self.width() <= 940:
-            height = 76
+            height = 48
         else:
-            height = 112 if self.width() >= 1320 else 104
+            height = 54 if self.width() >= 1320 else 50
         if self.bar.height() != height:
             self.bar.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)

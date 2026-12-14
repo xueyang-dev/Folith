@@ -120,7 +120,7 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     translate = desk.members["translate"]
     review = desk.members["review"]
     assert not review.fraction and "未启用" in review.accessibleDescription()
-    for width, height in ((1440, 112), (1180, 104), (980, 76)):
+    for width, height in ((1440, 54), (1180, 50), (980, 48)):
         window.resize(width, 800)
         app.processEvents()
         assert window.width() == width
@@ -216,6 +216,14 @@ def test_studio_navigation_and_responsive_layout(client):
 
     b = _open(client)
     s = b.studio
+    # Give a 2-chapter outline to verify multi-chapter rail & zero toolbar overlap at medium widths.
+    b.update_outline(
+        {"outline": {"nodes": [{"id": "a", "title": "一  开篇"}, {"id": "b", "title": "二  终章"}]}},
+        {"nodes": {
+            "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
+            "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
+        }},
+    )
     s.enter_workbench()
     window = client["window"]
     assert s.back_to_office.isVisible()
@@ -230,11 +238,34 @@ def test_studio_navigation_and_responsive_layout(client):
         assert not portrait(role, 60, 2, "dark").isNull()
     window.resize(1440, 873)
     client["app"].processEvents()
+    b.update_outline(
+        {"outline": {"nodes": [{"id": "a", "title": "一  开篇"}, {"id": "b", "title": "二  终章"}]}},
+        {"nodes": {
+            "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
+            "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
+        }},
+    )
     assert s.rail.isVisible() and 220 <= s.rail.width() <= 240
     assert 296 <= s.editorial.width() <= 320
     s.collapse(True)
     assert s.rail.isHidden() and s.expand.isVisible()
     s.expand.click()
+
+    # P1: Medium widths (1200/1152/1100/1024) must have 0 px toolbar widget overlap!
+    for mid_w in (1200, 1152, 1100, 1024):
+        window.resize(mid_w, 800)
+        client["app"].processEvents()
+        assert s.rail.isHidden()
+        visible_tools = sorted(
+            (w for w in b.toolbar_bar.findChildren(type(b.search_edit).__bases__[0])
+             if w.parentWidget() is b.toolbar_bar and w.isVisible() and w.width() > 0),
+            key=lambda w: w.x(),
+        )
+        for left_w, right_w in zip(visible_tools, visible_tools[1:]):
+            assert left_w.geometry().right() < right_w.geometry().left(), (
+                f"Toolbar overlap at {mid_w}px: {left_w} vs {right_w}"
+            )
+
     window.resize(980, 800)
     client["app"].processEvents()
     assert window.width() == 980 and window.height() == 800
@@ -305,6 +336,13 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
         {"finding_id": "f1", "segment_index": 2, "severity": "blocking",
          "reason": "请核对本章中的称谓。", "resolved": False},
     ])
+    b.update_outline(
+        {"outline": {"nodes": [{"id": "a", "title": "一"}, {"id": "b", "title": "二"}]}},
+        {"nodes": {
+            "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
+            "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
+        }},
+    )
     b.studio.enter_workbench()
     desk = b.studio.editorial
     window = client["window"]
@@ -375,7 +413,7 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     assert len(visible_translators) == 4
     assert len(visible_reviewers) == 2
     assert stage._seats["translate-0"].state.activity == "working"
-    assert "#3" in stage._seats["translate-0"].state.pill
+    assert "#3" in stage._seats["translate-0"].state.progress_text
     assert all(stage._seats[sid].state.activity == "idle"
                for sid in ("translate-1", "translate-2", "translate-3"))
     assert stage._seats["translate-0"].state.segment_index is None
@@ -385,6 +423,12 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     # Real per-role active_connection (never settings dialog bench.config).
     assert stage._seats["translate-0"].state.connection == "ProviderA · ModelA"
     assert stage._seats["review-0"].state.connection == "ProviderB · ModelB"
+
+    # Role-accurate inspector headings & state-driven primary CTA.
+    stage.select_seat("review-0")
+    assert studio.inspector.src_heading.text() == "待核原文"
+    assert studio.inspector.tgt_heading.text() == "审校说明"
+    assert studio.inspector.locate_btn.text() == "处理第 6 段"
 
     # When 4 real batches are in flight, all 4 translators become active.
     b.apply_runtime({
@@ -398,10 +442,13 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     assert all(stage._seats[sid].state.activity == "working" for sid in visible_translators)
     assert "4/4 路在途" in stage._zone_labels["translate"]
 
-    # Clicking any seated mascot updates LiveInspector with 0 model requests.
+    # Clicking any seated mascot updates LiveInspector with role-accurate headings & 0 model requests.
     stage._seats["translate-2"].click()
     assert stage.selected_seat_id() == "translate-2"
     assert studio.inspector.title.fullText() == "译员 3"
+    assert studio.inspector.src_heading.text() == "翻译进度"
+    assert studio.inspector.tgt_heading.text() == "工位说明"
+    assert studio.inspector.locate_btn.text() == "查看实时译文"
     assert studio.inspector.src_body.text() not in ("", "—")
     assert not commands
 
@@ -432,6 +479,26 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     assert "可冻结" in stage._seats["deliver"].state.pill
     assert "已递交" not in stage.chief_tray.subtitle
 
+    # P2: Clicking the wider right edge of the floating pill text also selects the seat!
+    deliver_seat = stage._seats["deliver"]
+    stage.select_seat("translate-0")
+    pill_edge = deliver_seat._pill_rect.center()
+    pill_edge.setX(deliver_seat._pill_rect.right() - 4)
+    QTest.mouseClick(stage, Qt.MouseButton.LeftButton, pos=pill_edge.toPoint())
+    assert stage.selected_seat_id() == "deliver"
+    assert studio.inspector.locate_btn.text() == "前往冻结交付"
+
+    # P1: Clicking Chief Desk tray when ready-to-freeze ALWAYS opens Deliver page (even after Review!).
+    b.start_button.hide()
+    b.deliver_button.setEnabled(True)
+    studio.enter_workbench(page="review")
+    studio.show_panorama()
+    stage.chief_tray.click()
+    assert not studio.in_panorama()
+    assert b.current_page_id() == "deliver"
+    assert studio.editorial.primary.isHidden()  # no duplicate primary Freeze CTA on Deliver page
+
+    studio.show_panorama()
     # Only snapshot.current=True proves a frozen delivery artifact exists and triggers handoff.
     b._delivery_preview = {"can_deliver": True, "snapshot": {"current": True}}
     studio._refresh_panorama()
@@ -439,11 +506,13 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     assert stage.chief_tray.delivered is True
     assert "已送达" in stage._seats["deliver"].state.pill
 
-    # Clicking foreground Chief's Desk manuscript dossier opens the full shared CAT Workbench.
+    # Clicking foreground Chief's Desk manuscript dossier opens the Deliver page in CAT Workbench.
     stage.chief_tray.click()
     assert not studio.in_panorama()
     assert b.tabs.isVisible() and studio.back_to_office.isVisible()
+    assert b.current_page_id() == "deliver"
     assert not stage._timer.isActive()
+    studio.visit("translate")
 
     # Returning to the office respects unsaved draft protection and saves cleanly when allowed.
     assert b.select_segment(2)
@@ -467,10 +536,12 @@ def test_living_studio_external_navigation_exits_panorama(client):
     studio = b.studio
     assert studio.in_panorama()
 
-    # P1 #2a: Project Library / review jump via show_segment_for_edit exits panorama.
+    # P1 #2a: Project Library / review jump via show_segment_for_edit exits panorama & clears offscreen_hint.
     b.show_segment_for_edit(5)
+    client["app"].processEvents()
     assert not studio.in_panorama()
     assert b.tabs.isVisible() and b.current_index() == 5 and studio.back_to_office.isVisible()
+    assert not b.offscreen_hint.isVisible()
 
     # Return to panorama, then open Academic Report via show_page("report").
     studio.back_to_office.click()

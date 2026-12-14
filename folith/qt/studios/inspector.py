@@ -38,7 +38,7 @@ class LiveInspector(style.Surface):
         top.addWidget(self.status_chip, 0)
         root.addLayout(top)
 
-        self.scope = style.set_text_role(style.ElideLabel(), "meta")
+        self.scope = style.set_text_role(style.ElideLabel(), "label")
         self.connection = style.set_text_role(style.ElideLabel(), "meta")
         for lbl in (self.scope, self.connection):
             lbl.setTextFormat(Qt.TextFormat.PlainText)
@@ -46,25 +46,27 @@ class LiveInspector(style.Surface):
 
         root.addWidget(_Hairline(self))
 
-        # Live work preview card (real source / target / review snippet)
+        # Live work detail card with role-accurate headings & state-driven Primary CTA
         self.preview_card = style.Surface(self, elevation="flat", fill="bg-surface-subtle")
         self.preview_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         card_lay = QVBoxLayout(self.preview_card)
         card_lay.setContentsMargins(12, 12, 12, 12)
-        card_lay.setSpacing(6)
+        card_lay.setSpacing(8)
 
-        self.src_heading = style.set_text_role(QLabel(i18n.tr("原文")), "label")
+        self.src_heading = style.set_text_role(QLabel(i18n.tr("当前内容")), "label")
         self.src_body = style.set_text_role(QLabel("—"), "body")
         self.src_body.setWordWrap(True)
         self.src_body.setTextFormat(Qt.TextFormat.PlainText)
 
-        self.tgt_heading = style.set_text_role(QLabel(i18n.tr("当前产出")), "label")
+        self.tgt_heading = style.set_text_role(QLabel(i18n.tr("当前状态")), "label")
         self.tgt_body = style.set_text_role(QLabel("—"), "body")
         self.tgt_body.setWordWrap(True)
         self.tgt_body.setTextFormat(Qt.TextFormat.PlainText)
 
-        self.locate_btn = QPushButton(i18n.tr("在工作台定位此段"))
-        style.set_button(self.locate_btn, "secondary", small=True)
+        # State-driven Primary CTA (e.g. 处理第 6 段 / 确认术语 / 查看实时译文 / 前往冻结交付)
+        self.locate_btn = style.ElideButton(i18n.tr("打开完整工作台"))
+        style.mark_primary(self.locate_btn)
+        self.locate_btn.setMinimumHeight(34)
         self.locate_btn.clicked.connect(self._on_locate)
 
         for w in (self.src_heading, self.src_body, self.tgt_heading, self.tgt_body, self.locate_btn):
@@ -73,18 +75,18 @@ class LiveInspector(style.Surface):
 
         root.addStretch(1)
 
-        # Bottom verifiable usage + privacy + primary entry to full CAT Workbench
+        # Bottom verifiable usage + privacy + secondary workbench entry
         root.addWidget(_Hairline(self))
-        self.usage = style.set_text_role(style.ElideLabel("—"), "meta")
+        self.usage = style.set_text_role(style.ElideLabel("—"), "label")
         self.privacy = style.set_text_role(style.ElideLabel(""), "meta")
         self.audit = style.set_text_role(style.ElideLabel(""), "meta")
         for lbl in (self.usage, self.privacy, self.audit):
             lbl.setTextFormat(Qt.TextFormat.PlainText)
             root.addWidget(lbl)
 
-        self.open_btn = style.ElideButton(i18n.tr("打开完整工作台"))
-        style.mark_primary(self.open_btn)
-        self.open_btn.setMinimumHeight(34)
+        self.open_btn = QPushButton(i18n.tr("打开完整工作台"))
+        style.set_button(self.open_btn, "secondary", small=True)
+        self.open_btn.setMinimumHeight(32)
         self.open_btn.clicked.connect(self.openWorkbenchRequested.emit)
         root.addWidget(self.open_btn)
 
@@ -98,8 +100,8 @@ class LiveInspector(style.Surface):
     def set_narrow(self, narrow: bool) -> None:
         self.setMinimumWidth(0 if narrow else 296)
         self.setMaximumWidth(16777215 if narrow else 340)
-        self.setMinimumHeight(280 if narrow else 0)
-        self.preview_card.setMinimumHeight(118 if narrow else 0)
+        self.setMinimumHeight(256 if narrow else 0)
+        self.preview_card.setMinimumHeight(112 if narrow else 0)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding if narrow else QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Minimum if narrow else QSizePolicy.Policy.Expanding,
@@ -112,9 +114,12 @@ class LiveInspector(style.Surface):
             self.status_chip.setText("—")
             self.scope.setText("—")
             self.connection.setText("")
+            self.src_heading.setText(i18n.tr("当前内容"))
+            self.tgt_heading.setText(i18n.tr("当前状态"))
             self.src_body.setText("—")
             self.tgt_body.setText("—")
             self.locate_btn.setVisible(False)
+            self.open_btn.setVisible(True)
             self.sync_footer()
             return
 
@@ -137,21 +142,20 @@ class LiveInspector(style.Surface):
         self.scope.setText(state.scope or "—")
         self.connection.setText(state.connection)
         self.connection.setVisible(bool(state.connection))
+        self.src_heading.setText(state.source_heading or i18n.tr("当前内容"))
+        self.tgt_heading.setText(state.target_heading or i18n.tr("当前状态"))
         self.src_body.setText(state.sample_source or "—")
         self.tgt_body.setText(state.sample_target or "—")
-        self.locate_btn.setVisible(state.segment_index is not None or bool(state.target_page))
-        if state.segment_index is not None:
-            self.locate_btn.setText(i18n.tr("在工作台定位此段"))
-        elif state.role == "review":
-            self.locate_btn.setText(i18n.tr("进入审校"))
-        elif state.role == "terms":
-            self.locate_btn.setText(i18n.tr("处理术语"))
-        elif state.role == "deliver":
-            self.locate_btn.setText(i18n.tr("查看交付"))
-        elif state.role == "translate":
-            self.locate_btn.setText(i18n.tr("查看译文"))
-        else:
-            self.locate_btn.setText(i18n.tr("打开完整工作台"))
+
+        cta = state.primary_cta or (
+            i18n.tr("在工作台定位此段") if state.segment_index is not None
+            else i18n.tr("打开完整工作台")
+        )
+        self.locate_btn.setText(cta)
+        self.locate_btn.setAccessibleName(cta)
+        self.locate_btn.setVisible(True)
+        # Keep a single clear workbench entry when the primary CTA already opens translation workbench.
+        self.open_btn.setVisible(state.role != "translate")
         self.sync_footer()
 
     def sync_footer(self) -> None:
