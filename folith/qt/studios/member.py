@@ -1,6 +1,6 @@
 """One fixed, accessible seat on the shared table."""
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QFont, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy
 
 from .. import i18n, motion, style, theme
@@ -107,53 +107,60 @@ class Member(QAbstractButton):
 
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         w, h = self.width(), self.height()
-        mid = w / 2
-        size = h - 44
-        if self._glow:
-            halo = QRadialGradient(mid, size * .65, size * .85)
-            light = color("accent")
-            light.setAlphaF(.24 * self._glow)
-            halo.setColorAt(0, light)
-            light.setAlpha(0)
-            halo.setColorAt(1, light)
-            p.fillRect(0, 0, w, h - 40, halo)
-        shadow = color("text-primary")
-        shadow.setAlpha(25)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(shadow)
-        p.drawEllipse(QPointF(mid, h - 43), size * .52, 3)
-        pixmap = portrait(self.role, size, self.devicePixelRatioF(), mode, self._frame)
-        p.drawPixmap(QPointF(mid - pixmap.deviceIndependentSize().width() / 2,
-                             6 if self.isDown() else 4), pixmap)
-        width = min(w - 12, self.fontMetrics().horizontalAdvance(self.text()) + 36)
-        plaque = QRectF(mid - width / 2, h - 36, width, 28)
-        p.setBrush(color("bg-surface"))
+        rtl = self.isRightToLeft()
         active = self.isChecked() or self.hasFocus() or self.underMouse()
-        p.setPen(QPen(color("accent" if active else "control-border"),
-                      2 if self.isChecked() else 1))
-        p.drawRoundedRect(plaque, 6, 6)
+
+        # Sleek 48–54 px horizontal navigation pill (maximizes CAT editor vertical room).
+        plaque = QRectF(5, 6, max(12, w - 10), max(24, h - 12))
+        if self.isChecked():
+            fill = color("bg-surface")
+        elif self.underMouse():
+            fill = color("bg-hover")
+        else:
+            fill = color("bg-surface")
+            fill.setAlpha(185 if mode == "light" else 160)
+        p.setBrush(fill)
+        p.setPen(QPen(color("accent" if active else "border-subtle"),
+                      1.8 if self.isChecked() else 1.0))
+        p.drawRoundedRect(plaque, 8, 8)
         if self.hasFocus():
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(color("accent"), 1.5))
-            p.drawRoundedRect(plaque.adjusted(-3, -3, 3, 3), 9, 9)
-        rtl = self.isRightToLeft()
+            p.drawRoundedRect(plaque.adjusted(-2, -2, 2, 2), 10, 10)
+
+        avatar_h = max(24, min(32, int(plaque.height()) - 6))
+        pixmap = portrait(self.role, avatar_h, self.devicePixelRatioF(), mode, self._frame)
+        pw = pixmap.deviceIndependentSize().width()
+        ph = pixmap.deviceIndependentSize().height()
+        avatar_x = (plaque.right() - 10 - pw) if rtl else (plaque.left() + 10)
+        avatar_y = plaque.center().y() - ph / 2.0 + (1.0 if self.isDown() else 0.0)
+        p.drawPixmap(QPointF(avatar_x, avatar_y), pixmap)
+
         has_bar = self.role == "translate" and bool(self.fraction)
-        y_shift = -1.5 if has_bar else 0.0
+        y_shift = -2.0 if has_bar else 0.0
+        dot_x = (avatar_x - 10) if rtl else (avatar_x + pw + 10)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color(theme.STATUS_TONES[self.tone]))
-        p.drawEllipse(QPointF(plaque.right() - 12 if rtl else plaque.left() + 12,
-                              plaque.center().y() + y_shift), 3, 3)
-        p.setPen(color("text-primary"))
-        label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight,
-                                              max(0, int(width - 26)))
-        p.drawText(plaque.translated(-6 if rtl else 6, y_shift), Qt.AlignmentFlag.AlignCenter, label)
-        if has_bar:
-            track_w = max(0.0, width - 20)
-            track_x = plaque.left() + 10
+        p.drawEllipse(QPointF(dot_x, plaque.center().y() + y_shift), 3.0, 3.0)
+
+        if rtl:
+            text_left = plaque.left() + 10
+            text_right = dot_x - 8
+        else:
+            text_left = dot_x + 8
+            text_right = plaque.right() - 10
+        text_rect = QRectF(text_left, plaque.top(), max(0.0, text_right - text_left), plaque.height())
+        p.setPen(color("accent" if self.isChecked() else "text-primary"))
+        label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
+        p.drawText(text_rect.translated(0, y_shift), align, label)
+
+        if has_bar and text_rect.width() > 16:
             bar_y = plaque.bottom() - 5
-            p.fillRect(QRectF(track_x, bar_y, track_w, 2), color("border-subtle"))
-            length = track_w * self.fraction
-            x = track_x + track_w - length if rtl else track_x
-            p.fillRect(QRectF(x, bar_y, length, 2), color("accent"))
+            p.fillRect(QRectF(text_rect.left(), bar_y, text_rect.width(), 2), color("border-subtle"))
+            length = text_rect.width() * self.fraction
+            bx = text_rect.right() - length if rtl else text_rect.left()
+            p.fillRect(QRectF(bx, bar_y, length, 2), color("accent"))
         p.end()

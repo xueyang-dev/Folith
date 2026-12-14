@@ -100,8 +100,11 @@ class SeatState:
     scope: str = ""
     connection: str = ""
     progress_text: str = ""
+    source_heading: str = ""
+    target_heading: str = ""
     sample_source: str = ""
     sample_target: str = ""
+    primary_cta: str = ""
     segment_index: int | None = None
     target_page: str = "translate"
     phase_offset: float = 0.0
@@ -130,12 +133,13 @@ class SeatOverlay(QAbstractButton):
         self._anim_tick = 0.0
         self._sprite_h = 84
         self._handoff_phase: float | None = None
+        self._pill_rect = QRectF()
         self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         font = QFont(self.font())
-        font.setPixelSize(theme.FONT_SIZES["caption"])
+        font.setPixelSize(theme.FONT_SIZES["label"])
         font.setWeight(QFont.Weight.DemiBold)
         self.setFont(font)
 
@@ -282,6 +286,19 @@ class SeatOverlay(QAbstractButton):
         p.drawPixmap(QPointF(mid - pw / 2.0, sprite_top), pix)
         p.end()
 
+    def compute_pill_rect(self, stage_w: int) -> QRectF:
+        """Compute the exact stage-local floating pill rectangle for painting & click hit-testing."""
+        fm = self.fontMetrics()
+        label_text = self.state.pill or self.state.title
+        pill_h = 24.0
+        max_pill_w = max(48.0, min(192.0, float(stage_w - 8)))
+        pill_w = min(max_pill_w, float(fm.horizontalAdvance(label_text) + 24))
+        center_x = self.x() + self.width() / 2.0
+        px = max(4.0, min(float(stage_w) - pill_w - 4.0, center_x - pill_w / 2.0))
+        py = max(4.0, float(self.y()) + 1.0)
+        self._pill_rect = QRectF(px, py, pill_w, pill_h)
+        return self._pill_rect
+
     def paint_pill_and_badge(self, p: QPainter, offset: QPointF, stage_w: int) -> None:
         """Draw crisp floating status pill & badge on top of desks and sprites."""
         mode = style.current_theme()
@@ -295,29 +312,25 @@ class SeatOverlay(QAbstractButton):
         w = self.width()
         center_x = offset.x() + w / 2.0
         selected = self.isChecked()
-        pill_h = 22.0
         fm = self.fontMetrics()
         label_text = self.state.pill or self.state.title
-        max_pill_w = max(48.0, min(180.0, float(stage_w - 8)))
-        pill_w = min(max_pill_w, float(fm.horizontalAdvance(label_text) + 22))
-        px = max(4.0, min(float(stage_w) - pill_w - 4.0, center_x - pill_w / 2.0))
-        py = max(4.0, offset.y() + 2.0)
-        pill_rect = QRectF(px, py, pill_w, pill_h)
+        pill_rect = self.compute_pill_rect(stage_w)
+        pill_h = pill_rect.height()
         bg = color("bg-surface")
-        bg.setAlpha(240 if mode == "light" else 232)
+        bg.setAlpha(242 if selected else (218 if mode == "light" else 212))
         p.setBrush(bg)
-        border_col = color("accent" if (selected or self.hasFocus()) else "border-strong")
+        border_col = color("accent" if (selected or self.hasFocus()) else "border-subtle")
         p.setPen(QPen(border_col, 1.8 if (selected or self.hasFocus()) else 1.0))
         p.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
 
         rtl = self.isRightToLeft()
-        dot_x = pill_rect.right() - 9.0 if rtl else pill_rect.left() + 9.0
+        dot_x = pill_rect.right() - 9.5 if rtl else pill_rect.left() + 9.5
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color(theme.STATUS_TONES.get(self.state.tone, "text-muted")))
-        p.drawEllipse(QPointF(dot_x, pill_rect.center().y()), 3.0, 3.0)
+        p.drawEllipse(QPointF(dot_x, pill_rect.center().y()), 3.2, 3.2)
 
         p.setPen(color("accent" if selected else "text-primary"))
-        text_rect = pill_rect.adjusted(6.0 if rtl else 15.0, 0.0, -15.0 if rtl else -6.0, 0.0)
+        text_rect = pill_rect.adjusted(6.0 if rtl else 16.0, 0.0, -16.0 if rtl else -6.0, 0.0)
         elided = fm.elidedText(label_text, Qt.TextElideMode.ElideRight, max(0, int(text_rect.width())))
         p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
 
@@ -330,7 +343,7 @@ class SeatOverlay(QAbstractButton):
             bw = max(18.0, bfm.horizontalAdvance(self.state.badge) + 10.0)
             bh = 18.0
             bx = max(4.0, min(float(stage_w) - bw - 4.0, center_x + self._sprite_h * 0.24))
-            by = py + pill_h + 4.0
+            by = pill_rect.bottom() + 4.0
             brect = QRectF(bx, by, bw, bh)
             b_tone = theme.STATUS_TONES.get(self.state.badge_tone, "warning")
             p.setPen(Qt.PenStyle.NoPen)
@@ -575,7 +588,7 @@ class StudioStage(QWidget):
     """Panoramic Living Editorial Studio floor hosting dynamic parallel mascot seats."""
 
     seatSelected = Signal(str)
-    openWorkbenchRequested = Signal()
+    openWorkbenchRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -590,6 +603,7 @@ class StudioStage(QWidget):
         self._review_disabled_note = ""
         self._deliver_progress = 0.0  # 0.0 = at delivery counter, 1.0 = handed off at Chief's Desk
         self._delivered = False
+        self._tray_target_page = "translate"
         self._tick = 0.0
         self._motion = motion.Motion(self)
 
@@ -610,7 +624,7 @@ class StudioStage(QWidget):
 
         self._fg_layer = _ForegroundLayer(self)
         self.chief_tray = ChiefDeskTray(self)
-        self.chief_tray.clicked.connect(self.openWorkbenchRequested.emit)
+        self.chief_tray.clicked.connect(lambda: self.openWorkbenchRequested.emit(self._tray_target_page))
         self._zone_labels = {
             "plan": i18n.tr("建档 · 术语"),
             "translate": i18n.tr("翻译工区"),
@@ -636,6 +650,7 @@ class StudioStage(QWidget):
         review_disabled_note: str,
         book_title: str,
         tray_subtitle: str,
+        tray_target_page: str = "translate",
         delivered: bool,
         health_counts: list[int],
         percent: int,
@@ -644,6 +659,7 @@ class StudioStage(QWidget):
         self._trans_count = max(1, min(4, int(trans_count)))
         self._rev_count = max(0, min(2, int(rev_count)))
         self._review_disabled_note = review_disabled_note
+        self._tray_target_page = tray_target_page or "translate"
         if zone_labels:
             self._zone_labels.update(zone_labels)
         was_delivered = self._delivered
@@ -854,9 +870,10 @@ class StudioStage(QWidget):
 
         place("deliver", *self._deliver_anchor(table))
 
-        # Depth-sort mascots back-to-front (painter's algorithm), then raise desk occluders & tray!
+        # Depth-sort mascots back-to-front (painter's algorithm), refresh pill hit-rects, then raise occluders & tray!
         for _ry, seat in sorted(placed, key=lambda item: item[0]):
             seat.raise_()
+            seat.compute_pill_rect(self.width())
 
         # Foreground Chief Editor's Desk manuscript dossier tray — anchored to the wooden desk!
         cx, cy = table["chief_desk"]
@@ -873,6 +890,18 @@ class StudioStage(QWidget):
         self._fg_layer.raise_()
         self._fg_layer.update()
         self.chief_tray.raise_()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        # Share click selection across both the mascot body and its wider floating pill label.
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position()
+            for sid in reversed(self._seat_order):
+                seat = self._seats.get(sid)
+                if seat is not None and not seat.isHidden() and seat._pill_rect.contains(pos):
+                    self.select_seat(sid)
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -917,9 +946,9 @@ class StudioStage(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
-        # Clean architectural zone labels
+        # Subtle borderless architectural zone labels blended directly onto the floor/walls
         zf = QFont(self.font())
-        zf.setPixelSize(theme.FONT_SIZES["caption"])
+        zf.setPixelSize(theme.FONT_SIZES["label"])
         zf.setWeight(QFont.Weight.DemiBold)
         p.setFont(zf)
         fm = p.fontMetrics()
@@ -928,15 +957,14 @@ class StudioStage(QWidget):
             if not text:
                 continue
             pt = self._to_stage(zx, zy)
-            tw = fm.horizontalAdvance(text) + 18.0
-            th = 22.0
+            if pt.y() < 16 or pt.y() > self.height() - 16:
+                continue
+            tw = fm.horizontalAdvance(text) + 12.0
+            th = 20.0
             zrect = QRectF(pt.x() - tw / 2.0, pt.y() - th / 2.0, tw, th)
-            pill_bg = color("bg-surface")
-            pill_bg.setAlpha(212 if mode == "light" else 204)
-            p.setBrush(pill_bg)
-            p.setPen(QPen(color("border-subtle"), 1.0))
-            p.drawRoundedRect(zrect, 6.0, 6.0)
-            p.setPen(color("text-secondary"))
+            ink = color("text-secondary")
+            ink.setAlpha(185 if mode == "light" else 205)
+            p.setPen(ink)
             p.drawText(zrect, Qt.AlignmentFlag.AlignCenter, text)
 
         p.restore()

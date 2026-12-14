@@ -256,18 +256,25 @@ class EditorialDesk(style.Surface):
         b = self.b
         title, text, self.action = decision(b, self.must, self.blocking)
         self.title.setText(title)
-        if self.action == "review" and b.current_page_id() == "review" and self.studio.edit.isEnabled():
-            text, self.action = i18n.tr("编辑当前段"), "edit"
+        page = b.current_page_id()
+        # Avoid duplicate primary buttons when already inside the target action page.
+        if self.action == "review" and page == "review":
+            text, self.action = "", ""
+        elif self.action in ("freeze", "deliver") and page == "deliver":
+            text, self.action = "", ""
         self.primary.setText(text)
         self.primary.setAccessibleName(text)
         self.primary.setVisible(bool(text))
 
     def sync_evidence(self, must, blocking):
         b = self.b
+        multi = self.studio.chapters.model().rowCount() > 1
         for button, count, template in (
             (self.review, must, "全书待核 {n}"), (self.gate, blocking, "全书阻断 {n}")):
             button.setText(i18n.tr(template, n=count if count is not None else "—"))
             button.setEnabled(count is not None)
+            # In single-chapter books, chapter-level counts already equal book-level counts.
+            button.setVisible(multi)
         self.usage.setText("—" if b._projections_loading else usage_line(b._state))
         self.sync_privacy()
         verified = not b._projections_loading and privacy_mode.evaluate_job_fully_local(b._state)

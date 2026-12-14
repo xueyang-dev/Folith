@@ -133,14 +133,14 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
 
     seats: list[SeatState] = []
 
-    # 1. Chief Archivist (建档助理)
+    # 1. Chief Archivist (建档助理) — minimal pill; full details in LiveInspector
     arch_working = running and not bench._state.get("p1_done")
     arch_done = bool(bench._state.get("p1_done"))
     seats.append(SeatState(
         seat_id="details",
         role="details",
         title=i18n.tr("建档助理"),
-        pill=i18n.tr("主编 · 已建档") if arch_done else i18n.tr("主编 · 准备"),
+        pill=i18n.tr("建档"),
         activity="working" if arch_working else "idle",
         tone="active" if arch_working else ("done" if arch_done else "idle"),
         badge="✓" if arch_done and not loading else "",
@@ -148,8 +148,11 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         scope=i18n.tr("全书 {n} 段 · {c} 个章节范围", n=total_rows, c=max(1, len(chapters))),
         connection=trans_conn,
         progress_text=i18n.tr("建档中") if arch_working else (i18n.tr("已建档") if arch_done else i18n.tr("待开始")),
+        source_heading=i18n.tr("当前文档"),
+        target_heading=i18n.tr("建档状态"),
         sample_source=bench.title_label.text(),
         sample_target=i18n.tr("大纲、任务摘要与译前配置已就绪，点击可查看完整任务详情。"),
+        primary_cta=i18n.tr("查看任务详情"),
         target_page="details",
         phase_offset=0.0,
     ))
@@ -157,9 +160,9 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     # 2. Terminologist (术语专员) — clear stale previous-job terms while loading, read `preferred`!
     terms_pending = 0 if loading else int(terms_view.get("pending_count") or 0)
     terms_blocked = False if loading else bool(bench._terms_blocked)
-    terms_badge = (
-        i18n.tr("待确认 {v0}", v0=terms_pending) if terms_blocked
-        else (f"✓ {term_count}" if term_count else "")
+    terms_pill = (
+        i18n.tr("术语 · {v0} 待确认", v0=terms_pending) if terms_blocked
+        else i18n.tr("术语")
     )
     first_term = term_rows[0] if (not loading and term_rows) else {}
     term_src = str(first_term.get("source") or "").strip() if isinstance(first_term, dict) else ""
@@ -171,29 +174,31 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         seat_id="terms",
         role="terms",
         title=i18n.tr("术语专员"),
-        pill=i18n.tr("术语 · {status}", status=str(term_count) if term_count is not None else "—"),
+        pill=terms_pill,
         activity="needs_chief" if terms_blocked else "idle",
         tone="attention" if terms_blocked else ("done" if term_count else "idle"),
-        badge=terms_badge,
-        badge_tone="attention" if terms_blocked else "done",
+        badge="!" if terms_blocked else "",
+        badge_tone="attention",
         scope="—" if loading else i18n.tr("已收录术语 {n} 条", n=term_count if term_count is not None else "—"),
         connection=trans_conn,
         progress_text="—" if loading else (i18n.tr("待确认") if terms_blocked else i18n.tr("已同步")),
+        source_heading=i18n.tr("代表术语") if term_src else i18n.tr("术语状态"),
+        target_heading=i18n.tr("首选译名") if term_pref else i18n.tr("同步说明"),
         sample_source="—" if loading else (term_src or i18n.tr("项目术语表与专名约束")),
         sample_target="—" if loading else (
             term_pref or i18n.tr("已锁定的核心译名会自动注入各并行译员批次。")
         ),
+        primary_cta=i18n.tr("确认术语") if terms_blocked else i18n.tr("管理术语"),
         target_page="terms",
         phase_offset=0.2,
     ))
 
-    # 3. Dynamic 1..4 Parallel Translator Seats — truthful to stage_progress.in_flight (no fake slices!)
+    # 3. Dynamic 1..4 Parallel Translator Seats — minimal role labels, batch details in inspector!
     for i in range(trans_count):
         name = i18n.tr("译员 {n}", n=i + 1) if trans_count > 1 else i18n.tr("译员")
         batch_no = in_flight[i] if i < len(in_flight) else None
         if batch_no is not None:
             active = True
-            pill = i18n.tr("{name} · #{batch}", name=name, batch=batch_no)
             progress_text = i18n.tr("处理批次 #{b}", b=batch_no)
             scope = (
                 i18n.tr("在途批次 #{b} · 已完成 {c}/{t} 批次", b=batch_no, c=stage_completed, t=stage_total)
@@ -207,7 +212,6 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             )
         elif in_translation and not in_flight and i == 0:
             active = True
-            pill = i18n.tr("{name} · 翻译中", name=name)
             progress_text = i18n.tr("翻译中")
             scope = i18n.tr("翻译工区 · 并发配置 {n} 路 · 已译 {done}/{total} 段",
                             n=trans_count, done=translated_rows, total=total_rows)
@@ -216,10 +220,6 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             )
         else:
             active = False
-            pill = (
-                i18n.tr("{name} · 已完成", name=name) if all_translated
-                else i18n.tr("{name} · 待机", name=name)
-            )
             progress_text = i18n.tr("已完成") if all_translated else i18n.tr("待机")
             scope = i18n.tr("翻译工区 · 并发配置 {n} 路 · 已译 {done}/{total} 段",
                             n=trans_count, done=translated_rows, total=total_rows)
@@ -233,7 +233,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             seat_id=f"translate-{i}",
             role="translate",
             title=name,
-            pill=pill,
+            pill=name,
             activity="working" if active else "idle",
             tone="active" if active else ("done" if all_translated else "idle"),
             badge="",
@@ -241,11 +241,14 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             scope=scope,
             connection=trans_conn,
             progress_text=progress_text,
+            source_heading=i18n.tr("翻译进度"),
+            target_heading=i18n.tr("工位说明"),
             sample_source=i18n.tr(
                 "全书译文进度：{done}/{total} 段（{pct}%）",
                 done=translated_rows, total=total_rows, pct=percent,
             ),
             sample_target=sample_target,
+            primary_cta=i18n.tr("查看实时译文") if active else i18n.tr("查看译文"),
             segment_index=None,
             target_page="translate",
             phase_offset=(i * 0.25) % 1.0,
@@ -281,8 +284,14 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
             progress_text=i18n.tr("{count} 待核", count=must) if is_primary_alert else (
                 i18n.tr("审校中") if rev_working else i18n.tr("待机")
             ),
+            source_heading=i18n.tr("待核原文") if row else i18n.tr("审校队列"),
+            target_heading=i18n.tr("审校说明") if row else i18n.tr("当前状态"),
             sample_source=row.source_preview if row else i18n.tr("共享审校队列"),
             sample_target=reason or (row.target_preview if row else i18n.tr("当前无必须处理的审校问题。")),
+            primary_cta=(
+                i18n.tr("处理第 {n} 段", n=seg_idx + 1) if isinstance(seg_idx, int)
+                else i18n.tr("进入审校")
+            ),
             segment_index=seg_idx if isinstance(seg_idx, int) else None,
             target_page="review",
             phase_offset=0.15 + i * 0.35,
@@ -294,7 +303,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else i18n.tr("交付 · 已送达") if delivered
         else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
         else i18n.tr("交付 · 可冻结") if can_freeze
-        else i18n.tr("交付 · 待预检")
+        else i18n.tr("交付")
     )
     deliver_tone = (
         "error" if deliver_blocked
@@ -315,6 +324,11 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else i18n.tr("预检已通过，尚未冻结交付快照；请前往交付页冻结成稿。") if can_freeze
         else i18n.tr("译审与预检完成后，冻结交付即可由交付专员将成稿递送到总编桌。")
     )
+    deliver_cta = (
+        i18n.tr("查看交付文件") if delivered
+        else i18n.tr("前往冻结交付") if can_freeze
+        else i18n.tr("查看交付")
+    )
     seats.append(SeatState(
         seat_id="deliver",
         role="deliver",
@@ -327,13 +341,16 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         scope=i18n.tr("交付预检、成品封装与工作报告"),
         connection=i18n.tr("本地格式导出引擎"),
         progress_text=deliver_progress_text,
+        source_heading=i18n.tr("交付文档"),
+        target_heading=i18n.tr("交付状态"),
         sample_source=bench.title_label.text(),
         sample_target=deliver_sample,
+        primary_cta=deliver_cta,
         target_page="deliver",
         phase_offset=0.5,
     ))
 
-    # Zone headers reflecting real concurrency & delivery state
+    # Subtle architectural zone labels reflecting real concurrency & delivery state
     zone_labels = {
         "plan": i18n.tr("建档 · 术语"),
         "translate": (
@@ -349,10 +366,11 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
     }
 
     tray_sub = (
-        i18n.tr("已递交成稿 · 点此翻开工作台") if delivered
+        i18n.tr("已递交成稿 · 点此查看交付") if delivered
         else i18n.tr("预检已通过 · 点此前往冻结交付") if can_freeze
         else i18n.tr("点此翻开工作台精修")
     )
+    tray_target_page = "deliver" if (delivered or can_freeze) else "translate"
 
     return {
         "seats": seats,
@@ -361,6 +379,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         "review_disabled_note": i18n.tr("当前任务未启用独立审校") if (skipped and must == 0) else "",
         "book_title": bench.title_label.text() or "—",
         "tray_subtitle": tray_sub,
+        "tray_target_page": tray_target_page,
         "delivered": delivered,
         "health_counts": health,
         "percent": percent,
