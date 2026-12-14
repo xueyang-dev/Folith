@@ -13,56 +13,75 @@ from folith.desktop import paths as desktop_paths
 from .. import i18n, motion, style, theme
 from .portrait import FRAME_COUNT, portrait
 
-#: Normalized (cx, foot_y, height_frac) anchors calibrated to room_light.jpg / room_dark.jpg.
+#: Normalized (cx, foot_y, height_frac) anchors calibrated to chair seats behind desks.
 ANCHORS = {
     "light": {
-        "details": (0.145, 0.460, 0.132),
-        "terms": (0.245, 0.405, 0.132),
+        "details": (0.138, 0.462, 0.130),
+        "terms": (0.233, 0.413, 0.130),
         "translate": (
-            (0.192, 0.678, 0.144),
-            (0.272, 0.634, 0.142),
-            (0.352, 0.590, 0.138),
-            (0.430, 0.546, 0.136),
+            (0.197, 0.684, 0.142),
+            (0.268, 0.641, 0.140),
+            (0.338, 0.599, 0.138),
+            (0.401, 0.561, 0.136),
         ),
         "review": (
-            (0.558, 0.440, 0.138),
-            (0.634, 0.486, 0.138),
+            (0.555, 0.440, 0.138),
+            (0.613, 0.480, 0.138),
         ),
-        "deliver_home": (0.752, 0.680, 0.148),
-        "deliver_mid": (0.688, 0.785),
-        "deliver_end": (0.622, 0.855, 0.154),
-        "chief_desk": (0.500, 0.930),
+        "deliver_home": (0.702, 0.695, 0.148),
+        "deliver_mid": (0.642, 0.805),
+        "deliver_end": (0.585, 0.896, 0.154),
+        "chief_desk": (0.500, 0.935),
         "zones": {
-            "plan": (0.200, 0.160),
-            "translate": (0.335, 0.768),
-            "review": (0.595, 0.215),
-            "deliver": (0.818, 0.495),
+            "plan": (0.190, 0.160),
+            "translate": (0.355, 0.745),
+            "review": (0.585, 0.215),
+            "deliver": (0.810, 0.475),
         },
     },
     "dark": {
-        "details": (0.142, 0.402, 0.136),
-        "terms": (0.252, 0.342, 0.136),
+        "details": (0.114, 0.404, 0.136),
+        "terms": (0.242, 0.339, 0.136),
         "translate": (
-            (0.196, 0.674, 0.148),
-            (0.290, 0.620, 0.144),
-            (0.384, 0.566, 0.140),
-            (0.476, 0.512, 0.136),
+            (0.203, 0.692, 0.148),
+            (0.294, 0.636, 0.144),
+            (0.382, 0.582, 0.140),
+            (0.469, 0.528, 0.136),
         ),
         "review": (
-            (0.672, 0.352, 0.142),
-            (0.758, 0.408, 0.142),
+            (0.669, 0.356, 0.142),
+            (0.752, 0.414, 0.142),
         ),
-        "deliver_home": (0.798, 0.642, 0.150),
-        "deliver_mid": (0.715, 0.772),
-        "deliver_end": (0.628, 0.852, 0.156),
-        "chief_desk": (0.475, 0.930),
+        "deliver_home": (0.812, 0.655, 0.150),
+        "deliver_mid": (0.708, 0.785),
+        "deliver_end": (0.585, 0.876, 0.156),
+        "chief_desk": (0.468, 0.930),
         "zones": {
-            "plan": (0.198, 0.120),
-            "translate": (0.370, 0.752),
-            "review": (0.715, 0.145),
-            "deliver": (0.835, 0.440),
+            "plan": (0.180, 0.118),
+            "translate": (0.410, 0.740),
+            "review": (0.710, 0.145),
+            "deliver": (0.840, 0.425),
         },
     },
+}
+
+#: Exact normalized tabletop & front-apron polygons copied from room_{light,dark}.jpg
+#: to paint ABOVE seated mascots' lower bodies (2.5D isometric painter's algorithm).
+DESK_OCCLUDERS = {
+    "light": (
+        ((0.107, 0.449), (0.180, 0.413), (0.210, 0.437), (0.210, 0.447), (0.137, 0.486), (0.107, 0.460)),
+        ((0.207, 0.398), (0.275, 0.364), (0.303, 0.389), (0.303, 0.398), (0.236, 0.436), (0.207, 0.409)),
+        ((0.171, 0.672), (0.445, 0.506), (0.495, 0.541), (0.495, 0.553), (0.223, 0.728), (0.171, 0.684)),
+        ((0.468, 0.411), (0.511, 0.382), (0.635, 0.467), (0.635, 0.480), (0.591, 0.516), (0.468, 0.425)),
+        ((0.312, 1.000), (0.348, 0.879), (0.652, 0.879), (0.688, 1.000)),
+    ),
+    "dark": (
+        ((0.079, 0.392), (0.175, 0.344), (0.214, 0.379), (0.214, 0.391), (0.117, 0.443), (0.079, 0.405)),
+        ((0.213, 0.324), (0.299, 0.281), (0.335, 0.312), (0.335, 0.324), (0.248, 0.371), (0.213, 0.336)),
+        ((0.168, 0.684), (0.526, 0.463), (0.593, 0.515), (0.593, 0.530), (0.238, 0.766), (0.168, 0.700)),
+        ((0.554, 0.328), (0.614, 0.289), (0.785, 0.408), (0.785, 0.425), (0.720, 0.474), (0.554, 0.345)),
+        ((0.270, 1.000), (0.308, 0.858), (0.625, 0.858), (0.656, 1.000)),
+    ),
 }
 
 
@@ -161,10 +180,28 @@ class SeatOverlay(QAbstractButton):
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
         self.update()
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
         self.update()
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
 
     def set_handoff_phase(self, phase: float | None) -> None:
         self._handoff_phase = phase
@@ -232,23 +269,40 @@ class SeatOverlay(QAbstractButton):
             p.setBrush(halo)
             p.drawEllipse(QPointF(mid, sprite_cy), radius, radius * 0.85)
 
-        # Contact shadow under feet
-        shadow = color("text-primary")
-        shadow.setAlpha(34 if mode == "light" else 70)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(shadow)
-        p.drawEllipse(QPointF(mid, sprite_top + ph - 3.0), pw * 0.34, 4.0)
+        # Contact shadow ONLY for standing floor character (Delivery specialist);
+        # seated mascots tuck their legs behind their wooden desks instead.
+        if self.state.role == "deliver":
+            shadow = color("text-primary")
+            shadow.setAlpha(34 if mode == "light" else 70)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shadow)
+            p.drawEllipse(QPointF(mid, sprite_top + ph - 3.0), pw * 0.34, 4.0)
 
-        # Mascot sprite
+        # Mascot sprite (pills & badges are painted above desks in _ForegroundLayer)
         p.drawPixmap(QPointF(mid - pw / 2.0, sprite_top), pix)
+        p.end()
 
-        # Top frosted pill label (role / chapter / status)
+    def paint_pill_and_badge(self, p: QPainter, offset: QPointF) -> None:
+        """Draw crisp floating status pill & badge on top of desks and sprites."""
+        mode = style.current_theme()
+        tokens = theme.tokens(mode)
+
+        def color(key: str):
+            return theme.qcolor(tokens[key])
+
+        p.save()
+        p.translate(offset)
+        p.setFont(self.font())
+        w = self.width()
+        mid = w / 2.0
+        selected = self.isChecked()
+        pill_h = 22.0
         fm = self.fontMetrics()
         label_text = self.state.pill or self.state.title
         pill_w = min(float(w - 4), float(fm.horizontalAdvance(label_text) + 24))
         pill_rect = QRectF(mid - pill_w / 2.0, 2.0, pill_w, pill_h)
         bg = color("bg-surface")
-        bg.setAlpha(236 if mode == "light" else 228)
+        bg.setAlpha(240 if mode == "light" else 232)
         p.setBrush(bg)
         border_col = color("accent" if (selected or self.hasFocus()) else "border-strong")
         p.setPen(QPen(border_col, 1.8 if (selected or self.hasFocus()) else 1.0))
@@ -265,7 +319,6 @@ class SeatOverlay(QAbstractButton):
         elided = fm.elidedText(label_text, Qt.TextElideMode.ElideRight, max(0, int(text_rect.width())))
         p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
 
-        # Attention / completion badge pill on upper-right of sprite
         if self.state.badge:
             bf = QFont(self.font())
             bf.setPixelSize(theme.FONT_SIZES["micro"])
@@ -274,8 +327,9 @@ class SeatOverlay(QAbstractButton):
             bfm = p.fontMetrics()
             bw = bfm.horizontalAdvance(self.state.badge) + 12.0
             bh = 18.0
+            pw = self._sprite_h * 1.15
             bx = min(float(w) - bw - 2.0, mid + pw * 0.22)
-            by = sprite_top + 2.0
+            by = pill_h + 8.0
             brect = QRectF(bx, by, bw, bh)
             b_tone = theme.STATUS_TONES.get(self.state.badge_tone, "warning")
             p.setPen(Qt.PenStyle.NoPen)
@@ -283,6 +337,97 @@ class SeatOverlay(QAbstractButton):
             p.drawRoundedRect(brect, bh / 2.0, bh / 2.0)
             p.setPen(color("text-on-status"))
             p.drawText(brect, Qt.AlignmentFlag.AlignCenter, self.state.badge)
+        p.restore()
+
+
+class _ForegroundLayer(QWidget):
+    """Click-through 2.5D foreground: wooden desk occluders + crisp floating seat pills."""
+
+    def __init__(self, stage: StudioStage) -> None:
+        super().__init__(stage)
+        self.stage = stage
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        mode = style.current_theme()
+        key = "dark" if mode == "dark" else "light"
+        tokens = theme.tokens(mode)
+
+        def color(token: str):
+            return theme.qcolor(tokens[token])
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        frame_clip = QPainterPath()
+        frame_clip.addRoundedRect(frame, theme.RADIUS["md"], theme.RADIUS["md"])
+        p.setClipPath(frame_clip)
+
+        # Pass A: Re-blit exact wooden tabletops from room_{light,dark}.jpg ABOVE seated mascots' legs.
+        bg_pix = _room_pixmap(mode, self.stage.isRightToLeft())
+        if not bg_pix.isNull():
+            room = self.stage._room_rect()
+            desk_path = QPainterPath()
+            for poly in DESK_OCCLUDERS[key]:
+                pts = [self.stage._to_stage(rx, ry) for rx, ry in poly]
+                desk_path.moveTo(pts[0])
+                for pt in pts[1:]:
+                    desk_path.lineTo(pt)
+                desk_path.closeSubpath()
+            p.save()
+            p.setClipPath(desk_path, Qt.ClipOperation.IntersectClip)
+            p.drawPixmap(room, bg_pix, QRectF(bg_pix.rect()))
+            p.restore()
+
+        # Pass B: Crisp floating pills, badges & empty-review note always stay above every desk.
+        zf = QFont(self.font())
+        zf.setPixelSize(theme.FONT_SIZES["caption"])
+        zf.setWeight(QFont.Weight.DemiBold)
+        p.setFont(zf)
+        fm = p.fontMetrics()
+        if self.stage._rev_count == 0 and self.stage._review_disabled_note:
+            rx, ry, _ = ANCHORS[key]["review"][0]
+            pt = self.stage._to_stage(rx + 0.02, ry + 0.01)
+            tw = fm.horizontalAdvance(self.stage._review_disabled_note) + 20.0
+            nrect = QRectF(pt.x() - tw / 2.0, pt.y() - 12.0, tw, 24.0)
+            note_bg = color("bg-surface")
+            note_bg.setAlpha(224)
+            p.setBrush(note_bg)
+            p.setPen(QPen(color("border-subtle"), 1.0))
+            p.drawRoundedRect(nrect, 6.0, 6.0)
+            p.setPen(color("text-muted"))
+            p.drawText(nrect, Qt.AlignmentFlag.AlignCenter, self.stage._review_disabled_note)
+
+        for sid in self.stage._seat_order:
+            seat = self.stage._seats.get(sid)
+            if seat is not None and not seat.isHidden():
+                seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()))
+
+        # Foreground label above Chief Editor's Desk tray
+        p.setFont(zf)
+        chief_label = i18n.tr("总编席 · 你的办公桌")
+        tw = fm.horizontalAdvance(chief_label) + 18.0
+        crect = QRectF(
+            self.stage.chief_tray.geometry().center().x() - tw / 2.0,
+            self.stage.chief_tray.geometry().top() - 25.0,
+            tw, 20.0,
+        )
+        pill_bg = color("bg-surface")
+        pill_bg.setAlpha(232)
+        p.setBrush(pill_bg)
+        p.setPen(QPen(color("border-subtle"), 1.0))
+        p.drawRoundedRect(crect, 10.0, 10.0)
+        p.setPen(color("text-secondary"))
+        p.drawText(crect, Qt.AlignmentFlag.AlignCenter, chief_label)
+
+        # Crisp outer viewport border
+        p.setClipping(False)
+        p.setPen(QPen(color("border-subtle"), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(frame, theme.RADIUS["md"], theme.RADIUS["md"])
         p.end()
 
 
@@ -322,10 +467,28 @@ class ChiefDeskTray(QAbstractButton):
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
         self.update()
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
         self.update()
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        stage = self.parentWidget()
+        if hasattr(stage, "refresh_foreground"):
+            stage.refresh_foreground()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         mode = style.current_theme()
@@ -444,6 +607,7 @@ class StudioStage(QWidget):
             seat.hide()
             self._seats[sid] = seat
 
+        self._fg_layer = _ForegroundLayer(self)
         self.chief_tray = ChiefDeskTray(self)
         self.chief_tray.clicked.connect(self.openWorkbenchRequested.emit)
         self._zone_labels = {
@@ -524,12 +688,16 @@ class StudioStage(QWidget):
         self._sync_timer()
         self.update()
 
+    def refresh_foreground(self) -> None:
+        self._fg_layer.update()
+
     def select_seat(self, seat_id: str) -> None:
         if seat_id not in self._seats or self._seats[seat_id].isHidden():
             return
         self._user_selected = True
         self._selected_id = seat_id
         self._sync_checked()
+        self._fg_layer.update()
         self.seatSelected.emit(seat_id)
 
     def selected_seat_id(self) -> str:
@@ -609,10 +777,12 @@ class StudioStage(QWidget):
             return QRectF(0, 0, 1, 1)
         aspect = 16.0 / 9.0
         if w / h > aspect:
-            # Wider than 16:9: expand height slightly, bias bottom so foreground Chief Desk stays visible.
+            # Wider than 16:9 (e.g. narrow stacked layout): crop gently at top & bottom so
+            # back-row seats stay aligned with their chairs without hitting the top edge.
             rw = w
             rh = w / aspect
-            return QRectF(0.0, h - rh, rw, rh)
+            y_off = max(h - rh, -0.22 * rh)
+            return QRectF(0.0, y_off, rw, rh)
         # Taller than 16:9: expand width slightly, centered horizontally.
         rh = h
         rw = h * aspect
@@ -641,6 +811,8 @@ class StudioStage(QWidget):
         mode = "dark" if style.current_theme() == "dark" else "light"
         table = ANCHORS[mode]
 
+        placed: list[tuple[float, SeatOverlay]] = []
+
         def place(seat_id: str, rx: float, ry: float, h_frac: float) -> None:
             seat = self._seats.get(seat_id)
             if seat is None or seat.isHidden():
@@ -655,6 +827,7 @@ class StudioStage(QWidget):
             x = max(4, min(self.width() - box_w - 4, round(pt.x() - box_w / 2.0)))
             y = max(4, min(self.height() - box_h - 4, round(pt.y() - box_h + 6)))
             seat.setGeometry(x, y, box_w, box_h)
+            placed.append((ry, seat))
 
         place("details", *table["details"])
         place("terms", *table["terms"])
@@ -678,6 +851,10 @@ class StudioStage(QWidget):
 
         place("deliver", *self._deliver_anchor(table))
 
+        # Depth-sort mascots back-to-front (painter's algorithm), then raise desk occluders & tray!
+        for _ry, seat in sorted(placed, key=lambda item: item[0]):
+            seat.raise_()
+
         # Foreground Chief Editor's Desk manuscript dossier tray
         cx, cy = table["chief_desk"]
         center = self._to_stage(cx, cy)
@@ -687,6 +864,10 @@ class StudioStage(QWidget):
         ty = max(self.height() - self.chief_tray.height() - 12, round(center.y() - self.chief_tray.height() / 2.0))
         ty = min(self.height() - self.chief_tray.height() - 10, ty)
         self.chief_tray.setGeometry(tx, ty, tray_w, self.chief_tray.height())
+
+        self._fg_layer.setGeometry(self.rect())
+        self._fg_layer.raise_()
+        self._fg_layer.update()
         self.chief_tray.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -754,37 +935,5 @@ class StudioStage(QWidget):
             p.setPen(color("text-secondary"))
             p.drawText(zrect, Qt.AlignmentFlag.AlignCenter, text)
 
-        # Quiet empty-table note if independent review is disabled for this job
-        if self._rev_count == 0 and self._review_disabled_note:
-            rx, ry, _ = table["review"][0]
-            pt = self._to_stage(rx + 0.03, ry - 0.03)
-            tw = fm.horizontalAdvance(self._review_disabled_note) + 20.0
-            nrect = QRectF(pt.x() - tw / 2.0, pt.y() - 12.0, tw, 24.0)
-            pill_bg = color("bg-surface")
-            pill_bg.setAlpha(210)
-            p.setBrush(pill_bg)
-            p.setPen(QPen(color("border-subtle"), 1.0))
-            p.drawRoundedRect(nrect, 6.0, 6.0)
-            p.setPen(color("text-muted"))
-            p.drawText(nrect, Qt.AlignmentFlag.AlignCenter, self._review_disabled_note)
-
-        # Foreground label above the Chief Editor's Desk tray
-        chief_label = i18n.tr("总编席 · 你的办公桌")
-        tw = fm.horizontalAdvance(chief_label) + 18.0
-        crect = QRectF(
-            self.chief_tray.geometry().center().x() - tw / 2.0,
-            self.chief_tray.geometry().top() - 25.0,
-            tw, 20.0,
-        )
-        pill_bg = color("bg-surface")
-        pill_bg.setAlpha(224)
-        p.setBrush(pill_bg)
-        p.setPen(QPen(color("border-subtle"), 1.0))
-        p.drawRoundedRect(crect, 10.0, 10.0)
-        p.setPen(color("text-secondary"))
-        p.drawText(crect, Qt.AlignmentFlag.AlignCenter, chief_label)
         p.restore()
-        p.setPen(QPen(color("border-subtle"), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(frame, theme.RADIUS["md"], theme.RADIUS["md"])
         p.end()
