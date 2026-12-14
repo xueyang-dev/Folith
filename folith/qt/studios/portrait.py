@@ -1,45 +1,50 @@
-"""Folded-page studio member portraits rendered from bundled vector SVGs."""
+"""Folded-page studio member portraits and 4-frame action sprites."""
 from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QPainter, QPixmap
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QImage, QPixmap
 
 from folith.desktop import paths as desktop_paths
 
-#: Native SVG viewBox dimensions (`folith/resources/studio/<role>.svg`).
-VIEWBOX_WIDTH = 160.0
-VIEWBOX_HEIGHT = 136.0
-ASPECT = VIEWBOX_WIDTH / VIEWBOX_HEIGHT
-
-#: Valid studio member SVG roles.
+#: Number of horizontal frames packed into each ``folith/resources/studio/<role>_sheet.png``.
+FRAME_COUNT = 4
+#: Valid studio member sprite roles.
 ROLES = ("details", "terms", "translate", "review", "deliver")
 
 
-@lru_cache(maxsize=8)
-def _svg_source(role: str) -> str:
-    path = desktop_paths.resource_path("folith", "resources", "studio", f"{role}.svg")
-    return path.read_text(encoding="utf-8")
-
-
-@lru_cache(maxsize=40)
-def portrait(role: str, height: int, dpi: float, mode: str) -> QPixmap:
-    """Render one bundled SVG mascot at ``height`` logical pixels for ``dpi`` and ``mode``."""
-    source = _svg_source(role if role in ROLES else "translate")
-    if mode == "dark":
-        # Soften pure-white paper body on graphite dark surfaces while keeping accents crisp.
-        source = source.replace('fill="#FFFFFF" stroke="#0F1D3A"', 'fill="#E5E7EC" stroke="#0F1D3A"')
-        source = source.replace('fill="#FFFFFF" fill-opacity="0.7"', 'fill="#E5E7EC" fill-opacity="0.7"')
-    width = round(height * ASPECT)
-    image = QPixmap(max(1, round(width * dpi)), max(1, round(height * dpi)))
-    image.setDevicePixelRatio(dpi)
-    image.fill(Qt.GlobalColor.transparent)
-    renderer = QSvgRenderer(QByteArray(source.encode("utf-8")))
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    renderer.render(painter, QRectF(0.0, 0.0, float(width), float(height)))
-    painter.end()
+@lru_cache(maxsize=16)
+def _sheet_image(role: str, mode: str) -> QImage:
+    key = role if role in ROLES else "translate"
+    path = desktop_paths.resource_path("folith", "resources", "studio", f"{key}_sheet.png")
+    image = QImage(str(path)).convertToFormat(QImage.Format.Format_ARGB32)
+    if image.isNull() or mode != "dark":
+        return image
+    # Gently soften pure-white paper highlights on graphite dark surfaces.
+    w, h = image.width(), image.height()
+    for y in range(h):
+        for x in range(w):
+            c = image.pixelColor(x, y)
+            if c.alpha() > 200 and c.red() >= 238 and c.green() >= 238 and c.blue() >= 238:
+                image.setPixelColor(
+                    x, y, QColor(round(c.red() * 0.91), round(c.green() * 0.92), round(c.blue() * 0.94), c.alpha())
+                )
     return image
+
+
+@lru_cache(maxsize=160)
+def portrait(role: str, height: int, dpi: float, mode: str, frame: int = 0) -> QPixmap:
+    """Return one crisp DPR-scaled sprite frame for ``role`` at ``height`` logical pixels."""
+    sheet = _sheet_image(role, mode)
+    if sheet.isNull():
+        return QPixmap()
+    idx = max(0, min(FRAME_COUNT - 1, int(frame)))
+    frame_w = sheet.width() // FRAME_COUNT
+    frame_h = sheet.height()
+    cropped = sheet.copy(QRect(idx * frame_w, 0, frame_w, frame_h))
+    target_h = max(1, round(height * dpi))
+    scaled = cropped.scaledToHeight(target_h, Qt.TransformationMode.SmoothTransformation)
+    pixmap = QPixmap.fromImage(scaled)
+    pixmap.setDevicePixelRatio(dpi)
+    return pixmap
