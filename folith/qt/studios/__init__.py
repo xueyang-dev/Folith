@@ -1,4 +1,4 @@
-"""Editorial Studio navigation for the shared Qt workbench."""
+"""Editorial Studio (Living Office Panorama <-> Full CAT Workbench) for Qt."""
 
 
 def open_workspace(bench):
@@ -6,9 +6,8 @@ def open_workspace(bench):
 
     enabled = bench.settings.value(preferences.WORKSPACE_KEY) == "studio"
     if enabled and bench.studio is None:
-        from .desk import StudioDesk
-
         from PySide6.QtWidgets import QGridLayout
+        from .desk import StudioDesk
 
         bench._body.removeWidget(bench.tabs)
         bench.workspace_grid = QGridLayout()

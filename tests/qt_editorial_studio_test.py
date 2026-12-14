@@ -47,6 +47,7 @@ def test_workspace_changes_on_reopen_only(client):
 def test_member_navigation_and_draft_veto(client, monkeypatch):
     b = _open(client)
     desk = b.studio
+    desk.enter_workbench()
     members = desk.members
     assert len(members) == 5
     commands = []
@@ -89,6 +90,10 @@ def test_queue_and_gate_stay_visible_while_browsing(client):
          "reason": "已经解决的问题", "resolved": True},
     ])
     desk = b.studio
+    # Living Studio panorama opens first and focuses the pending reviewer seat automatically.
+    assert desk.in_panorama()
+    assert desk.stage.selected_seat_id() == "review-0"
+    desk.enter_workbench(page="review")
     assert b.current_page_id() == "review"
     assert desk.members["review"].accessibleName() == "审校 · 1 待核"
     assert desk.members["deliver"].accessibleName() == "交付 · 1 项阻断"
@@ -111,6 +116,7 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     b = _open(client)
     window, app = client["window"], client["app"]
     desk = b.studio
+    desk.enter_workbench()
     translate = desk.members["translate"]
     review = desk.members["review"]
     assert not review.fraction and "未启用" in review.accessibleDescription()
@@ -210,7 +216,9 @@ def test_studio_navigation_and_responsive_layout(client):
 
     b = _open(client)
     s = b.studio
+    s.enter_workbench()
     window = client["window"]
+    assert s.back_to_office.isVisible()
     for direction, key in ((Qt.LayoutDirection.LeftToRight, Qt.Key.Key_Right),
                            (Qt.LayoutDirection.RightToLeft, Qt.Key.Key_Left)):
         s.setLayoutDirection(direction)
@@ -297,6 +305,7 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
         {"finding_id": "f1", "segment_index": 2, "severity": "blocking",
          "reason": "请核对本章中的称谓。", "resolved": False},
     ])
+    b.studio.enter_workbench()
     desk = b.studio.editorial
     window = client["window"]
     window.resize(1440, 873)
@@ -316,3 +325,130 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
     )
     # Studio keeps a single primary CTA in the Editorial Desk instead of duplicating it in the top bar.
     assert b.start_button.property("kind") == "secondary"
+
+
+def test_living_studio_panorama_concurrency_and_inspection(client):
+    b = _open(
+        client,
+        batch_plan={"concurrency": 4, "review_overlap_in_flight_cap": 2},
+        findings=[
+            {"finding_id": "f1", "segment_index": 5, "severity": "blocking",
+             "reason": "称谓待确认", "resolved": False},
+        ],
+    )
+    studio = b.studio
+    app = client["app"]
+    commands = []
+    for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
+                   b.retranslateRequested, b.deliverRequested):
+        signal.connect(lambda *args: commands.append(args))
+
+    # Started tasks open directly in the Living Editorial Studio panorama.
+    assert studio.in_panorama()
+    assert studio.panorama_host.isVisible() and b.tabs.isHidden()
+    assert studio.back_to_office.isHidden()
+
+    b.apply_runtime({
+        "status": "running",
+        "in_flight": [1, 2, 3, 4],
+        "progress_total": 12,
+        "progress_completed": 8,
+    })
+    app.processEvents()
+
+    stage = studio.stage
+    visible_translators = [
+        sid for sid in ("translate-0", "translate-1", "translate-2", "translate-3")
+        if not stage._seats[sid].isHidden()
+    ]
+    visible_reviewers = [
+        sid for sid in ("review-0", "review-1")
+        if not stage._seats[sid].isHidden()
+    ]
+    assert len(visible_translators) == 4
+    assert len(visible_reviewers) == 2
+    assert "4 路并行" in stage._zone_labels["translate"]
+    assert "2 路并行" in stage._zone_labels["review"]
+    assert any(stage._seats[sid].state.activity == "working" for sid in visible_translators)
+
+    # Clicking any seated mascot updates LiveInspector with 0 model requests.
+    stage._seats["translate-2"].click()
+    assert stage.selected_seat_id() == "translate-2"
+    assert studio.inspector.title.fullText() == "译员 3"
+    assert studio.inspector.src_body.text() not in ("", "—")
+    assert not commands
+
+
+def test_living_studio_disabled_review_has_zero_reviewers(client):
+    b = _open(client)
+    stage = b.studio.stage
+    assert stage._seats["review-0"].isHidden()
+    assert stage._seats["review-1"].isHidden()
+    assert "未启用独立审校" in stage._review_disabled_note
+
+
+def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client)
+    studio = b.studio
+    stage = studio.stage
+    commands = []
+    for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
+                   b.retranslateRequested, b.deliverRequested):
+        signal.connect(lambda *args: commands.append(args))
+
+    # Simulate delivery becoming ready: reduced motion snaps Delivery mascot to Chief's Desk.
+    b._delivery_preview = {"can_deliver": True, "snapshot": {"current": True}}
+    studio._refresh_panorama()
+    assert stage._deliver_progress == 1.0
+    assert stage.chief_tray.delivered is True
+
+    # Clicking foreground Chief's Desk manuscript dossier opens the full shared CAT Workbench.
+    stage.chief_tray.click()
+    assert not studio.in_panorama()
+    assert b.tabs.isVisible() and studio.back_to_office.isVisible()
+    assert not stage._timer.isActive()
+
+    # Returning to the office respects unsaved draft protection and saves cleanly when allowed.
+    assert b.select_segment(2)
+    b.set_editor_text_for_test("总编精修译文")
+    with monkeypatch.context() as patch:
+        def failed(*args, **kwargs):
+            raise OSError("disk full")
+
+        patch.setattr(client["adapter"], "save_draft", failed)
+        studio.back_to_office.click()
+        assert not studio.in_panorama() and b.has_unsaved_editor_text()
+
+    studio.back_to_office.click()
+    assert studio.in_panorama() and b.tabs.isHidden() and studio.back_to_office.isHidden()
+    assert client["core"].load_translation_drafts(b.job_id)["u2"]["text"] == "总编精修译文"
+    assert not commands
+
+
+def test_living_studio_responsive_themes_and_rtl(client):
+    b = _open(client, batch_plan={"concurrency": 4})
+    studio = b.studio
+    window, app = client["window"], client["app"]
+
+    for theme_name in ("light", "dark"):
+        window.settings.setValue("appearance/theme", theme_name)
+        window.apply_theme_preference()
+        window.resize(1440, 873)
+        app.processEvents()
+        assert studio.in_panorama()
+        assert studio.inspector.x() > studio.stage.x()
+        assert not studio.stage.grab().isNull()
+
+    # Narrow 980px docks LiveInspector cleanly below the panoramic stage.
+    window.resize(980, 800)
+    app.processEvents()
+    assert studio.inspector.y() >= studio.stage.geometry().bottom()
+    assert not studio.stage.grab().isNull()
+
+    # RTL mirrors left/right seat positions cleanly.
+    window.resize(1440, 873)
+    studio.stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    studio.stage._layout_overlays()
+    app.processEvents()
+    assert studio.stage._seats["details"].x() > studio.stage._seats["deliver"].x()
