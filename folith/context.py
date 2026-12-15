@@ -78,22 +78,62 @@ def _inherited_job_id() -> Optional[str]:
         return None
 
 
+#: ``core._LLM_CTX`` fields a pool worker must inherit from the pipeline thread.
+#: They are thread-local, so a plain ``ThreadPoolExecutor`` lane starts without
+#: them; ``core.call_llm`` then resolves the reasoning level / thinking switch
+#: from the lane's empty context and sends ``service_default`` (#879).
+_INHERITED_LLM_ATTRS = ("base_url", "reasoning_effort", "reasoning_modes")
+_UNSET_LLM_CONTEXT = object()
+
+
+def _inherited_llm_context() -> Dict[str, Any]:
+    """Capture the pipeline thread's LLM settings *before* submitting to a pool.
+
+    Pool threads do not inherit thread-locals.  Capturing here (the caller is
+    still on the pipeline thread) and re-applying in :func:`_worker_job_context`
+    keeps parallel understanding calls on the same reasoning level / thinking
+    switch as the serial path, including an explicit "service default" (the
+    captured value is ``None``, not a missing key).
+    """
+    context: Dict[str, Any] = {"job_id": _inherited_job_id()}
+    try:
+        import core
+        for name in _INHERITED_LLM_ATTRS:
+            value = getattr(core._LLM_CTX, name, _UNSET_LLM_CONTEXT)
+            if value is not _UNSET_LLM_CONTEXT:
+                context[name] = value
+    except Exception:  # pragma: no cover - direct library/test use
+        pass
+    return context
+
+
 @contextmanager
-def _worker_job_context(job_id: Optional[str]):
-    if not job_id:
+def _worker_job_context(settings: Optional[Dict[str, Any]]):
+    """Apply the pipeline thread's job + LLM context on a pool worker thread."""
+    if not settings:
         yield
         return
     try:
         import core
-        previous = getattr(core._RUNTIME_CTX, "job_id", None)
-        core._RUNTIME_CTX.job_id = job_id
     except Exception:  # pragma: no cover - defensive
         yield
         return
+    job_id = settings.get("job_id")
+    previous_job = getattr(core._RUNTIME_CTX, "job_id", None)
+    previous_llm = {name: getattr(core._LLM_CTX, name, None)
+                    for name in _INHERITED_LLM_ATTRS}
+    if job_id:
+        core._RUNTIME_CTX.job_id = job_id
+    for name in _INHERITED_LLM_ATTRS:
+        if name in settings:
+            setattr(core._LLM_CTX, name, settings[name])
     try:
         yield
     finally:
-        core._RUNTIME_CTX.job_id = previous
+        if job_id:
+            core._RUNTIME_CTX.job_id = previous_job
+        for name, value in previous_llm.items():
+            setattr(core._LLM_CTX, name, value)
 
 
 def _cancel_check() -> Optional[Callable[[], bool]]:
@@ -404,7 +444,7 @@ def generate_section_digests(
         call_llm = core.call_llm
     system_prompt = _digest_system_prompt()
 
-    job_id = _inherited_job_id()
+    llm_context = _inherited_llm_context()
 
     def work(unit: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
         user_prompt = (
@@ -412,7 +452,7 @@ def generate_section_digests(
             f"语义单元：{unit['unit_id']}（段落 {unit['start_segment']}-"
             f"{unit['end_segment']}）\n原文：\n{unit['source']}"
         )
-        with _worker_job_context(job_id):
+        with _worker_job_context(llm_context):
             try:
                 # 用途标注（#167）：摘要跑在各自的池线程上，必须在 worker 内设置，
                 # 线程本地的用途才会覆盖到这里的模型调用。
@@ -571,7 +611,7 @@ def _reduce_synopsis(
     the understanding stage into a hot infinite loop.
     """
     chunk_limit = min(MAX_SYNOPSIS_CHARS, max(1000, int(max_chars or 12000)))
-    job_id = _inherited_job_id()
+    llm_context = _inherited_llm_context()
     current = list(items)
     layers = 0
     previous_chunks: Optional[int] = None
@@ -593,7 +633,7 @@ def _reduce_synopsis(
         previous_chunks = len(chunks)
         reduced = _reduce_synopsis_chunks(
             chunks, provider, api_key, model, target_lang, call_llm,
-            max_workers, job_id)
+            max_workers, llm_context)
         if len(reduced) == 1:
             return reduced[0]
         current = [_synopsis_text(item, index)
@@ -609,7 +649,7 @@ def _reduce_synopsis_chunks(
     target_lang: str,
     call_llm: Callable,
     max_workers: Optional[int],
-    job_id: Optional[str],
+    llm_context: Optional[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """One map level: call every chunk, return normalized results in order.
 
@@ -628,7 +668,7 @@ def _reduce_synopsis_chunks(
     def work(index: int, chunk: str) -> None:
         if abort.is_set():
             return
-        with _worker_job_context(job_id):
+        with _worker_job_context(llm_context):
             try:
                 raw = _parse_object(_call(
                     call_llm, provider, api_key, model, _synopsis_system_prompt(),

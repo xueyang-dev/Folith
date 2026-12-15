@@ -7555,14 +7555,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             offset = offsets[event.get("batch", 0)]
             state.setdefault("knowledge_events", []).append(event)
             if event.get("type") == "entity_observation":
+                provenance = event.get("provenance") or "generated_observation"
                 registry.observe(
                     event.get("source"), event.get("observed_target"),
                     entity_type=_entity_registry.entity_type_from_kind(
                         event.get("kind")),
-                    segment_id=event.get("segment_id"),
-                    provenance=event.get("provenance") or "generated_observation",
-                    confidence=0.7 if event.get("provenance") == "reviewed" else 0.35,
-                )
+                    segment_id=event.get("segment_id"), provenance=provenance,
+                    confidence=0.7 if provenance == "reviewed" else 0.35,
+                    behavior=event.get("behavior") or "translate")
             if event.get("type") == "target_conflict":
                 segment_id = event.get("segment_id", offset)
                 findings_all.append({
