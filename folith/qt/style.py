@@ -796,11 +796,27 @@ QPushButton#reviewGroupHeader {{
 }}
 QPushButton#reviewGroupHeader:hover {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}
 QPushButton#reviewGroupHeader:checked {{ background: transparent; color: {t['text-primary']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"] {{ text-align: left; padding: 3px 5px; border: 1px solid transparent;
-    border-radius: {r['sm']}px; background: transparent; color: {t['text-secondary']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:hover {{ background: {t['qa-hover']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:checked {{ background: {t['accent-soft-hover']}; color: {t['accent-active']}; }}
-QFrame#qaQueue QPushButton[qaFilter="true"]:focus {{ border-color: {t['qa-focus']}; }}
+QFrame#qaQueue QPushButton#filterChip {{
+    text-align: left; padding: 0; border: 1px solid {t['border-hairline']};
+    border-radius: {r['sm']}px; background: {t['bg-surface']};
+}}
+QFrame#qaQueue QPushButton#filterChip:hover {{
+    border-color: {t['border-strong']};
+}}
+QFrame#qaQueue QPushButton#filterChip:checked {{
+    background: {t['accent-soft']}; border-color: {t['accent-border']};
+}}
+QFrame#qaQueue QPushButton#filterChip:focus {{
+    border-color: {t['focus-ring']};
+}}
+QFrame#qaQueue QPushButton#filterChip QLabel#filterChipLabel,
+QFrame#qaQueue QPushButton#filterChip QLabel#filterChipCount {{
+    background: transparent; color: {t['text-secondary']};
+}}
+QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipLabel,
+QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipCount {{
+    color: {t['accent']}; font-weight: 600;
+}}
 QLabel#attentionHeading {{ font-size: {f['label']}px; font-weight: 700; color: {t['warning']}; }}
 /* 底栏字数：本身可点（打开字数浮窗）。 */
 QLabel#wordTotal {{ color: {t['text-secondary']}; font-size: {f['caption']}px; background: transparent; }}
@@ -1221,16 +1237,18 @@ QTextBrowser#reviewDetail {{
     font-size: {f['reading']}px;
     color: {t['text-primary']};
 }}
-/* 审校：独立区域各自闭合。标题与操作区的分隔线跟随内容缩进，不覆盖外框。 */
-QFrame#qaToolbar, QFrame#qaQueue, QFrame#qaWorkspace, QFrame#qaEvidence {{
-    background: {t['qa-workspace']}; border: 1px solid {t['qa-border']};
-    border-radius: {r['md']}px;
-}}
+/* 审校：三列各自用深浅不同的表面 token，只在相邻边界留一条线，避免双线。 */
+QFrame#qaToolbar {{ background: {t['qa-toolbar']}; border-bottom: 1px solid {t['qa-border']}; }}
 QFrame#qaToolbar QLabel#statLabel {{ font-size: {f['label']}px; color: {t['text-secondary']}; }}
 QFrame#qaToolbar QLabel#statValue {{ font-size: {f['body']}px; font-weight: 600; }}
+QFrame#qaQueue {{ background: {t['qa-queue']}; border: none;
+    border-right: 1px solid {t['qa-border']}; }}
+QFrame#qaWorkspace {{ background: {t['qa-workspace']}; border: none; }}
 QWidget#qaReviewContent {{ background: {t['qa-workspace']}; }}
+QFrame#qaEvidence {{ background: {t['qa-inspector']}; border: none;
+    border-left: 1px solid {t['qa-border']}; }}
 QFrame#qaPanelHeader {{ background: transparent; border-bottom: 1px solid {t['qa-border']}; }}
-QFrame#qaActionBar {{ background: transparent; border-top: 1px solid {t['qa-border']}; }}
+QFrame#qaActionBar {{ background: {t['qa-toolbar']}; border-top: 1px solid {t['qa-border']}; }}
 QTextBrowser#reviewEvidence {{ background: transparent; border: none;
     padding: 4px 0; color: {t['text-primary']}; font-size: {f['body']}px; }}
 QComboBox {{
