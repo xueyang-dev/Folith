@@ -25,8 +25,8 @@ ANCHORS = {
             (0.401, 0.561, 0.136),
         ),
         "review": (
-            (0.555, 0.440, 0.138),
-            (0.613, 0.480, 0.138),
+            (0.548, 0.436, 0.136),
+            (0.619, 0.484, 0.136),
         ),
         "deliver_home": (0.702, 0.695, 0.148),
         "deliver_mid": (0.642, 0.805),
@@ -159,13 +159,11 @@ class SeatOverlay(QAbstractButton):
 
     def set_tick(self, tick: float) -> None:
         self._anim_tick = tick
-        self.update()
 
     def set_sprite_height(self, height: int) -> None:
         clamped = max(44, min(148, int(height)))
         if clamped != self._sprite_h:
             self._sprite_h = clamped
-            self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -183,33 +181,38 @@ class SeatOverlay(QAbstractButton):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
-        self.update()
         stage = self.parentWidget()
+        if stage is not None:
+            stage.update()
         if hasattr(stage, "refresh_foreground"):
             stage.refresh_foreground()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
-        self.update()
         stage = self.parentWidget()
+        if stage is not None:
+            stage.update()
         if hasattr(stage, "refresh_foreground"):
             stage.refresh_foreground()
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         super().focusInEvent(event)
         stage = self.parentWidget()
+        if stage is not None:
+            stage.update()
         if hasattr(stage, "refresh_foreground"):
             stage.refresh_foreground()
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
         super().focusOutEvent(event)
         stage = self.parentWidget()
+        if stage is not None:
+            stage.update()
         if hasattr(stage, "refresh_foreground"):
             stage.refresh_foreground()
 
     def set_handoff_phase(self, phase: float | None) -> None:
         self._handoff_phase = phase
-        self.update()
 
     def _current_frame_and_bob(self) -> tuple[int, float]:
         reduced = motion.reduced()
@@ -236,15 +239,20 @@ class SeatOverlay(QAbstractButton):
         return 0, bob
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        # Visuals are painted unclipped on StudioStage (sprites) and _ForegroundLayer (pills)
+        # so wide props like magnifying glasses and pencils never clip at the tight click hitbox.
+        pass
+
+    def paint_sprite(self, p: QPainter, offset: QPointF) -> None:
+        """Paint selection aura, optional floor shadow, and full unclipped mascot sprite."""
         mode = style.current_theme()
         tokens = theme.tokens(mode)
 
         def color(key: str):
             return theme.qcolor(tokens[key])
 
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.save()
+        p.translate(offset)
         w = self.width()
         mid = w / 2.0
         frame, bob = self._current_frame_and_bob()
@@ -253,12 +261,10 @@ class SeatOverlay(QAbstractButton):
         pw = pix.deviceIndependentSize().width()
         ph = pix.deviceIndependentSize().height()
 
-        # Pill floats cleanly above the mascot; sprite sits below it with feet near bottom.
         pill_h = 22.0
         sprite_top = pill_h + 6.0 + bob
         sprite_cy = sprite_top + ph * 0.52
 
-        # Soft selection / hover aura
         selected = self.isChecked()
         hovered = self.underMouse()
         if selected or hovered:
@@ -273,8 +279,6 @@ class SeatOverlay(QAbstractButton):
             p.setBrush(halo)
             p.drawEllipse(QPointF(mid, sprite_cy), radius, radius * 0.85)
 
-        # Contact shadow ONLY for standing floor character (Delivery specialist);
-        # seated mascots tuck their legs behind their wooden desks instead.
         if self.state.role == "deliver":
             shadow = color("text-primary")
             shadow.setAlpha(34 if mode == "light" else 70)
@@ -282,9 +286,8 @@ class SeatOverlay(QAbstractButton):
             p.setBrush(shadow)
             p.drawEllipse(QPointF(mid, sprite_top + ph - 3.0), pw * 0.34, 4.0)
 
-        # Mascot sprite (pills & badges are painted above desks in _ForegroundLayer)
         p.drawPixmap(QPointF(mid - pw / 2.0, sprite_top), pix)
-        p.end()
+        p.restore()
 
     def compute_pill_rect(self, stage_w: int) -> QRectF:
         """Compute the exact stage-local floating pill rectangle for painting & click hit-testing."""
@@ -319,8 +322,16 @@ class SeatOverlay(QAbstractButton):
         bg = color("bg-surface")
         bg.setAlpha(242 if selected else (218 if mode == "light" else 212))
         p.setBrush(bg)
-        border_col = color("accent" if (selected or self.hasFocus()) else "border-subtle")
-        p.setPen(QPen(border_col, 1.8 if (selected or self.hasFocus()) else 1.0))
+        if selected or self.hasFocus():
+            border_col = color("accent")
+            border_w = 1.8
+        elif self.state.tone in ("attention", "error"):
+            border_col = color(theme.STATUS_TONES[self.state.tone])
+            border_w = 1.3
+        else:
+            border_col = color("border-subtle")
+            border_w = 1.0
+        p.setPen(QPen(border_col, border_w))
         p.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
 
         rtl = self.isRightToLeft()
@@ -596,6 +607,7 @@ class StudioStage(QWidget):
         self.setMinimumHeight(340)
         self._seats: dict[str, SeatOverlay] = {}
         self._seat_order: list[str] = []
+        self._depth_order: list[str] = []
         self._selected_id = "translate-0"
         self._user_selected = False
         self._trans_count = 1
@@ -714,6 +726,7 @@ class StudioStage(QWidget):
         self._user_selected = True
         self._selected_id = seat_id
         self._sync_checked()
+        self.update()
         self._fg_layer.update()
         self.seatSelected.emit(seat_id)
 
@@ -776,6 +789,7 @@ class StudioStage(QWidget):
         for seat in self._seats.values():
             if not seat.isHidden():
                 seat.set_tick(self._tick)
+        self.update()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -871,7 +885,9 @@ class StudioStage(QWidget):
         place("deliver", *self._deliver_anchor(table))
 
         # Depth-sort mascots back-to-front (painter's algorithm), refresh pill hit-rects, then raise occluders & tray!
-        for _ry, seat in sorted(placed, key=lambda item: item[0]):
+        sorted_placed = sorted(placed, key=lambda item: item[0])
+        self._depth_order = [seat.seat_id for _ry, seat in sorted_placed]
+        for _ry, seat in sorted_placed:
             seat.raise_()
             seat.compute_pill_rect(self.width())
 
@@ -966,6 +982,13 @@ class StudioStage(QWidget):
             ink.setAlpha(185 if mode == "light" else 205)
             p.setPen(ink)
             p.drawText(zrect, Qt.AlignmentFlag.AlignCenter, text)
+
+        # Layer 1: Paint all visible mascots unclipped in back-to-front depth order
+        # (before _ForegroundLayer paints the wooden desk occluders & floating pills on top).
+        for sid in self._depth_order:
+            seat = self._seats.get(sid)
+            if seat is not None and not seat.isHidden():
+                seat.paint_sprite(p, QPointF(seat.x(), seat.y()))
 
         p.restore()
         p.end()
