@@ -454,6 +454,28 @@ def _runtime_payload(view) -> Dict[str, Any]:
     }
 
 
+def _degraded_runtime_payload() -> Dict[str, Any]:
+    """Runtime shape for a job whose state is unreadable or missing.
+
+    All runtime facts are explicitly unknown rather than derived from the
+    summary or reported as a successful state.
+    """
+    return {
+        "status": "",
+        "status_label": "",
+        "stage": "",
+        "progress_done": None,
+        "progress_total": None,
+        "message": "",
+        "detail": "",
+        "available_actions": [],
+        "primary_action": None,
+        "error": "",
+        "retryable": False,
+        "updated_at": None,
+    }
+
+
 def _secrets_for(state: Mapping[str, Any], profile: Mapping[str, Any]) -> set[str]:
     return _collect_secret_values(profile, _raw_provider_config(), state or {})
 
@@ -498,7 +520,7 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "next_action": f"gui:{job_id}/workbench",
             "error": summary.error,
             "usage": _usage_payload({}),
-            "runtime": {},
+            "runtime": _degraded_runtime_payload(),
             "summary": _summary_payload(summary),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
@@ -543,7 +565,7 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "can_deliver": False,
             "next_action": f"gui:{job_id}/workbench",
             "summary": _summary_payload(summary),
-            "runtime": {},
+            "runtime": _degraded_runtime_payload(),
             "blockers": [],
             "delivery": {
                 "status_label": summary.status_label,

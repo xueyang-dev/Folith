@@ -115,7 +115,7 @@ _HINTS = {
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
         "本版本只提供 jobs / show / status / usage / schema；"
-        "run / resume / export / bench / wait / doctor 留给后续批次。"),
+        "run / resume / export / connections / bench / wait / doctor 留给后续批次。"),
 }
 
 

@@ -371,6 +371,46 @@ def test_schema_snapshot_covers_every_command(tmp_path):
 # errors and blocked status
 # ---------------------------------------------------------------------------
 
+def test_degraded_job_without_state_returns_schema_runtime(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_job(data_dir, "job-degraded")
+    (data_dir / "job-degraded" / "state.json").unlink()
+
+    schema_payload = _json_stdout(_run_cli(["schema", "--json"]))
+    schemas = {entry["name"]: entry["result_schema"]
+               for entry in schema_payload["commands"]}
+    runtime_required = schemas["status"]["properties"]["runtime"]["required"]
+    assert set(runtime_required) == {
+        "status", "status_label", "stage", "progress_done", "progress_total",
+        "message", "detail", "available_actions", "primary_action", "error",
+        "retryable", "updated_at",
+    }
+
+    for command in ("status", "show"):
+        result = _run_cli(
+            [command, "job-degraded", "--json", "--data-dir", str(data_dir)],
+            data_dir=data_dir)
+        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        _assert_matches_schema(payload, schemas[command], path=f"$.{command}")
+        assert payload["summary"]["job_id"] == "job-degraded"
+        assert payload["runtime"] == {
+            "status": "",
+            "status_label": "",
+            "stage": "",
+            "progress_done": None,
+            "progress_total": None,
+            "message": "",
+            "detail": "",
+            "available_actions": [],
+            "primary_action": None,
+            "error": "",
+            "retryable": False,
+            "updated_at": None,
+        }
+        assert payload["can_deliver"] is False
+
+
 @pytest.mark.parametrize("command", ["show", "status", "usage"])
 def test_job_not_found_exits_2_with_stable_error(tmp_path, command):
     data_dir = tmp_path / "data"
