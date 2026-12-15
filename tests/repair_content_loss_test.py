@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 import core
 from folith import repair
 
@@ -453,3 +455,127 @@ def test_english_review_suggestion_in_arabic_never_reaches_final_target(
     guarded = [overlay for overlay in result.get("repair_overlays") or []
                if overlay.get("rejection") == "repair_guard"]
     assert guarded and guarded[0]["guard_blocked"] is True
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param({
+        "id": "unalerted_segment",
+        "source": "A second sentence.",
+        "formal": "第二段初译。",
+        "candidate": "第二段被擅自改写。",
+        "target_lang": "简体中文",
+        "not_alerted": True,
+    }, id="01-unalerted-segment"),
+    pytest.param({
+        "id": "quoted_english_example",
+        "source": "She explained the example “a happiness blooms.”",
+        "formal": "她解释说，例句 “a happiness blooms.” 里的 a 表示一种状态。",
+        "candidate": "她解释说，例句里的 a 表示一种状态。",
+        "target_lang": "简体中文",
+    }, id="02-quoted-english-example"),
+    pytest.param({
+        "id": "backtick_case_pair",
+        "source": "Note the difference between Internet and internet.",
+        "formal": "注意 `Internet` 与 `internet` 的大小写区别。",
+        "candidate": "注意大小写区别。",
+        "target_lang": "简体中文",
+    }, id="03-backtick-case-pair"),
+    pytest.param({
+        "id": "non_latin_case_pair",
+        "source": "Note “Москва” and “москва” differ by case.",
+        "formal": "注意 “Москва” 与 “москва” 的大小写区别。",
+        "candidate": "注意 “москва” 与 “москва” 的大小写区别。",
+        "target_lang": "简体中文",
+    }, id="04-non-latin-case-pair"),
+    pytest.param({
+        "id": "inline_placeholder",
+        "source": "Chapter 3 has examples.",
+        "formal": "第⟦1⟧章有 3 个例子。",
+        "candidate": "第章有 3 个例子。",
+        "target_lang": "简体中文",
+    }, id="05-inline-placeholder"),
+    pytest.param({
+        "id": "number",
+        "source": "There are 3 examples.",
+        "formal": "这里有 3 个例子。",
+        "candidate": "这里有个例子。",
+        "target_lang": "简体中文",
+    }, id="06-number"),
+    pytest.param({
+        "id": "preserved_url_email",
+        "source": "See https://example.com/a or email editor@example.com.",
+        "formal": "详见 https://example.com/a 或联系 editor@example.com。",
+        "candidate": "详见页面或联系编辑。",
+        "target_lang": "简体中文",
+    }, id="07-url-email"),
+    pytest.param({
+        "id": "bare_foreign_word_example",
+        "source": "The word happiness is discussed here.",
+        "formal": "这里讨论 happiness 这个词的译法。",
+        "candidate": "这里讨论这个词的译法。",
+        "target_lang": "简体中文",
+    }, id="08-bare-foreign-word"),
+    pytest.param({
+        "id": "hashtag_original",
+        "source": "She discussed the influence of the #MeToo movement.",
+        "formal": "她谈到了 #MeToo 运动的影响。",
+        "candidate": "她谈到了这场运动的影响。",
+        "target_lang": "简体中文",
+    }, id="09-hashtag-original"),
+    pytest.param({
+        "id": "work_title_original",
+        "source": "She is writing the book Minor Feelings.",
+        "formal": "她在写 Minor Feelings 这本书。",
+        "candidate": "她在写《少数人的感受》这本书。",
+        "target_lang": "简体中文",
+    }, id="10-work-title-original"),
+    pytest.param({
+        "id": "person_name_original",
+        "source": "I first met Erin at the high-school art camp.",
+        "formal": "我第一次遇见 Erin，是在高中艺术营。",
+        "candidate": "我第一次遇见艾琳，是在高中艺术营。",
+        "target_lang": "简体中文",
+    }, id="11-person-name-original"),
+    pytest.param({
+        "id": "poem_original_wording",
+        "source": "The poem keeps the wording Tyger Tyger.",
+        "formal": "诗里保留 Tyger Tyger 的写法。",
+        "candidate": "诗里保留老虎老虎的写法。",
+        "target_lang": "简体中文",
+    }, id="12-poem-original-wording"),
+    pytest.param({
+        "id": "single_letter_article_example",
+        "source": "Here the article a in a happiness blooms. marks a state.",
+        "formal": "这里解释 a happiness blooms. 里的 a 表示一种状态。",
+        "candidate": "这里解释 a happiness blooms. 里的表示一种状态。",
+        "target_lang": "简体中文",
+    }, id="13-single-letter-article"),
+    pytest.param({
+        "id": "delete_only_fragment",
+        "source": "It mentions foo here and then continues.",
+        "formal": "这里提到 foo，然后继续。",
+        "candidate": "这里提到，然后继续。",
+        "target_lang": "简体中文",
+    }, id="14-delete-only-fragment"),
+    pytest.param({
+        "id": "wrong_target_script",
+        "source": "The committee approved the proposal.",
+        "formal": "委员会批准了该提案。",
+        "candidate": "The committee approved the proposal.",
+        "target_lang": "简体中文",
+    }, id="15-wrong-target-script"),
+])
+def test_fifteen_reported_bad_repair_cases_are_never_auto_adopted(case):
+    pairs = _pairs(case["formal"])
+    findings = [] if case.get("not_alerted") else [dict(_ALERT, segment_index=0)]
+    shadow, decisions = repair.apply_repair_candidates(
+        [case["formal"]], [case["candidate"]], [0], pairs,
+        findings=findings, sources=[case["source"]],
+        target_lang=case["target_lang"],
+    )
+    assert shadow == [case["formal"]], case["id"]
+    assert decisions[0]["status"] != "accepted", case["id"]
+    if case.get("not_alerted"):
+        assert decisions[0]["reason"] == "not_alerted", case["id"]
+    elif decisions[0]["status"] == "needs_review":
+        assert decisions[0]["candidate"] == case["candidate"], case["id"]

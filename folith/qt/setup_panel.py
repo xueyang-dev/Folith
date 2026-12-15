@@ -46,7 +46,9 @@ from . import icons
 from .delivery_selector import (DeliverySelector, apply_remembered_selection,
                                 remember_selection, source_reasons)
 from .delivery_summary import DeliverySummaryRow
+from .model_family_hint import ReviewFamilyHint
 from .setup_overview import CompactOverview
+from folith import model_family
 from .source_outline_panel import SourceOutlineSection
 from . import style as style_module
 from .style import Card
@@ -574,6 +576,9 @@ class TaskSetupPanel(QWidget):
                                          theme_module.SPACE["lg"], theme_module.SPACE["md"])
         footer_column.setSpacing(theme_module.SPACE["sm"])
         footer_column.addWidget(_hairline())
+        # #473: a same-family reviewer is a courtesy hint above the start button.
+        self.review_family_hint = ReviewFamilyHint()
+        footer_column.addWidget(self.review_family_hint)
         footer_column.addWidget(self._build_footer())
         root.addWidget(self.footer_host)
 
@@ -847,9 +852,12 @@ class TaskSetupPanel(QWidget):
 
         self.seg_mode_seg = style_module.SegmentedControl([
             ("sentence", i18n.tr('按句')),
-            ("paragraph", i18n.tr('按段'))])
-        self.seg_mode_seg.setToolTip(i18n.tr('按句提供主流 CAT 工具的逐句对照；'
-                                            '按段保留清洗后的整段。'))
+            ("paragraph", i18n.tr('按段')),
+            ("lines", i18n.tr('保留换行（诗歌/歌词/剧本）'))])
+        self.seg_mode_seg.setToolTip(i18n.tr(
+            '按句提供主流 CAT 工具的逐句对照；按段保留清洗后的整段；'
+            'TXT 诗歌/歌词/剧本可显式保留换行，每个非空行保持行结构，'
+            '空行分诗节。默认关闭。'))
         advanced.addWidget(_setting_row(
             i18n.tr('文本切分方式'), self.seg_mode_seg,
             i18n.tr('决定翻译单元的大小')))
@@ -1152,6 +1160,10 @@ class TaskSetupPanel(QWidget):
         self._sync_profile_row()
         # 失败降级的"通用风格"不是推荐，不给「接受」
         self.style_accept_button.setVisible(not failed)
+
+    def set_review_family_hint(self, config) -> None:
+        """#473: non-blocking same-family reviewer hint for the current config."""
+        self.review_family_hint.set_hint(model_family.hint_for_config(config))
 
     def set_connection_problem(self, problem: str) -> None:
         """模型连接的问题（空 = 可用）：开始翻译需要它。"""
@@ -1518,6 +1530,12 @@ class TaskSetupPanel(QWidget):
                 self.knowledge_box.setChecked(bool(strategy.get("knowledge_feedback", True)))
                 self._set_combo_data(self.concurrency_box,
                                      int(strategy.get("translation_concurrency") or 4))
+                is_txt_source = str(self._view.get("filename") or "").lower().endswith(".txt")
+                lines_button = self.seg_mode_seg.button("lines")
+                if lines_button is not None:
+                    lines_button.setVisible(is_txt_source)
+                if not is_txt_source and self.seg_mode_seg.value() == "lines":
+                    self.seg_mode_seg.set_value("sentence")
                 self.seg_mode_seg.set_value(
                     str(strategy.get("segmentation_mode") or "sentence"))
                 self.batch_seg.set_value(str(strategy.get("batch_profile") or "保守"))

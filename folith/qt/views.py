@@ -59,6 +59,9 @@ from . import status_voice
 from . import style as style_module
 from .status_text import stalled_minutes as _stalled_minutes
 from .status_text import start_button_label
+from .terminology_conflicts import (TERMINOLOGY_CONFLICT_KINDS,
+                                    terminology_conflict_kind,
+                                    terminology_conflict_label)
 from . import theme as theme_module
 from . import segment_assist, segment_lock_ui
 from . import note_save
@@ -68,44 +71,6 @@ from .segment_table import SegmentTableModel
 from .style import Card, Chip
 
 DRAFT_AUTOSAVE_MS = 1500
-TERMINOLOGY_CONFLICT_KINDS = (
-    ("all", "全部冲突类型"),
-    ("multiple", "同一源术语多个译名"),
-    ("missing", "未采用首选译名"),
-    ("forbidden", "使用禁用译名"),
-    ("duplicate", "潜在重复术语"),
-    ("ai", "AI 建议与人工决定冲突"),
-    ("other", "其他术语一致性问题"),
-)
-
-def terminology_conflict_kind(item: dict) -> str:
-    """Classify a terminology review item without creating a second queue.
-
-    Persisted finding types are authoritative. Older finding records did not
-    consistently carry a type, so their summaries are the compatibility
-    fallback.
-    """
-    finding_type = str(item.get("finding_type") or "")
-    summary = str(item.get("summary") or item.get("reason") or "")
-    if finding_type in ("glossary_source_conflict", "entity_conflict"):
-        return "multiple"
-    if finding_type == "glossary_duplicate_conflict":
-        return "duplicate"
-    if finding_type == "glossary_ai_conflict":
-        return "ai"
-    if "禁止译名" in summary:
-        return "forbidden"
-    if "多种译法" in summary:
-        return "multiple"
-    if finding_type in ("glossary", "glossary_stale") \
-            or "首选译名" in summary or "锁定保留项" in summary:
-        return "missing"
-    return "other"
-
-def terminology_conflict_label(kind: str) -> str:
-    label = next((label for code, label in TERMINOLOGY_CONFLICT_KINDS
-                  if code == kind), "其他术语一致性问题")
-    return i18n.tr(label)
 
 #: 核心运行视图里"正在占用管线"的状态（头部进度条与暂停/取消按钮只在这些状态出现）。
 #: 可以请求暂停的运行状态（核心在当前操作结束后暂停）。
@@ -1021,6 +986,10 @@ class HomeView(QWidget):
         self.stack.addWidget(self.empty_page)
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.card_scroll)
+        self._skeleton = components.SkeletonPanel(
+            self.stack, components.HOME_LIST_SKELETON, self,
+            accessible_name=i18n.tr('正在载入任务…'),
+            accessible_description=i18n.tr('正在载入任务…'))
 
         # ---- 底部动作 + 状态 ------------------------------------------------
         self.open_button = QPushButton(i18n.tr('打开任务'))
@@ -1322,6 +1291,7 @@ class HomeView(QWidget):
         self.empty_state.setVisible(not self._rows)
         self._sync_project_tabs()
         self._apply_filter()
+        self._skeleton.finish()
 
     def set_projects(self, projects: list[dict]) -> None:
         current = self.project_filter.currentData() or ""
@@ -1438,6 +1408,11 @@ class HomeView(QWidget):
             return bool(row.attention_count)
         return True
 
+    def begin_loading(self) -> None:
+        """窗口开始后台读列表：只在还没有内容时显示骨架（首次加载）。"""
+        if not self._rows:
+            self._skeleton.begin()
+
     def set_status(self, text: str) -> None:
         """列表脚注：有消息时显示消息，否则显示选中摘要（"已选择 2 个任务"）。
 
@@ -1446,6 +1421,8 @@ class HomeView(QWidget):
         """
         self._status_override = str(text or "")
         self._sync_status_label()
+        # 读取成功或失败都会走到这里：加载已结束，骨架不能继续呼吸。
+        self._skeleton.finish()
 
     def _sync_status_label(self) -> None:
         if self._status_override:
@@ -2448,11 +2425,9 @@ class WorkbenchView(QWidget):
     setupTermbaseRemoveRequested = Signal()
     setupLiteratureAddRequested = Signal()
     setupLiteratureRemoveRequested = Signal()
-    # 审校页：人工处置（由窗口层调用适配器写状态）
     findingResolveRequested = Signal(list, str, str)    # finding_ids, action, note
     suggestionApplyRequested = Signal(dict, str)        # queue item, note
     sourceConfirmRequested = Signal(int, str)           # segment index, note
-    # #289: 审计列表的撤销（由窗口层调用适配器 → 既有核心函数；面板不写状态）
     reviewRevokeRequested = Signal(str)                 # triage record key
     reviewTriageToggleRequested = Signal(bool)          # 本任务的自动处理开关
     # 术语页（暂存修改 / 冻结 / 逐条修订）
@@ -7286,8 +7261,7 @@ class WorkbenchView(QWidget):
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
-        row = self._rows_by_index.get(self._current_index)
-        if self._dirty or (row is not None and row.has_draft):
+        if self.has_uncommitted_editor_change():
             self.save_and_next()
         else:
             self._step(1)
@@ -7395,7 +7369,8 @@ class WorkbenchView(QWidget):
         if not self._loaded_uid:
             return False
         row = self._rows_by_uid.get(self._loaded_uid)
-        return bool(row and row.has_draft)
+        # 自动保存已经清掉 _dirty，行快照却可能还没有草稿标记。
+        return bool(row and (row.has_draft or self.draft_text() not in (self._loaded_text, row.target)))
 
     def selected_indexes(self) -> list[int]:
         """Segment indexes currently selected in the grid, in grid order."""

@@ -38,7 +38,8 @@ _QUOTE_PATTERNS = (
 _INLINE_PLACEHOLDER_RE = re.compile(r"⟦/?\d+⟧")
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _CN_NUMERAL_RE = re.compile(r"[〇零一二两三四五六七八九十百千万亿]+")
-_LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’\-]{1,}")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
+_HASHTAG_RE = re.compile(r"#[A-Za-z0-9_]+")
 _PRESERVED_ID_RE = re.compile(
     r"https?://\S+|www\.\S+|10\.\d{4,9}/\S+|"
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
@@ -46,9 +47,12 @@ _PRESERVED_ID_RE = re.compile(
 _EXAMPLE_CONTEXT = (
     "word", "term", "spell", "case", "example", "sentence", "phrase",
     "means", "called", "writing", "reads", "pronounced", "word",
+    "hashtag", "tag", "title", "name", "poem", "verse", "original",
+    "retain", "article", "letter", "phrase",
     "词", "单词", "拼写", "大小写", "例", "例句", "术语", "写作", "叫做",
-    "意思是", "短语", "句子", "引号", "读音", "发音",
-)
+    "意思是", "短语", "句子", "引号", "读音", "发音", "标签", "话题",
+    "作品", "书名", "人名", "地名", "标题", "诗", "原文", "原样", "保留",
+    "写法", "表示", "冠词", "字母", "单数", "复数", "用法", "里的", "中的",)
 _CN_DIGITS = {"〇": 0, "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
               "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _CN_UNITS = {"十": 10, "百": 100, "千": 1000}
@@ -153,14 +157,32 @@ def _is_cjk_letter(char: str) -> bool:
 
 
 def _foreign_tokens_are_examples(formal: str, missing: Counter) -> bool:
-    """True when a removed Latin token sits in a metalinguistic context."""
+    """True when a removed Latin token is an example/proper original."""
     folded = str(formal or "").casefold()
     for token in missing:
-        for match in re.finditer(re.escape(str(token).casefold()), folded):
-            window = folded[max(0, match.start() - 20):match.end() + 20]
+        raw_token = str(token)
+        # A capitalised token in an already-translated target is a proper
+        # name/title/poem word: translating or replacing it needs review.
+        if raw_token[:1].isupper():
+            return True
+        for match in re.finditer(re.escape(raw_token.casefold()), folded):
+            window = folded[max(0, match.start() - 24):match.end() + 24]
             if any(marker in window for marker in _EXAMPLE_CONTEXT):
                 return True
     return False
+
+
+def _only_deleted_tokens(formal: str, candidate: str,
+                         missing: Counter) -> bool:
+    """True when candidate differs from formal only by deleting tokens."""
+    def strip_tokens(text: str) -> str:
+        visible = _visible(text)
+        for token in missing:
+            visible = re.sub(
+                r"(?<![A-Za-z])" + re.escape(str(token)) + r"(?![A-Za-z])",
+                " ", visible)
+        return re.sub(r"[\s，。！？、；：,.!?;:]+", "", visible)
+    return strip_tokens(formal) == strip_tokens(candidate)
 
 
 def _number_values(text: str) -> Counter:
@@ -312,6 +334,13 @@ def repair_candidate_guard(
                     return _guard_result(
                         False, "rejected", "source_script_residue",
                         {"leaked_scripts": dict(leaked)})
+                formal_tags = Counter(_HASHTAG_RE.findall(formal))
+                candidate_tags = Counter(_HASHTAG_RE.findall(candidate))
+                missing_tags = formal_tags - candidate_tags
+                if missing_tags:
+                    return _guard_result(
+                        False, "needs_review", "hashtag_removed",
+                        {"missing_hashtags": sorted(missing_tags)[:8]})
                 formal_latin = Counter(_LATIN_WORD_RE.findall(_visible(formal)))
                 candidate_latin = Counter(_LATIN_WORD_RE.findall(_visible(candidate)))
                 missing_latin = formal_latin - candidate_latin
@@ -320,6 +349,11 @@ def repair_candidate_guard(
                         False, "needs_review", "foreign_tokens_removed",
                         {"missing_tokens": sorted(missing_latin)[:8],
                          "finding_type": str((finding or {}).get("type") or "")})
+                if missing_latin and _only_deleted_tokens(
+                        formal, candidate, missing_latin):
+                    return _guard_result(
+                        False, "needs_review", "source_fragment_deleted_only",
+                        {"missing_tokens": sorted(missing_latin)[:8]})
         else:
             # Latin target: allowed is {"latin"}.  A candidate in another
             # writing system is a wrong-language replacement, not an edit.
@@ -364,6 +398,7 @@ def apply_repair_candidates(
     sources: Sequence[str] = (),
     is_incomplete: Optional[Any] = None,
     clean: Optional[Any] = None,
+    normalise: Optional[Any] = None,
     target_lang: Any = None,
 ) -> Tuple[List[str], List[Dict[str, Any]]]:
     """Apply only alerted, content-preserving candidates; keep the rest formal.
@@ -406,8 +441,12 @@ def apply_repair_candidates(
             decision["reason"] = "empty_candidate"
             decisions.append(decision)
             continue
+        source = sources[index] if index < len(sources) else ""
         try:
-            candidate = str(clean(raw) if clean is not None else raw).strip()
+            if normalise is not None:
+                candidate = str(normalise(raw, source)).strip()
+            else:
+                candidate = str(clean(raw) if clean is not None else raw).strip()
         except Exception:
             decision["reason"] = "candidate_clean_failed"
             decisions.append(decision)
@@ -417,7 +456,6 @@ def apply_repair_candidates(
             decision["status"] = "unchanged"
             decisions.append(decision)
             continue
-        source = sources[index] if index < len(sources) else ""
         result = repair_candidate_guard(
             source, formal, candidate,
             finding=finding_by_index[index], is_incomplete=is_incomplete,

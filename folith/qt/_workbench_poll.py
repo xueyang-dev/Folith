@@ -204,6 +204,7 @@ class _WorkbenchPollMixin:
         self.workbench.set_setup(_window_module().adapter.task_setup_view(self.config, job_id, state))
         from folith import local_models
         self.workbench.setup_panel.set_connection_problem(self.config.connection_problem())
+        self.workbench.setup_panel.set_review_family_hint(self.config)
         self.workbench.setup_panel.set_local_cost(local_models.config_uses_local_model(self.config))
         self._auto_style_profile(job_id)
 
