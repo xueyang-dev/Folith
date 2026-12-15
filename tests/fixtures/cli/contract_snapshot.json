@@ -1405,6 +1405,11 @@
         "meaning": "指定的数据目录不可用（不会悄悄换目录）",
         "next_command": "folith jobs --json"
       },
+      "internal_error": {
+        "exit_code": 1,
+        "meaning": "读取失败（仅返回异常类名，不包含原始异常文本）",
+        "next_command": "folith jobs --json"
+      },
       "job_not_found": {
         "exit_code": 2,
         "meaning": "任务 ID 不存在",
@@ -1608,7 +1613,7 @@
       },
       "translator_base_url": {
         "source": "provider_profile",
-        "value": "https://api.openai.com/v1"
+        "value": "https://relay.invalid/v1"
       },
       "use_tm": {
         "source": "default",

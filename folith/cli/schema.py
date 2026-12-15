@@ -373,6 +373,11 @@ ERRORS: Dict[str, Dict[str, Any]] = {
         "meaning": "该子命令在本版本尚未实现",
         "next_command": "folith schema --json",
     },
+    "internal_error": {
+        "exit_code": 1,
+        "meaning": "读取失败（仅返回异常类名，不包含原始异常文本）",
+        "next_command": "folith jobs --json",
+    },
 }
 
 

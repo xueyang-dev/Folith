@@ -42,6 +42,10 @@ from folith.storage import job_repository  # noqa: E402
 
 SNAPSHOT_PATH = ROOT / "tests" / "fixtures" / "cli" / "contract_snapshot.json"
 SYNTHETIC_KEY = "SYNTHETIC-CLI-SCAN-7f3a9c"
+URL_PASSWORD_AUTH = "URLSECRETPW999"
+URL_QUERY_AUTH = "QUERYAUTH123456"
+STATE_URL_PASSWORD = "STATEURLPW777"
+STATE_URL_QUERY = "STATEQUERY888"
 FIXED_STAMP = "2026-12-15T00:00:00+00:00"
 
 
@@ -129,19 +133,23 @@ def _make_job(data_dir: Path, job_id: str, *, filename: str = "样书 第一章.
         job_id, output_dir=data_dir, include_layout=False) or state
 
 
-def _write_provider_config(data_dir: Path, key: str = SYNTHETIC_KEY) -> None:
+def _write_provider_config(data_dir: Path, key: str = SYNTHETIC_KEY,
+                           base_url: str | None = None) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
+    if base_url is None:
+        base_url = (f"https://relay-user:{URL_PASSWORD_AUTH}@relay.invalid/v1"
+                    f"?key={URL_QUERY_AUTH}")
     payload = {
         "provider": "OpenAI",
         "model": "gpt-5",
         "api_key": key,
-        "base_url": "https://api.openai.com/v1",
+        "base_url": base_url,
         "reasoning_effort": "medium",
         "reviewer": {
             "provider": "OpenAI",
             "model": "gpt-5-mini",
             "api_key": key + "-reviewer",
-            "base_url": "https://api.openai.com/v1",
+            "base_url": "https://relay.invalid/v1",
         },
     }
     (data_dir / "provider_config.json").write_text(
@@ -336,6 +344,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         assert isinstance(entry["result_schema"], dict)
     assert schema_payload["errors"]["job_not_found"]["exit_code"] == 2
     assert schema_payload["errors"]["data_dir_unusable"]["exit_code"] == 2
+    assert schema_payload["errors"]["internal_error"]["exit_code"] == 1
 
     selected_result = _run_cli(["schema", "usage", "--json"])
     assert selected_result.returncode == 0
@@ -576,9 +585,89 @@ def test_usage_optional_provider_fields_stay_null_when_unreported(tmp_path):
 # secret scanning
 # ---------------------------------------------------------------------------
 
+def test_show_redacts_url_credentials_in_json_and_human_output(tmp_path):
+    cases = [
+        ("userinfo", f"https://relay-user:{URL_PASSWORD_AUTH}@relay.invalid/v1",
+         (URL_PASSWORD_AUTH,)),
+        ("query_key", f"https://relay.invalid/v1?key={URL_QUERY_AUTH}",
+         (URL_QUERY_AUTH,)),
+        ("query_api_key", f"https://relay.invalid/v1?api_key={URL_QUERY_AUTH}",
+         (URL_QUERY_AUTH,)),
+    ]
+    for label, base_url, tokens in cases:
+        data_dir = tmp_path / f"data-{label}"
+        _write_provider_config(data_dir, base_url=base_url)
+        job_id = f"job-url-{label}"
+        _make_job(data_dir, job_id)
+        invocations = [
+            ["show", job_id, "--json", "--data-dir", str(data_dir)],
+            ["show", job_id, "--data-dir", str(data_dir)],
+            ["status", job_id, "--json", "--data-dir", str(data_dir)],
+        ]
+        results = []
+        for args in invocations:
+            result = _run_cli(args, data_dir=data_dir)
+            assert result.returncode == 0, (args, result.stdout, result.stderr)
+            stream = result.stdout + "\n" + result.stderr
+            for token in tokens:
+                assert token not in stream, f"{token} leaked by {args}"
+            results.append((args, result))
+
+        json_payload = _json_stdout(results[0][1])
+        settings = json_payload["effective_settings"]
+        assert settings["translator_base_url"] == {
+            "value": "https://relay.invalid/v1", "source": "provider_profile"}
+        human = results[1][1].stdout
+        assert "translator_base_url" in human
+        assert "https://relay.invalid/v1" in human
+        assert URL_PASSWORD_AUTH not in human and URL_QUERY_AUTH not in human
+
+
+def test_show_redacts_legacy_state_base_url_credentials(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "provider_config.json").write_text(json.dumps({
+        "provider": "OpenAI", "model": "gpt-5", "api_key": SYNTHETIC_KEY,
+    }), encoding="utf-8")
+    _make_job(data_dir, "job-state-url", state_overrides={
+        "pipeline_config": {
+            "provider": "OpenAI", "model": "gpt-5",
+            "translator_base_url": (f"https://legacy-user:{STATE_URL_PASSWORD}"
+                                    f"@legacy.invalid/v1?token={STATE_URL_QUERY}"),
+        },
+    })
+    for args in (
+        ["show", "job-state-url", "--json", "--data-dir", str(data_dir)],
+        ["show", "job-state-url", "--data-dir", str(data_dir)],
+    ):
+        result = _run_cli(args, data_dir=data_dir)
+        assert result.returncode == 0, (args, result.stdout, result.stderr)
+        stream = result.stdout + "\n" + result.stderr
+        for token in (STATE_URL_PASSWORD, STATE_URL_QUERY):
+            assert token not in stream, f"{token} leaked by {args}"
+    json_result = _run_cli(
+        ["show", "job-state-url", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir)
+    settings = _json_stdout(json_result)["effective_settings"]
+    assert settings["translator_base_url"]["value"] == "https://legacy.invalid/v1"
+
+
+def test_reserved_commands_return_stable_error(tmp_path):
+    for command in ("run", "resume", "export", "bench", "wait", "doctor",
+                    "connections"):
+        result = _run_cli([command, "--json"], data_dir=tmp_path)
+        assert result.returncode == 2, (command, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        error = payload["error"]
+        assert error["code"] == "command_not_available"
+        assert error["hint"] and error["next_command"].startswith("folith ")
+        assert "connections" in error["hint"]
+
+
 def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
     data_dir = _build_contract_fixture(tmp_path)
-    secrets = {SYNTHETIC_KEY, SYNTHETIC_KEY + "-reviewer"}
+    secrets = {SYNTHETIC_KEY, SYNTHETIC_KEY + "-reviewer",
+               URL_PASSWORD_AUTH, URL_QUERY_AUTH}
     invocations = [
         ["jobs", "--json", "--data-dir", str(data_dir)],
         ["show", "job-001", "--json", "--data-dir", str(data_dir)],
@@ -686,7 +775,9 @@ def test_human_and_error_output_are_key_free(tmp_path):
     ):
         result = _run_cli(args, data_dir=data_dir)
         assert result.returncode in (0, 2)
-        assert SYNTHETIC_KEY not in result.stdout + result.stderr
+        stream = result.stdout + "\n" + result.stderr
+        for token in (SYNTHETIC_KEY, URL_PASSWORD_AUTH, URL_QUERY_AUTH):
+            assert token not in stream
     err_result = _run_cli(
         ["status", "missing", "--data-dir", str(data_dir)], data_dir=data_dir)
     assert err_result.returncode == 2

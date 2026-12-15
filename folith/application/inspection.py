@@ -19,7 +19,9 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+from urllib.parse import unquote, urlsplit
 
+from folith import model_roles
 from folith.application.commands import ApplicationError, JobNotFoundError
 from folith.application.read_models import get_job, get_job_runtime, list_jobs
 from folith.application.settings import (
@@ -175,12 +177,52 @@ def _progress_view(done: Optional[int], total: Optional[int]) -> Dict[str, Any]:
     return {"done": int(done), "total": int(total), "percent": percent}
 
 
+def _url_credential_values(value: Any) -> set[str]:
+    """Extract userinfo passwords and credential query values from one URL."""
+    text = str(value or "").strip()
+    if not text or "://" not in text:
+        return set()
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return set()
+    if not parts.scheme or not parts.netloc:
+        return set()
+    found: set[str] = set()
+
+    def add(raw: Any) -> None:
+        raw_text = str(raw or "")
+        if not raw_text:
+            return
+        for candidate in (raw_text, unquote(raw_text)):
+            if candidate and len(candidate) >= 3:
+                found.add(candidate)
+
+    if "@" in parts.netloc:
+        userinfo = parts.netloc.rsplit("@", 1)[0]
+        if userinfo:
+            add(userinfo)
+            if ":" in userinfo:
+                add(userinfo.split(":", 1)[1])
+    for chunk in (parts.query or "").split("&"):
+        if not chunk:
+            continue
+        raw_name, separator, raw_value = chunk.partition("=")
+        key = unquote(raw_name).strip().lower()
+        if separator and key in model_roles.CREDENTIAL_QUERY_KEYS:
+            add(raw_value)
+    return found
+
+
 def _collect_secret_values(*mappings: Any) -> set[str]:
     """Collect credential strings that must never appear in command output."""
     secrets: set[str] = set()
 
     def visit(value: Any, depth: int) -> None:
         if depth > 3:
+            return
+        if isinstance(value, str):
+            secrets.update(_url_credential_values(value))
             return
         if isinstance(value, Mapping):
             for key, item in value.items():
@@ -191,6 +233,8 @@ def _collect_secret_values(*mappings: Any) -> set[str]:
                 elif isinstance(item, Mapping):
                     visit(item, depth + 1)
                 elif isinstance(item, (list, tuple)) and len(item) <= 50:
+                    visit(item, depth + 1)
+                else:
                     visit(item, depth + 1)
         elif isinstance(value, (list, tuple)) and len(value) <= 50:
             for item in value:
@@ -217,6 +261,13 @@ def _scrub(value: Any, secrets: Iterable[str]) -> Any:
     return value
 
 
+def _public_url(value: Any, default: Any = None) -> Any:
+    text = str(value or "").strip()
+    if not text:
+        return default
+    return model_roles.public_base_url(text) or default
+
+
 def _provider_profile() -> Dict[str, Any]:
     core = _core()
     profile = core.load_provider_config() or {}
@@ -227,13 +278,13 @@ def _provider_profile() -> Dict[str, Any]:
         "provider": profile.get("provider") or "",
         "model": profile.get("model") or "",
         "api_key": profile.get("api_key") or "",
-        "translator_base_url": profile.get("base_url") or None,
+        "translator_base_url": _public_url(profile.get("base_url"), None),
         "reasoning_effort": profile.get("reasoning_effort") or "",
         "reviewer_mode": "separate" if reviewer.get("provider") else "same",
         "reviewer_provider": reviewer.get("provider") or "",
         "reviewer_model": reviewer.get("model") or "",
         "reviewer_api_key": reviewer.get("api_key") or "",
-        "reviewer_base_url": reviewer.get("base_url") or "",
+        "reviewer_base_url": _public_url(reviewer.get("base_url"), ""),
     }
 
 
@@ -254,6 +305,18 @@ def _effective_settings(state: Mapping[str, Any]) -> Dict[str, Any]:
     effective = resolve_effective_settings(SettingsSources(
         explicit={}, provider_profile=profile, job_state=dict(state or {})))
     described = effective.describe(redact=True)
+    for name, entry in list(described.items()):
+        if not isinstance(entry, Mapping):
+            continue
+        lower = str(name).lower()
+        if not (lower.endswith("base_url") or lower.endswith("_url") or lower == "url"):
+            continue
+        value = entry.get("value")
+        if not isinstance(value, str) or not value:
+            continue
+        cleaned = model_roles.public_base_url(value)
+        if cleaned != value:
+            described[name] = {**entry, "value": cleaned}
     secrets = _collect_secret_values(profile, _raw_provider_config(), state or {},
                                      effective.values)
     return _scrub(described, secrets)
