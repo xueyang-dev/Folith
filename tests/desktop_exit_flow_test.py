@@ -56,6 +56,35 @@ def test_read_pending_drafts_is_tolerant(tmp_path):
     assert len(drafts) == 1 and drafts[0].segment_id == "7" and drafts[0].text == "新译文"
 
 
+def test_read_pending_drafts_survives_a_windows_sharing_conflict(tmp_path, monkeypatch):
+    """Exit must not misread a transient Windows sharing conflict as 'no drafts'."""
+    job = "job-sharing"
+    _write_drafts(tmp_path, job, [{"segment_id": "seg-1", "text": "未提交编辑"}])
+    reads: list[Path] = []
+    real_shared_read = exit_flow.read_shared_text
+    real_read_text = Path.read_text
+
+    def shared_read(path, encoding="utf-8"):
+        reads.append(Path(path))
+        return real_shared_read(path, encoding)
+
+    def plain_read_conflict(self, *args, **kwargs):
+        if self.name == exit_flow.DRAFTS_FILE:
+            error = PermissionError(13, "The process cannot access the file")
+            error.winerror = 32
+            raise error
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(exit_flow, "read_shared_text", shared_read)
+    monkeypatch.setattr(Path, "read_text", plain_read_conflict)
+    drafts = exit_flow.read_pending_drafts(tmp_path, job)
+    assert [(item.segment_id, item.text) for item in drafts] == [("seg-1", "未提交编辑")]
+    assert reads and reads[0].name == exit_flow.DRAFTS_FILE
+    state = exit_flow.snapshot(tmp_path, job)
+    assert state.as_dict()["draft_count"] == 1
+    assert state.as_dict()["draft_segments"] == ["seg-1"]
+
+
 def test_snapshot_reports_running_task_and_worker_lock(tmp_path):
     job = "job2"
     (tmp_path / job).mkdir(parents=True)
