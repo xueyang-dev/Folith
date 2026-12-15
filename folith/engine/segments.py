@@ -15,7 +15,7 @@ from folith import translation_evidence as _translation_evidence
 from folith.engine.locks import _serialized_job_mutation, job_state_mutation_lock
 from folith.engine.source_quality import _source_quality_dispositions
 from folith.engine._link import core as _c
-from folith.storage.atomic_file import replace_file
+from folith.storage.atomic_file import read_shared_text, replace_file, unlink_file
 
 
 def _clear_entity_exceptions_after_edit(state, indexes, actor):
@@ -66,10 +66,10 @@ def load_translation_drafts(job_id):
     它的读取失败绝不能让工作台打不开。
     """
     path = translation_drafts_path(job_id)
-    if not path.is_file():
-        return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not path.is_file():
+            return {}
+        raw = json.loads(read_shared_text(path))
     except Exception:  # noqa: BLE001 - 草稿损坏按"没有草稿"处理
         return {}
     if not isinstance(raw, dict):
@@ -111,7 +111,7 @@ def save_translation_drafts(job_id, drafts):
                                   or datetime.now(timezone.utc).isoformat()),
             })
         if not items:
-            path.unlink(missing_ok=True)
+            unlink_file(path)
             return
         items.sort(key=lambda item: item["segment_id"])
         payload = {
@@ -131,7 +131,7 @@ def save_translation_drafts(job_id, drafts):
 def clear_translation_drafts(job_id):
     """丢弃本任务全部未保存草稿（文件层面）。"""
     with job_state_mutation_lock(job_id):
-        translation_drafts_path(job_id).unlink(missing_ok=True)
+        unlink_file(translation_drafts_path(job_id))
 
 
 def _recount_reviewed_segments(state):
