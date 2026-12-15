@@ -1,0 +1,654 @@
+"""#486 slice 1: CLI entry routing, read-only command contract and guardrails.
+
+Acceptance covered here:
+
+* ``folith/cli/`` never imports ``core`` or PySide6 (static + blocked-import
+  subprocess);
+* the entry branches to the CLI before Qt for subcommands, while ``folith``,
+  ``folith 书.epub``, internal self-check and engine-host arguments keep their
+  desktop behaviour; a file literally named ``run`` is passed as ``./run``;
+* every command result carries ``schema_version: 1`` and is covered by a
+  schema snapshot;
+* ``job_not_found`` and ``data_dir_unusable`` both exit 2 with ``hint`` and
+  ``next_command``; a blocked job's ``status`` still exits 0;
+* usage separates provider-reported numbers from estimates and keeps unknown
+  values ``null``;
+* a synthetic key never appears on stdout/stderr;
+* Chinese and space-containing paths work and output survives a pipe;
+* read-only commands leave the data directory file list and hashes unchanged.
+
+Every test uses temporary data directories; no test touches the real Folith
+data or log directories.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import core  # noqa: E402
+from folith import usage as usage_module  # noqa: E402
+from folith.cli import IMPLEMENTED_COMMANDS, is_cli_invocation  # noqa: E402
+from folith.storage import job_repository  # noqa: E402
+
+SNAPSHOT_PATH = ROOT / "tests" / "fixtures" / "cli" / "contract_snapshot.json"
+SYNTHETIC_KEY = "sk-SYNTHETIC-CLI-SCAN-7f3a9c"
+FIXED_STAMP = "2026-12-15T00:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def _restore_output_dir():
+    old = core.OUTPUT_DIR
+    yield
+    core.OUTPUT_DIR = old
+
+
+def _env(data_dir: Path | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    # Never let a subprocess fall back to the real per-user Folith directory.
+    if data_dir is not None:
+        env["FOLITH_DESKTOP_DATA_DIR"] = str(data_dir)
+        env.pop("FOLITH_OUTPUT_DIR", None)
+    for name in ("FOLITH_QT_SELFTEST_BASE_URL",):
+        env.pop(name, None)
+    return env
+
+
+def _run_cli(args: list[str], *, data_dir: Path | None = None,
+             cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "folith.cli", *args],
+        cwd=str(cwd or ROOT), env=_env(data_dir), capture_output=True,
+        text=True, encoding="utf-8", check=False)
+
+
+def _json_stdout(result: subprocess.CompletedProcess[str]) -> dict:
+    lines = result.stdout.splitlines()
+    assert len(lines) == 1, (
+        f"stdout must carry exactly one JSON object, got {lines!r} "
+        f"(stderr={result.stderr!r})")
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _ledger_with_mixed_calls() -> dict:
+    ledger = usage_module.empty_usage()
+    usage_module.record_call(
+        ledger, role="translation", provider="OpenAI", model="gpt-5",
+        system_prompt="system", user_prompt="user", completion="译文",
+        usage={"prompt_tokens": 100, "completion_tokens": 20,
+               "total_tokens": 120, "cached_tokens": 40,
+               "reasoning_tokens": 7},
+        latency_seconds=0.25, success=True)
+    usage_module.record_call(
+        ledger, role="review", provider="OpenAI", model="gpt-5",
+        system_prompt="审校提示词" * 8, user_prompt="原文", completion="通过",
+        usage=None, latency_seconds=0.5, success=True)
+    return ledger
+
+
+def _make_job(data_dir: Path, job_id: str, *, filename: str = "样书 第一章.docx",
+              state_overrides: dict | None = None,
+              ledger: dict | None = None) -> dict:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    core.OUTPUT_DIR = data_dir
+    state = core.new_job_state(filename)
+    state.update({
+        "project_id": "project-cli-fixture",
+        "target_lang": "English",
+        "created_at": FIXED_STAMP,
+        "updated_at": FIXED_STAMP,
+        "paras": ["你好，世界。", "第二段。"],
+        "pairs": [
+            {"source": "你好，世界。", "target": "Hello, world."},
+            {"source": "第二段。", "target": "Second paragraph."},
+        ],
+        "p1_done": True,
+        "p2_done": True,
+    })
+    if ledger is not None:
+        state["llm_usage"] = ledger
+    if state_overrides:
+        state.update(state_overrides)
+    job_repository.save_job_state_atomic(job_id, state, output_dir=data_dir)
+    return job_repository.load_job_state_view(
+        job_id, output_dir=data_dir, include_layout=False) or state
+
+
+def _write_provider_config(data_dir: Path, key: str = SYNTHETIC_KEY) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "provider": "OpenAI",
+        "model": "gpt-5",
+        "api_key": key,
+        "base_url": "https://api.openai.com/v1",
+        "reasoning_effort": "medium",
+        "reviewer": {
+            "provider": "OpenAI",
+            "model": "gpt-5-mini",
+            "api_key": key + "-reviewer",
+            "base_url": "https://api.openai.com/v1",
+        },
+    }
+    (data_dir / "provider_config.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _build_contract_fixture(root: Path) -> Path:
+    """Deterministic data directory used by the command contract snapshot."""
+    data_dir = root / "data dir 数据"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _write_provider_config(data_dir)
+    _make_job(
+        data_dir, "job-001", ledger=_ledger_with_mixed_calls(),
+        state_overrides={
+            "findings": [{
+                "type": "check", "severity": "blocking",
+                "segment_index": 1, "summary": "第二段需要人工确认",
+                "resolved": False,
+            }],
+            "pipeline_config": {
+                "provider": "OpenAI", "model": "gpt-5",
+                "api_key": SYNTHETIC_KEY,
+                "reviewer_api_key": SYNTHETIC_KEY + "-reviewer",
+            },
+        })
+    return data_dir
+
+
+def _tree_snapshot(root: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_dir():
+            files[rel + "/"] = "dir"
+        else:
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def _assert_matches_schema(value, schema: dict, path: str = "$") -> None:
+    """Small JSON-Schema subset validator for our own contract snapshots."""
+    if not schema:
+        return
+    expected = schema.get("type")
+    if expected is not None:
+        allowed = expected if isinstance(expected, list) else [expected]
+        checks = {
+            "object": lambda v: isinstance(v, dict),
+            "array": lambda v: isinstance(v, list),
+            "string": lambda v: isinstance(v, str),
+            "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+            "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+            "boolean": lambda v: isinstance(v, bool),
+            "null": lambda v: v is None,
+        }
+        assert any(checks.get(item, lambda _v: False)(value) for item in allowed), (
+            f"{path}: {value!r} does not match type {allowed!r}")
+    if "const" in schema:
+        assert value == schema["const"], f"{path}: {value!r} != const {schema['const']!r}"
+    if isinstance(value, dict):
+        for name in schema.get("required") or []:
+            assert name in value, f"{path}: missing required key {name!r}"
+        properties = schema.get("properties") or {}
+        for name, item in value.items():
+            if name in properties:
+                _assert_matches_schema(item, properties[name], f"{path}.{name}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                _assert_matches_schema(
+                    item, schema["additionalProperties"], f"{path}.{name}")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            _assert_matches_schema(item, schema["items"], f"{path}[{index}]")
+
+
+# ---------------------------------------------------------------------------
+# guards and entry routing
+# ---------------------------------------------------------------------------
+
+def test_cli_package_does_not_import_core_or_qt():
+    offenders = []
+    cli_files = sorted((ROOT / "folith" / "cli").rglob("*.py"))
+    assert cli_files
+    for path in cli_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            for name in names:
+                if (name == "core" or name.startswith("core.")
+                        or name == "PySide6" or name.startswith("PySide6.")
+                        or name == "folith.qt" or name.startswith("folith.qt.")):
+                    offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
+    assert not offenders, "CLI 只能调用 folith.application：\n" + "\n".join(offenders)
+
+
+def test_entry_reserves_subcommands_but_keeps_desktop_file_opening():
+    for name in IMPLEMENTED_COMMANDS:
+        assert is_cli_invocation([name])
+    assert is_cli_invocation(["run"])
+    assert is_cli_invocation(["resume"])
+    # A file literally named `run` must be passed as `./run`.
+    assert not is_cli_invocation(["./run"])
+    assert not is_cli_invocation(["/tmp/book/run"])
+    assert not is_cli_invocation(["书.epub"])
+    assert not is_cli_invocation([str(ROOT / "book.epub")])
+    assert not is_cli_invocation([])
+    assert not is_cli_invocation(["--selfcheck-lazy-imports"])
+    assert not is_cli_invocation(["--engine-host"])
+    assert not is_cli_invocation(["--selftest"])
+    assert not is_cli_invocation(["--smoke"])
+
+
+def test_desktop_main_branches_before_qt_and_preserves_arguments(monkeypatch, tmp_path):
+    from folith.qt import app as qt_app
+
+    calls: list[tuple[str, list[str] | None]] = []
+    monkeypatch.setattr(
+        qt_app, "_main",
+        lambda argv=None: calls.append(("desktop", argv)) or 0)
+    monkeypatch.setattr(
+        "folith.cli.main",
+        lambda argv=None: calls.append(("cli", list(argv or []))) or 0)
+
+    book = tmp_path / "书.epub"
+    book.write_bytes(b"x")
+    qt_app.main([])
+    qt_app.main([str(book)])
+    qt_app.main(["--selfcheck-lazy-imports"])
+    qt_app.main(["--engine-host"])
+    qt_app.main(["--data-dir", str(tmp_path), "--smoke"])
+    assert all(kind == "desktop" for kind, _ in calls)
+    assert calls[1][1] == [str(book)]
+
+    calls.clear()
+    qt_app.main(["jobs", "--json", "--data-dir", str(tmp_path)])
+    qt_app.main(["run"])
+    assert [kind for kind, _ in calls] == ["cli", "cli"]
+    assert calls[0][1] == ["jobs", "--json", "--data-dir", str(tmp_path)]
+
+
+def test_commands_run_without_pyside6_importable(tmp_path):
+    data_dir = _build_contract_fixture(tmp_path)
+    script = r"""
+import builtins, sys
+real_import = builtins.__import__
+def blocked(name, *args, **kwargs):
+    if name == "PySide6" or name.startswith("PySide6."):
+        raise ImportError("PySide6 is deliberately unavailable")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = blocked
+from folith.qt.app import main
+code = main(sys.argv[1:])
+assert "PySide6" not in sys.modules
+raise SystemExit(code)
+"""
+    env = _env(data_dir)
+    for args in (
+        ["jobs", "--json", "--data-dir", str(data_dir)],
+        ["show", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["status", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["schema", "--json", "--data-dir", str(data_dir)],
+    ):
+        result = subprocess.run(
+            [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
+            capture_output=True, text=True, encoding="utf-8", check=False)
+        assert result.returncode == 0, (args, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        assert payload["schema_version"] == 1
+
+
+# ---------------------------------------------------------------------------
+# schema snapshot and contract compliance
+# ---------------------------------------------------------------------------
+
+def test_schema_snapshot_covers_every_command(tmp_path):
+    data_dir = _build_contract_fixture(tmp_path)
+    # Schema without --data-dir must not touch or resolve any real data directory.
+    root_schema_result = _run_cli(["schema", "--json"])
+    assert root_schema_result.returncode == 0
+    schema_payload = _json_stdout(root_schema_result)
+    assert schema_payload["data_dir"] is None
+    names = [entry["name"] for entry in schema_payload["commands"]]
+    assert names == ["jobs", "show", "status", "usage", "schema"]
+    for entry in schema_payload["commands"]:
+        assert entry["summary"]
+        arg_names = [arg["name"] for arg in entry["arguments"]]
+        assert "--json" in arg_names and "--data-dir" in arg_names
+        assert isinstance(entry["result_schema"], dict)
+    assert schema_payload["errors"]["job_not_found"]["exit_code"] == 2
+    assert schema_payload["errors"]["data_dir_unusable"]["exit_code"] == 2
+
+    selected_result = _run_cli(["schema", "usage", "--json"])
+    assert selected_result.returncode == 0
+    selected = _json_stdout(selected_result)
+    assert [entry["name"] for entry in selected["commands"]] == ["usage"]
+
+    result_by_command = {
+        "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "status": _run_cli(["status", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "usage": _run_cli(["usage", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "schema": root_schema_result,
+    }
+    actual: dict[str, dict] = {}
+    schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
+    for command, result in result_by_command.items():
+        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        assert payload["schema_version"] == 1
+        assert payload["command"] == command
+        _assert_matches_schema(payload, schemas[command], path=f"$.{command}")
+        normalized = json.loads(json.dumps(payload, ensure_ascii=False))
+        normalized["data_dir"] = "<DATA_DIR>" if normalized.get("data_dir") else None
+        actual[command] = normalized
+
+    assert SNAPSHOT_PATH.is_file(), (
+        "缺少 schema 快照 fixture：tests/fixtures/cli/contract_snapshot.json")
+    expected = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    assert actual == expected
+
+
+# ---------------------------------------------------------------------------
+# errors and blocked status
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", ["show", "status", "usage"])
+def test_job_not_found_exits_2_with_stable_error(tmp_path, command):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    result = _run_cli(
+        [command, "missing-job-id", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir)
+    assert result.returncode == 2
+    payload = _json_stdout(result)
+    error = payload["error"]
+    assert error["code"] == "job_not_found"
+    assert error["hint"]
+    assert error["next_command"].startswith("folith ")
+    assert payload["schema_version"] == 1
+
+
+def test_data_dir_unusable_exits_2_and_never_switches_or_creates(tmp_path):
+    missing = tmp_path / "不存在 的目录"
+    result = _run_cli(["jobs", "--json", "--data-dir", str(missing)],
+                      data_dir=tmp_path / "other-temp")
+    assert result.returncode == 2
+    payload = _json_stdout(result)
+    assert payload["error"]["code"] == "data_dir_unusable"
+    assert payload["error"]["hint"]
+    assert payload["error"]["next_command"].startswith("folith ")
+    assert not missing.exists(), "unusable data dir must not be silently created"
+
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("plain file", encoding="utf-8")
+    file_result = _run_cli(["jobs", "--json", "--data-dir", str(not_a_dir)],
+                           data_dir=tmp_path / "other-temp")
+    assert file_result.returncode == 2
+    file_payload = _json_stdout(file_result)
+    assert file_payload["error"]["code"] == "data_dir_unusable"
+    assert not_a_dir.read_text(encoding="utf-8") == "plain file"
+
+
+def test_blocked_job_status_still_exits_0_and_points_to_gui_review(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_job(data_dir, "job-blocked", state_overrides={
+        "findings": [{
+            "type": "check", "severity": "blocking", "segment_index": 0,
+            "summary": "必须处理的问题", "resolved": False,
+        }],
+    })
+    result = _run_cli(
+        ["status", "job-blocked", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir)
+    assert result.returncode == 0
+    payload = _json_stdout(result)
+    assert payload["blocking_count"] >= 1
+    assert payload["can_deliver"] is False
+    assert payload["next_action"] == "gui:job-blocked/review"
+
+
+# ---------------------------------------------------------------------------
+# commands and usage semantics
+# ---------------------------------------------------------------------------
+
+def test_jobs_show_status_and_filters(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider_config(data_dir)
+    _make_job(data_dir, "job-a", filename="第一本.docx", state_overrides={
+        "project_id": "project-a",
+    })
+    _make_job(data_dir, "job-b", filename="第二本.epub", state_overrides={
+        "project_id": "project-b",
+        "findings": [{
+            "type": "check", "severity": "blocking", "segment_index": 0,
+            "summary": "阻断", "resolved": False,
+        }],
+    })
+    all_jobs = _json_stdout(_run_cli(
+        ["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir))
+    assert all_jobs["count"] == 2
+    assert {row["job_id"] for row in all_jobs["jobs"]} == {"job-a", "job-b"}
+
+    project_jobs = _json_stdout(_run_cli(
+        ["jobs", "--json", "--project", "project-a", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert [row["job_id"] for row in project_jobs["jobs"]] == ["job-a"]
+
+    show = _json_stdout(_run_cli(
+        ["show", "job-b", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert show["job_id"] == "job-b"
+    assert show["summary"]["filename"] == "第二本.epub"
+    assert show["blockers"] and show["blockers"][0]["severity"] == "blocking"
+    assert show["available_actions"] == show["runtime"]["available_actions"]
+    assert show["effective_settings"]["target_lang"]["source"] == "job_state"
+    assert show["effective_settings"]["target_lang"]["value"] == "English"
+    assert show["effective_settings"]["provider"]["source"] == "provider_profile"
+    assert show["effective_settings"]["api_key"]["value"] == "***"
+    assert show["next_action"] == "gui:job-b/review"
+
+
+def test_usage_separates_reported_and_estimated_and_keeps_unknown_null(tmp_path):
+    data_dir = tmp_path / "data"
+    ledger = _ledger_with_mixed_calls()
+    state = _make_job(data_dir, "job-usage", ledger=ledger)
+    payload = _json_stdout(_run_cli(
+        ["usage", "job-usage", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert payload["available"] is True
+    assert payload["calls"] == 2
+    reported = payload["reported"]
+    estimated = payload["estimated"]
+    assert reported["calls"] == 1
+    assert reported["prompt_tokens"] == 100
+    assert reported["completion_tokens"] == 20
+    assert reported["total_tokens"] == 120
+    assert reported["cached_tokens"] == 40
+    assert reported["reasoning_tokens"] == 7
+    assert estimated["calls"] == 1
+    assert estimated["prompt_tokens"] > 0
+    assert estimated["completion_tokens"] > 0
+    assert estimated["total_tokens"] > 0
+    # Same record as #878: task_usage.usage_view classification agrees.
+    from folith import task_usage
+
+    view = task_usage.usage_view(state["llm_usage"])
+    assert payload["calls"] == view["calls"]
+    assert reported["calls"] == view["exact_calls"]
+    assert estimated["calls"] == view["estimated_calls"]
+    assert payload["roles"] == view["roles"]
+    assert payload["models"] == view["models"]
+
+    # A job without any usage ledger: every unknown token count is null, not 0.
+    _make_job(data_dir, "job-no-usage")
+    empty = _json_stdout(_run_cli(
+        ["usage", "job-no-usage", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert empty["available"] is False
+    assert empty["calls"] == 0
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens",
+                  "cached_tokens", "reasoning_tokens"):
+        assert empty["reported"][field] is None
+    assert empty["estimated"]["calls"] == 0
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        assert empty["estimated"][field] is None
+
+
+def test_usage_optional_provider_fields_stay_null_when_unreported(tmp_path):
+    data_dir = tmp_path / "data"
+    ledger = usage_module.empty_usage()
+    usage_module.record_call(
+        ledger, role="translation", provider="OpenAI", model="gpt-5",
+        system_prompt="s", user_prompt="u", completion="ok",
+        usage={"prompt_tokens": 50, "completion_tokens": 10},
+        success=True)
+    _make_job(data_dir, "job-partial", ledger=ledger)
+    payload = _json_stdout(_run_cli(
+        ["usage", "job-partial", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert payload["reported"]["prompt_tokens"] == 50
+    assert payload["reported"]["completion_tokens"] == 10
+    assert payload["reported"]["total_tokens"] == 60  # derived from prompt + completion
+    assert payload["reported"]["cached_tokens"] is None
+    assert payload["reported"]["reasoning_tokens"] is None
+
+
+# ---------------------------------------------------------------------------
+# secret scanning
+# ---------------------------------------------------------------------------
+
+def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
+    data_dir = _build_contract_fixture(tmp_path)
+    secrets = {SYNTHETIC_KEY, SYNTHETIC_KEY + "-reviewer"}
+    invocations = [
+        ["jobs", "--json", "--data-dir", str(data_dir)],
+        ["show", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["status", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["schema", "--json", "--data-dir", str(data_dir)],
+        ["show", "missing", "--json", "--data-dir", str(data_dir)],
+        ["jobs", "--json", "--data-dir", str(tmp_path / "missing")],
+    ]
+    for args in invocations:
+        result = _run_cli(args, data_dir=data_dir)
+        stream = result.stdout + "\n" + result.stderr
+        for secret in secrets:
+            assert secret not in stream, f"{secret} leaked by {args}"
+
+
+# ---------------------------------------------------------------------------
+# Unicode, spaces and pipes
+# ---------------------------------------------------------------------------
+
+def test_chinese_and_space_paths_work_through_a_pipe(tmp_path):
+    data_dir = tmp_path / "数据 目录 with space"
+    _write_provider_config(data_dir)
+    _make_job(data_dir, "job-zh", filename="中文 书名.epub")
+    resolved = str(data_dir.resolve())
+    result = _run_cli(
+        ["show", "job-zh", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir)
+    assert result.returncode == 0
+    payload = _json_stdout(result)
+    assert payload["data_dir"] == resolved
+    assert "数据 目录" in payload["data_dir"]
+    assert payload["summary"]["filename"] == "中文 书名.epub"
+    assert payload["job_id"] == "job-zh"
+
+    # stdout piped into another process is still one complete JSON object.
+    first = subprocess.Popen(
+        [sys.executable, "-m", "folith.cli", "status", "job-zh", "--json",
+         "--data-dir", str(data_dir)],
+        cwd=str(ROOT), env=_env(data_dir), stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    second = subprocess.Popen(
+        [sys.executable, "-c",
+         "import json, sys; data = json.load(sys.stdin); "
+         "print(data['schema_version'], data['job_id'])"],
+        cwd=str(ROOT), env=_env(data_dir), stdin=first.stdout,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8")
+    assert first.stdout is not None
+    first.stdout.close()
+    out, err = second.communicate(timeout=60)
+    first.wait(timeout=60)
+    assert first.returncode == 0, err
+    assert second.returncode == 0, err
+    assert out.strip() == "1 job-zh"
+
+
+# ---------------------------------------------------------------------------
+# read-only guarantee
+# ---------------------------------------------------------------------------
+
+def test_read_only_commands_leave_data_dir_files_and_hashes_unchanged(tmp_path):
+    data_dir = _build_contract_fixture(tmp_path)
+    before = _tree_snapshot(data_dir)
+    commands = [
+        ["jobs", "--json", "--data-dir", str(data_dir)],
+        ["jobs", "--status", "idle", "--json", "--data-dir", str(data_dir)],
+        ["show", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["status", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["schema", "--json", "--data-dir", str(data_dir)],
+        ["show", "does-not-exist", "--json", "--data-dir", str(data_dir)],
+    ]
+    for args in commands:
+        result = _run_cli(args, data_dir=data_dir)
+        assert result.returncode in (0, 2), (args, result.stdout, result.stderr)
+    assert _tree_snapshot(data_dir) == before
+
+
+def test_read_only_commands_on_empty_dir_create_nothing(tmp_path):
+    data_dir = tmp_path / "empty 数据"
+    data_dir.mkdir()
+    before = _tree_snapshot(data_dir)
+    for args in (
+        ["jobs", "--json", "--data-dir", str(data_dir)],
+        ["status", "absent", "--json", "--data-dir", str(data_dir)],
+        ["show", "absent", "--json", "--data-dir", str(data_dir)],
+        ["usage", "absent", "--json", "--data-dir", str(data_dir)],
+        ["schema", "--json", "--data-dir", str(data_dir)],
+    ):
+        result = _run_cli(args, data_dir=data_dir)
+        assert result.returncode in (0, 2)
+    assert _tree_snapshot(data_dir) == before
+
+
+def test_human_and_error_output_are_key_free(tmp_path):
+    data_dir = _build_contract_fixture(tmp_path)
+    for args in (
+        ["jobs", "--data-dir", str(data_dir)],
+        ["status", "job-001", "--data-dir", str(data_dir)],
+        ["show", "job-001", "--data-dir", str(data_dir)],
+        ["usage", "job-001", "--data-dir", str(data_dir)],
+        ["schema"],
+        ["status", "missing", "--data-dir", str(data_dir)],
+    ):
+        result = _run_cli(args, data_dir=data_dir)
+        assert result.returncode in (0, 2)
+        assert SYNTHETIC_KEY not in result.stdout + result.stderr
+    err_result = _run_cli(
+        ["status", "missing", "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert err_result.returncode == 2
+    assert "job_not_found" in err_result.stderr
+    assert err_result.stdout == ""

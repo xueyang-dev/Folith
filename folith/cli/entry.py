@@ -1,0 +1,363 @@
+"""CLI argument routing and output contract.
+
+Subcommand names are matched first in argv, before the desktop entry parses
+anything: a file literally named ``run`` is therefore passed as ``./run``.
+This module deliberately imports only the standard library at import time and
+reaches ``folith.application`` lazily inside command handlers, so the desktop
+entry can import it without adding the application/core import surface to a
+normal GUI launch.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import sys
+from typing import Any, Dict, Optional, Sequence
+
+from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
+
+#: Implemented in this slice.
+IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema")
+
+#: Reserved command names from the CLI contract.  They are matched as CLI
+#: invocations (so a file with such a name must be passed as ``./name``) even
+#: though their implementations ship in later slices.
+RESERVED_COMMANDS = (
+    "run", "resume", "export", "bench", "wait", "doctor", "connections",
+)
+
+CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
+
+
+def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
+    """True when ``argv`` starts with a CLI subcommand name."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    return bool(args) and str(args[0]) in CLI_COMMAND_NAMES
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="folith",
+        description="Folith CLI（只读命令：jobs / show / status / usage / schema）",
+        epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
+                "请写成 ./run、./jobs 让桌面端打开它。"),
+    )
+    subparsers = parser.add_subparsers(dest="command")
+    for name, meta in COMMANDS.items():
+        child = subparsers.add_parser(name, help=meta["summary"])
+        child.add_argument("--json", action="store_true",
+                           help="stdout 输出单个 JSON 对象；日志走 stderr")
+        child.add_argument("--data-dir", default=None,
+                           help="覆盖数据目录（必须可用；不会悄悄换目录）")
+        if name == "jobs":
+            child.add_argument("--status", default=None, help="按任务状态过滤")
+            child.add_argument("--project", default=None, help="按项目 ID 过滤")
+        elif name in ("show", "status", "usage"):
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "schema":
+            child.add_argument("command_name", metavar="COMMAND", nargs="?",
+                               default=None, help="只返回指定命令的 schema")
+    return parser
+
+
+def _write_json(payload: Dict[str, Any]) -> None:
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+
+
+def _write_text(text: str) -> None:
+    sys.stdout.write(text)
+    if not text.endswith("\n"):
+        sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def _emit_error(
+    code: str,
+    message: str,
+    *,
+    json_mode: bool,
+    command: Optional[str] = None,
+    exit_code: Optional[int] = None,
+    hint: Optional[str] = None,
+    next_command: Optional[str] = None,
+) -> int:
+    meta = ERRORS.get(code, {})
+    code_exit = meta.get("exit_code", 2) if exit_code is None else exit_code
+    payload: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "error": {
+            "code": code,
+            "message": message,
+            "hint": hint or "",
+            "next_command": next_command or meta.get("next_command") or "",
+        },
+    }
+    if command:
+        payload["command"] = command
+    if json_mode:
+        _write_json(payload)
+    else:
+        sys.stderr.write(
+            f"error[{code}]: {message}\n"
+            f"hint: {payload['error']['hint']}\n"
+            f"next: {payload['error']['next_command']}\n")
+        sys.stderr.flush()
+    return int(code_exit)
+
+
+_HINTS = {
+    "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
+    "data_dir_unusable": (
+        "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
+    "command_not_available": (
+        "本版本只提供 jobs / show / status / usage / schema；"
+        "run / resume / export / bench / wait / doctor 留给后续批次。"),
+}
+
+
+def _render_jobs(result: Dict[str, Any]) -> str:
+    lines = [f"数据目录：{result['data_dir']}",
+             f"任务数：{result['count']}"]
+    for row in result.get("jobs") or []:
+        lines.append(
+            f"{row.get('job_id')}  {row.get('status')}  {row.get('status_label')}  "
+            f"{row.get('filename')}  更新于 {row.get('updated_at') or '-'}")
+    return "\n".join(lines)
+
+
+def _render_status(result: Dict[str, Any]) -> str:
+    progress = result.get("progress") or {}
+    percent = progress.get("percent")
+    pct = f"{percent}%" if percent is not None else "未知"
+    lines = [
+        f"任务：{result['job_id']}",
+        f"状态：{result.get('status')}（{result.get('status_label')}）",
+        f"阶段：{result.get('stage') or '-'}",
+        f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）",
+        f"阻塞项：{result.get('blocking_count')}",
+        f"可交付：{'是' if result.get('can_deliver') else '否'}",
+        f"下一步：{result.get('next_action')}",
+    ]
+    if result.get("error"):
+        lines.append(f"错误：{result['error']}")
+    return "\n".join(lines)
+
+
+def _render_usage_payload(payload: Dict[str, Any]) -> str:
+    reported = payload.get("reported") or {}
+    estimated = payload.get("estimated") or {}
+
+    def value_or_unknown(value: Any) -> str:
+        return "未上报" if value is None else str(value)
+
+    lines = [
+        "供应商上报：",
+        f"  调用 {reported.get('calls', 0)} 次；"
+        f"输入 {value_or_unknown(reported.get('prompt_tokens'))}；"
+        f"输出 {value_or_unknown(reported.get('completion_tokens'))}；"
+        f"合计 {value_or_unknown(reported.get('total_tokens'))}；"
+        f"缓存 {value_or_unknown(reported.get('cached_tokens'))}；"
+        f"推理 {value_or_unknown(reported.get('reasoning_tokens'))}",
+        "字符估算：",
+        f"  调用 {estimated.get('calls', 0)} 次；"
+        f"输入 {value_or_unknown(estimated.get('prompt_tokens'))}；"
+        f"输出 {value_or_unknown(estimated.get('completion_tokens'))}；"
+        f"合计 {value_or_unknown(estimated.get('total_tokens'))}",
+    ]
+    return "\n".join(lines)
+
+
+def _render_show(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
+        f"状态：{result.get('status')}（{result.get('status_label')}）",
+        f"阶段：{result.get('stage') or '-'}",
+        f"阻塞项：{result.get('blocking_count')}，可交付："
+        f"{'是' if result.get('can_deliver') else '否'}",
+        f"可执行操作：{', '.join(result.get('available_actions') or []) or '-'}",
+        f"下一步：{result.get('next_action')}",
+    ]
+    blockers = result.get("blockers") or []
+    if blockers:
+        lines.append("阻塞项：")
+        for item in blockers:
+            lines.append(f"  - [{item.get('severity')}] {item.get('message')}")
+    settings = result.get("effective_settings") or {}
+    if settings:
+        lines.append("有效配置（值 · 来源）：")
+        for name in sorted(settings):
+            entry = settings[name] or {}
+            lines.append(f"  {name} = {entry.get('value')!r} · {entry.get('source')}")
+    lines.append(_render_usage_payload(result.get("usage") or {}))
+    return "\n".join(lines)
+
+
+def _render_usage(result: Dict[str, Any]) -> str:
+    return f"任务：{result['job_id']}\n" + _render_usage_payload(result)
+
+
+def _render_schema(result: Dict[str, Any]) -> str:
+    lines = []
+    for entry in result.get("commands") or []:
+        arg_names = ", ".join(str(arg.get("name")) for arg in entry.get("arguments") or [])
+        lines.append(f"{entry.get('name')}: {entry.get('summary')}（参数：{arg_names}）")
+    return "\n".join(lines)
+
+
+def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> None:
+    if json_mode:
+        _write_json(result)
+        return
+    if command == "jobs":
+        _write_text(_render_jobs(result))
+    elif command == "status":
+        _write_text(_render_status(result))
+    elif command == "show":
+        _write_text(_render_show(result))
+    elif command == "usage":
+        _write_text(_render_usage(result))
+    elif command == "schema":
+        _write_text(_render_schema(result))
+    else:  # pragma: no cover - parser restricts the commands
+        _write_text(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
+    selected = getattr(ns, "command_name", None)
+    if selected is not None and selected not in COMMANDS:
+        return _emit_error(
+            "command_not_available",
+            f"schema 没有命令 {selected!r}",
+            json_mode=json_mode,
+            command="schema",
+            hint=_HINTS["command_not_available"],
+        )
+    data_dir_text: Optional[str] = None
+    if ns.data_dir is not None:
+        from folith.application import DataDirUnusableError, resolve_data_dir  # noqa: PLC0415
+
+        try:
+            data_dir = resolve_data_dir(ns.data_dir)
+        except DataDirUnusableError as exc:
+            return _emit_error(
+                "data_dir_unusable", str(exc), json_mode=json_mode,
+                command="schema", hint=_HINTS["data_dir_unusable"])
+        data_dir_text = str(data_dir)
+    result = {
+        "schema_version": SCHEMA_VERSION,
+        "command": "schema",
+        "data_dir": data_dir_text,
+        "cli_version": SCHEMA_VERSION,
+        "commands": command_entries(selected),
+        "errors": ERRORS,
+    }
+    _emit_result("schema", result, json_mode=json_mode)
+    return 0
+
+
+def _dispatch(ns: argparse.Namespace) -> int:
+    command = str(ns.command or "")
+    json_mode = bool(getattr(ns, "json", False))
+    if command == "schema":
+        return _handle_schema(ns, json_mode)
+    from folith.application import (  # noqa: PLC0415
+        DataDirUnusableError,
+        JobNotFoundError,
+        job_show_view,
+        job_status_view,
+        job_usage_view,
+        list_jobs_view,
+        resolve_data_dir,
+    )
+
+    try:
+        data_dir = resolve_data_dir(ns.data_dir)
+    except DataDirUnusableError as exc:
+        return _emit_error(
+            "data_dir_unusable", str(exc), json_mode=json_mode,
+            command=command, hint=_HINTS["data_dir_unusable"])
+    data_dir_text = str(data_dir)
+
+    try:
+        # Anything a core library prints must not pollute the single JSON
+        # object on stdout: logs and diagnostics go to stderr.
+        with contextlib.redirect_stdout(sys.stderr):
+            if command == "jobs":
+                rows = list_jobs_view(
+                    data_dir, status=getattr(ns, "status", None),
+                    project=getattr(ns, "project", None))
+                result: Dict[str, Any] = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "jobs",
+                    "data_dir": data_dir_text,
+                    "count": len(rows),
+                    "jobs": rows,
+                }
+            elif command == "status":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "status",
+                    "data_dir": data_dir_text,
+                    **job_status_view(ns.job, data_dir),
+                }
+            elif command == "show":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "show",
+                    "data_dir": data_dir_text,
+                    **job_show_view(ns.job, data_dir),
+                }
+            elif command == "usage":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "usage",
+                    "data_dir": data_dir_text,
+                    **job_usage_view(ns.job, data_dir),
+                }
+            else:  # pragma: no cover - parser restricts the commands
+                return _emit_error(
+                    "command_not_available", f"未知命令：{command}",
+                    json_mode=json_mode, command=command,
+                    hint=_HINTS["command_not_available"])
+    except JobNotFoundError as exc:
+        return _emit_error(
+            "job_not_found", str(exc), json_mode=json_mode,
+            command=command, hint=_HINTS["job_not_found"])
+    except DataDirUnusableError as exc:
+        return _emit_error(
+            "data_dir_unusable", str(exc), json_mode=json_mode,
+            command=command, hint=_HINTS["data_dir_unusable"])
+    except Exception as exc:  # noqa: BLE001 - never leak a raw credential-bearing traceback
+        return _emit_error(
+            "internal_error", type(exc).__name__, json_mode=json_mode,
+            command=command, exit_code=1,
+            hint="读取失败；请检查任务目录是否完整。",
+            next_command="folith jobs --json")
+    _emit_result(command, result, json_mode=json_mode)
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run the CLI for one command invocation and return its exit code."""
+    args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
+    if not args:
+        build_parser().print_help(sys.stderr)
+        return 2
+    if args[0] in RESERVED_COMMANDS:
+        return _emit_error(
+            "command_not_available",
+            f"子命令 {args[0]} 在本版本尚未实现",
+            json_mode="--json" in args,
+            command=args[0],
+            hint=_HINTS["command_not_available"],
+        )
+    parser = build_parser()
+    ns = parser.parse_args(args)
+    if not ns.command:
+        parser.print_help(sys.stderr)
+        return 2
+    return _dispatch(ns)
