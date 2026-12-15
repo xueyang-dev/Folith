@@ -1,0 +1,62 @@
+{
+  "sample_id": "small-sample-467-v1",
+  "note": "固定小样：合成文本，用于每个 PR 的离线 Bench 冒烟。译文为回放值，不是真实模型输出。",
+  "target_lang": "简体中文",
+  "glossary": [
+    {
+      "source": "ecological restoration",
+      "target": "生态修复",
+      "preferred": "生态修复",
+      "forbidden": ["生态恢复"],
+      "behavior": "translate",
+      "status": "locked",
+      "scope": "global"
+    },
+    {
+      "source": "monitoring plan",
+      "target": "监测计划",
+      "preferred": "监测计划",
+      "forbidden": ["监控方案"],
+      "behavior": "translate",
+      "status": "locked",
+      "scope": "global"
+    },
+    {
+      "source": "native species",
+      "target": "本土物种",
+      "preferred": "本土物种",
+      "behavior": "translate",
+      "status": "locked",
+      "scope": "global"
+    },
+    {
+      "source": "Harbor Commission",
+      "target": "海港委员会",
+      "behavior": "preserve",
+      "status": "locked",
+      "scope": "global"
+    }
+  ],
+  "segments": [
+    {"source": "Ecological restoration begins with a survey of the site.", "replay_target": "生态修复始于对场地的调查。"},
+    {"source": "A clear monitoring plan keeps the team on schedule.", "replay_target": "清晰的监测计划能让团队按计划推进。"},
+    {"source": "Native species return slowly after the first rainy season.", "replay_target": "第一个雨季过后，本土物种会慢慢回归。"},
+    {"source": "The Harbor Commission reviewed the draft in 1987.", "replay_target": "Harbor Commission 在 1987 年审阅了草案。"},
+    {"source": "Ecological restoration also depends on local funding.", "replay_target": "生态修复还依赖本地资金。"},
+    {"source": "The monitoring plan was tested on two small sites.", "replay_target": "监测计划在两处小场地进行了测试。"},
+    {"source": "Several native species were recorded in the second year.", "replay_target": "第二年记录到了多种本土物种。"},
+    {"source": "The Harbor Commission met again the following spring.", "replay_target": "海港委员会在次年春天再次开会。"},
+    {"source": "Local volunteers supported the ecological recovery effort.", "replay_target": "当地志愿者支持了生态恢复工作。"},
+    {"source": "Each monitoring plan names the people responsible.", "replay_target": "每份监测计划都列明负责人。"},
+    {"source": "Ecological restoration requires patience and careful notes.", "replay_target": "生态修复需要耐心和细致的记录。"},
+    {"source": "Teams keep native species lists with the field notes.", "replay_target": "团队把本土物种清单与现场笔记一起保存。", "from_tm": true},
+    {"source": "The total budget was 42 thousand yuan.", "replay_target": "预算总额是四万二千元。"},
+    {"source": "Ecological restoration work continued through the winter.", "replay_target": "生态恢复工作持续了整个冬季。"},
+    {"source": "A second monitoring plan covered the eastern shore.", "replay_target": "第二份监测计划覆盖了东岸。"},
+    {"source": "The native species count rose to 118 plants.", "replay_target": "本土物种数量上升到 118 种植物。"},
+    {"source": "Young readers often ask how ecological restoration starts.", "replay_target": "年轻读者常问生态修复从何开始。"},
+    {"source": "The guide lists every native species found in the marsh.", "replay_target": "指南列出了沼泽中发现的每一种本土物种。", "reviewed": false},
+    {"source": "Planners added the monitoring plan to the appendix.", "replay_target": "规划者把监测计划加进了附录。", "initial_target": "规划者把监测计划加入附录。"},
+    {"source": "The Harbor Commission will publish the full report next year.", "replay_target": "Harbor Commission 将于明年发布完整报告。"}
+  ]
+}
