@@ -11,6 +11,9 @@
 4. **`folith/application` 不 import Qt**：应用层不能依赖界面框架。
 5. **快捷键不写成字面量**：`QKeySequence` / `QShortcut` / `setShortcut` 的参数只能来自
    `platform_ui`（或 `QKeySequence.StandardKey`），不能是 `"Esc"` 这类字符串。
+6. **共享 Qt 代码不按系统分叉**：`folith/qt` 里的 `sys.platform` / `is_macos` 等判据
+   只许出现在登记过理由的文件里（`PLATFORM_BRANCH_ALLOWED`，按 main 实测）。
+7. **QFileDialog 保持原生**：`DontUseNativeDialog` 需要登记理由（`NATIVE_DIALOG_ALLOWED`）。
 
 每条规则允许一份**写明理由**的豁免名单（`ALLOWED`），豁免条目本身就是评审记录：
 加一条就要在 PR 里解释为什么它属于例外。这里只做静态检查，不运行被测代码。
@@ -293,3 +296,86 @@ def test_the_literal_shortcut_detector_sees_the_known_bad_forms():
         assert _literal_shortcut_calls(ast.parse(source)), f"漏检：{source}"
     for source in good:
         assert not _literal_shortcut_calls(ast.parse(source)), f"误报：{source}"
+
+
+# ---------------------------------------------------------------------------
+# 6. 共享 Qt 代码不按系统分叉：folith/qt 里出现 sys.platform / platform.system /
+#    os.name / is_macos 的文件必须登记理由。名单是 2026-12 main 的实测快照，
+#    只允许缩短；某文件不再分叉时，豁免条目本身会让测试红，提醒删掉。
+# ---------------------------------------------------------------------------
+
+PLATFORM_BRANCH_ALLOWED: dict[str, str] = {
+    "folith/qt/platform_ui.py": "平台边界本身（标签、快捷键、系统名）",
+    "folith/qt/macwindow.py": "Cocoa 窗口集成（规则 1 的落点）",
+    "folith/qt/macos_accessibility.py": "macOS 辅助功能，仅 macOS 存在",
+    "folith/qt/sparkle.py": "macOS Sparkle 更新，仅 macOS 存在",
+    "folith/qt/app.py": "启动时的平台初始化（待收进 desktop/）",
+    "folith/qt/dialogs.py": "is_macos 决定对话框文案（待改走 platform_ui）",
+    "folith/qt/motion.py": "动效的平台参数（待收进 platform_motion）",
+    "folith/qt/platform_motion.py": "平台动效参数本身",
+    "folith/qt/selftest_rounds.py": "自检脚本的平台分支",
+    "folith/qt/settings_pages.py": "设置页的平台文案/路径（待改走 platform_ui）",
+    "folith/qt/ui_health.py": "界面健康检查的平台判据",
+    "folith/qt/updater.py": "更新器的平台分支（Windows 安装包）",
+    "folith/qt/window.py": "原生菜单栏 is_macos 判据（待改走 platform_ui）",
+}
+
+
+def _platform_branch_hits(tree: ast.Module) -> list[str]:
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            base = node.value.id if isinstance(node.value, ast.Name) else ""
+            if (node.attr, base) in {("platform", "sys"), ("system", "platform"),
+                                     ("name", "os")}:
+                hits.append(f"{base}.{node.attr}")
+            elif node.attr == "is_macos":
+                hits.append("is_macos")
+        elif isinstance(node, ast.Name) and node.id == "is_macos":
+            hits.append("is_macos")
+    return sorted(set(hits))
+
+
+def test_shared_qt_code_does_not_branch_on_the_operating_system():
+    offenders = []
+    for path in _product_files():
+        rel = _rel(path)
+        if not rel.startswith("folith/qt/") or rel in PLATFORM_BRANCH_ALLOWED:
+            continue
+        hits = _platform_branch_hits(_tree(path))
+        if hits:
+            offenders.append(f"{rel}: {', '.join(hits)}")
+    assert not offenders, (
+        "共享 Qt 代码不能按系统分叉；平台差异走 platform_ui / desktop 边界。"
+        "确属例外的登记到 PLATFORM_BRANCH_ALLOWED（写明理由）：\n  "
+        + "\n  ".join(offenders))
+
+
+def test_the_platform_branch_allowlist_still_matches_reality():
+    for rel in PLATFORM_BRANCH_ALLOWED:
+        path = ROOT / rel
+        assert path.is_file(), f"豁免名单里的文件不存在：{rel}"
+        assert _platform_branch_hits(_tree(path)), (
+            f"{rel} 已不再分叉，请把它从 PLATFORM_BRANCH_ALLOWED 里删掉")
+
+
+# ---------------------------------------------------------------------------
+# 7. QFileDialog 保持原生：AGENTS.md「没有具体需求就保持原生」。
+#    当前 main 零命中；任何 DontUseNativeDialog 都要登记理由（名单为空）。
+# ---------------------------------------------------------------------------
+
+NATIVE_DIALOG_ALLOWED: dict[str, str] = {}
+
+
+def test_file_dialogs_stay_native_unless_registered():
+    offenders = []
+    for path in _product_files():
+        rel = _rel(path)
+        if rel in NATIVE_DIALOG_ALLOWED:
+            continue
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.Attribute) and node.attr == "DontUseNativeDialog":
+                offenders.append(f"{rel}:{node.lineno}")
+    assert not offenders, (
+        "QFileDialog 默认保持原生；确需自绘的登记到 NATIVE_DIALOG_ALLOWED：\n  "
+        + "\n  ".join(offenders))
