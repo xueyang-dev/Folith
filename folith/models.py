@@ -99,6 +99,10 @@ class DocumentProfile(TypedDict, total=False):
     style_constraints: str
     confidence: float
     sections: List[SectionProfile]
+    #: Deterministic metalinguistic candidates (#867); reviewed by the user.
+    metalinguistic: List[Dict[str, Any]]
+    #: Opt-in: applying ``preserve`` to the translator prompt needs confirmation.
+    metalinguistic_protection: bool
 
 
 def default_document_profile() -> DocumentProfile:
@@ -111,6 +115,8 @@ def default_document_profile() -> DocumentProfile:
         "style_constraints": "",
         "confidence": 0.0,
         "sections": [],
+        "metalinguistic": [],
+        "metalinguistic_protection": False,
     }
 
 
@@ -131,6 +137,30 @@ def normalize_section_profile(raw: Any, index: int = 0) -> Optional[SectionProfi
     }
 
 
+def _normalize_metalinguistic(raw: Any) -> List[Dict[str, Any]]:
+    """Normalise persisted metalinguistic candidates (#867), keeping it bounded."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = clean_str(item.get("text"), max_len=80)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append({
+            "text": text,
+            "kind": clean_str(item.get("kind"), default="quoted_term", max_len=32),
+            "segment_index": max(-1, clean_int(item.get("segment_index"), default=-1)),
+            "confidence": clean_float(item.get("confidence"), default=0.5),
+        })
+        if len(out) >= 500:
+            break
+    return out
+
+
 def normalize_document_profile(raw: Any) -> DocumentProfile:
     """归一化文档画像：补默认值、类型强制；无效 section 丢弃。"""
     base = default_document_profile()
@@ -145,6 +175,8 @@ def normalize_document_profile(raw: Any) -> DocumentProfile:
         "style_constraints": clean_str(raw.get("style_constraints")),
         "confidence": clean_float(raw.get("confidence"), default=0.0),
         "sections": [],
+        "metalinguistic": _normalize_metalinguistic(raw.get("metalinguistic")),
+        "metalinguistic_protection": bool(raw.get("metalinguistic_protection")),
     }
     raw_sections = raw.get("sections")
     if isinstance(raw_sections, list):

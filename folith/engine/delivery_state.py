@@ -340,9 +340,12 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     # decisions (e.g. "keep variants"); the delivery validation must use the
     # same decisions or an accepted variant is re-flagged as a conflict.
     if entity_findings is None:
+        from folith import consistency as _consistency
         entity_findings = _entity_registry.EntityRegistry(
             state.get("entity_registry") or []
-        ).consistency_findings(pairs, state.get("concept_decisions"))
+        ).consistency_findings(
+            pairs, state.get("concept_decisions"),
+            known_forms=_consistency.collect_known_forms(state))
     return {
         **report,
         "issues": issues,
