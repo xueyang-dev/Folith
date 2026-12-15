@@ -411,11 +411,25 @@ class CoachMarks:
         self.settings.remove(TIPS_OFF_KEY)
 
     # ---- 显示 ----
+    def _anchor_acceptable(self, anchor: QWidget | None) -> bool:
+        """Hidden/minimised owner windows keep the tip pending for restore."""
+        if anchor is None:
+            return False
+        try:
+            window = anchor.window()
+            if window is None:
+                return False
+            if window.isMinimized() or not window.isVisible():
+                return True
+            return bool(anchor.isVisible())
+        except (RuntimeError, AttributeError):
+            return False
+
     def offer(self, tip: str, anchor: QWidget | None) -> bool:
         """条件满足时调用；没看过、没关闭、当前没有别的提示、锚点可见，才显示。"""
         if (tip not in TIPS or self.disabled() or tip in self.seen() or self.showing()
                 or (self._popover is not None and self._popover.pending_open())
-                or anchor is None or not anchor.isVisible() or _automatic()):
+                or not self._anchor_acceptable(anchor) or _automatic()):
             return False
         self._remember(tip)
         self._current = tip

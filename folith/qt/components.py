@@ -2720,16 +2720,35 @@ class Popover(QFrame):
         if current is not None:
             current.forget(self)
 
+    def _pending_owner(self):
+        pending = self._pending_open
+        if pending is None:
+            return None
+        try:
+            return pending[0].window()
+        except (RuntimeError, AttributeError):
+            return None
+
     def _resume_pending_open(self) -> None:
         pending = self._pending_open
-        self._pending_open = None
-        if pending is None or not popup_guard.is_foreground() or self.isVisible():
+        if pending is None:
             return
         anchor, align, tether, flush = pending
+        if not popup_guard.is_foreground():
+            return
+        if self.isVisible():
+            self._forget_pending_open()
+            return
+        if not popup_guard.owner_available(anchor):
+            try:
+                anchor.window()
+            except (RuntimeError, AttributeError):
+                self._forget_pending_open()
+            return
         try:
             self.open_at(anchor, align=align, tether=tether, flush=flush)
-        except RuntimeError:
-            return
+        except (RuntimeError, AttributeError):
+            self._forget_pending_open()
 
     def dismiss_immediately(self) -> None:
         """Close for foreground loss/window movement without the close animation."""
@@ -2757,7 +2776,7 @@ class Popover(QFrame):
         anchor gets ``tethered=true`` (QSS fills it with the popover's surface and squares
         its bottom corners) so the two read as one shape, and the popover unfolds downwards.
         """
-        if not popup_guard.is_foreground():
+        if not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
             if self.isVisible():
                 self.dismiss_immediately()
             self._pending_open = (anchor, align, tether, flush)

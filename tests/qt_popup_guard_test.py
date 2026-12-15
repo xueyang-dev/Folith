@@ -183,6 +183,140 @@ def test_popover_requested_in_background_does_not_show_and_resumes(
     app.processEvents()
 
 
+def test_popover_refuses_minimised_or_hidden_owner_and_resumes_on_restore(
+        app, guard, host, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    anchor = _anchor(host, app)
+    popup = components.Popover("Details", QLabel("body"), host)
+    host.showMinimized()
+    app.processEvents()
+    assert popup.open_at(anchor) is False
+    assert not popup.isVisible() and popup.pending_open()
+    host.showNormal()
+    app.processEvents()
+    assert popup.isVisible() and not popup.pending_open()
+    popup.close()
+    app.processEvents()
+
+    popup2 = components.Popover("Details", QLabel("body"), host)
+    host.hide()
+    app.processEvents()
+    assert popup2.open_at(anchor) is False
+    assert not popup2.isVisible() and popup2.pending_open()
+    host.show()
+    app.processEvents()
+    assert popup2.isVisible() and not popup2.pending_open()
+    popup2.close()
+    app.processEvents()
+
+
+def test_background_pending_waits_for_owner_restore_after_foreground_returns(
+        app, guard, host, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    anchor = _anchor(host, app)
+    popup = components.Popover("Details", QLabel("body"), host)
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    assert popup.open_at(anchor) is False and popup.pending_open()
+    host.showMinimized()
+    app.processEvents()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+    assert not popup.isVisible() and popup.pending_open()
+    host.showNormal()
+    app.processEvents()
+    assert popup.isVisible() and not popup.pending_open()
+    popup.close()
+    app.processEvents()
+
+    popup2 = components.Popover("Details", QLabel("body"), host)
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    assert popup2.open_at(anchor) is False and popup2.pending_open()
+    host.hide()
+    app.processEvents()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+    assert not popup2.isVisible() and popup2.pending_open()
+    host.show()
+    app.processEvents()
+    assert popup2.isVisible() and not popup2.pending_open()
+    popup2.close()
+    app.processEvents()
+
+
+def test_closing_owner_drops_pending_popover(app, guard, host, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    anchor = _anchor(host, app)
+    popup = components.Popover("Details", QLabel("body"), host)
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    assert popup.open_at(anchor) is False and popup.pending_open()
+    host.close()
+    app.processEvents()
+    assert not popup.pending_open()
+    assert not guard._pending
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+    assert not popup.isVisible()
+
+
+def test_coach_marks_offer_defers_in_minimised_and_hidden_owners(
+        app, guard, host, tmp_path, monkeypatch):
+    monkeypatch.setattr(onboarding, "_automatic", lambda: False)
+    settings = QSettings(str(tmp_path / "tips.ini"), QSettings.Format.IniFormat)
+    anchor = _anchor(host, app)
+    marks = onboarding.CoachMarks(settings, host)
+    host.showMinimized()
+    app.processEvents()
+    assert marks.offer("prepare", anchor) is False
+    assert marks.showing() == ""
+    popup = marks._popover
+    assert popup is not None and not popup.isVisible() and popup.pending_open()
+    host.showNormal()
+    app.processEvents()
+    assert popup.isVisible() and marks.showing() == "prepare"
+    marks.close()
+    app.processEvents()
+
+    marks2 = onboarding.CoachMarks(settings, host)
+    host.hide()
+    app.processEvents()
+    assert marks2.offer("pdf", anchor) is False
+    assert marks2.showing() == ""
+    popup2 = marks2._popover
+    assert popup2 is not None and not popup2.isVisible() and popup2.pending_open()
+    host.show()
+    app.processEvents()
+    assert popup2.isVisible() and marks2.showing() == "pdf"
+    marks2.close()
+    app.processEvents()
+
+
+def test_update_prompt_defers_in_minimised_home_and_resumes(
+        app, guard, monkeypatch):
+    from folith.qt.views import HomeView
+
+    home = HomeView()
+    home.resize(460, 360)
+    home.show()
+    app.processEvents()
+    try:
+        update_pill.show(home, "9.9.9", "https://example.invalid/r", "- x", date="")
+        home.showMinimized()
+        app.processEvents()
+        update_pill.toggle(home)
+        popover = home._update_popover
+        assert popover is not None and not popover.isVisible() and popover.pending_open()
+        home.showNormal()
+        app.processEvents()
+        assert popover.isVisible()
+        update_pill.hide(home)
+        app.processEvents()
+    finally:
+        update_pill.hide(home)
+        home.close()
+        home.deleteLater()
+        app.processEvents()
+
+
 def test_menu_popup_closes_on_foreground_loss_without_triggering(
         app, guard, host):
     menu = QMenu(host)
@@ -385,3 +519,27 @@ def test_reveal_log_button_inside_activity_popover_still_works(app, guard):
         bench.activity_popover.close()
         bench.close()
         app.processEvents()
+
+
+def test_build_application_installs_the_popup_guard_directly(app):
+    """The startup wiring in window.build_application is the real install."""
+    from folith.qt import window as window_module
+
+    existing = getattr(app, "_folith_popup_guard", None)
+    if existing is not None:
+        try:
+            app.applicationStateChanged.disconnect(
+                existing._on_application_state_changed)
+        except (RuntimeError, TypeError):
+            pass
+        app.removeEventFilter(existing)
+        del app._folith_popup_guard
+        existing.deleteLater()
+        app.processEvents()
+    assert getattr(app, "_folith_popup_guard", None) is None
+
+    built = window_module.build_application([])
+
+    installed = getattr(built, "_folith_popup_guard", None)
+    assert isinstance(installed, popup_guard.PopupGuard)
+    assert popup_guard.install(built) is installed

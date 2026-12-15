@@ -16,8 +16,11 @@ make every popup test unable to open.  The guard therefore starts foregrounded
 there while still following explicit ``applicationStateChanged`` transitions so
 tests can simulate losing and regaining the foreground.
 
-Popovers asked to open while background are not shown; they register their
-pending open here and resume when the foreground returns.
+Popovers asked to open while the app is backgrounded, or while their owner
+window is minimised/hidden or the anchor is hidden, are not shown; they
+register their pending open here and resume once both the foreground and the
+owner/anchor availability return.  Minimising or hiding an owner preserves
+pending requests for that restore; closing the owner drops them.
 """
 from __future__ import annotations
 
@@ -37,13 +40,17 @@ _MAX_CLOSE_ROUNDS = 32
 _HEADLESS_PLATFORMS = frozenset({"offscreen", "minimal"})
 _OWNER_EVENTS = (
     QEvent.Type.Move,
+    QEvent.Type.Show,
     QEvent.Type.Hide,
     QEvent.Type.Close,
     QEvent.Type.WindowStateChange,
 )
 
 
-def _headless(app: QApplication) -> bool:
+def _headless(app: QApplication | None = None) -> bool:
+    app = app if app is not None else QApplication.instance()
+    if app is None:
+        return True
     return app.platformName() in _HEADLESS_PLATFORMS or bootstrap.automation()
 
 
@@ -59,6 +66,35 @@ def _is_owner_window(watched) -> bool:
     # A plain top-level window (MainWindow or a test host), never a popup,
     # tooltip, dialog, tool or sheet.
     return kind == Qt.WindowType.Window
+
+
+def owner_available(anchor) -> bool:
+    """Whether a Popover may be shown for ``anchor`` right now.
+
+    The anchor must be visible and its top-level window visible and not
+    minimised.  A never-shown headless test host (some component tests build a
+    HomeView without calling ``show()``) counts as available; an explicitly
+    hidden or minimised window does not.
+    """
+    if not isinstance(anchor, QWidget):
+        return False
+    try:
+        if not isValid(anchor):
+            return False
+        window = anchor.window()
+        if window is None or not isValid(window):
+            return False
+        if window.isMinimized() or (
+                window.windowState() & Qt.WindowState.WindowMinimized):
+            return False
+        if not window.isVisible():
+            if not _headless() or window.testAttribute(
+                    Qt.WidgetAttribute.WA_WState_ExplicitShowHide):
+                return False
+            return not anchor.isHidden()
+        return bool(anchor.isVisible())
+    except RuntimeError:
+        return False
 
 
 class PopupGuard(QObject):
@@ -97,9 +133,21 @@ class PopupGuard(QObject):
             return False
         if not _is_owner_window(watched):
             return False
-        if kind == QEvent.Type.WindowStateChange and not (
-                watched.windowState() & Qt.WindowState.WindowMinimized):
+        if kind == QEvent.Type.WindowStateChange:
+            if watched.windowState() & Qt.WindowState.WindowMinimized:
+                self.dismiss_transient_windows()
+            else:
+                self._resume_pending()
             return False
+        if kind == QEvent.Type.Show:
+            self._resume_pending()
+            return False
+        if kind == QEvent.Type.Close:
+            self.dismiss_transient_windows()
+            self._drop_pending_for(watched)
+            return False
+        # Move / Hide: close visible popups.  Hide preserves pending requests so
+        # a tip/update popover can reappear when the window is restored.
         self.dismiss_transient_windows()
         return False
 
@@ -111,15 +159,27 @@ class PopupGuard(QObject):
         self._pending.discard(popover)
 
     def _resume_pending(self) -> None:
-        pending = list(self._pending)
-        self._pending.clear()
-        for popover in pending:
+        for popover in list(self._pending):
             if not isValid(popover):
+                self._pending.discard(popover)
                 continue
             try:
                 popover._resume_pending_open()  # noqa: SLF001 - same-package seam
             except (RuntimeError, AttributeError):
                 continue
+
+    def _drop_pending_for(self, owner) -> None:
+        """Drop pending popovers owned by a closing window; other owners stay."""
+        for popover in list(self._pending):
+            if not isValid(popover):
+                self._pending.discard(popover)
+                continue
+            try:
+                pending_owner = popover._pending_owner()  # noqa: SLF001
+            except (RuntimeError, AttributeError):
+                pending_owner = None
+            if pending_owner is None or pending_owner is owner:
+                popover._forget_pending_open()  # noqa: SLF001
 
     def dismiss_transient_windows(self) -> None:
         """Close active popups (nested menus included) and hide tooltips now."""
