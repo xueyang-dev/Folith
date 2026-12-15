@@ -17,13 +17,11 @@ from folith.application.inspection import _usage_payload, job_status_view, pin_d
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
-from folith.application.read_models import get_job, get_job_runtime, job_has_live_worker
+from folith.application.read_models import get_job, job_has_live_worker
 from folith.application.settings import SettingsSources, resolve_effective_settings
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
-_ACTIVE = frozenset({"resume_requested", "queued", "starting", "running",
-                     "waiting_external", "pausing", "paused", "cancelling"})
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "paused",
                        "waiting_manual", "stalled", "idle_incomplete"})
 _COMPARE = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
@@ -163,9 +161,14 @@ def _conflict_fields(existing: Mapping[str, Any], requested: JobConfig) -> list[
 
 
 def _busy(job_id: str, resolved: Path) -> bool:
-    summary = get_job(job_id, output_dir=resolved)
-    return bool(summary and (summary.active or job_has_live_worker(job_id)
-                             or get_job_runtime(job_id).status in _ACTIVE))
+    if get_job(job_id, output_dir=resolved) is None:
+        return False
+    if job_has_live_worker(job_id):
+        return True
+    try:
+        return bool(_core()._worker_lock_held(job_id))
+    except Exception:  # noqa: BLE001 - liveness probe must never block on status
+        return False
 
 
 def _complete(job_id: str, resolved: Path) -> bool:
@@ -314,7 +317,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     if "xliff" in state:
         raise _fail("invalid_source", "双语文件任务暂不支持启动或续跑整篇翻译。",
                     hint="双语文件请在桌面端按双语工作流处理。")
-    if summary.active or job_has_live_worker(job_id) or get_job_runtime(job_id, state).status in _ACTIVE:
+    if _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
@@ -366,9 +369,14 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             names.append("delivery_manifest.json")
             planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
         else:
+            from folith.engine import delivery_state  # noqa: PLC0415
+            validation = delivery_state.validate_delivery_translation_state(dict(state))
+            if validation.get("blocking"):
+                raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
+                            hint="处理阻塞项或检查任务配置后重试。")
             try:
                 bundle = core.build_delivery_assets(
-                    job_id, state=dict(state, delivery_status="draft"),
+                    job_id, state=state,
                     target_lang=str(state.get("target_lang") or ""),
                     provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
             except RuntimeError as exc:

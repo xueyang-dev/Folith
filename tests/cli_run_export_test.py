@@ -50,6 +50,10 @@ def _mark(job_id, filename="book.txt"):
         },
     })
     core.save_job_state(job_id, st)
+    try:
+        (core.job_dir(job_id) / "runtime_state.json").unlink()
+    except OSError:
+        pass
     return True
 
 def fake_start(job_id, values, **kwargs):
@@ -318,6 +322,59 @@ def test_resume_unknown_busy_and_offline_completion(tmp_path):
     receipt = [json.loads(line) for line in resumed.stderr.splitlines()
                if line.startswith("{") and '"type":"started"' in line]
     assert receipt and receipt[0]["job_id"] == "job-resume"
+
+
+def test_resume_paused_without_worker_succeeds_and_live_worker_is_busy(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider(data_dir)
+    _seed_job(data_dir, "job-paused", p2_done=False)
+    paused = data_dir / "job-paused" / "runtime_state.json"
+    paused.write_text(json.dumps({
+        "status": "paused", "phase": "paused", "phase_label": "隐私模式已暂停",
+        "worker": {"owner_pid": None, "worker_id": None}}), encoding="utf-8")
+    result = _run_cli_stub(["resume", "job-paused", "--json", "--data-dir", str(data_dir)],
+                           data_dir=data_dir)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    payload = _json(result)
+    assert payload["job_id"] == "job-paused" and payload["status"] == "completed"
+
+    _seed_job(data_dir, "job-paused-live", p2_done=False)
+    live = data_dir / "job-paused-live" / "runtime_state.json"
+    live.write_text(json.dumps({
+        "status": "paused", "phase": "paused",
+        "worker": {"owner_pid": os.getpid(), "worker_id": None}}), encoding="utf-8")
+    busy = _run_cli(["resume", "job-paused-live", "--json", "--data-dir", str(data_dir)],
+                    data_dir=data_dir)
+    assert busy.returncode == 1, (busy.stdout, busy.stderr)
+    assert _json(busy)["error"]["code"] == "job_busy"
+
+
+def test_working_export_failure_does_not_mutate_job_state(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    core.OUTPUT_DIR = data_dir
+    state = core.new_job_state("book.txt")
+    state.update({"target_lang": "English", "report_enabled": False,
+                  "p1_done": True, "p2_done": True, "delivery_status": "approved",
+                  "paras": ["Hello world.", "Second paragraph."],
+                  "pairs": [{"source": "Hello world.", "target": "你好，世界。"}],
+                  "findings": []})
+    cfg = {k: False for k in core.DELIVERY_CONFIG_DEFAULTS}
+    cfg.update({"deliver_tbx": True, "deliver_tmx": True, "deliver_jsonl": True})
+    state["delivery_config"] = core.normalize_delivery_config(
+        cfg, enable_report=False, enable_annotate=False)
+    job_repository.save_job_state_atomic("job-blocked", state, output_dir=data_dir)
+    core.save_source("job-blocked", b"Hello world.\n")
+    state_path = data_dir / "job-blocked" / "state.json"
+    before = state_path.read_bytes()
+    out = tmp_path / "blocked-out"
+    result = _run_cli(["export", "job-blocked", "--working", "--json",
+                       "--output", str(out), "--data-dir", str(data_dir)],
+                      data_dir=data_dir)
+    assert result.returncode == 5, (result.stdout, result.stderr)
+    assert _json(result)["error"]["code"] == "export_not_ready"
+    assert not out.exists()
+    assert state_path.read_bytes() == before
 
 
 def test_interrupted_wait_maps_to_exit_4(monkeypatch, tmp_path):
