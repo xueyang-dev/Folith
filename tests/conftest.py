@@ -24,6 +24,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Tests never open real windows unless asked to.  Without this, a local run on a
+# desktop shows Folith windows, and 0.5 s later the modal "What's New" page waits
+# for a click: the run hangs and the window stays in front.  CI always sets
+# offscreen, so it never saw this.  For a native run, name the platform:
+# ``QT_QPA_PLATFORM=cocoa`` (macOS) or ``windows``.  The first-run pages stay off
+# there too, and in child processes that drop the platform variable.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("FOLITH_SKIP_ONBOARDING", "1")
+
 # Optional-dependency gate (#220 F2): a bare system ``python3`` has neither
 # PySide6 (Qt UI tests) nor typst (PDF-delivery tests), and modules importing them
 # at module level aborted collection for the whole run.  Exactly those modules are
