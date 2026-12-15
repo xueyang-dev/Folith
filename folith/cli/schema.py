@@ -1,0 +1,394 @@
+"""Versioned CLI contract: commands, arguments and result schemas.
+
+``schema_version`` is part of every JSON result.  Any incompatible change to a
+result shape must bump :data:`SCHEMA_VERSION`; ``tests/cli_contract_test.py``
+snapshots this contract per command.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+SCHEMA_VERSION = 1
+
+_STR = {"type": "string"}
+_STR_NULL = {"type": ["string", "null"]}
+_INT = {"type": "integer"}
+_INT_NULL = {"type": ["integer", "null"]}
+_NUM = {"type": "number"}
+_BOOL = {"type": "boolean"}
+_ANY = {}
+
+PROGRESS_SCHEMA = {
+    "type": "object",
+    "required": ["done", "total", "percent"],
+    "properties": {
+        "done": _INT_NULL,
+        "total": _INT_NULL,
+        "percent": _INT_NULL,
+    },
+}
+
+USAGE_SCHEMA = {
+    "type": "object",
+    "required": [
+        "available", "calls", "failures", "latency_seconds",
+        "reported", "estimated", "roles", "models",
+    ],
+    "properties": {
+        "available": _BOOL,
+        "calls": _INT,
+        "failures": _INT,
+        "latency_seconds": _NUM,
+        "reported": {
+            "type": "object",
+            "required": [
+                "calls", "prompt_tokens", "completion_tokens", "total_tokens",
+                "cached_tokens", "reasoning_tokens",
+            ],
+            "properties": {
+                "calls": _INT,
+                "prompt_tokens": _INT_NULL,
+                "completion_tokens": _INT_NULL,
+                "total_tokens": _INT_NULL,
+                "cached_tokens": _INT_NULL,
+                "reasoning_tokens": _INT_NULL,
+            },
+        },
+        "estimated": {
+            "type": "object",
+            "required": ["calls", "prompt_tokens", "completion_tokens", "total_tokens"],
+            "properties": {
+                "calls": _INT,
+                "prompt_tokens": _INT_NULL,
+                "completion_tokens": _INT_NULL,
+                "total_tokens": _INT_NULL,
+            },
+        },
+        "roles": {"type": "array", "items": {"type": "object"}},
+        "models": {"type": "array", "items": {"type": "object"}},
+    },
+}
+
+JOB_SUMMARY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "job_id", "filename", "project_id", "target_lang", "status",
+        "status_label", "progress_label", "stage", "segment_count",
+        "updated_at", "active", "available_actions", "primary_action",
+        "snapshot_version", "diverged", "unreadable", "error",
+        "progress_percent", "attention_count", "attention_tone",
+    ],
+    "properties": {
+        "job_id": _STR,
+        "filename": _STR,
+        "project_id": _STR_NULL,
+        "target_lang": _STR,
+        "status": _STR,
+        "status_label": _STR,
+        "progress_label": _STR,
+        "stage": _STR,
+        "segment_count": _INT,
+        "updated_at": _STR,
+        "active": _BOOL,
+        "available_actions": {"type": "array", "items": _STR},
+        "primary_action": _STR_NULL,
+        "snapshot_version": _INT_NULL,
+        "diverged": _BOOL,
+        "unreadable": _BOOL,
+        "error": _STR,
+        "progress_percent": _INT_NULL,
+        "attention_count": _INT,
+        "attention_tone": _STR,
+    },
+}
+
+RUNTIME_SCHEMA = {
+    "type": "object",
+    "required": [
+        "status", "status_label", "stage", "progress_done", "progress_total",
+        "message", "detail", "available_actions", "primary_action", "error",
+        "retryable", "updated_at",
+    ],
+    "properties": {
+        "status": _STR,
+        "status_label": _STR,
+        "stage": _STR,
+        "progress_done": _INT_NULL,
+        "progress_total": _INT_NULL,
+        "message": _STR,
+        "detail": _STR,
+        "available_actions": {"type": "array", "items": _STR},
+        "primary_action": _STR_NULL,
+        "error": _STR,
+        "retryable": _BOOL,
+        "updated_at": _STR_NULL,
+    },
+}
+
+BLOCKER_SCHEMA = {
+    "type": "object",
+    "required": ["id", "type", "severity", "segment_index", "message", "source"],
+    "properties": {
+        "id": _STR,
+        "type": _STR,
+        "severity": _STR,
+        "segment_index": _INT_NULL,
+        "message": _STR,
+        "source": _STR,
+    },
+}
+
+DELIVERY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "status_label", "delivery_status", "blocking_count", "can_deliver",
+        "validation_status", "review_required", "review_gate_required",
+        "review_gate_ready", "issues", "snapshot",
+    ],
+    "properties": {
+        "status_label": _STR,
+        "delivery_status": _STR,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "validation_status": _STR,
+        "review_required": _BOOL,
+        "review_gate_required": _BOOL,
+        "review_gate_ready": _BOOL,
+        "issues": {"type": "array", "items": _STR},
+        "snapshot": {
+            "type": "object",
+            "required": ["latest_version", "current", "diverged", "integrity"],
+            "properties": {
+                "latest_version": _INT_NULL,
+                "current": _BOOL,
+                "diverged": _BOOL,
+                "integrity": _BOOL,
+            },
+        },
+    },
+}
+
+EFFECTIVE_SETTINGS_SCHEMA = {
+    "type": "object",
+    "additionalProperties": {
+        "type": "object",
+        "required": ["value", "source"],
+        "properties": {
+            "value": _ANY,
+            "source": _STR,
+        },
+    },
+}
+
+_COMMON_ARGS: List[Dict[str, Any]] = [
+    {"name": "--json", "type": "boolean", "required": False,
+     "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
+    {"name": "--data-dir", "type": "string", "required": False,
+     "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+]
+
+_COMMON_RESULT_PROPS = {
+    "schema_version": {"type": "integer", "const": SCHEMA_VERSION},
+    "command": _STR,
+    "data_dir": _STR_NULL,
+}
+
+JOBS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "count", "jobs"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "jobs"},
+        "count": _INT,
+        "jobs": {"type": "array", "items": JOB_SUMMARY_SCHEMA},
+    },
+}
+
+STATUS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "status",
+        "status_label", "stage", "progress", "active", "blocking_count",
+        "can_deliver", "next_action", "error", "usage", "runtime", "summary",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "status"},
+        "job_id": _STR,
+        "status": _STR,
+        "status_label": _STR,
+        "stage": _STR,
+        "progress": PROGRESS_SCHEMA,
+        "active": _BOOL,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "next_action": _STR,
+        "error": _STR,
+        "usage": USAGE_SCHEMA,
+        "runtime": RUNTIME_SCHEMA,
+        "summary": JOB_SUMMARY_SCHEMA,
+    },
+}
+
+SHOW_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "status",
+        "status_label", "stage", "progress", "active", "blocking_count",
+        "can_deliver", "next_action", "summary", "runtime", "blockers",
+        "delivery", "available_actions", "effective_settings", "usage", "error",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "show"},
+        "job_id": _STR,
+        "status": _STR,
+        "status_label": _STR,
+        "stage": _STR,
+        "progress": PROGRESS_SCHEMA,
+        "active": _BOOL,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "next_action": _STR,
+        "summary": JOB_SUMMARY_SCHEMA,
+        "runtime": RUNTIME_SCHEMA,
+        "blockers": {"type": "array", "items": BLOCKER_SCHEMA},
+        "delivery": DELIVERY_SCHEMA,
+        "available_actions": {"type": "array", "items": _STR},
+        "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
+        "usage": USAGE_SCHEMA,
+        "error": _STR,
+    },
+}
+
+USAGE_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "available",
+        "calls", "failures", "latency_seconds", "reported", "estimated",
+        "roles", "models",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "usage"},
+        "job_id": _STR,
+        "available": _BOOL,
+        "calls": _INT,
+        "failures": _INT,
+        "latency_seconds": _NUM,
+        "reported": USAGE_SCHEMA["properties"]["reported"],
+        "estimated": USAGE_SCHEMA["properties"]["estimated"],
+        "roles": USAGE_SCHEMA["properties"]["roles"],
+        "models": USAGE_SCHEMA["properties"]["models"],
+    },
+}
+
+SCHEMA_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "cli_version", "commands", "errors"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "schema"},
+        "cli_version": {"type": "integer", "const": SCHEMA_VERSION},
+        "commands": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "summary", "arguments", "result_schema"],
+                "properties": {
+                    "name": _STR,
+                    "summary": _STR,
+                    "arguments": {"type": "array", "items": {"type": "object"}},
+                    "result_schema": {"type": "object"},
+                },
+            },
+        },
+        "errors": {"type": "object"},
+    },
+}
+
+COMMANDS: Dict[str, Dict[str, Any]] = {
+    "jobs": {
+        "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
+        "arguments": [
+            {"name": "--status", "type": "string", "required": False,
+             "description": "只列出运行/任务状态等于该值的任务"},
+            {"name": "--project", "type": "string", "required": False,
+             "description": "只列出属于该项目 ID 的任务"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": JOBS_RESULT_SCHEMA,
+    },
+    "show": {
+        "summary": "单个任务的完整视图：摘要、运行状态、阻塞项、可执行操作与有效配置来源",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True,
+             "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": SHOW_RESULT_SCHEMA,
+    },
+    "status": {
+        "summary": "读取任务运行视图、交付预检和用量摘要；被阻塞的任务也返回 0",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True,
+             "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": STATUS_RESULT_SCHEMA,
+    },
+    "usage": {
+        "summary": "供应商上报用量与字符估算分开列出，未上报为 null",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True,
+             "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": USAGE_RESULT_SCHEMA,
+    },
+    "schema": {
+        "summary": "列出命令、参数与结果 schema（版本化契约）",
+        "arguments": [
+            {"name": "COMMAND", "type": "string", "required": False,
+             "description": "只返回指定命令的 schema"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": SCHEMA_RESULT_SCHEMA,
+    },
+}
+
+ERRORS: Dict[str, Dict[str, Any]] = {
+    "job_not_found": {
+        "exit_code": 2,
+        "meaning": "任务 ID 不存在",
+        "next_command": "folith jobs --json",
+    },
+    "data_dir_unusable": {
+        "exit_code": 2,
+        "meaning": "指定的数据目录不可用（不会悄悄换目录）",
+        "next_command": "folith jobs --json",
+    },
+    "command_not_available": {
+        "exit_code": 2,
+        "meaning": "该子命令在本版本尚未实现",
+        "next_command": "folith schema --json",
+    },
+    "internal_error": {
+        "exit_code": 1,
+        "meaning": "读取失败（仅返回异常类名，不包含原始异常文本）",
+        "next_command": "folith jobs --json",
+    },
+}
+
+
+def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:
+    names = [selected] if selected else list(COMMANDS)
+    return [
+        {
+            "name": name,
+            "summary": COMMANDS[name]["summary"],
+            "arguments": COMMANDS[name]["arguments"],
+            "result_schema": COMMANDS[name]["result_schema"],
+        }
+        for name in names
+    ]
