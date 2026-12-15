@@ -164,6 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     """
     exit_code = 0
     try:
+        from folith.cli import is_cli_invocation, main as cli_main
+
+        if is_cli_invocation(argv):
+            exit_code = int(cli_main(argv))
+            return exit_code
         result = _main(argv)
         exit_code = result if isinstance(result, int) else 0
         return result
