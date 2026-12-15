@@ -257,7 +257,11 @@ def _observation_behavior(source: str, glossary: Sequence[Dict[str, Any]]) -> st
     for entry in glossary or []:
         if not isinstance(entry, dict) or entry.get("behavior") != "preserve":
             continue
-        forms = [entry.get("source")] + list(entry.get("aliases") or [])
+        forms = [entry.get("source")]
+        for field in ("source_aliases", "aliases"):
+            value = entry.get(field)
+            if isinstance(value, (list, tuple)):
+                forms.extend(value)
         if any(str(form or "").strip().casefold() == key for form in forms):
             return "preserve"
     return "translate"

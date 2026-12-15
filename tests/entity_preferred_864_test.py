@@ -128,9 +128,9 @@ def test_same_rank_tie_is_deterministic_and_commit_order_independent():
 
 
 def test_human_lock_and_accept_are_never_changed_by_observations():
-    for method, provenance, status in (
-        ("lock", "human_locked", "locked"),
-        ("accept", "human_accepted", "human_accepted"),
+    for method, provenance, status, confidence in (
+        ("lock", "human_locked", "locked", 1.0),
+        ("accept", "human_accepted", "human_accepted", 0.95),
     ):
         registry = EntityRegistry()
         getattr(registry, method)("Lydia", "莉迪亚", entity_type="person")
@@ -145,6 +145,36 @@ def test_human_lock_and_accept_are_never_changed_by_observations():
         assert record["preferred_target"] == "莉迪亚"
         assert record["provenance"] == provenance
         assert record["status"] == status
+        assert record["confidence"] == confidence
+
+
+def test_same_rank_same_segment_tie_breaks_by_casefold_then_raw_spelling():
+    registry = EntityRegistry()
+    registry.observe(
+        "Lydia", "Zeta", segment_id=0, provenance="generated_continuity")
+    registry.observe(
+        "Lydia", "alpha", segment_id=0, provenance="generated_continuity")
+    assert registry.records[0]["preferred_target"] == "alpha"
+
+    registry = EntityRegistry()
+    registry.observe(
+        "Lydia", "zeta", segment_id=0, provenance="generated_continuity")
+    registry.observe(
+        "Lydia", "Zeta", segment_id=0, provenance="generated_continuity")
+    assert registry.records[0]["preferred_target"] == "Zeta"
+
+
+def test_higher_provenance_rank_outranks_higher_frequency():
+    registry = EntityRegistry()
+    for index in range(4):
+        registry.observe(
+            "Kafka", "卡夫克", segment_id=index,
+            provenance="generated_continuity")
+    registry.observe(
+        "Kafka", "卡夫卡", segment_id=4, provenance="tm_approved")
+    record = registry.records[0]
+    assert record["preferred_target"] == "卡夫卡"
+    assert record["provenance"] == "tm_approved"
 
 
 def test_preserve_behavior_keeps_the_source_form():
@@ -177,6 +207,36 @@ def test_glossary_preserve_behavior_reaches_entity_observation_event():
     glossary = [{"source": "ACME", "behavior": "preserve"}]
     _candidates, events, _ = knowledge.merge_extraction(
         extraction, ["ACME sells."], [], glossary)
+    event = next(item for item in events
+                 if item["type"] == "entity_observation")
+    assert event["behavior"] == "preserve"
+
+
+def test_glossary_preserve_behavior_matches_source_aliases():
+    extraction = knowledge.BatchExtraction(
+        valid_sources=["Acme Corp sells."], valid_targets=["Acme Corp 有售。"],
+        valid_segment_ids=[0],
+        observations=[{"source_expression": "Acme Corp",
+                       "observed_target": "Acme Corp",
+                       "kind": "organization", "segment_id": 0}])
+    glossary = [{"source": "ACME", "source_aliases": ["Acme Corp"],
+                 "behavior": "preserve"}]
+    _candidates, events, _ = knowledge.merge_extraction(
+        extraction, ["Acme Corp sells."], [], glossary)
+    event = next(item for item in events
+                 if item["type"] == "entity_observation")
+    assert event["behavior"] == "preserve"
+    registry = EntityRegistry()
+    registry.observe(
+        event["source"], event["observed_target"],
+        entity_type=event["kind"], segment_id=event["segment_id"],
+        provenance=event["provenance"], confidence=event["confidence"],
+        behavior=event["behavior"])
+    assert registry.records[0]["preferred_target"] == "Acme Corp"
+    legacy = [{"source": "ACME", "aliases": ["Acme Corp"],
+               "behavior": "preserve"}]
+    _candidates, events, _ = knowledge.merge_extraction(
+        extraction, ["Acme Corp sells."], [], legacy)
     event = next(item for item in events
                  if item["type"] == "entity_observation")
     assert event["behavior"] == "preserve"
