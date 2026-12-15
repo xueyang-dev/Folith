@@ -20,7 +20,7 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF,
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QGuiApplication, QImage, QKeySequence, QLinearGradient,
+from PySide6.QtGui import (QColor, QGuiApplication, QImage, QLinearGradient,
                            QIcon, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
@@ -2552,7 +2552,7 @@ class Popover(QFrame):
         self.close_button.setIcon(icons.icon("x", 14, "text-secondary"))
         self.close_button.setIconSize(QSize(14, 14))
         self.close_button.setAccessibleName(title)
-        self.close_button.setToolTip(QKeySequence("Esc").toString())
+        self.close_button.setToolTip(platform_ui.shortcut_text("escape"))
         self.close_button.clicked.connect(self.close)
         layout = QVBoxLayout(self.body)
         layout.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],

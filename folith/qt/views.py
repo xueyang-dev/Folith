@@ -20,7 +20,7 @@ from collections import OrderedDict, defaultdict
 
 from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QMargins,
                             QRect, QRectF, QSize, QTimer, Qt, Signal)
-from PySide6.QtGui import (QAction, QFontMetrics, QKeySequence, QPainter,
+from PySide6.QtGui import (QAction, QFontMetrics, QPainter,
                            QTextLayout)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
@@ -3785,7 +3785,7 @@ class WorkbenchView(QWidget):
         drawer_layout.addWidget(drawer_scroll, 1)
         self._followup_popover = None  # 第一次打开时才建（见 followup_popover）
         drawer_escape = QAction(self)
-        drawer_escape.setShortcut(QKeySequence("Esc"))
+        drawer_escape.setShortcut(platform_ui.shortcut("escape"))
         drawer_escape.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         drawer_escape.triggered.connect(self._escape_pressed)
         drawer_escape.setEnabled(False)
