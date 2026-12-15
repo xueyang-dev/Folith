@@ -656,7 +656,7 @@ def test_run_job_pipeline_auto_freezes_and_binds_delivery_manifest(job_env, monk
 
 
 def test_inv_t5_locked_term_source_leak_blocking_and_auto_repair(job_env, monkeypatch):
-    """INV-T5：锁定术语残留原文产出 blocking glossary_source_leak，并触发 repair_batch 定向修复。"""
+    """INV-T5：残留原文产出 blocking 并触发修订；按 #857 删拉丁词的修复转待核。"""
     glossary = [
         _entry("the iGhetti", "伊盖蒂人"),
         _entry("BERT", "BERT模型"),
@@ -707,7 +707,7 @@ def test_inv_t5_locked_term_source_leak_blocking_and_auto_repair(job_env, monkey
     assert bert_miss[0]["severity"] == "actionable"
     assert bert_miss[0].get("kind") != "glossary_source_leak"
 
-    # 2) translate_stage 闭环：首译残留 iGhetti -> 触发 repair_batch 自动修正为 伊盖蒂人
+    # 2) translate_stage 闭环：残留 iGhetti 触发 repair_batch，但删拉丁词不自动采用
     job_id = "inv-t5-auto-repair"
     state = core.new_job_state("inv-t5.docx")
     state["paras"] = ["The iGhetti's ship landed near the harbor at dusk."]
@@ -737,11 +737,12 @@ def test_inv_t5_locked_term_source_leak_blocking_and_auto_repair(job_env, monkey
     assert calls["translate"] == 1
     assert calls["repair"] == 1, "glossary_source_leak 必须触发 repair_batch 定向修复"
     assert "[blocking]" in repair_prompts[0] and "残留原文" in repair_prompts[0]
-    assert state["pairs"][0]["target"] == "黄昏时分，伊盖蒂人的飞船降落在港湾附近。"
-    assert "iGhetti" not in state["pairs"][0]["target"]
-    assert state["has_blocking"] is False
-    assert not [f for f in state["findings"] if f.get("kind") == "glossary_source_leak"]
-    assert state["repair_overlays"][0]["status"] == "accepted"
+    assert state["pairs"][0]["target"] == "黄昏时分，iGhetti的飞船降落在港湾附近。"
+    assert state["has_blocking"] is True
+    assert [f for f in state["findings"] if f.get("kind") == "glossary_source_leak"]
+    overlay = state["repair_overlays"][0]
+    assert overlay["status"] == "needs_review"
+    assert overlay["repair_decisions"][0]["candidate"] == "黄昏时分，伊盖蒂人的飞船降落在港湾附近。"
 
 
 def test_inv_t5_persistent_locked_term_violation_blocks_delivery_and_tm(job_env, monkeypatch):

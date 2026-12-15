@@ -5812,7 +5812,7 @@ def _execute_batch_review(
                         [rf],
                         "review_suggested",
                         sources=[snapshot.source_texts[idx]],
-                        finding_segment_ids=[segment_id], target_lang=snapshot.target_lang,
+                        finding_segment_ids=[segment_id],
                     )
                     recheck = _globalize_batch_findings(
                         check_translation_batch(
@@ -7066,15 +7066,13 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                             legacy_policy=legacy_policy)
                     if repaired and len(repaired) == len(repair_local_indexes):
                         formal_targets = list(batch_targets)
-                        shadow_targets, repair_decisions = \
-                            _repair.apply_repair_candidates(
-                                formal_targets, repaired, repair_local_indexes,
-                                batch_pairs, findings=fixable,
-                                sources=batch_sources,
-                                is_incomplete=is_incomplete_translation,
-                                target_lang=target_lang,
-                                normalise=lambda value, source: _segmentation.target_line_text(
-                                    source, clean_xml_chars(value), preserve_lines=preserve_lines))
+                        shadow_targets, repair_decisions = _repair.apply_repair_candidates(
+                            formal_targets, repaired, repair_local_indexes,
+                            batch_pairs, findings=fixable, sources=batch_sources,
+                            is_incomplete=is_incomplete_translation,
+                            target_lang=target_lang,
+                            normalise=lambda value, source: _segmentation.target_line_text(
+                                source, clean_xml_chars(value), preserve_lines=preserve_lines))
                         overlay = _repair.create_overlay(
                             formal_targets, shadow_targets, fixable, "deterministic",
                             sources=batch_sources,
@@ -7288,7 +7286,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                     overlay = _repair.create_overlay(
                                         [old_target], [suggested], [rf], "review_suggested",
                                         sources=[batch_sources[idx]],
-                                        finding_segment_ids=[segment_id], target_lang=target_lang)
+                                        finding_segment_ids=[segment_id])
                                     recheck = _globalize_batch_findings(check_translation_batch(
                                         [batch_sources[idx]], [suggested], glossary, target_lang,
                                         section_profile=section_profile,

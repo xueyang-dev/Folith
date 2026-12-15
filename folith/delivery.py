@@ -16,9 +16,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import repair as _repair, translation_target, workflow_errors
 from . import copy_through as _copy_through
-from . import segmentation as _segmentation
+from . import segmentation as _segmentation, translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
 DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
@@ -921,14 +920,12 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
         repaired = core.repair_batch([source], [target], fixable, glossary_text,
                                      style_rules, target_lang, provider,
                                      api_key, model)
-        if repaired and repaired[0].strip():
+        if repaired and repaired[0].strip() \
+                and not core.is_incomplete_translation(source, repaired[0]):
             candidate = _segmentation.target_line_text(
                 source, core.clean_xml_chars(repaired[0]),
                 preserve_lines=preserve_lines)
-            guard = _repair.repair_candidate_guard(
-                source, target, candidate, target_lang=target_lang,
-                is_incomplete=core.is_incomplete_translation)
-            if guard["accepted"]:
+            if core.is_incomplete_translation(source, target) or not core._repair.content_loss(target, candidate, target_lang):
                 target = candidate
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,

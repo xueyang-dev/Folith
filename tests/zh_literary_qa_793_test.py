@@ -781,8 +781,12 @@ def test_translate_stage_forwards_document_profile_to_deterministic_qa(tmp_path,
     )
     assert seen_profiles
     assert all(p == LITERARY_PROFILE for p in seen_profiles)
-    # Deterministic QA flagged 条带区（Strip） and auto-repaired it to the clean target.
-    assert state["pairs"][0]["target"] == "条带区是另一种潮线。"
+    # #857: the repair drops "Strip", so it stays pending review and the
+    # literary_english_gloss finding remains visible.
+    assert state["pairs"][0]["target"] == "条带区（Strip）是另一种潮线"
+    assert state["repair_overlays"][0]["status"] == "needs_review"
+    assert any(f.get("kind") == "literary_english_gloss"
+               for f in state["findings"])
 
 
 def test_check_translation_batch_document_profile_is_keyword_only_and_last():
