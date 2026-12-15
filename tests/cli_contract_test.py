@@ -41,7 +41,7 @@ from folith.cli import IMPLEMENTED_COMMANDS, is_cli_invocation  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
 SNAPSHOT_PATH = ROOT / "tests" / "fixtures" / "cli" / "contract_snapshot.json"
-SYNTHETIC_KEY = "sk-SYNTHETIC-CLI-SCAN-7f3a9c"
+SYNTHETIC_KEY = "SYNTHETIC-CLI-SCAN-7f3a9c"
 FIXED_STAMP = "2026-12-15T00:00:00+00:00"
 
 
