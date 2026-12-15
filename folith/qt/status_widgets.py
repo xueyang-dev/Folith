@@ -156,6 +156,14 @@ class RunStatusGroup(QFrame):
         self.setMinimumWidth(144)
         self.setMaximumWidth(256)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._quiet_progress = False
+
+    def set_quiet_progress(self, quiet: bool) -> None:
+        """Hide the percentage for operations whose progress is not a real measure."""
+        self._quiet_progress = bool(quiet)
+        if self._quiet_progress:
+            self.percent.setText("")
+            self.percent.setVisible(False)
 
     #: 内容到状态组四边的距离（左、上、右、下）。
     PADDING = (14, 9, 14, 6)
@@ -164,8 +172,12 @@ class RunStatusGroup(QFrame):
         """``line_tone``：只给文字着色（例如一次操作失败），进度条仍表示任务本身的状态。"""
         self.track.set_tone(tone)
         share = self.track.fraction()
-        self.percent.setText("" if share is None or tone == "done"
-                             else f"{int(round(share * 100))}%")
+        if self._quiet_progress:
+            self.percent.setText("")
+            self.percent.setVisible(False)
+        else:
+            self.percent.setText("" if share is None or tone == "done"
+                                 else f"{int(round(share * 100))}%")
         self.line.setProperty("tone", line_tone or tone)
         style_module.repolish(self.line)
         self.line.setText(line)

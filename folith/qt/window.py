@@ -39,9 +39,8 @@ from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
 from . import i18n, note_save, platform_ui, preferences, update_check
-from .export_notice import export_notice
 from . import xliff_io, reveal_path
-from . import adapter, delivery_notes as _delivery_notes
+from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import home_refresh, import_completion
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
@@ -3983,21 +3982,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                             on_done=done)
 
     def export_copy(self) -> None:
-        job_id = self._current_job_id
-        if not job_id:
-            return
-        target = self._choose_directory(i18n.tr('选择导出目录'))
-        if not target:
-            self._notice(i18n.tr('已取消导出。'))
-            return
-        overwrite = self._confirm_overwrite(job_id, target, kind=i18n.tr('导出'))
-        if overwrite is None:
-            return
-        self._run_with_busy(
-            i18n.tr('导出'), i18n.tr('正在导出当前译文…'),
-            adapter.export_current_assets, job_id, target, self.config,
-            overwrite=overwrite, plan=self._pending_export_plan,
-            on_done=lambda written: self._notice(**export_notice(written, target)))
+        current_export.start(self)
 
     def _choose_directory(self, title: str) -> str:
         """Native directory panel; scripted runs have no panel to show."""
@@ -4008,35 +3993,36 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self, title, str(Path.home() / "Documents"))
 
     def _confirm_overwrite(self, job_id: str, target: str, *, kind: str,
-                           version: int | None = None) -> bool | None:
-        """写出文件前检查冲突。返回 True=覆盖，False=无冲突，None=用户取消。
+                           version: int | None = None, conflicts=None,
+                           notify_cancel: bool = True) -> bool | None:
+        """写出文件前确认同名文件。返回 True=覆盖，False=无冲突，None=用户取消。
 
         导出与"保存冻结交付"共用这一条规则：目标目录里可能是用户自己的文件，
-        不能静默替换。
+        不能静默替换。导出已构建出的实际冲突清单直接传入（不重新构建）。
         """
-        try:
-            if version is None:
-                plan = self._pending_export_plan = adapter.export_plan(job_id, target, self.config)
-            else:
-                plan = adapter.delivery_save_plan(job_id, version, target)
-        except Exception as exc:  # noqa: BLE001 - 让用户看到原因
-            self._failure(i18n.tr('无法{v0}', v0=kind), f"{type(exc).__name__}: {exc}")
-            return None
-        if plan.get("missing"):
-            self._failure(
-                i18n.tr('{v0}的文件不完整', v0=kind),
-                i18n.tr("缺少：{v0}。未写出任何内容；请检查任务配置后重试。",
-                        v0="、".join(plan["missing"])))
-            return None
-        if not plan.get("conflicts"):
+        if conflicts is None:
+            try:
+                plan = adapter.delivery_save_plan(job_id, int(version), target)
+            except Exception as exc:  # noqa: BLE001 - 让用户看到原因
+                self._failure(i18n.tr('无法{v0}', v0=kind), f"{type(exc).__name__}: {exc}")
+                return None
+            if plan.get("missing"):
+                self._failure(
+                    i18n.tr('{v0}的文件不完整', v0=kind),
+                    i18n.tr("缺少：{v0}。未写出任何内容；请检查任务配置后重试。",
+                            v0="、".join(plan["missing"])))
+                return None
+            conflicts = plan.get("conflicts")
+        if not conflicts:
             return False
         if not self._confirm(
                 i18n.tr('目标文件夹已有同名文件'),
                 i18n.tr("以下文件已存在：\n\n{v0}\n\n覆盖它们吗？"
                         "选择「取消」可另选文件夹。",
-                        v0="\n".join(plan["conflicts"])),
+                        v0="\n".join(conflicts)),
                 yes=i18n.tr('覆盖'), no=i18n.tr('取消'), tone="danger"):
-            self._notice(i18n.tr('已取消{v0}（未覆盖任何文件）。', v0=kind))
+            if notify_cancel:
+                self._notice(i18n.tr('已取消{v0}（未覆盖任何文件）。', v0=kind))
             return None
         return True
 

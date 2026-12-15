@@ -165,31 +165,3 @@ def test_pipeline_does_not_claim_completion_before_final_save(tmp_path, monkeypa
         assert events[-1]["status"] == "failed"
     finally:
         trace.finish_run("final-save", status="failed")
-
-
-def test_current_copy_export_plan_is_build_free(tmp_path, monkeypatch):
-    """#829/#936: the GUI plan never builds; the worker owns the single build."""
-    from folith.qt import adapter
-
-    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
-    job_id = "export-plan-boundary"
-    state = core.new_job_state("boundary.docx")
-    state.update(
-        p1_done=True, p2_done=True, target_lang="简体中文",
-        paras=["Source sentence."],
-        pairs=[{"source": "Source sentence.", "target": "译句。"}],
-        delivery_config=core.normalize_delivery_config({
-            "deliver_plain_docx": True,
-            "deliver_bilingual_docx": False,
-            "deliver_terms_xlsx": False,
-            "deliver_evidence": False,
-        }),
-    )
-    core.save_job_state(job_id, state)
-    builds = []
-    monkeypatch.setattr(
-        core, "build_delivery_assets",
-        lambda *args, **kwargs: builds.append(1) or {})
-    plan = adapter.export_plan(job_id, tmp_path / "exported", None)
-    assert builds == []
-    assert plan["names"]
