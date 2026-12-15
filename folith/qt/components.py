@@ -2408,6 +2408,12 @@ class ProgressTrack(QWidget):
         span = self._maximum - self._minimum
         return None if span <= 0 else (self._value - self._minimum) / span
 
+    def display_value(self) -> int:
+        return int(round(self._display_value))
+
+    def value_animating(self) -> bool:
+        return self._motion.running("value")
+
     def set_tone(self, tone: str) -> None:
         tone = tone if tone in PROGRESS_TONES else "running"
         if tone != self._tone:

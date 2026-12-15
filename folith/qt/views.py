@@ -6407,10 +6407,10 @@ class WorkbenchView(QWidget):
         self._sync_header_actions()
 
     # ---- 一次性操作（审校、交付、导出…）显示在顶栏状态组里 ----
-    def begin_operation(self, job_id: str, message: str, progress_text=None) -> None:
+    def begin_operation(self, job_id: str, message: str, progress_text=None, *, quiet: bool = False) -> None:
         """``progress_text(done, total)`` 给出有进度时的那一行（没有就一直显示 ``message``）。"""
         self._operations[job_id] = {"message": message, "done": 0, "total": 0,
-                                    "progress_text": progress_text}
+                                    "progress_text": progress_text, "quiet": quiet}
         if job_id == self.job_id:
             self._render_runtime()
 
@@ -6446,7 +6446,7 @@ class WorkbenchView(QWidget):
         self.run_status.track.setVisible(True)
         self.run_status.percent.setVisible(True)
         self.run_status.setVisible(True)
-        self.run_status.set_state(tone="running", line=line)
+        self.run_status.set_state(tone="running", line=line, quiet=bool(operation.get("quiet", False)))
         # 操作占着任务的执行锁：开始、暂停、取消、重试此刻都不可用。
         for button in (self.start_button, self.pause_button):
             button.setVisible(False)

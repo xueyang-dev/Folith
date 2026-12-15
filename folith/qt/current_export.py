@@ -109,9 +109,10 @@ class _ExportCopy(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(180)
         self._timer.timeout.connect(self._tick)
-        self._finish_timer = QTimer(self)
-        self._finish_timer.setSingleShot(True)
-        self._finish_timer.timeout.connect(self._finish)
+        self._settle_timer = QTimer(self)
+        self._settle_timer.setInterval(16)
+        self._settle_timer.timeout.connect(self._settle)
+        self._full_settled = False
 
     # ---- lifecycle -----------------------------------------------------
     def begin(self) -> None:
@@ -127,8 +128,7 @@ class _ExportCopy(QObject):
     def _start_busy(self, message: str) -> None:
         if self._header:
             bench = self.window.workbench
-            bench.run_status.set_quiet_progress(True)
-            bench.begin_operation(self.job_id, message)
+            bench.begin_operation(self.job_id, message, quiet=True)
             self._track = bench.progress
         else:
             self._dialog = self.window._busy(message)
@@ -137,7 +137,6 @@ class _ExportCopy(QObject):
     def _end_busy(self) -> None:
         if self._header:
             bench = self.window.workbench
-            bench.run_status.set_quiet_progress(False)
             bench.end_operation(self.job_id)
             self._hide_track()
         elif self._dialog is not None:
@@ -148,11 +147,15 @@ class _ExportCopy(QObject):
         if not self._header:
             return
         bench = self.window.workbench
+        if bench.job_id != self.job_id:
+            return
         if not bench.operation_active(self.job_id):
             bench.run_status.track.setVisible(False)
             bench.run_status.percent.setVisible(False)
 
     def _release(self) -> None:
+        self._timer.stop()
+        self._settle_timer.stop()
         self.active = False
         if getattr(self.window, "_export_copy_flow", None) is self:
             self.window._export_copy_flow = None
@@ -247,9 +250,28 @@ class _ExportCopy(QObject):
         self._pending = None
         self._show_full()
         self._on_finish = lambda: self._show_success(result)
-        self._finish_timer.start(90)
+        self._full_settled = False
+        if self._static:
+            QTimer.singleShot(0, self, self._finish)
+        else:
+            self._settle_timer.start()
+
+    def _settle(self) -> None:
+        if not self.active or self._on_finish is None:
+            self._settle_timer.stop()
+            return
+        track = self._track
+        if track is not None and getattr(
+                track, "value_animating", lambda: False)():
+            return
+        if not self._full_settled:
+            self._full_settled = True
+            return
+        self._settle_timer.stop()
+        self._finish()
 
     def _finish(self) -> None:
+        self._settle_timer.stop()
         callback = self._on_finish
         self._on_finish = None
         if callback is not None:

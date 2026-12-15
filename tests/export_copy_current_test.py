@@ -328,3 +328,103 @@ def test_export_copy_switch_task_writes_starting_task_and_notifies_it(client, mo
     assert window.failures == []
     completion = [entry for entry in notices if "已导出" in str(entry[0])]
     assert completion and completion[-1][1].get("job_id") == job_a
+
+
+def test_export_copy_long_export_reaches_full_before_hiding(client, monkeypatch, tmp_path):
+    """B1: a long export must animate to 100% before the progress bar disappears."""
+    import types
+    from PySide6.QtCore import QTimer
+    from folith.qt import current_export as current_export_module
+
+    window, adapter, core, app = client["window"], client["adapter"], client["core"], client["app"]
+    job_id = _seed_job_for_keyboard(adapter, core, tmp_path, "export-long.docx",
+                                    ["甲。", "乙。"])
+    open_job_and_wait(window, job_id)
+    target = tmp_path / "导出长任务"
+    monkeypatch.setattr(window, "_choose_directory", lambda _title: str(target))
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    clock = {"now": 0.0}
+    monkeypatch.setattr(current_export_module, "time",
+                        types.SimpleNamespace(monotonic=lambda: clock["now"]))
+    original = core.build_delivery_assets
+    started = threading.Event()
+    release = threading.Event()
+
+    def gated(*args, **kwargs):
+        started.set()
+        assert release.wait(15)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(core, "build_delivery_assets", gated)
+    samples: list = []
+    sampler = QTimer(window)
+    sampler.setInterval(10)
+
+    def sample():
+        track = window.workbench.progress
+        display = getattr(track, "display_value",
+                          lambda: int(round(track._display_value)))()
+        samples.append((track.isVisible(), display))
+
+    sampler.timeout.connect(sample)
+    sampler.start()
+    try:
+        window.export_copy()
+        assert _pump(app, 10, started.is_set)
+        clock["now"] = 10.0
+        assert _pump(app, 5, lambda: window.workbench.progress.value() == 90)
+        _pump(app, 0.35)
+        assert window.workbench.progress.value() == 90
+        release.set()
+        _wait_export(app, window, job_id)
+    finally:
+        release.set()
+        sampler.stop()
+    visible_displays = [display for visible, display in samples if visible]
+    assert visible_displays, samples
+    assert max(visible_displays) == 100, visible_displays
+
+
+def test_export_copy_switch_task_keeps_other_task_progress(client, monkeypatch, tmp_path):
+    """N1: finishing export A must not touch B's own operation progress."""
+    window, core, app = client["window"], client["core"], client["app"]
+    job_a, job_b = _two_jobs(client)
+    target = tmp_path / "导出切换进度"
+    monkeypatch.setattr(window, "_choose_directory", lambda _title: str(target))
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    original = core.build_delivery_assets
+    started = threading.Event()
+    release = threading.Event()
+
+    def gated(job_id, *args, **kwargs):
+        if job_id == job_a:
+            started.set()
+            assert release.wait(15)
+        return original(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(core, "build_delivery_assets", gated)
+    open_job_and_wait(window, job_a)
+    app.processEvents()
+    window.export_copy()
+    assert _pump(app, 10, started.is_set)
+    open_job_and_wait(window, job_b)
+    app.processEvents()
+    window.timer.stop()
+    bench = window.workbench
+    bench.begin_operation(job_b, "别的操作")
+    bench.set_operation_progress(job_b, 40, 100)
+    app.processEvents()
+    assert bench.operation_active(job_b)
+    assert bench.progress.isVisible()
+    assert bench.run_status.percent.isVisible()
+    assert bench.run_status.percent.text() == "40%"
+    assert bench.run_status.line.text() == "别的操作"
+    release.set()
+    _wait_export(app, window, job_a)
+    app.processEvents()
+    assert bench.operation_active(job_b)
+    assert bench.progress.isVisible()
+    assert bench.run_status.percent.isVisible()
+    assert bench.run_status.percent.text() == "40%"
+    assert bench.run_status.line.text() == "别的操作"
+    bench.end_operation(job_b)
