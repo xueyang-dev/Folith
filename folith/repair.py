@@ -41,9 +41,22 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _CN_NUMERAL_RE = re.compile(r"[〇零一二两三四五六七八九十百千万亿]+")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
 _HASHTAG_RE = re.compile(r"#[A-Za-z0-9_]+")
+# Preserved identifiers stop at whitespace, non-ASCII text (CJK, Kana,
+# Hangul, ...), fullwidth punctuation, quotes and brackets.  A bare ``\S+``
+# swallowed adjacent Chinese prose/numbers (e.g. ``…/1234，共3页``), which
+# then let the guard drop real content.  The tail excludes sentence
+# punctuation so prose commas/periods stay outside the identifier.
+_URL_TOKEN_CHARS = r"A-Za-z0-9._~:/?#@!$&*+=%\-"
+_URL_TOKEN_BODY = rf"[{_URL_TOKEN_CHARS}]"
+_URL_TOKEN_TAIL = r"[A-Za-z0-9_~/?#@!$&*+=%\-]"
 _PRESERVED_ID_RE = re.compile(
-    r"https?://\S+|www\.\S+|10\.\d{4,9}/\S+|"
-    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
+    rf"https?://{_URL_TOKEN_BODY}*{_URL_TOKEN_TAIL}"
+    rf"|www\.{_URL_TOKEN_BODY}*{_URL_TOKEN_TAIL}"
+    rf"|10\.\d{{4,9}}/{_URL_TOKEN_BODY}*{_URL_TOKEN_TAIL}"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
+    re.IGNORECASE)
+_URL_TOKEN_INVALID_RE = re.compile(
+    rf"[^{_URL_TOKEN_CHARS}]")
 
 
 def _without_preserved_ids(text: str) -> str:
@@ -58,13 +71,27 @@ def _without_preserved_ids(text: str) -> str:
 
 def _is_valid_url(token: str) -> bool:
     token = str(token or "")
+    if not token or token != token.strip():
+        return False
+    if _URL_TOKEN_INVALID_RE.search(token):
+        return False
+    if token[-1] in ".,;:!?":
+        return False
     if not re.match(r"https?://", token, re.IGNORECASE):
         return False
     try:
         parsed = urlsplit(token)
     except ValueError:
         return False
-    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    host = parsed.hostname or ""
+    if host.endswith("."):
+        host = host[:-1]
+    if not host or host.startswith("."):
+        return False
+    labels = host.split(".")
+    return all(label for label in labels)
 
 
 def _is_valid_url_replacement(formal_ids: Counter, candidate_ids: Counter,

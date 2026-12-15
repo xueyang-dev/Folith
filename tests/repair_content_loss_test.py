@@ -620,3 +620,84 @@ def test_number_outside_corrected_url_is_still_protected():
         formal, candidate, finding=_ALERT, target_lang="简体中文")
     assert decision["accepted"] is False
     assert decision["reason"] == "number_removed"
+
+
+def test_url_adjacent_chinese_number_deletion_is_rejected():
+    formal = "详见https://example.org/1234，共3页。"
+    for candidate in (
+            "详见https://example.org/9999，共页。",
+            "详见https://example.org/1234，共页。"):
+        decision = repair.repair_candidate_guard(
+            "See https://example.org/9999 here.", formal, candidate,
+            finding=_ALERT, target_lang="简体中文")
+        assert decision["accepted"] is False, candidate
+        assert decision["reason"] == "number_removed", candidate
+
+
+def test_url_adjacent_parenthesised_number_deletion_is_rejected():
+    formal = "详见https://example.org/1234（3页）。"
+    decision = repair.repair_candidate_guard(
+        "See https://example.org/9999 here.", formal,
+        "详见https://example.org/9999（页）。",
+        finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is False
+    assert decision["reason"] == "number_removed"
+
+
+def test_url_suffix_number_deletion_never_reaches_apply_or_overlay():
+    formal = "详见https://example.org/1234，共3页。"
+    candidate = "详见https://example.org/9999，共页。"
+    shadow, decisions = repair.apply_repair_candidates(
+        [formal], [candidate], [0], _pairs(formal),
+        findings=[_ALERT], sources=["See https://example.org/9999 here."],
+        target_lang="简体中文")
+    assert shadow == [formal]
+    assert decisions[0]["status"] == "rejected"
+    assert decisions[0]["reason"] == "number_removed"
+
+    overlay = repair.create_overlay(
+        [formal], [candidate], [_ALERT], "review_suggested",
+        sources=["See https://example.org/9999 here."],
+        target_lang="简体中文")
+    assert overlay["guard_blocked"] is True
+    evaluated = repair.evaluate_overlay(overlay, [], [])
+    assert evaluated["status"] == "rejected"
+    assert repair.promoted_targets(evaluated) == [formal]
+
+
+def test_url_correction_with_adjacent_chinese_suffix_is_accepted():
+    formal = "详见https://example.org/1234，共3页。"
+    candidate = "详见https://example.org/9999，共3页。"
+    decision = repair.repair_candidate_guard(
+        "See https://example.org/9999 here.", formal, candidate,
+        finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is True
+
+
+def test_url_token_boundary_stops_at_non_ascii_prose():
+    cases = (
+        ("简体中文", "详见https://example.org/1234，共3页。",
+         "详见https://example.org/9999，共页。"),
+        ("한국어", "자세히https://example.org/1234,3페이지.",
+         "자세히https://example.org/9999,페이지."),
+        ("Русский", "Подробнееhttps://example.org/1234,3стр.",
+         "Подробнееhttps://example.org/9999,стр."),
+    )
+    for lang, formal, candidate in cases:
+        decision = repair.repair_candidate_guard(
+            "See https://example.org/9999 here.", formal, candidate,
+            finding=_ALERT, target_lang=lang)
+        assert decision["accepted"] is False, (lang, decision)
+        assert decision["reason"] == "number_removed", (lang, decision)
+
+
+def test_invalid_hostname_urls_are_rejected():
+    for bad in ("https://.", "https://..", "https://.com",
+                "https://example..org", "https://example.org/1234，共3页。"):
+        assert repair._is_valid_url(bad) is False, bad
+    assert repair._is_valid_url("https://example.org/1234") is True
+    for candidate in ("See https://.", "See https://.."):
+        decision = repair.repair_candidate_guard(
+            "See https://example.org/9999.", "See https://example.org/1234.",
+            candidate, finding=_ALERT, target_lang="English")
+        assert decision["accepted"] is False, candidate
