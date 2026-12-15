@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 from . import script_leak
 
@@ -43,6 +44,41 @@ _HASHTAG_RE = re.compile(r"#[A-Za-z0-9_]+")
 _PRESERVED_ID_RE = re.compile(
     r"https?://\S+|www\.\S+|10\.\d{4,9}/\S+|"
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
+
+
+def _without_preserved_ids(text: str) -> str:
+    """Remove URLs/e-mails/DOIs before numeric comparison.
+
+    Numbers inside preserved identifiers are checked by the identifier rule
+    (a URL may be corrected to another valid URL by #860), not as standalone
+    numbers that a repair silently dropped.
+    """
+    return _PRESERVED_ID_RE.sub(" ", str(text or ""))
+
+
+def _is_valid_url(token: str) -> bool:
+    token = str(token or "")
+    if not re.match(r"https?://", token, re.IGNORECASE):
+        return False
+    try:
+        parsed = urlsplit(token)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
+
+
+def _is_valid_url_replacement(formal_ids: Counter, candidate_ids: Counter,
+                              missing_ids: Counter) -> bool:
+    """Allow only replacing removed URL(s) with another valid URL.
+
+    Plain link deletion, e-mail/DOI changes and mixed removals still fail the
+    preserved-token check.
+    """
+    if not missing_ids or not all(_is_valid_url(token) for token in missing_ids):
+        return False
+    formal_urls = sum(1 for token in formal_ids.elements() if _is_valid_url(token))
+    candidate_urls = sum(1 for token in candidate_ids.elements() if _is_valid_url(token))
+    return candidate_urls >= formal_urls
 
 _EXAMPLE_CONTEXT = (
     "word", "term", "spell", "case", "example", "sentence", "phrase",
@@ -291,8 +327,8 @@ def repair_candidate_guard(
             False, "rejected", "inline_placeholder_removed",
             {"missing_placeholders": sorted(formal_placeholders - candidate_placeholders)})
 
-    formal_numbers = _number_values(formal)
-    candidate_numbers = _number_values(candidate)
+    formal_numbers = _number_values(_without_preserved_ids(formal))
+    candidate_numbers = _number_values(_without_preserved_ids(candidate))
     missing_numbers = formal_numbers - candidate_numbers
     if missing_numbers:
         # Localisation may write an Arabic digit as a Chinese numeral.
@@ -311,10 +347,12 @@ def repair_candidate_guard(
 
     formal_ids = Counter(_PRESERVED_ID_RE.findall(formal))
     candidate_ids = Counter(_PRESERVED_ID_RE.findall(candidate))
-    if formal_ids - candidate_ids:
+    missing_ids = formal_ids - candidate_ids
+    if missing_ids and not _is_valid_url_replacement(
+            formal_ids, candidate_ids, missing_ids):
         return _guard_result(
             False, "rejected", "preserved_token_removed",
-            {"missing_ids": sorted(formal_ids - candidate_ids)})
+            {"missing_ids": sorted(missing_ids)})
 
     allowed = script_leak.allowed_scripts(str(target_lang or ""))         if target_lang else None
     if allowed is not None:
@@ -498,9 +536,10 @@ def create_overlay(
     guard_blocked = False
     if repair_decisions is None and sources \
             and len(sources) == len(formal) == len(shadow):
-        for index, (source, old, new) in enumerate(zip(sources, formal, shadow)):
+        for index, (input_source, old, new) in enumerate(
+                zip(sources, formal, shadow)):
             result = repair_candidate_guard(
-                source, old, new, target_lang=target_lang)
+                input_source, old, new, target_lang=target_lang)
             if result["accepted"]:
                 continue
             shadow[index] = old

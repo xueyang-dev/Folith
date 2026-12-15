@@ -579,3 +579,44 @@ def test_fifteen_reported_bad_repair_cases_are_never_auto_adopted(case):
         assert decisions[0]["reason"] == "not_alerted", case["id"]
     elif decisions[0]["status"] == "needs_review":
         assert decisions[0]["candidate"] == case["candidate"], case["id"]
+
+
+def test_create_overlay_preserves_source_kind_when_guard_runs():
+    formal = "她解释说，例句 “a happiness blooms.” 里的 a 表示一种状态。"
+    suggested = "她解释说，例句里的 a 表示一种状态。"
+    overlay = repair.create_overlay(
+        [formal], [suggested], [_ALERT], "review_suggested",
+        sources=["She explained the example “a happiness blooms.”"],
+        target_lang="简体中文")
+    assert overlay["source"] == "review_suggested"
+    assert overlay["guard_blocked"] is True
+    assert overlay["shadow_targets"] == [formal]
+
+
+def test_valid_url_correction_is_accepted_by_guard():
+    formal = "详情见 https://example.org/1234 。"
+    candidate = "详情见 https://example.org/9999 。"
+    decision = repair.repair_candidate_guard(
+        "See https://example.org/9999 for details.",
+        formal, candidate, finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is True
+
+
+def test_url_deletion_or_invalid_replacement_is_rejected():
+    formal = "详情见 https://example.org/1234 。"
+    for candidate in ("详情见页面。", "详情见 https:// 。"):
+        decision = repair.repair_candidate_guard(
+            "See https://example.org/9999 for details.",
+            formal, candidate, finding=_ALERT, target_lang="简体中文")
+        assert decision["accepted"] is False, candidate
+        assert decision["reason"] == "preserved_token_removed", candidate
+
+
+def test_number_outside_corrected_url_is_still_protected():
+    formal = "这里有 3 个链接：https://example.org/1234 。"
+    candidate = "这里有 4 个链接：https://example.org/9999 。"
+    decision = repair.repair_candidate_guard(
+        "There are 3 links: https://example.org/9999 here.",
+        formal, candidate, finding=_ALERT, target_lang="简体中文")
+    assert decision["accepted"] is False
+    assert decision["reason"] == "number_removed"
