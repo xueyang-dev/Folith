@@ -40,8 +40,8 @@ from folith.desktop import single_instance
 
 from . import i18n, note_save, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
-from . import adapter
-from . import import_completion
+from . import adapter, delivery_notes as _delivery_notes
+from . import home_refresh, import_completion
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -509,7 +509,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.revealLogRequested.connect(
             lambda job_id: self.reveal_path(adapter.technical_log_path(job_id)))
         self.workbench.findingResolveRequested.connect(self.resolve_findings)
-        # #289: 审计列表的撤销信号 → 适配器 → 既有核心函数。
         self.workbench.reviewRevokeRequested.connect(self.revoke_auto_handling)
         self.workbench.reviewTriageToggleRequested.connect(self.set_auto_handling)
         self.workbench.glossaryDraftRequested.connect(self.save_glossary_draft)
@@ -1046,17 +1045,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     # ================= home =================
     def refresh_home(self) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        try:
-            rows = adapter.list_jobs()
-            projects = adapter.project_options()
-        except Exception as exc:  # noqa: BLE001 - the list must still render
-            self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
-            return
-        self.home.set_projects(projects)
-        self.home.set_rows(rows)
-        # 脚注不再重复"共 N 个任务"（指标条已经报了数）：留空 → 脚注显示选中摘要。
-        self.home.set_status("")
+        home_refresh.refresh_now(self)
 
     # ================= 项目页（术语库 / 翻译记忆 / 待审核都在项目里） =================
     def refresh_projects(self) -> None:
@@ -1192,8 +1181,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None,
                             on_stale: Callable[[], None] | None = None) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        generation = self._home_generation
+        generation = self._home_generation = getattr(self, "_home_generation", 0) + 1
+        self.home.begin_loading()
 
         def read():
             return adapter.list_jobs(), adapter.project_options()
@@ -1575,11 +1564,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
     #: grid takes long enough on the UI thread for the window to look frozen.
     LOADING_SEGMENTS = 300
 
-    def _show_loading(self, message: str, *, paint_now: bool = False) -> None:
+    def _show_loading(self, message: str, *, paint_now: bool = False, skeleton: str = "") -> None:
         overlay = getattr(self, "_loading_overlay", None)
         if overlay is None:
             overlay = self._loading_overlay = components.LoadingOverlay(self.stack)
-        overlay.present(message, paint_now=paint_now)
+        overlay.present(message, paint_now=paint_now, skeleton=skeleton)
 
     def _hide_loading(self) -> None:
         overlay = getattr(self, "_loading_overlay", None)
@@ -1606,7 +1595,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._opening_job_id = job_id
         self.workbench.setEnabled(False)
         self._sync_menu_state()
-        self._show_loading(i18n.tr('正在打开任务…'))
+        self._show_loading(i18n.tr('正在打开任务…'), skeleton="workbench")
         timing = _PhaseLog(self._log, "open_job", job_id)
         config = dataclasses.replace(self.config)
 
@@ -3722,7 +3711,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         def done(result) -> None:
             version = result.get("version")
             self.workbench.delivery_note.clear()
-            notes = [str(note) for note in result.get("renderer_notes") or []]
+            notes = _delivery_notes.render_notes(result.get("renderer_notes") or [])
             self._notice(i18n.tr('已冻结交付 v{v0}，共 {v1} 个文件。', v0=version,
                                  v1=len(result.get('assets') or []))
                          + ("\n" + "\n".join(notes) if notes else ""), job_id=job_id)

@@ -627,10 +627,8 @@ def validate_delivery_translation_state_incremental(
     if not entity_recomputed and _entity_involvement(state, changed):
         entity_recomputed = True
     if entity_recomputed:
-        from folith.entity_registry import EntityRegistry
-        entity_findings = EntityRegistry(
-            state.get("entity_registry") or []
-        ).consistency_findings(pairs, state.get("concept_decisions"))
+        from folith.engine.glossary_ops import entity_consistency_queue
+        entity_findings = entity_consistency_queue(state)
 
     report = delivery_state.validate_delivery_translation_state(
         state,

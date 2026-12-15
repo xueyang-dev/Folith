@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -63,6 +64,22 @@ def test_first_run_kinds(settings):
 def test_offscreen_and_scripted_runs_never_pop_up(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     assert onboarding._automatic() is True
+
+
+def test_a_plain_local_pytest_run_opens_no_window_and_no_first_run_page(tmp_path):
+    """A developer who sets no variable must not get real windows, and a native
+    run must not stop at the modal page (``task_delete_async_gui_test`` did)."""
+    probe = ("import os, runpy; runpy.run_path('tests/conftest.py'); "
+             "print(os.environ['QT_QPA_PLATFORM'], os.environ['FOLITH_SKIP_ONBOARDING'])")
+    for given, expected in ((None, "offscreen 1"), ("cocoa", "cocoa 1")):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("QT_QPA_PLATFORM", "FOLITH_SKIP_ONBOARDING")}
+        if given:
+            env["QT_QPA_PLATFORM"] = given
+        done = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip().splitlines()[-1] == expected
 
 
 def test_sample_document_is_bundled_and_public_domain():
@@ -174,6 +191,7 @@ def test_whats_new_never_blocks_a_scripted_run_even_when_onboarding_is_not_autom
     data.mkdir()
     monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data))
     monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data))
+    monkeypatch.delenv("FOLITH_SKIP_ONBOARDING", raising=False)  # set by conftest
     monkeypatch.setenv("FOLITH_QT_NONINTERACTIVE", "1")
     monkeypatch.setattr(core, "OUTPUT_DIR", data)
     from folith.desktop import paths as desktop_paths

@@ -8,9 +8,9 @@
 
 Understand the whole document. Translate with context. Review with control. Deliver with confidence.
 
-[**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
+[**Website (folith.de)**](https://folith.de) · [**Download Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [Get started](#-quick-start) · [Watch the demo](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![Website](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de) [![Latest Release](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25162975.svg)](https://doi.org/10.5281/zenodo.25162975) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
@@ -44,7 +44,7 @@ One book, from import through preparation, translation and human review to deliv
 
 ## 🚀 Installation
 
-All desktop packages are on the [latest release](https://github.com/xueyang-dev/Folith/releases/latest) page; `<version>` in the file names below is that release's version number. The same page publishes `SHA256SUMS.txt` for checking your download. This confirms the file is intact and unmodified; it is not a signature.
+All desktop packages are available from the [Folith website (folith.de)](https://folith.de) and the [latest GitHub release](https://github.com/xueyang-dev/Folith/releases/latest) page; `<version>` in the file names below is that release's version number. The release page also publishes `SHA256SUMS.txt` for checking your download. This confirms the file is intact and unmodified; it is not a signature.
 
 ### macOS desktop client
 
@@ -161,14 +161,15 @@ After review, the result is frozen into an immutable delivery version with a man
   <img src="docs/assets/folith-workflow-en.svg" alt="Folith workflow: Prepare → Translate → Review → Deliver" width="1000">
 </p>
 
-- **📚 Long-document import**: PDF / DOCX / EPUB (no DRM) / TXT / Markdown.
-- **🧠 Whole-book context**: a document profile and term extraction come first, so pronouns, abbreviations and terms line up across pages.
-- **💎 Project-level language assets**: locked terms are injected into every request; translation memory reuses reviewed sentence pairs per project, cutting repeated calls.
-- **🔍 Independent review and cross-segment checks**: review is done by a separate model, not the translator grading itself; segments are batched by sentence so one sentence is never split. Issues are graded by category and severity, and only blocking ones stop delivery.
-- **🛡️ Protected translations**: re-translations and review suggestions are shown as candidates next to the current text and a diff, and replace it only when you accept; batch replacement skips manually edited or manually confirmed translations by default. Review decisions (issue confirmed, confirmed fixed, keep current translation) are recorded separately from text edits.
+- **📚 Long-document import and incremental updates**: PDF / DOCX / EPUB (no DRM) / TXT / Markdown; virtualized workbench table for large manuscripts, and incremental re-translation when the source file changes so you do not have to rerun the whole book.
+- **🧠 Whole-book context**: a document profile (with adaptive sampling for long documents) and term extraction come first, so pronouns, abbreviations and terms line up across pages.
+- **💎 Project-level language assets and concordance**: locked terms are injected into every request with controlled inflection matching and output-side enforcement; translation memory and bilingual concordance search stay scoped per project; identical-source propagation lets you preview and apply updates in one action.
+- **🔍 Independent review, AI explain and cross-segment checks**: review is done by a separate model, not the translator grading itself; segments are batched by sentence so one sentence is never split. The workbench table displays row-level QA markers, and the review panel offers on-demand read-only AI explain (using linked entities and decision history without editing text). Issues are graded by category and severity, and only blocking ones stop delivery.
+- **🛡️ Protected translations**: re-translations and review suggestions are shown as candidates next to the current text and a diff, and replace it only when you accept; batch replacement skips manually edited or manually confirmed translations by default; locked segments stay read-only and can be explicitly unlocked when needed. Review decisions (issue confirmed, confirmed fixed, keep current translation) are recorded separately from text edits.
 - **🧾 Auditable and resumable**: manual edits are recorded faithfully and re-reviewed before being accepted; a review decision enters the project translation memory only after it has been saved; task state is saved continuously, so an interrupted task resumes from the last completed batch.
 - **📍 Source location**: for PDF tasks the workbench shows the original page and highlights the selected segment, so scans can be checked line by line; for DOCX, EPUB, TXT and Markdown it highlights the segment in its source context (no original styling).
-- **📦 Traceable delivery**: translation-only DOCX, bilingual DOCX, EPUB, PDF, glossary, TMX, JSONL and a `delivery_manifest.json`; a frozen version cannot be modified.
+- **📦 Traceable delivery**: translation-only DOCX, bilingual DOCX, EPUB (plus experimental bilingual EPUB, off by default), PDF, glossary, TMX, TBX, JSONL and a `delivery_manifest.json`; a frozen version cannot be modified.
+- **🔐 Zero-egress privacy mode**: optionally restrict network access to loopback local endpoints (`127.0.0.1` / `::1` / `localhost`) and block all remote model calls and online update checks (macOS 15.8.2+ on Mac).
 - **🎓 Academic mode** (off by default): exports the translation process, case comparisons and reflections as a practice report, for settings such as MTI (translation master's) assessment.
 
 "Agentic" here means specifically: an independent reviewer role, re-translating a segment on your instruction, and asking the model about a segment. It does not change your document on its own; every change is confirmed by you and recorded.
@@ -180,8 +181,8 @@ After review, the result is frozen into an immutable delivery version with a man
 | | Supported |
 | :--- | :--- |
 | **Import** | PDF (including scans) / DOCX / EPUB (no DRM) / TXT / Markdown; up to 512 MB per file, split larger documents before importing |
-| **Delivery files** | Translation-only DOCX, bilingual DOCX, EPUB (from PDF or DOCX sources), PDF (the layout-preserving PDF applies to PDF sources only), glossary, TMX, TBX, JSONL, the `delivery_manifest.json` manifest |
-| **Language assets** | Glossary and translation memory: XLSX, TBX, TMX import and export; JSONL |
+| **Delivery files** | Translation-only DOCX, bilingual DOCX, reflowable EPUB (plus experimental bilingual EPUB `bilingual.epub`, off by default), PDF (the layout-preserving PDF applies to PDF sources only), original-format DOCX (DOCX sources only, off by default), glossary, TMX, TBX, JSONL, the `delivery_manifest.json` manifest |
+| **Language assets** | Glossary and translation memory: XLSX, CSV, TBX (V2), TMX (1.4) import and export; JSONL (`.ttb` / `.sdltb` are not read or written) |
 | **Source language** | Auto-detect, or pick one of 21: English, 简体中文, 繁体中文, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português, Русский, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |
 | **Target language** | 21: 简体中文, 繁体中文, English, 日本語, 한국어, Deutsch, Français, Español, Русский, Português, Italiano, Nederlands, Polski, Українська, Tiếng Việt, Türkçe, العربية, فارسی, עברית, اردو, ئۇيغۇرچە |
 
@@ -194,19 +195,19 @@ The source language also guides line positioning on scanned pages (the bundled T
 ## ⚙️ Models and providers
 
 - **Built-in presets**: OpenAI, Gemini, DeepSeek, OpenRouter, SiliconFlow, Moonshot / Kimi, Zhipu / GLM, Qwen / DashScope, OpenCode Go.
-- **Custom gateways**: any OpenAI-compatible gateway or local model server (vLLM / Ollama).
-- **Several connections**: translation, review and vision can each use a different saved connection; the vision connection is only validated when a task contains scanned pages.
+- **Local models and custom gateways**: direct connection to local **Ollama** and **LM Studio** (no manual base URL needed), plus vLLM or any OpenAI-compatible gateway.
+- **Several connections and per-role reasoning effort**: translation, review and vision can each use a different saved connection with per-role reasoning effort for supported reasoning models (such as DeepSeek-R1 and OpenAI o-series, tunable or turned off); the vision connection is only validated when a task contains scanned pages.
 - **Model catalog**: OpenAI-compatible providers and Gemini can fetch the list of available models; whether a model actually works is decided by Test and save.
-- **Reasoning effort**: supports reasoning models (such as DeepSeek-R1 and OpenAI o-series); thinking can be tuned or turned off.
 
 ---
 
 ## 🔒 Privacy and data
 
-- **Who receives what**: document text and scanned page images are sent to the model provider(s) **you configure**, and are handled under their privacy terms. Make sure you are allowed to process the document that way.
-- **Nothing else is uploaded**: the app itself has no telemetry, analytics or accounts. Apart from model providers, the only network request is reading the latest version info from GitHub when you press Check for Updates; nothing is downloaded or installed automatically.
+- **Zero-egress privacy mode**: when enabled in Settings (macOS 15.8.2+ on Mac), Folith allows only loopback local endpoints (`127.0.0.1` / `::1` / `localhost`) and blocks all remote model calls and online update checks. The "fully local" indicator is based on actual call counts and is cleared if privacy mode is turned off mid-task.
+- **Who receives what**: in standard mode, document text and scanned page images are sent to the model provider(s) **you configure**, and are handled under their privacy terms. Read-only AI explain in the review panel sends only allowlisted fields (source, translation, issue type and evidence summary) and does not write results into deliverables. Make sure you are allowed to process the document that way.
+- **Nothing else is uploaded**: the app itself has no telemetry, analytics or accounts. Apart from model providers, the only external network request is checking GitHub Releases for the latest version info (an optional background check on startup that can be turned off in Settings and is skipped in privacy mode, or triggered manually via Check for Updates); nothing is downloaded or installed automatically and no document data is sent.
 - **Data stays on your machine**: tasks, terms, translation memory and settings live in the local data directory — macOS: `~/Library/Application Support/Folith/data`; Windows: `%LOCALAPPDATA%\Folith\data`.
-- **How API keys are stored**: in a local JSON config file inside the data directory (permissions 0600, readable only by the current user). They are **not** in the system keychain and are not otherwise encrypted. Do not sync the data directory to shared locations or share it with others.
+- **How API keys are stored**: in a local JSON config file inside the data directory (permissions 0600, readable only by the current user). They are **not** in the system keychain and are not otherwise encrypted. Full-data backups exclude connection credential files by default; do not sync the data directory to shared locations or share it with others. See the [privacy notice](https://folith.de/privacy/) on the website.
 
 ---
 
@@ -219,10 +220,11 @@ Folith itself is free and open source. The model calls made while translating ar
 ## ⚠️ Known limitations
 
 - Smart QA triage is experimental and off by default.
+- Bilingual file interoperability (XLIFF 1.2 safe round-trip, and restricted XLIFF 2.0 / SDLXLIFF / MQXLIFF handling on synthetic fixtures and public vendor sample sets) has not been round-trip tested in Trados Studio or memoQ desktop clients and has not undergone real-translator trials (deferred to pre-1.0); `.ttb` / `.sdltb` files are not read or written. See the [support boundary statement](docs/v0.9.0-acceptance/support-boundary.md) and the [0.8.7 release notes](docs/release-notes-0.8.7.md) (in Chinese).
 - The macOS package supports Apple silicon and macOS 15.8.2 or later only; it is unsigned and not notarized.
 - The Windows package is unsigned; compatibility with Windows 10 x64, ARM64 Windows and clean virtual machines has not been verified.
-- Some manual acceptance items for the final packages (native file panels, Chinese input method, sleep / wake, first-launch approval, a real model service and so on) may only be completed after publication; what each release has and has not verified is recorded in the [release notes](docs/release-notes-0.8.0.md) (in Chinese) for the release in question.
-- EPUB files with DRM are not supported.
+- Some manual acceptance items for the final packages (native file panels, Chinese input method, sleep / wake, first-launch approval, a real model service and so on) may only be completed after publication; what each release has and has not verified is recorded in the [release notes](docs/release-notes-0.8.7.md) (in Chinese) for the release in question.
+- EPUB files with DRM are not supported; bilingual EPUB (`bilingual.epub`) is experimental and off by default.
 - Images inside tables and text boxes are not kept in the translated DOCX; the bilingual DOCX contains no images.
 - By default output is newly generated files, not written back into the original DOCX layout. For DOCX sources you can switch on "Original-format translation" in the delivery options (`original_format.docx`): it writes the translation into the original file, keeping styles, tables, footnotes, headers and footers. Off by default; no native macOS / Windows manual acceptance yet.
 - Interface languages other than Simplified Chinese are experimental.
@@ -246,13 +248,14 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 
 **A task was interrupted?** Progress is saved continuously. Open the task in the library and press Continue translating; it resumes from the last completed batch, and batches that succeeded are not rerun.
 
-**How do I update, uninstall or delete my data?** Check for Updates tells you whether a newer version exists; download it yourself from the [Releases page](https://github.com/xueyang-dev/Folith/releases/latest). Export any translations and TMX / TBX you want to keep first.
+**How do I update, uninstall or delete my data?** Folith can check GitHub Releases for newer versions in the background on startup and show a sidebar notice (can be turned off in Settings, and skipped in privacy mode), or you can press Check for Updates manually. Nothing is downloaded or installed automatically — download newer versions yourself from [folith.de](https://folith.de) or the [Releases page](https://github.com/xueyang-dev/Folith/releases/latest). Export any translations and TMX / TBX you want to keep first.
 
 - macOS: dragging `Folith.app` to the Trash removes only the app; tasks and settings stay. To remove everything, quit the app and delete `~/Library/Application Support/Folith`, `~/Library/Logs/Folith` and `~/Library/Preferences/com.folith.QtDesktop.plist`.
 - Windows: uninstalling the installer version from Settings → Apps, or deleting the portable folder, removes only the app. To remove everything, quit the app and delete `%LOCALAPPDATA%\Folith`.
 
 ### Feedback
 
+- Website: [folith.de](https://folith.de)
 - Bugs and suggestions: [GitHub Issues](https://github.com/xueyang-dev/Folith/issues)
 - Email: xydev@outlook.sa (also reachable from Settings in the app)
 
@@ -260,23 +263,26 @@ The interface is Simplified Chinese by default. English, Español, Русски�
 
 ## 🗺️ Roadmap
 
-**Available today**: a native Qt desktop client (Windows x64 installer / portable, macOS on Apple silicon); PDF (including scans) / DOCX / EPUB / TXT / Markdown import; the vision model as the primary reader of scanned pages; per-project terms and translation memory; multiple model connections; cross-segment review; candidate previews that protect human translations; original-page navigation; the delivery gate and frozen deliveries. See the [Changelog](CHANGELOG.md) for what changed in each release.
+**Available today**: a native Qt desktop client (Windows x64 installer / portable, macOS on Apple silicon); PDF (including scans) / DOCX / EPUB / TXT / Markdown import with incremental re-translation on source updates; virtualized table for large manuscripts; the vision model as the primary reader of scanned pages; per-project terms, translation memory and bilingual concordance search; zero-egress privacy mode and direct local Ollama / LM Studio connections; multiple model connections with per-role reasoning effort; cross-segment review, row-level QA markers and read-only AI explain; identical-source propagation; candidate previews that protect human translations; source location; the delivery gate and frozen deliveries; startup update notices. See the [Changelog](CHANGELOG.md) for what changed in each release.
 
 **Next**:
 
 - [ ] Code signing and notarization
 - [ ] Acceptance on more Windows versions and a clean VM
-- [ ] DOCX write-back preserving original layout and styles
-- [ ] Fuzzy translation-memory matching
-- [ ] Incremental translation across document versions
+- [ ] Desktop round-trip verification in Trados Studio / memoQ and real-translator trials for bilingual CAT interop (pre-1.0)
+- [ ] Native macOS / Windows manual acceptance for original-format DOCX write-back (built in, off by default)
+- [ ] Fuzzy translation-memory matching in translation prompts and quality acceptance
+- [x] Incremental re-translation when source documents change
 
 ---
 
 ## 📖 Documentation
 
-(Most documents are in Chinese.)
+(Most repository documents are in Chinese.)
 
-- [Latest release notes and acceptance record](docs/release-notes-0.8.0.md)
+- [Official website (folith.de)](https://folith.de) · [Online Quick Start](https://folith.de/guide/) · [Privacy notice](https://folith.de/privacy/)
+- [Latest release notes (v0.8.7)](docs/release-notes-0.8.7.md)
+- [Support boundary statement (v0.8.7)](docs/v0.9.0-acceptance/support-boundary.md)
 - [Release plan](docs/release-plan.md)
 - [Projects and long-term memory](docs/project-memory.md)
 - [TBX and Trados Studio 2026 `.ttb` compatibility (Chinese)](docs/tbx-trados-ttb-compatibility.md)

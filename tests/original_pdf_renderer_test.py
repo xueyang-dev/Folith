@@ -679,7 +679,9 @@ def test_missing_glyphs_are_reported_and_reach_the_delivery_manifest(
     core.save_source(job_id, source)
     bundle = core.build_delivery_assets(job_id, job_state)
     manifest = json.loads(bundle["delivery_manifest.json"])
-    assert any("missing_glyphs" in note and "1 个段落" in note
+    assert any(isinstance(note, dict)
+               and note.get("code") == "original_layout.missing_glyphs"
+               and note.get("params", {}).get("count") == 1
                for note in manifest["renderer_notes"])
 
     # A clean render adds no notes: the field exists, but stays silent.

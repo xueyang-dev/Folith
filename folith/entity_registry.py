@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from . import entity_exceptions
 from . import terminology
 
 
@@ -116,6 +117,8 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
         "conflicts": [dict(item) for item in raw.get("conflicts") or []
                       if isinstance(item, dict)],
         "accepted_variants": list(raw.get("accepted_variants") or []),
+        "segment_exceptions": entity_exceptions.normalize(
+            raw.get("segment_exceptions"), defer_legacy=True),
     }
 
 
@@ -137,6 +140,9 @@ def normalize_registry(records: Any) -> List[Dict[str, Any]]:
             existing["occurrences"] = sorted(set(existing["occurrences"]) | set(record["occurrences"]))
             existing["observations"].extend(record["observations"])
             existing["conflicts"].extend(record["conflicts"])
+            existing["segment_exceptions"] = entity_exceptions.normalize(
+                existing["segment_exceptions"] + record["segment_exceptions"],
+                defer_legacy=True)
     return output
 
 
@@ -154,6 +160,12 @@ class EntityRegistry:
             ):
                 return record
         return None
+
+    def reviewed_indexes(self, record: Dict[str, Any], pairs) -> set[int]:
+        """Occurrence rows a unify preview would have shown for *record*."""
+        from .consistency import current_occurrences
+        return {row["index"] for row in current_occurrences(
+            record, pairs, include_exceptions=False)}
 
     def observe(
         self,
@@ -254,6 +266,9 @@ class EntityRegistry:
                 "provenance": "human_locked",
                 "status": "locked",
                 "confidence": 1.0,
+                # A new lock supersedes the previous decision's segment exceptions;
+                # the apply path records the reviewed ones again afterwards.
+                "segment_exceptions": [],
             })
         return record
 
@@ -342,10 +357,12 @@ class EntityRegistry:
         ))
         return selected[: max(0, int(limit or 0))]
 
-    def consistency_findings(self, pairs=None, concept_decisions=None) -> List[Dict[str, Any]]:
+    def consistency_findings(self, pairs=None, concept_decisions=None,
+                             known_forms=()) -> List[Dict[str, Any]]:
         if pairs is not None:
             from .consistency import findings
-            return findings(self.records, pairs, concept_decisions)
+            return findings(self.records, pairs, concept_decisions,
+                            known_forms=known_forms)
         """Report repeated entity forms as actionable, never as silent data."""
         findings = []
         for record in self.records:
