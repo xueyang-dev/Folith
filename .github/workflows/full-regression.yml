@@ -206,9 +206,11 @@ jobs:
         # 两次都 7160 用例全绿。qt_client_window_test.py 在 4 进程下仍是长尾（一次
         # 1477s），--file-timeout 2400 兜住；额外加 --split 切片没有再变快
         # （33m30s / 41m50s），所以这里保持最简单的命令。
-        run: |
-          python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400 \
-            --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
+        # Folded to one line: the default shell here is PowerShell, where a trailing
+        # backslash is a syntax error.
+        run: >-
+          python scripts/run_regression.py -j 4 --isolate-qsettings --file-timeout 2400
+          --deselect-from tests/flaky_watch.txt --tsv release-regression-windows-parallel.tsv
       - name: Upload regression diagnostics
         if: always()
         uses: actions/upload-artifact@v4
