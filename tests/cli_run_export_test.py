@@ -439,6 +439,45 @@ def test_export_working_draft_never_freezes_or_overwrites(tmp_path):
     assert _tree_hash(out) == before_files
 
 
+def test_working_export_marks_jsonl_draft_and_keeps_state_unchanged(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    core.OUTPUT_DIR = data_dir
+    state = core.new_job_state("book.txt")
+    state.update({"target_lang": "English", "report_enabled": False,
+                  "p1_done": True, "p2_done": True, "delivery_status": "approved",
+                  "paras": ["Hello world."],
+                  "pairs": [{"source": "Hello world.", "target": "你好，世界。"}],
+                  "findings": []})
+    cfg = {k: False for k in core.DELIVERY_CONFIG_DEFAULTS}
+    cfg.update({"deliver_tbx": True, "deliver_tmx": True, "deliver_jsonl": True})
+    state["delivery_config"] = core.normalize_delivery_config(
+        cfg, enable_report=False, enable_annotate=False)
+    job_repository.save_job_state_atomic("job-approved", state, output_dir=data_dir)
+    core.save_source("job-approved", b"Hello world.\n")
+    state_path = data_dir / "job-approved" / "state.json"
+    before = state_path.read_bytes()
+    out = tmp_path / "approved-draft"
+    result = _run_cli(["export", "job-approved", "--working", "--json",
+                       "--output", str(out), "--data-dir", str(data_dir)],
+                      data_dir=data_dir)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    payload = _json(result)
+    assert payload["frozen"] is False and payload["source"] == "working"
+    manifest_path = next(Path(item["path"]) for item in payload["files"]
+                         if item["name"].endswith("delivery_manifest.json"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["delivery_status"] == "draft"
+    assert manifest["frozen"] is False and manifest["export_kind"] == "working"
+    jsonl_path = next(Path(item["path"]) for item in payload["files"]
+                      if item["name"].endswith("bilingual.jsonl"))
+    rows = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+    assert rows and all(row["delivery_status"] == "draft" for row in rows)
+    assert state_path.read_bytes() == before
+    assert json.loads(before)["delivery_status"] == "approved"
+
+
 def test_export_snapshot_verifies_assets_and_missing_conditions(tmp_path):
     data_dir = tmp_path / "data"
     _seed_job(data_dir, "job-export")

@@ -376,7 +376,7 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                             hint="处理阻塞项或检查任务配置后重试。")
             try:
                 bundle = core.build_delivery_assets(
-                    job_id, state=state,
+                    job_id, state=dict(state, delivery_status="draft"),
                     target_lang=str(state.get("target_lang") or ""),
                     provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
             except RuntimeError as exc:
