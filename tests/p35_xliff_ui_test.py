@@ -158,6 +158,54 @@ def test_mixed_drop_reports_all_results_once(client, app, tmp_path, monkeypatch)
     assert all(item.ok for item in received[0])
 
 
+def test_mixed_drop_completion_survives_sync_home_refresh(client, app, tmp_path, monkeypatch):
+    """A synchronous refresh during an async home read must not swallow the callback.
+
+    The ordinary import schedules an async library read; the bilingual import's
+    ``refresh_home()`` then bumps the generation before that read lands.  The
+    pending mixed-drop result still has to be delivered once.
+    """
+    wait_for(app, lambda: not client.runner.busy, timeout=5)
+    bilingual_started = threading.Event()
+    release_bilingual = threading.Event()
+    async_read_started = threading.Event()
+    release_async_read = threading.Event()
+    real_list_jobs = adapter.list_jobs
+
+    def gated_list_jobs():
+        if threading.current_thread() is not threading.main_thread():
+            async_read_started.set()
+            release_async_read.wait(5)
+        return real_list_jobs()
+
+    def gated_bilingual_import(paths, **kwargs):
+        bilingual_started.set()
+        release_bilingual.wait(5)
+        return [{"result": {"filename": "sample.xlf", "job_id": "a", "report": {}}, "error": ""}]
+
+    monkeypatch.setattr(adapter, "list_jobs", gated_list_jobs)
+    monkeypatch.setattr(xliff_io, "import_files", gated_bilingual_import)
+    monkeypatch.setattr(adapter, "import_documents", lambda paths, config, **kwargs: [
+        SimpleNamespace(filename="ordinary.txt", job_id="b", created=True, ok=True, error="")])
+
+    received = []
+    client.import_paths([str(tmp_path / "sample.xlf"), str(tmp_path / "ordinary.txt")],
+                        open_result=False, on_result=received.append)
+    try:
+        wait_for(app, bilingual_started.is_set, timeout=5)
+        wait_for(app, async_read_started.is_set, timeout=5)
+        release_bilingual.set()
+        wait_for(app, lambda: bool(received), timeout=5)
+        release_async_read.set()
+        wait_for(app, lambda: not client.runner.busy, timeout=5)
+    finally:
+        release_bilingual.set()
+        release_async_read.set()
+    assert len(received) == 1
+    assert {item.filename for item in received[0]} == {"sample.xlf", "ordinary.txt"}
+    assert all(item.ok for item in received[0])
+
+
 #: The release gate ("no stall above 500 ms for a 1,000-unit import and export")
 #: is asserted on every *real machine*, on macOS and Windows alike.  A shared CI
 #: runner is a 2-vCPU VM where two worker threads parsing the same document

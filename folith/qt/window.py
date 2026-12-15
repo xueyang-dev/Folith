@@ -42,7 +42,7 @@ from . import i18n, note_save, platform_ui, preferences, update_check
 from .export_notice import export_notice
 from . import xliff_io, reveal_path
 from . import adapter, delivery_notes as _delivery_notes
-from . import import_completion
+from . import home_refresh, import_completion
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -1046,17 +1046,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     # ================= home =================
     def refresh_home(self) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        try:
-            rows = adapter.list_jobs()
-            projects = adapter.project_options()
-        except Exception as exc:  # noqa: BLE001 - the list must still render
-            self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
-            return
-        self.home.set_projects(projects)
-        self.home.set_rows(rows)
-        # 脚注不再重复"共 N 个任务"（指标条已经报了数）：留空 → 脚注显示选中摘要。
-        self.home.set_status("")
+        home_refresh.refresh_now(self)
 
     # ================= 项目页（术语库 / 翻译记忆 / 待审核都在项目里） =================
     def refresh_projects(self) -> None:
