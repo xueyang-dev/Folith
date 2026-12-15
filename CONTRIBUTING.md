@@ -27,6 +27,8 @@ python -m folith.qt
 QT_QPA_PLATFORM=offscreen python -m pytest -q tests/brand_regression_test.py
 ```
 
+不设 `QT_QPA_PLATFORM` 时，测试默认就用 `offscreen`，不会弹出窗口。要在真实窗口里跑，显式指定 `QT_QPA_PLATFORM=cocoa`（macOS）或 `windows`。
+
 提交前至少跑你改动涉及的测试文件，以及 `tests/brand_regression_test.py`、`tests/readme_sync_test.py`。
 
 ## 代码约定
