@@ -126,7 +126,7 @@ def hide(view) -> None:
     if pill is not None:
         pill.setVisible(False)
     popover = getattr(view, "_update_popover", None)
-    if popover is not None and popover.isVisible():
+    if popover is not None:
         popover.close()
 
 

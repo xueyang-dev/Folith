@@ -414,6 +414,7 @@ class CoachMarks:
     def offer(self, tip: str, anchor: QWidget | None) -> bool:
         """条件满足时调用；没看过、没关闭、当前没有别的提示、锚点可见，才显示。"""
         if (tip not in TIPS or self.disabled() or tip in self.seen() or self.showing()
+                or (self._popover is not None and self._popover.pending_open())
                 or anchor is None or not anchor.isVisible() or _automatic()):
             return False
         self._remember(tip)
@@ -439,8 +440,7 @@ class CoachMarks:
         got.clicked.connect(popover.close)
         off.clicked.connect(self.disable_all)
         self._popover = popover
-        popover.open_at(anchor)
-        return True
+        return popover.open_at(anchor)
 
     def close(self) -> None:
         if self._popover is not None:

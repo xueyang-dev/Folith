@@ -380,8 +380,10 @@ def _main(argv: list[str] | None = None) -> int:
                     and os.environ.get("FOLITH_EXIT_FORCE_PROMPT") != "0":
                 from . import prompts
 
+                from PySide6.QtWidgets import QWidget
+
                 prompts.NoticeDialog.notify(
-                    None, i18n.tr('Folith 已在运行'),
+                    QWidget(), i18n.tr('Folith 已在运行'),
                     i18n.tr('Folith 已经在这个用户下运行。\n\n重复启动不会重复执行任务；请切换到已经打开的窗口。'),
                     tone="info")
             return 3

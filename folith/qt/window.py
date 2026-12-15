@@ -41,7 +41,7 @@ from folith.desktop import single_instance
 from . import i18n, note_save, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
 from . import adapter, delivery_notes as _delivery_notes
-from . import home_refresh, import_completion
+from . import home_refresh, import_completion, popup_guard
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -4815,10 +4815,10 @@ def build_application(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = FolithApplication(argv if argv is not None else sys.argv[:1])
-    app.setApplicationName("Folith")
-    app.setApplicationDisplayName("Folith")
+    app.setApplicationName("Folith"); app.setApplicationDisplayName("Folith")
     app.setOrganizationName("Folith")
     app.setApplicationVersion(adapter.app_identity().get("app_version") or "")
+    popup_guard.install(app)
     return app
 
 
