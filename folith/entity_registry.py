@@ -6,6 +6,7 @@ observations can guide later batches, but only human decisions become binding.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import entity_exceptions
@@ -18,6 +19,11 @@ ENTITY_TYPES = {
 }
 PROVENANCE_RANK = {
     "provisional_model_suggestion": 0,
+    # Both auto-observation channels are unverified machine evidence and share
+    # one tier (below tm_approved/reviewed/human decisions).  Neither is more
+    # authoritative than the other, so same-tier conflicts are resolved by
+    # frequency instead of an arbitrary channel bias (#864).
+    "generated_continuity": 1,
     "generated_observation": 1,
     "tm_approved": 2,
     "reviewed": 3,
@@ -25,11 +31,18 @@ PROVENANCE_RANK = {
     "human_locked": 5,
 }
 STATUS_BY_PROVENANCE = {
+    "generated_continuity": "observed",
     "generated_observation": "observed",
     "tm_approved": "observed",
     "reviewed": "reviewed",
     "human_accepted": "human_accepted",
     "human_locked": "locked",
+}
+_HUMAN_ACCEPTED_RANK = PROVENANCE_RANK["human_accepted"]
+_STATUS_RANK = {
+    "reviewed": PROVENANCE_RANK["reviewed"],
+    "human_accepted": PROVENANCE_RANK["human_accepted"],
+    "locked": PROVENANCE_RANK["human_locked"],
 }
 
 
@@ -52,6 +65,109 @@ def _rank(provenance: Any) -> int:
 
 def _status(provenance: str) -> str:
     return STATUS_BY_PROVENANCE.get(provenance, "observed")
+
+
+def _behavior(value: Any) -> str:
+    return "preserve" if str(value or "").strip().lower() == "preserve" else "translate"
+
+
+def _effective_rank(record: Dict[str, Any]) -> int:
+    return max(
+        _rank(record.get("provenance")),
+        _STATUS_RANK.get(_clean(record.get("status"), 80), 0),
+    )
+
+
+def _source_key(value: Any) -> str:
+    """Case/punctuation-insensitive comparison key for source-equivalence."""
+    text = unicodedata.normalize("NFKC", _clean(value))
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def _same_as_source(source: str, target: str) -> bool:
+    source_key = _source_key(source)
+    return bool(source_key) and source_key == _source_key(target)
+
+
+def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Choose the preferred target from all eligible observations deterministically.
+
+    - Human accepted/locked records are never recomputed here.
+    - When behavior is not preserve, an auto-observed target equal to the source
+      form (ignoring case and punctuation) is ineligible as preferred.
+    - Higher provenance rank wins; within one rank, the most frequent target
+      wins; ties go to the earliest segment_id, then casefolded/raw spelling.
+      The key never depends on insertion order, so batch commit order cannot
+      change the winner.
+    """
+    if _effective_rank(record) >= _HUMAN_ACCEPTED_RANK:
+        return record
+    source = _clean(record.get("source_form"))
+    behavior = _behavior(record.get("behavior"))
+    groups: Dict[str, Dict[str, Any]] = {}
+    for item in record.get("observations") or []:
+        if not isinstance(item, dict):
+            continue
+        target = _clean(item.get("target") or item.get("observed_target"))
+        if not target:
+            continue
+        provenance = _clean(
+            item.get("provenance") or record.get("provenance"), 80)
+        rank = _rank(provenance)
+        if rank < _HUMAN_ACCEPTED_RANK and behavior != "preserve" \
+                and _same_as_source(source, target):
+            continue
+        group = groups.get(target.casefold())
+        if group is None:
+            group = groups[target.casefold()] = {
+                "target": target, "by_rank": {}}
+        elif (target.casefold(), target) < (
+                group["target"].casefold(), group["target"]):
+            group["target"] = target
+        entry = group["by_rank"].setdefault(
+            rank, {"count": 0, "min_segment": None, "provenances": set()})
+        entry["count"] += 1
+        entry["provenances"].add(provenance)
+        segment = item.get("segment_id")
+        if isinstance(segment, int) and not isinstance(segment, bool) and segment >= 0:
+            if entry["min_segment"] is None or segment < entry["min_segment"]:
+                entry["min_segment"] = segment
+    candidates = []
+    for group in groups.values():
+        top_rank = max(group["by_rank"])
+        entry = group["by_rank"][top_rank]
+        candidates.append({
+            "target": group["target"],
+            "rank": top_rank,
+            "count": entry["count"],
+            "min_segment": entry["min_segment"],
+            "provenances": entry["provenances"],
+        })
+    if not candidates:
+        record["preferred_target"] = ""
+        record["observed_target"] = ""
+        return record
+    candidates.sort(key=lambda item: (
+        -item["rank"],
+        -item["count"],
+        (item["min_segment"] is None,
+         item["min_segment"] if item["min_segment"] is not None else 0),
+        item["target"].casefold(),
+        item["target"],
+    ))
+    best = candidates[0]
+    record["preferred_target"] = best["target"]
+    record["observed_target"] = best["target"]
+    current_provenance = _clean(record.get("provenance"), 80)
+    if _effective_rank(record) <= best["rank"]:
+        if current_provenance in best["provenances"]:
+            chosen = current_provenance
+        else:
+            chosen = sorted(
+                best["provenances"], key=lambda p: (-_rank(p), p))[0]
+        record["provenance"] = chosen
+        record["status"] = _status(chosen)
+    return record
 
 
 def _record_id(records: Sequence[Dict[str, Any]]) -> str:
@@ -99,12 +215,13 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
         confidence = float(raw.get("confidence", 0.35) or 0.35)
     except (TypeError, ValueError):
         confidence = 0.35
-    return {
+    record = {
         "id": _clean(raw.get("id"), 80) or f"entity-{index + 1:04d}",
         "source_form": source,
         "preferred_target": target,
         "observed_target": _clean(raw.get("observed_target")) or target,
         "entity_type": _entity_type(raw.get("entity_type") or raw.get("kind")),
+        "behavior": _behavior(raw.get("behavior")),
         "aliases": aliases,
         "first_seen_segment": raw.get("first_seen_segment"),
         "occurrences": occurrences,
@@ -120,6 +237,7 @@ def normalize_entity_record(raw: Any, index: int = 0) -> Optional[Dict[str, Any]
         "segment_exceptions": entity_exceptions.normalize(
             raw.get("segment_exceptions"), defer_legacy=True),
     }
+    return _refresh_preferred(record)
 
 
 def normalize_registry(records: Any) -> List[Dict[str, Any]]:
@@ -143,6 +261,7 @@ def normalize_registry(records: Any) -> List[Dict[str, Any]]:
             existing["segment_exceptions"] = entity_exceptions.normalize(
                 existing["segment_exceptions"] + record["segment_exceptions"],
                 defer_legacy=True)
+            _refresh_preferred(existing)
     return output
 
 
@@ -178,6 +297,7 @@ class EntityRegistry:
         confidence: float = 0.35,
         scope: str = "document",
         note: str = "",
+        behavior: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record an observation without allowing low-provenance drift."""
         source = _clean(source_form)
@@ -189,13 +309,15 @@ class EntityRegistry:
             # A pronoun's rendering depends on its referent in each sentence.
             return {}
         record = self._find(source)
+        new_record = record is None
         if record is None:
             record = {
                 "id": _record_id(self.records),
                 "source_form": source,
-                "preferred_target": target,
-                "observed_target": target,
+                "preferred_target": "",
+                "observed_target": "",
                 "entity_type": _entity_type(entity_type),
+                "behavior": _behavior(behavior),
                 "aliases": [],
                 "first_seen_segment": segment_id,
                 "occurrences": [],
@@ -208,6 +330,8 @@ class EntityRegistry:
                 "conflicts": [],
             }
             self.records.append(record)
+        elif behavior is not None and _rank(provenance) >= _effective_rank(record):
+            record["behavior"] = _behavior(behavior)
         if isinstance(segment_id, int) and not isinstance(segment_id, bool):
             record["occurrences"] = sorted(set(record.get("occurrences") or []) | {segment_id})
             if record.get("first_seen_segment") is None:
@@ -228,12 +352,28 @@ class EntityRegistry:
             }
             if conflict not in record.setdefault("conflicts", []):
                 record["conflicts"].append(conflict)
-        if _rank(provenance) > _rank(record.get("provenance")):
+        incoming_rank = _rank(provenance)
+        current_rank = _effective_rank(record)
+        if current_rank >= _HUMAN_ACCEPTED_RANK:
+            # Human accepted/locked decisions are final against observations.
+            if new_record or incoming_rank > current_rank:
+                record["preferred_target"] = target
+                record["observed_target"] = target
+                record["provenance"] = provenance
+                record["status"] = _status(provenance)
+                record["confidence"] = max(
+                    float(record.get("confidence") or 0), float(confidence or 0))
+        elif incoming_rank >= _HUMAN_ACCEPTED_RANK:
             record["preferred_target"] = target
             record["observed_target"] = target
             record["provenance"] = provenance
             record["status"] = _status(provenance)
             record["confidence"] = max(float(record.get("confidence") or 0), float(confidence or 0))
+        else:
+            _refresh_preferred(record)
+            if _key(record.get("preferred_target")) == _key(target):
+                record["confidence"] = max(
+                    float(record.get("confidence") or 0), float(confidence or 0))
         # A note supplied later used to be dropped for existing records: only a
         # brand-new record stored it (#672 point 1).  A human decision replaces
         # whatever was there; a machine observation never overwrites a note a
@@ -253,11 +393,13 @@ class EntityRegistry:
         entity_type: str = "other_proper_noun",
         scope: str = "document",
         note: str = "",
+        behavior: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Apply a human binding choice; it always outranks observations."""
         record = self.observe(
             source_form, target, entity_type=entity_type,
             provenance="human_locked", confidence=1.0, scope=scope, note=note,
+            behavior=behavior,
         )
         if record:
             record.update({
@@ -270,6 +412,8 @@ class EntityRegistry:
                 # the apply path records the reviewed ones again afterwards.
                 "segment_exceptions": [],
             })
+            if behavior is not None:
+                record["behavior"] = _behavior(behavior)
         return record
 
     def accept(
@@ -280,6 +424,7 @@ class EntityRegistry:
         entity_type: str = "other_proper_noun",
         scope: str = "document",
         note: str = "",
+        behavior: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record a human-accepted choice that is strong but not immutable."""
         return self.observe(
@@ -290,6 +435,7 @@ class EntityRegistry:
             confidence=0.95,
             scope=scope,
             note=note,
+            behavior=behavior,
         )
 
     def hints_for(
