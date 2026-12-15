@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -54,6 +55,15 @@ def test_filter_chips_show_inline_counts_and_stay_on_one_row(app):
         assert panel._filter_chips["must"].text().endswith("3")
         assert panel._filter_chips["suggested"].text().endswith("44")
         assert panel._filter_chips["reference"].text().endswith("2")
+        for key, expected in (("must", 3), ("suggested", 44),
+                              ("reference", 2)):
+            chip = panel._filter_chips[key]
+            count = chip._count
+            assert count.text() == str(expected)
+            assert count.isVisibleTo(chip)
+            assert not count.isHidden()
+            assert count.width() >= count.sizeHint().width() > 0
+            assert chip.rect().contains(count.geometry())
         tops = {chip.geometry().top() for chip in panel._filter_chips.values()
                 if chip.isVisibleTo(panel)}
         assert len(tops) == 1, tops
@@ -162,8 +172,62 @@ def test_counts_survive_the_minimum_width_and_a_long_locale(app):
         assert len(chips) == 3
         assert len({chip.geometry().top() for chip in chips}) == 1
         assert [chip.count() for chip in chips] == [3, 44, 2]
+        for chip in chips:
+            count = chip._count
+            assert count.isVisibleTo(chip)
+            assert count.width() >= count.sizeHint().width() > 0
+            assert chip.rect().contains(count.geometry())
     finally:
         panel.close()
         panel.deleteLater()
         app.processEvents()
         i18n.set_language(previous)
+
+
+def _qss_rule(qss, selector):
+    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", qss)
+    assert match, selector
+    return match.group(1)
+
+
+@pytest.mark.parametrize("theme_name", ("light", "dark"))
+def test_review_panes_and_filter_chip_keep_their_surface_tokens(theme_name):
+    from folith.qt import style, theme
+
+    qss = style.build_qss(theme_name)
+    tokens = dict(theme.tokens(theme_name))
+    tokens.update(theme.qa_surface_tokens(theme_name))
+    toolbar = _qss_rule(qss, "QFrame#qaToolbar")
+    assert f"background: {tokens['qa-toolbar']}" in toolbar
+    assert f"border-bottom: 1px solid {tokens['qa-border']}" in toolbar
+    assert "border-radius" not in toolbar
+    queue = _qss_rule(qss, "QFrame#qaQueue")
+    assert f"background: {tokens['qa-queue']}" in queue
+    assert "border: none" in queue
+    assert f"border-right: 1px solid {tokens['qa-border']}" in queue
+    workspace = _qss_rule(qss, "QFrame#qaWorkspace")
+    assert f"background: {tokens['qa-workspace']}" in workspace
+    assert "border: none" in workspace
+    evidence = _qss_rule(qss, "QFrame#qaEvidence")
+    assert f"background: {tokens['qa-inspector']}" in evidence
+    assert "border: none" in evidence
+    assert f"border-left: 1px solid {tokens['qa-border']}" in evidence
+    actionbar = _qss_rule(qss, "QFrame#qaActionBar")
+    assert f"background: {tokens['qa-toolbar']}" in actionbar
+    assert f"border-top: 1px solid {tokens['qa-border']}" in actionbar
+    chip = _qss_rule(qss, "QFrame#qaQueue QPushButton#filterChip")
+    assert f"border: 1px solid {tokens['border-hairline']}" in chip
+    assert f"background: {tokens['bg-surface']}" in chip
+    hover = _qss_rule(qss, "QFrame#qaQueue QPushButton#filterChip:hover")
+    assert f"border-color: {tokens['border-strong']}" in hover
+    checked = _qss_rule(qss, "QFrame#qaQueue QPushButton#filterChip:checked")
+    assert f"background: {tokens['accent-soft']}" in checked
+    assert f"border-color: {tokens['accent-border']}" in checked
+    focus = _qss_rule(qss, "QFrame#qaQueue QPushButton#filterChip:focus")
+    assert f"border-color: {tokens['focus-ring']}" in focus
+    checked_labels = re.search(
+        r"QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipLabel,\s*"
+        r"QFrame#qaQueue QPushButton#filterChip:checked QLabel#filterChipCount"
+        r"\s*\{([^}]*)\}", qss)
+    assert checked_labels
+    assert f"color: {tokens['accent']}; font-weight: 600;" in checked_labels.group(1)
