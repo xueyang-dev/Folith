@@ -48,7 +48,29 @@ def sample_sha256(sample: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical(sample).encode("utf-8")).hexdigest()
 
 
-def _validate(sample: dict[str, Any]) -> dict[str, Any]:
+def _validate(sample: Any) -> dict[str, Any]:
+    if not isinstance(sample, dict):
+        raise SampleError("样本顶层必须是 JSON 对象")
+    target_lang = sample.get("target_lang")
+    if not isinstance(target_lang, str) or not target_lang.strip():
+        raise SampleError("样本 target_lang 必须是非空字符串")
+    glossary = sample.get("glossary", [])
+    if not isinstance(glossary, list):
+        raise SampleError("样本 glossary 必须是数组")
+    for position, entry in enumerate(glossary, 1):
+        if not isinstance(entry, dict):
+            raise SampleError(f"术语表第 {position} 项不是对象")
+        if not isinstance(entry.get("source"), str) or not entry["source"].strip():
+            raise SampleError(f"术语表第 {position} 项缺少 source")
+        if not isinstance(entry.get("target"), str):
+            raise SampleError(f"术语表第 {position} 项的 target 必须是字符串")
+        if "preferred" in entry and not isinstance(entry["preferred"], str):
+            raise SampleError(f"术语表第 {position} 项的 preferred 必须是字符串")
+        if "forbidden" in entry:
+            forbidden = entry["forbidden"]
+            if not isinstance(forbidden, list) or any(
+                    not isinstance(item, str) for item in forbidden):
+                raise SampleError(f"术语表第 {position} 项的 forbidden 必须是字符串数组")
     segments = sample.get("segments")
     if not isinstance(segments, list) or not segments:
         raise SampleError("样本至少需要 1 段")
@@ -58,22 +80,22 @@ def _validate(sample: dict[str, Any]) -> dict[str, Any]:
     for position, segment in enumerate(segments, 1):
         if not isinstance(segment, dict):
             raise SampleError(f"第 {position} 段不是对象")
-        if not str(segment.get("source") or "").strip():
+        if not isinstance(segment.get("source"), str) or not segment["source"].strip():
             raise SampleError(f"第 {position} 段缺少 source")
-        if not str(segment.get("replay_target") or "").strip():
+        if not isinstance(segment.get("replay_target"), str) \
+                or not segment["replay_target"].strip():
             raise SampleError(f"第 {position} 段缺少 replay_target")
     return sample
 
 
 def load_sample(path: str | Path = DEFAULT_SAMPLE) -> dict[str, Any]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise SampleError("样本顶层必须是 JSON 对象")
     return _validate(data)
 
 
 def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
     """Build the state shape consumed by ``eval.metrics`` from replay values."""
+    _validate(sample)
     import core
     from folith import models
 
@@ -135,6 +157,35 @@ def render_report(report: dict[str, Any]) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
+def _write_stdout(text: str) -> None:
+    """Write UTF-8 with LF newlines regardless of platform text mode."""
+    payload = text.encode("utf-8")
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(payload)
+        buffer.flush()
+        return
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    except (AttributeError, ValueError):
+        pass
+    sys.stdout.write(text)
+
+
+def _write_stderr(message: str) -> None:
+    payload = (message + "\n").encode("utf-8", errors="replace")
+    buffer = getattr(sys.stderr, "buffer", None)
+    if buffer is not None:
+        buffer.write(payload)
+        buffer.flush()
+        return
+    try:
+        sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    sys.stderr.write(message + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sample", default=str(DEFAULT_SAMPLE),
@@ -144,16 +195,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sample = load_sample(args.sample)
         text = render_report(build_report(sample))
+        if args.json_out:
+            Path(args.json_out).write_text(
+                text, encoding="utf-8", newline="\n")
     except (SampleError, OSError, ValueError) as exc:
-        print(f"small-sample bench: {exc}", file=sys.stderr)
+        _write_stderr(f"small-sample bench: {exc}")
         return 2
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except (AttributeError, ValueError):
-        pass
-    sys.stdout.write(text)
-    if args.json_out:
-        Path(args.json_out).write_text(text, encoding="utf-8")
+    _write_stdout(text)
     return 0
 
 

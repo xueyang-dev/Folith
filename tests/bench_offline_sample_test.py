@@ -22,10 +22,15 @@ SAMPLE = ROOT / "benchmark" / "small_sample" / "sample.json"
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess:
+    """Run the CLI in bytes mode so assertions compare exact output bytes."""
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args], cwd=ROOT,
-        capture_output=True, text=True, encoding="utf-8",
+        capture_output=True,
         env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False)
+
+
+def _sample_dict() -> dict:
+    return json.loads(SAMPLE.read_text(encoding="utf-8"))
 
 
 def test_bundled_sample_is_fixed_at_twenty_segments():
@@ -34,21 +39,90 @@ def test_bundled_sample_is_fixed_at_twenty_segments():
     assert len(sample["segments"]) == bench.MAX_SEGMENTS == 20
 
 
-def test_two_cli_runs_are_byte_identical(tmp_path):
+def test_two_cli_runs_are_byte_identical_with_lf_only(tmp_path):
     first, second = tmp_path / "one.json", tmp_path / "two.json"
     one = _run_cli("--json-out", str(first))
     two = _run_cli("--json-out", str(second))
-    assert one.returncode == 0, one.stderr
-    assert two.returncode == 0, two.stderr
-    assert first.read_bytes() == second.read_bytes()
-    assert one.stdout.encode("utf-8") == first.read_bytes()
-    report = json.loads(first.read_text(encoding="utf-8"))
+    assert one.returncode == 0, one.stderr.decode("utf-8", "replace")
+    assert two.returncode == 0, two.stderr.decode("utf-8", "replace")
+    first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+    assert first_bytes == second_bytes
+    assert one.stdout == first_bytes
+    assert two.stdout == second_bytes
+    assert b"\r" not in first_bytes, "output must use LF on every platform"
+    assert first_bytes.endswith(b"\n")
+    report = json.loads(first_bytes.decode("utf-8"))
     assert report["schema_version"] == 1
     assert report["segment_count"] == 20
     assert report["mode"] == "offline-replay"
+    assert report["target_lang"] == "简体中文"
     assert report["sample_sha256"] == bench.sample_sha256(bench.load_sample())
     assert len(report["sample_sha256"]) == 64
     assert "generated_at" not in report
+
+
+def test_json_out_passes_newline_lf_explicitly(tmp_path, monkeypatch):
+    """Windows Path.write_text defaults to CRLF; the CLI must force LF."""
+    import pathlib
+
+    seen: dict = {}
+    real_write_text = pathlib.Path.write_text
+
+    def capture(self, data, encoding=None, errors=None, newline=None):
+        seen.update(encoding=encoding, newline=newline)
+        return real_write_text(self, data, encoding=encoding,
+                               errors=errors, newline=newline)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", capture)
+    monkeypatch.setattr(bench, "_write_stdout", lambda _text: None)
+    out = tmp_path / "bench.json"
+    assert bench.main(["--json-out", str(out)]) == 0
+    assert seen == {"encoding": "utf-8", "newline": "\n"}
+    assert b"\r" not in out.read_bytes()
+
+
+def test_stdout_exists_as_utf8_bytes_with_lf(monkeypatch):
+    class FakeBuffer:
+        def __init__(self):
+            self.data = bytearray()
+
+        def write(self, payload):
+            self.data.extend(payload)
+            return len(payload)
+
+        def flush(self):
+            pass
+
+    class FakeStdout:
+        def __init__(self):
+            self.buffer = FakeBuffer()
+
+        def write(self, _text):
+            raise AssertionError("text stdout must not translate newlines")
+
+    fake = FakeStdout()
+    monkeypatch.setattr(bench.sys, "stdout", fake)
+    bench._write_stdout("甲\n乙\n")
+    assert bytes(fake.buffer.data) == "甲\n乙\n".encode("utf-8")
+
+
+def test_stdout_fallback_reconfigures_newline(monkeypatch):
+    class TextOnlyStdout:
+        def __init__(self):
+            self.written = []
+            self.reconfigured = {}
+
+        def reconfigure(self, **kwargs):
+            self.reconfigured.update(kwargs)
+
+        def write(self, text):
+            self.written.append(text)
+
+    fake = TextOnlyStdout()
+    monkeypatch.setattr(bench.sys, "stdout", fake)
+    bench._write_stdout("甲\n乙\n")
+    assert fake.reconfigured.get("newline") == "\n"
+    assert fake.written == ["甲\n乙\n"]
 
 
 def test_report_metrics_come_from_the_existing_evaluators():
@@ -79,16 +153,58 @@ def test_sample_hash_ignores_json_key_order_but_tracks_content():
 
 
 def test_more_than_twenty_segments_is_rejected(tmp_path):
-    sample = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    sample = _sample_dict()
     sample["segments"].append(copy.deepcopy(sample["segments"][0]))
     path = tmp_path / "too-many.json"
     path.write_text(json.dumps(sample, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(bench.SampleLimitError, match="20"):
         bench.load_sample(path)
+    with pytest.raises(bench.SampleLimitError, match="20"):
+        bench.replay_state(sample)
     completed = _run_cli("--sample", str(path))
     assert completed.returncode == 2
-    assert completed.stdout == ""
-    assert "超过小样上限 20" in completed.stderr
+    assert completed.stdout == b""
+    assert "超过小样上限 20" in completed.stderr.decode("utf-8")
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda s: s.update(glossary="not-a-list"),
+    lambda s: s.update(glossary={"a": 1}),
+    lambda s: s.update(glossary=5),
+    lambda s: s.update(glossary=[1, 2]),
+    lambda s: s.update(glossary=[None]),
+    lambda s: s.update(glossary=[{"source": "term"}]),
+    lambda s: s.update(glossary=[{"source": "x", "target": "y", "forbidden": "z"}]),
+    lambda s: s.update(glossary=[{"source": "x", "target": 5}]),
+    lambda s: s.update(target_lang=123),
+    lambda s: s.update(target_lang=""),
+    lambda s: s.update(target_lang=None),
+    lambda s: s.update(segments=[{"source": 5, "replay_target": "译文"}]),
+])
+def test_malformed_sample_schema_is_rejected(tmp_path, mutation):
+    sample = _sample_dict()
+    mutation(sample)
+    with pytest.raises(bench.SampleError):
+        bench.build_report(sample)
+    with pytest.raises(bench.SampleError):
+        bench.replay_state(sample)
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(sample, ensure_ascii=False), encoding="utf-8")
+    completed = _run_cli("--sample", str(path))
+    assert completed.returncode == 2
+    assert completed.stdout == b""
+    assert "small-sample bench:" in completed.stderr.decode("utf-8")
+
+
+def test_json_out_write_failures_return_controlled_exit_code(tmp_path):
+    missing_parent = tmp_path / "missing" / "bench.json"
+    for target in (tmp_path, missing_parent):
+        completed = _run_cli("--json-out", str(target))
+        assert completed.returncode == 2
+        assert completed.stdout == b""
+        stderr = completed.stderr.decode("utf-8")
+        assert "small-sample bench:" in stderr
+        assert "Traceback" not in stderr
 
 
 def test_report_makes_no_network_calls(monkeypatch):

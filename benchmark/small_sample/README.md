@@ -18,12 +18,19 @@ venv/bin/python benchmark/small_sample/run.py --json-out /tmp/bench.json
 - `sample_id` / `sample_sha256`：固定样本身份；哈希对解析后的样本做规范化 JSON
   （键排序、无空白）后取 SHA-256，改格式不改哈希，改内容会变；
 - `segment_count` / `max_segments`：当前段数与上限（20）；
+- `target_lang`：样本的目标语言（必须是非空字符串）；
 - `mode`：`offline-replay`；
 - `metrics`：`terminology`、`qa`、`workflow` 三块，直接来自现有
   `eval/metrics` 计算。
 
-同一输入两次运行输出逐字节一致：报告不含时间戳、耗时、机器路径或随机 id。
-超过 20 段会被拒绝（退出码 2，stderr 说明原因），不截断、不静默放行。
+同一输入两次运行输出逐字节一致：报告不含时间戳、耗时、机器路径或随机 id；
+输出固定为 UTF-8 + **LF** 换行（`--json-out` 显式 `newline="\n"`，stdout 直接写
+UTF-8 字节，Windows 上也是 LF，不随平台变化）。
+
+超过 20 段、畸形 `glossary` / `target_lang` / 段落字段会被拒绝；样本或写盘失败
+（例如 `--json-out` 指向目录或父目录不存在）统一为**退出码 2 + stderr 说明、
+stdout 为空**，不截断、不静默放行、不抛 traceback。`load_sample`、`build_report`
+与 `replay_state` 都执行同一套校验。
 
 ## 边界
 
@@ -42,5 +49,7 @@ QT_QPA_PLATFORM=offscreen FOLITH_SKIP_ONBOARDING=1 venv/bin/python -m pytest -q 
   tests/bench_offline_sample_test.py
 ```
 
-覆盖：20 段固定样本、两次 CLI 运行逐字节一致、现有三项指标数值、样本哈希、
-21 段拒绝、无网络调用（临时替换 socket 入口）。
+覆盖：20 段固定样本、两次 CLI 运行逐字节一致（按字节比较且仅 LF）、
+`--json-out` 显式 `newline="\n"`、stdout 字节/回退路径换行、现有三项指标数值、
+样本哈希、21 段拒绝（含 `replay_state`）、畸形 glossary/target_lang 拒绝、
+写盘失败受控退出码 2、无网络调用（临时替换 socket 入口）。
