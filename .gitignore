@@ -38,9 +38,6 @@ secrets.toml
 *.token
 *.secret
 
-# 本机安装锁：内含**绝对安装路径**，属机器本地状态，不入库
-skills/.redskill-lock.json
-
 # 评测（Evaluation）：结果目录、基线 worktree、本地临时文件一律不入库
 eval/results/
 eval/.worktrees/

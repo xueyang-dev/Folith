@@ -185,6 +185,28 @@ def test_gui_cancel_without_a_worker_reports_instead_of_parking(
     assert runtime.get("cancel_requested") is not True
 
 
+def test_delete_cancel_reports_failed_windows_replace(job, monkeypatch):
+    """A cancel is not a heartbeat: a skipped write cannot stop the worker."""
+    from folith.engine import projects
+
+    def busy_file(source, destination):
+        error = PermissionError("sharing violation")
+        error.winerror = 32
+        raise error
+
+    classify = core._runtime_replace_sharing_violation
+    monkeypatch.setattr(core, "_runtime_replace_sharing_violation",
+                        lambda exc: classify(exc, platform_name="nt"))
+    monkeypatch.setattr(core._atomic_file, "replace_file", busy_file)
+    monkeypatch.setattr(core, "_job_execution_alive", lambda _: True)
+    monkeypatch.setattr(projects, "DELETE_CANCEL_SETTLE_SECONDS", 0.2)
+
+    with pytest.raises(ValueError, match="无法写入取消请求"):
+        projects.stop_job_for_delete(job)
+    assert core.load_runtime_state(job)["status"] == "running"
+    assert not core.load_runtime_state(job).get("cancel_requested")
+
+
 def test_delete_cancel_timeout_becomes_a_readable_refusal(monkeypatch):
     """A delete whose cancel request cannot be written says so and deletes nothing.
 

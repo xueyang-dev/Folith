@@ -1,7 +1,8 @@
 name: PR Fast Checks
 
 # Tier 1. Every pull request gets one always-reported status, "PR Fast Checks",
-# which is the check to require in the main ruleset. Documentation-only PRs run
+# which is the check to require in the main ruleset. Both paths run the offline
+# Bench once in their existing Linux environment. Documentation-only PRs run
 # the tests that read docs/ and READMEs; code PRs run **only the tests that touch
 # the changed code** (`scripts/ci_changes.py` selects them: the tests that import
 # the changed modules plus the always-on smoke and invariant tests), the shared Qt
@@ -81,6 +82,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-test-env
+      - name: Offline Bench (20 segments)
+        run: python benchmark/small_sample/run.py
       - name: Tests that read docs/ and READMEs
         run: python scripts/run_regression.py -j 4 -k "${{ needs.changes.outputs.docs_tests }}" --tsv docs-regression.tsv
       - name: Upload regression diagnostics
@@ -108,6 +111,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-test-env
+      - name: Offline Bench (20 segments)
+        run: python benchmark/small_sample/run.py
       - name: Compile and import critical modules
         run: |
           python -m py_compile core.py folith/academic_writer.py \

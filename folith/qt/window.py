@@ -40,8 +40,8 @@ from folith.desktop import single_instance
 
 from . import i18n, note_save, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
-from . import adapter
-from . import import_completion
+from . import adapter, current_export, delivery_notes as _delivery_notes
+from . import home_refresh, import_completion, popup_guard
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin
 from . import bootstrap, setup_launch
@@ -509,7 +509,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.revealLogRequested.connect(
             lambda job_id: self.reveal_path(adapter.technical_log_path(job_id)))
         self.workbench.findingResolveRequested.connect(self.resolve_findings)
-        # #289: 审计列表的撤销信号 → 适配器 → 既有核心函数。
         self.workbench.reviewRevokeRequested.connect(self.revoke_auto_handling)
         self.workbench.reviewTriageToggleRequested.connect(self.set_auto_handling)
         self.workbench.glossaryDraftRequested.connect(self.save_glossary_draft)
@@ -1046,17 +1045,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     # ================= home =================
     def refresh_home(self) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        try:
-            rows = adapter.list_jobs()
-            projects = adapter.project_options()
-        except Exception as exc:  # noqa: BLE001 - the list must still render
-            self.home.set_status(i18n.tr('读取任务列表失败：{v0}', v0=exc))
-            return
-        self.home.set_projects(projects)
-        self.home.set_rows(rows)
-        # 脚注不再重复"共 N 个任务"（指标条已经报了数）：留空 → 脚注显示选中摘要。
-        self.home.set_status("")
+        home_refresh.refresh_now(self)
 
     # ================= 项目页（术语库 / 翻译记忆 / 待审核都在项目里） =================
     def refresh_projects(self) -> None:
@@ -1192,8 +1181,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
     def _refresh_home_async(self, *, on_finished: Callable[[], None] | None = None,
                             on_stale: Callable[[], None] | None = None) -> None:
-        self._home_generation = getattr(self, "_home_generation", 0) + 1
-        generation = self._home_generation
+        generation = self._home_generation = getattr(self, "_home_generation", 0) + 1
+        self.home.begin_loading()
 
         def read():
             return adapter.list_jobs(), adapter.project_options()
@@ -1575,11 +1564,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
     #: grid takes long enough on the UI thread for the window to look frozen.
     LOADING_SEGMENTS = 300
 
-    def _show_loading(self, message: str, *, paint_now: bool = False) -> None:
+    def _show_loading(self, message: str, *, paint_now: bool = False, skeleton: str = "") -> None:
         overlay = getattr(self, "_loading_overlay", None)
         if overlay is None:
             overlay = self._loading_overlay = components.LoadingOverlay(self.stack)
-        overlay.present(message, paint_now=paint_now)
+        overlay.present(message, paint_now=paint_now, skeleton=skeleton)
 
     def _hide_loading(self) -> None:
         overlay = getattr(self, "_loading_overlay", None)
@@ -1606,7 +1595,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self._opening_job_id = job_id
         self.workbench.setEnabled(False)
         self._sync_menu_state()
-        self._show_loading(i18n.tr('正在打开任务…'))
+        self._show_loading(i18n.tr('正在打开任务…'), skeleton="workbench")
         timing = _PhaseLog(self._log, "open_job", job_id)
         config = dataclasses.replace(self.config)
 
@@ -3722,7 +3711,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         def done(result) -> None:
             version = result.get("version")
             self.workbench.delivery_note.clear()
-            notes = [str(note) for note in result.get("renderer_notes") or []]
+            notes = _delivery_notes.render_notes(result.get("renderer_notes") or [])
             self._notice(i18n.tr('已冻结交付 v{v0}，共 {v1} 个文件。', v0=version,
                                  v1=len(result.get('assets') or []))
                          + ("\n" + "\n".join(notes) if notes else ""), job_id=job_id)
@@ -3993,22 +3982,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                             on_done=done)
 
     def export_copy(self) -> None:
-        job_id = self._current_job_id
-        if not job_id:
-            return
-        target = self._choose_directory(i18n.tr('选择导出目录'))
-        if not target:
-            self._notice(i18n.tr('已取消导出。'))
-            return
-        overwrite = self._confirm_overwrite(job_id, target, kind=i18n.tr('导出'))
-        if overwrite is None:
-            return
-        self._run_with_busy(
-            i18n.tr('导出'), i18n.tr('正在导出当前译文…'),
-            adapter.export_current_assets, job_id, target, self.config,
-            overwrite=overwrite,
-            on_done=lambda written: self._notice(
-                i18n.tr('已导出 {v0} 个文件到 {v1}（未冻结交付，仅供查看）。', v0=len(written), v1=target)))
+        current_export.start(self)
 
     def _choose_directory(self, title: str) -> str:
         """Native directory panel; scripted runs have no panel to show."""
@@ -4019,35 +3993,36 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self, title, str(Path.home() / "Documents"))
 
     def _confirm_overwrite(self, job_id: str, target: str, *, kind: str,
-                           version: int | None = None) -> bool | None:
-        """写出文件前检查冲突。返回 True=覆盖，False=无冲突，None=用户取消。
+                           version: int | None = None, conflicts=None,
+                           notify_cancel: bool = True) -> bool | None:
+        """写出文件前确认同名文件。返回 True=覆盖，False=无冲突，None=用户取消。
 
         导出与"保存冻结交付"共用这一条规则：目标目录里可能是用户自己的文件，
-        不能静默替换。
+        不能静默替换。导出已构建出的实际冲突清单直接传入（不重新构建）。
         """
-        try:
-            if version is None:
-                plan = adapter.export_plan(job_id, target, self.config)
-            else:
-                plan = adapter.delivery_save_plan(job_id, version, target)
-        except Exception as exc:  # noqa: BLE001 - 让用户看到原因
-            self._failure(i18n.tr('无法{v0}', v0=kind), f"{type(exc).__name__}: {exc}")
-            return None
-        if plan.get("missing"):
-            self._failure(
-                i18n.tr('{v0}的文件不完整', v0=kind),
-                i18n.tr("缺少：{v0}。未写出任何内容；请检查任务配置后重试。",
-                        v0="、".join(plan["missing"])))
-            return None
-        if not plan.get("conflicts"):
+        if conflicts is None:
+            try:
+                plan = adapter.delivery_save_plan(job_id, int(version), target)
+            except Exception as exc:  # noqa: BLE001 - 让用户看到原因
+                self._failure(i18n.tr('无法{v0}', v0=kind), f"{type(exc).__name__}: {exc}")
+                return None
+            if plan.get("missing"):
+                self._failure(
+                    i18n.tr('{v0}的文件不完整', v0=kind),
+                    i18n.tr("缺少：{v0}。未写出任何内容；请检查任务配置后重试。",
+                            v0="、".join(plan["missing"])))
+                return None
+            conflicts = plan.get("conflicts")
+        if not conflicts:
             return False
         if not self._confirm(
                 i18n.tr('目标文件夹已有同名文件'),
                 i18n.tr("以下文件已存在：\n\n{v0}\n\n覆盖它们吗？"
                         "选择「取消」可另选文件夹。",
-                        v0="\n".join(plan["conflicts"])),
+                        v0="\n".join(conflicts)),
                 yes=i18n.tr('覆盖'), no=i18n.tr('取消'), tone="danger"):
-            self._notice(i18n.tr('已取消{v0}（未覆盖任何文件）。', v0=kind))
+            if notify_cancel:
+                self._notice(i18n.tr('已取消{v0}（未覆盖任何文件）。', v0=kind))
             return None
         return True
 
@@ -4826,10 +4801,10 @@ def build_application(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = FolithApplication(argv if argv is not None else sys.argv[:1])
-    app.setApplicationName("Folith")
-    app.setApplicationDisplayName("Folith")
+    app.setApplicationName("Folith"); app.setApplicationDisplayName("Folith")
     app.setOrganizationName("Folith")
     app.setApplicationVersion(adapter.app_identity().get("app_version") or "")
+    popup_guard.install(app)
     return app
 
 

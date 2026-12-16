@@ -3,7 +3,78 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
+from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
+
+from . import script_leak
+
+
+_DIGITS_RE = re.compile(r"[0-9]+")
+
+
+def _foreign_words(text: str, non_latin: bool = True) -> Counter:
+    counts, run = Counter(), ""
+    for char in str(text or "") + " ":
+        script = script_leak.script_of(char) if char.isalpha() else None
+        if script is not None and (script != "latin") == non_latin:
+            run += char
+        elif run:
+            counts[run] += 1
+            run = ""
+    return counts
+
+
+def content_loss(formal: str, candidate: str, target_lang: Any) -> bool:
+    """Whether candidate drops any Latin/foreign word or Arabic digit from formal."""
+    latin_target = script_leak.allowed_scripts(
+        str(target_lang or "")) == frozenset({"latin"})
+    formal, candidate = (unicodedata.normalize("NFC", str(value or ""))
+                         for value in (formal, candidate))
+    before = _foreign_words(formal, latin_target) + Counter(_DIGITS_RE.findall(formal))
+    after = _foreign_words(candidate, latin_target) + Counter(_DIGITS_RE.findall(candidate))
+    return any(after[token] < count for token, count in before.items())
+
+
+def apply_repair_candidates(formal_targets, candidates, applied_indexes, pairs, *,
+                            findings, sources, is_incomplete, normalise, target_lang):
+    """Adopt only alerted, content-preserving candidates; keep blocked text for review."""
+    shadow = list(formal_targets)
+    hit = {
+        item.get("segment_index", item.get("segment_id"))
+        for item in findings or [] if isinstance(item, dict)
+    }
+    decisions = []
+    for position, index in enumerate(applied_indexes):
+        decision = {"segment_index": index, "status": "rejected", "reason": ""}
+        if not 0 <= index < len(shadow):
+            continue
+        pair = pairs[index] if index < len(pairs) else {}
+        raw = candidates[position] if position < len(candidates) else ""
+        source = sources[index] if index < len(sources) else ""
+        formal = str(formal_targets[index] or "")
+        candidate = normalise(str(raw), source) if str(raw or "").strip() else ""
+        if pair.get("from_tm"):
+            decision["reason"] = "from_tm"
+        elif index not in hit:
+            decision["reason"] = "not_alerted"
+        elif not candidate:
+            decision["reason"] = "empty_candidate"
+        elif candidate == formal:
+            decision["status"] = "unchanged"
+        elif is_incomplete(source, candidate) and not is_incomplete(source, formal):
+            decision["reason"] = "incomplete_translation"
+        elif content_loss(formal, candidate, target_lang) \
+                and not is_incomplete(source, formal):
+            decision.update(status="needs_review", reason="content_loss",
+                            candidate=candidate)
+            shadow[index] = candidate
+        else:
+            decision["status"] = "accepted"
+            shadow[index] = candidate
+        decisions.append(decision)
+    return shadow, decisions
 
 
 def _content_hash(value: Any) -> str:
@@ -28,6 +99,7 @@ def create_overlay(
     source: str,
     sources: Sequence[str] = (),
     finding_segment_ids: Optional[Sequence[int]] = None,
+    repair_decisions: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Create a pending repair overlay without mutating the formal target."""
     formal = list(formal_targets)
@@ -55,6 +127,7 @@ def create_overlay(
             "finding_segment_ids": segment_ids,
         }),
         "candidate_hash": _content_hash(shadow),
+        "repair_decisions": [dict(item) for item in repair_decisions or ()],
     }
 
 
@@ -95,6 +168,10 @@ def evaluate_overlay(
         overlay["rejection"] = "blind_review"
     else:
         overlay["status"] = "accepted"
+    if any(item.get("status") == "needs_review"
+           for item in overlay.get("repair_decisions") or ()
+           if isinstance(item, dict)):
+        overlay.update(status="needs_review", reason="content_loss")
     overlay["deterministic_findings"] = [dict(item) for item in deterministic_findings]
     overlay["blind_findings"] = [dict(item) for item in blind_findings]
     return overlay
@@ -104,4 +181,8 @@ def promoted_targets(overlay: Dict[str, Any]) -> List[str]:
     """Return candidate targets only after explicit overlay acceptance."""
     if overlay.get("status") == "accepted":
         return list(overlay.get("shadow_targets") or [])
-    return list(overlay.get("formal_targets") or [])
+    formal = list(overlay.get("formal_targets") or []); shadow = list(overlay.get("shadow_targets") or [])
+    accepted = {item.get("segment_index") for item in overlay.get("repair_decisions") or [] if isinstance(item, dict) and item.get("status") == "accepted"}
+    if overlay.get("status") == "needs_review" and not overlay.get("rejection") and len(formal) == len(shadow):
+        return [shadow[i] if i in accepted else formal[i] for i in range(len(formal))]
+    return formal

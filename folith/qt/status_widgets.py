@@ -160,12 +160,17 @@ class RunStatusGroup(QFrame):
     #: 内容到状态组四边的距离（左、上、右、下）。
     PADDING = (14, 9, 14, 6)
 
-    def set_state(self, *, tone: str, line: str, line_tone: str | None = None) -> None:
+    def set_state(self, *, tone: str, line: str, line_tone: str | None = None,
+                  quiet: bool = False) -> None:
         """``line_tone``：只给文字着色（例如一次操作失败），进度条仍表示任务本身的状态。"""
         self.track.set_tone(tone)
         share = self.track.fraction()
-        self.percent.setText("" if share is None or tone == "done"
-                             else f"{int(round(share * 100))}%")
+        if quiet:
+            self.percent.setText("")
+            self.percent.setVisible(False)
+        else:
+            self.percent.setText("" if share is None or tone == "done"
+                                 else f"{int(round(share * 100))}%")
         self.line.setProperty("tone", line_tone or tone)
         style_module.repolish(self.line)
         self.line.setText(line)

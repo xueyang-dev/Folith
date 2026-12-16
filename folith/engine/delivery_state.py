@@ -340,9 +340,12 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     # decisions (e.g. "keep variants"); the delivery validation must use the
     # same decisions or an accepted variant is re-flagged as a conflict.
     if entity_findings is None:
+        from folith import consistency as _consistency
         entity_findings = _entity_registry.EntityRegistry(
             state.get("entity_registry") or []
-        ).consistency_findings(pairs, state.get("concept_decisions"))
+        ).consistency_findings(
+            pairs, state.get("concept_decisions"),
+            known_forms=_consistency.collect_known_forms(state))
     return {
         **report,
         "issues": issues,
@@ -732,7 +735,7 @@ def _delivery_timing(job_id, state, operation):
     owns_run = run is None or run.finished_at is not None
     if owns_run:
         try:
-            run = trace.start_run(job_id, filename=state.get("filename", ""), output_dir=_c.job_dir(job_id))
+            run = trace.start_run_for_state(job_id, state, output_dir=_c.job_dir(job_id))
         except OSError:
             # Export can still succeed in memory when its diagnostic storage fails.
             run = None

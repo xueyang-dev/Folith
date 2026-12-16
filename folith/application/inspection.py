@@ -1,0 +1,688 @@
+"""Read-only inspection queries for frontend-neutral command surfaces.
+
+This module is the missing read capability behind the read-only CLI commands
+(``jobs``, ``show``, ``status``, ``usage``).  It follows the same rules as the
+rest of ``folith.application``:
+
+* it composes existing core/read-model calls and owns no storage or domain
+  algorithm;
+* it never creates, migrates or rewrites a data directory or job directory;
+* every path returned is absolute and every secret value is redacted.
+
+The data directory is always explicit: an unusable directory raises
+:class:`DataDirUnusableError` instead of silently falling back to another
+library.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+from urllib.parse import unquote, urlsplit
+
+from folith import model_roles
+from folith.application.commands import ApplicationError, JobNotFoundError
+from folith.application.read_models import get_job, get_job_runtime, list_jobs
+from folith.application.settings import (
+    SECRET_FIELDS,
+    SettingsSources,
+    resolve_effective_settings,
+)
+
+__all__ = [
+    "DataDirUnusableError",
+    "job_show_view",
+    "job_status_view",
+    "job_usage_view",
+    "list_jobs_view",
+    "pin_data_dir",
+    "resolve_data_dir",
+]
+
+#: Runtime statuses that mean an engine is currently working on the task.
+_ACTIVE_STATUSES = frozenset({
+    "resume_requested", "queued", "starting", "running", "waiting_external",
+    "pausing", "cancelling",
+})
+
+_SECRET_KEY_MARKERS = ("api_key", "apikey", "token", "secret")
+
+
+class DataDirUnusableError(ApplicationError):
+    """The requested data directory cannot be used (and must not be replaced)."""
+
+    def __init__(self, data_dir: Path, reason: str) -> None:
+        self.data_dir = Path(data_dir)
+        self.reason = reason
+        super().__init__(f"数据目录不可用：{self.data_dir}（{reason}）")
+
+
+def _unusable_reason(candidate: Path) -> str:
+    try:
+        if not candidate.exists():
+            return "目录不存在"
+        if not candidate.is_dir():
+            return "不是目录"
+        if not os.access(candidate, os.R_OK | os.X_OK):
+            return "不可读取"
+        with os.scandir(candidate) as entries:
+            next(entries, None)
+        if not os.access(candidate, os.W_OK):
+            return "不可写入"
+    except OSError as exc:
+        return f"无法访问（{type(exc).__name__}）"
+    return ""
+
+
+def resolve_data_dir(path: Optional[str | os.PathLike[str]] = None) -> Path:
+    """Validate and return the absolute data directory to use.
+
+    ``None`` means the desktop default data directory (honouring the same
+    environment override as the desktop entry).  The directory is never created
+    here: read-only commands must not write anything.
+    """
+    if path is not None:
+        text = str(path).strip()
+        if not text:
+            candidate = Path(path).expanduser()
+            raise DataDirUnusableError(candidate, "路径为空")
+        candidate = Path(text).expanduser()
+    else:
+        from folith.desktop import paths as desktop_paths
+
+        desktop_override = os.environ.get(desktop_paths.DATA_DIR_ENV)
+        output_override = os.environ.get("FOLITH_OUTPUT_DIR")
+        if output_override and not desktop_override:
+            # A caller that pinned the core directory (FOLITH_OUTPUT_DIR) gets
+            # the same job directory from the CLI default.
+            candidate = Path(output_override)
+        else:
+            candidate = desktop_paths.resolve_paths().data_dir
+    try:
+        candidate = candidate.resolve()
+    except OSError:
+        candidate = candidate.absolute()
+    reason = _unusable_reason(candidate)
+    if reason:
+        raise DataDirUnusableError(candidate, reason)
+    return candidate
+
+
+def pin_data_dir(data_dir: Path) -> Path:
+    """Point the core at ``data_dir`` without creating or touching any file."""
+    resolved = Path(data_dir).expanduser().resolve()
+    from folith.desktop.paths import DATA_DIR_ENV, LOG_DIR_ENV  # noqa: PLC0415
+
+    os.environ["FOLITH_OUTPUT_DIR"] = str(resolved)
+    os.environ[DATA_DIR_ENV] = str(resolved)
+    # The CLI does not write log files, but pin the variable so an imported core
+    # helper can never fall back to a real per-user log location.
+    os.environ.setdefault(LOG_DIR_ENV, str(resolved.parent))
+    core_module = sys.modules.get("core")
+    if core_module is not None:
+        try:
+            core_module.OUTPUT_DIR = resolved
+        except Exception:  # noqa: BLE001 - pinning is best effort for an already-imported module
+            pass
+    return resolved
+
+
+def _core():
+    import core  # noqa: PLC0415 - lazy, exactly like the other application modules
+
+    return core
+
+
+def _load_state(job_id: str, data_dir: Path) -> Optional[Dict[str, Any]]:
+    """Read-only projection of a job state; never migrates or writes."""
+    from folith.storage import cold_state, job_repository  # noqa: PLC0415
+
+    try:
+        return job_repository.load_job_state_view(
+            job_id, output_dir=data_dir, include_layout=True)
+    except (cold_state.ColdStateError, OSError):
+        return None
+
+
+def _summary_payload(row) -> Dict[str, Any]:
+    return {
+        "job_id": row.job_id,
+        "filename": row.filename,
+        "project_id": row.project_id,
+        "target_lang": row.target_lang,
+        "status": row.status,
+        "status_label": row.status_label,
+        "progress_label": row.progress_label,
+        "stage": row.stage,
+        "segment_count": row.segment_count,
+        "updated_at": row.updated_at,
+        "active": row.active,
+        "available_actions": list(row.available_actions),
+        "primary_action": row.primary_action,
+        "snapshot_version": row.snapshot_version,
+        "diverged": row.diverged,
+        "unreadable": row.unreadable,
+        "error": row.error,
+        "progress_percent": row.progress_percent,
+        "attention_count": row.attention_count,
+        "attention_tone": row.attention_tone,
+    }
+
+
+def _progress_view(done: Optional[int], total: Optional[int]) -> Dict[str, Any]:
+    if done is None or total is None:
+        return {"done": None, "total": None, "percent": None}
+    percent = round(100 * int(done) / int(total)) if int(total) else None
+    return {"done": int(done), "total": int(total), "percent": percent}
+
+
+def _url_credential_values(value: Any) -> set[str]:
+    """Extract userinfo passwords and credential query values from one URL."""
+    text = str(value or "").strip()
+    if not text or "://" not in text:
+        return set()
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return set()
+    if not parts.scheme or not parts.netloc:
+        return set()
+    found: set[str] = set()
+
+    def add(raw: Any) -> None:
+        raw_text = str(raw or "")
+        if not raw_text:
+            return
+        for candidate in (raw_text, unquote(raw_text)):
+            if candidate and len(candidate) >= 3:
+                found.add(candidate)
+
+    if "@" in parts.netloc:
+        userinfo = parts.netloc.rsplit("@", 1)[0]
+        if userinfo:
+            add(userinfo)
+            if ":" in userinfo:
+                add(userinfo.split(":", 1)[1])
+    for chunk in (parts.query or "").split("&"):
+        if not chunk:
+            continue
+        raw_name, separator, raw_value = chunk.partition("=")
+        key = unquote(raw_name).strip().lower()
+        if separator and key in model_roles.CREDENTIAL_QUERY_KEYS:
+            add(raw_value)
+    return found
+
+
+def _collect_secret_values(*mappings: Any) -> set[str]:
+    """Collect credential strings that must never appear in command output."""
+    secrets: set[str] = set()
+
+    def visit(value: Any, depth: int) -> None:
+        if depth > 3:
+            return
+        if isinstance(value, str):
+            secrets.update(_url_credential_values(value))
+            return
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                name = str(key).lower()
+                if isinstance(item, str) and len(item) >= 4 and (
+                        name in SECRET_FIELDS or any(marker in name for marker in _SECRET_KEY_MARKERS)):
+                    secrets.add(item)
+                elif isinstance(item, Mapping):
+                    visit(item, depth + 1)
+                elif isinstance(item, (list, tuple)) and len(item) <= 50:
+                    visit(item, depth + 1)
+                else:
+                    visit(item, depth + 1)
+        elif isinstance(value, (list, tuple)) and len(value) <= 50:
+            for item in value:
+                visit(item, depth + 1)
+
+    for mapping in mappings:
+        visit(mapping, 0)
+    return secrets
+
+
+def _scrub(value: Any, secrets: Iterable[str]) -> Any:
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        text = value
+        for secret in secrets:
+            if secret and secret in text:
+                text = text.replace(secret, "***")
+        return text
+    if isinstance(value, Mapping):
+        return {str(key): _scrub(item, secrets) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item, secrets) for item in value]
+    return value
+
+
+def _public_url(value: Any, default: Any = None) -> Any:
+    text = str(value or "").strip()
+    if not text:
+        return default
+    return model_roles.public_base_url(text) or default
+
+
+def _provider_profile() -> Dict[str, Any]:
+    core = _core()
+    profile = core.load_provider_config() or {}
+    profile = profile if isinstance(profile, Mapping) else {}
+    reviewer = profile.get("reviewer")
+    reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+    return {
+        "provider": profile.get("provider") or "",
+        "model": profile.get("model") or "",
+        "api_key": profile.get("api_key") or "",
+        "translator_base_url": _public_url(profile.get("base_url"), None),
+        "reasoning_effort": profile.get("reasoning_effort") or "",
+        "reviewer_mode": "separate" if reviewer.get("provider") else "same",
+        "reviewer_provider": reviewer.get("provider") or "",
+        "reviewer_model": reviewer.get("model") or "",
+        "reviewer_api_key": reviewer.get("api_key") or "",
+        "reviewer_base_url": _public_url(reviewer.get("base_url"), ""),
+    }
+
+
+def _raw_provider_config() -> Mapping[str, Any]:
+    """Raw provider config for secret collection only (never serialized)."""
+    path = _core().provider_config_path()
+    try:
+        import json  # noqa: PLC0415
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, Mapping) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _effective_settings(state: Mapping[str, Any]) -> Dict[str, Any]:
+    profile = _provider_profile()
+    effective = resolve_effective_settings(SettingsSources(
+        explicit={}, provider_profile=profile, job_state=dict(state or {})))
+    described = effective.describe(redact=True)
+    for name, entry in list(described.items()):
+        if not isinstance(entry, Mapping):
+            continue
+        lower = str(name).lower()
+        if not (lower.endswith("base_url") or lower.endswith("_url") or lower == "url"):
+            continue
+        value = entry.get("value")
+        if not isinstance(value, str) or not value:
+            continue
+        cleaned = model_roles.public_base_url(value)
+        if cleaned != value:
+            described[name] = {**entry, "value": cleaned}
+    secrets = _collect_secret_values(profile, _raw_provider_config(), state or {},
+                                     effective.values)
+    return _scrub(described, secrets)
+
+
+def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
+    """Read-only projection of the delivery gate (no preview repair writes)."""
+    core = _core()
+    from folith import delivery as delivery_module  # noqa: PLC0415
+    from folith import translation_evidence  # noqa: PLC0415
+    from folith.engine import delivery_state  # noqa: PLC0415
+
+    state_dict = dict(state) if isinstance(state, Mapping) else {}
+    validation = delivery_state.validate_delivery_translation_state(state_dict)
+    try:
+        snapshot = core.delivery_snapshot_status(job_id, state_dict)
+    except Exception:  # noqa: BLE001 - a broken snapshot is reported as not current
+        snapshot = {"latest": None, "current": False, "diverged": False, "integrity": False}
+    review = translation_evidence.translation_review_readiness(state_dict)
+    legacy_blocking = list(delivery_module.unresolved_blocking(state_dict))
+    review_needed = delivery_module.delivery_review_required(state_dict, validation)
+    blocking_count = max(len(review.get("blocking_finding_ids") or []),
+                         len(legacy_blocking))
+    can_deliver = (
+        bool(state_dict.get("p2_done"))
+        and not validation.get("blocking")
+        and not snapshot.get("current")
+        and not legacy_blocking
+        and not review_needed.get("required")
+        and (not review.get("required") or bool(review.get("ready")))
+    )
+    issues: List[str] = []
+    for item in validation.get("issues") or []:
+        message = str(item.get("message") or item) if isinstance(item, Mapping) else str(item)
+        if message:
+            issues.append(message)
+    try:
+        issues.extend(delivery_module.blocking_finding_messages(validation))
+    except Exception:  # noqa: BLE001
+        pass
+    if review.get("required") and not review.get("ready"):
+        if review.get("blocking_finding_ids"):
+            issues.append(f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
+        else:
+            issues.append("审校尚未完成")
+    blockers: List[Dict[str, Any]] = []
+    for index, finding in enumerate(legacy_blocking):
+        if not isinstance(finding, Mapping):
+            continue
+        try:
+            identifier = str(finding.get("finding_id") or finding.get("id")
+                             or delivery_module.finding_id(dict(finding), index))
+        except Exception:  # noqa: BLE001
+            identifier = str(finding.get("finding_id") or finding.get("id") or index)
+        segment_index = finding.get("segment_index")
+        if isinstance(segment_index, bool) or not isinstance(segment_index, int):
+            segment_index = None
+        blockers.append({
+            "id": identifier,
+            "type": str(finding.get("type") or ""),
+            "severity": str(finding.get("severity") or "blocking"),
+            "segment_index": segment_index,
+            "message": str(finding.get("summary") or finding.get("reason")
+                            or finding.get("message") or ""),
+            "source": "finding",
+        })
+    latest = snapshot.get("latest") if isinstance(snapshot, Mapping) else None
+    latest = latest if isinstance(latest, Mapping) else {}
+    delivery = {
+        "status_label": "",
+        "delivery_status": str(state_dict.get("delivery_status") or "draft"),
+        "blocking_count": blocking_count,
+        "can_deliver": bool(can_deliver),
+        "validation_status": str(validation.get("status") or ""),
+        "review_required": bool(review_needed.get("required")),
+        "review_gate_required": bool(review.get("required")),
+        "review_gate_ready": bool(review.get("ready")),
+        "issues": issues,
+        "snapshot": {
+            "latest_version": latest.get("snapshot_version"),
+            "current": bool(snapshot.get("current")),
+            "diverged": bool(snapshot.get("diverged")),
+            "integrity": bool(snapshot.get("integrity")),
+        },
+    }
+    return {
+        "blockers": blockers,
+        "blocking_count": int(blocking_count),
+        "can_deliver": bool(can_deliver),
+        "delivery": delivery,
+    }
+
+
+def _next_action(job_id: str, status: str, delivery: Mapping[str, Any]) -> str:
+    """Executable hand-off target (a GUI place; prose is never the contract)."""
+    if status in _ACTIVE_STATUSES:
+        return f"gui:{job_id}/workbench"
+    if delivery.get("blocking_count") or (
+            delivery.get("review_gate_required") and not delivery.get("review_gate_ready")):
+        return f"gui:{job_id}/review"
+    if delivery.get("can_deliver") or status == "completed":
+        return f"gui:{job_id}/delivery"
+    return f"gui:{job_id}/workbench"
+
+
+def _usage_payload(ledger: Any) -> Dict[str, Any]:
+    """Split provider-reported usage from character estimates; unknown is null."""
+    from folith import task_usage  # noqa: PLC0415
+
+    ledger = ledger if isinstance(ledger, dict) else {}
+    view = task_usage.usage_view(ledger)
+    calls = int(view.get("calls") or 0)
+    exact_calls = int(view.get("exact_calls") or 0)
+    estimated_calls = max(0, calls - exact_calls)
+
+    def _int(value: Any) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    reported_prompt = (_int(ledger.get("prompt_tokens"))
+                       - _int(ledger.get("estimated_prompt_tokens"))
+                       if exact_calls > 0 else None)
+    reported_completion = (_int(ledger.get("completion_tokens"))
+                           - _int(ledger.get("estimated_completion_tokens"))
+                           if exact_calls > 0 else None)
+    reported_total = (_int(ledger.get("total_tokens"))
+                      - _int(ledger.get("estimated_total_tokens"))
+                      if exact_calls > 0 else None)
+    cached_reported = _int(ledger.get("cached_token_calls")) > 0
+    reasoning_reported = _int(ledger.get("reasoning_token_calls")) > 0
+    reported = {
+        "calls": exact_calls,
+        "prompt_tokens": reported_prompt,
+        "completion_tokens": reported_completion,
+        "total_tokens": reported_total,
+        "cached_tokens": _int(ledger.get("cached_tokens")) if cached_reported else None,
+        "reasoning_tokens": _int(ledger.get("reasoning_tokens")) if reasoning_reported else None,
+    }
+    if estimated_calls > 0:
+        # Legacy ledgers written before #878 did not carry the per-kind
+        # estimated breakdown; when no provider-reported call exists the whole
+        # recorded total is a character estimate (never reported usage).
+        if exact_calls == 0:
+            estimated_prompt = (ledger.get("estimated_prompt_tokens")
+                                if ledger.get("estimated_prompt_tokens") is not None
+                                else ledger.get("prompt_tokens"))
+            estimated_completion = (ledger.get("estimated_completion_tokens")
+                                    if ledger.get("estimated_completion_tokens") is not None
+                                    else ledger.get("completion_tokens"))
+            estimated_total = (ledger.get("estimated_total_tokens")
+                               if ledger.get("estimated_total_tokens") is not None
+                               else ledger.get("total_tokens"))
+        else:
+            estimated_prompt = ledger.get("estimated_prompt_tokens")
+            estimated_completion = ledger.get("estimated_completion_tokens")
+            estimated_total = ledger.get("estimated_total_tokens")
+        estimated = {
+            "calls": estimated_calls,
+            "prompt_tokens": _int(estimated_prompt),
+            "completion_tokens": _int(estimated_completion),
+            "total_tokens": _int(estimated_total),
+        }
+    else:
+        estimated = {
+            "calls": 0,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+        }
+    return {
+        "available": bool(view.get("available")),
+        "calls": calls,
+        "failures": int(view.get("failures") or 0),
+        "latency_seconds": float(view.get("seconds") or 0.0),
+        "reported": reported,
+        "estimated": estimated,
+        "roles": list(view.get("roles") or []),
+        "models": list(view.get("models") or []),
+    }
+
+
+def _runtime_payload(view) -> Dict[str, Any]:
+    return {
+        "status": view.status,
+        "status_label": view.status_label,
+        "stage": view.stage,
+        "progress_done": view.progress_done,
+        "progress_total": view.progress_total,
+        "message": view.message,
+        "detail": view.detail,
+        "available_actions": list(view.available_actions),
+        "primary_action": view.primary_action,
+        "error": view.error,
+        "retryable": bool(view.retryable),
+        "updated_at": view.updated_at,
+    }
+
+
+def _degraded_runtime_payload() -> Dict[str, Any]:
+    """Runtime shape for a job whose state is unreadable or missing.
+
+    All runtime facts are explicitly unknown rather than derived from the
+    summary or reported as a successful state.
+    """
+    return {
+        "status": "",
+        "status_label": "",
+        "stage": "",
+        "progress_done": None,
+        "progress_total": None,
+        "message": "",
+        "detail": "",
+        "available_actions": [],
+        "primary_action": None,
+        "error": "",
+        "retryable": False,
+        "updated_at": None,
+    }
+
+
+def _secrets_for(state: Mapping[str, Any], profile: Mapping[str, Any]) -> set[str]:
+    return _collect_secret_values(profile, _raw_provider_config(), state or {})
+
+
+def list_jobs_view(
+    data_dir: Path,
+    *,
+    status: Optional[str] = None,
+    project: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """All canonical job rows, optionally filtered, as plain serializable dicts."""
+    resolved = pin_data_dir(data_dir)
+    rows = list_jobs(output_dir=resolved)
+    if status is not None:
+        wanted = str(status)
+        rows = [row for row in rows if row.status == wanted]
+    if project is not None:
+        wanted = str(project)
+        rows = [row for row in rows if str(row.project_id or "") == wanted]
+    secrets = _collect_secret_values(_raw_provider_config())
+    return _scrub([_summary_payload(row) for row in rows], secrets)
+
+
+def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Compact job status: runtime view, delivery pre-check and usage."""
+    resolved = pin_data_dir(data_dir)
+    job_id = str(job_id or "").strip()
+    summary = get_job(job_id, output_dir=resolved)
+    if summary is None:
+        raise JobNotFoundError(f"任务 {job_id} 不存在。")
+    state = _load_state(job_id, resolved)
+    if state is None:
+        payload = {
+            "job_id": job_id,
+            "status": summary.status,
+            "status_label": summary.status_label,
+            "stage": summary.stage,
+            "progress": _progress_view(None, None),
+            "active": bool(summary.active),
+            "blocking_count": 0,
+            "can_deliver": False,
+            "next_action": f"gui:{job_id}/workbench",
+            "error": summary.error,
+            "usage": _usage_payload({}),
+            "runtime": _degraded_runtime_payload(),
+            "summary": _summary_payload(summary),
+        }
+        return _scrub(payload, _secrets_for({}, _provider_profile()))
+    runtime = get_job_runtime(job_id, state)
+    delivery = _delivery_facts(job_id, state)
+    progress = _progress_view(runtime.progress_done, runtime.progress_total)
+    payload = {
+        "job_id": job_id,
+        "status": runtime.status,
+        "status_label": runtime.status_label or summary.status_label,
+        "stage": runtime.stage or summary.stage,
+        "progress": progress,
+        "active": bool(runtime.active),
+        "blocking_count": delivery["blocking_count"],
+        "can_deliver": delivery["can_deliver"],
+        "next_action": _next_action(job_id, runtime.status, delivery["delivery"]),
+        "error": runtime.error or summary.error,
+        "usage": _usage_payload(state.get("llm_usage")),
+        "runtime": _runtime_payload(runtime),
+        "summary": _summary_payload(summary),
+    }
+    return _scrub(payload, _secrets_for(state, _provider_profile()))
+
+
+def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Full read-only view: summary, runtime, blockers, actions and settings."""
+    resolved = pin_data_dir(data_dir)
+    job_id = str(job_id or "").strip()
+    summary = get_job(job_id, output_dir=resolved)
+    if summary is None:
+        raise JobNotFoundError(f"任务 {job_id} 不存在。")
+    state = _load_state(job_id, resolved)
+    if state is None:
+        payload = {
+            "job_id": job_id,
+            "status": summary.status,
+            "status_label": summary.status_label,
+            "stage": summary.stage,
+            "progress": _progress_view(None, None),
+            "active": bool(summary.active),
+            "blocking_count": 0,
+            "can_deliver": False,
+            "next_action": f"gui:{job_id}/workbench",
+            "summary": _summary_payload(summary),
+            "runtime": _degraded_runtime_payload(),
+            "blockers": [],
+            "delivery": {
+                "status_label": summary.status_label,
+                "delivery_status": "draft",
+                "blocking_count": 0,
+                "can_deliver": False,
+                "validation_status": "",
+                "review_required": False,
+                "review_gate_required": False,
+                "review_gate_ready": False,
+                "issues": [],
+                "snapshot": {"latest_version": None, "current": False,
+                             "diverged": False, "integrity": False},
+            },
+            "available_actions": list(summary.available_actions),
+            "effective_settings": _effective_settings({}),
+            "usage": _usage_payload({}),
+            "error": summary.error,
+        }
+        return _scrub(payload, _secrets_for({}, _provider_profile()))
+    runtime = get_job_runtime(job_id, state)
+    delivery = _delivery_facts(job_id, state)
+    delivery_payload = dict(delivery["delivery"])
+    delivery_payload["status_label"] = summary.status_label
+    payload = {
+        "job_id": job_id,
+        "status": runtime.status,
+        "status_label": runtime.status_label or summary.status_label,
+        "stage": runtime.stage or summary.stage,
+        "progress": _progress_view(runtime.progress_done, runtime.progress_total),
+        "active": bool(runtime.active),
+        "blocking_count": delivery["blocking_count"],
+        "can_deliver": delivery["can_deliver"],
+        "next_action": _next_action(job_id, runtime.status, delivery_payload),
+        "summary": _summary_payload(summary),
+        "runtime": _runtime_payload(runtime),
+        "blockers": delivery["blockers"],
+        "delivery": delivery_payload,
+        "available_actions": list(runtime.available_actions),
+        "effective_settings": _effective_settings(state),
+        "usage": _usage_payload(state.get("llm_usage")),
+        "error": runtime.error or summary.error,
+    }
+    return _scrub(payload, _secrets_for(state, _provider_profile()))
+
+
+def job_usage_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Usage separated into provider-reported and estimated numbers."""
+    resolved = pin_data_dir(data_dir)
+    job_id = str(job_id or "").strip()
+    summary = get_job(job_id, output_dir=resolved)
+    if summary is None:
+        raise JobNotFoundError(f"任务 {job_id} 不存在。")
+    state = _load_state(job_id, resolved)
+    ledger = state.get("llm_usage") if isinstance(state, Mapping) else {}
+    payload = {"job_id": job_id, **_usage_payload(ledger)}
+    return _scrub(payload, _secrets_for(state or {}, _provider_profile()))

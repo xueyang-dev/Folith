@@ -35,6 +35,7 @@ from . import adapter
 from . import components
 from . import i18n
 from . import platform_ui
+from folith import review_queues
 from . import theme as theme_module
 from . import icons
 from . import pdf_panel as pdf_panel_module
@@ -398,6 +399,8 @@ class ReviewPanel(QWidget):
         self._auto_by_key: dict[str, dict] = {}
         self._group_summaries: dict[str, dict] = {}
         self._expanded = dict(GROUP_EXPANDED_BY_DEFAULT)
+        # #524/B1: which filter chip is active ("" = cleared: every group open).
+        self._filter_key = "must"
         self._initialised = False
         self._group_buttons: dict[str, QPushButton] = {}
         self._busy = False
@@ -521,7 +524,6 @@ class ReviewPanel(QWidget):
         # 该组展开、其余收起（仍是同一个 self.list，行为与既有键盘导航一致）。
         self.queue_heading = style_module.SectionLabel(i18n.tr('审校队列'))
         self._filter_chips: dict[str, QPushButton] = {}
-        # 长语言下分组标签很长：用可换行的 FlowRow，窄列里折行而不是互相挤压。
         self.queue_area = QFrame()
         self.queue_area.setObjectName("qaQueue")
         queue_layout = QVBoxLayout(self.queue_area)
@@ -534,17 +536,48 @@ class ReviewPanel(QWidget):
         queue_header_layout.setContentsMargins(8, 10, 8, 10)
         queue_header_layout.addWidget(self.queue_heading)
         queue_layout.addWidget(queue_header)
-        chip_row = components.FlowRow(spacing=6, fill=False)
-        queue_layout.addLayout(chip_row)
+        # #524: one row, inline counts, elided rather than wrapped.  A FlowRow
+        # here made four long translations stack into two rows and pushed the
+        # queue list down; FilterChipButton keeps every group visible on one line.
+        chip_row = QHBoxLayout()
         chip_row.setContentsMargins(0, 0, 0, 0)
+        chip_row.setSpacing(4)
+        queue_layout.addLayout(chip_row)
         for key in GROUP_ORDER:
-            chip = QPushButton("")
-            chip.setProperty("qaFilter", True)
-            chip.setCheckable(True)
+            chip = components.FilterChipButton()
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding,
+                               QSizePolicy.Policy.Fixed)
             chip.clicked.connect(
-                lambda _checked=False, name=key: self._focus_group(name))
-            chip_row.addWidget(chip)
+                lambda checked=False, name=key: self._filter_clicked(name, checked))
+            chip_row.addWidget(chip, 1)
             self._filter_chips[key] = chip
+        self._queue_filter = "all"
+        self.queue_filter = components.FilterChips([
+            ("all", i18n.tr("全部")),
+            (review_queues.MUST_REVIEW, i18n.tr("必审")),
+            (review_queues.SPOT_CHECK, i18n.tr("抽查")),
+            (review_queues.LOW_RISK, i18n.tr("低风险")),
+        ])
+        self.queue_filter.changed.connect(self._queue_filter_changed)
+        self.queue_filter.setAccessibleName(i18n.tr('审校队列筛选'))
+        self._queue_shortcuts: dict[str, QShortcut] = {}
+        for action, label in platform_ui.REVIEW_QUEUE_ACTIONS:
+            key = action.removeprefix("review_queue_")
+            key = "all" if key == "all" else (
+                review_queues.MUST_REVIEW if key == "must" else
+                review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
+            chip_button = self.queue_filter.button(key)
+            hint = platform_ui.shortcut_text(action)
+            if chip_button is not None:
+                chip_button.setAccessibleName(i18n.tr(label))
+                chip_button.setAccessibleDescription(
+                    i18n.tr('切换到{v0}队列', v0=i18n.tr(label)))
+                chip_button.setToolTip(
+                    i18n.tr('{v0}（{v1}）', v0=i18n.tr(label), v1=hint))
+            shortcut = QShortcut(platform_ui.shortcut(action), self)
+            shortcut.activated.connect(lambda k=key: self._select_queue(k))
+            self._queue_shortcuts[key] = shortcut
+        queue_layout.addWidget(self.queue_filter)
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
@@ -1018,7 +1051,10 @@ class ReviewPanel(QWidget):
                 self._expanded["suggested"] = True
             else:
                 self._expanded["reference"] = True
+        active = [key for key in GROUP_ORDER if self._expanded.get(key)]
+        self._filter_key = active[0] if len(active) == 1 else ""
         self._rebuild_list()
+        self._sync_review_queues()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
 
@@ -1119,6 +1155,25 @@ class ReviewPanel(QWidget):
                 separator.setVisible(visible)
         cell.setVisible(visible)
 
+    def _sync_review_queues(self) -> None:
+        routes = self._view.get("review_queues") or {}
+        counts = routes.get("counts") or {}
+        for key, label in (("all", "全部"), (review_queues.MUST_REVIEW, "必审"),
+                           (review_queues.SPOT_CHECK, "抽查"),
+                           (review_queues.LOW_RISK, "低风险")):
+            button = self.queue_filter.button(key)
+            if button is not None:
+                button.setText(f"{i18n.tr(label)} {int(counts.get(key) or 0)}")
+
+    def _queue_filter_changed(self, key: str) -> None:
+        self._queue_filter = key or "all"
+        self._rebuild_list()
+
+    def _select_queue(self, key: str) -> None:
+        button = self.queue_filter.button(key)
+        if button is not None:
+            button.click()
+
     def _group_of(self, item: dict) -> str:
         group = str(item.get("list_group") or "")
         if group in GROUP_ORDER:
@@ -1140,13 +1195,19 @@ class ReviewPanel(QWidget):
 
     def _rebuild_list(self) -> None:
         wanted = self._selected_id
+        queue_filter = getattr(self, "_queue_filter", "all")
+        items = [item for item in self._items
+                 if queue_filter == "all"
+                 or item.get("review_queue") == queue_filter]
+        handled = [] if queue_filter != "all" else self._handled
+        audit = [] if queue_filter != "all" else self._auto
         buckets: dict[str, list[dict]] = {key: [] for key in GROUP_ORDER}
-        for item in self._items:
+        for item in items:
             buckets[self._group_of(item)].append(item)
-        for item in self._handled:
+        for item in handled:
             buckets["reference"].append(item)
         # #289: 审计组保持投影给出的顺序（按记录创建时间），不再按优先级重排。
-        buckets["auto"] = list(self._auto)
+        buckets["auto"] = list(audit)
         for key, rows in buckets.items():
             if key != "auto":
                 buckets[key] = self._sorted(rows)
@@ -1184,9 +1245,11 @@ class ReviewPanel(QWidget):
             self._reset_explanation()
         self._selected_id = new_selected
         self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and self._auto))
+            self._expanded["auto"] and audit))
         self.empty_label.setText(
-            i18n.tr('展开分组查看其中的项目。')
+            i18n.tr('这一队没有项目。')
+            if queue_filter != "all"
+            else i18n.tr('展开分组查看其中的项目。')
             if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
@@ -1386,6 +1449,8 @@ class ReviewPanel(QWidget):
 
     def _toggle_group(self, key: str) -> None:
         self._expanded[key] = not self._expanded[key]
+        active = [name for name in GROUP_ORDER if self._expanded.get(name)]
+        self._filter_key = active[0] if len(active) == 1 else ""
         self._rebuild_list()
 
     def _current_changed(self, current, _previous) -> None:
@@ -1548,20 +1613,37 @@ class ReviewPanel(QWidget):
 
     def _focus_group(self, key: str) -> None:
         """点分组筛选片：只展开该组（其余收起），即按组过滤队列。"""
+        self._filter_key = key
         self._expanded = {name: name == key for name in GROUP_ORDER}
         self._rebuild_list()
 
+    def _filter_clicked(self, key: str, checked: bool) -> None:
+        """Filter chip click: selecting a group filters; clicking it again clears."""
+        if checked:
+            self._focus_group(key)
+        else:
+            self._clear_filter()
+
+    def _clear_filter(self) -> None:
+        """清除分组筛选：展开全部分组、复位 checked、队列回到全部 (#524/B1)."""
+        self._filter_key = ""
+        self._expanded = {name: True for name in GROUP_ORDER}
+        self._rebuild_list()
+
     def _sync_filter_chips(self, counts: dict) -> None:
-        labels = {"must": GROUP_LABELS["must"],
-                  "suggested": GROUP_LABELS["suggested"],
-                  "auto": GROUP_LABELS["auto"],
-                  "reference": GROUP_LABELS["reference"]}
         for key, chip in self._filter_chips.items():
-            chip.setText(i18n.tr(labels[key]))
+            chip.set_data(i18n.tr(GROUP_LABELS[key]), int(counts.get(key) or 0))
             # 分诊关闭时没有「自动处理」这种能力：不显示这一片，避免出现一个
             # 会误导的 0。其余分组始终显示。
             chip.setVisible(not (key == "auto" and not self._triage_on))
-            chip.setChecked(bool(self._expanded.get(key)))
+            active = self._filter_key == key
+            chip.setChecked(active)
+            if active:
+                hint = i18n.tr("再次点击清除筛选，显示全部分组")
+                chip.setToolTip(f"{chip.text()} · {hint}")
+                chip.setAccessibleDescription(hint)
+            else:
+                chip.setAccessibleDescription("")
 
     def _reset_explanation(self) -> None:
         """Forget the current explanation and invalidate anything in flight."""

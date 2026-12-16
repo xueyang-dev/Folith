@@ -164,6 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     """
     exit_code = 0
     try:
+        from folith.cli import is_cli_invocation, main as cli_main
+
+        if is_cli_invocation(argv):
+            exit_code = int(cli_main(argv))
+            return exit_code
         result = _main(argv)
         exit_code = result if isinstance(result, int) else 0
         return result
@@ -380,8 +385,10 @@ def _main(argv: list[str] | None = None) -> int:
                     and os.environ.get("FOLITH_EXIT_FORCE_PROMPT") != "0":
                 from . import prompts
 
+                from PySide6.QtWidgets import QWidget
+
                 prompts.NoticeDialog.notify(
-                    None, i18n.tr('Folith 已在运行'),
+                    QWidget(), i18n.tr('Folith 已在运行'),
                     i18n.tr('Folith 已经在这个用户下运行。\n\n重复启动不会重复执行任务；请切换到已经打开的窗口。'),
                     tone="info")
             return 3

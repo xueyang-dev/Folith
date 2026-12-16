@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from .workflow_errors import raise_if_fatal
 
 
@@ -78,22 +78,62 @@ def _inherited_job_id() -> Optional[str]:
         return None
 
 
+#: ``core._LLM_CTX`` fields a pool worker must inherit from the pipeline thread.
+#: They are thread-local, so a plain ``ThreadPoolExecutor`` lane starts without
+#: them; ``core.call_llm`` then resolves the reasoning level / thinking switch
+#: from the lane's empty context and sends ``service_default`` (#879).
+_INHERITED_LLM_ATTRS = ("base_url", "reasoning_effort", "reasoning_modes")
+_UNSET_LLM_CONTEXT = object()
+
+
+def _inherited_llm_context() -> Dict[str, Any]:
+    """Capture the pipeline thread's LLM settings *before* submitting to a pool.
+
+    Pool threads do not inherit thread-locals.  Capturing here (the caller is
+    still on the pipeline thread) and re-applying in :func:`_worker_job_context`
+    keeps parallel understanding calls on the same reasoning level / thinking
+    switch as the serial path, including an explicit "service default" (the
+    captured value is ``None``, not a missing key).
+    """
+    context: Dict[str, Any] = {"job_id": _inherited_job_id()}
+    try:
+        import core
+        for name in _INHERITED_LLM_ATTRS:
+            value = getattr(core._LLM_CTX, name, _UNSET_LLM_CONTEXT)
+            if value is not _UNSET_LLM_CONTEXT:
+                context[name] = value
+    except Exception:  # pragma: no cover - direct library/test use
+        pass
+    return context
+
+
 @contextmanager
-def _worker_job_context(job_id: Optional[str]):
-    if not job_id:
+def _worker_job_context(settings: Optional[Dict[str, Any]]):
+    """Apply the pipeline thread's job + LLM context on a pool worker thread."""
+    if not settings:
         yield
         return
     try:
         import core
-        previous = getattr(core._RUNTIME_CTX, "job_id", None)
-        core._RUNTIME_CTX.job_id = job_id
     except Exception:  # pragma: no cover - defensive
         yield
         return
+    job_id = settings.get("job_id")
+    previous_job = getattr(core._RUNTIME_CTX, "job_id", None)
+    previous_llm = {name: getattr(core._LLM_CTX, name, None)
+                    for name in _INHERITED_LLM_ATTRS}
+    if job_id:
+        core._RUNTIME_CTX.job_id = job_id
+    for name in _INHERITED_LLM_ATTRS:
+        if name in settings:
+            setattr(core._LLM_CTX, name, settings[name])
     try:
         yield
     finally:
-        core._RUNTIME_CTX.job_id = previous
+        if job_id:
+            core._RUNTIME_CTX.job_id = previous_job
+        for name, value in previous_llm.items():
+            setattr(core._LLM_CTX, name, value)
 
 
 def _cancel_check() -> Optional[Callable[[], bool]]:
@@ -404,7 +444,7 @@ def generate_section_digests(
         call_llm = core.call_llm
     system_prompt = _digest_system_prompt()
 
-    job_id = _inherited_job_id()
+    llm_context = _inherited_llm_context()
 
     def work(unit: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
         user_prompt = (
@@ -412,7 +452,7 @@ def generate_section_digests(
             f"语义单元：{unit['unit_id']}（段落 {unit['start_segment']}-"
             f"{unit['end_segment']}）\n原文：\n{unit['source']}"
         )
-        with _worker_job_context(job_id):
+        with _worker_job_context(llm_context):
             try:
                 # 用途标注（#167）：摘要跑在各自的池线程上，必须在 worker 内设置，
                 # 线程本地的用途才会覆盖到这里的模型调用。
@@ -571,7 +611,7 @@ def _reduce_synopsis(
     the understanding stage into a hot infinite loop.
     """
     chunk_limit = min(MAX_SYNOPSIS_CHARS, max(1000, int(max_chars or 12000)))
-    job_id = _inherited_job_id()
+    llm_context = _inherited_llm_context()
     current = list(items)
     layers = 0
     previous_chunks: Optional[int] = None
@@ -593,7 +633,7 @@ def _reduce_synopsis(
         previous_chunks = len(chunks)
         reduced = _reduce_synopsis_chunks(
             chunks, provider, api_key, model, target_lang, call_llm,
-            max_workers, job_id)
+            max_workers, llm_context)
         if len(reduced) == 1:
             return reduced[0]
         current = [_synopsis_text(item, index)
@@ -609,7 +649,7 @@ def _reduce_synopsis_chunks(
     target_lang: str,
     call_llm: Callable,
     max_workers: Optional[int],
-    job_id: Optional[str],
+    llm_context: Optional[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """One map level: call every chunk, return normalized results in order.
 
@@ -628,7 +668,7 @@ def _reduce_synopsis_chunks(
     def work(index: int, chunk: str) -> None:
         if abort.is_set():
             return
-        with _worker_job_context(job_id):
+        with _worker_job_context(llm_context):
             try:
                 raw = _parse_object(_call(
                     call_llm, provider, api_key, model, _synopsis_system_prompt(),
@@ -1173,6 +1213,12 @@ def compile_context_packet(
     entity_hints: Optional[Sequence[Dict[str, Any]]] = None,
     context_budget_chars: int = DEFAULT_CONTEXT_BUDGET_CHARS,
     instruction: str = "",
+    glossary_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+    tm: Optional[Mapping[str, Any]] = None,
+    tm_index: Any = None,
+    tm_segment_indexes: Optional[Sequence[int]] = None,
+    target_lang: str = "",
+    pipeline_config: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compile a stable-order packet for generation/review prompts.
 
@@ -1234,6 +1280,17 @@ def compile_context_packet(
             0, raw_previous_source_count - len(previous_source)
         ) + max(0, raw_next_source_count - len(next_source)),
     }
+    if tm:
+        from . import tm_prompt as _tm_prompt
+        references = _tm_prompt.references_for_batch(
+            current, tm, target_lang,
+            index=tm_index,
+            segment_indexes=tm_segment_indexes,
+            glossary_entries=glossary_entries or (),
+            pipeline_config=pipeline_config,
+        )
+        if references:
+            packet["tm_reference_context"] = references
     # Only present when there is one: the packet's key set is a compatibility
     # surface (`folith.dynamic_context` must stay shape-compatible), and a batch
     # translation never carries a per-run instruction.
@@ -1241,6 +1298,13 @@ def compile_context_packet(
     if cleaned_instruction:
         packet["instruction"] = cleaned_instruction
     return packet
+
+
+def build_tm_prompt_index(tm: Mapping[str, Any], target_lang: str,
+                          pipeline_config: Optional[Mapping[str, Any]] = None) -> Any:
+    """Build the fuzzy-TM candidate index once per run for #677."""
+    from . import tm_prompt as _tm_prompt
+    return _tm_prompt.build_index(tm, target_lang, pipeline_config)
 
 
 def _compact_profile(profile: Dict[str, Any]) -> str:
@@ -1278,6 +1342,7 @@ PROMPT_COST_CATEGORIES = {
     "【全文翻译提示】": "document_context",
     "【当前语义单元摘要】": "document_context",
     "【当前单元翻译提示】": "document_context",
+    "【模糊翻译记忆参考（仅参考，不可照抄；按当前原文调整）】": "tm_context",
     "【当前单元叙事线索】": "document_context",
     "【文体与翻译规则】": "style",
     "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
@@ -1466,6 +1531,15 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     # these keys are absent (every `fixed` packet) the rendered output is
     # byte-identical to the pre-dynamic renderer.
     dynamic_sections = []
+    tm_reference_items = packet.get("tm_reference_context") or []
+    if tm_reference_items:
+        dynamic_sections.append((
+            "【模糊翻译记忆参考（仅参考，不可照抄；按当前原文调整）】",
+            "\n".join(
+                f"- 段 {item.get('segment_index', '?')}（相似度 {int(item.get('score') or 0)}%）"
+                f"原文：{item.get('source', '')}"
+                f"\n  参考译文：{item.get('target', '')}"
+                for item in tm_reference_items if isinstance(item, dict))))
     tm_items = packet.get("tm_context") or []
     if tm_items:
         dynamic_sections.append((

@@ -83,6 +83,47 @@ def replace_file(source: Path, destination: Path) -> None:
             time.sleep(min(delay, remaining))
 
 
+def unlink_file(path: Path) -> None:
+    """Delete a file with the same Windows retry contract as ``replace_file``.
+
+    Missing files count as success.  On POSIX the single delete is tried
+    directly; on Windows a briefly-held handle (5/32/33) is retried with the
+    replacement delays and exhaustion re-raises the last error.
+    """
+    target = Path(path)
+    if not _WINDOWS:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        else:
+            _forget_file(target)
+        return
+    deadline = time.monotonic() + _RETRY_BUDGET_SECONDS
+    failures = 0
+    while True:
+        try:
+            target.unlink()
+            _forget_file(target)
+            return
+        except FileNotFoundError:
+            _forget_file(target)
+            return
+        except OSError as error:
+            code = getattr(error, "winerror", None)
+            if code in (2, 3):
+                _forget_file(target)
+                return
+            if code not in _RETRYABLE_WINERRORS:
+                raise
+            failures += 1
+            remaining = deadline - time.monotonic()
+            if failures >= _MAX_ATTEMPTS or remaining <= 0:
+                raise
+            delay = _RETRY_DELAYS[min(failures - 1, len(_RETRY_DELAYS) - 1)]
+            time.sleep(min(delay, remaining))
+
+
 @contextmanager
 def _shared_reader(path, mode: str, encoding=None):
     """Open a file for reading so a concurrent ``ReplaceFileW`` can proceed.
@@ -130,6 +171,10 @@ def _remember_file(path) -> None:
     if len(_read_seen) >= _READ_SEEN_LIMIT:
         _read_seen.clear()
     _read_seen.add(os.path.normcase(os.path.abspath(path)))
+
+
+def _forget_file(path) -> None:
+    _read_seen.discard(os.path.normcase(os.path.abspath(path)))
 
 
 def _retry_windows_read(path, operation):

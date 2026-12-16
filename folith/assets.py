@@ -21,6 +21,7 @@ from defusedxml.ElementTree import fromstring as safe_xml_fromstring
 
 from . import delivery as _delivery
 from . import model_roles
+from . import review_queues
 from . import models
 from . import translation_target
 from .textual import language_tag
@@ -253,6 +254,33 @@ def validate_jsonl(text: str, expected_lines: Optional[int] = None) -> List[str]
 
 # ---------------- delivery_manifest.json ----------------
 
+def _original_layout_manifest(summary, skipped_assets) -> Optional[Dict[str, Any]]:
+    """Delivery-facing status of the original-layout PDF (#884).
+
+    ``original_layout`` is ``None`` when the format was not requested.  A
+    skipped render reports ``status=skipped``; a successful render carries the
+    renderer's placed/unresolved counts so the manifest states how complete the
+    in-place translation really is.
+    """
+    if isinstance(summary, dict):
+        return {
+            "status": str(summary.get("status") or ""),
+            "deliverable": bool(summary.get("deliverable")),
+            "placed": int(summary.get("placed") or 0),
+            "slots": int(summary.get("slots") or 0),
+            "unresolved_items": int(summary.get("unresolved_items") or 0),
+            "unfinished": int(summary.get("unfinished") or 0),
+            "reason": str(summary.get("reason") or ""),
+        }
+    reason = (skipped_assets or {}).get("original_layout.pdf")
+    if not reason:
+        return None
+    return {
+        "status": "skipped", "deliverable": False, "placed": 0, "slots": 0,
+        "unresolved_items": 0, "unfinished": 0, "reason": str(reason),
+    }
+
+
 def _known_omissions(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Readable source content the import scope already reported as left out.
 
@@ -290,6 +318,7 @@ def build_delivery_manifest(
     reviewer_config: Optional[Dict[str, Any]] = None,
     skipped_assets: Optional[Dict[str, str]] = None,
     renderer_notes: Optional[List[str]] = None,
+    original_layout: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """生成交付清单（统计与任务状态一致）。"""
     from .translation_evidence import translation_review_readiness
@@ -297,6 +326,7 @@ def build_delivery_manifest(
 
     counts = _delivery.unresolved_counts(state)
     readiness = translation_review_readiness(state)
+    review_routes = review_queues.summary(state, readiness, job_id=job_id)
     delivery_review = _delivery.delivery_review_required(state)
     delivery_status = state.get("delivery_status") or "draft"
     if delivery_review["required"] and delivery_status in ("approved", "final"):
@@ -313,7 +343,7 @@ def build_delivery_manifest(
         reviewer_config or state.get("reviewer_config") or {
             "provider": provider, "model": model,
         })
-    return {
+    manifest = {
         "source_filename": source_filename or state.get("filename", ""),
         "source_hash": _source_hash(state),
         # Completeness is part of the delivery contract: known readable
@@ -352,6 +382,7 @@ def build_delivery_manifest(
             "skipped": int(readiness.get("skipped_count") or 0),
             "skipped_reasons": dict(readiness.get("skipped_reason_counts") or {}),
         },
+        "review_queues": dict(review_routes["counts"]),
         "unresolved_findings": [
             {
                 "finding_id": _delivery.finding_id(f),
@@ -386,9 +417,16 @@ def build_delivery_manifest(
         # A generated artifact whose quality the user should know about (e.g.
         # the original-layout PDF ran out of glyphs for the target script)
         # surfaces here in plain language, not only deep in its own report.
-        "renderer_notes": [str(note) for note in (renderer_notes or [])],
+        "renderer_notes": [
+            dict(note) if isinstance(note, dict) else str(note)
+            for note in (renderer_notes or [])
+        ],
         "created_at": _now_iso(),
     }
+    original = _original_layout_manifest(original_layout, skipped_assets)
+    if original is not None:
+        manifest["original_layout"] = original
+    return manifest
 
 
 def validate_manifest(manifest: Dict[str, Any], state: Dict[str, Any]) -> List[str]:

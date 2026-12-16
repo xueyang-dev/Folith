@@ -15,7 +15,17 @@ from folith import translation_evidence as _translation_evidence
 from folith.engine.locks import _serialized_job_mutation, job_state_mutation_lock
 from folith.engine.source_quality import _source_quality_dispositions
 from folith.engine._link import core as _c
-from folith.storage.atomic_file import replace_file
+from folith.storage.atomic_file import read_shared_text, replace_file, unlink_file
+
+
+def _clear_entity_exceptions_after_edit(state, indexes, actor):
+    """Entity exceptions are positional; a text/structure edit invalidates them."""
+    from folith import entity_exceptions
+    entity_exceptions.clear_segments(state, indexes)
+    # Even when there was no stored exception, an edit can reopen a resolved
+    # card (the live queue is the authority); always refresh.
+    from folith.engine.glossary_ops import refresh_entity_consistency
+    refresh_entity_consistency(state, actor=actor)
 
 
 def _reconcile_translation_failures(state):
@@ -56,10 +66,10 @@ def load_translation_drafts(job_id):
     它的读取失败绝不能让工作台打不开。
     """
     path = translation_drafts_path(job_id)
-    if not path.is_file():
-        return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not path.is_file():
+            return {}
+        raw = json.loads(read_shared_text(path))
     except Exception:  # noqa: BLE001 - 草稿损坏按"没有草稿"处理
         return {}
     if not isinstance(raw, dict):
@@ -101,7 +111,7 @@ def save_translation_drafts(job_id, drafts):
                                   or datetime.now(timezone.utc).isoformat()),
             })
         if not items:
-            path.unlink(missing_ok=True)
+            unlink_file(path)
             return
         items.sort(key=lambda item: item["segment_id"])
         payload = {
@@ -121,7 +131,7 @@ def save_translation_drafts(job_id, drafts):
 def clear_translation_drafts(job_id):
     """丢弃本任务全部未保存草稿（文件层面）。"""
     with job_state_mutation_lock(job_id):
-        translation_drafts_path(job_id).unlink(missing_ok=True)
+        unlink_file(translation_drafts_path(job_id))
 
 
 def _recount_reviewed_segments(state):
@@ -2398,6 +2408,8 @@ def mutate_translation_segments(
     })
     state["segment_structure_history"] = history[-50:]
 
+    _clear_entity_exceptions_after_edit(
+        state, ({index} if operation == "source_edit" else None), actor)
     # 结构操作会成片清掉 `reviewed`（或把它留给恢复的那一段），计数必须跟着重算，
     # 否则报告模板里的 "已审校段落" 与段落本身脱节。
     _recount_reviewed_segments(state)
@@ -2554,6 +2566,7 @@ def undo_translation_segment_structure(job_id, *, actor="user"):
     undo_log.append({**record, "undone_at": _finalization.now_iso(),
                      "undone_by": actor})
     state["segment_structure_undo_log"] = undo_log[-20:]
+    _clear_entity_exceptions_after_edit(state, None, actor)
     # 恢复的段落失去了 `reviewed`，计数必须跟着降下来。
     _recount_reviewed_segments(state)
 
@@ -2614,6 +2627,7 @@ def restore_translation_edit(job_id, index, actor="user"):
             pair[key] = value
         else:
             pair.pop(key, None)
+    _clear_entity_exceptions_after_edit(state, {index}, actor)
     _c._recount_reviewed_segments(state)
 
     _c._mark_translation_truth_changed(

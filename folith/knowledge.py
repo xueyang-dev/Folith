@@ -252,6 +252,21 @@ def _existing_entry(source: str, glossary: Sequence[Dict[str, Any]]) -> Optional
     return None
 
 
+def _observation_behavior(source: str, glossary: Sequence[Dict[str, Any]]) -> str:
+    key = str(source or "").strip().casefold()
+    for entry in glossary or []:
+        if not isinstance(entry, dict) or entry.get("behavior") != "preserve":
+            continue
+        forms = [entry.get("source")]
+        for field in ("source_aliases", "aliases"):
+            value = entry.get(field)
+            if isinstance(value, (list, tuple)):
+                forms.extend(value)
+        if any(str(form or "").strip().casefold() == key for form in forms):
+            return "preserve"
+    return "translate"
+
+
 def _candidate_key(candidate: Dict[str, Any]) -> str:
     return str(candidate.get("source") or "").casefold()
 
@@ -403,6 +418,7 @@ def merge_extraction(
                 "kind": kind,
                 "segment_id": segment_id,
                 "provenance": observation_provenance,
+                "behavior": _observation_behavior(source, glossary),
                 "scope": "document",
                 "confidence": 0.7 if observation_provenance == "reviewed" else 0.35,
             })

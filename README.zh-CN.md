@@ -10,9 +10,9 @@
 
 理解全文、带着上下文翻译、由人掌控审校，可靠交付。
 
-[**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
+[**官方网站 (folith.de)**](https://folith.de/zh/) · [**下载 Folith**](https://github.com/xueyang-dev/Folith/releases/latest) · [快速上手](#-快速上手) · [观看演示](https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8)
 
-[![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+[![官方网站](https://img.shields.io/badge/Website-folith.de-0052fe)](https://folith.de/zh/) [![最新版本](https://img.shields.io/github/v/release/xueyang-dev/Folith?label=Release&color=0052fe)](https://github.com/xueyang-dev/Folith/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-lightgrey) ![macOS 15.8.2+ Apple Silicon](https://img.shields.io/badge/macOS-15.8.2%2B%20Apple%20Silicon-lightgrey) <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
 
 <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a>
 
@@ -46,7 +46,7 @@ https://github.com/user-attachments/assets/28519895-b8d0-415a-86f9-6a85635901a8
 
 ## 🚀 安装
 
-所有桌面安装包都在 [最新 Release](https://github.com/xueyang-dev/Folith/releases/latest) 页面，文件名里的 `<版本>` 是当时的版本号。同一页提供 `SHA256SUMS.txt`，可以用来校验下载的文件；这只能确认文件完整、没被替换，不等同于签名。
+所有桌面安装包都可以从 [Folith 官网（folith.de）](https://folith.de/zh/) 或 [最新 Release](https://github.com/xueyang-dev/Folith/releases/latest) 页面下载，文件名里的 `<版本>` 是当时的版本号。Release 页同时提供 `SHA256SUMS.txt`，可以用来校验下载的文件；这只能确认文件完整、没被替换，不等同于签名。
 
 ### macOS 桌面客户端
 
@@ -163,14 +163,15 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
   <img src="docs/assets/folith-workflow-zh.svg" alt="Folith 工作流程：准备 → 翻译 → 审校 → 交付" width="1000">
 </p>
 
-- **📚 长文档导入**：PDF / DOCX / EPUB（无 DRM）/ TXT / Markdown。
-- **🧠 全书上下文**：翻译前先做文档画像与术语抽取；跨页的代词、缩写和术语能对上。
-- **💎 项目级语言资产**：术语锁定后注入每一次请求；翻译记忆按项目复用已审校的句对，减少重复调用。
-- **🔍 独立审校与跨段检查**：审校由单独的模型完成，不是翻译模型给自己打分；按句分组成批，同一句不会被拆开。问题按类别和严重程度分级，只有阻断性问题会拦住交付。
-- **🛡️ 译文受保护**：重译和审校建议先作为候选显示，对比当前译文与差异，明确采用才替换；批量替换默认跳过人工编辑或人工确认过的译文。审校决定（确认问题、确认已解决、保留当前译文）与改写译文分开记录。
+- **📚 长文档导入与增量更新**：PDF / DOCX / EPUB（无 DRM）/ TXT / Markdown；大文档采用虚拟化表格浏览，源稿改动后支持增量重译，不必整篇重跑。
+- **🧠 全书上下文**：翻译前先做文档画像（支持长文档自适应采样）与术语抽取；跨页的代词、缩写和术语能对上。
+- **💎 项目级语言资产与语料检索**：术语锁定后注入每一次请求，支持受控词形归并与输出侧硬拦截；翻译记忆与双语语料检索按项目隔离复用；支持相同原文预览后一键传播。
+- **🔍 独立审校、AI 解读与跨段检查**：审校由单独的模型完成，不是翻译模型给自己打分；按句分组成批，同一句不会被拆开。译文表格直接显示行级 QA 告警标记，审校面板提供按需只读「AI 解读」（结合关联实体与历史决策说明问题，不改译文）。问题按类别和严重程度分级，只有阻断性问题会拦住交付。
+- **🛡️ 译文受保护**：重译和审校建议先作为候选显示，对比当前译文与差异，明确采用才替换；批量替换默认跳过人工编辑或人工确认过的译文；锁定段保持只读，可按需显式解锁。审校决定（确认问题、确认已解决、保留当前译文）与改写译文分开记录。
 - **🧾 可审计、可恢复**：人工修改如实记录，改过的段落在采信前重新审校；审校决定保存成功后才进入项目翻译记忆；任务状态随时落盘，中断后从最后完成的批次继续。
 - **📍 原位置定位**：PDF 任务可在工作台左侧打开原页，选中一段即在原页定位并高亮，扫描件也能逐句核对；DOCX、EPUB、TXT、Markdown 在原文上下文里高亮（不还原原版式）。
-- **📦 可追溯的交付**：纯译文 DOCX、双语对照 DOCX、EPUB、PDF、术语表、TMX、JSONL，以及 `delivery_manifest.json` 交付清单；冻结后的版本不可修改。
+- **📦 可追溯的交付**：纯译文 DOCX、双语对照 DOCX、EPUB（以及默认关闭的实验性双语 EPUB）、PDF、术语表、TMX、TBX、JSONL，以及 `delivery_manifest.json` 交付清单；冻结后的版本不可修改。
+- **🔐 零出境隐私模式**：可开启仅放行本机回环端点（`127.0.0.1` / `::1` / `localhost`）的隐私模式，拒绝全部远程模型调用与联网更新检查（macOS 需 15.8.2+）。
 - **🎓 学术模式**（默认关闭）：把翻译过程、案例对比与反思导出为实践报告，适合翻译硕士（MTI）等评估场景。
 
 「智能体」在这里的具体含义是：独立的审校角色、按你的指示重译某一段、就某一段向模型提问。它不会自作主张地改你的文档，所有改动都由你确认并留有记录。
@@ -182,8 +183,8 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
 | | 支持 |
 | :--- | :--- |
 | **导入** | PDF（含扫描件）/ DOCX / EPUB（无 DRM）/ TXT / Markdown；单个文件上限 512 MB，超过请拆分后再导入 |
-| **交付文件** | 纯译文 DOCX、双语对照 DOCX、EPUB（来源为 PDF 或 DOCX）、PDF（保留原版式的 PDF 只适用于 PDF 来源）、原格式译文 DOCX（只适用于 DOCX 来源，默认关闭）、术语表、TMX、TBX、JSONL、`delivery_manifest.json` 交付清单 |
-| **语言资产** | 术语表与翻译记忆：XLSX、TBX、TMX 导入导出；JSONL |
+| **交付文件** | 纯译文 DOCX、双语对照 DOCX、流式译文 EPUB（以及默认关闭的实验性双语 EPUB `bilingual.epub`）、PDF（保留原版式的 PDF 只适用于 PDF 来源）、原格式译文 DOCX（只适用于 DOCX 来源，默认关闭）、术语表、TMX、TBX、JSONL、`delivery_manifest.json` 交付清单 |
+| **语言资产** | 术语表与翻译记忆：XLSX、CSV、TBX（V2）、TMX（1.4）导入导出；JSONL（不读写 `.ttb` / `.sdltb`） |
 | **原文语言** | 自动识别，或手动选择 21 种之一：English、简体中文、繁体中文、日本語、한국어、Deutsch、Français、Español、Italiano、Português、Русский、Nederlands、Polski、Українська、Tiếng Việt、Türkçe、العربية、فارسی、עברית、اردو、ئۇيغۇرچە |
 | **目标语言** | 21 种：简体中文、繁体中文、English、日本語、한국어、Deutsch、Français、Español、Русский、Português、Italiano、Nederlands、Polski、Українська、Tiếng Việt、Türkçe、العربية、فارسی、עברית、اردو、ئۇيغۇرچە |
 
@@ -196,19 +197,19 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
 ## ⚙️ 模型与服务商
 
 - **内置预设**：OpenAI、Gemini、DeepSeek、OpenRouter、SiliconFlow（硅基流动）、Moonshot / Kimi、Zhipu / GLM、Qwen / DashScope、OpenCode Go。
-- **自定义网关**：任何兼容 OpenAI API 的网关或本地模型服务（vLLM / Ollama）。
-- **多条连接**：翻译、审校、视觉可以各用一条已保存的连接；视觉连接只在任务含扫描页时才校验。
+- **本机模型与自定义网关**：支持一键直连本机 **Ollama** / **LM Studio**（无需手填 Base URL），也支持 vLLM 或任何兼容 OpenAI API 的自定义网关。
+- **多条连接与按用途思考强度**：翻译、审校、视觉可以各用一条已保存的连接，并按用途分别选择推理模型（如 DeepSeek-R1、OpenAI o 系列）的思考强度或关闭思考；视觉连接只在任务含扫描页时才校验。
 - **模型目录**：OpenAI 兼容服务商与 Gemini 可以自动获取可用模型；实际能否调用以「测试并保存」为准。
-- **思考强度**：支持推理模型（如 DeepSeek-R1、OpenAI o 系列），可调节或关闭思考。
 
 ---
 
 ## 🔒 隐私与数据
 
-- **发给谁**：文档文本、扫描页图片会发送给**你自己配置的**模型服务商，由对方处理，适用对方的隐私条款。请先确认文档允许这样处理。
-- **不上传其他内容**：应用本身没有遥测、统计或账号系统。除了模型服务商，唯一的网络请求是你点「检查更新」时读取 GitHub 上的最新版本信息，不会自动下载或安装。
+- **零出境隐私模式**：在「设置」中开启后（macOS 需 15.8.2+），Folith 仅放行本机回环端点（`127.0.0.1` / `::1` / `localhost`），拒绝全部远程模型调用与在线更新检查；「完全本地」标记依据真实调用计数判定，中途关闭即取消。
+- **发给谁**：常规模式下，文档文本、扫描页图片会发送给**你自己配置的**模型服务商，由对方处理，适用对方的隐私条款；审校面板的只读「AI 解读」只发送白名单字段（原文、译文、问题类型与证据摘要），结果不写入交付物。请先确认文档允许这样处理。
+- **不上传其他内容**：应用本身没有遥测、统计或账号系统。除模型服务商外，唯一的外部网络请求是读取 GitHub Releases 上的最新版本信息（支持启动后台检查，可在「设置」中关闭，隐私模式下自动跳过，也可手动点「检查更新」）；不会自动下载或安装，也不附带任何文档数据。
 - **数据在本机**：任务、术语、翻译记忆和设置保存在本机数据目录——macOS：`~/Library/Application Support/Folith/data`；Windows：`%LOCALAPPDATA%\Folith\data`。
-- **API Key 怎么存**：保存在数据目录里的本地 JSON 配置文件中（权限 0600，仅当前用户可读），**不在系统钥匙串里**，也没有额外加密。请不要把数据目录同步到公共位置或分享给他人。
+- **API Key 怎么存**：保存在数据目录里的本地 JSON 配置文件中（权限 0600，仅当前用户可读），**不在系统钥匙串里**，也没有额外加密。全量数据备份默认排除连接凭据文件；请不要把数据目录同步到公共位置或分享给他人。详见官网[隐私说明](https://folith.de/zh/privacy/)。
 
 ---
 
@@ -221,10 +222,11 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 ## ⚠️ 已知限制
 
 - 智能 QA 分诊为实验功能，默认关闭。
+- 双语文件互操作（XLIFF 1.2 安全往返，以及在合成夹具 / 公开厂商样本上的受限 XLIFF 2.0、SDLXLIFF、MQXLIFF 读写）尚未经 Trados Studio / memoQ 桌面客户端实机回读，也未完成真人译员试用（移至 1.0 前）；不读写 `.ttb` / `.sdltb`。逐格式支持边界见[支持边界声明](docs/v0.9.0-acceptance/support-boundary.md)与 [0.8.7 发布说明](docs/release-notes-0.8.7.md)。
 - macOS 安装包仅支持 Apple 芯片和 macOS 15.8.2 或更高；未签名、未公证。
 - Windows 安装包未签名；Windows 10 x64、ARM64 Windows 和干净虚拟机上的兼容性尚未验证。
-- 最终安装包的部分人工验收项（系统文件面板、中文输入法、睡眠 / 唤醒、首次放行、真实模型服务等）可能在发布后才完成，每个版本已验证和待验证的范围以对应的[发布说明](docs/release-notes-0.8.0.md)为准。
-- 不支持有 DRM 的 EPUB。
+- 最终安装包的部分人工验收项（系统文件面板、中文输入法、睡眠 / 唤醒、首次放行、真实模型服务等）可能在发布后才完成，每个版本已验证和待验证的范围以对应的[发布说明](docs/release-notes-0.8.7.md)为准。
+- 不支持有 DRM 的 EPUB；双语对照 EPUB（`bilingual.epub`）为实验功能，默认关闭。
 - 表格和文本框里的图片不会保留到译文 DOCX；双语对照 DOCX 不含图片。
 - 默认导出的是新生成的文件，不会写回原 DOCX 的版式；DOCX 来源可在交付选项中另开「原格式译文」（`original_format.docx`），在原文件上写回译文并保留样式、表格、脚注与页眉页脚，默认关闭，尚未做原生 macOS / Windows 人工验收。
 - 简体中文以外的界面语言属于实验功能。
@@ -248,13 +250,14 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 
 **任务中断了怎么办？** 进度会随时落盘。在任务库里打开该任务，点「继续翻译」，会从最后完成的批次接着做，成功的批次不会重跑。
 
-**怎么更新、卸载、清除数据？** 点「检查更新」会提示是否有新版本，新版本需自行到 [Release 页](https://github.com/xueyang-dev/Folith/releases/latest)下载。删除前请先导出需要保留的译文与 TMX / TBX。
+**怎么更新、卸载、清除数据？** 应用支持启动时在后台检查新版本并在侧栏提示（可在「设置」中关闭，隐私模式下静默跳过），也可以随时手动点「检查更新」；不会自动下载或安装，新版本需自行到 [官网（folith.de）](https://folith.de/zh/) 或 [GitHub Release 页](https://github.com/xueyang-dev/Folith/releases/latest)下载。删除前请先导出需要保留的译文与 TMX / TBX。
 
 - macOS：把 `Folith.app` 拖进废纸篓只卸载应用，任务和设置保留。要完全清除，退出应用后删除 `~/Library/Application Support/Folith`、`~/Library/Logs/Folith` 和 `~/Library/Preferences/com.folith.QtDesktop.plist`。
 - Windows：在「设置 → 应用」里卸载安装版，或直接删除便携版文件夹，都只移除应用。要完全清除，退出应用后删除 `%LOCALAPPDATA%\Folith`。
 
 ### 反馈
 
+- 官方网站：[folith.de](https://folith.de/zh/)
 - 问题与建议：[GitHub Issues](https://github.com/xueyang-dev/Folith/issues)
 - 邮件：xydev@outlook.sa（也可以在应用「设置」里找到入口）
 
@@ -262,21 +265,24 @@ Folith 本身免费开源。翻译产生的模型调用费用由你和模型服�
 
 ## 🗺️ 路线图
 
-**已经具备**：Qt 原生桌面客户端（Windows x64 安装版 / 便携版、macOS Apple 芯片）；PDF（含扫描件）/ DOCX / EPUB / TXT / Markdown 导入；扫描页以视觉模型为主；项目内的术语与翻译记忆；多条模型连接；跨段审校；候选采用与人工译文保护；原页定位；交付门禁与冻结交付。每个版本的具体变化见[变更日志](CHANGELOG.md)。
+**已经具备**：Qt 原生桌面客户端（Windows x64 安装版 / 便携版、macOS Apple 芯片）；PDF（含扫描件）/ DOCX / EPUB / TXT / Markdown 导入与源稿更新增量重译；大文档虚拟化表格；扫描页以视觉模型为主；项目内的术语、翻译记忆与双语语料检索；零出境隐私模式与 Ollama / LM Studio 本机模型直连；多条模型连接与按用途思考强度；跨段审校、行级 QA 告警与只读 AI 解读；相同原文传播；候选采用与人工译文保护；原位置定位；交付门禁与冻结交付；启动更新提示。每个版本的具体变化见[变更日志](CHANGELOG.md)。
 
 **下一步**：
 
 - [ ] 代码签名与公证
 - [ ] 在更多 Windows 版本和干净虚拟机上验收
-- [ ] DOCX 原格式写回（保留原始排版与样式）
-- [ ] 翻译记忆模糊匹配
-- [ ] 文档跨版本增量翻译
+- [ ] 双语 CAT 文件在 Trados Studio / memoQ 桌面端的实机回读与真人译员试用（1.0 前）
+- [ ] DOCX 原格式写回的原生 macOS / Windows 人工验收（功能已内置，默认关闭）
+- [ ] 翻译记忆模糊匹配接入翻译与质量验收
+- [x] 文档源稿更新与增量重译
 
 ---
 
 ## 📖 文档
 
-- [最新发布说明与验收记录](docs/release-notes-0.8.0.md)
+- [官方网站（folith.de）](https://folith.de/zh/) · [在线快速上手](https://folith.de/zh/guide/) · [隐私说明](https://folith.de/zh/privacy/)
+- [最新发布说明（v0.8.7）](docs/release-notes-0.8.7.md)
+- [支持边界声明（v0.8.7）](docs/v0.9.0-acceptance/support-boundary.md)
 - [发布计划](docs/release-plan.md)
 - [项目与长期记忆](docs/project-memory.md)
 - [TBX 与 Trados Studio 2026 `.ttb` 兼容说明](docs/tbx-trados-ttb-compatibility.md)
