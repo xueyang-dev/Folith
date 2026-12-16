@@ -284,6 +284,58 @@ def test_unrepaired_copy_through_blocks_delivery(tmp_path):
     assert any("blocking" in error for error in errors)
 
 
+def test_delivery_validation_and_cli_export_block_copy_through(tmp_path):
+    """The hard gate must see the delivery-boundary promotion, not only UI state."""
+    from folith.application import cli_run
+
+    provider = CopyThroughProvider(copy_indexes=set(range(len(SEGMENTS))))
+    state = _run(tmp_path, provider=provider, job_id="copy-through-validation")
+    state["p2_done"] = True
+    validation = core.validate_delivery_translation_state(state)
+    assert validation["blocking"] is True
+    assert any(finding.get("delivery_blocker") == "copy_through"
+               for finding in validation["blocking_findings"])
+    core.save_job_state("copy-through-validation", state)
+    out = tmp_path / "exported"
+    with pytest.raises(cli_run.ApplicationError) as excinfo:
+        cli_run.export_job("copy-through-validation", tmp_path, working=True,
+                           output_dir=str(out))
+    assert excinfo.value.code == "export_not_ready"
+    assert not out.exists() or not any(out.iterdir())
+
+
+def test_review_must_propose_a_replacement_for_copy_through(tmp_path):
+    """Run 002: the reviewer saw the completion finding but gave no new target."""
+    class ProposalProvider(CopyThroughProvider):
+        def __call__(self, provider, api_key, model, system_prompt,
+                     user_prompt, temperature=0.1, **kwargs):
+            if self.classify(system_prompt, user_prompt) != "review":
+                return super().__call__(provider, api_key, model, system_prompt,
+                                        user_prompt, temperature, **kwargs)
+            self.review_calls += 1
+            prompt = system_prompt or ""
+            if "这是盲审" in prompt:
+                return CLEAN_REVIEW
+            finding = {
+                "segment_id": 0, "category": "translation_completion",
+                "severity": "actionable", "summary": "译文仍保留整段源文",
+                "explanation": "目标语字符为 0", "recommendation": "请翻译该段",
+                "source_span": None, "target_span": None, "confidence": 0.99,
+                "detector": "Semantic QA",
+            }
+            if ("translation_completion" in prompt
+                    and "source_language_residue" in prompt
+                    and "suggested_target" in prompt
+                    and "不得只记录发现" in prompt):
+                finding["suggested_target"] = TARGETS[0]
+            return json.dumps({"findings": [finding], "evidence_requests": []},
+                              ensure_ascii=False)
+
+    provider = ProposalProvider(copy_indexes={0})
+    state = _run(tmp_path, provider=provider, job_id="copy-through-proposal")
+    assert state["pairs"][0]["target"] == TARGETS[0]
+
+
 def test_explicit_preserve_marker_unblocks_the_copy_through(tmp_path):
     """A human "preserved" decision is the explicit keep-the-original marker."""
     provider = CopyThroughProvider(copy_indexes=set(range(len(SEGMENTS))))
