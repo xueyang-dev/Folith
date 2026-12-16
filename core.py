@@ -7070,7 +7070,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             formal_targets, repaired, repair_local_indexes,
                             batch_pairs, findings=fixable, sources=batch_sources,
                             is_incomplete=is_incomplete_translation,
-                            target_lang=target_lang,
+                            target_lang=target_lang, glossary_entries=glossary,
                             normalise=lambda value, source: _segmentation.target_line_text(
                                 source, clean_xml_chars(value), preserve_lines=preserve_lines))
                         overlay = _repair.create_overlay(

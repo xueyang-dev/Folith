@@ -8,7 +8,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import script_leak
+from . import copy_through, script_leak
 
 
 _DIGITS_RE = re.compile(r"[0-9]+")
@@ -37,8 +37,16 @@ def content_loss(formal: str, candidate: str, target_lang: Any) -> bool:
     return any(after[token] < count for token, count in before.items())
 
 
+def adoptable_repaired(source, formal, candidate, target_lang, is_incomplete, glossary_entries=()):
+    return (not content_loss(formal, candidate, target_lang)
+            or is_incomplete(source, formal)
+            or copy_through.is_copy_through_pair(
+                {"source": source, "target": formal}, str(target_lang or ""), glossary_entries=glossary_entries))
+
+
 def apply_repair_candidates(formal_targets, candidates, applied_indexes, pairs, *,
-                            findings, sources, is_incomplete, normalise, target_lang):
+                            findings, sources, is_incomplete, normalise, target_lang,
+                            glossary_entries=()):
     """Adopt only alerted, content-preserving candidates; keep blocked text for review."""
     shadow = list(formal_targets)
     hit = {
@@ -65,8 +73,8 @@ def apply_repair_candidates(formal_targets, candidates, applied_indexes, pairs, 
             decision["status"] = "unchanged"
         elif is_incomplete(source, candidate) and not is_incomplete(source, formal):
             decision["reason"] = "incomplete_translation"
-        elif content_loss(formal, candidate, target_lang) \
-                and not is_incomplete(source, formal):
+        elif not adoptable_repaired(source, formal, candidate, target_lang,
+                                    is_incomplete, glossary_entries):
             decision.update(status="needs_review", reason="content_loss",
                             candidate=candidate)
             shadow[index] = candidate

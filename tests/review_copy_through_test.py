@@ -232,19 +232,15 @@ def test_a_copy_through_batch_is_reviewed_instead_of_skipped(tmp_path):
         assert pair["target"] == pair["source"]
 
 
-def test_deterministic_repair_of_copy_through_goes_to_review(tmp_path):
-    # #857: a repair that drops every Latin word is not auto-adopted; the
-    # copy-through finding stays visible so delivery remains blocked.
+def test_deterministic_repair_fixes_copy_through_before_review(tmp_path):
     provider = CopyThroughProvider(
         copy_indexes={0, 2}, repair_targets=dict(zip(SEGMENTS, TARGETS)))
     state = _run(tmp_path, provider=provider)
     assert provider.repair_calls >= 1, "copy-through must enter the repair pass"
     for index in (0, 2):
-        assert state["pairs"][index]["target"] == state["pairs"][index]["source"]
-    assert any(item.get("status") == "needs_review"
-               for item in state.get("repair_overlays") or [])
-    assert {f.get("segment_index") for f in _copy_through_findings(state)
-            if f.get("segment_index") in (0, 2)} == {0, 2}
+        assert state["pairs"][index]["target"] != state["pairs"][index]["source"]
+    assert not [f for f in _copy_through_findings(state)
+                if f.get("segment_index") in (0, 2)]
 
 
 def test_a_tm_served_copy_through_batch_is_reviewed(tmp_path, monkeypatch):
