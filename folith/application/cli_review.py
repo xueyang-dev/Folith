@@ -499,7 +499,9 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     job_id, state = _state_or_raise(job_id, resolved)
     from folith.engine import delivery_state  # noqa: PLC0415
 
-    validation = delivery_state.validate_delivery_translation_state(dict(state))
+    raw_state = dict(state)
+    validation = delivery_state.validate_delivery_translation_state(raw_state)
+    state = delivery_state.project_gate_reconciliation(raw_state, validation)
     facts = _delivery_facts(job_id, state)
     delivery = facts["delivery"]
     findings = _validation_findings(job_id, state, validation)

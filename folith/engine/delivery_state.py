@@ -584,6 +584,30 @@ def apply_gate_reconciliation(state, report, *, actor="system"):
     return state
 
 
+def project_gate_reconciliation(state, report, *, actor="system"):
+    """Return a copy of ``state`` with the GUI's preview-time gate repair.
+
+    Read-only callers (CLI ``validate``/``status``) must not call
+    :func:`reconcile_delivery_gate` because it writes the repaired state to
+    disk.  This projects the same segment-scoped stale-finding repair the GUI
+    applies on open onto copies of the mutable containers, leaving the
+    caller's state and the job files untouched.
+    """
+    source_state = state or {}
+    projected = dict(source_state)
+    if projected.get("delivery_status") == "final":
+        return projected
+    if not gate_reconciliation_needed(projected, report):
+        return projected
+    projected["findings"] = [
+        dict(item) if isinstance(item, dict) else item
+        for item in source_state.get("findings") or []
+    ]
+    projected["human_actions"] = list(source_state.get("human_actions") or [])
+    projected["review_stats"] = dict(source_state.get("review_stats") or {})
+    return apply_gate_reconciliation(projected, report, actor=actor)
+
+
 @_serialized_job_mutation
 def reconcile_delivery_gate(job_id, *, actor="system"):
     """One-shot, open-path repair of persisted gate findings.

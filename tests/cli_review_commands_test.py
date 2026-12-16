@@ -343,6 +343,92 @@ def test_validate_matches_gui_delivery_precheck_and_reports_findings(tmp_path):
     assert payload["review_issues"] == preview["issues"]
 
 
+def _seed_stale_gate_state(data_dir: Path, job_id: str, *,
+                           with_current_blocker: bool = False) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    core.OUTPUT_DIR = data_dir
+    reason = "译文仍是 JSON/Markdown transport wrapper，不能作为普通正文交付"
+    source = "[1]"
+    pairs = [{"segment_uid": "uid-0", "source": source, "target": source}]
+    findings = [{
+        "type": "delivery_invariant", "severity": "blocking",
+        "segment_index": 0, "segment_id": 0,
+        "invariant_code": "transport_wrapper",
+        "summary": reason, "reason": reason,
+    }]
+    if with_current_blocker:
+        pairs.append({
+            "segment_uid": "uid-1", "source": "A source paragraph.",
+            "target": '["真实包装"]',
+        })
+        findings.append({
+            "type": "delivery_invariant", "severity": "blocking",
+            "segment_index": 1, "segment_id": 1,
+            "invariant_code": "transport_wrapper",
+            "summary": reason, "reason": reason,
+        })
+    state = core.new_job_state("stale-gate.docx")
+    state.update({
+        "project_id": "proj-stale-gate",
+        "target_lang": "简体中文",
+        "created_at": STAMP,
+        "updated_at": STAMP,
+        "p1_done": True,
+        "p2_done": True,
+        "report_enabled": False,
+        "paras": [pair["source"] for pair in pairs],
+        "pairs": pairs,
+        "findings": findings,
+        "delivery_status": "draft",
+    })
+    core.save_job_state(job_id, state)
+
+
+@pytest.mark.parametrize("with_current_blocker", [False, True])
+def test_validate_projects_stale_delivery_gate_findings_like_gui_without_writing(
+        tmp_path, with_current_blocker):
+    data_dir = tmp_path / "data"
+    job_id = "stale-gate-job"
+    _seed_stale_gate_state(
+        data_dir, job_id, with_current_blocker=with_current_blocker)
+    before = _tree(data_dir)
+
+    first = _json(_run_cli(
+        ["validate", job_id, "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert _tree(data_dir) == before, (
+        "validate must project stale gate findings in memory without writing")
+    if with_current_blocker:
+        assert first["can_deliver"] is False
+        assert first["blocking_count"] == 1
+        assert len(first["blockers"]) == 1
+    else:
+        assert first["can_deliver"] is True
+        assert first["blocking"] is False
+        assert first["blocking_count"] == 0
+        assert first["has_blockers"] is False
+        assert first["blockers"] == []
+        assert first["issues"] == []
+        assert first["findings"] == []
+
+    core.OUTPUT_DIR = data_dir
+    from folith.qt import adapter
+
+    preview = adapter.delivery_preview(job_id)
+    assert first["can_deliver"] == preview["can_deliver"]
+    assert first["blocking"] == preview["blocking"]
+    assert first["blocking_count"] == preview["blocking_count"]
+    assert first["issues"] == preview["issues"]
+    assert first["review_issues"] == preview["issues"]
+
+    second = _json(_run_cli(
+        ["validate", job_id, "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert second["can_deliver"] == first["can_deliver"]
+    assert second["blocking_count"] == first["blocking_count"]
+    assert second["issues"] == first["issues"]
+
+
 def test_review_commands_are_read_only_and_do_not_wait_on_mutation_lock(tmp_path):
     data_dir = tmp_path / "data"
     _seed(data_dir)
