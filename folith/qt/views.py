@@ -6997,9 +6997,10 @@ class WorkbenchView(QWidget):
 
     def _text_changed(self) -> None:
         if self._loading:
-            self._place_inline_editor()
-            return
+            return self._place_inline_editor()
         self._dirty = self.target_edit.toPlainText() != self._loaded_text
+        if not self._dirty and self.job_id:
+            segment_editor.clear_reverted_draft(self, adapter.clear_draft)
         if not self._sync_inline_footer():
             self._place_inline_editor()
         self._autosave.start() if self._dirty else self._autosave.stop()
@@ -7245,8 +7246,7 @@ class WorkbenchView(QWidget):
         has_draft = bool(row and row.has_draft)
         stale = bool(row and row.stale_draft)
         visible = bool(self._dirty or has_draft)
-        text = (i18n.tr('⚠ 草稿基于旧译文') if stale
-                else i18n.tr('● 未保存') if visible else "")
+        text = i18n.tr('⚠ 草稿基于旧译文') if stale else i18n.tr('● 未保存') if visible else ""
         self.inline_editor.state_label.setText(text)
         self.inline_editor.state_label.setProperty("error", "true" if stale else "false")
         style_module.repolish(self.inline_editor.state_label)
