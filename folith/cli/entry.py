@@ -10,8 +10,10 @@ normal GUI launch.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import json
+import os
 import sys
 from typing import Any, Dict, Optional, Sequence
 
@@ -20,12 +22,8 @@ from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 
-#: Reserved command names from the CLI contract.  They are matched as CLI
-#: invocations (so a file with such a name must be passed as ``./name``) even
-#: though their implementations ship in later slices.
-RESERVED_COMMANDS = (
-    "wait", "doctor",
-)
+#: Reserved command names from the CLI contract (none remain after wait/doctor).
+RESERVED_COMMANDS: tuple[str, ...] = ()
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
 
@@ -76,13 +74,110 @@ def build_parser() -> argparse.ArgumentParser:
             source_group.add_argument("--snapshot", type=int, default=None, help="导出一个已冻结快照版本")
             child.add_argument("--output", required=True, help="输出目录")
             child.add_argument("--dry-run", action="store_true", help="只列计划文件，不写入")
+        elif name == "wait":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--until", choices=("done", "human", "any"), default="any",
+                               help="等待目标：done / human / any（默认 any）")
+            child.add_argument("--timeout", type=float, default=None,
+                               help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
             child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
     return parser
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _console_output_codepage() -> int:
+    """Windows console output code page, or 0 when unavailable/not Windows."""
+    if not _is_windows():
+        return 0
+    try:
+        import ctypes  # noqa: PLC0415
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return 0
+        return int(windll.kernel32.GetConsoleOutputCP())
+    except Exception:  # noqa: BLE001 - missing API/no console falls back to UTF-8
+        return 0
+
+
+def _encoding_for_codepage(codepage: int) -> str:
+    """Map a Windows console output code page to a Python codec name."""
+    try:
+        cp = int(codepage)
+    except (TypeError, ValueError):
+        cp = 0
+    if cp <= 0 or cp == 65001:
+        return "utf-8"
+    name = f"cp{cp}"
+    try:
+        codecs.lookup(name)
+    except LookupError:
+        return "utf-8"
+    return name
+
+
+def _user_set_stream_encoding() -> bool:
+    return "PYTHONIOENCODING" in os.environ or "PYTHONUTF8" in os.environ
+
+
+def _cli_stream_encoding(stream: Any) -> Optional[str]:
+    """Encoding to apply to a Windows redirected CLI stream, else None."""
+    if _user_set_stream_encoding() or not _is_windows():
+        return None
+    try:
+        if bool(stream.isatty()):
+            return None
+    except Exception:  # noqa: BLE001 - treat an unknown redirect state as redirected
+        pass
+    try:
+        codepage = _console_output_codepage()
+    except Exception:  # noqa: BLE001
+        codepage = 0
+    return _encoding_for_codepage(codepage)
+
+
+def _configure_cli_streams() -> None:
+    """Configure stdout/stderr for this CLI invocation only (entry-level)."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
+        encoding = _cli_stream_encoding(stream)
+        if encoding is not None:
+            kwargs["encoding"] = encoding
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(**kwargs)
+        except (AttributeError, ValueError, OSError):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def _stream_is_utf8(stream: Any) -> bool:
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return False
+    try:
+        return codecs.lookup(str(encoding)).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
+
+
+def _json_text(payload: Any, *, stream: Any, **kwargs: Any) -> str:
+    """Serialize JSON for ``stream``: ASCII escapes unless the stream is UTF-8."""
+    return json.dumps(payload, ensure_ascii=not _stream_is_utf8(stream), **kwargs)
+
+
 def _write_json(payload: Dict[str, Any]) -> None:
-    text = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+    text = _json_text(payload, stream=sys.stdout, sort_keys=True,
                       separators=(",", ":"))
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
@@ -134,8 +229,7 @@ _HINTS = {
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
-        f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；"
-        "wait / doctor 留给后续批次。"),
+        f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
 }
 
 
@@ -256,8 +350,36 @@ def _render_bench(result: Dict[str, Any]) -> str:
              f"样本：{result.get('sample_id')} · {result.get('segment_count')}/"
              f"{result.get('max_segments')} 段",
              f"工作目录：{result.get('work_dir')}",
-             "指标：" + json.dumps(result.get("metrics") or {}, ensure_ascii=False,
+             "指标：" + _json_text(result.get("metrics") or {}, stream=sys.stdout,
                                     sort_keys=True, separators=(",", ":"))]
+    return "\n".join(lines)
+
+
+def _render_doctor(result: Dict[str, Any]) -> str:
+    checks = result.get("checks") or {}
+    data = checks.get("data_dir") or {}
+    connection = checks.get("connections") or {}
+    privacy = checks.get("privacy") or {}
+    ocr = checks.get("ocr") or {}
+    default = connection.get("default") or {}
+    lines = [
+        f"数据目录：{data.get('path')}（{'可用' if data.get('ok') else '不可用'}）",
+        f"整体：{'正常' if result.get('ok') else '需要处理'}",
+        f"连接：{'可用' if connection.get('ok') else '不可用'}"
+        + (f" · {default.get('label')}（{default.get('provider')} · {default.get('model')}）"
+           if default else "")
+        + (f" · {connection.get('problem')}" if connection.get("problem") else ""),
+        f"隐私模式：{'开启' if privacy.get('enabled') else '关闭'}"
+        f"，需要联网：{'是' if privacy.get('online_required') else '否'}"
+        f"，被阻止：{'是' if privacy.get('blocked') else '否'}"
+        + (f" · {privacy.get('reason')}" if privacy.get("reason") else ""),
+        f"已保存连接数：{connection.get('saved_count', 0)}",
+        f"OCR 本地可用：{', '.join(ocr.get('local_available') or []) or '无'}"
+        f"；线上可用：{'是' if ocr.get('remote_available') else '否'}",
+    ]
+    for item in ocr.get("backends") or []:
+        lines.append(f"  {item.get('backend')}：{'可用' if item.get('available') else '不可用'}"
+                     + (f"（{item.get('reason')}）" if item.get("reason") else ""))
     return "\n".join(lines)
 
 
@@ -281,14 +403,18 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_usage(result))
     elif command in ("run", "resume"):
         _write_text(_render_run(result))
+    elif command == "wait":
+        _write_text(_render_status(result))
     elif command == "export":
         _write_text(_render_export(result))
     elif command == "bench":
         _write_text(_render_bench(result))
+    elif command == "doctor":
+        _write_text(_render_doctor(result))
     elif command == "schema":
         _write_text(_render_schema(result))
     else:  # pragma: no cover - parser restricts the commands
-        _write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
 
 def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
@@ -377,6 +503,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
         resume_job,
         run_job,
     )
+    from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -391,7 +518,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
     def _on_started(job_id: str, reused: bool) -> None:
         event = {"type": "started", "job_id": job_id, "reused": bool(reused)}
         if json_mode:
-            sys.stderr.write(json.dumps(event, ensure_ascii=False, sort_keys=True,
+            sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
                                         separators=(",", ":")) + "\n")
             sys.stderr.flush()
         else:
@@ -476,6 +603,22 @@ def _dispatch(ns: argparse.Namespace) -> int:
                                  output_dir=str(getattr(ns, "output", "") or ""),
                                  dry_run=bool(getattr(ns, "dry_run", False))),
                 }
+            elif command == "wait":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "wait",
+                    "data_dir": data_dir_text,
+                    **wait_job(ns.job, data_dir,
+                               until=str(getattr(ns, "until", "any") or "any"),
+                               timeout=getattr(ns, "timeout", None)),
+                }
+            elif command == "doctor":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "doctor",
+                    "data_dir": data_dir_text,
+                    **doctor_report(data_dir),
+                }
             else:  # pragma: no cover - parser restricts the commands
                 return _emit_error(
                     "command_not_available", f"未知命令：{command}",
@@ -502,6 +645,14 @@ def _dispatch(ns: argparse.Namespace) -> int:
             command=command, exit_code=1,
             hint="读取失败；请检查任务目录是否完整。",
             next_command="folith jobs --json")
+    if command == "wait":
+        status = str(result.get("status") or "")
+        if result.get("reached") == "human" or status in {"paused", "waiting_manual", "idle_incomplete"}:
+            result_exit = 3
+        elif status == "failed":
+            result_exit = 1
+        elif status in {"interrupted", "cancelled", "stalled"}:
+            result_exit = 4
     if command in ("run", "resume") and not result.get("dry_run"):
         status = str(result.get("status") or "")
         if status == "completed" and int(result.get("blocking_count") or 0) > 0:
@@ -514,6 +665,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the CLI for one command invocation and return its exit code."""
+    _configure_cli_streams()
     args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
     if not args:
         build_parser().print_help(sys.stderr)
