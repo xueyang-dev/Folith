@@ -671,19 +671,106 @@ QFrame#sidebarFooter {{
     border-top: 1px solid {t['border-sidebar']};
 }}
 QFrame#sidebarFooter QLabel {{ background: transparent; }}
-/* #518：侧栏更新胶囊（设置行上方）。浅 accent 底 + 发丝边，展开的亮点由
-   Popover 承载，所以这里只给一个紧凑的按钮面。 */
-QToolButton#updatePill {{
+/* #518：侧栏左下角轻量更新提醒卡（设置行上方）。柔和 accent 浅底区分中性控制行，
+   顶行图标 + 标题 + 版本徽章 + 关闭 ×，底行满宽均衡双按钮（无空洞留白）。 */
+QFrame#updatePill {{
     background: {t['accent-soft']}; border: 1px solid {t['accent-border']};
-    border-radius: {r['sm']}px; padding: {sp['xs']}px {sp['sm']}px;
-    color: {t['accent']}; font-size: {f['caption']}px; font-weight: 600;
-    text-align: left;
+    border-radius: {r['md']}px;
 }}
-QToolButton#updatePill:hover {{ background: {t['accent-soft-hover']}; }}
+QLabel#updateCardIcon {{
+    background: transparent; border: none;
+}}
+QLabel#updateCardTitle {{
+    background: transparent; color: {t['text-primary']};
+    font-size: {f['caption']}px; font-weight: 600;
+}}
+QLabel#updateCardVersion {{
+    background: {t['bg-surface']}; color: {t['accent']};
+    border: 1px solid {t['accent-border']}; border-radius: {r['sm']}px;
+    padding: 0px 5px; font-size: {f['micro']}px; font-weight: 600;
+}}
+QLabel#updateCardPct {{
+    background: transparent; color: {t['accent']};
+    font-size: {f['caption']}px; font-weight: 600;
+}}
+QLabel#updateCardMeta {{
+    background: transparent; color: {t['text-secondary']};
+    font-size: {f['micro']}px;
+}}
+QToolButton#updateCardClose {{
+    background: transparent; border: none; border-radius: {r['sm']}px; padding: 2px;
+}}
+QToolButton#updateCardClose:hover {{ background: {t['bg-hover']}; }}
+QProgressBar#updateCardProgress {{
+    background: {t['bg-surface']}; border: none; border-radius: 2px;
+    max-height: 4px; min-height: 4px;
+}}
+QProgressBar#updateCardProgress::chunk {{
+    background: {t['accent-fill']}; border-radius: 2px;
+}}
+QPushButton#updateCardDetail {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['sm']}px; padding: 3px {sp['xs']}px;
+    color: {t['text-secondary']}; font-size: {f['caption']}px; font-weight: 500;
+    min-height: 20px;
+}}
+QPushButton#updateCardDetail:hover {{
+    background: {t['bg-hover']}; color: {t['text-primary']};
+}}
+QPushButton#updateCardDetail[inline="true"] {{
+    background: transparent; border: none; padding: 1px 2px;
+    color: {t['accent']}; font-weight: 600; min-height: 0px;
+}}
+QPushButton#updateCardDetail[inline="true"]:hover {{
+    background: transparent; color: {t['accent-hover']};
+}}
+QPushButton#updateCardAction {{
+    background: {t['accent-fill']}; border: none;
+    border-radius: {r['sm']}px; padding: 4px {sp['xs']}px;
+    color: {t['text-on-accent']}; font-size: {f['caption']}px; font-weight: 600;
+    min-height: 20px;
+}}
+QPushButton#updateCardAction:hover {{ background: {t['accent-fill-hover']}; }}
+QPushButton#updateCardAction:pressed {{ background: {t['accent-fill-active']}; }}
 QTextBrowser#updateHighlights {{
     background: {t['bg-surface-sunken']}; border: 1px solid {t['border-faint']};
     border-radius: {r['md']}px; padding: {sp['sm']}px;
     color: {t['text-primary']}; min-height: 150px;
+}}
+/* #518 Phase 2：独立更新弹窗（版本头 + 进度条 + 更新内容卡片 + 双按钮底栏）。 */
+QDialog#updateDialog {{
+    background: {t['bg-page']};
+}}
+QFrame#updateProgressBlock {{
+    background: transparent; border: none;
+}}
+QLabel#updateProgressStatus {{
+    color: {t['text-primary']}; font-weight: 600;
+}}
+QLabel#updateProgressBytes {{
+    color: {t['text-secondary']}; font-size: {f['caption']}px;
+}}
+QProgressBar#updateDialogProgress {{
+    background: {t['bg-surface-sunken']}; border: none; border-radius: 3px;
+    max-height: 6px; min-height: 6px;
+}}
+QProgressBar#updateDialogProgress::chunk {{
+    background: {t['accent']}; border-radius: 3px;
+}}
+QLabel#updateDialogHint {{
+    background: transparent; border: none; padding: 0;
+    color: {t['text-muted']}; font-size: {f['caption']}px;
+}}
+QLabel#updateDialogHint[alert="true"] {{
+    color: {t['danger']};
+}}
+QTextBrowser#updateNotesCard {{
+    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
+    border-radius: {r['md']}px; padding: {sp['md']}px;
+    color: {t['text-primary']}; min-height: 180px;
+}}
+QPushButton#updateDialogSecondary, QPushButton#updateDialogPrimary {{
+    min-height: 36px; border-radius: {r['md']}px; font-weight: 600;
 }}
 /* 引擎状态点：8px 圆点。属性名同样避开 chip 的 `tone`（原因见统计条那段注释）。 */
 QLabel#engineDot {{ border-radius: 4px; }}
