@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import support, update_notes, update_notice, update_pill
+from . import i18n, support, update_notes, update_notice, update_pill
 
 #: Explicit off switch for scripted runs and soak loops.
 DISABLE_ENV = "FOLITH_DISABLE_UPDATE_CHECK"
@@ -143,13 +143,89 @@ def start(window: Any, runner: Any, *, notice=None) -> None:
     runner.submit(work, on_done=done, label="update-check")
 
 
+def open_dialog(window: Any, *, notice=None):
+    """Open or focus the dedicated UpdateDialog for ``window.updates`` (#518)."""
+    controller = getattr(window, "updates", None)
+    if controller is None:
+        return None
+    if notice is not None and getattr(notice, "latest", ""):
+        raw_notes = getattr(notice, "raw_notes", "") or getattr(notice, "notes", "")
+        controller.seed_from_notice(
+            notice.latest,
+            getattr(notice, "url", ""),
+            raw_notes,
+            date=getattr(notice, "date", ""),
+        )
+    dialog = getattr(window, "_update_dialog", None)
+    if dialog is None:
+        from .update_dialog import UpdateDialog
+        parent = window if hasattr(window, "winId") else None
+        dialog = UpdateDialog(controller, parent=parent)
+        window._update_dialog = dialog
+
+    def _dismiss_from_dialog(version: str) -> None:
+        home = getattr(window, "home", None)
+        if home is not None:
+            update_pill.hide(home)
+        if notice is not None:
+            _dismiss(notice, version)
+
+    dialog.set_on_dismiss(_dismiss_from_dialog)
+    dialog.present()
+    return dialog
+
+
+def start_update(window: Any, *, notice=None):
+    """Kick off update directly from the bottom-left reminder card (#518).
+
+    - When a verified package is ready, emits ``restartRequested``.
+    - When a signed manifest is ready (or available on Windows), downloads in
+      the background without forcing the full dialog open.
+    - Otherwise opens :class:`UpdateDialog` so the user sees the reason and
+      fallback download link.
+    """
+    controller = getattr(window, "updates", None)
+    if controller is None:
+        home = getattr(window, "home", None)
+        if home is not None:
+            update_pill.open_release(home)
+        return None
+    state = str(getattr(controller, "state", "") or "")
+    if state == "ready":
+        controller.restartRequested.emit()
+        return None
+    if state in {"downloading", "cancelling"}:
+        return open_dialog(window, notice=notice)
+    if getattr(controller, "manifest", None):
+        controller.download()
+        return None
+    from folith.desktop import updates as desktop_updates
+    if notice is not None and getattr(notice, "latest", ""):
+        raw_notes = getattr(notice, "raw_notes", "") or getattr(notice, "notes", "")
+        if desktop_updates.windows_available():
+            controller.seed_from_notice(
+                notice.latest,
+                getattr(notice, "url", ""),
+                raw_notes,
+                date=getattr(notice, "date", ""),
+                auto_download=True,
+            )
+            return None
+    return open_dialog(window, notice=notice)
+
+
 def _show(window: Any, notice) -> None:
     home = getattr(window, "home", None)
     if home is None:  # window torn down before the callback arrived
         return
+    has_controller = getattr(window, "updates", None) is not None
+    on_open = (lambda: open_dialog(window, notice=notice)) if has_controller else None
+    on_action = (lambda: start_update(window, notice=notice)) if has_controller else None
     update_pill.show(home, notice.latest, notice.url, notice.notes,
                      date=getattr(notice, "date", ""),
-                     on_dismiss=lambda version: _dismiss(notice, version))
+                     on_dismiss=lambda version: _dismiss(notice, version),
+                     on_open=on_open,
+                     on_action=on_action)
 
 
 def _dismiss(notice, version: str) -> None:
@@ -162,25 +238,69 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
 
     The About page keeps its own status line; the pill is the same truth in the
     sidebar (CX-16: ``show_manual_result`` had no production caller).  A newer
-    result is also remembered so the next launch needs no request.
+    result is also remembered so the next launch needs no request.  Active
+    background downloads and ready-to-restart states also keep the pill visible
+    so closing the update dialog never loses the entry point.
     """
     if environment_disabled():
         return
     seen = notice or _notice(window)
 
     def changed() -> None:
-        if str(getattr(controller, "state", "")) != "newer":
+        state = str(getattr(controller, "state", ""))
+        home = getattr(window, "home", None)
+        if state == "downloading":
+            if home is not None:
+                received = int(getattr(controller, "received", 0) or 0)
+                total = int(getattr(controller, "total", 0) or 0)
+                pct = max(0, min(100, int(received * 100 / total))) if total > 0 else 0
+                meta = (
+                    f"{update_notes.format_bytes(received)} / {update_notes.format_bytes(total)}"
+                    if total > 0 else ""
+                )
+                update_pill.set_status_text(
+                    home,
+                    i18n.tr("正在下载更新 {v0}%", v0=pct),
+                    on_open=lambda: open_dialog(window, notice=seen),
+                    progress=pct,
+                    meta=meta,
+                    dismissible=False,
+                )
+            return
+        if state == "cancelling":
+            if home is not None:
+                update_pill.set_status_text(
+                    home,
+                    i18n.tr("正在取消下载…"),
+                    on_open=lambda: open_dialog(window, notice=seen),
+                    dismissible=False,
+                )
+            return
+        if state == "ready":
+            if home is not None:
+                update_pill.set_status_text(
+                    home,
+                    i18n.tr("更新已就绪 · 点击重启"),
+                    on_open=lambda: open_dialog(window, notice=seen),
+                    on_action=lambda: start_update(window, notice=seen),
+                    action_text=i18n.tr("重启更新"),
+                    dismissible=True,
+                )
+            return
+        if state != "newer":
             return
         latest = str(getattr(controller, "latest", "") or "")
         if not latest:
             return
+        raw_notes = str(getattr(controller, "notes", "") or "")
         seen.remember({"state": "newer", "latest": latest,
                        "url": str(getattr(controller, "url", "") or ""),
-                       "notes": str(getattr(controller, "notes", "") or ""),
+                       "notes": raw_notes,
                        "date": str(getattr(controller, "date", "") or "")})
         seen.latest = latest
         seen.url = str(getattr(controller, "url", "") or "")
-        seen.notes = update_notes.highlights(getattr(controller, "notes", "") or "")
+        seen.raw_notes = raw_notes
+        seen.notes = update_notes.highlights(raw_notes)
         seen.date = str(getattr(controller, "date", "") or "")
         if seen.dismisses(latest):
             return  # 「稍后」 also covers a manual check of the same version

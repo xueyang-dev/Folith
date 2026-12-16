@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import re
+from urllib.parse import urlsplit
 
 #: Enough for a few bullets in a 400px-wide popover; the full notes stay one
 #: click away ("View full release notes").
@@ -30,6 +31,12 @@ _AUTOLINK = re.compile(r"<((?:https?|mailto):[^>\s]+)>", re.IGNORECASE)
 _TAG = re.compile(r"</?[A-Za-z][^>]*>")
 _ITALIC = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
 _UNDERSCORE_ITALIC = re.compile(r"(?<![_\w])_(?!\s)([^_\n]+?)(?<!\s)_(?![_\w])")
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+_ORDERED_ITEM = re.compile(r"^\d+[.)]\s+(.*)$")
+_UNORDERED_ITEM = re.compile(r"^[-*+]\s+(.*)$")
+_SAFE_LINK_SCHEMES = frozenset({"https", "http"})
+MAX_DIALOG_NOTES = 20_000
 
 
 def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
@@ -118,3 +125,187 @@ def highlights(body: str, *, max_chars: int = MAX_HIGHLIGHTS) -> str:
     """
     section = highlight_section(body)
     return sanitize(section or body, max_chars=max_chars)
+
+
+def format_bytes(size: int | float) -> str:
+    """Human-readable byte size for update progress (e.g. ``82.0 MB``)."""
+    value = max(0.0, float(size or 0))
+    if value < 1024:
+        return f"{int(value)} B"
+    if value < 1024 * 1024:
+        return f"{value / 1024:.1f} KB"
+    if value < 1024 * 1024 * 1024:
+        return f"{value / (1024 * 1024):.1f} MB"
+    return f"{value / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _render_inline(text: str, *, code_bg: str, code_fg: str, link_fg: str) -> str:
+    """Escape raw text and convert safe inline Markdown to HTML."""
+    # Protect inline code spans first so markers inside code are not formatted.
+    code_tokens: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        escaped = html.escape(match.group(1), quote=True)
+        pill = (
+            f'<code style="background:{code_bg}; color:{code_fg}; '
+            f'padding:1px 5px; border-radius:4px; font-family:monospace;">'
+            f'{escaped}</code>'
+        )
+        code_tokens.append(pill)
+        return f"\x00CODE{len(code_tokens) - 1}\x00"
+
+    working = _INLINE_CODE.sub(_stash_code, text)
+
+    # Protect markdown links with strict scheme validation (https/http only).
+    link_tokens: list[str] = []
+
+    def _stash_link(match: re.Match[str]) -> str:
+        label = html.escape(match.group("text").strip(), quote=True)
+        url = match.group("url").strip()
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() in _SAFE_LINK_SCHEMES and parsed.netloc:
+            safe_url = html.escape(url, quote=True)
+            anchor = (
+                f'<a href="{safe_url}" style="color:{link_fg}; '
+                f'text-decoration:underline;">{label or safe_url}</a>'
+            )
+            link_tokens.append(anchor)
+            return f"\x00LINK{len(link_tokens) - 1}\x00"
+        return label
+
+    working = _IMAGE.sub(lambda m: m.group("alt").strip(), working)
+    working = _LINK.sub(_stash_link, working)
+    working = _AUTOLINK.sub(lambda m: m.group(1), working)
+    working = _TAG.sub("", working)
+    working = html.escape(html.unescape(working), quote=True)
+
+    working = _BOLD.sub(lambda m: f"<b>{m.group(1) or m.group(2)}</b>", working)
+    working = _ITALIC.sub(r"<i>\1</i>", working)
+    working = _UNDERSCORE_ITALIC.sub(r"<i>\1</i>", working)
+
+    for idx, anchor in enumerate(link_tokens):
+        working = working.replace(f"\x00LINK{idx}\x00", anchor)
+    for idx, pill in enumerate(code_tokens):
+        working = working.replace(f"\x00CODE{idx}\x00", pill)
+    return working
+
+
+def render_html(body: str, *, colors: dict[str, str] | None = None,
+                max_chars: int = MAX_DIALOG_NOTES) -> str:
+    """Convert GitHub release Markdown to safe rich HTML for ``QTextBrowser``.
+
+    All raw HTML tags, ``<script>`` / ``<style>`` blocks, comments, and
+    non-HTTP(S) links are stripped or escaped before formatting.
+    """
+    palette = colors or {}
+    code_bg = palette.get("code_bg", "rgba(128,128,128,0.14)")
+    code_fg = palette.get("code_fg", "inherit")
+    link_fg = palette.get("link_fg", "#2563eb")
+    heading_fg = palette.get("heading_fg", "inherit")
+
+    raw = str(body or "")[:max_chars]
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    raw = _SCRIPT.sub("", raw)
+    raw = _COMMENT.sub("", raw)
+
+    blocks: list[str] = []
+    paragraph: list[str] = []
+    list_tag: str | None = None
+    list_items: list[str] = []
+    in_fence = False
+    fence_lines: list[str] = []
+
+    def flush_paragraph() -> None:
+        if not paragraph:
+            return
+        joined = "<br/>".join(
+            _render_inline(line, code_bg=code_bg, code_fg=code_fg, link_fg=link_fg)
+            for line in paragraph
+        )
+        blocks.append(f'<p style="margin:0 0 10px 0; line-height:1.55;">{joined}</p>')
+        paragraph.clear()
+
+    def flush_list() -> None:
+        nonlocal list_tag
+        if not list_items or list_tag is None:
+            list_tag = None
+            list_items.clear()
+            return
+        items_html = "".join(
+            f'<li style="margin:0 0 4px 0; line-height:1.5;">{item}</li>'
+            for item in list_items
+        )
+        blocks.append(f'<{list_tag} style="margin:0 0 10px 0; padding-left:18px;">{items_html}</{list_tag}>')
+        list_tag = None
+        list_items.clear()
+
+    def flush_fence() -> None:
+        if not fence_lines:
+            return
+        escaped = html.escape("\n".join(fence_lines), quote=True)
+        blocks.append(
+            f'<pre style="margin:0 0 10px 0; padding:8px 10px; '
+            f'background:{code_bg}; color:{code_fg}; border-radius:6px; '
+            f'font-family:monospace; white-space:pre-wrap;">{escaped}</pre>'
+        )
+        fence_lines.clear()
+
+    for raw_line in raw.split("\n"):
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            flush_paragraph()
+            flush_list()
+            if in_fence:
+                flush_fence()
+                in_fence = False
+            else:
+                in_fence = True
+            continue
+        if in_fence:
+            fence_lines.append(raw_line)
+            continue
+        if not stripped:
+            flush_paragraph()
+            flush_list()
+            continue
+        heading = _HEADING.match(stripped)
+        if heading:
+            flush_paragraph()
+            flush_list()
+            level = min(3, len(heading.group("level")))
+            size = {1: "15px", 2: "14px", 3: "13px"}[level]
+            title_html = _render_inline(
+                heading.group("title").strip(),
+                code_bg=code_bg, code_fg=code_fg, link_fg=link_fg,
+            )
+            blocks.append(
+                f'<p style="margin:8px 0 6px 0; font-size:{size}; '
+                f'font-weight:600; color:{heading_fg};">{title_html}</p>'
+            )
+            continue
+        unordered = _UNORDERED_ITEM.match(stripped)
+        if unordered:
+            flush_paragraph()
+            if list_tag != "ul":
+                flush_list()
+                list_tag = "ul"
+            list_items.append(_render_inline(
+                unordered.group(1), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg))
+            continue
+        ordered = _ORDERED_ITEM.match(stripped)
+        if ordered:
+            flush_paragraph()
+            if list_tag != "ol":
+                flush_list()
+                list_tag = "ol"
+            list_items.append(_render_inline(
+                ordered.group(1), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg))
+            continue
+        flush_list()
+        paragraph.append(stripped)
+
+    if in_fence:
+        flush_fence()
+    flush_paragraph()
+    flush_list()
+    return "".join(blocks)

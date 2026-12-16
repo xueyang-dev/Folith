@@ -27,6 +27,7 @@ class UpdateController(QObject):
         self.latest = ""
         self.url = ""
         self.received = self.total = 0
+        self.manifest = None
         self.package = None
         self._cancel = threading.Event()
         self.native = None
@@ -34,6 +35,67 @@ class UpdateController(QObject):
     def _set(self, state, message, detail=""):
         self.state, self.message, self.detail = state, message, detail
         self.changed.emit()
+
+    def seed_from_notice(
+        self,
+        latest: str,
+        url: str,
+        notes: str = "",
+        *,
+        date: str = "",
+        auto_download: bool = False,
+    ) -> None:
+        """Populate release metadata discovered by the launch check (#518).
+
+        Never overwrites an active download, verified package, or an existing
+        manifest for the same version.  On Windows frozen builds, kicks off
+        background manifest verification so the one-click download button lights
+        up without requiring a second manual check (and starts downloading right
+        away when ``auto_download=True``).
+        """
+        version = str(latest or "").strip()
+        if not version:
+            return
+        if self.state in {"checking", "downloading", "cancelling", "ready", "native"}:
+            return
+        if self.state == "newer" and self.latest == version and self.manifest is not None:
+            if auto_download:
+                self.download()
+            return
+        self.latest = version
+        self.url = str(url or "")
+        self.notes = str(notes or "")
+        self.date = str(date or "")
+        self.manifest = None
+        self.package = None
+        message = i18n.tr('有新版本 {v0}。', v0=self.latest)
+        if not updates.windows_available():
+            message += " " + i18n.tr('此版本尚未配置应用内更新。')
+            self._set("newer", message)
+            return
+        self._set("newer", message)
+        if self.runner is None:
+            return
+
+        def work():
+            return updates.fetch_manifest(version)
+
+        def done(manifest):
+            if self.latest != version or self.state in {"downloading", "cancelling", "ready"}:
+                return
+            self.manifest = manifest
+            self.changed.emit()
+            if auto_download:
+                self.download()
+
+        def failed(msg, _detail):
+            if self.latest != version or self.state in {"downloading", "cancelling", "ready"}:
+                return
+            self.manifest = None
+            self._set("newer", i18n.tr('有新版本 {v0}。', v0=self.latest) + " "
+                      + i18n.tr('此版本尚未配置应用内更新。'), msg)
+
+        self.runner.submit(work, on_done=done, on_error=failed, label="fetch-update-manifest")
 
     def check(self):
         if self.state in {"checking", "downloading", "cancelling"}:
