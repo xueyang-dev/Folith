@@ -578,7 +578,7 @@ def test_a_slow_engine_state_write_cannot_stretch_the_delete_wait(delete_env):
         engine.wait_for_log("state write started")
 
         started = time.monotonic()
-        with pytest.raises(adapter.AdapterError, match="仍在运行"):
+        with pytest.raises(adapter.AdapterError, match="无法写入取消请求"):
             adapter.delete_job(job_id)
         elapsed = time.monotonic() - started
 

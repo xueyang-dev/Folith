@@ -467,3 +467,33 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
+def bench_job(suite: str = "smoke") -> Dict[str, Any]:
+    """Run one isolated offline Bench suite and return its report + actual dirs."""
+    name = str(suite or "").strip()
+    if name != "smoke":
+        raise _fail("unknown_suite", f"未知的 Bench suite：{name!r}（目前只支持 smoke）。",
+                    hint="用法：folith bench --suite smoke --json",
+                    next_command="folith bench --suite smoke --json")
+    import tempfile
+    from benchmark.small_sample import run as small_sample
+
+    try:
+        sample = small_sample.load_sample()
+        report = small_sample.build_report(sample)
+    except (small_sample.SampleError, OSError, ValueError) as exc:
+        raise _fail("invalid_arguments", f"Bench 小样不可用：{exc}",
+                    hint="检查 benchmark/small_sample/sample.json。",
+                    next_command="folith bench --suite smoke --json") from exc
+    try:
+        work_dir = Path(tempfile.mkdtemp(prefix="folith-bench-smoke-")).resolve()
+        (work_dir / "sample.json").write_text(
+            small_sample.DEFAULT_SAMPLE.read_text(encoding="utf-8"),
+            encoding="utf-8", newline="\n")
+        (work_dir / "report.json").write_text(
+            small_sample.render_report(report), encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise _fail("internal_error", f"无法准备 Bench 工作目录：{type(exc).__name__}",
+                    hint="检查临时目录权限与磁盘空间。",
+                    next_command="folith bench --suite smoke --json", exit_code=1) from exc
+    return {**report, "suite": name, "data_dir": str(work_dir),
+            "work_dir": str(work_dir)}
