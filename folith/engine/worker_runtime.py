@@ -622,7 +622,8 @@ def request_job_cancel(job_id, *, force=False):
         return False
     alive = core.is_job_worker_alive(job_id)
     if alive or core._job_execution_alive(job_id):
-        core.update_runtime_state(job_id, on_timeout="raise", status="cancelling", cancel_requested=True,
+        core.update_runtime_state(job_id, on_timeout="raise", require_replace=True,
+                             status="cancelling", cancel_requested=True,
                              phase="cancelling", phase_label="正在取消",
                              event="已请求取消任务", event_name="cancel_requested",
                              progress=True)

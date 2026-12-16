@@ -617,8 +617,8 @@ def _deliver_cancel(job_ids, deadline):
                 # it so the user is told to retry instead of watching a task
                 # that never received the request disappear.
                 failures.append(str(exc))
-            except Exception:  # noqa: BLE001 - a deleted/broken task must not block the rest
-                pass
+            except Exception:  # noqa: BLE001 - continue delivery to the remaining tasks
+                failures.append("任务状态写入失败。")
 
     worker = threading.Thread(target=send, name="folith-delete-cancel",
                               daemon=True)
@@ -700,13 +700,12 @@ def _stop_jobs_for_delete(job_ids):
             stats["probes"] += 1
 
     running = [job_id for job_id in job_ids if probe(job_id)]
+    cancel_failures = []
     if running:
         began = time.monotonic()
         cancel_failures = _deliver_cancel(
             running, min(deadline, began + DELETE_CANCEL_REQUEST_SECONDS))
         stats["cancel_seconds"] = time.monotonic() - began
-        if cancel_failures:
-            stats["cancel_error"] = cancel_failures[0]
 
     settle_began = time.monotonic()
     if running:
@@ -718,13 +717,18 @@ def _stop_jobs_for_delete(job_ids):
     stats["settle_seconds"] = time.monotonic() - settle_began
     stats["deadline_hit"] = bool(running)
 
-    if _pending_delete_cancels(job_ids) and not running:
+    # The writer may fail after the short delivery wait, during settling.
+    pending = _pending_delete_cancels(job_ids)
+    if cancel_failures:
+        stats["cancel_error"] = cancel_failures[0]
+    if pending:
         # The request is still writing.  Two things follow, and both say "do not
         # remove the directory": we cannot prove the engine was ever asked to
         # stop, and a late ``runtime_state`` write would re-create the directory
         # we just removed.  Report it as still running — the caller refuses, so
         # the task (and the write) stay consistent.
-        running = list(job_ids)
+        if not running:
+            running = list(job_ids)
         if not stats["cancel_error"]:
             # E-6u: with the bounded lock the request can also be stuck behind a
             # foreign writer.  Say so, so the refusal is actionable ("retry

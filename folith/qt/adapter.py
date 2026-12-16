@@ -5269,17 +5269,15 @@ def delete_job(job_id: str, *, allow_active: bool = False) -> bool:
     job_id = str(job_id or "").strip()
     if not job_id:
         return False
-    if not allow_active:
-        if _launch_in_flight(job_id):
-            raise AdapterError(
-                "任务刚刚启动，还没有真正开始；请等它开始或停止后再删除任务。")
-        from folith.engine import projects as _engine_projects
-
-        if not _engine_projects.stop_job_for_delete(job_id):
-            raise AdapterError(
-                "任务仍在运行；已请求取消，但它在限定时间内没有停下。"
-                "本次没有删除这个任务，请等它停止后再删除。")
+    if not allow_active and _launch_in_flight(job_id):
+        raise AdapterError("任务刚刚启动，还没有真正开始；请等它开始或停止后再删除任务。")
     try:
+        if not allow_active:
+            from folith.engine import projects as _engine_projects
+            if not _engine_projects.stop_job_for_delete(job_id):
+                raise AdapterError(
+                    "任务仍在运行；已请求取消，但它在限定时间内没有停下。"
+                    "本次没有删除这个任务，请等它停止后再删除。")
         deleted = _commands.delete_job(job_id, allow_active=allow_active)
     except ValueError as exc:
         raise AdapterError(str(exc)) from exc
