@@ -226,7 +226,8 @@ PROJECT_STYLE = "保持第一人称叙述"
 
 
 def _run_literary_project_style_pipeline(tmp_path, monkeypatch, *, style_rules,
-                                         auto_profile=False):
+                                         profile=None, target_lang="简体中文",
+                                         source_lang="English"):
     sys.path.insert(0, str(ROOT / "tests"))
     from offline_provider import OfflineProvider
 
@@ -244,22 +245,22 @@ def _run_literary_project_style_pipeline(tmp_path, monkeypatch, *, style_rules,
     monkeypatch.setattr(
         core, "_project_memory_injection",
         lambda state, target_lang=None: ([], PROJECT_STYLE, {}))
-    if auto_profile:
+    if profile is not None:
         from folith import document_profile as doc_profile
         monkeypatch.setattr(
             doc_profile, "profile_document",
-            lambda *args, **kwargs: ({"domain": "文学", "genre": "长篇小说"}, []))
+            lambda *args, **kwargs: (profile, []))
     job = "literary-project-style"
     state = core.new_job_state("story.md")
-    state.update(target_lang="简体中文", source_lang="English")
+    state.update(target_lang=target_lang, source_lang=source_lang)
     core.save_source(job, b"Hello world.\n")
     core.save_job_state(job, state)
     result = core.run_job_pipeline(
         job, "story.md", core.load_source(job), provider="DeepSeek",
-        api_key="k", model="m", target_lang="简体中文", auto_term=False,
+        api_key="k", model="m", target_lang=target_lang, auto_term=False,
         enable_report=False, translation_theory="", user_glossary=[],
         style_rules=style_rules, enable_review=False, enable_annotate=False,
-        use_tm=False, enable_understanding=auto_profile,
+        use_tm=False, enable_understanding=profile is not None,
         enable_source_cleanup=False, delivery_config={"deliver_report": False})
     assert captured, "pipeline did not capture a translation request"
     return result, "\n".join(captured[0])
@@ -280,11 +281,30 @@ def test_project_style_follows_the_five_rules_for_explicit_literary(
 def test_project_style_does_not_disable_the_five_rules_for_auto_literary(
         tmp_path, monkeypatch):
     saved, prompt = _run_literary_project_style_pipeline(
-        tmp_path, monkeypatch, style_rules=DEFAULT_STYLE_RULES, auto_profile=True)
+        tmp_path, monkeypatch, style_rules=DEFAULT_STYLE_RULES,
+        profile={"domain": "文学", "genre": "长篇小说"})
     assert BLOCK in prompt and all(rule in prompt for rule in RULES)
     assert BLOCK in saved["style_rules"]
     assert saved["style_rules"].index(BLOCK) < saved["style_rules"].index(PROJECT_STYLE)
     assert prompt.index(RULES[-1]) < prompt.index(PROJECT_STYLE)
+
+
+@pytest.mark.parametrize("profile,target_lang,source_lang", [
+    ({"domain": "计算机科学", "genre": "学术专著"}, "简体中文", "English"),
+    ({"domain": "计算机科学", "genre": "技术手册"}, "简体中文", "English"),
+    ({"domain": "文学", "genre": "长篇小说"}, "繁體中文", "English"),
+    ({"domain": "文学", "genre": "长篇小说"}, "简体中文", "Japanese"),
+])
+def test_project_style_with_default_rules_keeps_baseline_for_ineligible_auto_profile(
+        tmp_path, monkeypatch, profile, target_lang, source_lang):
+    saved, prompt = _run_literary_project_style_pipeline(
+        tmp_path, monkeypatch, style_rules=DEFAULT_STYLE_RULES,
+        profile=profile, target_lang=target_lang, source_lang=source_lang)
+    expected = f"{PROJECT_STYLE}；{DEFAULT_STYLE_RULES}"
+    assert saved["style_rules"] == expected
+    assert style_profile.AUTO_STYLE_STATE_KEY not in saved
+    assert BLOCK not in prompt and all(rule not in prompt for rule in RULES)
+    assert expected in prompt
 
 
 def test_cache_key_changes_when_the_five_rules_apply():
