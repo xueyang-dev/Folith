@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPointF, QTimer, Qt  # noqa: E402
 from PySide6.QtGui import QMouseEvent, QTextCursor  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from tests.qt_inline_editor_test import _pump, bench  # noqa: F401,E402  (fixture)
 
@@ -130,7 +130,7 @@ def test_attention_items_route_to_the_same_decisions_as_the_review_page(bench): 
             "severity": "actionable", "summary": "用了禁用译名", "suggested_target": "新译文"}
     view.attention_list.set_items([item], [], 0)
     keep, accept = [button for button in view.attention_list.findChildren(
-        type(view.submit_button)) if button.text() in ("保留译文", "采用建议")]
+        QPushButton) if button.text() in ("保留译文", "采用建议")]
     keep.click()
     accept.click()
     from folith.qt import adapter

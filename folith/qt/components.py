@@ -14,13 +14,15 @@ Section Card + Card Header Strip、Icon Badge。
 """
 from __future__ import annotations
 
+import html as _html
 import math
 import sys
 import time
+from typing import Any
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF,
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QGuiApplication, QImage, QLinearGradient,
+from PySide6.QtGui import (QColor, QGuiApplication, QImage, QKeySequence, QLinearGradient,
                            QIcon, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
@@ -524,25 +526,119 @@ class GlanceStrip(QFrame):
 # --------------------------------------------------------------------------
 # Search bar
 # --------------------------------------------------------------------------
-class KeyHint(QLabel):
-    """应用统一的键帽：只接受 :mod:`platform_ui` 里的动作名。
+KEYCAP_MARKER = "\x00"
 
-    ``shortcut_text(action)`` 用 ``NativeText`` 渲染，所以 macOS 显示 ⌘/⌥，
-    Windows 显示 Ctrl/Alt；绑定与提示来自同一条定义（AGENTS.md）。
+
+def _key_hint_text(action: Any) -> str:
+    """Resolve a platform_ui action name or an actual QKeySequence to NativeText."""
+    if isinstance(action, QKeySequence):
+        return action.toString(QKeySequence.SequenceFormat.NativeText)
+    if isinstance(action, str):
+        return platform_ui.shortcut_text(action)
+    raise TypeError("KeyHint accepts a platform_ui action name or QKeySequence")
+
+
+def key_hint_text(action: Any) -> str:
+    """Public single entry point for shortcut text used by hint widgets."""
+    return _key_hint_text(action)
+
+
+class KeyHint(QLabel):
+    """应用统一的键帽：接受 :mod:`platform_ui` 动作名或真实 QKeySequence。
+
+    ``shortcut_text(action)`` / ``QKeySequence.NativeText`` 渲染，所以 macOS 显示
+    ⌘/⌥，Windows 显示 Ctrl/Alt；绑定与提示来自同一条定义（AGENTS.md）。不接受
+    手写键位文本。
     """
 
-    def __init__(self, action: str, label: str = "", parent: QWidget | None = None) -> None:
-        super().__init__(platform_ui.shortcut_text(action), parent)
+    def __init__(self, action: Any, label: str = "", parent: QWidget | None = None) -> None:
+        text = _key_hint_text(action)
+        super().__init__(text, parent)
         self.setObjectName("keyHint")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._action = action
+        self._action = action if isinstance(action, str) else ""
+        self._sequence = action if isinstance(action, QKeySequence) else None
         self._label = label
         # CX-09: the keycap is a real mouse/AT target, not an invisible pawn.
         # Both the key and its action are discoverable.
-        self.setAccessibleName(f"{label or action} ({self.text()})")
-        self.setAccessibleDescription(label or action)
+        self.setAccessibleName(f"{label or self._action or text} ({text})")
+        self.setAccessibleDescription(label or self._action or text)
         self.setToolTip(self.accessibleName())
         self.adjustSize()
+
+    @classmethod
+    def html(cls, action: Any) -> str:
+        """Inline rich-text keycap using the same tokens as QLabel#keyHint."""
+        tokens = _tokens()
+        text = _html.escape(_key_hint_text(action))
+        radius = theme_module.RADIUS["sm"]
+        font = theme_module.FONT_SIZES["micro"]
+        return (
+            f'<span style="background-color:{tokens["bg-surface-sunken"]}; '
+            f'color:{tokens["text-muted"]}; '
+            f'border:1px solid {tokens["border-hairline"]}; '
+            f'border-radius:{radius}px; padding:1px 4px; '
+            f'font-size:{font}px; font-weight:600;">{text}</span>'
+        )
+
+
+def keycap_text(text: str, action: Any, *, marker: str = KEYCAP_MARKER) -> str:
+    """Escape translated text and expand a placeholder marker into a keycap span."""
+    safe = _html.escape(str(text))
+    return safe.replace(marker, KeyHint.html(action))
+
+
+class KeyHintButton(style_module.ElideButton):
+    """ElideButton with a shared inline KeyHint on the trailing side.
+
+    Keeps the keycap inside the button so clicking it still activates the
+    button and existing layout/visibility semantics remain unchanged.
+    """
+
+    _KEYCAP_GAP = 6
+
+    def __init__(self, text: str = "", action: Any = "", *, label: str = "",
+                 parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.key_hint = KeyHint(action, label or str(text), self)
+        self.key_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def _keycap_width(self) -> int:
+        if not hasattr(self, "key_hint"):
+            return 0
+        self.key_hint.adjustSize()
+        return self.key_hint.sizeHint().width()
+
+    def sizeHint(self):  # noqa: N802 - Qt naming
+        base = super().sizeHint()
+        if not hasattr(self, "key_hint"):
+            return base
+        extra = self._keycap_width() + 2 * self._KEYCAP_GAP
+        return QSize(base.width() + extra,
+                     max(base.height(), self.key_hint.sizeHint().height() + 4))
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt naming
+        base = super().minimumSizeHint()
+        if not hasattr(self, "key_hint"):
+            return base
+        extra = self._keycap_width() + self._KEYCAP_GAP
+        return QSize(base.width() + extra,
+                     max(base.height(), self.key_hint.sizeHint().height() + 4))
+
+    def _place_key_hint(self) -> None:
+        hint = self.key_hint
+        hint.adjustSize()
+        hint.move(max(0, self.width() - hint.width() - self._KEYCAP_GAP),
+                  max(0, (self.height() - hint.height()) // 2))
+        hint.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._place_key_hint()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        self._place_key_hint()
 
 
 class SearchBar(QLineEdit):
@@ -556,11 +652,8 @@ class SearchBar(QLineEdit):
         self.setClearButtonEnabled(True)
         self.addAction(icons.icon("search", 16, "text-muted"),
                        QLineEdit.ActionPosition.LeadingPosition)
-        self.hint = QLabel(platform_ui.shortcut_text("search"), self)
-        self.hint.setObjectName("keyHint")
-        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint = KeyHint("search", placeholder, self)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.hint.adjustSize()
         self.textChanged.connect(self._sync_hint)
         # Qt 的 "Ctrl" 在 macOS 上就是 ⌘。
         self._shortcut = QShortcut(platform_ui.shortcut("search"), shortcut_scope or self)
@@ -2605,7 +2698,7 @@ class Popover(QFrame):
         self.close_button.setIcon(icons.icon("x", 14, "text-secondary"))
         self.close_button.setIconSize(QSize(14, 14))
         self.close_button.setAccessibleName(title)
-        self.close_button.setToolTip(platform_ui.shortcut_text("escape"))
+        self.close_button.setToolTip(KeyHint.html("escape"))
         self.close_button.clicked.connect(self.close)
         layout = QVBoxLayout(self.body)
         layout.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["sm"],

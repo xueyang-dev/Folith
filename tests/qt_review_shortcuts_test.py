@@ -63,8 +63,19 @@ def test_generated_hint_from_the_same_binding(qapp):
     panel = ReviewPanel()
     caps = panel.shortcut_hint.findChildren(components.KeyHint)
     assert len(caps) == len(REVIEW_ACTIONS)
-    for cap, action in zip(caps, REVIEW_ACTIONS):
-        assert cap.text() == platform_ui.shortcut_text(action)
+    for action in REVIEW_ACTIONS:
+        assert panel._hint_cells[action].text() == platform_ui.shortcut_text(action)
+    buttons = {
+        "review_next": panel.next_button,
+        "review_apply": panel.apply_button,
+        "review_open": panel.open_button,
+        "review_confirm": panel.confirm_button,
+        "review_keep": panel.preserve_button,
+        "review_edit": panel.edit_button,
+    }
+    for action, button in buttons.items():
+        assert panel._hint_cells[action].parentWidget() is button, action
+    assert panel.shortcut_hint is panel.action_bar
 
 
 def test_keycaps_are_discoverable_to_mouse_and_accessibility(qapp):
@@ -73,10 +84,11 @@ def test_keycaps_are_discoverable_to_mouse_and_accessibility(qapp):
     panel = ReviewPanel()
     caps = panel.shortcut_hint.findChildren(components.KeyHint)
     assert len(caps) == 6
-    for cap, (action, label) in zip(caps, (
+    for action, label in (
             ("review_next", "下一项"), ("review_apply", "暂存建议"),
             ("review_open", "确认问题存在"), ("review_confirm", "确认已解决"),
-            ("review_keep", "保留当前译文"), ("review_edit", "修改译文"))):
+            ("review_keep", "保留当前译文"), ("review_edit", "修改译文")):
+        cap = panel._hint_cells[action]
         assert not cap.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         assert label in cap.accessibleName()
         assert platform_ui.shortcut_text(action) in cap.accessibleName()

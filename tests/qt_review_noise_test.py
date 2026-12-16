@@ -243,8 +243,8 @@ def test_the_legend_comes_from_the_single_binding_definition():
     try:
         caps = panel.shortcut_hint.findChildren(components.KeyHint)
         assert len(caps) == len(platform_ui.REVIEW_ACTIONS)
-        for cap, (action, _label) in zip(caps, platform_ui.REVIEW_ACTIONS):
-            assert cap.text() == platform_ui.shortcut_text(action)
+        for action, _label in platform_ui.REVIEW_ACTIONS:
+            assert panel._hint_cells[action].text() == platform_ui.shortcut_text(action)
     finally:
         panel.close()
 

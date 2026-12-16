@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QSizePolicy, QToolButton,
 )
 
+from . import components
 from . import connection_status
 from . import i18n, platform_ui
 from . import icons
@@ -627,8 +628,7 @@ LOCAL_SHORTCUTS = (
 )
 
 
-def menu_shortcuts(menu_bar) -> list[tuple[str, str, str]]:
-    """``(菜单, 动作, 快捷键)``：从菜单栏里**现有**的动作读，不手抄一份会过期的表。"""
+def _menu_shortcut_sequences(menu_bar) -> list[tuple[str, str, QKeySequence]]:
     rows = []
     for top in menu_bar.actions():
         menu = top.menu()
@@ -639,8 +639,14 @@ def menu_shortcuts(menu_bar) -> list[tuple[str, str, str]]:
             if sequence.isEmpty() or action.isSeparator():
                 continue
             rows.append((top.text().replace("&", ""), action.text().replace("&", ""),
-                         sequence.toString(QKeySequence.SequenceFormat.NativeText)))
+                         QKeySequence(sequence)))
     return rows
+
+
+def menu_shortcuts(menu_bar) -> list[tuple[str, str, str]]:
+    """``(菜单, 动作, 快捷键)``：从菜单栏里**现有**的动作读，不手抄一份会过期的表。"""
+    return [(menu, action, sequence.toString(QKeySequence.SequenceFormat.NativeText))
+            for menu, action, sequence in _menu_shortcut_sequences(menu_bar)]
 
 
 class ShortcutsDialog(QDialog):
@@ -648,10 +654,13 @@ class ShortcutsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(i18n.tr('键盘快捷键'))
         self.resize(520, 460)
-        rows = [(menu, action, keys) for menu, action, keys in menu_shortcuts(menu_bar)]
-        rows += [(i18n.tr('工作台'), i18n.tr(text),
-                  platform_ui.shortcut_text(keys))
-                 for keys, text in LOCAL_SHORTCUTS]
+        menu_rows = _menu_shortcut_sequences(menu_bar)
+        local_rows = [(i18n.tr('工作台'), i18n.tr(text), action)
+                      for action, text in LOCAL_SHORTCUTS]
+        rows = [(menu, action, sequence.toString(QKeySequence.SequenceFormat.NativeText))
+                for menu, action, sequence in menu_rows]
+        rows += [(_, text, components.key_hint_text(action))
+                  for _, text, action in local_rows]
         self.table = QTableWidget(len(rows), 3, self)
         self.table.setHorizontalHeaderLabels([i18n.tr('位置'), i18n.tr('操作'), i18n.tr('快捷键')])
         self.table.verticalHeader().setVisible(False)
@@ -665,6 +674,12 @@ class ShortcutsDialog(QDialog):
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
+            if row < len(menu_rows):
+                keycap = components.KeyHint(menu_rows[row][2], rows[row][1])
+            else:
+                keycap = components.KeyHint(local_rows[row - len(menu_rows)][2],
+                                            rows[row][1])
+            self.table.setCellWidget(row, 2, keycap)
         self.rows = rows
         close = QPushButton(i18n.tr('完成'))
         close.clicked.connect(self.accept)

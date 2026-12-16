@@ -2800,7 +2800,7 @@ class WorkbenchView(QWidget):
         self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
         self.concordance_button.setToolTip(
             i18n.tr('在项目 TM 与任务中检索双语语料（{v0}）',
-                    v0=platform_ui.shortcut_text("concordance")))
+                    v0=components.KeyHint.html("concordance")))
         self.concordance_button.clicked.connect(
             lambda checked: self.set_concordance_open(checked))
         toolbar.addWidget(self.concordance_button)
@@ -2826,7 +2826,7 @@ class WorkbenchView(QWidget):
         self.outline_button.setIcon(icons.icon("list", 16, "text-secondary"))
         self.outline_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.outline_button.setToolTip(i18n.tr(
-            '在左侧展开文档结构（{v0}）', v0=platform_ui.shortcut_text("outline")))
+            '在左侧展开文档结构（{v0}）', v0=components.KeyHint.html("outline")))
         self.outline_button.clicked.connect(lambda checked: self.set_outline_open(checked))
         self.outline_button.setVisible(False)
         toolbar.addWidget(self.outline_button)
@@ -2962,11 +2962,11 @@ class WorkbenchView(QWidget):
         self.copy_source_button = _icon_button(QPushButton(i18n.tr('复制原文到译文')), "copy", "text-secondary")
         style_module.set_button(self.copy_source_button, "plain")
         self.copy_source_button.clicked.connect(self._copy_source_to_target)
-        self.save_next_button = QPushButton(i18n.tr('保存并下一段'))
-        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=platform_ui.shortcut_text("save_next")))
+        self.save_next_button = components.KeyHintButton(i18n.tr('保存并下一段'), "save_next")
+        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=components.KeyHint.html("save_next")))
         self.save_next_button.clicked.connect(self.save_and_next)
-        self.submit_button = QPushButton(i18n.tr('保存'))
-        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=platform_ui.shortcut_text("save")))
+        self.submit_button = components.KeyHintButton(i18n.tr('保存'), "save")
+        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=components.KeyHint.html("save")))
         style_module.set_button(self.submit_button, "primary")
         self.submit_button.clicked.connect(self._submit)
         self.retranslate_button = _icon_button(QPushButton(i18n.tr('重译本段')), "sparkles", "text-secondary")
@@ -3849,7 +3849,7 @@ class WorkbenchView(QWidget):
         self.tm_insert_action.setShortcutContext(
             Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.tm_insert_action.setToolTip(
-            i18n.tr('插入 TM 建议（{v0}）', v0=platform_ui.shortcut_text("tm_insert")))
+            i18n.tr('插入 TM 建议（{v0}）', v0=components.KeyHint.html("tm_insert")))
         self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
         self.target_edit.addAction(self.tm_insert_action)
 
