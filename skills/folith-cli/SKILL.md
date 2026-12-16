@@ -1,0 +1,61 @@
+---
+name: folith-cli
+description: 用 Folith 命令行翻译书稿、查看进度、恢复中断任务或导出工作稿和已有冻结版本。适用于操作已安装的 Folith，不用于修改程序源码。
+---
+
+# 操作 Folith 翻译任务
+
+将示例中的书稿路径、目标语言、已保存的连接名、JOB、快照版本和输出目录替换为本次任务的实际值。路径含空格时保留引号。用户指定数据目录时，每条命令都追加相同的 `--data-dir` 和目录路径。只通过 CLI 读写任务，不读写内部状态文件，不索取或打印密钥。
+
+## 先预览，再运行
+
+```sh
+folith run "./book.txt" --target "中文" --connection "译者" --dry-run --json
+```
+
+检查 `plan` 中的目标语言、连接、联网要求和配置冲突。若 `privacy_blocked` 为真或 `conflict_fields` 非空，停下并向用户说明原因。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
+
+```sh
+folith run "./book.txt" --target "中文" --connection "译者" --json
+```
+
+记录返回的 `job_id`。若 `reused` 为真，沿用已有任务。分别捕获退出码、stdout 的 JSON 和 stderr 的进度信息。
+
+## 找回任务并继续
+
+用户要求中断时向前台进程发送一次 Ctrl-C，等待保存进度。退出码 4 表示中断。丢失 ID 时列出任务，按文件名、项目和目标语言核对，多个候选无法区分时询问用户。
+
+```sh
+folith jobs --json
+folith status JOB --json
+folith show JOB --json
+folith usage JOB --json
+```
+
+查看 `status`、`active`、`blocking_count` 和 `next_action`。任务仍在运行或返回 `job_busy` 时只查状态。仅在用户要继续且任务可恢复时执行以下命令。
+
+```sh
+folith resume JOB --connection "译者" --json
+```
+
+**退出码 3 时停止并告知用户。** 当 `error` 是对象时转述 `error.code`、原因和提示，提供 `error.next_command`。若返回的是任务结果，报告任务 ID、状态、阻塞数及 `next_action`，即使状态是 `completed` 也不能宣布可交付。将 `gui:` 开头的目标原样交给用户在桌面端处理。不要执行它、关闭隐私保护、代为确认译文、接受风险或冻结版本。
+
+## 按用户指定的版本导出
+
+先预览文件清单，检查 `conflicts`。遇到同名文件时保留原文件，改用新的输出目录。仅执行用户选择的那一组。
+
+工作稿可能含未确认译文，交付时明确标注为草稿。
+
+```sh
+folith export JOB --working --output "./draft" --dry-run --json
+folith export JOB --working --output "./draft" --json
+```
+
+冻结稿必须使用用户指定的已有快照版本，以下以第 2 版为例。版本缺失或退出码为 5 时说明原因，不能用工作稿替代。
+
+```sh
+folith export JOB --snapshot 2 --output "./v2" --dry-run --json
+folith export JOB --snapshot 2 --output "./v2" --json
+```
+
+成功后根据实际导出结果中的 `frozen`、`snapshot_version` 和 `files` 报告版本及文件路径。
