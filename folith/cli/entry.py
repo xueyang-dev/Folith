@@ -142,10 +142,34 @@ def _cli_stream_encoding(stream: Any) -> Optional[str]:
     return _encoding_for_codepage(codepage)
 
 
+class _NullStream:
+    """Sink for windowed frozen CLI invocations with no stdout/stderr (#898)."""
+
+    encoding = "utf-8"
+    errors = "backslashreplace"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+
 def _configure_cli_streams() -> None:
     """Configure stdout/stderr for this CLI invocation only (entry-level)."""
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
         if stream is None:
+            setattr(sys, name, _NullStream())
             continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
