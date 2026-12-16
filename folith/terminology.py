@@ -1159,7 +1159,8 @@ def prompt_glossary_entries(entries):
         if e.get("status") != "locked" and e.get("source_status") == "unapproved":
             continue
         if (e.get("status") != "locked" and e.get("behavior") == "translate"
-                and (e.get("source_status") or marked)):
+                and (e.get("source_status") == "auto"
+                     or (not e.get("source_status") and marked))):
             src, tgt = str(e.get("source") or ""), str(e.get("target") or e.get("preferred") or "")
             if any((target := str(t.get("preferred") or t.get("target") or "")) and not term_matches(target, tgt)
                    and any(term_matches(form, src) for form in matching_source_forms(t)) for t in locked):
