@@ -2670,6 +2670,7 @@ class WorkbenchView(QWidget):
 
         self.stage_bar = StageBar()
         self.stage_bar.pageRequested.connect(self.show_page)
+        self.stage_bar.artifactRequested.connect(self.revealRequested.emit)
 
         header_card = QFrame()
         header_card.setObjectName("unifiedToolbar")
@@ -3645,6 +3646,7 @@ class WorkbenchView(QWidget):
         self.activity_panel = ActivityPanel()
         self.activity_panel.revealLogRequested.connect(
             lambda: self.revealLogRequested.emit(self.job_id))
+        self.activity_panel.artifactRequested.connect(self.revealRequested.emit)
         self.tabs.addTab(delivery_page,
                          icons.icon("package", 16, "text-secondary"),
                          i18n.tr('交付'))
@@ -5360,7 +5362,7 @@ class WorkbenchView(QWidget):
             started=self._task_started(), runtime=self._last_runtime,
             state=self._state, review={} if loading else self.review_panel.view(),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
-            blocking=blocking)
+            blocking=blocking, role_events=self._models.get("role_events"))
         self.stage_bar.set_stages(view)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。
@@ -5541,11 +5543,9 @@ class WorkbenchView(QWidget):
         signature = f"{self.job_id}|{revision}"
         if signature == self.activity_panel.signature():
             return
-        rows = (self._models.get("activity")
-                if self._models.get("activity_signature") == revision else None)
+        rows = self._models.get("activity") if self._models.get("activity_signature") == revision else None
         with render_guard.protect(self.activity_panel, "activity") as guard:
-            if rows is None:
-                rows = adapter.activity_events(self.job_id)
+            if rows is None: rows = adapter.activity_events(self.job_id, state=self._state)
         if guard.failed:
             rows, signature = [], ""
         self.activity_panel.set_rows((rows or [])[-50:], signature=signature)

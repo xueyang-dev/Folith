@@ -231,7 +231,8 @@ def _action(review: Mapping, delivery: Mapping, current: str) -> dict | None:
 def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
                review: Mapping | None, delivery: Mapping | None,
                terms_blocked: bool = False,
-               blocking: int | None = None) -> dict:
+               blocking: int | None = None,
+               role_events=None) -> dict:
     """把运行视图 / 审校投影 / 交付预检折成阶段视图。
 
     ``terms_blocked``：严格术语治理正在拦着翻译（候选术语没冻结）。此时"翻译"一步
@@ -291,7 +292,68 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
                         if s["state"] in (CURRENT, ATTENTION)), DELIVER)
     # B-134：运行期进度卡的阶段标题与百分比和步骤条同源（一处算、三处用）。
     headline = stage_headline(runtime=runtime, state=state)
-    return {"steps": steps, "current": current,
+    view = {"steps": steps, "current": current,
             "headline": headline,
             "running": running,
             "action": None if running else _action(review, delivery, current)}
+    if role_events is not None:
+        from folith import role_events as _role_events
+        summary = _role_events.stage_role_summary(
+            role_events, runtime=runtime, state=state)
+        role_steps = {}
+        for step in STEP_IDS:
+            info = summary["steps"].get(step) or {}
+            artifact = info.get("artifact")
+            role_steps[step] = {
+                "role": info.get("role") or "",
+                "role_label": _role_label(info.get("role")),
+                "status": info.get("status") or "",
+                "status_label": _role_status_label(info.get("status")),
+                "operation": info.get("operation") or "",
+                "attempt": info.get("attempt"),
+                "batch": info.get("batch"),
+                "section_id": info.get("section_id"),
+                "active": bool(info.get("active")),
+                "event_id": info.get("event_id"),
+                "artifact": dict(artifact) if isinstance(artifact, Mapping) else None,
+                "artifact_path": _role_artifact_path(artifact),
+                "reason": info.get("reason"),
+            }
+        view["role_steps"] = role_steps
+        view["active_roles"] = [
+            {"role": item.get("role") or "",
+             "role_label": _role_label(item.get("role")),
+             "stage": item.get("stage") or "",
+             "operation": item.get("operation") or "",
+             "attempt": item.get("attempt")}
+            for item in summary.get("active_roles") or ()
+        ]
+    return view
+
+
+def _role_label(role: str | None) -> str:
+    """Localized role name for the step tooltip (empty when none is known)."""
+    if not role:
+        return ""
+    key = {"translator": "翻译", "reviewer": "审校", "repairer": "修复",
+           "human": "人工", "deliverer": "交付"}.get(str(role), "")
+    return i18n.tr(key) if key else str(role)
+
+
+def _role_status_label(status: str | None) -> str:
+    if not status:
+        return ""
+    key = {
+        "running": "运行中", "completed": "已完成", "failed": "失败",
+        "paused": "已暂停", "cancelled": "任务已取消",
+        "cancelling": "任务已取消", "interrupted": "已中断",
+        "stalled": "已中断", "needs_review": "待审校",
+        "rejected": "失败", "skipped": "已完成",
+    }.get(str(status), "")
+    return i18n.tr(key) if key else str(status)
+
+
+def _role_artifact_path(artifact: Mapping | None) -> str:
+    if not isinstance(artifact, Mapping):
+        return ""
+    return str(artifact.get("path") or artifact.get("ref") or "")
