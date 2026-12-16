@@ -1,0 +1,469 @@
+"""CLI run/resume/export commands as thin application-layer wrappers.
+
+Reuses the shared application commands, status view and delivery asset/snapshot
+APIs; never freezes a version, accepts a risk, or imports Qt.
+"""
+from __future__ import annotations
+
+import hashlib, json, re, time
+from pathlib import Path
+from typing import Any, Callable, Dict, Mapping, Optional
+
+from folith.application.commands import (
+    ApplicationError, import_document, resume_job as resume_job_command,
+    start_job, stop_job_for_exit,
+)
+from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
+from folith.application.job_config import (
+    DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
+)
+from folith.application.read_models import get_job, job_has_live_worker
+from folith.application.settings import SettingsSources, resolve_effective_settings
+from folith.application.task_setup import STRATEGY_PRESETS, batch_params
+
+PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
+_TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "paused",
+                       "waiting_manual", "stalled", "idle_incomplete"})
+_COMPARE = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
+            "use_tm", "enable_understanding", "translation_concurrency", "batch_size",
+            "max_batch_chars", "segmentation_mode", "knowledge_feedback")
+_CFG_FIELDS = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
+               "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
+               "max_batch_chars", "segmentation_mode", "knowledge_feedback")
+_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_ASSETS = (("deliver_plain_docx", "translation.docx"), ("deliver_bilingual_docx", "bilingual.docx"),
+           ("deliver_pdf", "translation.pdf"), ("deliver_original_pdf", "original_layout.pdf"),
+           ("deliver_original_docx", "original_format.docx"), ("deliver_epub", "translation.epub"),
+           ("deliver_bilingual_epub", "bilingual.epub"), ("deliver_terms_xlsx", "terms.xlsx"),
+           ("deliver_evidence", "segment_evidence.jsonl"), ("deliver_tbx", "terms.tbx"),
+           ("deliver_tmx", "memory.tmx"), ("deliver_jsonl", "bilingual.jsonl"),
+           ("deliver_review_report", "review_report.md"))
+
+
+class CliCommandError(ApplicationError):
+    def __init__(self, code: str, message: str, *, hint: str = "",
+                 next_command: str = "", exit_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.code, self.hint = str(code), str(hint)
+        self.next_command, self.exit_code = str(next_command), exit_code
+
+
+def _core():
+    import core  # noqa: PLC0415
+    return core
+
+
+def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
+    return CliCommandError(code, message, **kw)
+
+
+def _read_source(source: str) -> tuple[Path, bytes]:
+    text = str(source or "").strip()
+    if not text:
+        raise _fail("invalid_source", "缺少源文件路径。")
+    path = Path(text).expanduser().resolve()
+    try:
+        if not path.is_file():
+            raise _fail("invalid_source", f"找不到源文件：{path}")
+        problem = source_suffix_problem(path.name)
+        if problem:
+            raise _fail("invalid_source", problem)
+        data = path.read_bytes()
+    except OSError as exc:
+        raise _fail("invalid_source", f"无法读取源文件：{path}（{type(exc).__name__}）") from exc
+    if not data:
+        raise _fail("invalid_source", f"{path.name} 是空文件，没有可翻译的内容。")
+    if len(data) > MAX_SOURCE_BYTES:
+        raise _fail("invalid_source", f"{path.name} 超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MB，请拆分后再导入。")
+    return path, data
+
+
+def _preset_values(name: str) -> Dict[str, Any]:
+    label = PRESET_KEYS.get(str(name or "standard"))
+    if label is None:
+        raise _fail("invalid_arguments", f"未知预设：{name}（可选 fast / standard / precise）。")
+    cfg = STRATEGY_PRESETS[label]
+    bs, chars = batch_params(cfg)
+    return {**{k: v for k, v in cfg.items() if k != "batch_profile"},
+            "batch_size": bs, "max_batch_chars": chars}
+
+
+def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
+    profile = _core().load_provider_config() or {}
+    profile = profile if isinstance(profile, Mapping) else {}
+    conns, roles = profile.get("connections") or [], profile.get("connection_roles") or {}
+    roles = roles if isinstance(roles, Mapping) else {}
+    def pick(needle: str) -> Optional[Mapping[str, Any]]:
+        return next((c for c in conns if isinstance(c, Mapping) and (
+            str(c.get("id") or "") == needle or str(c.get("name") or "") == needle)), None)
+    selected = pick(str(connection)) if connection else None
+    if connection and selected is None:
+        raise _fail("connection_missing", f"找不到已保存连接：{connection}（按名称或 ID）。",
+                    hint="在桌面端保存连接后重试，或检查 --connection。")
+    if not connection:
+        role_id = str(roles.get("translation") or "")
+        selected = pick(role_id) if role_id else None
+        if selected is None and profile.get("provider") and profile.get("model"):
+            selected = profile
+    if selected is None:
+        raise _fail("connection_missing", "尚未配置模型连接；请用 --connection 指定已保存连接，或在桌面端保存连接。",
+                    hint="CLI 不会自行决定匿名/公共网络连接。")
+    provider, model = str(selected.get("provider") or "").strip(), str(selected.get("model") or "").strip()
+    label = str(selected.get("name") or selected.get("id") or f"{provider} · {model}")
+    from folith.model_connections import environment_key  # noqa: PLC0415
+    key = str(selected.get("api_key") or "").strip() or (environment_key(provider) if provider else "")
+    if not provider or not model or (provider != "Local Gateway" and not key):
+        raise _fail("connection_missing", f"已保存连接 {label} 不完整：缺少提供商、模型或 API Key。",
+                    hint="在桌面端补全该连接的密钥后重试。")
+    values = {"provider": provider, "model": model, "api_key": key,
+              "translator_base_url": selected.get("base_url") or None,
+              "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
+    return {"values": values, "label": label, "provider": provider, "model": model}
+
+
+def _public_url(value: Any) -> str:
+    from folith import model_roles  # noqa: PLC0415
+    return model_roles.public_base_url(str(value or ""))
+
+
+def _contract(sources: SettingsSources) -> JobConfig:
+    try:
+        return JobConfig.from_settings(resolve_effective_settings(sources.with_state({})))
+    except JobConfigError as exc:
+        raise _fail("config_conflict", str(exc), hint="检查预设、目标语言与连接配置。") from exc
+
+
+def _privacy(contract: JobConfig) -> tuple[bool, str, bool]:
+    from folith import privacy_mode  # noqa: PLC0415
+    try:
+        url = _core().resolve_openai_base_url(
+            contract.provider, contract.translator_base_url or
+            ("" if contract.provider == "Local Gateway" else None))
+    except ValueError:
+        url = ""
+    online = not (contract.provider == "Local Gateway" or privacy_mode.is_loopback_url(url))
+    reason = privacy_mode.privacy_mode_blocks(
+        "translation", provider=contract.provider, base_url=contract.translator_base_url or "")
+    return online, reason, bool(privacy_mode.is_enabled())
+
+
+def _conflict_fields(existing: Mapping[str, Any], requested: JobConfig) -> list[str]:
+    saved = existing.get("pipeline_config")
+    if existing.get("p1_done") or existing.get("p2_done") or (isinstance(saved, Mapping) and saved):
+        sm = saved if isinstance(saved, Mapping) else {}
+        return [n for n in _COMPARE if n in sm and sm.get(n) != getattr(requested, n)]
+    pairs = (("auto_term", "auto_term"), ("use_tm", "use_tm"),
+             ("enable_understanding", "enable_understanding"),
+             ("enable_source_cleanup", "enable_source_cleanup"), ("style_rules", "style_rules"),
+             ("translation_theory", "translation_theory"), ("segmentation_mode", "segmentation_mode"))
+    return [field for key, field in pairs
+            if key in existing and existing.get(key) != getattr(requested, field)]
+
+
+def _busy(job_id: str, resolved: Path) -> bool:
+    if get_job(job_id, output_dir=resolved) is None:
+        return False
+    if job_has_live_worker(job_id):
+        return True
+    try:
+        return bool(_core()._worker_lock_held(job_id))
+    except Exception:  # noqa: BLE001 - liveness probe must never block on status
+        return False
+
+
+def _complete(job_id: str, resolved: Path) -> bool:
+    return (str(job_status_view(job_id, resolved).get("status") or "") == "completed"
+            and not job_has_live_worker(job_id))
+
+
+def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
+    return {"job_id": job_id, "status": str(p.get("status") or ""),
+            "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
+            "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
+            "active": bool(p.get("active")), "blocking_count": int(p.get("blocking_count") or 0),
+            "can_deliver": bool(p.get("can_deliver")), "next_action": str(p.get("next_action") or ""),
+            "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
+            "reused": bool(reused), "dry_run": False, "plan": None}
+
+
+def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, Any]:
+    return {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
+            "progress": {"done": None, "total": None, "percent": None}, "active": False,
+            "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
+            "error": "", "usage": _usage_payload({}), "reused": bool(reused),
+            "dry_run": True, "plan": plan}
+
+
+def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
+          project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
+          conflict: list[str]) -> Dict[str, Any]:
+    return {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
+            "project_id": project_id, "connection": str(conn.get("label") or ""),
+            "provider": str(contract.provider or ""), "model": str(contract.model or ""),
+            "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
+            "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
+            "segment_count": None, "estimated_calls": None, "estimated_tokens": None,
+            "conflict_fields": list(conflict),
+            "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
+
+
+def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
+          reused: bool) -> Dict[str, Any]:
+    if on_started is not None:
+        on_started(job_id, reused)
+    try:
+        while True:
+            if (str(job_status_view(job_id, resolved).get("status") or "") in _TERMINAL
+                    and not job_has_live_worker(job_id)):
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        try:
+            stop_job_for_exit(job_id)
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline and job_has_live_worker(job_id):
+            time.sleep(0.05)
+        raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
+                    hint="用 folith resume 继续该任务。",
+                    next_command=f"folith resume {job_id} --json") from None
+    payload = job_status_view(job_id, resolved)
+    status = str(payload.get("status") or "")
+    detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
+    if status == "failed":
+        raise _fail("execution_failed", f"任务执行失败：{detail or status}",
+                    hint="用 folith status 查看任务，或在桌面端打开任务处理。",
+                    next_command=f"folith status {job_id} --json")
+    if status in {"interrupted", "cancelled", "stalled"}:
+        raise _fail("interrupted", f"任务未完成（{status}），进度已保存。",
+                    hint="用 folith resume 继续该任务。", next_command=f"folith resume {job_id} --json")
+    if status == "paused" and ("隐私" in detail or "Privacy" in detail):
+        raise _fail("privacy_blocked", detail or "隐私模式阻止了非本机请求，任务已暂停。",
+                    hint="改用本机连接或关闭隐私模式后再恢复。",
+                    next_command=f"folith resume {job_id} --json")
+    if status in {"paused", "waiting_manual", "idle_incomplete"}:
+        raise _fail("needs_human", detail or "任务已保存进度并等待人工确认或继续。",
+                    hint="在桌面端确认，或用 folith resume 继续。",
+                    next_command=f"gui:{job_id}/workbench")
+    return _job_result(job_id, payload, reused=reused)
+
+
+def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
+            preset: str = "standard", project_id: Optional[str] = None,
+            connection: Optional[str] = None, dry_run: bool = False,
+            on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+    resolved, core = pin_data_dir(data_dir), _core()
+    path, data = _read_source(source)
+    conn = _resolve_connection(connection)
+    target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
+    sources = SettingsSources(explicit={**_preset_values(preset), "target_lang": target},
+                              provider_profile=dict(conn["values"]))
+    contract = _contract(sources)
+    if contract.connection_problem():
+        raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
+                    hint="在桌面端补全连接后重试。")
+    online, reason, privacy_on = _privacy(contract)
+    proj, _stale = core.task_project_id_for_new_job(project_id)
+    job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
+    existing = core.load_job_state(job_id)
+    conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
+    summary = get_job(job_id, output_dir=resolved)
+    if summary is not None and _busy(job_id, resolved):
+        raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
+                    hint="等待当前运行结束，或用 folith status 查看进度。",
+                    next_command=f"folith status {job_id} --json")
+    if dry_run:
+        return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
+                                         online, bool(reason), privacy_on, conflict), bool(summary))
+    if reason:
+        raise _fail("privacy_blocked", reason,
+                    hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
+    if conflict:
+        raise _fail("config_conflict",
+                    f"同一内容/项目/目标语言的任务 {job_id} 已存在，配置不同：{', '.join(conflict)}。",
+                    hint="不要覆盖已有任务；请换项目或目标语言，或在桌面端打开原任务。",
+                    next_command=f"folith show {job_id} --json")
+    reused = summary is not None
+    file_bytes = None
+    if not reused:
+        imported = import_document(path.name, data, sources, project_id=project_id, source_path=str(path))
+        job_id, reused = imported.job_id, not imported.created
+        file_bytes = data if imported.created else None
+        if _busy(job_id, resolved):
+            raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
+                        hint="等待当前运行结束。", next_command=f"folith status {job_id} --json")
+    if reused and summary is not None and _complete(job_id, resolved):
+        if on_started is not None:
+            on_started(job_id, True)
+        return _job_result(job_id, job_status_view(job_id, resolved), reused=True)
+    try:
+        start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
+                  project_id=project_id, target_lang=target)
+    except ApplicationError as exc:
+        raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
+                    next_command=f"folith status {job_id} --json") from exc
+    return _wait(job_id, resolved, on_started, reused)
+
+
+def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
+               on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+    resolved, core = pin_data_dir(data_dir), _core()
+    job_id = str(job_id or "").strip()
+    summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
+    if summary is None or not isinstance(state, Mapping):
+        raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
+                    next_command="folith jobs --json", exit_code=2)
+    if "xliff" in state:
+        raise _fail("invalid_source", "双语文件任务暂不支持启动或续跑整篇翻译。",
+                    hint="双语文件请在桌面端按双语工作流处理。")
+    if _busy(job_id, resolved):
+        raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
+                    hint="等待当前运行结束，或用 folith status 查看进度。",
+                    next_command=f"folith status {job_id} --json")
+    conn = _resolve_connection(connection)
+    sources = SettingsSources(explicit={}, provider_profile=dict(conn["values"]), job_state=dict(state))
+    contract = _contract(sources)
+    if contract.connection_problem():
+        raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
+                    hint="在桌面端补全连接后重试。")
+    _online, reason, _on = _privacy(contract)
+    if not state.get("p2_done") and reason:
+        raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
+                    next_command=f"folith resume {job_id} --json")
+    if _complete(job_id, resolved):
+        if on_started is not None:
+            on_started(job_id, True)
+        return _job_result(job_id, job_status_view(job_id, resolved), reused=True)
+    try:
+        resume_job_command(job_id, sources)
+    except ApplicationError as exc:
+        raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
+                    next_command=f"folith status {job_id} --json") from exc
+    return _wait(job_id, resolved, on_started, reused=True)
+
+
+def _filename(source_name: str, asset_name: str) -> str:
+    asset = Path(str(asset_name or "").replace("\\", "/")).name
+    stem = _UNSAFE.sub("_", Path(str(source_name or "").replace("\\", "/")).stem).strip(" ._")
+    return f"{stem}_{asset}" if stem and asset else asset
+
+
+def _export_locked(core, job_id: str, destination: Path, *, working: bool,
+                   snapshot: Optional[int], dry_run: bool) -> Dict[str, Any]:
+    state = core.load_job_state(job_id)
+    if not isinstance(state, Mapping):
+        raise _fail("export_not_ready", f"任务 {job_id} 的状态不可读，不能导出。")
+    source_name = str(state.get("filename") or "")
+    if working:
+        if not state.get("p2_done"):
+            raise _fail("export_not_ready", "这个任务还没有可导出的译文。", hint="先完成翻译再导出工作稿。")
+        source, frozen, version = "working", False, None
+        if dry_run:
+            cfg = core.normalize_delivery_config(
+                state.get("delivery_config"), enable_report=state.get("report_enabled", False),
+                enable_annotate=state.get("enable_annotate", False))
+            names = [n for k, n in _ASSETS if cfg.get(k)]
+            if cfg.get("enable_annotate"):
+                names.append("annotated_bilingual.docx")
+            names.append("delivery_manifest.json")
+            planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
+        else:
+            from folith.engine import delivery_state  # noqa: PLC0415
+            validation = delivery_state.validate_delivery_translation_state(dict(state))
+            if validation.get("blocking"):
+                raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
+                            hint="处理阻塞项或检查任务配置后重试。")
+            try:
+                bundle = core.build_delivery_assets(
+                    job_id, state=dict(state, delivery_status="draft"),
+                    target_lang=str(state.get("target_lang") or ""),
+                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
+            except RuntimeError as exc:
+                raise _fail("export_not_ready", f"导出条件未满足：{exc}",
+                            hint="处理阻塞项或检查任务配置后重试。") from exc
+            missing = sorted(_filename(source_name, n) for n, d in bundle.items() if d is None)
+            if missing:
+                raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
+                            hint="检查任务配置后重试。")
+            if "delivery_manifest.json" in bundle:
+                try:
+                    m = json.loads(bundle["delivery_manifest.json"].decode("utf-8"))
+                    if isinstance(m, dict):
+                        m.update(delivery_status="draft", export_kind="working", frozen=False)
+                        bundle["delivery_manifest.json"] = (
+                            json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                except (UnicodeDecodeError, ValueError):
+                    pass
+            planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
+    else:
+        try:
+            wanted = int(snapshot)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise _fail("invalid_arguments", f"快照版本必须是整数：{snapshot!r}。") from exc
+        source, frozen, version = "snapshot", True, wanted
+        manifest = next((m for m in core.list_delivery_snapshots(job_id)
+                         if int(m.get("snapshot_version") or 0) == wanted), None)
+        if manifest is None:
+            raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
+                        hint="先用桌面端冻结交付版本，再导出。")
+        assets = core.delivery_snapshot_assets(job_id, wanted)
+        missing, corrupt, built = [], [], {}
+        for item in manifest.get("assets") or []:
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            data = assets.get(name)
+            if data is None:
+                missing.append(name)
+            elif str(item.get("sha256") or "") != hashlib.sha256(data).hexdigest():
+                corrupt.append(name)
+            else:
+                built[_filename(source_name, name)] = data
+        if missing or corrupt:
+            raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
+                        hint="重新冻结交付后再导出。")
+        planned = sorted(built.items())
+    conflicts = sorted(n for n, _ in planned if (destination / n).exists())
+    if conflicts and not dry_run:
+        raise _fail("export_not_ready", "目标文件夹已有同名文件，未覆盖：" + "、".join(conflicts),
+                    hint="换一个空文件夹，或先在桌面端确认覆盖。")
+    files = []
+    if not dry_run:
+        destination.mkdir(parents=True, exist_ok=True)
+    for name, data in planned:
+        data = data if isinstance(data, bytes) else b""
+        target = (destination / name).resolve()
+        if not dry_run:
+            target.write_bytes(data)
+        files.append({"name": name, "path": str(target), "size": len(data),
+                      "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})
+    return {"job_id": job_id, "source": source, "frozen": frozen,
+            "snapshot_version": version, "output_dir": str(destination),
+            "files": files, "conflicts": conflicts, "dry_run": bool(dry_run)}
+
+
+def export_job(job_id: str, data_dir: Path, *, working: bool = False,
+               snapshot: Optional[int] = None, output_dir: str,
+               dry_run: bool = False) -> Dict[str, Any]:
+    resolved, core = pin_data_dir(data_dir), _core()
+    from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
+    job_id = str(job_id or "").strip()
+    if bool(working) == (snapshot is not None):
+        raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。")
+    if not str(output_dir or "").strip():
+        raise _fail("invalid_arguments", "缺少输出目录（--output）。")
+    destination = Path(str(output_dir)).expanduser().resolve()
+    if get_job(job_id, output_dir=resolved) is None:
+        raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
+                    next_command="folith jobs --json", exit_code=2)
+    if destination.exists() and not destination.is_dir():
+        raise _fail("export_not_ready", f"输出位置不是文件夹：{destination}。",
+                    hint="请指定一个目录作为 --output。")
+    try:
+        with core.job_state_mutation_lock(job_id, timeout=0):
+            return _export_locked(core, job_id, destination, working=working,
+                                  snapshot=snapshot, dry_run=dry_run)
+    except StoreLockTimeout as exc:
+        raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
+                    hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
