@@ -350,6 +350,22 @@ EXPORT_RESULT_SCHEMA = {
     },
 }
 
+BENCH_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "work_dir", "suite", "mode",
+        "sample_id", "sample_sha256", "segment_count", "max_segments",
+        "target_lang", "metrics",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "bench"},
+        "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
+        "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
+        "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -437,6 +453,18 @@ COMMANDS.update({
     },
 })
 
+COMMANDS.update({
+    "bench": {
+        "summary": "运行离线 Bench 小样套件（当前仅 smoke），使用独立隔离工作目录",
+        "arguments": [
+            {"name": "--suite", "type": "string", "required": False,
+             "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": BENCH_RESULT_SCHEMA,
+    },
+})
+
 ERRORS: Dict[str, Dict[str, Any]] = {
     "job_not_found": {
         "exit_code": 2,
@@ -485,6 +513,12 @@ ERRORS.update({
     "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
                          "next_command": "folith status <job> --json"},
 })
+
+ERRORS["unknown_suite"] = {
+    "exit_code": 2,
+    "meaning": "未知的 Bench suite（当前只支持 smoke）",
+    "next_command": "folith bench --suite smoke --json",
+}
 
 def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:
     names = [selected] if selected else list(COMMANDS)

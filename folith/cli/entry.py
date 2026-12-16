@@ -18,13 +18,13 @@ from typing import Any, Dict, Optional, Sequence
 from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
 
 #: Implemented in this slice.
-IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema", "run", "resume", "export")
+IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema", "run", "resume", "export", "bench")
 
 #: Reserved command names from the CLI contract.  They are matched as CLI
 #: invocations (so a file with such a name must be passed as ``./name``) even
 #: though their implementations ship in later slices.
 RESERVED_COMMANDS = (
-    "bench", "wait", "doctor", "connections",
+    "wait", "doctor", "connections",
 )
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
@@ -39,7 +39,7 @@ def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="folith",
-        description="Folith CLI（命令：jobs / show / status / usage / schema / run / resume / export）",
+        description="Folith CLI（命令：jobs / show / status / usage / schema / run / resume / export / bench）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
     )
@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
             source_group.add_argument("--snapshot", type=int, default=None, help="导出一个已冻结快照版本")
             child.add_argument("--output", required=True, help="输出目录")
             child.add_argument("--dry-run", action="store_true", help="只列计划文件，不写入")
+        elif name == "bench":
+            child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
     return parser
 
 
@@ -132,8 +134,8 @@ _HINTS = {
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
-        "本版本只提供 jobs / show / status / usage / schema / run / resume / export；"
-        "bench / wait / doctor / connections 留给后续批次。"),
+        "本版本只提供 jobs / show / status / usage / schema / run / resume / export / bench；"
+        "wait / doctor / connections 留给后续批次。"),
 }
 
 
@@ -249,6 +251,16 @@ def _render_export(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_bench(result: Dict[str, Any]) -> str:
+    lines = [f"Bench suite：{result.get('suite')}（{result.get('mode')}）",
+             f"样本：{result.get('sample_id')} · {result.get('segment_count')}/"
+             f"{result.get('max_segments')} 段",
+             f"工作目录：{result.get('work_dir')}",
+             "指标：" + json.dumps(result.get("metrics") or {}, ensure_ascii=False,
+                                    sort_keys=True, separators=(",", ":"))]
+    return "\n".join(lines)
+
+
 def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> None:
     if json_mode:
         _write_json(result)
@@ -265,6 +277,8 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_run(result))
     elif command == "export":
         _write_text(_render_export(result))
+    elif command == "bench":
+        _write_text(_render_bench(result))
     elif command == "schema":
         _write_text(_render_schema(result))
     else:  # pragma: no cover - parser restricts the commands
@@ -304,11 +318,43 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
     return 0
 
 
+def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
+    from folith.application import DataDirUnusableError, resolve_data_dir  # noqa: PLC0415
+    from folith.application.cli_run import CliCommandError, bench_job  # noqa: PLC0415
+
+    if getattr(ns, "data_dir", None) is not None:
+        try:
+            resolve_data_dir(ns.data_dir)
+        except DataDirUnusableError as exc:
+            return _emit_error("data_dir_unusable", str(exc), json_mode=json_mode,
+                               command="bench", hint=_HINTS["data_dir_unusable"])
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            payload = bench_job(getattr(ns, "suite", "smoke"))
+    except CliCommandError as exc:
+        return _emit_error(
+            exc.code, str(exc), json_mode=json_mode, command="bench",
+            exit_code=exc.exit_code,
+            hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数，详见 folith schema bench --json。"),
+            next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
+                          or "folith schema bench --json"))
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error("internal_error", type(exc).__name__, json_mode=json_mode,
+                           command="bench", exit_code=1,
+                           hint="Bench 执行失败；请检查临时目录与安装完整性。",
+                           next_command="folith bench --suite smoke --json")
+    result = {"schema_version": SCHEMA_VERSION, "command": "bench", **payload}
+    _emit_result("bench", result, json_mode=json_mode)
+    return 0
+
+
 def _dispatch(ns: argparse.Namespace) -> int:
     command = str(ns.command or "")
     json_mode = bool(getattr(ns, "json", False))
     if command == "schema":
         return _handle_schema(ns, json_mode)
+    if command == "bench":
+        return _dispatch_bench(ns, json_mode)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
