@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from folith.desktop import updates
-from . import i18n, support
+from . import i18n, preferences, support
 
 
 class UpdateController(QObject):
@@ -138,6 +138,8 @@ class UpdateController(QObject):
             if state == "newer" and self.manifest is None:
                 message += " " + i18n.tr('此版本尚未配置应用内更新。')
             self._set(state, message, result.get("message", ""))
+            if state == "newer" and self.manifest is not None and preferences.update_auto_download():
+                self.download()
 
         self.runner.submit(work, on_done=done, on_error=self._failed, label="check-update")
 
