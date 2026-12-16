@@ -203,6 +203,7 @@ def _termbase_df_to_entries(df):
                 entry[key] = str(row[col]).strip()
         if entry.get("status"):
             entry["status"] = _normalize_term_status(entry["status"])
+            entry["source_status"] = str(row["Status"]).strip().casefold().replace("未批准", "unapproved")
         if "Forbidden" in df.columns and _pd().notna(row["Forbidden"]):
             entry["forbidden"] = [x.strip() for x in
                                   re.split(r"[;；,，]", str(row["Forbidden"])) if x.strip()]
@@ -785,7 +786,8 @@ def normalize_glossary(entries):
 
 def glossary_block(glossary):
     """把术语表渲染成注入翻译/审校 prompt 的文本块。"""
-    from folith.terminology import source_forms
+    from folith.terminology import prompt_glossary_entries, source_forms
+    glossary = prompt_glossary_entries(glossary)
     locked_translate = [e for e in glossary if e["behavior"] == "translate" and e["status"] == "locked"]
     preserve = [e for e in glossary if e["behavior"] == "preserve"]
     provisional = [e for e in glossary if e["behavior"] == "translate" and e["status"] != "locked"]

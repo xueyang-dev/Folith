@@ -10,8 +10,10 @@ normal GUI launch.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import json
+import os
 import sys
 from typing import Any, Dict, Optional, Sequence
 
@@ -99,8 +101,99 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _console_output_codepage() -> int:
+    """Windows console output code page, or 0 when unavailable/not Windows."""
+    if not _is_windows():
+        return 0
+    try:
+        import ctypes  # noqa: PLC0415
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return 0
+        return int(windll.kernel32.GetConsoleOutputCP())
+    except Exception:  # noqa: BLE001 - missing API/no console falls back to UTF-8
+        return 0
+
+
+def _encoding_for_codepage(codepage: int) -> str:
+    """Map a Windows console output code page to a Python codec name."""
+    try:
+        cp = int(codepage)
+    except (TypeError, ValueError):
+        cp = 0
+    if cp <= 0 or cp == 65001:
+        return "utf-8"
+    name = f"cp{cp}"
+    try:
+        codecs.lookup(name)
+    except LookupError:
+        return "utf-8"
+    return name
+
+
+def _user_set_stream_encoding() -> bool:
+    return "PYTHONIOENCODING" in os.environ or "PYTHONUTF8" in os.environ
+
+
+def _cli_stream_encoding(stream: Any) -> Optional[str]:
+    """Encoding to apply to a Windows redirected CLI stream, else None."""
+    if _user_set_stream_encoding() or not _is_windows():
+        return None
+    try:
+        if bool(stream.isatty()):
+            return None
+    except Exception:  # noqa: BLE001 - treat an unknown redirect state as redirected
+        pass
+    try:
+        codepage = _console_output_codepage()
+    except Exception:  # noqa: BLE001
+        codepage = 0
+    return _encoding_for_codepage(codepage)
+
+
+def _configure_cli_streams() -> None:
+    """Configure stdout/stderr for this CLI invocation only (entry-level)."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
+        encoding = _cli_stream_encoding(stream)
+        if encoding is not None:
+            kwargs["encoding"] = encoding
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(**kwargs)
+        except (AttributeError, ValueError, OSError):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def _stream_is_utf8(stream: Any) -> bool:
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return False
+    try:
+        return codecs.lookup(str(encoding)).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
+
+
+def _json_text(payload: Any, *, stream: Any, **kwargs: Any) -> str:
+    """Serialize JSON for ``stream``: ASCII escapes unless the stream is UTF-8."""
+    return json.dumps(payload, ensure_ascii=not _stream_is_utf8(stream), **kwargs)
+
+
 def _write_json(payload: Dict[str, Any]) -> None:
-    text = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+    text = _json_text(payload, stream=sys.stdout, sort_keys=True,
                       separators=(",", ":"))
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
@@ -339,7 +432,7 @@ def _render_bench(result: Dict[str, Any]) -> str:
              f"样本：{result.get('sample_id')} · {result.get('segment_count')}/"
              f"{result.get('max_segments')} 段",
              f"工作目录：{result.get('work_dir')}",
-             "指标：" + json.dumps(result.get("metrics") or {}, ensure_ascii=False,
+             "指标：" + _json_text(result.get("metrics") or {}, stream=sys.stdout,
                                     sort_keys=True, separators=(",", ":"))]
     return "\n".join(lines)
 
@@ -411,7 +504,7 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
     elif command == "validate":
         _write_text(_render_validate(result))
     else:  # pragma: no cover - parser restricts the commands
-        _write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
 
 def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
@@ -517,7 +610,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
     def _on_started(job_id: str, reused: bool) -> None:
         event = {"type": "started", "job_id": job_id, "reused": bool(reused)}
         if json_mode:
-            sys.stderr.write(json.dumps(event, ensure_ascii=False, sort_keys=True,
+            sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
                                         separators=(",", ":")) + "\n")
             sys.stderr.flush()
         else:
@@ -701,6 +794,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the CLI for one command invocation and return its exit code."""
+    _configure_cli_streams()
     args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
     if not args:
         build_parser().print_help(sys.stderr)
