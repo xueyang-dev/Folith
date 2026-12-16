@@ -102,11 +102,11 @@ _STAGE_ALIASES = {
 }
 
 _ACTIVE_RUNTIME_STATUSES = frozenset({
-    "running", "waiting_external", "starting", "queued",
-    "resume_requested", "pausing", "cancelling",
+    "running", "waiting_external", "pausing", "cancelling",
 })
 _SNAPSHOT_RUNTIME_STATUSES = _ACTIVE_RUNTIME_STATUSES | frozenset({
     "paused", "failed", "interrupted", "stalled", "cancelled",
+    "starting", "queued", "resume_requested",
 })
 
 _LIFECYCLE_EVENT_STATUS = {
@@ -115,11 +115,25 @@ _LIFECYCLE_EVENT_STATUS = {
     "interrupted": STATUS_INTERRUPTED,
     "job_cancelled": STATUS_CANCELLED,
     "cancel_requested": "cancelling",
+    "pause_requested": "pausing",
+    "job_paused": STATUS_PAUSED,
+    "job_paused_privacy_mode": STATUS_PAUSED,
+    "job_continued": STATUS_RUNNING,
+    "continue_requested": STATUS_RUNNING,
+    "connection_changed_restart": STATUS_RUNNING,
+    "job_stopped_for_exit": STATUS_INTERRUPTED,
     "resume_requested": STATUS_RUNNING,
     "pipeline_resumed": STATUS_RUNNING,
     "retry_requested": STATUS_RUNNING,
     "job_completed": STATUS_COMPLETED,
 }
+
+#: Pause/continue/exit events are historical facts even when a stop happened
+#: before an operation id was published; do not drop their timeline record.
+_BARE_LIFECYCLE_EVENTS = frozenset({
+    "job_paused", "job_paused_privacy_mode", "job_continued",
+    "continue_requested", "job_stopped_for_exit", "pause_requested",
+})
 
 _OVERLAY_STATUS = {
     "accepted": STATUS_COMPLETED,
@@ -248,6 +262,22 @@ def _segment_ids(value: Any) -> Tuple[int, ...]:
 def _first_text(*values: Any) -> Optional[str]:
     for value in values:
         text = _text(value)
+        if text:
+            return text
+    return None
+
+
+def _reason_text(value: Any) -> Optional[str]:
+    """Read a reason from a string or the structured runtime error dict."""
+    if isinstance(value, Mapping):
+        return _first_text(value.get("message"), value.get("reason"),
+                           value.get("detail"), value.get("type"))
+    return _text(value)
+
+
+def _first_reason(*values: Any) -> Optional[str]:
+    for value in values:
+        text = _reason_text(value)
         if text:
             return text
     return None
@@ -550,8 +580,8 @@ def recover_role_events(job_id: str, *,
                 # Bare lifecycle record: still enrich timestamp/reason only
                 # from explicit structured metadata keys (never from message).
                 timestamp = _text(raw.get("timestamp") or raw.get("at"))
-                reason = _first_text(meta.get("reason"), meta.get("error"),
-                                     raw.get("reason"), raw.get("error"))
+                reason = _first_reason(meta.get("reason"), meta.get("error"),
+                                       raw.get("reason"), raw.get("error"))
             else:
                 timestamp = converted.timestamp
                 reason = converted.reason
@@ -638,6 +668,10 @@ def _runtime_snapshot_event(job_id: str, runtime: Mapping[str, Any],
     if status not in _SNAPSHOT_RUNTIME_STATUSES:
         return None
     role, operation, stage, _ = _structured_context(runtime)
+    if status in {"queued", "starting", "resume_requested"}:
+        # These transition labels inherit the previous run's operation_id; the
+        # operation is not executing yet, so do not attribute the stale workstation.
+        role = operation = stage = None
     attempt = _attempt(runtime)
     timestamp = _first_text(
         runtime.get("updated_at"), runtime.get("last_progress_at"),
@@ -645,7 +679,7 @@ def _runtime_snapshot_event(job_id: str, runtime: Mapping[str, Any],
     reason = None
     if status in (STATUS_FAILED, STATUS_PAUSED, STATUS_CANCELLED,
                   STATUS_INTERRUPTED, STATUS_STALLED, "cancelling"):
-        reason = _first_text(runtime.get("error"), runtime.get("reason"))
+        reason = _first_reason(runtime.get("error"), runtime.get("reason"))
     return RoleEvent(
         event_id=_event_id(
             "snapshot", job_id, attempt, status, operation, timestamp or ""),
@@ -680,8 +714,8 @@ def _runtime_event_to_role_event(job_id: str, raw: Mapping[str, Any],
     role, operation, stage, _ = _structured_context(raw, metadata=meta)
     attempt = _first_int(meta.get("attempt"), raw.get("attempt"))
     timestamp = _text(raw.get("timestamp") or raw.get("at"))
-    reason = _first_text(meta.get("reason"), meta.get("error"),
-                         raw.get("reason"), raw.get("error"))
+    reason = _first_reason(meta.get("reason"), meta.get("error"),
+                           raw.get("reason"), raw.get("error"))
     batch = _first_int(meta.get("batch"), raw.get("batch"))
     segment_ids = _segment_ids(
         meta.get("segment_ids") or raw.get("segment_ids"))
@@ -699,7 +733,7 @@ def _runtime_event_to_role_event(job_id: str, raw: Mapping[str, Any],
                      for value in (role, operation, stage, reason, batch,
                                    segment_ids, section_id, call_id,
                                    handoff_from, handoff_to, attempt))
-    if not structured:
+    if not structured and name not in _BARE_LIFECYCLE_EVENTS:
         return None, False
     event = RoleEvent(
         event_id=_event_id(
@@ -1067,6 +1101,7 @@ def role_activity_rows(events: Iterable[Any]) -> List[Dict[str, Any]]:
             detail_lines.append(f"调用：{call_id}")
         rows.append({
             "status": _PANEL_STATUS.get(status, "completed"),
+            "role_event": True,
             "label": label,
             "detail": "\n".join(detail_lines),
             "timestamp": _display_clock(_field(event, "timestamp")),

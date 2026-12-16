@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -436,3 +437,139 @@ def test_two_views_are_consistent_for_the_synthetic_sample(tmp_path, qapp):
     assert bar.steps["translate"].role_active() is True
     assert bar.steps["review"].role_active() is False
     bar.deleteLater()
+
+
+def test_structured_error_dict_reason_is_recovered_for_failure_and_privacy_pause(tmp_path):
+    _materialize(
+        tmp_path, job_id="job-error-dict",
+        state={},
+        runtime_state={
+            "status": "failed", "operation_id": "repair", "phase": "repair",
+            "attempt": 2, "updated_at": "2026-12-16T08:00:01+00:00",
+            "error": {
+                "type": "RuntimeError", "message": "repair boom",
+                "stage": "repair", "operation": "repair",
+                "connection": "synthetic", "timestamp": "2026-12-16T08:00:01+00:00",
+                "technical_log": "runtime_technical.log",
+            },
+        },
+        runtime_events=[{
+            "event": "job_failed", "timestamp": "2026-12-16T08:00:01+00:00",
+            "stage": "repair", "operation": "repair",
+            "message": "步骤失败：repair boom", "visibility": "user",
+            "category": "error",
+        }],
+    )
+    events = role_events.load_role_events("job-error-dict", output_dir=tmp_path)
+    failed = next(event for event in events if event.status == "failed")
+    assert failed.role == "repairer"
+    assert failed.reason == "repair boom"
+
+    _materialize(
+        tmp_path, job_id="job-privacy-pause",
+        state={},
+        runtime_state={
+            "status": "paused", "operation_id": "translation_generation",
+            "phase": "paused", "attempt": 1,
+            "updated_at": "2026-12-16T08:00:02+00:00",
+            "error": {
+                "type": "PrivacyModeBlockedError", "message": "privacy blocked",
+                "stage": "translation", "operation": "translation_generation",
+                "connection": "synthetic", "timestamp": "2026-12-16T08:00:02+00:00",
+            },
+        },
+        runtime_events=[{
+            "event": "job_paused_privacy_mode",
+            "timestamp": "2026-12-16T08:00:02+00:00",
+            "stage": "translation", "operation": "translation_generation",
+            "message": "privacy blocked", "visibility": "user",
+            "category": "lifecycle",
+        }],
+    )
+    paused_events = role_events.load_role_events(
+        "job-privacy-pause", output_dir=tmp_path)
+    paused = [event for event in paused_events if event.status == "paused"]
+    assert len(paused) == 1
+    assert paused[0].reason == "privacy blocked"
+    assert paused[0].role == "translator"
+
+
+def test_real_pause_continue_and_exit_lifecycle_events_are_recovered(tmp_path):
+    records = [
+        ("job_paused", "2026-12-16T08:00:01+00:00"),
+        ("job_continued", "2026-12-16T08:00:02+00:00"),
+        ("continue_requested", "2026-12-16T08:00:03+00:00"),
+        ("job_paused_privacy_mode", "2026-12-16T08:00:04+00:00"),
+        ("job_stopped_for_exit", "2026-12-16T08:00:05+00:00"),
+    ]
+    _materialize(
+        tmp_path, job_id="job-real-lifecycle",
+        state={},
+        runtime_state={
+            "status": "interrupted", "operation_id": "translation_generation",
+            "phase": "interrupted", "attempt": 1,
+            "updated_at": "2026-12-16T08:00:05+00:00",
+        },
+        runtime_events=[{
+            "event": name, "timestamp": stamp,
+            "stage": "translation", "operation": "translation_generation",
+            "message": name, "visibility": "user", "category": "lifecycle",
+        } for name, stamp in records],
+    )
+    events = role_events.load_role_events(
+        "job-real-lifecycle", output_dir=tmp_path)
+    paused = [event for event in events if event.status == "paused"]
+    running = [event for event in events if event.status == "running"]
+    interrupted = [event for event in events if event.status == "interrupted"]
+    assert {event.timestamp for event in paused} == {
+        "2026-12-16T08:00:01+00:00", "2026-12-16T08:00:04+00:00"}
+    assert {event.timestamp for event in running} == {
+        "2026-12-16T08:00:02+00:00", "2026-12-16T08:00:03+00:00"}
+    assert interrupted and all(event.role == "translator" for event in interrupted)
+
+
+@pytest.mark.parametrize("status", ["queued", "starting", "resume_requested"])
+def test_pre_execution_statuses_have_no_active_workstation(tmp_path, status):
+    assert role_events.active_roles({
+        "status": status, "operation_id": "translation_generation"}) == []
+    events = role_events.recover_role_events(
+        f"job-{status}", state={},
+        runtime_state={
+            "status": status, "operation_id": "translation_generation",
+            "attempt": 1, "updated_at": "2026-12-16T08:00:00+00:00",
+        },
+        job_dir=tmp_path)
+    summary = role_events.stage_role_summary(
+        events, runtime={"status": status,
+                         "operation_id": "translation_generation"})
+    assert summary["active_roles"] == []
+    snapshot = next(event for event in events if event.status == status)
+    assert snapshot.role is None and snapshot.stage is None
+
+
+@pytest.mark.parametrize("language", ["en", "es", "fr", "de", "ru", "ar"])
+def test_activity_panel_role_rows_are_localized(tmp_path, qapp, language):
+    from folith.qt import i18n
+    from folith.qt.activity_panel import ActivityPanel
+
+    _fixture_job(tmp_path)
+    rows = role_events.role_activity_rows(
+        role_events.load_role_events("synthetic-role-task-001", output_dir=tmp_path))
+    i18n.set_language(language)
+    try:
+        panel = ActivityPanel()
+        panel.set_rows(rows, signature="s")
+        texts = panel.texts()
+        tooltips = [
+            panel.list.item(index).toolTip()
+            for index in range(panel.list.count())
+        ]
+        visible = texts + tooltips
+        assert visible
+        assert all(not re.search(r"[\u4e00-\u9fff]", text) for text in visible)
+        joined = "\n".join(visible)
+        assert str(tmp_path / "synthetic-role-task-001" / "state_journal.jsonl") in joined
+        panel.deleteLater()
+    finally:
+        i18n.set_language("zh-CN")
+        i18n._catalog.cache_clear()

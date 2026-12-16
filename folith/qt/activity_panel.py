@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n, platform_ui
+from . import role_event_text
 from . import icons
 from . import style as style_module
 
@@ -99,14 +100,19 @@ class ActivityPanel(QWidget):
         self.list.clear()
         for row in rows:
             status = str(row.get("status") or "completed")
-            label = i18n.tr_dynamic(str(row.get("label") or ""))
+            if row.get("role_event"):
+                label = role_event_text.label(row)
+                detail = role_event_text.detail(row)
+            else:
+                label = i18n.tr_dynamic(str(row.get("label") or ""))
+                detail = str(row.get("detail") or "")
             item = QListWidgetItem(
                 f"{_MARK.get(status, '·')}  {row.get('timestamp') or ''}   {label}")
             item.setData(Qt.ItemDataRole.UserRole, dict(row))
             item.setForeground(style_module.qcolor(
                 style_module.text_color(_TONE.get(status, "text-secondary"))))
             # 步骤的完整说明（例如失败原因）放在悬停提示里。
-            item.setToolTip(label + ("\n\n" + str(row["detail"]) if row.get("detail") else ""))
+            item.setToolTip(label + ("\n\n" + detail if detail else ""))
             self.list.addItem(item)
         self._live = live
         self.empty.setVisible(not rows)
