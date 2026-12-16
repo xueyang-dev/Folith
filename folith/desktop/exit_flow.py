@@ -96,7 +96,7 @@ def read_pending_drafts(data_dir: Path, job_id: str) -> tuple[PendingDraft, ...]
     """Uncommitted drafts, tolerant of a missing/corrupt file (never raises)."""
     path = Path(data_dir) / job_id / DRAFTS_FILE
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_shared_text(path))
     except (OSError, ValueError):
         return ()
     if not isinstance(raw, dict):
