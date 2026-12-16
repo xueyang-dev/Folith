@@ -18,13 +18,13 @@ from typing import Any, Dict, Optional, Sequence
 from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
 
 #: Implemented in this slice.
-IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema", "run", "resume", "export", "bench")
+IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 
 #: Reserved command names from the CLI contract.  They are matched as CLI
 #: invocations (so a file with such a name must be passed as ``./name``) even
 #: though their implementations ship in later slices.
 RESERVED_COMMANDS = (
-    "wait", "doctor", "connections",
+    "wait", "doctor",
 )
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
@@ -39,7 +39,7 @@ def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="folith",
-        description="Folith CLI（命令：jobs / show / status / usage / schema / run / resume / export / bench）",
+        description=f"Folith CLI（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
     )
@@ -134,8 +134,8 @@ _HINTS = {
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
-        "本版本只提供 jobs / show / status / usage / schema / run / resume / export / bench；"
-        "wait / doctor / connections 留给后续批次。"),
+        f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；"
+        "wait / doctor 留给后续批次。"),
 }
 
 
@@ -267,6 +267,12 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         return
     if command == "jobs":
         _write_text(_render_jobs(result))
+    elif command == "connections":
+        lines = [f"已保存连接数：{result['count']}"]
+        for row in result["connections"]:
+            lines.append(f"{row['id']}  {row['name']}  {row['model']}  "
+                         f"推理档位：{row['reasoning_effort'] or '服务默认'}")
+        _write_text("\n".join(lines))
     elif command == "status":
         _write_text(_render_status(result))
     elif command == "show":
@@ -367,6 +373,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
     from folith.application.cli_run import (  # noqa: PLC0415
         CliCommandError,
         export_job,
+        list_connections,
         resume_job,
         run_job,
     )
@@ -406,6 +413,15 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     "count": len(rows),
                     "jobs": rows,
+                }
+            elif command == "connections":
+                connections = list_connections(data_dir)
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": command,
+                    "data_dir": data_dir_text,
+                    "count": len(connections),
+                    "connections": connections,
                 }
             elif command == "status":
                 result = {

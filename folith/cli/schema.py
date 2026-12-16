@@ -204,6 +204,25 @@ JOBS_RESULT_SCHEMA = {
     },
 }
 
+CONNECTIONS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "count", "connections"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "connections"},
+        "count": _INT,
+        "connections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "name", "model", "reasoning_effort"],
+                "properties": {"id": _STR, "name": _STR, "model": _STR, "reasoning_effort": _STR},
+            },
+        },
+    },
+}
+
 STATUS_RESULT_SCHEMA = {
     "type": "object",
     "required": [
@@ -462,6 +481,11 @@ COMMANDS.update({
             *_COMMON_ARGS,
         ],
         "result_schema": BENCH_RESULT_SCHEMA,
+    },
+    "connections": {
+        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
 })
 

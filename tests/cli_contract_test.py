@@ -337,7 +337,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
-                     "run", "resume", "export", "bench"]
+                     "run", "resume", "export", "bench", "connections"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -357,6 +357,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "status": _run_cli(["status", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "usage": _run_cli(["usage", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "connections": _run_cli(["connections", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "schema": root_schema_result,
     }
     actual: dict[str, dict] = {}
@@ -653,15 +654,38 @@ def test_show_redacts_legacy_state_base_url_credentials(tmp_path):
     assert settings["translator_base_url"]["value"] == "https://legacy.invalid/v1"
 
 
+def test_connections_only_lists_public_fields(tmp_path):
+    row = {"id": "c1", "name": "翻译", "model": "gpt-5", "reasoning_effort": "high"}
+    profile = {"reasoning_effort": "low", "connections": [
+        {**row, "api_key": SYNTHETIC_KEY, "base_url": "https://private.invalid"},
+        {"id": "c2", "name": "备用", "model": "gpt-5"},
+    ]}
+    (tmp_path / "provider_config.json").write_text(json.dumps(profile), encoding="utf-8")
+    before = _tree_snapshot(tmp_path)
+    for flags in (["--json"], []):
+        result = _run_cli(["connections", "--data-dir", str(tmp_path), *flags], data_dir=tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert SYNTHETIC_KEY not in result.stdout + result.stderr
+        assert "private.invalid" not in result.stdout + result.stderr
+        if flags:
+            payload = _json_stdout(result)
+            assert payload["count"] == 2
+            assert payload["connections"] == [
+                row, {**row, "id": "c2", "name": "备用", "reasoning_effort": "low"}]
+        else:
+            assert "翻译" in result.stdout and "high" in result.stdout
+    assert _tree_snapshot(tmp_path) == before
+
+
 def test_reserved_commands_return_stable_error(tmp_path):
-    for command in ("wait", "doctor", "connections"):
+    for command in ("wait", "doctor"):
         result = _run_cli([command, "--json"], data_dir=tmp_path)
         assert result.returncode == 2, (command, result.stdout, result.stderr)
         payload = _json_stdout(result)
         error = payload["error"]
         assert error["code"] == "command_not_available"
         assert error["hint"] and error["next_command"].startswith("folith ")
-        assert "connections" in error["hint"]
+        assert command in error["hint"]
 
 
 def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):

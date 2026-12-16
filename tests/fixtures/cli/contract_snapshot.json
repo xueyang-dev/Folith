@@ -1,4 +1,11 @@
 {
+  "connections": {
+    "command": "connections",
+    "connections": [],
+    "count": 0,
+    "data_dir": "<DATA_DIR>",
+    "schema_version": 1
+  },
   "jobs": {
     "command": "jobs",
     "count": 1,
@@ -2263,6 +2270,80 @@
           "type": "object"
         },
         "summary": "运行离线 Bench 小样套件（当前仅 smoke），使用独立隔离工作目录"
+      },
+      {
+        "arguments": [
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "connections",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "connections",
+              "type": "string"
+            },
+            "connections": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reasoning_effort": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "model",
+                  "reasoning_effort"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "count",
+            "connections"
+          ],
+          "type": "object"
+        },
+        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位"
       }
     ],
     "data_dir": null,

@@ -88,6 +88,22 @@ def _preset_values(name: str) -> Dict[str, Any]:
             "batch_size": bs, "max_batch_chars": chars}
 
 
+def list_connections(data_dir: Path) -> list[dict[str, str]]:
+    """Expose only saved selectors and the model settings used by --connection."""
+    pin_data_dir(data_dir)
+    profile = _core().load_provider_config() or {}
+    return [
+        {
+            "id": str(row.get("id") or ""),
+            "name": str(row.get("name") or ""),
+            "model": str(row.get("model") or ""),
+            "reasoning_effort": str(row.get("reasoning_effort") or profile.get("reasoning_effort") or ""),
+        }
+        for row in profile.get("connections") or []
+        if isinstance(row, Mapping)
+    ]
+
+
 def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
     profile = _core().load_provider_config() or {}
     profile = profile if isinstance(profile, Mapping) else {}
