@@ -27,4 +27,4 @@ def test_cli_skill_examples(capsys):
             main([*args, "--help"])
         assert stopped.value.code == 0, example
         assert "--json" in capsys.readouterr().out
-    assert {"run", "jobs", "status", "resume", "export"} <= commands
+    assert {"run", "jobs", "status", "resume", "export", "wait", "doctor"} <= commands
