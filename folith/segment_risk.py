@@ -29,6 +29,8 @@ rewriting arbitrary text.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -169,6 +171,7 @@ class SegmentRiskReport:
     scored: int = 0
     skipped: int = 0
     all_risks: Tuple[SegmentRisk, ...] = ()
+    input_signature: str = ""
 
     def by_segment(self) -> Dict[int, SegmentRisk]:
         """Canonical lookup by pair index only (#471 R7-6).
@@ -524,6 +527,29 @@ def assess_segment(
     )
 
 
+def risk_input_signature(
+    pairs: Sequence[Mapping[str, Any]],
+    findings: Iterable[Mapping[str, Any]] = (),
+    glossary: Iterable[Any] = (),
+    *,
+    difficulty: Optional[Any] = None,
+    threshold: float = RISK_THRESHOLD,
+    skip_protected: bool = True,
+) -> str:
+    """Fingerprint every input that can change a risk report (cache binding)."""
+    payload = {
+        "pairs": list(pairs or ()), "findings": list(findings or ()),
+        "glossary": list(glossary or ()), "difficulty": difficulty,
+        "threshold": float(threshold), "skip_protected": bool(skip_protected),
+    }
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=repr)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def assess_segments(
     pairs: Sequence[Mapping[str, Any]],
     *,
@@ -538,6 +564,11 @@ def assess_segments(
     ``difficulty`` may be a mapping keyed by segment index, a sequence in pair
     order, or a single value applied to all pairs (tests and future provenance).
     """
+    findings = list(findings or ())
+    glossary = list(glossary or ())
+    signature = risk_input_signature(
+        pairs, findings, glossary, difficulty=difficulty,
+        threshold=threshold, skip_protected=skip_protected)
     keyed = _findings_by_key(findings)
     by_index: Dict[int, List[Mapping[str, Any]]] = {}
     for index, pair in enumerate(pairs):
@@ -550,7 +581,7 @@ def assess_segments(
                     if finding not in own:
                         own.append(finding)
         by_index[index] = own
-    terms = list(glossary)
+    terms = glossary
     flagged: List[SegmentRisk] = []
     all_risks: List[SegmentRisk] = []
     skipped = 0
@@ -575,7 +606,8 @@ def assess_segments(
             flagged.append(risk)
     return SegmentRiskReport(
         threshold=float(threshold), flagged=tuple(flagged),
-        scored=len(pairs), skipped=skipped, all_risks=tuple(all_risks))
+        scored=len(pairs), skipped=skipped, all_risks=tuple(all_risks),
+        input_signature=signature)
 
 
 def segment_is_low_risk(

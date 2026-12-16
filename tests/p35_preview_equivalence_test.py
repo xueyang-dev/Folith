@@ -98,6 +98,17 @@ def test_partial_leak_fast_path_keeps_single_line_latin_exact():
                                        glossary=entries) == expected, (source, target, lang)
 
 
+def test_partial_leak_fast_path_requires_source_scripts_subset_of_latin():
+    for lang in ("fr", "English", "de"):
+        for source, target in (
+            ("Hello world 你好世界你好世界", "你好世界你好世界你好世界"),
+            ("Hello world 你好世界你好世界", "Bonjour 你好世界你好世界你好世界"),
+        ):
+            expected = _reference_findings_for_segment(0, source, target, lang)
+            assert expected and expected[0]["severity"] == "actionable"
+            assert pl.findings_for_segment(0, source, target, lang) == expected
+
+
 def test_partial_leak_fast_path_does_not_call_target_or_ratio_helpers(monkeypatch):
     def boom(*_a, **_k):
         raise AssertionError("fast path must not run the slow target/ratio path")
@@ -354,6 +365,41 @@ def test_attach_view_output_matches_reference_on_mixed_state():
         assert item.get("review_queue") == review_queues.queue_for_item(item, by_segment)
     assert view["segment_risk"] == workbench_view.review_workbench_view(
         state)["segment_risk"]
+
+
+def test_risk_report_reuse_falls_back_when_pairs_change_in_place():
+    state = _clean_state(3)
+    view = _review_view.review_workbench_view(state, "job-cache")
+    report = view["_risk_report"]
+    state["pairs"][0]["readonly"] = True
+    state["pairs"][1].update(tm_match="fuzzy", tm_score=0.99)
+    expected = _reference_classify(state, job_id="job-cache")
+    assert expected["counts"][review_queues.MUST_REVIEW] == 2
+    assert review_queues.classify(
+        state, job_id="job-cache", risk_report=report) == expected
+
+
+def test_risk_report_reuse_falls_back_when_findings_or_threshold_change():
+    state = _clean_state(3)
+    view = _review_view.review_workbench_view(state, "job-cache")
+    report = view["_risk_report"]
+    state["findings"] = [{
+        "severity": "blocking", "type": "check",
+        "category": "semantic_accuracy", "summary": "problem",
+        "status": "open", "segment_indexes": [1],
+    }]
+    expected = _reference_classify(state, job_id="job-cache")
+    assert expected["counts"][review_queues.MUST_REVIEW] == 1
+    assert review_queues.classify(
+        state, job_id="job-cache", risk_report=report) == expected
+
+    other = _clean_state(3)
+    other["pairs"][1].update(tm_match="fuzzy", tm_score=0.99)
+    bad_report = segment_risk.assess_segments(other["pairs"], threshold=0.99)
+    expected_other = _reference_classify(other, job_id="job-cache")
+    assert expected_other["counts"][review_queues.MUST_REVIEW] == 1
+    assert review_queues.classify(
+        other, job_id="job-cache", risk_report=bad_report) == expected_other
 
 
 def test_report_dict_shape_remains_stable_with_all_risks_retained():

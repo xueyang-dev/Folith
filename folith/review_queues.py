@@ -230,12 +230,12 @@ def classify(state: Mapping[str, Any],
     glossary = _glossary(state)
     difficulty = state.get("editorial_difficulty")
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
+    signature = segment_risk.risk_input_signature(
+        pairs, findings, glossary, difficulty=difficulty)
     precomputed = None
-    if (risk_report is not None
-            and difficulty is None
-            and len(getattr(risk_report, "all_risks", ())) == len(pairs)
-            and list(state.get("findings") or []) == findings
-            and list(state.get("glossary") or []) == glossary):
+    if (risk_report is not None and signature
+            and getattr(risk_report, "input_signature", "") == signature
+            and len(getattr(risk_report, "all_risks", ())) == len(pairs)):
         precomputed = {item.index: item for item in risk_report.all_risks}
 
     segments: Dict[str, Dict[str, Any]] = {}
