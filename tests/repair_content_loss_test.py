@@ -138,6 +138,32 @@ def test_content_loss_guard_rules():
     assert repair.content_loss("Hello 世界 3", "Hello 世界 3!", "English") is False
 
 
+def test_non_ascii_latin_words_are_protected():
+    assert repair.content_loss("Il va à Paris.", "Il va Paris.", "简体中文") is True
+    assert repair.content_loss("她点了 café。", "她点了 caf。", "简体中文") is True
+    composed, decomposed = "她点了 caf\u00e9。", "她点了 cafe\u0301。"
+    assert repair.content_loss(composed, decomposed, "简体中文") is False
+    assert repair.content_loss(decomposed, composed, "简体中文") is False
+    assert repair.content_loss("使用DNA检测", "使用检测", "简体中文") is True
+    assert repair.content_loss("使用DNA检测", "使用DNA检测", "简体中文") is False
+
+
+def test_oc34_end_to_end_latin_accent_loss_goes_to_review(tmp_path, monkeypatch):
+    source = "The library note quotes “Il va à Paris” in French."
+    formal = "书库的注释中引用了“Il va à Paris”这句法语。"
+    candidate = "图书馆的注释中引用了“Il va Paris”这句法语。"
+    result = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-oc34-accent",
+        sources=[source], translations=[formal], repairs=[candidate],
+        glossary=[_glossary_entry("library", "图书馆")])
+    assert result["pairs"][0]["target"] == formal
+    overlay = result["repair_overlays"][0]
+    assert overlay["status"] == "needs_review"
+    assert overlay["repair_decisions"][0]["reason"] == "content_loss"
+    assert any(f.get("segment_index") == 0 and not f.get("resolved")
+               for f in result["findings"])
+
+
 def test_needs_review_overlay_keeps_only_other_accepted_segments():
     overlay = repair.create_overlay(
         ["旧一", "旧二"], ["新一", "新二"], [{"segment_index": 0}, {"segment_index": 1}],

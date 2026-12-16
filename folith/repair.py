@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -11,13 +12,13 @@ from . import script_leak
 
 
 _DIGITS_RE = re.compile(r"[0-9]+")
-_LATIN_RE = re.compile(r"[A-Za-z]+")
 
 
-def _foreign_words(text: str) -> Counter:
+def _foreign_words(text: str, non_latin: bool = True) -> Counter:
     counts, run = Counter(), ""
     for char in str(text or "") + " ":
-        if char.isalpha() and script_leak.script_of(char) not in (None, "latin"):
+        script = script_leak.script_of(char) if char.isalpha() else None
+        if script is not None and (script != "latin") == non_latin:
             run += char
         elif run:
             counts[run] += 1
@@ -29,10 +30,10 @@ def content_loss(formal: str, candidate: str, target_lang: Any) -> bool:
     """Whether candidate drops any Latin/foreign word or Arabic digit from formal."""
     latin_target = script_leak.allowed_scripts(
         str(target_lang or "")) == frozenset({"latin"})
-    words = _foreign_words if latin_target else (
-        lambda text: Counter(_LATIN_RE.findall(str(text or ""))))
-    before = words(formal) + Counter(_DIGITS_RE.findall(str(formal or "")))
-    after = words(candidate) + Counter(_DIGITS_RE.findall(str(candidate or "")))
+    formal, candidate = (unicodedata.normalize("NFC", str(value or ""))
+                         for value in (formal, candidate))
+    before = _foreign_words(formal, latin_target) + Counter(_DIGITS_RE.findall(formal))
+    after = _foreign_words(candidate, latin_target) + Counter(_DIGITS_RE.findall(candidate))
     return any(after[token] < count for token, count in before.items())
 
 
