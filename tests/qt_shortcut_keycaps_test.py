@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -66,6 +67,46 @@ def test_keycap_button_keeps_click_target_and_inline_position(qapp):
         qapp.processEvents()
 
 
+def test_keycap_button_text_never_overlaps_the_keycap(qapp):
+    """The label must stay in the left content area, not under the keycap."""
+    for text, action in (
+            ("保存", "save"),
+            ("保存并下一段", "save_next"),
+            ("Save and next segment", "save_next")):
+        button = components.KeyHintButton(text, action)
+        blank = components.KeyHintButton("", action)
+        try:
+            size = button.sizeHint()
+            for widget in (button, blank):
+                widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                widget.resize(size)
+                widget.show()
+                widget.key_hint.hide()
+            qapp.processEvents()
+            with_text = button.grab().toImage()
+            without_text = blank.grab().toImage()
+            xs, ys = [], []
+            for y in range(4, with_text.height() - 4):
+                for x in range(4, with_text.width() - 4):
+                    a = with_text.pixelColor(x, y)
+                    b = without_text.pixelColor(x, y)
+                    if (abs(a.red() - b.red()) + abs(a.green() - b.green())
+                            + abs(a.blue() - b.blue())) > 20:
+                        xs.append(x)
+                        ys.append(y)
+            assert xs, f"no rendered text found for {text!r}"
+            text_right = max(xs)
+            key_left = button.key_hint.geometry().left()
+            assert text_right < key_left, (
+                f"button text {text!r} overlaps keycap: text right={text_right}, "
+                f"keycap left={key_left}")
+        finally:
+            for widget in (button, blank):
+                widget.close()
+                widget.deleteLater()
+            qapp.processEvents()
+
+
 def test_workbench_save_buttons_and_tooltips_use_keycaps(qapp):
     from folith.qt import views
 
@@ -84,6 +125,22 @@ def test_workbench_save_buttons_and_tooltips_use_keycaps(qapp):
             assert platform_ui.shortcut_text(action) in tooltip
         assert view.inline_editor.hint_label.isHidden(), \
             "the old literal shortcut sentence must not stay visible next to keycaps"
+    finally:
+        view.close()
+        view.deleteLater()
+        qapp.processEvents()
+
+
+def test_workbench_escape_hints_use_shared_keycap(qapp):
+    from folith.qt import views
+
+    view = views.WorkbenchView()
+    try:
+        tooltip = view.term_close_button.toolTip()
+        assert components.KeyHint.html("escape") in tooltip
+        assert "<span" in tooltip
+        assert components.key_hint_text("escape") in \
+            view.followup_drawer.accessibleDescription()
     finally:
         view.close()
         view.deleteLater()
@@ -160,3 +217,47 @@ def test_ui_files_do_not_build_shortcut_hints_from_shortcut_text_directly():
     assert not offenders, (
         "UI code must render shortcut hints through components.KeyHint/KeyHint.html "
         "instead of calling platform_ui.shortcut_text directly:\n  " + "\n  ".join(offenders))
+
+
+_LITERAL_KEY_HINT_RE = re.compile(
+    r"[⌘⇧⌥⌃⌫↩]"
+    r"|(?<![A-Za-z])(?:Esc|Return|Enter|Tab|Space|Delete|Backspace)(?![A-Za-z])"
+    r"|(?:Ctrl|Cmd|Alt|Shift)\+"
+)
+
+
+def _docstring_constants(tree: ast.AST) -> set[int]:
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                             ast.AsyncFunctionDef)):
+            body = getattr(node, "body", None) or []
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                docstrings.add(id(body[0].value))
+    return docstrings
+
+
+def test_ui_files_do_not_build_shortcut_hints_from_literal_key_text():
+    """Static acceptance: no shortcut hint literal outside platform_ui."""
+    allowed = {"platform_ui.py", "components.py"}
+    offenders = []
+    for path in sorted((ROOT / "folith" / "qt").rglob("*.py")):
+        if path.name in allowed:
+            continue
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        docstrings = _docstring_constants(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and id(node) not in docstrings):
+                continue
+            # Stylesheet comments mention keycaps for maintainers, not UI copy.
+            text = re.sub(r"/\*.*?\*/", "", node.value, flags=re.S)
+            if _LITERAL_KEY_HINT_RE.search(text):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}: "
+                                 f"{text.strip()[:80]!r}")
+    assert not offenders, (
+        "UI shortcut hints must come from platform_ui/components, not literal key "
+        "text:\n  " + "\n  ".join(offenders))

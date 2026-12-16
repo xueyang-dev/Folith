@@ -3769,8 +3769,7 @@ class WorkbenchView(QWidget):
         self.followup_drawer = QFrame()
         self.followup_drawer.setObjectName("followupDrawer")
         self.followup_drawer.setAccessibleName(i18n.tr('检查与修复'))
-        self.followup_drawer.setAccessibleDescription(
-            i18n.tr('处理任务中需要注意的问题；按 Esc 收起并返回编辑框。'))
+        self.followup_drawer.setAccessibleDescription(i18n.tr('处理任务中需要注意的问题；按 {v0} 收起并返回编辑框。', v0=components.key_hint_text("escape")))
         self._drawer_open = False
         self._motion = motion.Motion(self)
         drawer_layout = QVBoxLayout(self.followup_drawer)
@@ -4677,18 +4676,18 @@ class WorkbenchView(QWidget):
         self.term_focus_label = QLabel("")
         self.term_focus_label.setTextFormat(Qt.TextFormat.PlainText)
 
-        def tool(text: str, tip: str, slot) -> QToolButton:
+        def tool(text: str, tip: str, slot, name: str = "") -> QToolButton:
             button = QToolButton()
             button.setObjectName("roundButton")
             button.setText(text)
             button.setToolTip(tip)
-            button.setAccessibleName(tip)
+            button.setAccessibleName(name or tip)
             button.clicked.connect(slot)
             return button
 
         self.term_prev_button = tool("↑", i18n.tr('上一处'), lambda: self.step_term_focus(-1))
         self.term_next_button = tool("↓", i18n.tr('下一处'), lambda: self.step_term_focus(1))
-        self.term_close_button = tool("✕", i18n.tr('结束定位（Esc）'), self.clear_term_focus)
+        self.term_close_button = tool("✕", i18n.tr('结束定位（{v0}）', v0=components.KeyHint.html("escape")), self.clear_term_focus, name=i18n.tr('结束定位（{v0}）', v0=components.key_hint_text("escape")))
         row.addWidget(self.term_focus_label, 1)
         row.addWidget(self.term_prev_button)
         row.addWidget(self.term_next_button)

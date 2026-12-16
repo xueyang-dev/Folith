@@ -602,6 +602,8 @@ class KeyHintButton(style_module.ElideButton):
         super().__init__(text, parent)
         self.key_hint = KeyHint(action, label or str(text), self)
         self.key_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._keycap_padding_px: int | None = None
+        self._sync_keycap_padding()
 
     def _keycap_width(self) -> int:
         if not hasattr(self, "key_hint"):
@@ -609,20 +611,30 @@ class KeyHintButton(style_module.ElideButton):
         self.key_hint.adjustSize()
         return self.key_hint.sizeHint().width()
 
+    def _sync_keycap_padding(self) -> None:
+        """Reserve the trailing keycap area in the button's own contents rect."""
+        if not hasattr(self, "key_hint"):
+            return
+        padding = self._keycap_width() + 2 * self._KEYCAP_GAP
+        if self._keycap_padding_px == padding:
+            return
+        self._keycap_padding_px = padding
+        self.setStyleSheet(f"QPushButton {{ padding-right: {padding}px; }}")
+
     def sizeHint(self):  # noqa: N802 - Qt naming
+        self._sync_keycap_padding()
         base = super().sizeHint()
         if not hasattr(self, "key_hint"):
             return base
-        extra = self._keycap_width() + 2 * self._KEYCAP_GAP
-        return QSize(base.width() + extra,
+        return QSize(base.width(),
                      max(base.height(), self.key_hint.sizeHint().height() + 4))
 
     def minimumSizeHint(self):  # noqa: N802 - Qt naming
+        self._sync_keycap_padding()
         base = super().minimumSizeHint()
         if not hasattr(self, "key_hint"):
             return base
-        extra = self._keycap_width() + self._KEYCAP_GAP
-        return QSize(base.width() + extra,
+        return QSize(base.width(),
                      max(base.height(), self.key_hint.sizeHint().height() + 4))
 
     def _place_key_hint(self) -> None:
