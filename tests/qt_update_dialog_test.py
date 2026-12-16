@@ -297,3 +297,153 @@ def test_compact_card_supports_close_details_and_one_click_start(app, tmp_path, 
         assert notice.dismisses("0.9.0") is True
     finally:
         home.close()
+
+
+def test_malformed_markdown_link_falls_back_to_plain_label_and_dialog_opens(app, tmp_path):
+    i18n.set_language("zh-CN")
+    md = (
+        "## Highlights\n\n"
+        "- See [broken](http://[bad) and [good](https://github.com/xueyang-dev/Folith/releases)\n"
+        "- Escaped [<tag>](http://[bad)\n"
+    )
+    rendered = update_notes.render_html(md)
+    assert "broken" in rendered
+    assert "http://[bad" not in rendered
+    assert 'href="https://github.com/xueyang-dev/Folith/releases"' in rendered
+    assert "&lt;tag&gt;" in rendered and "<tag>" not in rendered
+
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path)
+    controller.latest = "0.9.0"
+    controller.url = "https://github.com/xueyang-dev/Folith/releases/tag/v0.9.0"
+    controller.notes = md
+    controller.state = "newer"
+
+    dialog = UpdateDialog(controller)
+    try:
+        dialog.present()
+        assert dialog.isVisible()
+        plain = dialog.notes_view.toPlainText()
+        assert "broken" in plain
+        assert "good" in plain
+    finally:
+        dialog.close()
+
+
+def test_sidebar_card_updates_on_download_failed_and_cancelled(app, tmp_path, monkeypatch):
+    from folith.qt.views import HomeView
+
+    i18n.set_language("zh-CN")
+    monkeypatch.setattr(update_check, "environment_disabled", lambda: False)
+    monkeypatch.setattr(updates, "windows_available", lambda: False)
+
+    home = HomeView()
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path)
+    retried: list[bool] = []
+    controller.download = lambda: retried.append(True)
+    window = SimpleNamespace(
+        home=home,
+        updates=controller,
+        paths=SimpleNamespace(data_dir=tmp_path),
+    )
+    update_check.sync_controller(window, controller)
+    try:
+        controller.latest = "0.9.0"
+        controller.url = "https://github.com/xueyang-dev/Folith/releases/tag/v0.9.0"
+        controller.manifest = {"size": 100 * 1024 * 1024}
+
+        # Active download shows 42% progress bar and hides close button.
+        controller.state = "downloading"
+        controller.total = 100 * 1024 * 1024
+        controller.received = 42 * 1024 * 1024
+        controller.changed.emit()
+        card = home.update_pill
+        assert "42%" in card.text()
+        assert not card.progress_bar.isHidden()
+        assert card.close_button.isHidden()
+
+        # Download failure clears progress, shows failure state, allows detail/retry/close.
+        controller.state = "download-failed"
+        controller.message = "更新下载失败，请重试。"
+        controller.changed.emit()
+        assert not card.isHidden()
+        assert "42%" not in card.text()
+        assert "失败" in card.text()
+        assert card.progress_bar.isHidden()
+        assert not card.close_button.isHidden()
+        assert not card.detail_button.isHidden()
+        assert not card.action_button.isHidden()
+        assert card.action_button.text() == "重试下载"
+
+        # Clicking detail opens the dialog without wiping failed state; retry invokes download().
+        card.detail_button.click()
+        dialog = getattr(window, "_update_dialog", None)
+        assert dialog is not None and dialog.isVisible()
+        assert controller.state == "download-failed"
+        dialog.close()
+
+        card.action_button.click()
+        assert retried == [True]
+
+        # Back to downloading, then cancelled: clears progress, shows cancelled state.
+        controller.state = "downloading"
+        controller.received = 60 * 1024 * 1024
+        controller.changed.emit()
+        assert "60%" in card.text()
+
+        controller.state = "cancelled"
+        controller.message = "下载已取消。"
+        controller.changed.emit()
+        assert not card.isHidden()
+        assert "60%" not in card.text()
+        assert "取消" in card.text()
+        assert card.progress_bar.isHidden()
+        assert not card.close_button.isHidden()
+        assert not card.detail_button.isHidden()
+        assert card.action_button.text() == "重试下载"
+    finally:
+        home.close()
+
+
+def test_windows_one_click_start_opens_fallback_dialog_when_manifest_unavailable(
+        app, tmp_path, monkeypatch):
+    from folith.qt import update_notice
+    from folith.qt.views import HomeView
+
+    i18n.set_language("zh-CN")
+    monkeypatch.setattr(update_check, "environment_disabled", lambda: False)
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    fetch_calls: list[str] = []
+
+    def fail_manifest(version):
+        fetch_calls.append(version)
+        raise updates.UpdateError("Release manifest missing")
+
+    monkeypatch.setattr(updates, "fetch_manifest", fail_manifest)
+
+    home = HomeView()
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path)
+    notice = update_notice.UpdateNotice(tmp_path / "updates")
+    notice.latest = "0.9.0"
+    notice.url = "https://github.com/xueyang-dev/Folith/releases/tag/v0.9.0"
+    notice.raw_notes = "## Highlights\n- Fallback test"
+    notice.notes = "Fallback test"
+    notice.date = "2026-12-16"
+    window = SimpleNamespace(
+        home=home,
+        updates=controller,
+        paths=SimpleNamespace(data_dir=tmp_path),
+    )
+    update_check.sync_controller(window, controller, notice=notice)
+    try:
+        update_check._show(window, notice)
+        home.update_pill.action_button.click()
+
+        # Manifest failure must surface feedback via the fallback UpdateDialog once.
+        assert fetch_calls == ["0.9.0"]
+        dialog = getattr(window, "_update_dialog", None)
+        assert dialog is not None and dialog.isVisible()
+        assert dialog.primary_button.text() == "打开下载页"
+        assert "尚未配置应用内更新" in controller.message
+        dialog.close()
+    finally:
+        home.close()
