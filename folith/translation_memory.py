@@ -86,6 +86,10 @@ def tm_pair_tier(pair: Optional[Mapping[str, Any]]) -> str:
     if pair.get("human_accepted") or pair.get("accepted_by_human") \
             or provenance in {"human_accepted", "human", "reviewed_human"}:
         return TM_PROVENANCE_HUMAN_ACCEPTED
+    if pair.get("tm_context_conflict"):
+        # A reviewed rewrite for one context is not context-free reusable TM;
+        # only an explicit human edit/acceptance can promote it. (#677/#107)
+        return ""
     if pair.get("reviewed"):
         return TM_PROVENANCE_REVIEWED_CLEAN
     return ""

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import core
-from folith import persistence_profiler
+from folith import checkpoint, persistence_profiler
 from folith.storage import job_repository as repo
 from folith.translation_core.memory import project_memory_from_entries, reviewed_pairs
 
@@ -162,6 +162,95 @@ def test_failed_human_edit_state_save_leaves_tm_untouched(
     with pytest.raises(RuntimeError):
         core.save_translation_edit(job_id, 0, "人工改写后的译文。")
     assert not tm_path.exists(), "TM must not be written before the state save succeeds"
+
+
+def test_context_conflict_recovery_does_not_overwrite_old_tm(job_env: Path):
+    old_target = "共享句旧译。"
+    tm = {}
+    core.tm_put(tm, "The shared sentence.", old_target, TARGET_LANG,
+                **core.tm_context_fields("Old previous paragraph.",
+                                         "Old next paragraph."))
+    core.save_tm(tm)
+
+    state, _prompts = _run_stage(
+        "conflict-recovery-old-tm",
+        ["First line.", "The shared sentence.", "Last line."],
+        enable_review=True, review_mode="always",
+        target="按当前语境改写的新译文。")
+    shared = state["pairs"][1]
+    assert shared["review_status"] == "reviewed_context_conflict"
+    assert shared["reviewed"] is True
+    assert shared["target"] == "按当前语境改写的新译文。"
+
+    current = core.load_tm(None)
+    key = core.tm_scope_key(TARGET_LANG, "The shared sentence.")
+    checkpoint.reconcile_translation_memory(
+        current, state, core.job_dir("conflict-recovery-old-tm"),
+        scope=lambda source, target: (
+            core.tm_scope_key(TARGET_LANG, source),
+            core.tm_record(target, TARGET_LANG)))
+    record = current[key]
+    assert record["target"] == old_target,         "recovery must not overwrite the old-context TM entry with the rewritten target"
+    assert record[core.TM_CONTEXT_PREV] == core.tm_context_fingerprint(
+        "Old previous paragraph.")
+
+
+def test_manual_review_of_context_conflict_does_not_overwrite_old_tm(job_env: Path):
+    source = "The shared sentence."
+    old_target = "共享句旧译。"
+    tm = {}
+    core.tm_put(tm, source, old_target, TARGET_LANG,
+                **core.tm_context_fields("Old previous paragraph.",
+                                         "Old next paragraph."))
+    core.save_tm(tm)
+    job_id = "conflict-manual-review-old-tm"
+    state = core.new_job_state("conflict-review.docx")
+    state.update(
+        paras=["Before line.", source, "After line."],
+        target_lang=TARGET_LANG, use_tm=True, p1_done=True, p2_done=True,
+        pairs=[
+            {"source": "Before line.", "target": "前句译文。"},
+            {"source": source, "target": "按当前语境改写的新译文。",
+             "tm_context_conflict": True, "tm_match": "context_conflict",
+             "tm_review_reason": "same_source_different_context",
+             "target_provenance": "generated"},
+            {"source": "After line.", "target": "后句译文。"},
+        ])
+    core.save_job_state(job_id, state)
+
+    core.review_translation_segments(
+        job_id, [1], "DeepSeek", "k", "m", TARGET_LANG,
+        call_llm_fn=lambda *_args, **_kwargs: "[]")
+
+    record = core.load_tm(None)[core.tm_scope_key(TARGET_LANG, source)]
+    assert record["target"] == old_target
+    assert record[core.TM_CONTEXT_PREV] == core.tm_context_fingerprint(
+        "Old previous paragraph.")
+
+
+def test_failed_human_edit_state_save_preserves_existing_tm(
+        job_env: Path, monkeypatch):
+    job_id = "human-edit-tm-existing-failed-save"
+    state = core.new_job_state("edit.docx")
+    state.update(
+        paras=["Alpha source."], target_lang=TARGET_LANG, use_tm=True,
+        pairs=[{"source": "Alpha source.", "target": "旧甲",
+                "reviewed": False, "target_provenance": "generated"}])
+    core.save_job_state(job_id, state)
+    tm = {}
+    core.tm_put(tm, "Alpha source.", "已确认旧译。", TARGET_LANG)
+    core.save_tm(tm)
+    tm_path = core.tm_path(None)
+    before = tm_path.read_bytes()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("state save failed")
+
+    monkeypatch.setattr(core, "save_job_state", boom)
+    with pytest.raises(RuntimeError):
+        core.save_translation_edit(job_id, 0, "人工改写后的译文。")
+    assert tm_path.exists(), "failed edit must not delete the existing TM file"
+    assert tm_path.read_bytes() == before,         "failed state save must leave existing confirmed TM untouched"
 
 
 def test_reviewed_clean_batch_promotes_with_reviewed_clean_tier(job_env: Path):

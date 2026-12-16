@@ -228,6 +228,8 @@ def _state_entries(
         if pair.get("stale_due_to_glossary"):
             continue
         tier = tm_pair_tier(pair)
+        if pair.get("tm_context_conflict") and not tier:
+            continue
         if not pair.get("reviewed") and tier != TM_PROVENANCE_HUMAN_EDITED:
             continue
         source, target = pair.get("source"), pair.get("target")
@@ -315,6 +317,8 @@ def batch_entries(pairs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if pair.get("stale_due_to_glossary"):
             continue
         tier = tm_pair_tier(pair)
+        if pair.get("tm_context_conflict") and not tier:
+            continue
         if not pair.get("reviewed") and tier != TM_PROVENANCE_HUMAN_EDITED:
             continue
         if not _eligible(pair.get("source"), pair.get("target")):

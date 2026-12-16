@@ -1292,6 +1292,7 @@ from folith.engine.delivery_state import (  # noqa: F401  (re-export: core keeps
     _invalidate_final_delivery_state,
     _invalidate_translation_reviews,
     _is_pdf_source,
+    invalidate_tm_for_segments,
     _mark_translation_truth_changed,
     _reconcile_final_delivery_snapshot,
     _record_delivery_validation_findings,
@@ -11058,11 +11059,13 @@ def save_translation_edit(job_id, index, target, actor="user"):
 
     _mark_translation_truth_changed(
         job_id, state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
-        actor=actor, action="translation_edit")
+        actor=actor, action="translation_edit", defer_tm=True)
     _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
     save_job_state(job_id, state)
+    invalidate_tm_for_segments(
+        state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建")
     _tm_promotion.promote_human_edit(state, job_id, index, actor=actor)
     return state
 
@@ -12645,7 +12648,8 @@ def review_translation_segments(
                 pair["review_status"] = "reviewed_clean"
                 pair["accepted_target"] = target
                 pair["target_provenance"] = "reviewed"
-                if state.get("use_tm", True) and _tm_eligible(source, target):
+                if state.get("use_tm", True) and _tm_eligible(source, target) \
+                        and not pair.get("tm_context_conflict"):
                     _prev = (pairs[segment_id - 1].get("source")
                              if segment_id > 0 and isinstance(pairs[segment_id - 1], dict)
                              else None)
