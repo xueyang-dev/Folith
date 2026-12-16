@@ -4000,12 +4000,12 @@ def style_profile_choices() -> list[dict]:
             for key, value in STYLE_PROFILES.items()]
 
 
-def style_rules_from_selection(selection: dict) -> str:
+def style_rules_from_selection(selection: dict, target_lang: str = "", source_lang: str = "") -> str:
     """把用户的风格选择落成管线使用的规则文本（含自定义规则）。"""
     from folith.style_profile import profile_to_rules
 
     selection = dict(selection or {})
-    rules = profile_to_rules(selection)
+    rules = profile_to_rules(selection, target_lang=target_lang, source_lang=source_lang)
     custom = str(selection.get("custom_rules") or "").strip()
     if custom:
         rules = rules.rstrip("。") + "。" + custom + "。"

@@ -14772,10 +14772,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
     """
     from folith import style_profile as _style_profile
     from folith.application.settings import (
-        DEFAULT_STYLE_RULES as _default_rules,
-        LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules,
-    )
-
+        DEFAULT_STYLE_RULES as _default_rules, LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules)
     current = str(style_rules or "")
     record = state.get(_style_profile.AUTO_STYLE_STATE_KEY)
     if isinstance(record, dict) and record.get("to") and record.get("from") == current:
@@ -14784,10 +14781,14 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
            for pair in state.get("pairs") or [] if isinstance(pair, dict)):
         return style_rules
     profile = state.get("document_profile")
+    target_lang, source_lang = str(state.get("target_lang") or ""), str(state.get("source_lang") or "")
     switched = _style_profile.genre_rules_replacing_default(
-        current, _default_rules, profile, legacy_defaults=(_legacy_rules,))
+        current, _default_rules, profile, legacy_defaults=(_legacy_rules,),
+        target_lang=target_lang, source_lang=source_lang)
     if not switched:
-        return style_rules
+        if any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")):
+            return style_rules
+        return _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)
     profile_id, new_rules = switched
     profile_name = (_style_profile.STYLE_PROFILES.get(profile_id) or {}).get("name") or profile_id
     genre = str((profile or {}).get("genre") or (profile or {}).get("domain") or "")
@@ -14795,8 +14796,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
         "from": current, "to": new_rules, "profile": profile_id, "genre": genre,
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    message = (f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为"
-               f"「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。")
+    message = f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。"
     if warnings is not None and message not in warnings:
         warnings.append(message)
     if on_caption:
