@@ -1320,27 +1320,118 @@ class RunContext:
                                "heartbeat_interval; longer gaps are listed in spans and excluded")
         return block
 
+    def _active_windows(self, total_wall: float) -> List[Tuple[float, float]]:
+        """Run-relative windows where the run was active (#574 E2).
+
+        ``total_wall`` is the run's monotonic wall length; the result is a list
+        of disjoint ``(start, end)`` offsets from the run start.  Without
+        measured interruptions the whole run window is active.  When the
+        active-time snapshot excludes interruptions, their wall-clock spans are
+        mapped onto the monotonic run window; if no usable timestamps exist,
+        the active budget is kept from the run start so exclusive time can
+        never exceed the active denominator.
+        """
+        if total_wall <= 0.0:
+            return []
+        block = self.active_time_summary()
+        try:
+            active = float(block.get("active_seconds") or 0.0)
+            interrupted = float(block.get("interrupted_seconds") or 0.0)
+        except (TypeError, ValueError):
+            active = interrupted = 0.0
+        if active <= 0.0 and interrupted <= 0.0:
+            return [(0.0, total_wall)]
+        if active >= total_wall - 1e-6 or interrupted <= 0.0:
+            return [(0.0, total_wall)]
+        started_epoch = float(self.started_epoch or 0.0)
+        gaps: List[Tuple[float, float]] = []
+        for span in block.get("spans") or []:
+            try:
+                started_at = datetime.fromisoformat(
+                    str(span.get("started_at") or "").replace("Z", "+00:00")).timestamp()
+                ended_at = datetime.fromisoformat(
+                    str(span.get("ended_at") or "").replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError):
+                continue
+            left = max(0.0, started_at - started_epoch)
+            right = min(total_wall, ended_at - started_epoch)
+            if right > left:
+                gaps.append((left, right))
+        if gaps:
+            gaps.sort()
+            merged: List[Tuple[float, float]] = []
+            for left, right in gaps:
+                if merged and left <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+                else:
+                    merged.append((left, right))
+            windows: List[Tuple[float, float]] = []
+            cursor = 0.0
+            for left, right in merged:
+                if left > cursor:
+                    windows.append((cursor, left))
+                cursor = max(cursor, right)
+            if cursor < total_wall:
+                windows.append((cursor, total_wall))
+        else:
+            windows = [(0.0, min(total_wall, active))]
+        # The denominator for exclusive percentages is the active seconds (or
+        # the wall length when no active measurement exists).  Trim tiny
+        # rounding differences so the exclusive slices never exceed it.
+        budget = min(total_wall, active) if active > 0.0 else total_wall
+        trimmed: List[Tuple[float, float]] = []
+        remaining = budget
+        for left, right in windows:
+            if remaining <= 0.0:
+                break
+            width = min(right - left, remaining)
+            if width > 0.0:
+                trimmed.append((left, left + width))
+                remaining -= width
+        return trimmed
+
     def _exclusive_stage_times(self) -> Dict[str, float]:
         """Seconds each stage spent as the *only* stage in flight (#220 E2).
 
         ``wall_time_s`` is each stage's own union; stages that ran concurrently
         each claim the same seconds, so their percentages can sum past 100%.
         This sweep walks every start/end boundary of the root-span intervals and
-        attributes a slice only while exactly one stage is active.  The slices
-        are therefore disjoint: they can never double-count an overlapping
-        interval and always sum to at most the run wall time.
+        attributes a slice only while exactly one stage is active.  Intervals
+        are first clipped to the run window and to the active-time windows, so
+        the slices are disjoint, never exceed the window, and sum to at most
+        the reported active time (#574 B2).
         """
-        events: List[Tuple[float, int, str]] = []
+        started = float(self.started_monotonic or 0.0)
+        total_wall = float(self.total_wall_time_s or 0.0)
+        raw: Dict[str, List[Tuple[float, float]]] = {}
+        max_end = 0.0
         for stage_name, intervals in self._stage_intervals.items():
             for start, end in intervals:
-                if end > start:
-                    # end (-1) sorts before start (+1) on an identical timestamp.
-                    events.append((start, 1, stage_name))
-                    events.append((end, -1, stage_name))
-        if not events:
+                left = float(start) - started
+                right = float(end) - started
+                if right > left:
+                    raw.setdefault(stage_name, []).append((left, right))
+                    max_end = max(max_end, right)
+        if not raw:
             return {}
-        events.sort(key=lambda item: (item[0], item[1]))
+        window_end = total_wall if total_wall > 0.0 else max_end
+        windows = (self._active_windows(window_end) if total_wall > 0.0
+                   else [(0.0, max_end)])
         exclusive: Dict[str, float] = {stage: 0.0 for stage in self._stage_intervals}
+        if not windows:
+            return exclusive
+        events: List[Tuple[float, int, str]] = []
+        for stage_name, intervals in raw.items():
+            for start, end in intervals:
+                for win_start, win_end in windows:
+                    left = max(start, win_start, 0.0)
+                    right = min(end, win_end, window_end)
+                    if right > left:
+                        events.append((left, 1, stage_name))
+                        events.append((right, -1, stage_name))
+        if not events:
+            return exclusive
+        events.sort(key=lambda item: (item[0], item[1]))
         active: Dict[str, int] = {}
         previous = events[0][0]
         for timestamp, delta, stage_name in events:
@@ -1860,9 +1951,10 @@ class RunContext:
             "> **Why the union column can exceed 100%:** *Work Time (union of spans)* is each "
             "stage's own union of root spans. When stages run concurrently, each claims the same "
             "wall-clock seconds, so the union percentages legitimately add up past 100%. "
-            "*Exclusive Time* attributes a second to a stage only while it is the **only** stage "
-            "in flight, so those slices never overlap and sum to at most 100%; an interval where "
-            "two stages overlapped (or where no stage was in flight) is attributed to no stage."
+            "*Exclusive Time* first clips spans to the run and active-time windows, then attributes "
+            "a second to a stage only while it is the **only** stage in flight, so those slices never "
+            "overlap and sum to at most 100%; an interval where two stages overlapped (or where no "
+            "stage was in flight) is attributed to no stage."
         )
 
         active_block = summary.get("active_time") or {}

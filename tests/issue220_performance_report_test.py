@@ -100,6 +100,8 @@ def test_resumed_run_reports_real_dataset_numbers(tmp_path, monkeypatch):
             "pages": 7}},
     })
     core.save_job_state("dataset", state)
+    source = b"x" * 12345
+    core.save_source("dataset", source)
 
     core.run_job_pipeline("dataset", "dataset.docx", None, **_pipeline_kwargs_base())
 
@@ -109,8 +111,12 @@ def test_resumed_run_reports_real_dataset_numbers(tmp_path, monkeypatch):
     assert dataset["source_chars"] == expected_chars
     assert dataset["page_count"] == 7
     assert dataset["segment_count"] > 0
+    assert dataset["file_size_bytes"] == len(source)
 
     md = (run_dir / "performance.md").read_text(encoding="utf-8")
+    file_line = next(line for line in md.splitlines() if "**File**" in line)
+    assert f"{len(source):,} bytes" in file_line
+    assert " 0 bytes" not in file_line
     volume = next(line for line in md.splitlines() if "source chars" in line)
     assert f"{expected_chars:,} source chars" in volume
     assert f"{len(paragraphs):,} paragraphs" in volume
@@ -203,6 +209,7 @@ def _ctx_with_intervals(intervals, wall_s):
                "status": "success", "operations": {}}
         for name in intervals
     }
+    ctx.started_monotonic = 0.0
     ctx.total_wall_time_s = wall_s
     return ctx
 
@@ -252,6 +259,57 @@ def test_exclusive_percentages_never_exceed_100_through_rounding():
     total = sum(row["exclusive_pct_of_total"] for row in summary["stages"].values())
     assert total <= 100.0
     assert sum(row["exclusive_time_s"] for row in summary["stages"].values()) == pytest.approx(7.0)
+
+
+def test_exclusive_stage_times_clip_spans_to_the_run_window():
+    """#574 B2: spans past the run wall must not inflate exclusive percentages."""
+    ctx = _ctx_with_intervals({"a": [(0.0, 10.0)], "b": [(10.0, 20.0)]},
+                              wall_s=10.0)
+    assert ctx._exclusive_stage_times()["a"] == pytest.approx(10.0)
+    assert ctx._exclusive_stage_times()["b"] == pytest.approx(0.0)
+    ctx._finalize_stage_times()
+    stages = ctx.generate_summary()["stages"]
+    assert stages["a"]["exclusive_time_s"] == pytest.approx(10.0)
+    assert stages["b"]["exclusive_time_s"] == pytest.approx(0.0)
+    assert stages["a"]["exclusive_pct_of_total"] == pytest.approx(100.0)
+    assert stages["b"]["exclusive_pct_of_total"] == pytest.approx(0.0)
+    assert sum(row["exclusive_pct_of_total"] for row in stages.values()) <= 100.0
+    assert sum(row["exclusive_time_s"] for row in stages.values()) == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("with_spans", [True, False])
+def test_exclusive_stage_times_respect_the_active_time_window(with_spans):
+    """#574 B2: active_seconds=2 must cap an otherwise 4 s + 4 s span table."""
+    from datetime import datetime, timezone
+
+    ctx = _ctx_with_intervals({"a": [(0.0, 4.0)], "b": [(4.0, 8.0)]},
+                              wall_s=8.0)
+    ctx.started_epoch = 1_700_000_000.0
+    spans = []
+    if with_spans:
+        spans = [{
+            "reason": "inactive_gap",
+            "started_at": datetime.fromtimestamp(
+                ctx.started_epoch + 2.0, timezone.utc).isoformat(),
+            "ended_at": datetime.fromtimestamp(
+                ctx.started_epoch + 8.0, timezone.utc).isoformat(),
+            "duration_s": 6.0,
+        }]
+    ctx._active_time_snapshot = {
+        "method": "wall_clock_heartbeat", "heartbeat_interval_s": 5.0,
+        "interruption_factor": 3.0, "samples": 10,
+        "active_seconds": 2.0, "interrupted_seconds": 6.0,
+        "interruption_count": len(spans), "elapsed_wall_clock_s": 8.0,
+        "clock_anomalies": 0, "spans": spans,
+    }
+    ctx._finalize_stage_times()
+    stages = ctx.generate_summary()["stages"]
+    assert stages["a"]["exclusive_time_s"] == pytest.approx(2.0)
+    assert stages["b"]["exclusive_time_s"] == pytest.approx(0.0)
+    assert stages["a"]["exclusive_pct_of_total"] == pytest.approx(100.0)
+    assert stages["b"]["exclusive_pct_of_total"] == pytest.approx(0.0)
+    assert sum(row["exclusive_pct_of_total"] for row in stages.values()) <= 100.0
+    assert sum(row["exclusive_time_s"] for row in stages.values()) <= 2.0
 
 
 # ---------------------------------------------------------------------------

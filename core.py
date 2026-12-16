@@ -13788,13 +13788,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         source_cleanup_request_interval,
         saved_runtime_config.get("source_cleanup_request_interval"),
         "FOLIOTHREAD_LLM_CLEANUP_REQUEST_INTERVAL", 0.0, maximum=60.0)
-    active_run = trace.start_run(
-        job_id=job_id,
-        filename=filename,
-        file_size_bytes=len(file_bytes) if file_bytes else 0,
-        target_lang=target_lang,
-        output_dir=job_dir(job_id),
-    )
+    active_run = trace.start_run_for_state(
+        job_id, state, file_bytes=file_bytes, filename=filename,
+        target_lang=target_lang, output_dir=job_dir(job_id))
     # #220 E1: a resumed task already knows its dataset; feed the real numbers
     # now instead of leaving the report at "0 bytes, 0 source chars, 0 segments".
     # A fresh run is updated again right after segmentation.
