@@ -922,9 +922,11 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                                      api_key, model)
         if repaired and repaired[0].strip() \
                 and not core.is_incomplete_translation(source, repaired[0]):
-            target = _segmentation.target_line_text(
+            candidate = _segmentation.target_line_text(
                 source, core.clean_xml_chars(repaired[0]),
                 preserve_lines=preserve_lines)
+            if core.is_incomplete_translation(source, target) or not core._repair.content_loss(target, candidate, target_lang):
+                target = candidate
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,
         source_links=source_links, document_profile=document_profile)
