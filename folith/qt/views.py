@@ -6996,12 +6996,13 @@ class WorkbenchView(QWidget):
         self._loaded_text = target or ""
 
     def _text_changed(self) -> None:
-        self._place_inline_editor()
         if self._loading:
+            self._place_inline_editor()
             return
-        self._dirty = True
-        self._sync_inline_footer()
-        self._autosave.start()
+        self._dirty = self.target_edit.toPlainText() != self._loaded_text
+        if not self._sync_inline_footer():
+            self._place_inline_editor()
+        self._autosave.start() if self._dirty else self._autosave.stop()
 
     # ---- 就地编辑：当前行展开、编辑框跟随 ----------------------------------
     def _activate_position(self, position: int) -> None:
@@ -7238,18 +7239,14 @@ class WorkbenchView(QWidget):
             cursor.setPosition(min(keep, limit))
         self.target_edit.setTextCursor(cursor)
 
-    def _sync_inline_footer(self) -> None:
+    def _sync_inline_footer(self) -> bool:
         """改过（或有草稿）才出现保存条；没改时编辑框下面什么都没有。"""
         row = self._rows_by_index.get(self._current_index)
         has_draft = bool(row and row.has_draft)
         stale = bool(row and row.stale_draft)
         visible = bool(self._dirty or has_draft)
-        if stale:
-            text = i18n.tr('⚠ 草稿基于旧译文')
-        elif visible:
-            text = i18n.tr('● 未保存')
-        else:
-            text = ""
+        text = (i18n.tr('⚠ 草稿基于旧译文') if stale
+                else i18n.tr('● 未保存') if visible else "")
         self.inline_editor.state_label.setText(text)
         self.inline_editor.state_label.setProperty("error", "true" if stale else "false")
         style_module.repolish(self.inline_editor.state_label)
@@ -7258,6 +7255,7 @@ class WorkbenchView(QWidget):
         self.inline_editor.set_footer_visible(visible)
         if was != visible:
             self._place_inline_editor()
+        return was != visible
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
