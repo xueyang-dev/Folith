@@ -40,6 +40,7 @@ class UpdateNoticeCard(QFrame):
 
         # Top row: crisp icon + title + version badge + stretch + subtle "×" close
         top = QHBoxLayout()
+        root.addLayout(top)
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
 
@@ -76,7 +77,6 @@ class UpdateNoticeCard(QFrame):
         self.close_button.setAccessibleName(i18n.tr("关闭提示"))
         self.close_button.clicked.connect(on_close)
         top.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        root.addLayout(top)
 
         # Smooth 4px progress bar (only visible while downloading / cancelling)
         self.progress_bar = QProgressBar()
@@ -90,6 +90,7 @@ class UpdateNoticeCard(QFrame):
         # Bottom row: either balanced 50/50 buttons ("查看详情" | "开始更新")
         # or downloading metadata ("82.0 / 274.5 MB" + "查看详情").
         self._actions_layout = QHBoxLayout()
+        root.addLayout(self._actions_layout)
         self._actions_layout.setContentsMargins(0, 0, 0, 0)
         self._actions_layout.setSpacing(6)
 
@@ -99,20 +100,18 @@ class UpdateNoticeCard(QFrame):
         self._actions_layout.addWidget(self.meta_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.detail_button = QPushButton(i18n.tr("查看详情"))
-        self.detail_button.setObjectName("updateCardDetail")
+        style_module.set_button(self.detail_button, "secondary", small=True)
         self.detail_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.detail_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.detail_button.clicked.connect(on_detail)
         self._actions_layout.addWidget(self.detail_button, 1)
 
         self.action_button = QPushButton(i18n.tr("开始更新"))
-        self.action_button.setObjectName("updateCardAction")
+        style_module.set_button(self.action_button, "primary", small=True)
         self.action_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.action_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.action_button.clicked.connect(on_action)
         self._actions_layout.addWidget(self.action_button, 1)
-
-        root.addLayout(self._actions_layout)
 
     def set_header(self, title: str, *, version: str = "", icon_name: str = "sparkles",
                    icon_tone: str = "accent", pct_text: str = "") -> None:
@@ -127,7 +126,7 @@ class UpdateNoticeCard(QFrame):
 
     def set_compact_link_mode(self, link_mode: bool) -> None:
         """Switch bottom row between equal 50/50 buttons and meta + inline link."""
-        self.detail_button.setProperty("inline", "true" if link_mode else "false")
+        style_module.set_button(self.detail_button, "plain" if link_mode else "secondary", small=True)
         self.detail_button.setSizePolicy(
             QSizePolicy.Policy.Fixed if link_mode else QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed,
@@ -135,8 +134,6 @@ class UpdateNoticeCard(QFrame):
         self._actions_layout.setStretch(0, 1 if link_mode else 0)
         self._actions_layout.setStretch(1, 0 if link_mode else 1)
         self._actions_layout.setStretch(2, 0 if link_mode else 1)
-        self.detail_button.style().unpolish(self.detail_button)
-        self.detail_button.style().polish(self.detail_button)
 
     # -- Compatibility helpers for callers/tests expecting a QToolButton pill --
     def text(self) -> str:

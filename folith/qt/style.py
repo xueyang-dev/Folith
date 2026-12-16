@@ -708,30 +708,6 @@ QProgressBar#updateCardProgress {{
 QProgressBar#updateCardProgress::chunk {{
     background: {t['accent-fill']}; border-radius: 2px;
 }}
-QPushButton#updateCardDetail {{
-    background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
-    border-radius: {r['sm']}px; padding: 3px {sp['xs']}px;
-    color: {t['text-secondary']}; font-size: {f['caption']}px; font-weight: 500;
-    min-height: 20px;
-}}
-QPushButton#updateCardDetail:hover {{
-    background: {t['bg-hover']}; color: {t['text-primary']};
-}}
-QPushButton#updateCardDetail[inline="true"] {{
-    background: transparent; border: none; padding: 1px 2px;
-    color: {t['accent']}; font-weight: 600; min-height: 0px;
-}}
-QPushButton#updateCardDetail[inline="true"]:hover {{
-    background: transparent; color: {t['accent-hover']};
-}}
-QPushButton#updateCardAction {{
-    background: {t['accent-fill']}; border: none;
-    border-radius: {r['sm']}px; padding: 4px {sp['xs']}px;
-    color: {t['text-on-accent']}; font-size: {f['caption']}px; font-weight: 600;
-    min-height: 20px;
-}}
-QPushButton#updateCardAction:hover {{ background: {t['accent-fill-hover']}; }}
-QPushButton#updateCardAction:pressed {{ background: {t['accent-fill-active']}; }}
 QTextBrowser#updateHighlights {{
     background: {t['bg-surface-sunken']}; border: 1px solid {t['border-faint']};
     border-radius: {r['md']}px; padding: {sp['sm']}px;
@@ -751,11 +727,11 @@ QLabel#updateProgressBytes {{
     color: {t['text-secondary']}; font-size: {f['caption']}px;
 }}
 QProgressBar#updateDialogProgress {{
-    background: {t['bg-surface-sunken']}; border: none; border-radius: 3px;
+    background: {t['bg-surface-sunken']}; border: none; border-radius: 2px;
     max-height: 6px; min-height: 6px;
 }}
 QProgressBar#updateDialogProgress::chunk {{
-    background: {t['accent']}; border-radius: 3px;
+    background: {t['accent']}; border-radius: 2px;
 }}
 QLabel#updateDialogHint {{
     background: transparent; border: none; padding: 0;
@@ -768,9 +744,6 @@ QTextBrowser#updateNotesCard {{
     background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
     border-radius: {r['md']}px; padding: {sp['md']}px;
     color: {t['text-primary']}; min-height: 180px;
-}}
-QPushButton#updateDialogSecondary, QPushButton#updateDialogPrimary {{
-    min-height: 36px; border-radius: {r['md']}px; font-weight: 600;
 }}
 /* 引擎状态点：8px 圆点。属性名同样避开 chip 的 `tone`（原因见统计条那段注释）。 */
 QLabel#engineDot {{ border-radius: 4px; }}

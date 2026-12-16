@@ -56,6 +56,7 @@ class UpdateDialog(QDialog):
 
         # ---- 2. Identity & metadata header ------------------------------------
         header = QHBoxLayout()
+        root.addLayout(header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(theme_module.SPACE["md"])
 
@@ -67,6 +68,7 @@ class UpdateDialog(QDialog):
         header.addWidget(self.logo_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         identity = QVBoxLayout()
+        header.addLayout(identity, 1)
         identity.setContentsMargins(0, 0, 0, 0)
         identity.setSpacing(theme_module.SPACE["xxs"])
         self.version_label = QLabel("")
@@ -79,8 +81,6 @@ class UpdateDialog(QDialog):
         style_module.set_text_role(self.meta_label, "meta")
         self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         identity.addWidget(self.meta_label)
-        header.addLayout(identity, 1)
-        root.addLayout(header)
 
         # ---- 3. Progress / status section -------------------------------------
         self.progress_block = QFrame()
@@ -90,6 +90,7 @@ class UpdateDialog(QDialog):
         progress_layout.setSpacing(theme_module.SPACE["xs"])
 
         progress_header = QHBoxLayout()
+        progress_layout.addLayout(progress_header)
         progress_header.setContentsMargins(0, 0, 0, 0)
         progress_header.setSpacing(theme_module.SPACE["sm"])
         self.progress_status = QLabel("")
@@ -102,7 +103,6 @@ class UpdateDialog(QDialog):
         style_module.set_text_role(self.progress_bytes, "meta")
         self.progress_bytes.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         progress_header.addWidget(self.progress_bytes, 0)
-        progress_layout.addLayout(progress_header)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName("updateDialogProgress")
@@ -140,20 +140,21 @@ class UpdateDialog(QDialog):
 
         # ---- 5. Two-button footer ---------------------------------------------
         footer = QHBoxLayout()
+        root.addLayout(footer)
         footer.setContentsMargins(0, theme_module.SPACE["xs"], 0, 0)
         footer.setSpacing(theme_module.SPACE["sm"])
 
         self.secondary_button = QPushButton("")
-        self.secondary_button.setObjectName("updateDialogSecondary")
         style_module.set_button(self.secondary_button, "secondary")
+        self.secondary_button.setMinimumHeight(36)
         self.secondary_button.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed,
         )
         self.secondary_button.clicked.connect(self._on_secondary)
 
         self.primary_button = QPushButton("")
-        self.primary_button.setObjectName("updateDialogPrimary")
         style_module.set_button(self.primary_button, "primary")
+        self.primary_button.setMinimumHeight(36)
         self.primary_button.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed,
         )
@@ -161,7 +162,6 @@ class UpdateDialog(QDialog):
 
         footer.addWidget(self.secondary_button, 1)
         footer.addWidget(self.primary_button, 1)
-        root.addLayout(footer)
 
         self.controller.changed.connect(self.refresh)
         self.refresh()
