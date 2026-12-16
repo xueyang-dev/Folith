@@ -349,6 +349,8 @@ def normalize_glossary_entry(raw: Any) -> Optional[GlossaryEntry]:
         "occurrences": occurrences,
         "evidence": evidence,
     }
+    if raw.get("source_status"):
+        result["source_status"] = clean_str(raw.get("source_status"))
     aliases = [value for value in clean_str_list(raw.get('source_aliases')) if value != source]
     if aliases:
         result['source_aliases'] = list(dict.fromkeys(aliases))
