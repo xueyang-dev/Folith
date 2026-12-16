@@ -167,12 +167,12 @@ def _present_launch_notice(window: Any, notice) -> None:
     )
 
 
-def open_dialog(window: Any, *, notice=None):
+def open_dialog(window: Any, *, notice=None, seed: bool = True):
     """Open or focus the dedicated UpdateDialog for ``window.updates`` (#518)."""
     controller = getattr(window, "updates", None)
     if controller is None:
         return None
-    if notice is not None and getattr(notice, "latest", ""):
+    if seed and notice is not None and getattr(notice, "latest", ""):
         raw_notes = getattr(notice, "raw_notes", "") or getattr(notice, "notes", "")
         controller.seed_from_notice(
             notice.latest,
@@ -234,6 +234,7 @@ def start_update(window: Any, *, notice=None):
                 date=getattr(notice, "date", ""),
                 auto_download=True,
                 explicit_download=True,
+                on_manifest_error=lambda: open_dialog(window, notice=notice, seed=False),
             )
             return None
     return open_dialog(window, notice=notice)
@@ -309,6 +310,34 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
                     on_open=lambda: open_dialog(window, notice=seen),
                     on_action=lambda: start_update(window, notice=seen),
                     action_text=i18n.tr("重启更新"),
+                    dismissible=True,
+                )
+            return
+        if state == "download-failed":
+            if home is not None:
+                has_manifest = getattr(controller, "manifest", None) is not None
+                update_pill.set_status_text(
+                    home,
+                    i18n.tr("更新下载失败，请重试。"),
+                    on_open=lambda: open_dialog(window, notice=seen, seed=False),
+                    on_action=(lambda: start_update(window, notice=seen)) if has_manifest else None,
+                    action_text=i18n.tr("重试下载") if has_manifest else "",
+                    icon_name="alert",
+                    icon_tone="danger",
+                    dismissible=True,
+                )
+            return
+        if state == "cancelled":
+            if home is not None:
+                has_manifest = getattr(controller, "manifest", None) is not None
+                update_pill.set_status_text(
+                    home,
+                    i18n.tr("下载已取消。"),
+                    on_open=lambda: open_dialog(window, notice=seen, seed=False),
+                    on_action=(lambda: start_update(window, notice=seen)) if has_manifest else None,
+                    action_text=i18n.tr("重试下载") if has_manifest else "",
+                    icon_name="info",
+                    icon_tone="text-muted",
                     dismissible=True,
                 )
             return

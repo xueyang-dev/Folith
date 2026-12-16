@@ -430,7 +430,10 @@ def test_client_side_timeout_is_what_the_recording_looked_like(replay_server, tm
     elapsed = time.monotonic() - started
     assert "timed out" in str(error.value).lower() or isinstance(
         getattr(error.value, "reason", None), (TimeoutError, socket.timeout))
-    assert elapsed == pytest.approx(0.4, abs=0.35)
+    # The client timeout is 0.4 s; allow scheduling/connection jitter on the
+    # upper side while proving the timeout itself actually elapsed.
+    assert elapsed >= 0.4 * 0.9, elapsed
+    assert elapsed < 1.0, elapsed
 
 
 def test_same_seed_replays_the_same_plan(replay_server, tmp_path):
@@ -479,8 +482,9 @@ def test_retry_of_the_same_prompt_draws_again(replay_server, tmp_path):
 
 def test_time_scale_changes_wall_clock_only(replay_server, tmp_path):
     distribution = _distribution_file(tmp_path, delays=[2.0])
+    scales = (0.01, 0.05)
     plans, elapsed = [], []
-    for scale in (0.01, 0.05):
+    for scale in scales:
         log = tmp_path / f"scale-{scale}.jsonl"
         url = replay_server(distribution, seed=1, time_scale=scale, log_path=log)
         started = time.monotonic()
@@ -491,8 +495,12 @@ def test_time_scale_changes_wall_clock_only(replay_server, tmp_path):
         plans.append([json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line])
     # The recorded delay is 2.0 s either way; only wall clock moves.
     assert plans[0][0]["planned_s"] == plans[1][0]["planned_s"] == 2.0
-    assert elapsed[0] == pytest.approx(0.02, abs=0.1)
-    assert elapsed[1] == pytest.approx(0.1, abs=0.15)
+    for scale, observed in zip(scales, elapsed):
+        # Windows CI scheduling can add a large constant to a short request;
+        # the lower bound proves the scaled delay elapsed, while the loose upper
+        # bound proves it did not replay the unscaled 2.0 s delay.
+        assert observed >= 2.0 * scale * 0.9, (scale, observed)
+        assert observed < 1.0, (scale, observed)
 
 
 def test_illegal_time_scale_is_rejected(capsys):
@@ -503,8 +511,20 @@ def test_illegal_time_scale_is_rejected(capsys):
 # --------------------------------------------------------------------------- #
 # End-to-end selftest wiring
 # --------------------------------------------------------------------------- #
+def _selftest_distribution(tmp_path: Path) -> Path:
+    """Synthetic no-timeout distribution for the selftest reproducibility checks.
+
+    The fixture must leave enough client-read-timeout headroom for a Windows
+    runner's scheduling/connection overhead: a tight 0.2 s deadline against
+    success samples up to 0.16 s turned a planned success into an ``aborted``
+    server row (main Windows full regression, 2026-12-16, run 49837279763).
+    """
+    return _distribution_file(tmp_path, delays=[0.02, 0.06, 0.1, 0.16],
+                              timeout_s=1.0)
+
+
 def test_selftest_is_reproducible(tmp_path, capsys):
-    distribution = _distribution_file(tmp_path, delays=[0.02, 0.06, 0.1, 0.16])
+    distribution = _selftest_distribution(tmp_path)
     summaries = []
     for attempt in range(2):
         capsys.readouterr()
@@ -520,3 +540,40 @@ def test_selftest_is_reproducible(tmp_path, capsys):
     assert summaries[0]["invalid_bodies"] == 0
     assert summaries[0]["empty_replies"] == 0
     assert summaries[0]["successes"] + summaries[0]["timeouts"] == 8
+
+
+def test_selftest_is_reproducible_under_scheduling_delay(
+        tmp_path, capsys, monkeypatch):
+    """Artificial 0.25 s per-request stub delay reproduces the Windows flake.
+
+    The old synthetic fixture's 0.2 s client deadline timed out before a
+    planned success could be served (server recorded ``aborted``); the fixture
+    now keeps 1.0 s of headroom so scheduling overhead cannot flip the
+    deterministic plan outcomes.
+    """
+    distribution = _selftest_distribution(tmp_path)
+    original_build_content = gateway.build_content
+
+    def slow_build_content(body):
+        time.sleep(0.25)
+        return original_build_content(body)
+
+    monkeypatch.setattr(gateway, "build_content", slow_build_content)
+    summaries = []
+    for attempt in range(2):
+        capsys.readouterr()
+        code = gateway.main([
+            "--selftest", "--distribution", str(distribution), "--samples", "2",
+            "--time-scale", "1.0", "--seed", "4",
+            "--log", str(tmp_path / f"jitter-{attempt}.jsonl"),
+        ])
+        assert code == 0, capsys.readouterr().out
+        out = capsys.readouterr().out
+        summaries.append(json.loads(out.split("SELFTEST_SUMMARY ", 1)[1].splitlines()[0]))
+    assert summaries[0]["planned_s"] == summaries[1]["planned_s"]
+    assert summaries[0]["plan_outcomes"] == summaries[1]["plan_outcomes"]
+    assert summaries[0]["plan_outcomes"] == ["success", "success"]
+    assert summaries[0]["successes"] == 2
+    assert summaries[0]["timeouts"] == 0
+    assert summaries[0]["invalid_bodies"] == 0
+    assert summaries[0]["empty_replies"] == 0

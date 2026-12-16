@@ -82,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
             child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
+            child.add_argument("--repeat-runs", type=int, default=1,
+                               help="同一离线配置重复运行次数（>=2 时预热后测量本机耗时与噪声范围）")
     return parser
 
 
@@ -140,10 +142,34 @@ def _cli_stream_encoding(stream: Any) -> Optional[str]:
     return _encoding_for_codepage(codepage)
 
 
+class _NullStream:
+    """Sink for windowed frozen CLI invocations with no stdout/stderr (#898)."""
+
+    encoding = "utf-8"
+    errors = "backslashreplace"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+
 def _configure_cli_streams() -> None:
     """Configure stdout/stderr for this CLI invocation only (entry-level)."""
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
         if stream is None:
+            setattr(sys, name, _NullStream())
             continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
@@ -462,7 +488,8 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
                                command="bench", hint=_HINTS["data_dir_unusable"])
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            payload = bench_job(getattr(ns, "suite", "smoke"))
+            payload = bench_job(getattr(ns, "suite", "smoke"),
+                                repeat_runs=getattr(ns, "repeat_runs", 1))
     except CliCommandError as exc:
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command="bench",

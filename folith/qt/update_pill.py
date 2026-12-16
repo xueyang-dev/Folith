@@ -296,9 +296,11 @@ def set_status_text(
     progress: int | None = None,
     meta: str = "",
     action_text: str = "",
+    icon_name: str | None = None,
+    icon_tone: str | None = None,
     dismissible: bool = False,
 ) -> None:
-    """Update the compact card for live background download / ready-to-restart states."""
+    """Update the compact card for live background download / ready / error states."""
     card = getattr(view, "update_pill", None)
     if card is None:
         return
@@ -315,9 +317,9 @@ def set_status_text(
         card.progress_bar.setValue(pct)
         card.progress_bar.setVisible(True)
     else:
-        icon_name = "check-circle" if action_text else "download"
-        icon_tone = "success" if action_text else "accent"
-        card.set_header(text, icon_name=icon_name, icon_tone=icon_tone)
+        resolved_icon = icon_name or ("check-circle" if action_text else "download")
+        resolved_tone = icon_tone or ("success" if action_text else "accent")
+        card.set_header(text, icon_name=resolved_icon, icon_tone=resolved_tone)
         card.progress_bar.setVisible(False)
     card.setToolTip(text)
     card.close_button.setVisible(dismissible)

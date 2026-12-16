@@ -48,6 +48,7 @@ class UpdateController(QObject):
         date: str = "",
         auto_download: bool = False,
         explicit_download: bool = False,
+        on_manifest_error=None,
     ) -> None:
         """Populate release metadata discovered by the launch check (#518).
 
@@ -56,7 +57,10 @@ class UpdateController(QObject):
         background manifest verification so the one-click download button lights
         up without requiring a second manual check.  ``auto_download`` follows
         the current preference when the manifest arrives; ``explicit_download``
-        is an explicit user action and ignores the preference.
+        is an explicit user action and ignores the preference.  When
+        ``on_manifest_error`` is given and no verified manifest can be loaded,
+        it is invoked so the caller can surface fallback guidance instead of
+        failing silently.
         """
         version = str(latest or "").strip()
         if not version:
@@ -88,9 +92,13 @@ class UpdateController(QObject):
         if not updates.windows_available():
             message += " " + i18n.tr('此版本尚未配置应用内更新。')
             self._set("newer", message)
+            if on_manifest_error is not None:
+                on_manifest_error()
             return
         self._set("newer", message)
         if self.runner is None:
+            if on_manifest_error is not None:
+                on_manifest_error()
             return
         self._manifest_fetch_version = version
         self._manifest_auto_download = bool(auto_download)
@@ -110,6 +118,12 @@ class UpdateController(QObject):
             if self.latest != version or self.state != "newer":
                 return
             self.manifest = manifest
+            if not manifest:
+                self._set("newer", i18n.tr('有新版本 {v0}。', v0=self.latest) + " "
+                          + i18n.tr('此版本尚未配置应用内更新。'))
+                if on_manifest_error is not None:
+                    on_manifest_error()
+                return
             self.changed.emit()
             if explicit or (auto and preferences.update_auto_download()):
                 self.download()
@@ -125,6 +139,8 @@ class UpdateController(QObject):
             self.manifest = None
             self._set("newer", i18n.tr('有新版本 {v0}。', v0=self.latest) + " "
                       + i18n.tr('此版本尚未配置应用内更新。'), msg)
+            if on_manifest_error is not None:
+                on_manifest_error()
 
         self.runner.submit(work, on_done=done, on_error=failed, label="fetch-update-manifest")
 
