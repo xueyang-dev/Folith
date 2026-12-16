@@ -2182,6 +2182,87 @@
           "type": "object"
         },
         "summary": "导出工作稿（--working）或冻结交付快照（--snapshot N），不冻结新版本"
+      },
+      {
+        "arguments": [
+          {
+            "description": "套件名（默认 smoke；其他值返回 unknown_suite）",
+            "name": "--suite",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "bench",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "bench",
+              "type": "string"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "max_segments": {
+              "type": "integer"
+            },
+            "metrics": {
+              "type": "object"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "sample_id": {
+              "type": "string"
+            },
+            "sample_sha256": {
+              "type": "string"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "segment_count": {
+              "type": "integer"
+            },
+            "suite": {
+              "type": "string"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "work_dir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "work_dir",
+            "suite",
+            "mode",
+            "sample_id",
+            "sample_sha256",
+            "segment_count",
+            "max_segments",
+            "target_lang",
+            "metrics"
+          ],
+          "type": "object"
+        },
+        "summary": "运行离线 Bench 小样套件（当前仅 smoke），使用独立隔离工作目录"
       }
     ],
     "data_dir": null,
@@ -2260,6 +2341,11 @@
         "exit_code": 3,
         "meaning": "隐私模式阻止非本机网络请求",
         "next_command": "folith resume <job> --json"
+      },
+      "unknown_suite": {
+        "exit_code": 2,
+        "meaning": "未知的 Bench suite（当前只支持 smoke）",
+        "next_command": "folith bench --suite smoke --json"
       }
     },
     "schema_version": 1
