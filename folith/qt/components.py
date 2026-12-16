@@ -2991,8 +2991,17 @@ class Popover(QFrame):
                 widget.setProperty("tethered", value)
                 style_module.repolish(widget)
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        current = popup_guard.guard()
+        if current is not None:
+            current.track_popover(self)
+
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self._forget_pending_open()
+        current = popup_guard.guard()
+        if current is not None:
+            current.untrack_popover(self)
         self._motion.stop("popup")
         super().hideEvent(event)
         self._set_tether(None)

@@ -945,7 +945,8 @@ def _triage_stats(items: Sequence[Mapping[str, Any]],
     }
 
 
-def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
+def review_workbench_view(state: Mapping[str, Any], *,
+                          risk_report_out: Optional[List[Any]] = None) -> Dict[str, Any]:
     """Project authoritative review truth into one read-only workbench model.
 
     **阻断项只数一次**（2026-11-04 审校 F2）：审校队列的 ``counts`` 只看得见队列自己
@@ -1002,6 +1003,8 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         findings=state.get("findings") or [],
         glossary=state.get("glossary") or (),
     )
+    if risk_report_out is not None:
+        risk_report_out.append(risk_report)
     risks_by_segment = risk_report.by_segment()
     for item in items + handled:
         segment_index = item.get("segment_index")
