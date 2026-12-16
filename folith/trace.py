@@ -1861,7 +1861,8 @@ class RunContext:
             "stage's own union of root spans. When stages run concurrently, each claims the same "
             "wall-clock seconds, so the union percentages legitimately add up past 100%. "
             "*Exclusive Time* attributes a second to a stage only while it is the **only** stage "
-            "in flight, so those slices never overlap and sum to at most 100%."
+            "in flight, so those slices never overlap and sum to at most 100%; an interval where "
+            "two stages overlapped (or where no stage was in flight) is attributed to no stage."
         )
 
         active_block = summary.get("active_time") or {}
@@ -2137,6 +2138,52 @@ class TraceManager:
         with _JOB_RUNS_LOCK:
             _ACTIVE_JOB_RUNS[str(job_id)] = ctx
         return ctx
+
+    def start_run_for_state(
+        self,
+        job_id: str,
+        state: Optional[Dict[str, Any]],
+        *,
+        file_bytes: Optional[bytes] = None,
+        **kwargs: Any,
+    ) -> RunContext:
+        """Start a run whose dataset section comes from the job state (#574).
+
+        Delivery-only and PDF-rescan runs create their own RunContext instead of
+        reusing the translation run; they used to report the defaults
+        ``0 bytes / 0 source chars / 0 segments`` for real (long) tasks.  The
+        dataset comes from the same ``core._dataset_info_from_state`` helper
+        the pipeline uses, and the file size comes from the saved source file.
+        """
+        state = state if isinstance(state, dict) else {}
+        try:
+            import core as _core
+        except Exception:
+            _core = None
+        info: Dict[str, Any] = {}
+        if _core is not None:
+            try:
+                info = dict(_core._dataset_info_from_state(state))
+            except Exception:
+                info = {}
+        size = None
+        if file_bytes is not None:
+            size = len(file_bytes)
+        elif _core is not None:
+            try:
+                source_path = _core.job_dir(job_id) / "source.bin"
+                size = source_path.stat().st_size if source_path.is_file() else 0
+            except OSError:
+                size = 0
+        if size is not None:
+            info["file_size_bytes"] = int(size)
+            kwargs.setdefault("file_size_bytes", int(size))
+        kwargs.setdefault("filename", str(state.get("filename") or ""))
+        kwargs.setdefault("target_lang", str(state.get("target_lang") or ""))
+        run = self.start_run(job_id=job_id, **kwargs)
+        if info:
+            run.set_dataset_info(**info)
+        return run
 
     def get_active_run(self, job_id: Optional[str] = None) -> Optional[RunContext]:
         if job_id:

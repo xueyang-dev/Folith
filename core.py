@@ -11939,10 +11939,9 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
     effective_request_interval = _runtime_float_option(
         request_interval_seconds, saved_config.get("source_cleanup_request_interval"),
         "FOLIOTHREAD_LLM_CLEANUP_REQUEST_INTERVAL", 0.0, maximum=60.0)
-    active_run = trace.start_run(
-        job_id=job_id, filename=filename or resolved_filename,
-        output_dir=job_dir(job_id)
-    )
+    active_run = trace.start_run_for_state(
+        job_id, state, file_bytes=source, filename=filename or resolved_filename,
+        output_dir=job_dir(job_id))
     profiler = PipelineProfiler(
         job_dir(job_id) / "performance.json", run_id=active_run.run_id
     )
@@ -12096,6 +12095,7 @@ def rescan_pdf_source(job_id, *, filename=None, provider, api_key, model,
             "p1_done": True,
             "source_page_count": 0,
         })
+        active_run.set_dataset_info(**_dataset_info_from_state(state, file_bytes=source))
         # The rescan rebuilt the positional contract, so the deterministic
         # non-translatable admission runs here too (after the reset above).
         _auto_exclude_non_translatable_segments(job_id, state)

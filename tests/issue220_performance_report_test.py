@@ -144,6 +144,52 @@ def test_fresh_run_reports_real_dataset_numbers(tmp_path, monkeypatch):
     assert " 0 segments" not in md.split("## Pipeline")[0]
 
 
+def test_delivery_only_run_reports_real_dataset_numbers(tmp_path, monkeypatch):
+    """#574: a delivery-only run (no active translation run) must not write zeros."""
+    from folith.engine import delivery_state
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "delivery-dataset"
+    count = 2500
+    paragraphs = [f"Source paragraph {i}." for i in range(count)]
+    state = core.new_job_state("long-book.epub")
+    state.update({
+        "paras": list(paragraphs),
+        "source_paragraphs": list(paragraphs),
+        "pairs": [
+            {"source": text, "target": f"译文 {i}。", "segment_uid": f"s{i}"}
+            for i, text in enumerate(paragraphs)
+        ],
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "extraction_report": {"extracted": {
+            "characters": 50_000, "paragraphs": count, "pages": 12}},
+    })
+    core.save_job_state(job, state)
+    source = b"x" * 12345
+    core.save_source(job, source)
+
+    with delivery_state._delivery_timing(job, state, "delivery_assets"):
+        pass
+
+    summary, run_dir = _latest_summary(job)
+    dataset = summary["dataset"]
+    assert dataset["file_size_bytes"] == len(source)
+    assert dataset["target_lang"] == "简体中文"
+    assert dataset["source_chars"] == 50_000
+    assert dataset["paragraph_count"] == count
+    assert dataset["segment_count"] == count
+    md = (run_dir / "performance.md").read_text(encoding="utf-8")
+    file_line = next(line for line in md.splitlines() if "bytes" in line and "**File**" in line)
+    assert f"{len(source):,} bytes" in file_line
+    volume = next(line for line in md.splitlines() if "source chars" in line)
+    assert "50,000 source chars" in volume
+    assert f"{count:,} paragraphs" in volume
+    assert f"{count:,} segments" in volume
+    assert " 0 source chars" not in volume
+    assert " 0 segments" not in volume
+    assert "- **Target Language**: 简体中文" in md
+
+
 # ---------------------------------------------------------------------------
 # E2 — exclusive stage time: disjoint, non-overlapping share
 # ---------------------------------------------------------------------------
