@@ -385,6 +385,99 @@ BENCH_RESULT_SCHEMA = {
     },
 }
 
+WAIT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [*STATUS_RESULT_SCHEMA["required"], "until", "reached"],
+    "properties": {
+        **STATUS_RESULT_SCHEMA["properties"],
+        "command": {"type": "string", "const": "wait"},
+        "until": {"type": "string", "enum": ["done", "human", "any"]},
+        "reached": {"type": "string", "enum": ["done", "human"]},
+    },
+}
+
+_DOCTOR_BACKEND_SCHEMA = {
+    "type": "object",
+    "required": ["backend", "available", "remote", "state", "reason"],
+    "properties": {
+        "backend": _STR,
+        "available": _BOOL,
+        "remote": _BOOL,
+        "state": _STR,
+        "reason": _STR,
+    },
+}
+
+DOCTOR_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "ok", "checks"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "doctor"},
+        "ok": _BOOL,
+        "checks": {
+            "type": "object",
+            "required": ["data_dir", "connections", "privacy", "ocr"],
+            "properties": {
+                "data_dir": {
+                    "type": "object",
+                    "required": ["ok", "path", "readable", "writable"],
+                    "properties": {
+                        "ok": _BOOL, "path": _STR,
+                        "readable": _BOOL, "writable": _BOOL,
+                    },
+                },
+                "connections": {
+                    "type": "object",
+                    "required": ["ok", "configured", "default", "saved_count",
+                                 "saved", "problem", "code"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "configured": _BOOL,
+                        "default": {
+                            "type": ["object", "null"],
+                            "required": ["label", "provider", "model"],
+                            "properties": {
+                                "label": _STR, "provider": _STR, "model": _STR,
+                            },
+                        },
+                        "saved_count": _INT,
+                        "saved": {"type": "array", "items": {
+                            "type": "object",
+                            "required": ["id", "name", "model", "reasoning_effort"],
+                            "properties": {
+                                "id": _STR, "name": _STR, "model": _STR,
+                                "reasoning_effort": _STR,
+                            },
+                        }},
+                        "problem": _STR,
+                        "code": _STR,
+                    },
+                },
+                "privacy": {
+                    "type": "object",
+                    "required": ["ok", "enabled", "online_required",
+                                 "blocked", "reason"],
+                    "properties": {
+                        "ok": _BOOL, "enabled": _BOOL, "online_required": _BOOL,
+                        "blocked": _BOOL, "reason": _STR,
+                    },
+                },
+                "ocr": {
+                    "type": "object",
+                    "required": ["ok", "local_available", "remote_available", "backends"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "local_available": {"type": "array", "items": _STR},
+                        "remote_available": _BOOL,
+                        "backends": {"type": "array", "items": _DOCTOR_BACKEND_SCHEMA},
+                    },
+                },
+            },
+        },
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -487,6 +580,23 @@ COMMANDS.update({
         "arguments": [*_COMMON_ARGS],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
+    "wait": {
+        "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--until", "type": "string", "required": False,
+             "description": "等待目标：done / human / any（默认 any）"},
+            {"name": "--timeout", "type": "number", "required": False,
+             "description": "超时秒数（默认一直等待；超时退出码 4）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": WAIT_RESULT_SCHEMA,
+    },
+    "doctor": {
+        "summary": "自检数据目录、连接、隐私模式与 OCR 资源；不输出密钥、不联网",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": DOCTOR_RESULT_SCHEMA,
+    },
 })
 
 ERRORS: Dict[str, Dict[str, Any]] = {
@@ -528,7 +638,7 @@ ERRORS.update({
                      "next_command": "folith status <job> --json"},
     "export_not_ready": {"exit_code": 5, "meaning": "不满足导出条件",
                          "next_command": "folith status <job> --json"},
-    "interrupted": {"exit_code": 4, "meaning": "运行被中断，进度已保存",
+    "interrupted": {"exit_code": 4, "meaning": "运行被中断或等待超时，进度已保存",
                     "next_command": "folith resume <job> --json"},
     "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",
                        "next_command": "folith schema --json"},

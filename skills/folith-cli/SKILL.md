@@ -40,6 +40,18 @@ folith resume JOB --connection "译者" --json
 
 **退出码 3 时停止并告知用户。** 当 `error` 是对象时转述 `error.code`、原因和提示，提供 `error.next_command`。若返回的是任务结果，报告任务 ID、状态、阻塞数及 `next_action`，即使状态是 `completed` 也不能宣布可交付。将 `gui:` 开头的目标原样交给用户在桌面端处理。不要执行它、关闭隐私保护、代为确认译文、接受风险或冻结版本。
 
+任务在桌面端或另一个进程运行时，只读等待它结束或需要人工确认。`--timeout` 超时退出码为 4，任务不会被停止：
+
+```sh
+folith wait JOB --until any --timeout 600 --json
+```
+
+开始长任务前可检查数据目录、已保存连接、隐私模式和本地/线上 OCR 资源（不输出密钥、不联网）：
+
+```sh
+folith doctor --json
+```
+
 ## 按用户指定的版本导出
 
 先预览文件清单，检查 `conflicts`。遇到同名文件时保留原文件，改用新的输出目录。仅执行用户选择的那一组。
