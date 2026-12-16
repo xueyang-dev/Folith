@@ -430,7 +430,10 @@ def test_client_side_timeout_is_what_the_recording_looked_like(replay_server, tm
     elapsed = time.monotonic() - started
     assert "timed out" in str(error.value).lower() or isinstance(
         getattr(error.value, "reason", None), (TimeoutError, socket.timeout))
-    assert elapsed == pytest.approx(0.4, abs=0.35)
+    # The client timeout is 0.4 s; allow scheduling/connection jitter on the
+    # upper side while proving the timeout itself actually elapsed.
+    assert elapsed >= 0.4 * 0.9, elapsed
+    assert elapsed < 1.0, elapsed
 
 
 def test_same_seed_replays_the_same_plan(replay_server, tmp_path):
@@ -479,8 +482,9 @@ def test_retry_of_the_same_prompt_draws_again(replay_server, tmp_path):
 
 def test_time_scale_changes_wall_clock_only(replay_server, tmp_path):
     distribution = _distribution_file(tmp_path, delays=[2.0])
+    scales = (0.01, 0.05)
     plans, elapsed = [], []
-    for scale in (0.01, 0.05):
+    for scale in scales:
         log = tmp_path / f"scale-{scale}.jsonl"
         url = replay_server(distribution, seed=1, time_scale=scale, log_path=log)
         started = time.monotonic()
@@ -491,8 +495,12 @@ def test_time_scale_changes_wall_clock_only(replay_server, tmp_path):
         plans.append([json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line])
     # The recorded delay is 2.0 s either way; only wall clock moves.
     assert plans[0][0]["planned_s"] == plans[1][0]["planned_s"] == 2.0
-    assert elapsed[0] == pytest.approx(0.02, abs=0.1)
-    assert elapsed[1] == pytest.approx(0.1, abs=0.15)
+    for scale, observed in zip(scales, elapsed):
+        # Windows CI scheduling can add a large constant to a short request;
+        # the lower bound proves the scaled delay elapsed, while the loose upper
+        # bound proves it did not replay the unscaled 2.0 s delay.
+        assert observed >= 2.0 * scale * 0.9, (scale, observed)
+        assert observed < 1.0, (scale, observed)
 
 
 def test_illegal_time_scale_is_rejected(capsys):
