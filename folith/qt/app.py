@@ -8,6 +8,7 @@ order would put user projects inside the install directory.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import sys
@@ -246,6 +247,17 @@ class _NullStream:
         return False
 
 
+def _stream_is_utf8(stream: Any) -> bool:
+    """True when writing Unicode to ``stream`` cannot hit a code-page error."""
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return False
+    try:
+        return codecs.lookup(str(encoding)).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
+
+
 def _configure_desktop_stdio() -> None:
     """Ensure desktop stdout/stderr never crash on Unicode or missing console (#898).
 
@@ -261,6 +273,10 @@ def _configure_desktop_stdio() -> None:
         stream = getattr(sys, name, None)
         if stream is None:
             setattr(sys, name, _NullStream())
+            continue
+        if _stream_is_utf8(stream):
+            # Already Unicode-safe (including pytest's UTF-8 capture streams):
+            # leave the caller's stream object/policy untouched.
             continue
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is None:

@@ -681,6 +681,33 @@ def test_round_timeout_kills_then_splits_logs_and_still_fails(
     assert finished["exit_code"] == -9
 
 
+def test_desktop_help_does_not_reconfigure_pytest_capture(capsys):
+    """OC-128 B1: desktop stdio setup must leave pytest's capture streams alone."""
+    from folith.qt import app as qt_app
+
+    stdout, stderr = sys.stdout, sys.stderr
+    before = (stdout, stderr,
+              getattr(stdout, "encoding", None), getattr(stdout, "errors", None),
+              getattr(stderr, "encoding", None), getattr(stderr, "errors", None))
+    with pytest.raises(SystemExit) as exc:
+        qt_app.main(["--help"])
+    assert exc.value.code == 0
+    after = (sys.stdout, sys.stderr,
+             getattr(sys.stdout, "encoding", None), getattr(sys.stdout, "errors", None),
+             getattr(sys.stderr, "encoding", None), getattr(sys.stderr, "errors", None))
+    assert after == before
+    assert "--selftest-rounds" in capsys.readouterr().out
+
+
+def test_cli_subcommand_succeeds_when_stdio_is_none_in_windowed_build(monkeypatch):
+    """OC-128 B2: frozen CLI path with missing stdio must not crash on write."""
+    from folith.qt import app as qt_app
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert qt_app.main(["schema", "--json"]) == 0
+
+
 def test_desktop_help_succeeds_under_cp1252_stream_like_windows_frozen(monkeypatch):
     """#898: frozen Windows runw.exe ignores PYTHONUTF8=1 and opens stdout in cp1252.
 
