@@ -48,10 +48,12 @@ Each stage has a union of its root spans:
 - **Exclusive Time (only stage in flight) / % Total (exclusive)** — computed
   from the same root-span intervals without new collection:
   `RunContext._exclusive_stage_times()` first clips root-span intervals to the
-  run window (`[start, end]`) and to the active-time windows (run wall minus
-  the active tracker's interruption spans; if the snapshot has no usable
-  timestamps, only the reported active seconds from the run start are kept as
-  the active budget).  It then sweeps every span start/end boundary and adds a
+  run window (`[start, end]`) and to the active-time windows.  The active
+  budget is the snapshot's reported `active_seconds`: run wall minus the
+  interruption spans when those have usable timestamps, or the reported active
+  seconds from the run start when they do not — this applies whenever
+  `active_seconds < wall`, even if `interrupted_seconds` is `0` and `spans` is
+  empty.  It then sweeps every span start/end boundary and adds a
   slice to a stage only while **exactly one** stage is active.  Slices are
   disjoint by construction: an interval where two stages overlap is attributed
   to neither, an interval with no stage in flight is attributed to nobody, and

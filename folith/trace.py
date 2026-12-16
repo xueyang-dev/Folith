@@ -1341,7 +1341,7 @@ class RunContext:
             active = interrupted = 0.0
         if active <= 0.0 and interrupted <= 0.0:
             return [(0.0, total_wall)]
-        if active >= total_wall - 1e-6 or interrupted <= 0.0:
+        if active >= total_wall - 1e-6:
             return [(0.0, total_wall)]
         started_epoch = float(self.started_epoch or 0.0)
         gaps: List[Tuple[float, float]] = []
@@ -1378,7 +1378,8 @@ class RunContext:
         # The denominator for exclusive percentages is the active seconds (or
         # the wall length when no active measurement exists).  Trim tiny
         # rounding differences so the exclusive slices never exceed it.
-        budget = min(total_wall, active) if active > 0.0 else total_wall
+        budget = (min(total_wall, active) if (active > 0.0 or interrupted > 0.0)
+                  else total_wall)
         trimmed: List[Tuple[float, float]] = []
         remaining = budget
         for left, right in windows:

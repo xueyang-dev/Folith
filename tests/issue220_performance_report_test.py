@@ -312,6 +312,30 @@ def test_exclusive_stage_times_respect_the_active_time_window(with_spans):
     assert sum(row["exclusive_time_s"] for row in stages.values()) <= 2.0
 
 
+def test_exclusive_stage_times_use_active_budget_without_interruption_counts():
+    """#574 B2 residual: active=2, interrupted=0, spans=[] must still cap."""
+    ctx = _ctx_with_intervals({"a": [(0.0, 4.0)], "b": [(4.0, 8.0)]},
+                              wall_s=8.0)
+    ctx.started_epoch = 1_700_000_000.0
+    ctx._active_time_snapshot = {
+        "method": "wall_clock_heartbeat", "heartbeat_interval_s": 5.0,
+        "interruption_factor": 3.0, "samples": 10,
+        "active_seconds": 2.0, "interrupted_seconds": 0.0,
+        "interruption_count": 0, "elapsed_wall_clock_s": 8.0,
+        "clock_anomalies": 0, "spans": [],
+    }
+    ctx._finalize_stage_times()
+    summary = ctx.generate_summary()
+    assert summary["wall_time_s"] == pytest.approx(2.0)
+    stages = summary["stages"]
+    assert stages["a"]["exclusive_time_s"] == pytest.approx(2.0)
+    assert stages["b"]["exclusive_time_s"] == pytest.approx(0.0)
+    assert stages["a"]["exclusive_pct_of_total"] == pytest.approx(100.0)
+    assert stages["b"]["exclusive_pct_of_total"] == pytest.approx(0.0)
+    assert sum(row["exclusive_pct_of_total"] for row in stages.values()) <= 100.0
+    assert sum(row["exclusive_time_s"] for row in stages.values()) <= 2.0
+
+
 # ---------------------------------------------------------------------------
 # B1 — protocol vs transport retries are observable
 # ---------------------------------------------------------------------------
