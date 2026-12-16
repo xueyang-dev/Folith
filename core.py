@@ -13852,6 +13852,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 运行时实际使用的风格会不一致（存储值与实际值分叉）。
     # 只对尚未开始工作的任务注入：进行中的任务不能因为项目记忆变化而改术语。
     project_entries: list = []
+    project_style = ""
     if not state.get("glossary") and not str(state.get("glossary_frozen") or ""):
         project_entries, project_style, project_meta = _project_memory_injection(
             state, target_lang=target_lang)
@@ -13861,10 +13862,6 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             added = [e for e in project_entries
                      if str(e.get("source") or "").casefold() not in known]
             user_glossary = list(user_glossary or []) + added
-            if project_style:
-                style_rules = "；".join(
-                    part for part in (project_style, str(style_rules or "").strip())
-                    if part)
             state["project_memory"] = {
                 **project_meta,
                 "injected_entry_ids": [e["id"] for e in added],
@@ -13872,9 +13869,11 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             }
 
     # 文学作品沿用了产品默认（学术）风格时，恢复运行沿用此前的自动切换。
-    from folith import privacy_mode as _privacy_mode
+    from folith import privacy_mode as _privacy_mode, style_profile as _style_profile
+    task_started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done"))
     _privacy_mode.on_pipeline_start(job_id, state)
-    style_rules = _resolve_auto_literary_style(state, style_rules)
+    base_style_rules = _resolve_auto_literary_style(state, style_rules, started=task_started)
+    style_rules = _style_profile.merge_user_style_rules(base_style_rules, project_style)
     previous_target_lang = str(state.get("target_lang") or "")
     previous_style_rules = str(state.get("style_rules") or "")
     review_required = bool(state.get("translation_core_review_required")) \
@@ -14519,8 +14518,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 画像确认是文学作品、而风格仍是产品默认的学术规则时，在翻译开始前换成
     # 「文学表达」：默认规则要求专名保留原文、保持学术书面语，用在小说上会
     # 让品牌名/线索词留英文、反复括注原文。
-    resolved_style_rules = _resolve_auto_literary_style(
-        state, style_rules, warnings=warnings, on_caption=on_caption)
+    resolved_style_rules = _style_profile.merge_user_style_rules(
+        _resolve_auto_literary_style(state, base_style_rules, started=task_started,
+                                     warnings=warnings, on_caption=on_caption), project_style)
     if resolved_style_rules != style_rules:
         style_rules = resolved_style_rules
         state["style_rules"] = style_rules
@@ -14763,7 +14763,7 @@ _SCAN_STREAMS = contextvars.ContextVar("folith_scan_streams", default=None)
 
 
 def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
-                                 on_caption=None):
+                                 on_caption=None, started=None):
     """Style rules to use, adapting an untouched default to the detected genre.
 
     The switch is recorded in the task state so a resume (whose caller passes
@@ -14781,14 +14781,14 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
            for pair in state.get("pairs") or [] if isinstance(pair, dict)):
         return style_rules
     profile = state.get("document_profile")
-    target_lang, source_lang = str(state.get("target_lang") or ""), str(state.get("source_lang") or "")
+    started = (any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done"))
+               if started is None else started)
+    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
     switched = _style_profile.genre_rules_replacing_default(
-        current, _default_rules, profile, legacy_defaults=(_legacy_rules,),
-        target_lang=target_lang, source_lang=source_lang)
+        current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
-        if any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")):
-            return style_rules
-        return _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)
+        return style_rules if started else _style_profile.apply_literary_zh_rules(
+            style_rules, target_lang=target_lang, source_lang=source_lang)
     profile_id, new_rules = switched
     profile_name = (_style_profile.STYLE_PROFILES.get(profile_id) or {}).get("name") or profile_id
     genre = str((profile or {}).get("genre") or (profile or {}).get("domain") or "")

@@ -213,6 +213,18 @@ def split_literary_zh_block(style_rules: str) -> Tuple[str, str]:
     return before.strip(), block
 
 
+def merge_user_style_rules(style_rules: str, user_rules: str) -> str:
+    """Put user/project rules after the 5-rule block; keep legacy order otherwise."""
+    text = str(style_rules or "")
+    extra = str(user_rules or "").strip()
+    if not extra:
+        return text
+    stripped = text.strip()
+    if LITERARY_ZH_BLOCK in stripped:
+        return stripped + "\n" + extra
+    return "；".join(part for part in (extra, stripped) if part)
+
+
 def _recommended_rule_texts(value: Any) -> List[str]:
     """把 ``recommended_rules`` 里的自然语言规则取出来（没有就不编）。
 

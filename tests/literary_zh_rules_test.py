@@ -201,6 +201,92 @@ def test_auto_literary_switch_skips_non_eligible_directions(target_lang, source_
     assert core._resolve_auto_literary_style(state, DEFAULT_STYLE_RULES) == old_literary
 
 
+@pytest.mark.parametrize("markers", [
+    {"p1_done": True},
+    {"pipeline_config": {"style_rules": DEFAULT_STYLE_RULES}},
+    {"p1_done": True, "pipeline_config": {"style_rules": DEFAULT_STYLE_RULES}},
+])
+def test_started_old_task_with_default_rules_never_gets_the_five_rules(markers):
+    old_literary = style_profile.profile_to_rules({"selected": "literary"})
+    state = {
+        "document_profile": {"domain": "文学", "genre": "长篇小说"},
+        "pairs": [], "target_lang": "简体中文", "source_lang": "English",
+        **markers,
+    }
+    rules = core._resolve_auto_literary_style(state, DEFAULT_STYLE_RULES)
+    assert rules == old_literary
+    assert BLOCK not in rules and all(rule not in rules for rule in RULES)
+    old_prompt = quality_tuning.build_translator_system(
+        "", old_literary, "简体中文", source_text="Hello world.")
+    assert quality_tuning.build_translator_system(
+        "", rules, "简体中文", source_text="Hello world.") == old_prompt
+
+
+PROJECT_STYLE = "保持第一人称叙述"
+
+
+def _run_literary_project_style_pipeline(tmp_path, monkeypatch, *, style_rules,
+                                         auto_profile=False):
+    sys.path.insert(0, str(ROOT / "tests"))
+    from offline_provider import OfflineProvider
+
+    captured = []
+    offline = OfflineProvider()
+
+    def llm(provider, api_key, model, system_prompt, user_prompt, *args, **kwargs):
+        if "专业翻译人员" in (system_prompt or ""):
+            captured.append((system_prompt or "", user_prompt or ""))
+        return offline(provider, api_key, model, system_prompt, user_prompt,
+                       *args, **kwargs)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", llm)
+    monkeypatch.setattr(
+        core, "_project_memory_injection",
+        lambda state, target_lang=None: ([], PROJECT_STYLE, {}))
+    if auto_profile:
+        from folith import document_profile as doc_profile
+        monkeypatch.setattr(
+            doc_profile, "profile_document",
+            lambda *args, **kwargs: ({"domain": "文学", "genre": "长篇小说"}, []))
+    job = "literary-project-style"
+    state = core.new_job_state("story.md")
+    state.update(target_lang="简体中文", source_lang="English")
+    core.save_source(job, b"Hello world.\n")
+    core.save_job_state(job, state)
+    result = core.run_job_pipeline(
+        job, "story.md", core.load_source(job), provider="DeepSeek",
+        api_key="k", model="m", target_lang="简体中文", auto_term=False,
+        enable_report=False, translation_theory="", user_glossary=[],
+        style_rules=style_rules, enable_review=False, enable_annotate=False,
+        use_tm=False, enable_understanding=auto_profile,
+        enable_source_cleanup=False, delivery_config={"deliver_report": False})
+    assert captured, "pipeline did not capture a translation request"
+    return result, "\n".join(captured[0])
+
+
+def test_project_style_follows_the_five_rules_for_explicit_literary(
+        tmp_path, monkeypatch):
+    rules = style_profile.profile_to_rules(
+        {"selected": "literary"}, target_lang="简体中文", source_lang="English")
+    saved, prompt = _run_literary_project_style_pipeline(
+        tmp_path, monkeypatch, style_rules=rules)
+    assert BLOCK in prompt and all(rule in prompt for rule in RULES)
+    assert BLOCK in saved["style_rules"]
+    assert saved["style_rules"].index(BLOCK) < saved["style_rules"].index(PROJECT_STYLE)
+    assert prompt.index(RULES[-1]) < prompt.index(PROJECT_STYLE)
+
+
+def test_project_style_does_not_disable_the_five_rules_for_auto_literary(
+        tmp_path, monkeypatch):
+    saved, prompt = _run_literary_project_style_pipeline(
+        tmp_path, monkeypatch, style_rules=DEFAULT_STYLE_RULES, auto_profile=True)
+    assert BLOCK in prompt and all(rule in prompt for rule in RULES)
+    assert BLOCK in saved["style_rules"]
+    assert saved["style_rules"].index(BLOCK) < saved["style_rules"].index(PROJECT_STYLE)
+    assert prompt.index(RULES[-1]) < prompt.index(PROJECT_STYLE)
+
+
 def test_cache_key_changes_when_the_five_rules_apply():
     old_rules = style_profile.profile_to_rules({"selected": "literary"})
     new_rules = style_profile.profile_to_rules(
