@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import re
+from urllib.parse import urlsplit
 
 #: Enough for a few bullets in a 400px-wide popover; the full notes stay one
 #: click away ("View full release notes").
@@ -34,7 +35,7 @@ _BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _ORDERED_ITEM = re.compile(r"^\d+[.)]\s+(.*)$")
 _UNORDERED_ITEM = re.compile(r"^[-*+]\s+(.*)$")
-_SAFE_LINK_SCHEMES = ("https://", "http://")
+_SAFE_LINK_SCHEMES = frozenset({"https", "http"})
 MAX_DIALOG_NOTES = 20_000
 
 
@@ -161,7 +162,8 @@ def _render_inline(text: str, *, code_bg: str, code_fg: str, link_fg: str) -> st
     def _stash_link(match: re.Match[str]) -> str:
         label = html.escape(match.group("text").strip(), quote=True)
         url = match.group("url").strip()
-        if any(url.lower().startswith(scheme) for scheme in _SAFE_LINK_SCHEMES):
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() in _SAFE_LINK_SCHEMES and parsed.netloc:
             safe_url = html.escape(url, quote=True)
             anchor = (
                 f'<a href="{safe_url}" style="color:{link_fg}; '
