@@ -162,7 +162,10 @@ def _render_inline(text: str, *, code_bg: str, code_fg: str, link_fg: str) -> st
     def _stash_link(match: re.Match[str]) -> str:
         label = html.escape(match.group("text").strip(), quote=True)
         url = match.group("url").strip()
-        parsed = urlsplit(url)
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return label
         if parsed.scheme.lower() in _SAFE_LINK_SCHEMES and parsed.netloc:
             safe_url = html.escape(url, quote=True)
             anchor = (
