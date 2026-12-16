@@ -114,26 +114,39 @@ def compute_term_adherence(state: Mapping[str, Any],
 
 
 def _observed_form(entry: Mapping[str, Any], target: str) -> str:
-    """Classify the target surface form seen for one glossary occurrence."""
+    """Classify the target surface form seen for one glossary occurrence.
+
+    Unknown forms keep their observed target text (``other:<target>``) instead
+    of collapsing to one shared sentinel, and a target that mixes recognised
+    forms (for example preferred + forbidden) gets its own ``mixed:`` form
+    (#466 review B1).  Neither class is counted as a consistent term below.
+    """
     source = str(entry.get("source") or "")
     preferred = str(entry.get("preferred") or entry.get("target") or "")
+    declared = str(entry.get("target") or "")
     behavior = str(entry.get("behavior") or "translate")
+    candidates: List[str] = []
     if behavior == "preserve":
         if source and term_matches(source, target):
-            return f"source:{source}"
+            candidates.append(f"source:{source}")
         if preferred and term_matches(preferred, target):
-            return f"preferred:{preferred}"
-        return "other"
-    if preferred and term_matches(preferred, target):
-        return f"preferred:{preferred}"
-    for form in entry.get("forbidden") or []:
-        form = str(form or "")
-        if form and term_matches(form, target):
-            return f"forbidden:{form}"
-    declared = str(entry.get("target") or "")
-    if declared and term_matches(declared, target):
-        return f"declared:{declared}"
-    return "other"
+            candidates.append(f"preferred:{preferred}")
+    else:
+        if preferred and term_matches(preferred, target):
+            candidates.append(f"preferred:{preferred}")
+        for form in entry.get("forbidden") or []:
+            form = str(form or "")
+            if form and term_matches(form, target):
+                candidates.append(f"forbidden:{form}")
+        if (declared and declared != preferred
+                and term_matches(declared, target)):
+            candidates.append(f"declared:{declared}")
+    forms = sorted(dict.fromkeys(candidates))
+    if not forms:
+        return f"other:{target}"
+    if len(forms) == 1:
+        return forms[0]
+    return "mixed:" + "|".join(forms)
 
 
 def compute_cross_chapter_consistency(
@@ -170,8 +183,12 @@ def compute_cross_chapter_consistency(
             for chapter, forms in sorted(by_chapter.items())
         }
         forms_per_chapter = [tuple(forms) for forms in chapter_forms.values()]
+        recognized_single = all(
+            len(forms) == 1 and not forms[0].startswith(("mixed:", "other:"))
+            for forms in forms_per_chapter
+        )
         consistent = (
-            all(len(forms) == 1 for forms in forms_per_chapter)
+            recognized_single
             and len(set(forms_per_chapter)) == 1
         )
         if consistent:

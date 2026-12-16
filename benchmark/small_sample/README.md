@@ -18,6 +18,7 @@
 venv/bin/python benchmark/small_sample/run.py
 venv/bin/python benchmark/small_sample/run.py --json-out bench-report.json
 venv/bin/python benchmark/small_sample/run.py --repeat-runs 2
+venv/bin/python -m folith.cli bench --suite smoke --json --repeat-runs 2
 ```
 
 输出字段：
@@ -34,6 +35,8 @@ venv/bin/python benchmark/small_sample/run.py --repeat-runs 2
     原样保留）的遵守率、失败项与按术语明细；
   - `cross_chapter_consistency`：按段落的可选 `chapter` 分组，比较跨章 locked
     术语的观察译名形式（如首选/禁用/原样保留），报告多章术语的一致率与明细；
+    非首选/禁用/保留原形的未知译文保留实际 target（`other:<target>`），同一段同时
+    命中多个已知形式归为 `mixed:...`；未知与 mixed 形式均不判为一致；
     没有 `chapter` 时只按单章处理，不声称跨章结果；
   - `format_integrity`：逐段比较内联标记（`<b>` 等）、模板占位符
     （`{name}`/`{{name}}`/`%s`/`⟦1⟧`）和硬换行是否完整；
@@ -41,10 +44,14 @@ venv/bin/python benchmark/small_sample/run.py --repeat-runs 2
     `currency=null` 且 `pricing_available=false`；同时给出基于
     `folith.usage.estimate_text_tokens` 的字符估算 token（明确标注估算，不是账单）。
   - `time`：默认报告保持确定性，`measured=false` 且 `elapsed_ms=null`；只有加
-    `--repeat-runs N`（N≥2）才在本机测量本地回放耗时。
-- `--repeat-runs N`：同一配置连续运行 N 次，输出 `noise_range`，记录每次本地
-  耗时、耗时 min/max/range，以及各确定性标量指标的 max-min 范围（质量/费用
-  指标应为 0 范围）；默认 N=1 时不测量耗时，保持逐字节确定。
+    `--repeat-runs N`（N≥2）才在本机测量本地回放耗时。脚本与
+    `folith bench --suite smoke --json --repeat-runs N` 都可用。
+- `--repeat-runs N`：计时前先做 1 次不计时的 warm-up（`warmup_runs=1`，排除首次
+  懒加载 `core`/`eval` 的冷启动 import 成本），再同一配置连续运行 N 次；输出
+  `noise_range`，记录每次热运行本地耗时、耗时 min/max/range、warm-up 次数，以及
+  各确定性标量指标的 max-min 范围（质量/费用指标应为 0 范围）。默认 N=1 时不
+  测量耗时，保持逐字节确定。`folith bench` 的 `--repeat-runs 0`/负数返回退出码 2
+  的 `invalid_arguments` JSON 错误。
 
 同一输入两次**默认**运行输出逐字节一致：报告不含时间戳、耗时、机器路径或随机 id；
 输出固定为 UTF-8 + **LF** 换行（`--json-out` 显式 `newline="\n"`，stdout 直接写

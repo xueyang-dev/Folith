@@ -199,12 +199,16 @@ def build_repeat_report(sample: dict[str, Any], *, runs: int = 2,
     """Run the same offline configuration ``runs`` times and report noise range.
 
     Quality/cost scalar metrics are deterministic for the replay fixture; the
-    local elapsed time is measured on this machine and its observed min/max
-    range is reported instead of being hidden or treated as a quality signal.
+    first build is an untimed warm-up (lazy core/eval imports must not look
+    like run-to-run noise).  The remaining local elapsed times are measured on
+    this machine and their observed min/max range is reported instead of being
+    hidden or treated as a quality signal.
     """
     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 2:
         raise SampleError("--repeat-runs 必须是 >= 2 的整数")
     clock = timer or time.perf_counter
+    # Warm up lazy imports and caches outside the timed window (#466 B2).
+    build_report(sample)
     reports: list[dict[str, Any]] = []
     elapsed: list[float] = []
     for _ in range(runs):
@@ -217,16 +221,23 @@ def build_repeat_report(sample: dict[str, Any], *, runs: int = 2,
     report["metrics"]["time"] = {
         "measured": True,
         "runs": runs,
+        "warmup_runs": 1,
         "elapsed_ms": rounded,
         "min_ms": min(rounded),
         "max_ms": max(rounded),
         "mean_ms": round(sum(rounded) / runs, 4),
         "range_ms": round(max(rounded) - min(rounded), 4),
+        "definition": (
+            "one untimed warm-up build_report excludes lazy core/eval imports; "
+            "elapsed_ms covers only the repeated warm runs"
+        ),
     }
     report["noise_range"] = {
         "runs": runs,
+        "warmup_runs": 1,
         "definition": (
-            "max-min across repeated runs of the same configuration; "
+            "one untimed warm-up then max-min across repeated runs of the same "
+            "configuration; "
             "deterministic quality/cost metrics have range 0, local elapsed "
             "time is measured on this machine"
         ),

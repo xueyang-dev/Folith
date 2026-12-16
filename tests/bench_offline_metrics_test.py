@@ -132,6 +132,7 @@ def test_repeat_report_records_elapsed_and_metric_noise_range():
     time_block = report["metrics"]["time"]
     assert time_block["measured"] is True
     assert time_block["runs"] == 2
+    assert time_block["warmup_runs"] == 1
     assert time_block["elapsed_ms"] == [10.0, 25.0]
     assert time_block["min_ms"] == 10.0
     assert time_block["max_ms"] == 25.0
@@ -139,6 +140,7 @@ def test_repeat_report_records_elapsed_and_metric_noise_range():
     assert time_block["range_ms"] == 15.0
     noise = report["noise_range"]
     assert noise["runs"] == 2
+    assert noise["warmup_runs"] == 1
     assert noise["elapsed_ms"] == {"min": 10.0, "max": 25.0, "range": 15.0}
     assert noise["metrics"]["term_adherence.adherence_rate"]["range"] == 0.0
     assert noise["metrics"]["cross_chapter_consistency.consistency_rate"]["range"] == 0.0
@@ -204,3 +206,74 @@ def test_external_metric_interfaces_are_documented_not_available_offline():
     assert interfaces["CometKiwi"]["kind"] == "reference_free_qe"
     assert interfaces["cross_family_llm_judge"]["requires_different_model_family"] is True
     assert "human_mqm_labels" in interfaces["cross_family_llm_judge"]["inputs"]
+
+
+def test_cross_chapter_consistency_keeps_unknown_and_mixed_forms_distinct():
+    """#466 B1: unknown translations must not collapse to one consistent form."""
+    from eval.metrics import offline_bench
+
+    glossary = [
+        {"source": "Widget", "target": "小部件", "preferred": "小部件",
+         "forbidden": [], "behavior": "translate", "status": "locked"},
+        {"source": "Harbor Commission", "target": "海港委员会",
+         "behavior": "preserve", "status": "locked"},
+        {"source": "Gadget", "target": "装置", "preferred": "装置",
+         "forbidden": ["器具"], "behavior": "translate", "status": "locked"},
+    ]
+    state = {"pairs": [
+        {"source": "Widget runs well.", "target": "零件", "chapter": "ch1"},
+        {"source": "Widget runs well.", "target": "设备", "chapter": "ch2"},
+        {"source": "Harbor Commission met.", "target": "该委员会", "chapter": "ch1"},
+        {"source": "Harbor Commission met.", "target": "这个机构", "chapter": "ch2"},
+        {"source": "Gadget works.", "target": "装置和器具", "chapter": "ch1"},
+        {"source": "Gadget works.", "target": "装置和器具", "chapter": "ch2"},
+    ]}
+
+    result = offline_bench.compute_cross_chapter_consistency(state, glossary)
+    by_term = {row["term"]: row for row in result["per_term"]}
+
+    widget = by_term["Widget"]
+    assert widget["consistent"] is False
+    assert widget["chapters"] == {
+        "ch1": ["other:零件"], "ch2": ["other:设备"],
+    }
+    harbor = by_term["Harbor Commission"]
+    assert harbor["consistent"] is False
+    assert harbor["chapters"] == {
+        "ch1": ["other:该委员会"], "ch2": ["other:这个机构"],
+    }
+    gadget = by_term["Gadget"]
+    assert gadget["consistent"] is False
+    mixed = gadget["chapters"]["ch1"]
+    assert len(mixed) == 1 and mixed[0].startswith("mixed:")
+    assert "preferred:装置" in mixed[0]
+    assert "forbidden:器具" in mixed[0]
+    assert gadget["chapters"]["ch2"] == mixed
+    assert result["multi_chapter_terms"] == 3
+    assert result["consistent_terms"] == 0
+    assert result["consistency_rate"] == 0.0
+
+
+def test_repeat_report_warms_up_before_timing_and_excludes_cold_import(monkeypatch):
+    """#466 B2: a slow first lazy import must be warm-up, not timed noise."""
+    now = {"seconds": 0.0}
+    calls: list[int] = []
+
+    def fake_timer() -> float:
+        return now["seconds"]
+
+    def fake_build_report(sample: dict) -> dict:
+        calls.append(1)
+        # The first build simulates lazy core/eval imports; later runs are warm.
+        now["seconds"] += 0.4 if len(calls) == 1 else 0.004
+        return {"metrics": {"term_adherence": {"adherence_rate": 0.5}}}
+
+    monkeypatch.setattr(bench, "build_report", fake_build_report)
+    report = bench.build_repeat_report(_sample(), runs=2, timer=fake_timer)
+
+    assert len(calls) == 3
+    assert report["metrics"]["time"]["elapsed_ms"] == [4.0, 4.0]
+    assert report["metrics"]["time"]["warmup_runs"] == 1
+    assert report["noise_range"]["elapsed_ms"] == {
+        "min": 4.0, "max": 4.0, "range": 0.0,
+    }

@@ -2199,6 +2199,12 @@
             "type": "string"
           },
           {
+            "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）",
+            "name": "--repeat-runs",
+            "required": false,
+            "type": "integer"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -2229,6 +2235,9 @@
             },
             "mode": {
               "type": "string"
+            },
+            "noise_range": {
+              "type": "object"
             },
             "sample_id": {
               "type": "string"

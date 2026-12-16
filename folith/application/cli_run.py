@@ -483,19 +483,33 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
-def bench_job(suite: str = "smoke") -> Dict[str, Any]:
-    """Run one isolated offline Bench suite and return its report + actual dirs."""
+def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
+    """Run one isolated offline Bench suite and return its report + actual dirs.
+
+    ``repeat_runs >= 2`` uses the small-sample runner's warmed repeat mode and
+    adds measured local elapsed times plus the run-to-run noise range.
+    """
     name = str(suite or "").strip()
     if name != "smoke":
         raise _fail("unknown_suite", f"未知的 Bench suite：{name!r}（目前只支持 smoke）。",
                     hint="用法：folith bench --suite smoke --json",
                     next_command="folith bench --suite smoke --json")
+    if isinstance(repeat_runs, bool) or not isinstance(repeat_runs, int) \
+            or repeat_runs < 1:
+        raise _fail(
+            "invalid_arguments",
+            "--repeat-runs 必须是 >= 1 的整数（>=2 时预热后测量耗时与 noise_range）。",
+            hint="用法：folith bench --suite smoke --json --repeat-runs 2",
+            next_command="folith bench --suite smoke --json --repeat-runs 2")
     import tempfile
     from benchmark.small_sample import run as small_sample
 
     try:
         sample = small_sample.load_sample()
-        report = small_sample.build_report(sample)
+        if repeat_runs < 2:
+            report = small_sample.build_report(sample)
+        else:
+            report = small_sample.build_repeat_report(sample, runs=repeat_runs)
     except (small_sample.SampleError, OSError, ValueError) as exc:
         raise _fail("invalid_arguments", f"Bench 小样不可用：{exc}",
                     hint="检查 benchmark/small_sample/sample.json。",
