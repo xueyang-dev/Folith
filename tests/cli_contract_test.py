@@ -323,6 +323,10 @@ raise SystemExit(code)
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
         ["doctor", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -346,7 +350,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "bench", "connections",
-                     "wait", "doctor"]
+                     "wait", "doctor", "segments", "findings", "names",
+                     "validate"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -372,6 +377,10 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "wait": _run_cli(["wait", "wait-job", "--json", "--data-dir", str(wait_data)],
                          data_dir=wait_data),
         "doctor": _run_cli(["doctor", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "segments": _run_cli(["segments", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "findings": _run_cli(["findings", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "names": _run_cli(["names", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "validate": _run_cli(["validate", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
@@ -721,6 +730,10 @@ def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
         ["status", "job-001", "--json", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
         ["show", "missing", "--json", "--data-dir", str(data_dir)],
         ["jobs", "--json", "--data-dir", str(tmp_path / "missing")],
     ]
@@ -787,6 +800,12 @@ def test_read_only_commands_leave_data_dir_files_and_hashes_unchanged(tmp_path):
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
         ["show", "does-not-exist", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--jsonl", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--jsonl", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
     ]
     for args in commands:
         result = _run_cli(args, data_dir=data_dir)
@@ -818,6 +837,10 @@ def test_human_and_error_output_are_key_free(tmp_path):
         ["show", "job-001", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--data-dir", str(data_dir)],
         ["schema"],
+        ["segments", "job-001", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--data-dir", str(data_dir)],
         ["status", "missing", "--data-dir", str(data_dir)],
     ):
         result = _run_cli(args, data_dir=data_dir)

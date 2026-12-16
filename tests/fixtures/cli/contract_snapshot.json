@@ -46,6 +46,58 @@
     "ok": "<HOST>",
     "schema_version": 1
   },
+  "findings": {
+    "command": "findings",
+    "count": 1,
+    "data_dir": "<DATA_DIR>",
+    "findings": [
+      {
+        "category": "deterministic_qa",
+        "confidence": null,
+        "core_finding_id": "",
+        "detected_text": "",
+        "detector": "Deterministic QA",
+        "evidence": {
+          "detected_text": "",
+          "duplicate_count": 1,
+          "evidence_ids": [],
+          "evidence_refs": [],
+          "review_event_id": null,
+          "review_evidence": [],
+          "source_span": "",
+          "stale_reason": null,
+          "target_span": ""
+        },
+        "evidence_ids": [],
+        "evidence_refs": [],
+        "explanation": "",
+        "finding_id": "f-6bebff975de5",
+        "id": "f-6bebff975de5",
+        "preferred_target": "",
+        "reason": "审校发现问题",
+        "recommendation": "",
+        "requires_human_confirmation": false,
+        "resolved": false,
+        "review_event_id": null,
+        "segment_id": "seg-job-001-0001",
+        "segment_index": 1,
+        "segment_number": 2,
+        "severity": "blocking",
+        "source": "第二段。",
+        "source_span": "",
+        "stale_reason": null,
+        "status": "open",
+        "suggested_target": "",
+        "summary": "第二段需要人工确认",
+        "target": "Second paragraph.",
+        "target_span": "",
+        "type": "check"
+      }
+    ],
+    "job_id": "job-001",
+    "schema_version": 1,
+    "severity": null
+  },
   "jobs": {
     "command": "jobs",
     "count": 1,
@@ -75,6 +127,16 @@
       }
     ],
     "schema_version": 1
+  },
+  "names": {
+    "command": "names",
+    "conflicts": [],
+    "count": 0,
+    "data_dir": "<DATA_DIR>",
+    "job_id": "job-001",
+    "names": [],
+    "schema_version": 1,
+    "unresolved_count": 0
   },
   "schema": {
     "cli_version": 1,
@@ -3056,6 +3118,871 @@
           "type": "object"
         },
         "summary": "自检数据目录、连接、隐私模式与 OCR 资源；不输出密钥、不联网"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "段落下标半开区间 A:B（0 起始，含 A 不含 B）",
+            "name": "--range",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "逗号分隔的字段子集，例如 segment_id,target_hash",
+            "name": "--fields",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "每段输出一行 JSON（stdout），每行带 schema_version: 1",
+            "name": "--jsonl",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "segments",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "segments",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "range": {
+              "properties": {
+                "end": {
+                  "type": "integer"
+                },
+                "start": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "segment_count": {
+              "type": "integer"
+            },
+            "segments": {
+              "items": {
+                "properties": {
+                  "excluded": {
+                    "type": "boolean"
+                  },
+                  "from_tm": {
+                    "type": "boolean"
+                  },
+                  "glossary_entry_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "human_accepted": {
+                    "type": "boolean"
+                  },
+                  "human_edited": {
+                    "type": "boolean"
+                  },
+                  "initial_target": {
+                    "type": "string"
+                  },
+                  "lock_kind": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "type": "string"
+                  },
+                  "readonly": {
+                    "type": "boolean"
+                  },
+                  "retranslation_required": {
+                    "type": "boolean"
+                  },
+                  "review_status": {
+                    "type": "string"
+                  },
+                  "reviewed": {
+                    "type": "boolean"
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": "integer"
+                  },
+                  "segment_number": {
+                    "type": "integer"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_hash": {
+                    "type": "string"
+                  },
+                  "target_provenance": {
+                    "type": "string"
+                  },
+                  "unlockable": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "segment_count",
+            "total",
+            "range",
+            "fields",
+            "count",
+            "segments"
+          ],
+          "type": "object"
+        },
+        "summary": "只读读取每段原文、译文、状态、锁定与来源，并带稳定 segment_id 和 target_hash"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "严重度过滤：blocking / actionable / informational（可重复或逗号分隔）",
+            "name": "--severity",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "每条发现项输出一行 JSON（stdout），每行带 schema_version: 1",
+            "name": "--jsonl",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "findings",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "findings",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "category": {
+                    "type": "string"
+                  },
+                  "confidence": {},
+                  "core_finding_id": {
+                    "type": "string"
+                  },
+                  "detected_text": {
+                    "type": "string"
+                  },
+                  "detector": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "properties": {
+                      "detected_text": {
+                        "type": "string"
+                      },
+                      "duplicate_count": {
+                        "type": "integer"
+                      },
+                      "evidence_ids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "evidence_refs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "review_event_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "review_evidence": {
+                        "items": {
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "source_span": {
+                        "type": "string"
+                      },
+                      "stale_reason": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "target_span": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "evidence_refs",
+                      "evidence_ids",
+                      "review_evidence",
+                      "source_span",
+                      "target_span",
+                      "detected_text",
+                      "duplicate_count",
+                      "stale_reason",
+                      "review_event_id"
+                    ],
+                    "type": "object"
+                  },
+                  "evidence_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "evidence_refs": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "explanation": {
+                    "type": "string"
+                  },
+                  "finding_id": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "preferred_target": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "type": "string"
+                  },
+                  "requires_human_confirmation": {
+                    "type": "boolean"
+                  },
+                  "resolved": {
+                    "type": "boolean"
+                  },
+                  "review_event_id": {},
+                  "segment_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_number": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ]
+                  },
+                  "severity": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_span": {
+                    "type": "string"
+                  },
+                  "stale_reason": {},
+                  "status": {
+                    "type": "string"
+                  },
+                  "suggested_target": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "finding_id",
+                  "core_finding_id",
+                  "type",
+                  "category",
+                  "severity",
+                  "status",
+                  "resolved",
+                  "segment_index",
+                  "segment_number",
+                  "segment_id",
+                  "reason",
+                  "summary",
+                  "source",
+                  "target",
+                  "source_span",
+                  "target_span",
+                  "detected_text",
+                  "explanation",
+                  "recommendation",
+                  "confidence",
+                  "detector",
+                  "preferred_target",
+                  "suggested_target",
+                  "requires_human_confirmation",
+                  "stale_reason",
+                  "review_event_id",
+                  "evidence_refs",
+                  "evidence_ids",
+                  "evidence"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "severity": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "severity",
+            "count",
+            "findings"
+          ],
+          "type": "object"
+        },
+        "summary": "只读读取审校发现项及其证据（可按严重度过滤）"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "names",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "names",
+              "type": "string"
+            },
+            "conflicts": {
+              "items": {
+                "properties": {
+                  "detector": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "observed_targets": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "occurrences": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "preferred_target": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_indexes": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "severity": {
+                    "type": "string"
+                  },
+                  "source_form": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "entity_conflict",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "type",
+                  "severity",
+                  "source_form",
+                  "reason",
+                  "preferred_target",
+                  "observed_targets",
+                  "segment_index",
+                  "segment_indexes",
+                  "detector",
+                  "occurrences"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "names": {
+              "items": {
+                "properties": {
+                  "accepted_variants": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "aliases": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "behavior": {
+                    "type": "string"
+                  },
+                  "confidence": {},
+                  "entity_type": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "first_seen_segment": {},
+                  "id": {
+                    "type": "string"
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "observed_target": {
+                    "type": "string"
+                  },
+                  "occurrences": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "preferred_target": {
+                    "type": "string"
+                  },
+                  "provenance": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "segment_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "source_evidence": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "source_form": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "source_form",
+                  "preferred_target",
+                  "observed_target",
+                  "entity_type",
+                  "behavior",
+                  "status",
+                  "provenance",
+                  "confidence",
+                  "scope",
+                  "aliases",
+                  "accepted_variants",
+                  "notes",
+                  "first_seen_segment",
+                  "occurrences",
+                  "segment_ids",
+                  "evidence",
+                  "source_evidence"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "unresolved_count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "count",
+            "names",
+            "unresolved_count",
+            "conflicts"
+          ],
+          "type": "object"
+        },
+        "summary": "只读读取全书人名/实体检查结果、冲突与原文段落证据"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "validate",
+        "result_schema": {
+          "properties": {
+            "blockers": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "blocking": {
+              "type": "boolean"
+            },
+            "blocking_count": {
+              "type": "integer"
+            },
+            "can_deliver": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "validate",
+              "type": "string"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "delivery": {
+              "type": "object"
+            },
+            "entity_conflicts": {
+              "type": "integer"
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "category": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "detector": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "observed_targets": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "preferred_target": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "severity": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_form": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "kind",
+                  "code",
+                  "severity",
+                  "type",
+                  "segment_index",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "has_blockers": {
+              "type": "boolean"
+            },
+            "issues": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "next_action": {
+              "type": "string"
+            },
+            "review_gate_ready": {
+              "type": "boolean"
+            },
+            "review_gate_required": {
+              "type": "boolean"
+            },
+            "review_issues": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "review_required": {
+              "type": "boolean"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "status": {
+              "type": "string"
+            },
+            "validation_issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "validation_status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "status",
+            "validation_status",
+            "blocking",
+            "has_blockers",
+            "blocking_count",
+            "can_deliver",
+            "issues",
+            "validation_issues",
+            "review_issues",
+            "blockers",
+            "findings",
+            "entity_conflicts",
+            "review_required",
+            "review_gate_required",
+            "review_gate_ready",
+            "delivery",
+            "next_action"
+          ],
+          "type": "object"
+        },
+        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）"
       }
     ],
     "data_dir": null,
@@ -3142,6 +4069,67 @@
       }
     },
     "schema_version": 1
+  },
+  "segments": {
+    "command": "segments",
+    "count": 2,
+    "data_dir": "<DATA_DIR>",
+    "fields": null,
+    "job_id": "job-001",
+    "range": null,
+    "schema_version": 1,
+    "segment_count": 2,
+    "segments": [
+      {
+        "excluded": false,
+        "from_tm": false,
+        "glossary_entry_ids": [],
+        "human_accepted": false,
+        "human_edited": false,
+        "initial_target": "",
+        "lock_kind": null,
+        "locked": false,
+        "provenance": "generated",
+        "readonly": false,
+        "retranslation_required": false,
+        "review_status": "not_reviewed",
+        "reviewed": false,
+        "segment_id": "seg-job-001-0000",
+        "segment_index": 0,
+        "segment_number": 1,
+        "source": "你好，世界。",
+        "status": "translated",
+        "target": "Hello, world.",
+        "target_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "target_provenance": "generated",
+        "unlockable": false
+      },
+      {
+        "excluded": false,
+        "from_tm": false,
+        "glossary_entry_ids": [],
+        "human_accepted": false,
+        "human_edited": false,
+        "initial_target": "",
+        "lock_kind": null,
+        "locked": false,
+        "provenance": "generated",
+        "readonly": false,
+        "retranslation_required": false,
+        "review_status": "not_reviewed",
+        "reviewed": false,
+        "segment_id": "seg-job-001-0001",
+        "segment_index": 1,
+        "segment_number": 2,
+        "source": "第二段。",
+        "status": "translated",
+        "target": "Second paragraph.",
+        "target_hash": "3fc3deaa2b3609eb7d096478e4e522fc071348be1b8e116ce204cff63c08af80",
+        "target_provenance": "generated",
+        "unlockable": false
+      }
+    ],
+    "total": 2
   },
   "show": {
     "active": false,
@@ -3589,6 +4577,71 @@
       }
     ],
     "schema_version": 1
+  },
+  "validate": {
+    "blockers": [
+      {
+        "id": "f-6bebff975de5",
+        "message": "第二段需要人工确认",
+        "segment_index": 1,
+        "severity": "blocking",
+        "source": "finding",
+        "type": "check"
+      }
+    ],
+    "blocking": false,
+    "blocking_count": 1,
+    "can_deliver": false,
+    "command": "validate",
+    "data_dir": "<DATA_DIR>",
+    "delivery": {
+      "blocking_count": 1,
+      "can_deliver": false,
+      "delivery_status": "draft",
+      "issues": [],
+      "review_gate_ready": true,
+      "review_gate_required": false,
+      "review_required": false,
+      "snapshot": {
+        "current": false,
+        "diverged": false,
+        "integrity": false,
+        "latest_version": null
+      },
+      "status_label": "",
+      "validation_status": "pass"
+    },
+    "entity_conflicts": 0,
+    "findings": [
+      {
+        "category": "",
+        "code": "",
+        "detector": "",
+        "id": "f-6bebff975de5",
+        "kind": "finding",
+        "message": "第二段需要人工确认",
+        "segment_index": 1,
+        "severity": "blocking",
+        "source": "persisted_finding",
+        "type": "check"
+      }
+    ],
+    "has_blockers": true,
+    "issues": [
+      "必须处理的问题 1 个"
+    ],
+    "job_id": "job-001",
+    "next_action": "gui:job-001/review",
+    "review_gate_ready": true,
+    "review_gate_required": false,
+    "review_issues": [
+      "必须处理的问题 1 个"
+    ],
+    "review_required": false,
+    "schema_version": 1,
+    "status": "fail",
+    "validation_issues": [],
+    "validation_status": "pass"
   },
   "wait": {
     "active": false,

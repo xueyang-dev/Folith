@@ -80,6 +80,22 @@ def build_parser() -> argparse.ArgumentParser:
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
             child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
+        elif name == "segments":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--range", dest="range_spec", default=None,
+                               help="段落下标半开区间 A:B（0 起始，含 A 不含 B）")
+            child.add_argument("--fields", default=None,
+                               help="逗号分隔的输出字段（例如 segment_id,target_hash）")
+            child.add_argument("--jsonl", action="store_true",
+                               help="每段输出一行 JSON（stdout）")
+        elif name == "findings":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--severity", action="append", default=None,
+                               help="只保留给定严重度（blocking / actionable / informational，可重复或逗号分隔）")
+            child.add_argument("--jsonl", action="store_true",
+                               help="每条发现项输出一行 JSON（stdout）")
+        elif name in ("names", "validate"):
+            child.add_argument("job", metavar="JOB", help="任务 ID")
     return parser
 
 
@@ -221,6 +237,72 @@ def _render_usage(result: Dict[str, Any]) -> str:
     return f"任务：{result['job_id']}\n" + _render_usage_payload(result)
 
 
+def _render_segments(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result['job_id']}",
+        f"段落：{result.get('count', 0)} / {result.get('segment_count', 0)}",
+    ]
+    for row in result.get("segments") or []:
+        lines.append(
+            f"#{row.get('segment_index')} {row.get('segment_id')} "
+            f"[{row.get('status')}] locked={row.get('locked')} "
+            f"({row.get('lock_kind') or '-'}) provenance={row.get('provenance')} "
+            f"hash={str(row.get('target_hash') or '')[:12]}")
+        if "source" in row or "target" in row:
+            lines.append(f"  原文：{row.get('source', '')}")
+            lines.append(f"  译文：{row.get('target', '')}")
+    return "\n".join(lines)
+
+
+def _render_findings(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result['job_id']}",
+             f"发现项：{result.get('count', 0)}"]
+    for row in result.get("findings") or []:
+        lines.append(
+            f"- [{row.get('severity')}] 段 {row.get('segment_index')} "
+            f"{row.get('finding_id')} {row.get('summary') or row.get('reason')}")
+        evidence = row.get("evidence") or {}
+        if evidence.get("evidence_refs") or evidence.get("review_event_id"):
+            lines.append(
+                f"  证据：{', '.join(evidence.get('evidence_refs') or []) or '-'}"
+                f" · event={evidence.get('review_event_id') or '-'}")
+    return "\n".join(lines)
+
+
+def _render_names(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result['job_id']}",
+             f"人名/实体：{result.get('count', 0)}",
+             f"未解决冲突：{result.get('unresolved_count', 0)}"]
+    for row in result.get("names") or []:
+        lines.append(
+            f"- {row.get('source_form')} -> {row.get('preferred_target')} "
+            f"[{row.get('status')}] evidence={len(row.get('evidence') or [])}")
+    for row in result.get("conflicts") or []:
+        lines.append(
+            f"! {row.get('source_form')} 需确认：偏好 "
+            f"{row.get('preferred_target')} / 观察到 "
+            f"{', '.join(row.get('observed_targets') or [])}")
+    return "\n".join(lines)
+
+
+def _render_validate(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result['job_id']}",
+        f"校验：{result.get('status')}（阻塞项 {result.get('blocking_count', 0)}）",
+        f"可交付：{'是' if result.get('can_deliver') else '否'}",
+        f"下一步：{result.get('next_action')}",
+    ]
+    for row in result.get("findings") or []:
+        lines.append(
+            f"- [{row.get('severity')}] {row.get('source')}: "
+            f"{row.get('message')}")
+    if result.get("review_issues"):
+        lines.append("交付问题：")
+        for message in result.get("review_issues") or []:
+            lines.append(f"  - {message}")
+    return "\n".join(lines)
+
+
 def _render_schema(result: Dict[str, Any]) -> str:
     lines = []
     for entry in result.get("commands") or []:
@@ -320,6 +402,14 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_doctor(result))
     elif command == "schema":
         _write_text(_render_schema(result))
+    elif command == "segments":
+        _write_text(_render_segments(result))
+    elif command == "findings":
+        _write_text(_render_findings(result))
+    elif command == "names":
+        _write_text(_render_names(result))
+    elif command == "validate":
+        _write_text(_render_validate(result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -389,7 +479,8 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
 
 def _dispatch(ns: argparse.Namespace) -> int:
     command = str(ns.command or "")
-    json_mode = bool(getattr(ns, "json", False))
+    jsonl_mode = bool(getattr(ns, "jsonl", False))
+    json_mode = bool(getattr(ns, "json", False)) or jsonl_mode
     if command == "schema":
         return _handle_schema(ns, json_mode)
     if command == "bench":
@@ -411,6 +502,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
+    from folith.application import cli_review  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -526,6 +618,39 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **doctor_report(data_dir),
                 }
+            elif command == "segments":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "segments",
+                    "data_dir": data_dir_text,
+                    **cli_review.segments_view(
+                        ns.job, data_dir,
+                        range_spec=getattr(ns, "range_spec", None),
+                        fields=getattr(ns, "fields", None)),
+                }
+            elif command == "findings":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "findings",
+                    "data_dir": data_dir_text,
+                    **cli_review.findings_view(
+                        ns.job, data_dir,
+                        severities=getattr(ns, "severity", None)),
+                }
+            elif command == "names":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "names",
+                    "data_dir": data_dir_text,
+                    **cli_review.names_view(ns.job, data_dir),
+                }
+            elif command == "validate":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "validate",
+                    "data_dir": data_dir_text,
+                    **cli_review.validate_view(ns.job, data_dir),
+                }
             else:  # pragma: no cover - parser restricts the commands
                 return _emit_error(
                     "command_not_available", f"未知命令：{command}",
@@ -566,6 +691,10 @@ def _dispatch(ns: argparse.Namespace) -> int:
             result_exit = 3
         elif status in {"paused", "waiting_manual", "idle_incomplete"}:
             result_exit = 3
+    if jsonl_mode:
+        for row in result.get(command) or []:
+            _write_json({"schema_version": SCHEMA_VERSION, **dict(row)})
+        return result_exit
     _emit_result(command, result, json_mode=json_mode)
     return result_exit
 
