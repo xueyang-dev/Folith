@@ -115,3 +115,53 @@ def test_rejected_entity_is_not_reported_for_kept_source_form():
     ]
 
     assert consistency.findings(registry.to_list(), pairs) == []
+
+
+def test_preview_and_change_snippets_fall_back_without_recorded_occurrences():
+    registry = EntityRegistry()
+    registry.observe("Crown", "皇冠", segment_id=None, entity_type="organization")
+    record = registry._find("Crown")
+    assert record["occurrences"] == []
+    assert record["first_seen_segment"] is None
+    assert all(item.get("segment_id") is None
+               for item in record.get("observations") or [])
+    pairs = [{"source": "Crown published it.",
+              "target": "皇冠出版了它。"}]
+
+    rows = consistency.current_occurrences(record, pairs, full_scan=False)
+    changes = consistency.preview(record, pairs, "皇冠出版社")
+    snippets = consistency.change_snippets(record, pairs, "皇冠出版社")
+
+    assert [row["index"] for row in rows] == [0]
+    assert [change["index"] for change in changes] == [0]
+    assert changes[0]["after"] == "皇冠出版社出版了它。"
+    assert [item["segment_index"] for item in snippets] == [0]
+
+
+def test_parenthetical_after_chinese_is_not_a_conflict():
+    registry = EntityRegistry()
+    registry.observe("Amy", "艾米", segment_id=0, entity_type="person")
+    pairs = [
+        {"source": "Amy came home.", "target": "艾米回家了。"},
+        {"source": "Amy called.", "target": "艾米（Amy）打了电话。"},
+        {"source": "Amy left.", "target": "艾米 (Amy) 离开了。"},
+    ]
+
+    assert consistency.findings(registry.to_list(), pairs) == []
+
+    concept = EntityRegistry()
+    concept.observe("whiteness", "白色性", segment_id=0)
+    pages = [{"source": "Whiteness fills the page.",
+              "target": "书页的白色性（whiteness）。"}]
+    assert consistency.findings(concept.to_list(), pages) == []
+
+
+def test_parenthetical_not_after_chinese_still_counts_source_form():
+    registry = EntityRegistry()
+    registry.observe("Amy", "艾米", segment_id=0, entity_type="person")
+    pairs = [{"source": "Amy came home.",
+              "target": "（Amy）艾米回家了。"}]
+
+    findings = consistency.findings(registry.to_list(), pairs)
+
+    assert [finding["source"] for finding in findings] == ["Amy"]

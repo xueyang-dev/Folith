@@ -15,6 +15,9 @@ _DETERMINERS = tuple(sorted(
                               ('个', '位', '名', '头', '只', '条', '匹', '本', '座', '家', '种')},
     key=len, reverse=True))
 _ENGLISH_ARTICLES = ('the ', 'a ', 'an ')
+#: 中文名称后的括注（原文/拼音注释），不当作保留了源文原形的译法变体。
+_CHINESE_PAREN_RE = re.compile(
+    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])\s*[（(][^（()）]*[）)]')
 
 
 def _distinct_variants(variants):
@@ -235,6 +238,8 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         indexes = sorted(index for index in recorded_indexes
                          if isinstance(index, int) and not isinstance(index, bool)
                          and 0 <= index < len(pairs))
+        if not indexes:
+            indexes = range(len(pairs))
     excused_by_segment = (entity_exceptions.exception_index(
         record, pairs=pairs, known_forms=known_forms)
         if include_exceptions else {})
@@ -245,6 +250,9 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         target = pair.get('target') or ''
         protected_spans = entity_exceptions.spans(
             target, excused_by_segment.get(index, ()))
+        protected_spans += [
+            (match.start(), match.end())
+            for match in _CHINESE_PAREN_RE.finditer(target)]
         matched = list(dict.fromkeys(
             match.group() for match in pattern.finditer(target)
             if not any(start <= match.start() and match.end() <= end
