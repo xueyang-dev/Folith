@@ -168,6 +168,7 @@ class SegmentRiskReport:
     flagged: Tuple[SegmentRisk, ...] = ()
     scored: int = 0
     skipped: int = 0
+    all_risks: Tuple[SegmentRisk, ...] = ()
 
     def by_segment(self) -> Dict[int, SegmentRisk]:
         """Canonical lookup by pair index only (#471 R7-6).
@@ -551,6 +552,7 @@ def assess_segments(
         by_index[index] = own
     terms = list(glossary)
     flagged: List[SegmentRisk] = []
+    all_risks: List[SegmentRisk] = []
     skipped = 0
     for index, pair in enumerate(pairs):
         if not isinstance(pair, Mapping):
@@ -566,13 +568,14 @@ def assess_segments(
             pair, index=index, findings=by_index.get(index, ()),
             glossary=terms, difficulty=explicit, threshold=threshold,
             skip_protected=skip_protected)
+        all_risks.append(risk)
         if risk.skipped:
             skipped += 1
         elif risk.flagged:
             flagged.append(risk)
     return SegmentRiskReport(
         threshold=float(threshold), flagged=tuple(flagged),
-        scored=len(pairs), skipped=skipped)
+        scored=len(pairs), skipped=skipped, all_risks=tuple(all_risks))
 
 
 def segment_is_low_risk(

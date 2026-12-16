@@ -312,6 +312,12 @@ def findings_for_segment(
     if not source_norm or source_norm.casefold() == target_norm.casefold():
         # Whole-segment copy-through is the existing check's job.
         return []
+    if (script_leak.allowed_scripts(target_lang) == frozenset({"latin"})
+            and "\n" not in src and "\r" not in src
+            and _primary_script(_strip_preserved(source_norm)) == "latin"):
+        # Same-script single-line Latin: the line loop skips it and the ratio
+        # check cannot leak a script the source does not have (OC-106).
+        return []
 
     target_primary = _target_primary_script(tgt, target_lang)
     leaked_lines: List[str] = []
