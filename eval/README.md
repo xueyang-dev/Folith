@@ -24,5 +24,8 @@ FOLITH_EVAL_API_KEY=your-key .venv/bin/python eval/run_ab.py \
 - blocking / actionable / informational 发现与自动修复；
 - 翻译记忆复用、审校通过率和交付状态；
 - 合成 fixture 上的盲评采样、指标聚合与报告生成。
+- #466 离线小样指标（术语遵守率、跨章译名一致、标签/格式完整、费用与本地耗时及重复运行差异范围）；
+  外部 MetricX / CometKiwi / 跨家族 LLM 评委只在 `eval/metrics/external_judges.py` 保留接口说明，
+  不下载模型、不调 API、不在离线小样中执行。
 
 评测结果只描述可计算指标，不替代人工翻译质量判断，也不构成任何特定项目的报告结论。

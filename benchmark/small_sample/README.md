@@ -2,7 +2,8 @@
 
 固定 20 段的离线小样：**不调用真实模型、不联网、不读写真实数据目录**。
 它读取 `sample.json` 里的合成原文与回放译文，拼成任务状态的形状，交给
-`eval/metrics` 里已有的指标函数（术语一致性 / QA 密度 / 流程），输出稳定 JSON。
+`eval/metrics` 里已有的指标函数（术语一致性 / QA 密度 / 流程）以及 #466 的
+离线指标（术语遵守率 / 跨章译名一致 / 标签与格式完整 / 费用与耗时），输出稳定 JSON。
 
 ## 在 PR 中查看报告
 
@@ -15,7 +16,8 @@
 ```bash
 # 仓库根目录；venv 为项目环境
 venv/bin/python benchmark/small_sample/run.py
-venv/bin/python benchmark/small_sample/run.py --json-out /tmp/bench.json
+venv/bin/python benchmark/small_sample/run.py --json-out bench-report.json
+venv/bin/python benchmark/small_sample/run.py --repeat-runs 2
 ```
 
 输出字段：
@@ -26,12 +28,28 @@ venv/bin/python benchmark/small_sample/run.py --json-out /tmp/bench.json
 - `segment_count` / `max_segments`：当前段数与上限（20）；
 - `target_lang`：样本的目标语言（必须是非空字符串）；
 - `mode`：`offline-replay`；
-- `metrics`：`terminology`、`qa`、`workflow` 三块，直接来自现有
-  `eval/metrics` 计算。
+- `metrics`：
+  - `terminology`、`qa`、`workflow`：直接来自现有 `eval/metrics` 计算；
+  - `term_adherence`：逐条 locked 术语出现次数（translate 首选/禁用 + preserve
+    原样保留）的遵守率、失败项与按术语明细；
+  - `cross_chapter_consistency`：按段落的可选 `chapter` 分组，比较跨章 locked
+    术语的观察译名形式（如首选/禁用/原样保留），报告多章术语的一致率与明细；
+    没有 `chapter` 时只按单章处理，不声称跨章结果；
+  - `format_integrity`：逐段比较内联标记（`<b>` 等）、模板占位符
+    （`{name}`/`{{name}}`/`%s`/`⟦1⟧`）和硬换行是否完整；
+  - `cost`：离线回放不调用 provider，`provider_calls=0`、观察费用为 0，
+    `currency=null` 且 `pricing_available=false`；同时给出基于
+    `folith.usage.estimate_text_tokens` 的字符估算 token（明确标注估算，不是账单）。
+  - `time`：默认报告保持确定性，`measured=false` 且 `elapsed_ms=null`；只有加
+    `--repeat-runs N`（N≥2）才在本机测量本地回放耗时。
+- `--repeat-runs N`：同一配置连续运行 N 次，输出 `noise_range`，记录每次本地
+  耗时、耗时 min/max/range，以及各确定性标量指标的 max-min 范围（质量/费用
+  指标应为 0 范围）；默认 N=1 时不测量耗时，保持逐字节确定。
 
-同一输入两次运行输出逐字节一致：报告不含时间戳、耗时、机器路径或随机 id；
+同一输入两次**默认**运行输出逐字节一致：报告不含时间戳、耗时、机器路径或随机 id；
 输出固定为 UTF-8 + **LF** 换行（`--json-out` 显式 `newline="\n"`，stdout 直接写
-UTF-8 字节，Windows 上也是 LF，不随平台变化）。
+UTF-8 字节，Windows 上也是 LF，不随平台变化）。`--repeat-runs N` 是显式的
+噪声测量模式，报告会包含本机实测耗时/差异范围，因此不再承诺逐字节相同。
 
 超过 20 段、畸形 `glossary` / `target_lang` / 段落字段会被拒绝；样本或写盘失败
 （例如 `--json-out` 指向目录或父目录不存在）统一为**退出码 2 + stderr 说明、
@@ -46,16 +64,24 @@ stdout 为空**，不截断、不静默放行、不抛 traceback。`load_sample`
 - 本片只覆盖「每个 PR 可跑的离线小样」。**全量 Bench（真实模型 / 更多样本）
   与发版证据（`docs/evidence/bench/`）及发版说明里的版本对比留给后续片**，
   不在本模块内实现。
+- **外部指标/评委只留接口说明，不下载模型、不调 API、不执行**：
+  `MetricX`（需参考译文的模型打分）、`CometKiwi`（无参考 QE 模型）和
+  **跨家族 LLM 评委**（与译者不同模型家族的 MQM 错误跨度+严重度，并记录与
+  人工 MQM 的段级一致）的接口契约见 `eval/metrics/external_judges.py`。它们
+  需要下载模型或真实 API/人工标注，离线小样不实现、不调用，也不能用上述
+  离线代理指标冒充。
 - 不读真实数据目录：样本来自仓库内 JSON，报告默认写到 stdout 或 `--json-out`。
 
 ## 测试
 
 ```bash
 QT_QPA_PLATFORM=offscreen FOLITH_SKIP_ONBOARDING=1 venv/bin/python -m pytest -q \
-  tests/bench_offline_sample_test.py
+  tests/bench_offline_sample_test.py tests/bench_offline_metrics_test.py
 ```
 
-覆盖：20 段固定样本、两次 CLI 运行逐字节一致（按字节比较且仅 LF）、
+覆盖：20 段固定样本、两次默认 CLI 运行逐字节一致（按字节比较且仅 LF）、
 `--json-out` 显式 `newline="\n"`、stdout 字节/回退路径换行、现有三项指标数值、
-样本哈希、21 段拒绝（含 `replay_state`）、畸形 glossary/target_lang 拒绝、
-写盘失败受控退出码 2、无网络调用（临时替换 socket 入口）。
+样本哈希、21 段拒绝（含 `replay_state`）、畸形 glossary/target_lang/chapter 拒绝、
+写盘失败受控退出码 2、无网络调用（临时替换 socket 入口）；以及
+术语遵守率、跨章一致性、标签/占位符/换行完整、零 provider 费用与估算 token、
+`--repeat-runs 2` 噪声范围和外部指标只读接口清单。
