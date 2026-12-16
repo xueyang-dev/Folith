@@ -307,6 +307,65 @@ SCHEMA_RESULT_SCHEMA = {
     },
 }
 
+_RUN_FIELDS = ("job_id", "status", "status_label", "stage", "progress", "active",
+               "blocking_count", "can_deliver", "next_action", "error", "usage")
+_PLAN_SCHEMA = {
+    "type": ["object", "null"],
+    "properties": {
+        "source": _STR, "preset": _STR, "target_lang": _STR, "project_id": _STR_NULL,
+        "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
+        "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
+        "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
+        "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
+        "effective_config": {"type": "object"},
+    },
+}
+
+
+def _job_run_schema(command: str) -> Dict[str, Any]:
+    props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
+             **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
+             "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+    return {"type": "object",
+            "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
+                         "reused", "dry_run", "plan"],
+            "properties": props}
+
+
+RUN_RESULT_SCHEMA = _job_run_schema("run")
+RESUME_RESULT_SCHEMA = _job_run_schema("resume")
+EXPORT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id", "source",
+                 "frozen", "snapshot_version", "output_dir", "files", "conflicts", "dry_run"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "export"},
+        "job_id": _STR, "source": _STR, "frozen": _BOOL,
+        "snapshot_version": _INT_NULL, "output_dir": _STR,
+        "files": {"type": "array", "items": {"type": "object", "required": [
+            "name", "path", "size", "sha256"],
+            "properties": {"name": _STR, "path": _STR, "size": _INT, "sha256": _STR}}},
+        "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+    },
+}
+
+BENCH_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "work_dir", "suite", "mode",
+        "sample_id", "sample_sha256", "segment_count", "max_segments",
+        "target_lang", "metrics",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "bench"},
+        "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
+        "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
+        "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -357,6 +416,55 @@ COMMANDS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+COMMANDS.update({
+    "run": {
+        "summary": "从终端启动一本书的翻译任务；先打印任务 ID，再前台等待",
+        "arguments": [
+            {"name": "SOURCE", "type": "string", "required": True, "description": "源文件路径"},
+            {"name": "--target", "type": "string", "required": False, "description": "目标语言"},
+            {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
+            {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
+            {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": RUN_RESULT_SCHEMA,
+    },
+    "resume": {
+        "summary": "恢复未完成的翻译任务并前台等待",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": RESUME_RESULT_SCHEMA,
+    },
+    "export": {
+        "summary": "导出工作稿（--working）或冻结交付快照（--snapshot N），不冻结新版本",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--working", "type": "boolean", "required": False, "description": "导出当前工作稿（未冻结）"},
+            {"name": "--snapshot", "type": "integer", "required": False, "description": "导出一个已冻结快照版本"},
+            {"name": "--output", "type": "string", "required": True, "description": "输出目录（绝对路径返回）"},
+            {"name": "--dry-run", "type": "boolean", "required": False, "description": "只列计划文件，不写入"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": EXPORT_RESULT_SCHEMA,
+    },
+})
+
+COMMANDS.update({
+    "bench": {
+        "summary": "运行离线 Bench 小样套件（当前仅 smoke），使用独立隔离工作目录",
+        "arguments": [
+            {"name": "--suite", "type": "string", "required": False,
+             "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": BENCH_RESULT_SCHEMA,
+    },
+})
+
 ERRORS: Dict[str, Dict[str, Any]] = {
     "job_not_found": {
         "exit_code": 2,
@@ -380,6 +488,37 @@ ERRORS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+
+ERRORS.update({
+    "config_conflict": {"exit_code": 2, "meaning": "同内容任务已存在且配置冲突",
+                        "next_command": "folith show <job> --json"},
+    "connection_missing": {"exit_code": 2, "meaning": "指定或已保存连接缺失/缺少密钥",
+                           "next_command": "folith schema --json"},
+    "privacy_blocked": {"exit_code": 3, "meaning": "隐私模式阻止非本机网络请求",
+                        "next_command": "folith resume <job> --json"},
+    "needs_human": {"exit_code": 3, "meaning": "需要人工决定或确认",
+                    "next_command": "gui:<job>/workbench"},
+    "job_busy": {"exit_code": 1, "meaning": "任务正由 GUI 或另一进程运行",
+                 "next_command": "folith status <job> --json"},
+    "lock_timeout": {"exit_code": 1, "meaning": "任务锁被占用，可重试",
+                     "next_command": "folith status <job> --json"},
+    "export_not_ready": {"exit_code": 5, "meaning": "不满足导出条件",
+                         "next_command": "folith status <job> --json"},
+    "interrupted": {"exit_code": 4, "meaning": "运行被中断，进度已保存",
+                    "next_command": "folith resume <job> --json"},
+    "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",
+                       "next_command": "folith schema --json"},
+    "invalid_arguments": {"exit_code": 2, "meaning": "命令行参数组合无效",
+                          "next_command": "folith schema --json"},
+    "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
+                         "next_command": "folith status <job> --json"},
+})
+
+ERRORS["unknown_suite"] = {
+    "exit_code": 2,
+    "meaning": "未知的 Bench suite（当前只支持 smoke）",
+    "next_command": "folith bench --suite smoke --json",
+}
 
 def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:
     names = [selected] if selected else list(COMMANDS)

@@ -2838,6 +2838,9 @@ def g3_report(operations: OperationRecorder, *, segments: int,
         "observational": observational,
         "missing": missing,
         "over_budget": over_budget,
+        # #899: the g3 verdict failed on scenario failures too; keep the list in
+        # the report so the test failure message can name every one of them.
+        "failures": [str(item) for item in (failures or [])],
         "budgets_from": "0.8.2 plan §10 (p95, 10,000-segment task)",
         "ok": ok,
         "verdict": ("pass" if ok else "fail:" + ",".join(

@@ -336,7 +336,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     schema_payload = _json_stdout(root_schema_result)
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
-    assert names == ["jobs", "show", "status", "usage", "schema"]
+    assert names == ["jobs", "show", "status", "usage", "schema",
+                     "run", "resume", "export", "bench"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -653,8 +654,7 @@ def test_show_redacts_legacy_state_base_url_credentials(tmp_path):
 
 
 def test_reserved_commands_return_stable_error(tmp_path):
-    for command in ("run", "resume", "export", "bench", "wait", "doctor",
-                    "connections"):
+    for command in ("wait", "doctor", "connections"):
         result = _run_cli([command, "--json"], data_dir=tmp_path)
         assert result.returncode == 2, (command, result.stdout, result.stderr)
         payload = _json_stdout(result)

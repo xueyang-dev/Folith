@@ -52,8 +52,117 @@ def test_draft_save_uses_the_retrying_replace(tmp_path, monkeypatch):
     monkeypatch.setattr(atomic_file.time, "sleep", lambda _: None)
     core.save_translation_drafts("draft-job", {"s1": {"text": "new"}})
     assert len(writes) == 3 and writes[0] == writes[1] == writes[2]
+    monkeypatch.setattr(atomic_file, "_WINDOWS", False)
     assert core.load_translation_drafts("draft-job")["s1"]["text"] == "new"
     assert not list((tmp_path / "draft-job").glob("*.tmp"))
+
+
+@pytest.mark.parametrize("how", ["save-empty", "clear"])
+def test_draft_clear_retries_transient_sharing_failure(tmp_path, monkeypatch, how):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "draft-clear-retry"
+    core.save_translation_drafts(job, {"s1": {"text": "draft"}})
+    path = core.translation_drafts_path(job)
+    assert path.is_file()
+    attempts, sleeps = [], []
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self, *args, **kwargs):
+        attempts.append(self)
+        if len(attempts) < 3:
+            error = PermissionError(errno.EACCES, "draft reader open")
+            error.winerror = 32
+            raise error
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(atomic_file.time, "sleep", sleeps.append)
+    if how == "save-empty":
+        core.save_translation_drafts(job, {})
+    else:
+        core.clear_translation_drafts(job)
+    assert attempts == [path, path, path]
+    assert sleeps == [0.01, 0.02]
+    assert not path.exists()
+    assert core.load_translation_drafts(job) == {}
+
+
+@pytest.mark.parametrize("how", ["save-empty", "clear"])
+def test_draft_clear_permanent_sharing_failure_propagates_and_keeps_file(
+        tmp_path, monkeypatch, how):
+    import core
+    import json
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "draft-clear-fail"
+    core.save_translation_drafts(job, {"s1": {"text": "keep me", "baseline": "base"}})
+    path = core.translation_drafts_path(job)
+    before = path.read_bytes()
+    attempts = []
+    error = PermissionError(errno.EACCES, "draft held open")
+    error.winerror = 32
+
+    def always_fail(self, *args, **kwargs):
+        attempts.append(self)
+        raise error
+
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "unlink", always_fail)
+    monkeypatch.setattr(atomic_file.time, "sleep", lambda _: None)
+    with pytest.raises(PermissionError) as caught:
+        if how == "save-empty":
+            core.save_translation_drafts(job, {})
+        else:
+            core.clear_translation_drafts(job)
+    assert caught.value is error
+    assert attempts == [path] * atomic_file._MAX_ATTEMPTS
+    assert path.read_bytes() == before
+    assert json.loads(path.read_text(encoding="utf-8"))["drafts"][0]["text"] == "keep me"
+
+
+def test_draft_clear_non_retryable_error_raises_without_retry(tmp_path, monkeypatch):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "draft-clear-enospc"
+    core.save_translation_drafts(job, {"s1": {"text": "keep me"}})
+    path = core.translation_drafts_path(job)
+    before = path.read_bytes()
+    attempts, sleeps = [], []
+    error = OSError(errno.ENOSPC, "disk full")
+    error.winerror = 112
+
+    def always_fail(self, *args, **kwargs):
+        attempts.append(self)
+        raise error
+
+    monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "unlink", always_fail)
+    monkeypatch.setattr(atomic_file.time, "sleep", sleeps.append)
+    with pytest.raises(OSError) as caught:
+        core.clear_translation_drafts(job)
+    assert caught.value is error
+    assert attempts == [path] and sleeps == []
+    assert path.read_bytes() == before
+
+
+def test_unlink_file_non_windows_deletes_once_and_missing_is_success(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(atomic_file, "_WINDOWS", False)
+    missing = tmp_path / "missing.json"
+    atomic_file.unlink_file(missing)  # missing counts as success
+    target = tmp_path / "state.tmp"
+    target.write_text("x", encoding="utf-8")
+    calls = []
+    real_unlink = Path.unlink
+
+    def counting(self, *args, **kwargs):
+        calls.append(self)
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", counting)
+    atomic_file.unlink_file(target)
+    assert calls == [target] and not target.exists()
 
 
 @pytest.mark.parametrize("windows,code,error_number,attempts", [
@@ -203,6 +312,47 @@ def test_shared_read_other_errors_propagate(tmp_path, monkeypatch, windows_reade
     with pytest.raises(OSError) as caught:
         atomic_file.read_shared_text(tmp_path / "s.json")
     assert caught.value is error
+    assert windows_reader == []
+
+
+def test_draft_load_uses_shared_reader_and_retries(
+        tmp_path, monkeypatch, windows_reader):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "draft-read-retry"
+    core.save_translation_drafts(job, {"s1": {"text": "草稿"}})
+    path = core.translation_drafts_path(job)
+    payload = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(atomic_file, "shared_text_reader",
+                        _fake_reader([_winerror(32), payload]))
+    assert core.load_translation_drafts(job)["s1"]["text"] == "草稿"
+    assert windows_reader == [0.005]
+
+
+def test_draft_load_corrupt_file_returns_empty(tmp_path, monkeypatch):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    path = core.translation_drafts_path("corrupt-drafts")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{ not json", encoding="utf-8")
+    assert core.load_translation_drafts("corrupt-drafts") == {}
+
+
+def test_deleted_draft_does_not_wait_for_a_previously_seen_file(
+        tmp_path, monkeypatch, windows_reader):
+    import core
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job = "draft-gone"
+    core.save_translation_drafts(job, {"s1": {"text": "草稿"}})
+    path = core.translation_drafts_path(job)
+    payload = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(atomic_file, "shared_text_reader", _fake_reader([payload]))
+    assert core.load_translation_drafts(job)["s1"]["text"] == "草稿"
+    # The file is now in _read_seen; a normal delete must be reported empty
+    # immediately instead of waiting out the replacement-gap retry budget.
+    path.unlink()
+    windows_reader.clear()
+    assert core.load_translation_drafts(job) == {}
     assert windows_reader == []
 
 

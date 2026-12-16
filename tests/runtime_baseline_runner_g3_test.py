@@ -29,38 +29,60 @@ SCRIPT = ROOT / "scripts" / "runtime_baseline_runner.py"
 EVIDENCE_DIR = ROOT / ".regression-logs"
 
 
-def _g3_p95(g3: dict | None) -> str:
-    rows = (g3 or {}).get("operations") or {}
-    parts = []
-    for name, row in rows.items():
-        value = (row or {}).get("p95_ms")
-        if isinstance(value, (int, float)):
-            value = round(float(value), 1)
-        parts.append(f"{name}={value}")
-    return ",".join(parts)
+G3_OPERATIONS = ("scroll", "select_segment", "type_echo",
+                 "page_switch", "open_panel")
 
 
 def _g3_brief(g3: dict | None) -> str:
-    """One short line naming what failed; pytest truncates object messages (#899).
+    """Complete g3 failure detail (#899): no truncation.
 
-    The old ``assert g3["ok"] is True, g3`` was cut at ~240 characters, after
-    which ``over_budget``/``failures``/p95 were unrecoverable.  Keep this under
-    ``tests/...``'s 240-character budget: verdict, over_budget, missing, one
-    failure, and every operation's p95.
+    The old ``assert g3["ok"] is True, g3`` let pytest format the whole dict;
+    saferepr cuts at ~240 characters, losing ``over_budget``/``failures``/p95.
+    This message is handed to ``pytest.fail(..., pytrace=False)`` verbatim, so
+    it names each operation's p95, budget, sample count and every scenario
+    failure without a length budget.
     """
     if not isinstance(g3, dict):
-        return f"g3 is not a report: {g3!r}"[:200]
+        return f"g3 is not a report: {g3!r}"
+    lines = [
+        f"g3 verdict={g3.get('verdict')!r} ok={g3.get('ok')!r}",
+        f"over_budget={g3.get('over_budget')} missing={g3.get('missing')}",
+        f"task_segments={g3.get('task_segments')}",
+    ]
+    operations = g3.get("operations") or {}
+    if operations:
+        lines.append("operations (name: p95_ms / budget_ms / count / within_budget):")
+        for name, row in operations.items():
+            row = row or {}
+            lines.append(
+                f"  {name}: p95_ms={row.get('p95_ms')} "
+                f"budget_ms={row.get('budget_ms')} count={row.get('count')} "
+                f"within_budget={row.get('within_budget')}")
+    else:
+        lines.append("operations: <none>")
     failures = [str(item) for item in (g3.get("failures") or [])]
-    failure_text = repr(failures[0][:30]) if failures else "[]"
-    if len(failures) > 1:
-        failure_text += f" (+{len(failures) - 1} more)"
-    message = (f"g3 verdict={g3.get('verdict')!r} "
-               f"over={g3.get('over_budget')} "
-               f"missing={g3.get('missing')} failures={failure_text} "
-               f"p95_ms={_g3_p95(g3)}")
-    # Last resort for a pathological report (many missing + over + failure
-    # text): the evidence copy has the full JSON, this line must stay readable.
-    return message if len(message) < 240 else message[:236] + "..."
+    lines.append(f"failures ({len(failures)}):")
+    if failures:
+        lines.extend(f"  - {item}" for item in failures)
+    else:
+        lines.append("  <none>")
+    return "\n".join(lines)
+
+
+def _g3_problem(g3: dict | None) -> str | None:
+    """Return the complete detail when g3 is not a clean pass, else None."""
+    if not isinstance(g3, dict) or g3.get("ok") is not True:
+        return _g3_brief(g3)
+    if g3.get("missing") or g3.get("over_budget"):
+        return _g3_brief(g3)
+    operations = g3.get("operations") or {}
+    if set(operations) != set(G3_OPERATIONS):
+        return _g3_brief(g3)
+    for row in operations.values():
+        row = row or {}
+        if row.get("p95_ms") is None or row.get("within_budget") is not True:
+            return _g3_brief(g3)
+    return None
 
 
 def _copy_evidence(report_path: Path) -> Path | None:
@@ -170,6 +192,7 @@ def test_scenario_failures_fail_the_g3_verdict():
     report = mod.g3_report(recorder, segments=10000,
                            failures=["panel(activity_popover): RuntimeError: boom"])
     assert report["ok"] is False and report["verdict"] == "fail:"
+    assert report["failures"] == ["panel(activity_popover): RuntimeError: boom"]
 
 
 def test_the_report_says_which_task_size_the_numbers_came_from():
@@ -200,15 +223,10 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["scenario"] == "S5" and report["implemented"] is True
     g3 = report["g3"]
-    if g3 is None or g3.get("ok") is not True:
+    problem = _g3_problem(g3)
+    if problem is not None:
         _copy_evidence(report_path)
-        pytest.fail(_g3_brief(g3), pytrace=False)
-    assert g3["missing"] == [] and g3["over_budget"] == [], _g3_brief(g3)
-    assert set(g3["operations"]) == {"scroll", "select_segment", "type_echo",
-                                     "page_switch", "open_panel"}
-    for name, row in g3["operations"].items():
-        assert row["p95_ms"] is not None, f"{name} has no p95: {_g3_p95(g3)}"
-        assert row["within_budget"] is True, _g3_brief(g3)
+        pytest.fail(problem, pytrace=False)
     # The task is built before measuring: its segment count is reported, and the
     # operations were driven on it (not on an empty window).
     assert report["translation"]["build"]["segments"] >= 1
@@ -230,28 +248,45 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
 # #899: a failure must be readable in the log and keep the full report
 # ---------------------------------------------------------------------------
 
-def test_g3_failure_message_names_the_numbers_within_the_truncation_budget():
-    g3 = {
-        "ok": False,
-        "verdict": "fail:over:select_segment",
-        "over_budget": ["select_segment", "open_panel"],
-        "missing": [],
-        "failures": ["panel(activity_popover): RuntimeError: " + "x" * 200],
-        "operations": {
-            "scroll": {"p95_ms": 51.25},
-            "select_segment": {"p95_ms": 212.5},
-            "type_echo": {"p95_ms": 12.25},
-            "page_switch": {"p95_ms": 88.0},
-            "open_panel": {"p95_ms": None},
-        },
-    }
-    message = _g3_brief(g3)
-    assert len(message) < 240, message
-    assert "fail:over:select_segment" in message
-    assert "over=['select_segment', 'open_panel']" in message
-    assert "select_segment=212.5" in message
-    assert "open_panel=None" in message
-    assert "more)" not in message
+def test_g3_failure_detail_names_operation_p95_budget_count_and_failures():
+    """Injected over-budget + scenario failures: complete detail, no truncation."""
+    mod = _module()
+    long_failure = "panel(activity_popover): RuntimeError: " + "x" * 400
+    recorder = _recorder(mod, {
+        "scroll": [1.0] * 17 + [900.0] * 3,
+        "select_segment": [5.0],
+        "type_echo": [5.0],
+        "page_switch": [5.0],
+        "open_panel": [5.0],
+    })
+    g3 = mod.g3_report(
+        recorder, segments=9999,
+        failures=[long_failure, "second scenario failure"])
+    assert g3["ok"] is False
+    problem = _g3_problem(g3)
+    assert problem is not None
+    assert "verdict='fail:over:scroll'" in problem
+    assert "over_budget=['scroll']" in problem
+    assert "missing=[]" in problem
+    assert "task_segments=9999" in problem
+    assert ("scroll: p95_ms=900.0 budget_ms=50.0 count=20 "
+            "within_budget=False") in problem
+    assert ("select_segment: p95_ms=5.0 budget_ms=100.0 count=1 "
+            "within_budget=True") in problem
+    assert "failures (2):" in problem
+    assert long_failure in problem
+    assert "second scenario failure" in problem
+    assert len(problem) > 400 and not problem.endswith("...")
+
+
+def test_g3_problem_is_none_for_a_clean_pass_and_flags_any_inconsistency():
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] for name in G3_OPERATIONS})
+    clean = mod.g3_report(recorder, segments=10000)
+    assert _g3_problem(clean) is None
+    inconsistent = dict(clean, ok=True, over_budget=["scroll"])
+    detail = _g3_problem(inconsistent)
+    assert detail is not None and "over_budget=['scroll']" in detail
 
 
 def test_copy_evidence_writes_the_full_report_into_the_artifact_dir(

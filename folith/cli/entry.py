@@ -18,13 +18,13 @@ from typing import Any, Dict, Optional, Sequence
 from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
 
 #: Implemented in this slice.
-IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema")
+IMPLEMENTED_COMMANDS = ("jobs", "show", "status", "usage", "schema", "run", "resume", "export", "bench")
 
 #: Reserved command names from the CLI contract.  They are matched as CLI
 #: invocations (so a file with such a name must be passed as ``./name``) even
 #: though their implementations ship in later slices.
 RESERVED_COMMANDS = (
-    "run", "resume", "export", "bench", "wait", "doctor", "connections",
+    "wait", "doctor", "connections",
 )
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
@@ -39,7 +39,7 @@ def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="folith",
-        description="Folith CLI（只读命令：jobs / show / status / usage / schema）",
+        description="Folith CLI（命令：jobs / show / status / usage / schema / run / resume / export / bench）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
     )
@@ -58,6 +58,26 @@ def build_parser() -> argparse.ArgumentParser:
         elif name == "schema":
             child.add_argument("command_name", metavar="COMMAND", nargs="?",
                                default=None, help="只返回指定命令的 schema")
+        elif name == "run":
+            child.add_argument("source", metavar="SOURCE", help="源文件路径")
+            child.add_argument("--target", default=None, help="目标语言")
+            child.add_argument("--preset", choices=("fast", "standard", "precise"),
+                               default="standard", help="翻译预设（默认 standard）")
+            child.add_argument("--project", default=None, help="项目 ID")
+            child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+        elif name == "resume":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+        elif name == "export":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            source_group = child.add_mutually_exclusive_group(required=True)
+            source_group.add_argument("--working", action="store_true", help="导出当前工作稿（未冻结）")
+            source_group.add_argument("--snapshot", type=int, default=None, help="导出一个已冻结快照版本")
+            child.add_argument("--output", required=True, help="输出目录")
+            child.add_argument("--dry-run", action="store_true", help="只列计划文件，不写入")
+        elif name == "bench":
+            child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
     return parser
 
 
@@ -114,8 +134,8 @@ _HINTS = {
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
-        "本版本只提供 jobs / show / status / usage / schema；"
-        "run / resume / export / connections / bench / wait / doctor 留给后续批次。"),
+        "本版本只提供 jobs / show / status / usage / schema / run / resume / export / bench；"
+        "wait / doctor / connections 留给后续批次。"),
 }
 
 
@@ -208,6 +228,39 @@ def _render_schema(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_run(result: Dict[str, Any]) -> str:
+    if result.get("dry_run"):
+        plan = result.get("plan") or {}
+        return "\n".join([
+            f"任务 ID（计划）：{result.get('job_id')}",
+            f"预设：{plan.get('preset')}，目标语言：{plan.get('target_lang')}",
+            f"连接：{plan.get('connection')}（{plan.get('provider')} · {plan.get('model')}）",
+            f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
+            f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
+            f"{'是' if plan.get('privacy_blocked') else '否'}",
+        ])
+    return _render_status(result)
+
+
+def _render_export(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result.get('job_id')}",
+             f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
+             f"输出目录：{result.get('output_dir')}"]
+    for item in result.get("files") or []:
+        lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+    return "\n".join(lines)
+
+
+def _render_bench(result: Dict[str, Any]) -> str:
+    lines = [f"Bench suite：{result.get('suite')}（{result.get('mode')}）",
+             f"样本：{result.get('sample_id')} · {result.get('segment_count')}/"
+             f"{result.get('max_segments')} 段",
+             f"工作目录：{result.get('work_dir')}",
+             "指标：" + json.dumps(result.get("metrics") or {}, ensure_ascii=False,
+                                    sort_keys=True, separators=(",", ":"))]
+    return "\n".join(lines)
+
+
 def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> None:
     if json_mode:
         _write_json(result)
@@ -220,6 +273,12 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_show(result))
     elif command == "usage":
         _write_text(_render_usage(result))
+    elif command in ("run", "resume"):
+        _write_text(_render_run(result))
+    elif command == "export":
+        _write_text(_render_export(result))
+    elif command == "bench":
+        _write_text(_render_bench(result))
     elif command == "schema":
         _write_text(_render_schema(result))
     else:  # pragma: no cover - parser restricts the commands
@@ -259,11 +318,43 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
     return 0
 
 
+def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
+    from folith.application import DataDirUnusableError, resolve_data_dir  # noqa: PLC0415
+    from folith.application.cli_run import CliCommandError, bench_job  # noqa: PLC0415
+
+    if getattr(ns, "data_dir", None) is not None:
+        try:
+            resolve_data_dir(ns.data_dir)
+        except DataDirUnusableError as exc:
+            return _emit_error("data_dir_unusable", str(exc), json_mode=json_mode,
+                               command="bench", hint=_HINTS["data_dir_unusable"])
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            payload = bench_job(getattr(ns, "suite", "smoke"))
+    except CliCommandError as exc:
+        return _emit_error(
+            exc.code, str(exc), json_mode=json_mode, command="bench",
+            exit_code=exc.exit_code,
+            hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数，详见 folith schema bench --json。"),
+            next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
+                          or "folith schema bench --json"))
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error("internal_error", type(exc).__name__, json_mode=json_mode,
+                           command="bench", exit_code=1,
+                           hint="Bench 执行失败；请检查临时目录与安装完整性。",
+                           next_command="folith bench --suite smoke --json")
+    result = {"schema_version": SCHEMA_VERSION, "command": "bench", **payload}
+    _emit_result("bench", result, json_mode=json_mode)
+    return 0
+
+
 def _dispatch(ns: argparse.Namespace) -> int:
     command = str(ns.command or "")
     json_mode = bool(getattr(ns, "json", False))
     if command == "schema":
         return _handle_schema(ns, json_mode)
+    if command == "bench":
+        return _dispatch_bench(ns, json_mode)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -272,6 +363,12 @@ def _dispatch(ns: argparse.Namespace) -> int:
         job_usage_view,
         list_jobs_view,
         resolve_data_dir,
+    )
+    from folith.application.cli_run import (  # noqa: PLC0415
+        CliCommandError,
+        export_job,
+        resume_job,
+        run_job,
     )
 
     try:
@@ -282,6 +379,19 @@ def _dispatch(ns: argparse.Namespace) -> int:
             command=command, hint=_HINTS["data_dir_unusable"])
     data_dir_text = str(data_dir)
 
+    real_stdout = sys.stdout
+
+    def _on_started(job_id: str, reused: bool) -> None:
+        event = {"type": "started", "job_id": job_id, "reused": bool(reused)}
+        if json_mode:
+            sys.stderr.write(json.dumps(event, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":")) + "\n")
+            sys.stderr.flush()
+        else:
+            real_stdout.write(f"任务 ID：{job_id}\n")
+            real_stdout.flush()
+
+    result_exit = 0
     try:
         # Anything a core library prints must not pollute the single JSON
         # object on stdout: logs and diagnostics go to stderr.
@@ -318,11 +428,50 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **job_usage_view(ns.job, data_dir),
                 }
+            elif command == "run":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "run",
+                    "data_dir": data_dir_text,
+                    **run_job(ns.source, data_dir, target_lang=getattr(ns, "target", None),
+                              preset=getattr(ns, "preset", "standard"),
+                              project_id=getattr(ns, "project", None),
+                              connection=getattr(ns, "connection", None),
+                              dry_run=bool(getattr(ns, "dry_run", False)),
+                              on_started=_on_started),
+                }
+            elif command == "resume":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "resume",
+                    "data_dir": data_dir_text,
+                    **resume_job(ns.job, data_dir,
+                                 connection=getattr(ns, "connection", None),
+                                 on_started=_on_started),
+                }
+            elif command == "export":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "export",
+                    "data_dir": data_dir_text,
+                    **export_job(ns.job, data_dir,
+                                 working=bool(getattr(ns, "working", False)),
+                                 snapshot=getattr(ns, "snapshot", None),
+                                 output_dir=str(getattr(ns, "output", "") or ""),
+                                 dry_run=bool(getattr(ns, "dry_run", False))),
+                }
             else:  # pragma: no cover - parser restricts the commands
                 return _emit_error(
                     "command_not_available", f"未知命令：{command}",
                     json_mode=json_mode, command=command,
                     hint=_HINTS["command_not_available"])
+    except CliCommandError as exc:
+        return _emit_error(
+            exc.code, str(exc), json_mode=json_mode, command=command,
+            exit_code=exc.exit_code,
+            hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数或任务状态，详见 folith schema --json。"),
+            next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
+                          or "folith schema --json"))
     except JobNotFoundError as exc:
         return _emit_error(
             "job_not_found", str(exc), json_mode=json_mode,
@@ -337,8 +486,14 @@ def _dispatch(ns: argparse.Namespace) -> int:
             command=command, exit_code=1,
             hint="读取失败；请检查任务目录是否完整。",
             next_command="folith jobs --json")
+    if command in ("run", "resume") and not result.get("dry_run"):
+        status = str(result.get("status") or "")
+        if status == "completed" and int(result.get("blocking_count") or 0) > 0:
+            result_exit = 3
+        elif status in {"paused", "waiting_manual", "idle_incomplete"}:
+            result_exit = 3
     _emit_result(command, result, json_mode=json_mode)
-    return 0
+    return result_exit
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

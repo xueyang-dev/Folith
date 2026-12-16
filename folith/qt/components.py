@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, 
                                QLineEdit, QPushButton, QSizePolicy, QSplitter, QSplitterHandle,
                                QStackedWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import platform_ui, i18n
+from . import platform_ui, i18n, popup_guard
 from . import icons
 from . import motion
 from . import style as style_module
@@ -2454,6 +2454,12 @@ class ProgressTrack(QWidget):
         span = self._maximum - self._minimum
         return None if span <= 0 else (self._value - self._minimum) / span
 
+    def display_value(self) -> int:
+        return int(round(self._display_value))
+
+    def value_animating(self) -> bool:
+        return self._motion.running("value")
+
     def set_tone(self, tone: str) -> None:
         tone = tone if tone in PROGRESS_TONES else "running"
         if tone != self._tone:
@@ -2582,6 +2588,7 @@ class Popover(QFrame):
         self._motion = motion.Motion(self)
         self._closing = False
         self._accept_close = False
+        self._pending_open = None
         self._anchor_rect = QRect()
         #: 展开它的那个控件（``tether=True`` 时）：浮层画成从它底边长出来的一块。
         self._tether: QWidget | None = None
@@ -2710,8 +2717,61 @@ class Popover(QFrame):
         self.subtitle_label.setText(text)
         self.subtitle_label.setVisible(bool(text))
 
+    def pending_open(self) -> bool:
+        return self._pending_open is not None
+
+    def _forget_pending_open(self) -> None:
+        self._pending_open = None
+        current = popup_guard.guard()
+        if current is not None:
+            current.forget(self)
+
+    def _pending_owner(self):
+        pending = self._pending_open
+        if pending is None:
+            return None
+        try:
+            return pending[0].window()
+        except (RuntimeError, AttributeError):
+            return None
+
+    def _resume_pending_open(self) -> None:
+        pending = self._pending_open
+        if pending is None:
+            return
+        anchor, align, tether, flush = pending
+        if not popup_guard.is_foreground():
+            return
+        if self.isVisible():
+            self._forget_pending_open()
+            return
+        if not popup_guard.owner_available(anchor):
+            try:
+                anchor.window()
+            except (RuntimeError, AttributeError):
+                self._forget_pending_open()
+            return
+        try:
+            self.open_at(anchor, align=align, tether=tether, flush=flush)
+        except (RuntimeError, AttributeError):
+            self._forget_pending_open()
+
+    def dismiss_immediately(self) -> None:
+        """Close for foreground loss/window movement without the close animation."""
+        self._forget_pending_open()
+        if not self.isVisible():
+            return
+        self._motion.stop("popup")
+        self._closing = False
+        self._accept_close = True
+        self.close()
+
+    def close(self, *_args) -> bool:
+        self._forget_pending_open()
+        return super().close()
+
     def open_at(self, anchor: QWidget, *, align: str = "right", tether: bool = False,
-                flush: str = "") -> None:
+                flush: str = "") -> bool:
         """Show below ``anchor`` (above it near the screen bottom), clamped to its screen.
 
         ``align="right"`` lines up the right edges (toolbar buttons); ``"left"`` lines up
@@ -2722,6 +2782,15 @@ class Popover(QFrame):
         anchor gets ``tethered=true`` (QSS fills it with the popover's surface and squares
         its bottom corners) so the two read as one shape, and the popover unfolds downwards.
         """
+        if not popup_guard.is_foreground() or not popup_guard.owner_available(anchor):
+            if self.isVisible():
+                self.dismiss_immediately()
+            self._pending_open = (anchor, align, tether, flush)
+            current = popup_guard.guard()
+            if current is not None:
+                current.defer(self)
+            return False
+        self._forget_pending_open()
         self.resize(self._popup_size)
         gap = 0 if tether else 6
         below = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height() + gap))
@@ -2781,6 +2850,7 @@ class Popover(QFrame):
                 self.close_button.setFocus(Qt.FocusReason.PopupFocusReason)
 
         self._animate_geometry(self._anchor_rect, target, "popover", ready)
+        return True
 
     def _animate_geometry(self, start, end, kind, finished):
         def frame(value):
@@ -2817,6 +2887,7 @@ class Popover(QFrame):
                 style_module.repolish(widget)
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self._forget_pending_open()
         self._motion.stop("popup")
         super().hideEvent(event)
         self._set_tether(None)
