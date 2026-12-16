@@ -134,7 +134,7 @@ def test_report_metrics_come_from_the_existing_evaluators():
     assert terminology["preserve_failures"] == 1
     assert terminology["per_term"][0]["rate"] == 0.8
     assert metrics["qa"]["actionable_total"] > 0
-    assert metrics["qa"]["source_chars"] == 1062
+    assert metrics["qa"]["source_chars"] == 1071
     assert metrics["qa"]["automatic_repair_rate"] == 0.0526
     assert metrics["workflow"]["total_segments"] == 20
     assert metrics["workflow"]["reviewed_segments"] == 19

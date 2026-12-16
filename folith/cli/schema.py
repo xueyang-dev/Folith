@@ -382,6 +382,7 @@ BENCH_RESULT_SCHEMA = {
         "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
         "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
         "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+        "noise_range": {"type": "object"},
     },
 }
 
@@ -571,6 +572,8 @@ COMMANDS.update({
         "arguments": [
             {"name": "--suite", "type": "string", "required": False,
              "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            {"name": "--repeat-runs", "type": "integer", "required": False,
+             "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）"},
             *_COMMON_ARGS,
         ],
         "result_schema": BENCH_RESULT_SCHEMA,

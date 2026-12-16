@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,10 @@ def _validate(sample: Any) -> dict[str, Any]:
         if not isinstance(segment.get("replay_target"), str) \
                 or not segment["replay_target"].strip():
             raise SampleError(f"第 {position} 段缺少 replay_target")
+        if "chapter" in segment and (
+                not isinstance(segment["chapter"], str)
+                or not segment["chapter"].strip()):
+            raise SampleError(f"第 {position} 段 chapter 必须是非空字符串")
     return sample
 
 
@@ -110,6 +115,7 @@ def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
             "reviewed": bool(segment.get("reviewed", True)),
             "from_tm": bool(segment.get("from_tm", False)),
             "human_edited": False,
+            "chapter": str(segment.get("chapter") or ""),
         })
     glossary = models.normalize_glossary(sample.get("glossary") or [])
     findings = core.check_translation_batch(
@@ -131,11 +137,16 @@ def replay_state(sample: dict[str, Any]) -> dict[str, Any]:
 def build_report(sample: dict[str, Any]) -> dict[str, Any]:
     """Run the existing metric functions over the offline replay sample."""
     _validate(sample)
+    from eval.metrics.offline_bench import (
+        compute_cost_metrics, compute_cross_chapter_consistency,
+        compute_format_integrity, compute_term_adherence, compute_time_metrics,
+    )
     from eval.metrics.qa_density import compute_qa_density
     from eval.metrics.terminology import compute_terminology_metrics
     from eval.metrics.workflow import compute_workflow_metrics
 
     state = replay_state(sample)
+    glossary = sample.get("glossary") or []
     return {
         "schema_version": SCHEMA_VERSION,
         "sample_id": str(sample.get("sample_id") or ""),
@@ -145,12 +156,99 @@ def build_report(sample: dict[str, Any]) -> dict[str, Any]:
         "target_lang": str(sample.get("target_lang") or ""),
         "mode": "offline-replay",
         "metrics": {
-            "terminology": compute_terminology_metrics(
-                state, sample.get("glossary") or []),
+            "terminology": compute_terminology_metrics(state, glossary),
             "qa": compute_qa_density(state),
             "workflow": compute_workflow_metrics(state),
+            "term_adherence": compute_term_adherence(state, glossary),
+            "cross_chapter_consistency": compute_cross_chapter_consistency(
+                state, glossary),
+            "format_integrity": compute_format_integrity(state),
+            "cost": compute_cost_metrics(state),
+            "time": compute_time_metrics(),
         },
     }
+
+
+def _metric_ranges(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """Max-min of every scalar numeric metric over repeated runs."""
+    ranges: dict[str, Any] = {}
+    for block, values in (reports[0].get("metrics") or {}).items():
+        if not isinstance(values, dict):
+            continue
+        for key, first in values.items():
+            if isinstance(first, bool) or not isinstance(first, (int, float)):
+                continue
+            samples: list[float] = []
+            for report in reports:
+                value = (report.get("metrics") or {}).get(block, {}).get(key)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    break
+                samples.append(float(value))
+            else:
+                low, high = min(samples), max(samples)
+                ranges[f"{block}.{key}"] = {
+                    "min": round(low, 4),
+                    "max": round(high, 4),
+                    "range": round(high - low, 4),
+                }
+    return ranges
+
+
+def build_repeat_report(sample: dict[str, Any], *, runs: int = 2,
+                        timer=None) -> dict[str, Any]:
+    """Run the same offline configuration ``runs`` times and report noise range.
+
+    Quality/cost scalar metrics are deterministic for the replay fixture; the
+    first build is an untimed warm-up (lazy core/eval imports must not look
+    like run-to-run noise).  The remaining local elapsed times are measured on
+    this machine and their observed min/max range is reported instead of being
+    hidden or treated as a quality signal.
+    """
+    if isinstance(runs, bool) or not isinstance(runs, int) or runs < 2:
+        raise SampleError("--repeat-runs 必须是 >= 2 的整数")
+    clock = timer or time.perf_counter
+    # Warm up lazy imports and caches outside the timed window (#466 B2).
+    build_report(sample)
+    reports: list[dict[str, Any]] = []
+    elapsed: list[float] = []
+    for _ in range(runs):
+        started = clock()
+        report = build_report(sample)
+        elapsed.append(max(0.0, (clock() - started) * 1000.0))
+        reports.append(report)
+    rounded = [round(value, 4) for value in elapsed]
+    report = reports[0]
+    report["metrics"]["time"] = {
+        "measured": True,
+        "runs": runs,
+        "warmup_runs": 1,
+        "elapsed_ms": rounded,
+        "min_ms": min(rounded),
+        "max_ms": max(rounded),
+        "mean_ms": round(sum(rounded) / runs, 4),
+        "range_ms": round(max(rounded) - min(rounded), 4),
+        "definition": (
+            "one untimed warm-up build_report excludes lazy core/eval imports; "
+            "elapsed_ms covers only the repeated warm runs"
+        ),
+    }
+    report["noise_range"] = {
+        "runs": runs,
+        "warmup_runs": 1,
+        "definition": (
+            "one untimed warm-up then max-min across repeated runs of the same "
+            "configuration; "
+            "deterministic quality/cost metrics have range 0, local elapsed "
+            "time is measured on this machine"
+        ),
+        "elapsed_ms": {
+            "min": min(rounded),
+            "max": max(rounded),
+            "range": round(max(rounded) - min(rounded), 4),
+        },
+        "metrics": _metric_ranges(reports),
+    }
+    return report
 
 
 def render_report(report: dict[str, Any]) -> str:
@@ -191,10 +289,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample", default=str(DEFAULT_SAMPLE),
                         help="fixed sample JSON (default: bundled sample)")
     parser.add_argument("--json-out", default="", help="also write the JSON report here")
+    parser.add_argument("--repeat-runs", type=int, default=1,
+                        help="run the same offline configuration N times (>=1) "
+                             "and report elapsed-time/metric noise range")
     args = parser.parse_args(argv)
     try:
         sample = load_sample(args.sample)
-        text = render_report(build_report(sample))
+        if args.repeat_runs < 1:
+            raise SampleError("--repeat-runs 必须是 >= 1 的整数")
+        if args.repeat_runs < 2:
+            report = build_report(sample)
+        else:
+            report = build_repeat_report(sample, runs=args.repeat_runs)
+        text = render_report(report)
         if args.json_out:
             Path(args.json_out).write_text(
                 text, encoding="utf-8", newline="\n")
