@@ -1091,6 +1091,11 @@ class _ScenarioDriver:
     ``begin()``/``tick()`` directly with stub objects.
     """
 
+    _scroll_interval_s = 0.1
+    _edit_interval_s = 2.0
+    _page_interval_s = 4.0
+    _panel_interval_s = 6.0
+
     def __init__(self, *, app, window, adapter, jank, fixture, seconds,
                  settle_timeout, result, operations=None, clock=OPERATION_CLOCK,
                  r_only: bool = False, r_window=(0.0, 0.0)):
@@ -1142,6 +1147,7 @@ class _ScenarioDriver:
         self._last_page = 0.0
         self._last_panel = 0.0
         self._panel_open = False
+        self._open_panel_kind: str | None = None
         self._page_ids = ("translate", "review", "deliver")
         self._panel_kinds = ("activity_popover", "followup_drawer")
 
@@ -1295,7 +1301,7 @@ class _ScenarioDriver:
         workbench = self.window.workbench
         table = workbench.segment_list
         bar = table.verticalScrollBar()
-        if now - self._last_scroll >= 0.1:
+        if now - self._last_scroll >= self._scroll_interval_s:
             if bar.maximum() > 0:
                 self._last_scroll = now
                 self._phase("scroll")
@@ -1311,11 +1317,11 @@ class _ScenarioDriver:
                 self.skipped["scroll_not_scrollable"] += 1
         # Wait until the table model exposes rows before sampling an edit.
         table_ready = bool(workbench.visible_segment_count()) and table.model().rowCount() > 0
-        if now - self._last_edit >= 2.0 and not table_ready \
+        if now - self._last_edit >= self._edit_interval_s and not table_ready \
                 and now - self._last_edit_skip >= 1.0:
             self._last_edit_skip = now
             self.skipped["edit_table_not_ready"] += 1
-        if now - self._last_edit >= 2.0 and table_ready:
+        if now - self._last_edit >= self._edit_interval_s and table_ready:
             self._last_edit = now
             self._phase("edit")
             index = self.edited % max(1, workbench.visible_segment_count())
@@ -1334,23 +1340,30 @@ class _ScenarioDriver:
                     self.edited += 1
             except Exception as exc:  # noqa: BLE001 - recorded, run continues
                 self.result["failures"].append(f"edit({index}): {type(exc).__name__}: {exc}")
-        if now - self._last_page >= 4.0:
+        if now - self._last_page >= self._page_interval_s:
             self._last_page = now
             self._phase("page")
             with OperationTimer(self.operations, "page_switch", phase=phase,
                                 clock=self.clock):
                 workbench.show_page(self._page_ids[self.pages % len(self._page_ids)])
             self.pages += 1
-        if now - self._last_panel >= 6.0:
+        if now - self._last_panel >= self._panel_interval_s:
             self._last_panel = now
-            kind = self._panel_kinds[(self.panels + self.pages) % len(self._panel_kinds)]
-            name = "close_panel" if self._panel_open else "open_panel"
+            if self._panel_open:
+                kind = self._open_panel_kind or self._panel_kinds[0]
+                name = "close_panel"
+            else:
+                kind = self._panel_kinds[(self.panels // 2) % len(self._panel_kinds)]
+                name = "open_panel"
             self._phase(name)
             try:
                 with OperationTimer(self.operations, name, phase=phase, clock=self.clock):
                     self._toggle_panel(workbench, kind, not self._panel_open)
                 if name == "open_panel":
                     self.operations.note_variant("open_panel", kind)
+                    self._open_panel_kind = kind
+                else:
+                    self._open_panel_kind = None
                 self._panel_open = not self._panel_open
                 self.panels += 1
             except Exception as exc:  # noqa: BLE001 - recorded, run continues
@@ -2588,6 +2601,15 @@ class _InteractionDriver(_ScenarioDriver):
     belongs to the "complete" phase -- a reader of a 10,000-segment task.
     """
 
+    # #899: at S1's 4 s / 6 s cadence a 45-second S5 round only took ~11
+    # page_switch and ~4 open_panel samples, making nearest-rank p95 equal to
+    # max (dominated by cold first-open or a single CI VM scheduling hiccup).
+    # Sample densely enough that every core operation gets >= 20 samples in a
+    # 45 s round so p95 is a genuine percentile, with budgets unchanged.
+    _edit_interval_s = 1.5
+    _page_interval_s = 1.5
+    _panel_interval_s = 1.0
+
     def __init__(self, *, preset_job: str, **kwargs) -> None:
         super().__init__(**kwargs)
         self.preset_job = str(preset_job)
@@ -2704,7 +2726,11 @@ def run_source_s5(args: argparse.Namespace, fixture: Path, data_dir: Path,
         while time.monotonic() < deadline:
             app.processEvents()
             state = adapter.load_state(job_id) or {}
-            if state.get("p2_done"):
+            # #899: wait for the worker and runtime state to fully settle, not
+            # only p2_done, so post-P2 finalization cannot contend with S5.
+            if (state.get("p2_done")
+                    and _job_settled(adapter, job_id)
+                    and not adapter.job_is_alive(job_id)):
                 break
             time.sleep(0.01)
         else:

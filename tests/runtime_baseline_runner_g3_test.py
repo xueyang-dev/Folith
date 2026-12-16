@@ -230,6 +230,10 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     # The task is built before measuring: its segment count is reported, and the
     # operations were driven on it (not on an empty window).
     assert report["translation"]["build"]["segments"] >= 1
+    # #899: every core operation must have enough samples that nearest-rank p95
+    # is no longer identical to the single maximum (ceil(0.95 * 20) == 19 < 20).
+    for name in G3_OPERATIONS:
+        assert g3["operations"][name]["count"] >= 20, g3["operations"]
     cycles = report["translation"]["cycles"]
     assert cycles["scroll"] > 0 and cycles["page"] > 0, cycles
     assert elapsed < 300, f"the round took {elapsed:.0f}s"
@@ -299,3 +303,102 @@ def test_copy_evidence_writes_the_full_report_into_the_artifact_dir(
     target = _copy_evidence(report)
     assert target is not None and target.is_file()
     assert json.loads(target.read_text(encoding="utf-8"))["g3"]["ok"] is False
+
+
+def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
+    """#899: S5 must close the same panel it opened and collect >= 20 samples."""
+    from types import SimpleNamespace
+
+    mod = _module()
+    now = [0.0]
+    panel_events: list[tuple[str, bool]] = []
+
+    class _Bar:
+        def __init__(self):
+            self._v = 0
+
+        def maximum(self):
+            return 120
+
+        def value(self):
+            return self._v
+
+        def setValue(self, v):
+            self._v = v
+
+    class _Workbench:
+        def __init__(self):
+            self._bar = _Bar()
+            self.segment_list = SimpleNamespace(
+                verticalScrollBar=lambda: self._bar,
+                model=lambda: SimpleNamespace(rowCount=lambda: 10),
+            )
+            self.activity_popover = SimpleNamespace(
+                close=lambda: panel_events.append(("activity_popover", False))
+            )
+
+        def visible_segment_count(self):
+            return 10
+
+        def select_segment(self, _index):
+            return True
+
+        def set_editor_text_for_test(self, _text):
+            pass
+
+        def flush_draft(self):
+            pass
+
+        def show_page(self, _page_id):
+            pass
+
+        def open_activity(self):
+            panel_events.append(("activity_popover", True))
+
+        def set_followup_drawer_open(self, open_):
+            panel_events.append(("followup_drawer", bool(open_)))
+
+    wb = _Workbench()
+    window = SimpleNamespace(
+        workbench=wb,
+        submit_edit=lambda _i: None,
+        open_job=lambda _jid: None,
+        _opening_job_id="",
+        _current_job_id="job-1",
+    )
+    app = SimpleNamespace(quit=lambda: None)
+    operations = mod.OperationRecorder()
+    result = {"steps": [], "failures": []}
+    driver = mod._InteractionDriver(
+        preset_job="job-1",
+        app=app,
+        window=window,
+        adapter=SimpleNamespace(),
+        jank=None,
+        fixture=Path("dummy.epub"),
+        seconds=45.0,
+        settle_timeout=30.0,
+        result=result,
+        operations=operations,
+        clock=lambda: now[0],
+    )
+    driver.begin()
+    driver.tick()  # _tick_open -> interact
+    step = 0.25
+    while not driver.finished and now[0] < 60.0:
+        now[0] += step
+        driver.tick()
+
+    assert result["failures"] == []
+    # Every open_panel is paired with a close_panel of the exact same kind.
+    assert len(panel_events) >= 40
+    for idx in range(0, len(panel_events) - 1, 2):
+        open_kind, is_open = panel_events[idx]
+        close_kind, is_close = panel_events[idx + 1]
+        assert is_open is True and is_close is False
+        assert open_kind == close_kind
+
+    g3 = mod.g3_report(operations, segments=80, failures=result["failures"])
+    assert g3["ok"] is True
+    for name in G3_OPERATIONS:
+        assert g3["operations"][name]["count"] >= 20, (name, g3["operations"][name])
