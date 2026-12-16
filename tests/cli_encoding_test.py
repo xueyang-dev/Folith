@@ -17,7 +17,11 @@ from folith.cli import entry  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
 ARABIC_NAME = "كتاب عربي.txt"
+ARABIC_JOB = "وظيفة-عربية"
+ARABIC_CONNECTION = "وصلة عربية"
+SYNTHETIC_DOCTOR_KEY = "SYNTH-ENCODING-DOCTOR-KEY-7c1"
 FIXED_STAMP = "2026-12-16T00:00:00+00:00"
+NL = os.linesep
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +31,7 @@ def _restore_output_dir():
     core.OUTPUT_DIR = old
 
 
-def _seed_arabic_job(data_dir: Path) -> str:
+def _seed_arabic_job(data_dir: Path, job_id: str = "job-arabic") -> str:
     data_dir.mkdir(parents=True, exist_ok=True)
     core.OUTPUT_DIR = data_dir
     state = core.new_job_state(ARABIC_NAME)
@@ -37,8 +41,20 @@ def _seed_arabic_job(data_dir: Path) -> str:
         "paras": ["مرحبا بالعالم"], "pairs": [{"source": "مرحبا بالعالم", "target": "Hello world"}],
         "p1_done": True, "p2_done": True,
     })
-    job_repository.save_job_state_atomic("job-arabic", state, output_dir=data_dir)
-    return "job-arabic"
+    job_repository.save_job_state_atomic(job_id, state, output_dir=data_dir)
+    return job_id
+
+
+def _write_arabic_connection_config(data_dir: Path) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "provider_config.json").write_text(json.dumps({
+        "connections": [{
+            "id": "conn-ar", "name": ARABIC_CONNECTION, "provider": "OpenAI",
+            "model": "gpt-5", "api_key": SYNTHETIC_DOCTOR_KEY,
+            "base_url": "http://127.0.0.1:9/v1", "reasoning_effort": "medium",
+        }],
+        "connection_roles": {"translation": "conn-ar"},
+    }, ensure_ascii=False), encoding="utf-8")
 
 
 def _env(data_dir: Path, *, encoding: str | None,
@@ -140,7 +156,7 @@ def test_utf8_output_bytes_unchanged(tmp_path):
     assert result.returncode == 0, (result.stdout, result.stderr)
     payload = json.loads(result.stdout.decode("utf-8"))
     expected_json = (json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                                separators=(",", ":")) + "\n").encode("utf-8")
+                                separators=(",", ":")) + NL).encode("utf-8")
     assert result.stdout == expected_json
     assert ARABIC_NAME.encode("utf-8") in result.stdout
     assert b"\\u" not in result.stdout
@@ -150,9 +166,9 @@ def test_utf8_output_bytes_unchanged(tmp_path):
     assert human.returncode == 0, (human.stdout, human.stderr)
     row = payload["jobs"][0]
     expected = (
-        f"数据目录：{data_dir.resolve()}\n任务数：1\n"
+        f"数据目录：{data_dir.resolve()}{NL}任务数：1{NL}"
         f"{row['job_id']}  {row['status']}  {row['status_label']}  "
-        f"{row['filename']}  更新于 {row['updated_at'] or '-'}\n"
+        f"{row['filename']}  更新于 {row['updated_at'] or '-'}{NL}"
     ).encode("utf-8")
     assert human.stdout == expected
 
@@ -178,7 +194,7 @@ raise SystemExit(entry.main(["run", "book.txt", "--json", "--data-dir", sys.argv
     assert event_run.returncode == 3, (event_run.stdout, event_run.stderr)
     expected_event = (json.dumps(
         {"type": "started", "job_id": "job-عربي", "reused": False},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")) + NL).encode("utf-8")
     assert event_run.stderr == expected_event
 
 
@@ -270,7 +286,7 @@ sys.stdout.write("OK\n")
     result = subprocess.run([sys.executable, "-c", script], cwd=str(ROOT),
                             env=env, capture_output=True, check=False)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert result.stdout.decode("gbk") == "OK\n"
+    assert result.stdout.decode("gbk") == f"OK{NL}"
 
     calls: list[bool] = []
     monkeypatch.setattr(entry, "_configure_cli_streams", lambda: calls.append(True))
@@ -288,3 +304,107 @@ def test_desktop_entry_does_not_configure_cli_streams(monkeypatch):
     monkeypatch.setattr(qt_app, "_main", lambda argv=None: 0)
     assert qt_app.main([]) == 0
     assert calls == []
+
+
+def test_gbk_wait_and_doctor_outputs_are_ascii_or_escaped(tmp_path):
+    data_dir = tmp_path / "data"
+    _seed_arabic_job(data_dir, ARABIC_JOB)
+    _write_arabic_connection_config(data_dir)
+    wait_json = _run_cli_bytes(
+        ["wait", ARABIC_JOB, "--json", "--data-dir", str(data_dir)],
+        data_dir, encoding="gbk")
+    assert wait_json.returncode == 0, (wait_json.stdout, wait_json.stderr)
+    assert all(byte < 128 for byte in wait_json.stdout), wait_json.stdout
+    payload = json.loads(wait_json.stdout.decode("ascii"))
+    assert payload["job_id"] == ARABIC_JOB
+    assert payload["summary"]["filename"] == ARABIC_NAME
+    assert payload["reached"] == "done"
+
+    wait_text = _run_cli_bytes(
+        ["wait", ARABIC_JOB, "--data-dir", str(data_dir)], data_dir, encoding="gbk")
+    assert wait_text.returncode == 0, (wait_text.stdout, wait_text.stderr)
+    assert b"Traceback" not in wait_text.stderr
+    decoded_wait = wait_text.stdout.decode("gbk")
+    assert f"任务：{ARABIC_JOB}" not in decoded_wait
+    assert "\\u" in decoded_wait
+    assert "任务：" in decoded_wait
+
+    doctor_json = _run_cli_bytes(
+        ["doctor", "--json", "--data-dir", str(data_dir)], data_dir, encoding="gbk")
+    assert doctor_json.returncode == 0, (doctor_json.stdout, doctor_json.stderr)
+    assert all(byte < 128 for byte in doctor_json.stdout), doctor_json.stdout
+    doctor_payload = json.loads(doctor_json.stdout.decode("ascii"))
+    assert doctor_payload["checks"]["connections"]["default"]["label"] == ARABIC_CONNECTION
+    assert SYNTHETIC_DOCTOR_KEY not in (doctor_json.stdout + doctor_json.stderr).decode("ascii")
+
+    doctor_text = _run_cli_bytes(
+        ["doctor", "--data-dir", str(data_dir)], data_dir, encoding="gbk")
+    assert doctor_text.returncode == 0, (doctor_text.stdout, doctor_text.stderr)
+    assert b"Traceback" not in doctor_text.stderr
+    decoded_doctor = doctor_text.stdout.decode("gbk")
+    assert ARABIC_CONNECTION not in decoded_doctor
+    assert "\\u" in decoded_doctor and "数据目录" in decoded_doctor
+    assert SYNTHETIC_DOCTOR_KEY not in decoded_doctor
+
+    missing = _run_cli_bytes(
+        ["wait", "absent", "--json", "--data-dir", str(data_dir)],
+        data_dir, encoding="gbk")
+    assert missing.returncode == 2
+    assert all(byte < 128 for byte in missing.stdout)
+    assert json.loads(missing.stdout.decode("ascii"))["error"]["code"] == "job_not_found"
+    missing_text = _run_cli_bytes(
+        ["wait", "absent", "--data-dir", str(data_dir)], data_dir, encoding="gbk")
+    assert missing_text.returncode == 2
+    assert "job_not_found" in missing_text.stderr.decode("gbk")
+    bad_dir = _run_cli_bytes(
+        ["doctor", "--json", "--data-dir", str(tmp_path / "不存在")],
+        data_dir, encoding="gbk")
+    assert bad_dir.returncode == 2
+    assert all(byte < 128 for byte in bad_dir.stdout)
+    assert json.loads(bad_dir.stdout.decode("ascii"))["error"]["code"] == "data_dir_unusable"
+
+
+def test_utf8_wait_and_doctor_outputs_stay_byte_identical(tmp_path):
+    data_dir = tmp_path / "data"
+    _seed_arabic_job(data_dir, ARABIC_JOB)
+    _write_arabic_connection_config(data_dir)
+    wait_json = _run_cli_bytes(
+        ["wait", ARABIC_JOB, "--json", "--data-dir", str(data_dir)],
+        data_dir, encoding="utf-8")
+    assert wait_json.returncode == 0, (wait_json.stdout, wait_json.stderr)
+    payload = json.loads(wait_json.stdout.decode("utf-8"))
+    expected_json = (json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                separators=(",", ":")) + NL).encode("utf-8")
+    assert wait_json.stdout == expected_json
+    assert ARABIC_JOB.encode("utf-8") in wait_json.stdout
+    assert b"\\u" not in wait_json.stdout
+
+    wait_text = _run_cli_bytes(
+        ["wait", ARABIC_JOB, "--data-dir", str(data_dir)], data_dir, encoding="utf-8")
+    assert wait_text.returncode == 0, (wait_text.stdout, wait_text.stderr)
+    expected_text = (
+        entry._render_status(payload) + "\n").replace("\n", NL).encode("utf-8")
+    assert wait_text.stdout == expected_text
+    assert ARABIC_JOB.encode("utf-8") in wait_text.stdout
+    assert b"\\u" not in wait_text.stdout
+
+    doctor_json = _run_cli_bytes(
+        ["doctor", "--json", "--data-dir", str(data_dir)], data_dir, encoding="utf-8")
+    assert doctor_json.returncode == 0, (doctor_json.stdout, doctor_json.stderr)
+    doctor_payload = json.loads(doctor_json.stdout.decode("utf-8"))
+    expected_doctor_json = (json.dumps(
+        doctor_payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")) + NL).encode("utf-8")
+    assert doctor_json.stdout == expected_doctor_json
+    assert ARABIC_CONNECTION.encode("utf-8") in doctor_json.stdout
+    assert b"\\u" not in doctor_json.stdout
+    assert SYNTHETIC_DOCTOR_KEY not in doctor_json.stdout.decode("utf-8")
+
+    doctor_text = _run_cli_bytes(
+        ["doctor", "--data-dir", str(data_dir)], data_dir, encoding="utf-8")
+    assert doctor_text.returncode == 0, (doctor_text.stdout, doctor_text.stderr)
+    expected_doctor_text = (
+        entry._render_doctor(doctor_payload) + "\n").replace("\n", NL).encode("utf-8")
+    assert doctor_text.stdout == expected_doctor_text
+    assert ARABIC_CONNECTION.encode("utf-8") in doctor_text.stdout
+    assert b"\\u" not in doctor_text.stdout
