@@ -144,6 +144,9 @@ def start(window: Any, runner: Any, *, notice=None) -> None:
 
 
 def _present_launch_notice(window: Any, notice) -> None:
+    from folith import privacy_mode
+    if privacy_mode.privacy_mode_blocks("update_check"):
+        return
     _show(window, notice)
     controller = getattr(window, "updates", None)
     if controller is None:
@@ -230,6 +233,7 @@ def start_update(window: Any, *, notice=None):
                 raw_notes,
                 date=getattr(notice, "date", ""),
                 auto_download=True,
+                explicit_download=True,
             )
             return None
     return open_dialog(window, notice=notice)

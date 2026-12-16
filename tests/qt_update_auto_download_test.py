@@ -214,3 +214,185 @@ def test_launch_check_triggers_auto_download_and_syncs_pill_only_when_enabled(
         assert restarted == []
     finally:
         home_on.close()
+
+
+class _DeferredRunner:
+    """Queue submitted jobs without running them until the test asks."""
+
+    def __init__(self) -> None:
+        self.jobs = []
+
+    def submit(self, fn, *args, on_done=None, on_error=None, on_progress=None, **kwargs):
+        kwargs.pop("label", None)
+        if on_progress:
+            kwargs["on_progress"] = on_progress
+        self.jobs.append((fn, args, kwargs, on_done, on_error))
+
+    def run(self, index: int = 0) -> None:
+        fn, args, kwargs, on_done, on_error = self.jobs[index]
+        try:
+            value = fn(*args, **kwargs)
+        except Exception as exc:
+            if on_error:
+                on_error(str(exc), "")
+        else:
+            if on_done:
+                on_done(value)
+
+
+def _write_newer_cache(data_dir: Path) -> None:
+    notice = update_notice.UpdateNotice(data_dir / "updates")
+    notice.remember({
+        "state": "newer",
+        "latest": "0.9.0",
+        "url": "https://github.com/xueyang-dev/Folith/releases/tag/v0.9.0",
+        "notes": "## Highlights\n- Fast updates",
+        "date": "2026-12-16",
+    })
+
+
+def test_queued_launch_auto_download_rechecks_preference_before_download(
+        app, tmp_path, isolated_preferences, monkeypatch):
+    preferences.set_update_auto_download(True)
+    monkeypatch.setattr(update_check, "disabled", lambda: False)
+    monkeypatch.setattr(update_check, "environment_disabled", lambda: False)
+    monkeypatch.setattr(support, "about_view", lambda: {"version": "0.8.7"})
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    monkeypatch.setattr(updates, "fetch_manifest", lambda _: {"size": 2048})
+    downloaded: list[dict] = []
+    monkeypatch.setattr(
+        updates, "download",
+        lambda manifest, *a, **k: (downloaded.append(manifest) or {"path": "verified.exe"}))
+    data_dir = tmp_path / "data"
+    _write_newer_cache(data_dir)
+    runner = _DeferredRunner()
+    home = HomeView()
+    controller = UpdateController(runner, cache_dir=tmp_path / "cache")
+    window = SimpleNamespace(
+        home=home, updates=controller, paths=SimpleNamespace(data_dir=data_dir))
+    try:
+        update_check.attach(window, runner)
+        assert len(runner.jobs) == 1 and controller.manifest is None
+        preferences.set_update_auto_download(False)  # switched off while manifest is queued
+        runner.run(0)
+        assert controller.manifest == {"size": 2048}
+        assert controller.state == "newer"
+        assert downloaded == []
+        assert len(runner.jobs) == 1, "no download job may be queued after opt-out"
+    finally:
+        home.close()
+
+
+def test_seed_with_existing_manifest_respects_current_preference(
+        app, tmp_path, isolated_preferences, monkeypatch):
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path)
+    controller.latest = "0.9.0"
+    controller.state = "newer"
+    controller.manifest = {"size": 2048}
+    downloaded: list[bool] = []
+    controller.download = lambda: downloaded.append(True)
+    preferences.set_update_auto_download(True)
+    preferences.set_update_auto_download(False)
+    controller.seed_from_notice(
+        "0.9.0", "https://example.invalid/r", "notes", auto_download=True)
+    assert downloaded == []
+    assert controller.state == "newer"
+    # An explicit one-click action still downloads even with the preference off.
+    controller.seed_from_notice(
+        "0.9.0", "https://example.invalid/r", "notes",
+        auto_download=True, explicit_download=True)
+    assert downloaded == [True]
+
+
+def test_repeated_launch_notice_and_action_queue_single_manifest_fetch(
+        app, tmp_path, isolated_preferences, monkeypatch):
+    i18n.set_language("zh-CN")
+    preferences.set_update_auto_download(True)
+    monkeypatch.setattr(update_check, "disabled", lambda: False)
+    monkeypatch.setattr(update_check, "environment_disabled", lambda: False)
+    monkeypatch.setattr(support, "about_view", lambda: {"version": "0.8.7"})
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        updates, "fetch_manifest",
+        lambda version: (fetched.append(version) or {"size": 2048}))
+    downloaded = []
+    monkeypatch.setattr(
+        updates, "download",
+        lambda manifest, *a, **k: (downloaded.append(manifest) or {"path": "verified.exe"}))
+    data_dir = tmp_path / "data"
+    _write_newer_cache(data_dir)
+    runner = _DeferredRunner()
+    home = HomeView()
+    controller = UpdateController(runner, cache_dir=tmp_path / "cache")
+    window = SimpleNamespace(
+        home=home, updates=controller, paths=SimpleNamespace(data_dir=data_dir))
+    try:
+        update_check.start(window, runner)
+        update_check.start(window, runner)
+        notice = update_notice.UpdateNotice(data_dir / "updates")
+        assert notice.cached("0.8.7") is True
+        update_check._show(window, notice)
+        home.update_pill.action_button.click()
+        home.update_pill.action_button.click()
+        assert len(runner.jobs) == 1, "repeated notice/action must not queue duplicate fetches"
+        assert fetched == []
+    finally:
+        home.close()
+
+    direct_runner = _DeferredRunner()
+    direct = UpdateController(direct_runner, cache_dir=tmp_path / "direct-cache")
+    direct.seed_from_notice("0.9.0", "https://example.invalid/r", "notes", auto_download=True)
+    direct.seed_from_notice("0.9.0", "https://example.invalid/r", "notes", auto_download=True)
+    assert len(direct_runner.jobs) == 1
+
+
+def test_seed_from_notice_respects_privacy_mode_without_fetching(
+        app, tmp_path, isolated_preferences, monkeypatch):
+    monkeypatch.setattr(
+        "folith.privacy_mode.privacy_mode_blocks",
+        lambda *_a, **_k: "隐私模式已拦截检查更新。")
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    fetched: list[str] = []
+    downloaded: list[dict] = []
+    monkeypatch.setattr(
+        updates, "fetch_manifest",
+        lambda version: (fetched.append(version) or {"size": 1024}))
+    monkeypatch.setattr(
+        updates, "download",
+        lambda manifest, *a, **k: (downloaded.append(manifest) or {"path": "verified.exe"}))
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path)
+    controller.seed_from_notice(
+        "0.9.0", "https://example.invalid/r", "notes", auto_download=True)
+    assert fetched == [] and downloaded == []
+    assert controller.state == "failed"
+    assert "隐私" in controller.message
+
+
+def test_present_launch_notice_rechecks_privacy_before_showing_or_fetching(
+        app, tmp_path, isolated_preferences, monkeypatch):
+    preferences.set_update_auto_download(True)
+    monkeypatch.setattr(
+        "folith.privacy_mode.privacy_mode_blocks",
+        lambda *_a, **_k: "隐私模式已拦截检查更新。")
+    monkeypatch.setattr(updates, "windows_available", lambda: True)
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        updates, "fetch_manifest",
+        lambda version: (fetched.append(version) or {"size": 1024}))
+    data_dir = tmp_path / "data"
+    _write_newer_cache(data_dir)
+    notice = update_notice.UpdateNotice(data_dir / "updates")
+    assert notice.cached("0.8.7") is True
+    home = HomeView()
+    controller = UpdateController(_SyncRunner(), cache_dir=tmp_path / "cache")
+    window = SimpleNamespace(
+        home=home, updates=controller, paths=SimpleNamespace(data_dir=data_dir))
+    try:
+        update_check._present_launch_notice(window, notice)
+        assert home.update_pill.isHidden()
+        assert fetched == []
+        assert controller.state == "idle"
+    finally:
+        home.close()
