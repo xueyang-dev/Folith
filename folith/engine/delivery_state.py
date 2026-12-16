@@ -735,7 +735,7 @@ def _delivery_timing(job_id, state, operation):
     owns_run = run is None or run.finished_at is not None
     if owns_run:
         try:
-            run = trace.start_run(job_id, filename=state.get("filename", ""), output_dir=_c.job_dir(job_id))
+            run = trace.start_run_for_state(job_id, state, output_dir=_c.job_dir(job_id))
         except OSError:
             # Export can still succeed in memory when its diagnostic storage fails.
             run = None

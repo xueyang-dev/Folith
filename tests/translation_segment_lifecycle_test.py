@@ -64,7 +64,8 @@ def test_pdf_rescan_invalidates_old_structure_undo_and_exclusions(
     sources = ["Alpha source.", "Beta source.", "Gamma source."]
     for index, text in enumerate(sources):
         page.insert_text((72, 100 + index * 60), text)
-    core.save_source(job_id, document.tobytes())
+    pdf_bytes = document.tobytes()
+    core.save_source(job_id, pdf_bytes)
     document.close()
     state = _state()
     state["paras"] = sources
@@ -85,6 +86,14 @@ def test_pdf_rescan_invalidates_old_structure_undo_and_exclusions(
     rescanned = core.rescan_pdf_source(
         job_id, provider="DeepSeek", api_key="offline-key", model="offline-model",
         ocr_mode="off", segmentation_mode="paragraph")
+    run_summaries = sorted(
+        (core.job_dir(job_id) / ".performance" / "runs").glob("*/summary.json"),
+        key=lambda path: path.stat().st_mtime)
+    assert run_summaries, "rescan must write a performance run"
+    dataset = json.loads(run_summaries[-1].read_text(encoding="utf-8"))["dataset"]
+    assert dataset["file_size_bytes"] == len(pdf_bytes)
+    assert dataset["segment_count"] == len(sources)
+    assert dataset["source_chars"] > 0
     assert rescanned["paras"] == sources
     assert rescanned["pairs"] == []
     assert rescanned["segment_structure_history"] == []
