@@ -570,6 +570,8 @@ class AboutPage(QWidget):
 
     def check_update(self) -> None:
         self.updater.check()
+        from . import update_dialog
+        self.update_dialog = update_dialog.open_for(self, self.updater)
 
     def _update_action(self):
         if self.updater.state == "ready":

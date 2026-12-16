@@ -91,3 +91,21 @@ def set_update_check_on_launch(enabled: bool) -> None:
     store = settings()
     store.setValue(UPDATE_CHECK_KEY, bool(enabled))
     store.sync()
+
+#: Client preference: download a newer release automatically once found
+#: (#518 Scope 6).  Off by default; installation/restart always needs the user.
+AUTO_DOWNLOAD_KEY = "update/auto_download"
+
+
+def auto_download_updates() -> bool:
+    """Whether a detected update is downloaded automatically (default: no)."""
+    raw = settings().value(AUTO_DOWNLOAD_KEY, False)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def set_auto_download_updates(enabled: bool) -> None:
+    store = settings()
+    store.setValue(AUTO_DOWNLOAD_KEY, bool(enabled))
+    store.sync()

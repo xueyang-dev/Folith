@@ -28,12 +28,57 @@ class UpdateController(QObject):
         self.url = ""
         self.received = self.total = 0
         self.package = None
+        self.manifest = None
+        self._manifest_pending = False
         self._cancel = threading.Event()
         self.native = None
 
     def _set(self, state, message, detail=""):
         self.state, self.message, self.detail = state, message, detail
         self.changed.emit()
+
+    def adopt(self, latest, url="", notes="", date=""):
+        """Adopt a cached launch-check result without another network request."""
+        latest = str(latest or "").strip()
+        if not latest:
+            return
+        if latest != self.latest:
+            self.latest = latest
+            self.manifest = None
+            self.package = None
+            self.received = self.total = 0
+            if self.state not in {"checking", "downloading", "cancelling", "ready"}:
+                self.state = "newer"
+        if url:
+            self.url = str(url)
+        if notes:
+            self.notes = str(notes)
+        if date:
+            self.date = str(date)
+        if self.state == "newer":
+            self.message = i18n.tr('有新版本 {v0}。', v0=self.latest)
+        self.changed.emit()
+
+    def ensure_manifest(self):
+        """Fetch the signed Windows manifest on demand for the one-click flow."""
+        if (self.manifest is not None or self._manifest_pending
+                or self.state != "newer" or not self.latest
+                or not updates.windows_available()):
+            return
+        self._manifest_pending = True
+
+        def done(manifest):
+            self._manifest_pending = False
+            self.manifest = manifest
+            self.changed.emit()
+
+        def failed(message, detail):
+            self._manifest_pending = False
+            self.detail = str(message or "")
+            self.changed.emit()
+
+        self.runner.submit(updates.fetch_manifest, self.latest,
+                           on_done=done, on_error=failed, label="update-manifest")
 
     def check(self):
         if self.state in {"checking", "downloading", "cancelling"}:
@@ -76,6 +121,10 @@ class UpdateController(QObject):
             if state == "newer" and self.manifest is None:
                 message += " " + i18n.tr('此版本尚未配置应用内更新。')
             self._set(state, message, result.get("message", ""))
+            if state == "newer" and self.manifest:
+                from . import preferences
+                if preferences.auto_download_updates():
+                    self.download()
 
         self.runner.submit(work, on_done=done, on_error=self._failed, label="check-update")
 

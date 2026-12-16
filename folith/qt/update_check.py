@@ -147,6 +147,11 @@ def _show(window: Any, notice) -> None:
     home = getattr(window, "home", None)
     if home is None:  # window torn down before the callback arrived
         return
+    controller = getattr(window, "updates", None)
+    adopt = getattr(controller, "adopt", None)
+    if callable(adopt):
+        adopt(notice.latest, notice.url, getattr(notice, "body", notice.notes),
+              getattr(notice, "date", ""))
     update_pill.show(home, notice.latest, notice.url, notice.notes,
                      date=getattr(notice, "date", ""),
                      on_dismiss=lambda version: _dismiss(notice, version))
@@ -169,7 +174,18 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
     seen = notice or _notice(window)
 
     def changed() -> None:
-        if str(getattr(controller, "state", "")) != "newer":
+        state = str(getattr(controller, "state", "") or "")
+        home = getattr(window, "home", None)
+        if state in {"downloading", "cancelling", "ready"}:
+            if home is not None:
+                update_pill.show_progress(
+                    home, getattr(controller, "latest", ""), state,
+                    int(getattr(controller, "received", 0) or 0),
+                    int(getattr(controller, "total", 0) or 0))
+            return
+        if state != "newer":
+            if home is not None and state in {"idle", "cancelled", "download-failed"}:
+                update_pill.show_progress(home, getattr(controller, "latest", ""), "reset")
             return
         latest = str(getattr(controller, "latest", "") or "")
         if not latest:
@@ -180,7 +196,8 @@ def sync_controller(window: Any, controller: Any, *, notice=None) -> None:
                        "date": str(getattr(controller, "date", "") or "")})
         seen.latest = latest
         seen.url = str(getattr(controller, "url", "") or "")
-        seen.notes = update_notes.highlights(getattr(controller, "notes", "") or "")
+        seen.body = str(getattr(controller, "notes", "") or "")
+        seen.notes = update_notes.highlights(seen.body)
         seen.date = str(getattr(controller, "date", "") or "")
         if seen.dismisses(latest):
             return  # 「稍后」 also covers a manual check of the same version

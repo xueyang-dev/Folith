@@ -130,9 +130,49 @@ def hide(view) -> None:
         popover.close()
 
 
+def show_progress(view, version: str, state: str, received: int = 0,
+                  total: int = 0) -> None:
+    """Reflect an active download/ready state on the sidebar indicator."""
+    pill = getattr(view, "update_pill", None)
+    if pill is None or pill.isHidden():
+        return
+    version = str(version or (view._update_state or {}).get("version") or "")
+    base = i18n.tr("可更新 {v0}", v0=version)
+    if state == "downloading":
+        percent = max(0, min(100, round(int(received or 0) * 100 / int(total))))
+        text = f"{base} · {percent}%" if total else base
+    elif state == "cancelling":
+        text = f"{base} · …"
+    elif state == "ready":
+        text = f"{base} · ✓"
+    elif state == "reset":
+        text = i18n.tr("发现新版本 {v0}", v0=version)
+    else:
+        text = base
+    pill.setText(text)
+    pill.setToolTip(text)
+
+
 def toggle(view) -> None:
     pill = getattr(view, "update_pill", None)
     if pill is None or pill.isHidden():
+        return
+    try:
+        owner = view.window()
+    except Exception:  # noqa: BLE001 - detached test view
+        owner = None
+    controller = getattr(owner, "updates", None)
+    if controller is not None:
+        from . import update_dialog
+        state = getattr(view, "_update_state", {}) or {}
+
+        def _later(version: str) -> None:
+            callback = getattr(view, "_update_on_dismiss", None)
+            hide(view)
+            if callback is not None:
+                callback(version)
+
+        update_dialog.open_for(owner, controller, view_state=state, on_later=_later)
         return
     popover = _ensure_popover(view)
     if popover.isVisible():

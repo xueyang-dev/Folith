@@ -118,3 +118,88 @@ def highlights(body: str, *, max_chars: int = MAX_HIGHLIGHTS) -> str:
     """
     section = highlight_section(body)
     return sanitize(section or body, max_chars=max_chars)
+
+
+# ---------------------------------------------------------------------------
+# Rich release notes card (#518 updated UI design)
+# ---------------------------------------------------------------------------
+
+MAX_RICH_CHARS = 4000
+_SAFE_LINK = re.compile(r"^https?://|^mailto:", re.IGNORECASE)
+
+
+def _inline_markdown(text: str) -> str:
+    escaped = html.escape(text, quote=True)
+    # Links are converted before emphasis/code so URLs keep their shape; only
+    # web/mail links survive, everything else becomes plain text.
+    def link(match: re.Match[str]) -> str:
+        label, url = match.group("text"), match.group("url")
+        if not _SAFE_LINK.match(html.unescape(url)):
+            return label
+        return f'<a href="{url}">{label}</a>'
+    escaped = re.sub(
+        r"\[(?P<text>[^\]]+)\]\((?P<url>[^)\s]+)[^)]*\)", link, escaped)
+    escaped = re.sub(
+        r"&lt;((?:https?|mailto):[^&\s]+)&gt;",
+        lambda m: (f'<a href="{m.group(1)}">{m.group(1)}</a>'
+                   if _SAFE_LINK.match(html.unescape(m.group(1))) else m.group(0)),
+        escaped, flags=re.IGNORECASE)
+    escaped = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", escaped)
+    return escaped
+
+
+def markdown_html(body: str, *, max_chars: int = MAX_RICH_CHARS) -> str:
+    """Render release highlights as small, sanitized HTML for QTextBrowser."""
+    raw = str(body or "")
+    raw = raw[:20_000]
+    raw = _SCRIPT.sub("", raw)
+    raw = _COMMENT.sub("", raw)
+    raw = _IMAGE.sub(lambda m: m.group("alt").strip(), raw)
+    raw = _TAG.sub("", raw)
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if len(raw) > max_chars:
+        raw = raw[:max_chars].rstrip() + "…"
+    blocks: list[str] = []
+    bullets: list[str] = []
+    para: list[str] = []
+
+    def flush_para() -> None:
+        if para:
+            blocks.append("<p>" + "<br>".join(_inline_markdown(line)
+                                                for line in para) + "</p>")
+            para.clear()
+
+    def flush_bullets() -> None:
+        if bullets:
+            blocks.append("<ul>" + "".join(
+                f"<li>{_inline_markdown(item)}</li>" for item in bullets) + "</ul>")
+            bullets.clear()
+
+    for line in raw.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            flush_para()
+            flush_bullets()
+            continue
+        heading = _HEADING.match(stripped)
+        if heading:
+            flush_para()
+            flush_bullets()
+            level = min(6, max(1, len(heading.group("level"))))
+            blocks.append(f"<h{level}>{_inline_markdown(heading.group('title'))}</h{level}>")
+            continue
+        if stripped.startswith("```"):
+            flush_para()
+            flush_bullets()
+            continue
+        if re.match(r"^[-*+]\s+", stripped):
+            flush_para()
+            bullets.append(re.sub(r"^[-*+]\s+", "", stripped))
+            continue
+        flush_bullets()
+        para.append(stripped)
+    flush_para()
+    flush_bullets()
+    return "".join(blocks)
