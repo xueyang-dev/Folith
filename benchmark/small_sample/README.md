@@ -4,6 +4,12 @@
 它读取 `sample.json` 里的合成原文与回放译文，拼成任务状态的形状，交给
 `eval/metrics` 里已有的指标函数（术语一致性 / QA 密度 / 流程），输出稳定 JSON。
 
+## 在 PR 中查看报告
+
+每个 PR 都会在 PR Fast Checks 的文档测试或 Linux 测试中运行一次小样。
+打开 `Offline Bench (20 segments)` 步骤即可查看完整 JSON。样本校验或执行失败会使
+检查失败。指标值仅供查看，不设质量阈值。
+
 ## 用法
 
 ```bash
