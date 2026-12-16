@@ -562,6 +562,7 @@ def recover_role_events(job_id: str, *,
     consumed: set = set()
     if snapshot_event is not None:
         merged = snapshot_event
+        matching: List[Tuple[Optional[RoleEvent], Optional[str], Optional[str]]] = []
         for index, raw in enumerate(runtime_events or ()):
             if not isinstance(raw, Mapping):
                 continue
@@ -585,6 +586,13 @@ def recover_role_events(job_id: str, *,
             else:
                 timestamp = converted.timestamp
                 reason = converted.reason
+            matching.append((converted, timestamp, reason))
+        if matching:
+            # Merge only the latest matching transition into the current
+            # snapshot; older transitions (pause -> continue -> pause, ...)
+            # are history and must stay as their own events.
+            converted, timestamp, reason = matching[-1]
+            if converted is not None:
                 consumed.add(converted.event_id)
                 merged = replace(
                     merged,

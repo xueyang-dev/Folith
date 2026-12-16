@@ -573,3 +573,70 @@ def test_activity_panel_role_rows_are_localized(tmp_path, qapp, language):
     finally:
         i18n.set_language("zh-CN")
         i18n._catalog.cache_clear()
+
+
+def test_continue_history_survives_when_current_snapshot_is_running(tmp_path):
+    records = [
+        ("job_paused", "2026-12-16T08:00:01+00:00"),
+        ("job_continued", "2026-12-16T08:00:02+00:00"),
+        ("continue_requested", "2026-12-16T08:00:03+00:00"),
+    ]
+    _materialize(
+        tmp_path, job_id="job-continue-history",
+        state={},
+        runtime_state={
+            "status": "running", "operation_id": "translation_generation",
+            "phase": "translation_generation", "attempt": 1,
+            "updated_at": "2026-12-16T08:00:03+00:00",
+        },
+        runtime_events=[{
+            "event": name, "timestamp": stamp,
+            "stage": "translation", "operation": "translation_generation",
+            "message": name, "visibility": "user", "category": "lifecycle",
+        } for name, stamp in records],
+    )
+    events = role_events.load_role_events(
+        "job-continue-history", output_dir=tmp_path)
+    paused = [event for event in events if event.status == "paused"]
+    running = [event for event in events if event.status == "running"]
+    assert {event.timestamp for event in paused} == {
+        "2026-12-16T08:00:01+00:00"}
+    assert {event.timestamp for event in running} == {
+        "2026-12-16T08:00:02+00:00", "2026-12-16T08:00:03+00:00"}
+    assert len(running) == 2
+
+
+def test_repeated_pause_history_survives_when_current_snapshot_is_paused(tmp_path):
+    records = [
+        ("job_paused", "2026-12-16T08:00:01+00:00"),
+        ("job_continued", "2026-12-16T08:00:02+00:00"),
+        ("job_paused_privacy_mode", "2026-12-16T08:00:03+00:00"),
+    ]
+    _materialize(
+        tmp_path, job_id="job-repeated-pause",
+        state={},
+        runtime_state={
+            "status": "paused", "operation_id": "translation_generation",
+            "phase": "paused", "attempt": 2,
+            "updated_at": "2026-12-16T08:00:03+00:00",
+            "error": {
+                "type": "PrivacyModeBlockedError", "message": "privacy blocked",
+                "stage": "translation", "operation": "translation_generation",
+            },
+        },
+        runtime_events=[{
+            "event": name, "timestamp": stamp,
+            "stage": "translation", "operation": "translation_generation",
+            "message": name, "visibility": "user", "category": "lifecycle",
+        } for name, stamp in records],
+    )
+    events = role_events.load_role_events(
+        "job-repeated-pause", output_dir=tmp_path)
+    paused = [event for event in events if event.status == "paused"]
+    running = [event for event in events if event.status == "running"]
+    assert {event.timestamp for event in paused} == {
+        "2026-12-16T08:00:01+00:00", "2026-12-16T08:00:03+00:00"}
+    assert len(paused) == 2
+    assert any(event.reason == "privacy blocked" for event in paused)
+    assert {event.timestamp for event in running} == {
+        "2026-12-16T08:00:02+00:00"}
