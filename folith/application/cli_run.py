@@ -224,12 +224,17 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
-          reused: bool) -> Dict[str, Any]:
+          reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     if on_started is not None:
         on_started(job_id, reused)
+    last_seen = None
     try:
         while True:
-            if (str(job_status_view(job_id, resolved).get("status") or "") in _TERMINAL
+            payload = job_status_view(job_id, resolved)
+            if on_progress is not None and payload != last_seen:
+                on_progress(payload)
+                last_seen = payload
+            if (str(payload.get("status") or "") in _TERMINAL
                     and not job_has_live_worker(job_id)):
                 break
             time.sleep(0.05)
@@ -268,7 +273,8 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, dry_run: bool = False,
-            on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+            on_started: Optional[Callable[[str, bool], None]] = None,
+            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     path, data = _read_source(source)
     conn = _resolve_connection(connection)
@@ -319,11 +325,12 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused)
+    return _wait(job_id, resolved, on_started, reused, on_progress=on_progress)
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
-               on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+               on_started: Optional[Callable[[str, bool], None]] = None,
+               on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     job_id = str(job_id or "").strip()
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
@@ -356,7 +363,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused=True)
+    return _wait(job_id, resolved, on_started, reused=True, on_progress=on_progress)
 
 
 def _filename(source_name: str, asset_name: str) -> str:

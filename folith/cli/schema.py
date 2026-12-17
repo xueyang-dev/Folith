@@ -10,6 +10,10 @@ from typing import Any, Dict, List
 
 SCHEMA_VERSION = 1
 
+EVENT_TYPES = (
+    "started", "stage", "progress", "waiting_human", "usage", "warning", "finished",
+)
+
 _STR = {"type": "string"}
 _STR_NULL = {"type": ["string", "null"]}
 _INT = {"type": "integer"}
@@ -185,6 +189,8 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
     {"name": "--data-dir", "type": "string", "required": False,
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+    {"name": "--events", "type": "string", "required": False,
+     "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
 ]
 
 _COMMON_RESULT_PROPS = {
