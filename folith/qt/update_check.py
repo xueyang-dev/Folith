@@ -128,7 +128,7 @@ def start(window: Any, runner: Any, *, notice=None) -> None:
     seen = notice or _notice(window)
     version = str(support.about_view().get("version") or "")
     if seen.cached(version):
-        _show(window, seen)
+        _present_launch_notice(window, seen)
         return
     if seen.fresh():
         return  # fresh "current"/"failed": nothing to show, no request
@@ -138,9 +138,33 @@ def start(window: Any, runner: Any, *, notice=None) -> None:
 
     def done(found: bool) -> None:
         if found:
-            _show(window, seen)
+            _present_launch_notice(window, seen)
 
     runner.submit(work, on_done=done, label="update-check")
+
+
+def _present_launch_notice(window: Any, notice) -> None:
+    from folith import privacy_mode
+    if privacy_mode.privacy_mode_blocks("update_check"):
+        return
+    _show(window, notice)
+    controller = getattr(window, "updates", None)
+    if controller is None:
+        return
+    from . import preferences
+    if not preferences.update_auto_download():
+        return
+    from folith.desktop import updates as desktop_updates
+    if not desktop_updates.windows_available():
+        return
+    raw_notes = getattr(notice, "raw_notes", "") or getattr(notice, "notes", "")
+    controller.seed_from_notice(
+        notice.latest,
+        getattr(notice, "url", ""),
+        raw_notes,
+        date=getattr(notice, "date", ""),
+        auto_download=True,
+    )
 
 
 def open_dialog(window: Any, *, notice=None, seed: bool = True):
@@ -209,6 +233,7 @@ def start_update(window: Any, *, notice=None):
                 raw_notes,
                 date=getattr(notice, "date", ""),
                 auto_download=True,
+                explicit_download=True,
                 on_manifest_error=lambda: open_dialog(window, notice=notice, seed=False),
             )
             return None
@@ -347,7 +372,7 @@ def attach(window: Any, runner: Any) -> None:
     (launch pill → Later → manual check of the same release resurrected it).
     """
     notice = _notice(window)
-    start(window, runner, notice=notice)
     controller = getattr(window, "updates", None)
     if controller is not None:
         sync_controller(window, controller, notice=notice)
+    start(window, runner, notice=notice)

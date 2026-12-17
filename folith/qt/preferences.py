@@ -91,3 +91,23 @@ def set_update_check_on_launch(enabled: bool) -> None:
     store = settings()
     store.setValue(UPDATE_CHECK_KEY, bool(enabled))
     store.sync()
+
+
+#: Client preference: automatically download a verified update package in the
+#: background once discovered (#518).  Disabled by default; installation and
+#: restart always stay user-confirmed.
+UPDATE_AUTO_DOWNLOAD_KEY = "update/auto_download"
+
+
+def update_auto_download() -> bool:
+    """Whether a discovered update downloads automatically in the background (default: no)."""
+    raw = settings().value(UPDATE_AUTO_DOWNLOAD_KEY, False)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def set_update_auto_download(enabled: bool) -> None:
+    store = settings()
+    store.setValue(UPDATE_AUTO_DOWNLOAD_KEY, bool(enabled))
+    store.sync()
