@@ -21,6 +21,12 @@ folith run "./book.txt" --target "中文" --connection "译者" --json
 
 记录返回的 `job_id`。若 `reused` 为真，沿用已有任务。分别捕获退出码、stdout 的 JSON 和 stderr 的进度信息。
 
+需要逐行读取结构化进度时，在命令末尾加 `--events jsonl`；事件按 JSON Lines 写到 stderr，`type` 固定为 `started` / `stage` / `progress` / `waiting_human` / `usage` / `warning` / `finished`，stdout 仍然只有最终 JSON 对象。事件不含密钥、原文正文或本机绝对路径。
+
+```sh
+folith run "./book.txt" --target "中文" --connection "译者" --json --events jsonl
+```
+
 ## 找回任务并继续
 
 用户要求中断时向前台进程发送一次 Ctrl-C，等待保存进度。退出码 4 表示中断。丢失 ID 时列出任务，按文件名、项目和目标语言核对，多个候选无法区分时询问用户。
