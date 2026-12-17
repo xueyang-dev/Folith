@@ -329,8 +329,9 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
     from folith import translation_evidence  # noqa: PLC0415
     from folith.engine import delivery_state  # noqa: PLC0415
 
-    state_dict = dict(state) if isinstance(state, Mapping) else {}
-    validation = delivery_state.validate_delivery_translation_state(state_dict)
+    raw_state = dict(state) if isinstance(state, Mapping) else {}
+    validation = delivery_state.validate_delivery_translation_state(raw_state)
+    state_dict = delivery_state.project_gate_reconciliation(raw_state, validation)
     try:
         snapshot = core.delivery_snapshot_status(job_id, state_dict)
     except Exception:  # noqa: BLE001 - a broken snapshot is reported as not current
