@@ -351,7 +351,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert names == ["jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "bench", "connections",
                      "wait", "doctor", "segments", "findings", "names",
-                     "validate"]
+                     "validate", "propose", "candidates"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -367,6 +367,14 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert [entry["name"] for entry in selected["commands"]] == ["usage"]
 
     wait_data = _build_wait_fixture(tmp_path)
+    changes_path = tmp_path / "changes-941.jsonl"
+    changes_path.write_text(json.dumps({
+        "segment_id": "seg-job-001-0000",
+        "base_hash": hashlib.sha256(b"Hello, world.").hexdigest(),
+        "target": "Hello, snapshot.",
+        "rationale": "snapshot proposal",
+        "author": "agent:snapshot",
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
     result_by_command = {
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -381,17 +389,34 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "findings": _run_cli(["findings", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "names": _run_cli(["names", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "validate": _run_cli(["validate", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "propose": _run_cli(
+            ["propose", "job-001", "--changes", str(changes_path),
+             "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "candidates": _run_cli(
+            ["candidates", "job-001", "--json", "--data-dir", str(data_dir)],
+            data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
     for command, result in result_by_command.items():
-        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        expected_code = 3 if command == "propose" else 0
+        assert result.returncode == expected_code, (command, result.stdout, result.stderr)
         payload = _json_stdout(result)
         assert payload["schema_version"] == 1
         assert payload["command"] == command
         _assert_matches_schema(payload, schemas[command], path=f"$.{command}")
         normalized = json.loads(json.dumps(payload, ensure_ascii=False))
         normalized["data_dir"] = "<DATA_DIR>" if normalized.get("data_dir") else None
+        if command == "propose":
+            if isinstance(normalized.get("validation"), dict):
+                normalized["validation"]["data_dir"] = "<DATA_DIR>"
+            for row in (normalized.get("created") or []) + (
+                    normalized.get("accepted") or []) + (
+                    normalized.get("would_create") or []):
+                row["generated_at"] = "<TIMESTAMP>"
+        if command == "candidates":
+            for row in normalized.get("candidates") or []:
+                row["generated_at"] = "<TIMESTAMP>"
         if command == "doctor":
             normalized["checks"]["data_dir"]["path"] = "<DATA_DIR>"
             # OCR availability depends on the host (installed Tesseract/Paddle);
