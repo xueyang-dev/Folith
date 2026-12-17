@@ -2733,6 +2733,8 @@ def call_llm(provider, api_key, model, system_prompt, user_prompt,
                 exc = stopped
         _llm_dur = time.perf_counter() - _llm_started
         _record_llm_thread_stats(_llm_dur, failed=True)
+        # CX-11 §1：模型异常只留结构化诊断（状态码/错误类/请求 ID），原始回包文本不落盘。
+        detail = provider_error_detail(exc, stage="model_request", known_secrets=(str(api_key or ""),))
         run = trace.get_active_run(runtime_job_id)
         if run:
             run.record_model_call(
@@ -2743,18 +2745,14 @@ def call_llm(provider, api_key, model, system_prompt, user_prompt,
             )
             run.record_error(
                 stage="model_request", operation=model,
-                # CX-11 §1：trace 摘要会落盘并随备份讨论，模型异常只留结构化
-                # 诊断（状态码/错误类/请求 ID），原始回包文本一律不进任何字段。
                 error_type=type(exc).__name__,
-                message=provider_error_detail(
-                    exc, stage="model_request",
-                    known_secrets=(str(api_key or ""),)),
+                message=detail,
             )
         if runtime_job_id:
             # 失败必须立即持久化：既让 UI 不再停在"等待模型"，也保证崩溃恢复
             # 看到的是真实结果而不是一个永远不会结束的在途请求。
             _runtime_telemetry_request_failed(
-                runtime_job_id,
+                runtime_job_id, error=detail,
                 purpose=_current_llm_purpose(),
                 operation_id=_current_llm_operation_id(),
             )
