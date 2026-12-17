@@ -421,6 +421,59 @@
                   },
                   "type": "array"
                 },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "page_scope": {
+                  "properties": {
+                    "note": {
+                      "type": "string"
+                    },
+                    "omitted_page_count": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "omitted_page_ranges": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "omitted_pages": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "page_range": {
+                      "type": "string"
+                    },
+                    "partial": {
+                      "type": "boolean"
+                    },
+                    "selected_page_count": {
+                      "type": "integer"
+                    },
+                    "source_total_pages": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "partial_page_range": {
+                  "type": "boolean"
+                },
                 "review_gate_ready": {
                   "type": "boolean"
                 },
@@ -456,11 +509,23 @@
                   ],
                   "type": "object"
                 },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "status_label": {
                   "type": "string"
                 },
                 "validation_status": {
                   "type": "string"
+                },
+                "warnings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 }
               },
               "required": [
@@ -502,8 +567,58 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "page_range": {
               "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
             },
             "progress": {
               "properties": {
@@ -606,6 +721,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "stage": {
               "type": "string"
@@ -920,6 +1041,59 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
+            },
             "progress": {
               "properties": {
                 "done": {
@@ -1021,6 +1195,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "stage": {
               "type": "string"
@@ -1663,6 +1843,12 @@
                 "model": {
                   "type": "string"
                 },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "online": {
                   "type": "boolean"
                 },
@@ -1671,6 +1857,50 @@
                     "string",
                     "null"
                   ]
+                },
+                "page_scope": {
+                  "properties": {
+                    "note": {
+                      "type": "string"
+                    },
+                    "omitted_page_count": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "omitted_page_ranges": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "omitted_pages": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "page_range": {
+                      "type": "string"
+                    },
+                    "partial": {
+                      "type": "boolean"
+                    },
+                    "selected_page_count": {
+                      "type": "integer"
+                    },
+                    "source_total_pages": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "partial_page_range": {
+                  "type": "boolean"
                 },
                 "preset": {
                   "type": "string"
@@ -1698,6 +1928,12 @@
                 },
                 "source": {
                   "type": "string"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "target_lang": {
                   "type": "string"
@@ -1992,6 +2228,12 @@
                 "model": {
                   "type": "string"
                 },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "online": {
                   "type": "boolean"
                 },
@@ -2000,6 +2242,50 @@
                     "string",
                     "null"
                   ]
+                },
+                "page_scope": {
+                  "properties": {
+                    "note": {
+                      "type": "string"
+                    },
+                    "omitted_page_count": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "omitted_page_ranges": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "omitted_pages": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "page_range": {
+                      "type": "string"
+                    },
+                    "partial": {
+                      "type": "boolean"
+                    },
+                    "selected_page_count": {
+                      "type": "integer"
+                    },
+                    "source_total_pages": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "partial_page_range": {
+                  "type": "boolean"
                 },
                 "preset": {
                   "type": "string"
@@ -2027,6 +2313,12 @@
                 },
                 "source": {
                   "type": "string"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "target_lang": {
                   "type": "string"
@@ -2327,8 +2619,61 @@
             "job_id": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "output_dir": {
               "type": "string"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
             },
             "schema_version": {
               "const": 1,
@@ -2342,6 +2687,12 @@
             },
             "source": {
               "type": "string"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2643,6 +2994,59 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
+            },
             "progress": {
               "properties": {
                 "done": {
@@ -2751,6 +3155,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "stage": {
               "type": "string"
@@ -4088,6 +4498,59 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
+            },
             "review_gate_ready": {
               "type": "boolean"
             },
@@ -4105,6 +4568,12 @@
             },
             "schema_version": {
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "status": {
               "type": "string"

@@ -142,6 +142,20 @@ BLOCKER_SCHEMA = {
     },
 }
 
+PAGE_SCOPE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "selected_page_count": _INT,
+        "omitted_page_count": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "omitted_pages": {"type": "array", "items": _INT},
+        "partial": _BOOL,
+        "note": _STR,
+    },
+}
+
 DELIVERY_SCHEMA = {
     "type": "object",
     "required": [
@@ -159,6 +173,12 @@ DELIVERY_SCHEMA = {
         "review_gate_required": _BOOL,
         "review_gate_ready": _BOOL,
         "issues": {"type": "array", "items": _STR},
+        "warnings": {"type": "array", "items": _STR},
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
         "snapshot": {
             "type": "object",
             "required": ["latest_version", "current", "diverged", "integrity"],
@@ -252,6 +272,11 @@ STATUS_RESULT_SCHEMA = {
         "usage": USAGE_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -284,6 +309,10 @@ SHOW_RESULT_SCHEMA = {
         "usage": USAGE_SCHEMA,
         "error": _STR,
         "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -344,6 +373,10 @@ _PLAN_SCHEMA = {
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
         "effective_config": {"type": "object"}, "page_range": _STR_NULL,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -373,6 +406,11 @@ EXPORT_RESULT_SCHEMA = {
             "name", "path", "size", "sha256"],
             "properties": {"name": _STR, "path": _STR, "size": _INT, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -731,6 +769,11 @@ VALIDATE_RESULT_SCHEMA = {
         "review_gate_ready": _BOOL,
         "delivery": {"type": "object"},
         "next_action": _STR,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 

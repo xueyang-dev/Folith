@@ -21,6 +21,7 @@ from defusedxml.ElementTree import fromstring as safe_xml_fromstring
 
 from . import delivery as _delivery
 from . import model_roles
+from .page_scope import page_scope_for_state
 from . import review_queues
 from . import models
 from . import translation_target
@@ -426,6 +427,25 @@ def build_delivery_manifest(
     original = _original_layout_manifest(original_layout, skipped_assets)
     if original is not None:
         manifest["original_layout"] = original
+    scope = page_scope_for_state(state)
+    if scope:
+        manifest["page_range"] = scope["page_range"]
+        manifest["source_total_pages"] = scope["source_total_pages"]
+        manifest["omitted_page_ranges"] = list(scope["omitted_page_ranges"])
+        manifest["partial_page_range"] = bool(scope.get("partial"))
+        manifest["page_scope"] = dict(scope)
+        if scope.get("partial"):
+            if manifest.get("extraction_status") in (None, "", "complete"):
+                manifest["extraction_status"] = "partial"
+            manifest["known_omissions"] = list(manifest.get("known_omissions") or []) + [{
+                "kind": "page_range",
+                "label": "页码范围外的页面",
+                "count": int(scope.get("omitted_page_count") or 0),
+                "detail": str(scope.get("note") or ""),
+                "sample": "",
+                "pages": list(scope.get("omitted_pages") or []),
+                "ranges": list(scope.get("omitted_page_ranges") or []),
+            }]
     return manifest
 
 

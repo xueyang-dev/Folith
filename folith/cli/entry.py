@@ -44,10 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
         description=f"Folith CLI（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
+        allow_abbrev=False,
     )
     subparsers = parser.add_subparsers(dest="command")
     for name, meta in COMMANDS.items():
-        child = subparsers.add_parser(name, help=meta["summary"])
+        child = subparsers.add_parser(name, help=meta["summary"],
+                                      allow_abbrev=False)
         child.add_argument("--json", action="store_true",
                            help="stdout 输出单个 JSON 对象；日志走 stderr")
         child.add_argument("--data-dir", default=None,
@@ -499,6 +501,19 @@ def _render_jobs(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_scope_line(result: Dict[str, Any]) -> str:
+    scope = result.get("page_scope") or {}
+    page_range = str(scope.get("page_range") or result.get("page_range") or "")
+    if not page_range:
+        return ""
+    note = str(scope.get("note") or "")
+    partial = bool(scope.get("partial") or result.get("partial_page_range"))
+    if partial:
+        note = note or "仅导入所选页面，其余源页面未进入任务和交付。"
+        return f"页码范围：{page_range}（部分范围：{note}）"
+    return f"页码范围：{page_range}" + (f"（{note}）" if note else "")
+
+
 def _render_status(result: Dict[str, Any]) -> str:
     progress = result.get("progress") or {}
     percent = progress.get("percent")
@@ -514,6 +529,9 @@ def _render_status(result: Dict[str, Any]) -> str:
     ]
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     return "\n".join(lines)
 
 
@@ -546,8 +564,9 @@ def _render_show(result: Dict[str, Any]) -> str:
         f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
     ]
-    if result.get("page_range"):
-        lines.append(f"页码范围：{result['page_range']}")
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     lines += [
         f"阶段：{result.get('stage') or '-'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
@@ -629,6 +648,9 @@ def _render_validate(result: Dict[str, Any]) -> str:
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
     ]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     for row in result.get("findings") or []:
         lines.append(
             f"- [{row.get('severity')}] {row.get('source')}: "
@@ -656,8 +678,9 @@ def _render_run(result: Dict[str, Any]) -> str:
             f"预设：{plan.get('preset')}，目标语言：{plan.get('target_lang')}",
             f"连接：{plan.get('connection')}（{plan.get('provider')} · {plan.get('model')}）",
         ]
-        if plan.get("page_range"):
-            lines.append(f"页码范围：{plan['page_range']}")
+        plan_scope_line = _render_scope_line(plan)
+        if plan_scope_line:
+            lines.append(plan_scope_line)
         lines.extend([
             f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
@@ -671,6 +694,9 @@ def _render_export(result: Dict[str, Any]) -> str:
     lines = [f"任务：{result.get('job_id')}",
              f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
              f"输出目录：{result.get('output_dir')}"]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     for item in result.get("files") or []:
         lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
     return "\n".join(lines)
@@ -1128,9 +1154,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ns = parser.parse_args(args)
     except SystemExit as stopped:
         code = stopped.code if isinstance(stopped.code, int) else 2
+        if code == 2:
+            # Never echo argparse's raw argv fragments: a mistyped flag such
+            # as --api-key <secret> must not leak the supposed value to
+            # stdout/stderr (or an event stream).
+            if _events_requested(args):
+                return _emit_argparse_error(args)
+            command = args[0] if args and args[0] in COMMANDS else ""
+            message = "命令行参数无效或缺失；请检查子命令、必填参数和选项值。"
+            hint = "可用 folith schema --json 查看命令和参数说明。"
+            if "--json" in args or "--jsonl" in args:
+                return _emit_error(
+                    "invalid_arguments", message, json_mode=True,
+                    command=command or None, exit_code=2, hint=hint,
+                    next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                                  or "folith schema --json"))
+            sys.stderr.write(
+                f"error[invalid_arguments]: {message}\n"
+                f"hint: {hint}\n"
+                f"next: folith schema --json\n")
+            sys.stderr.flush()
+            return 2
         captured = parse_stderr.getvalue()
-        if code == 2 and _events_requested(args):
-            return _emit_argparse_error(args)
         if captured:
             sys.stderr.write(captured)
             sys.stderr.flush()

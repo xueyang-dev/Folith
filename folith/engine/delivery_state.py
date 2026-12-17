@@ -815,14 +815,25 @@ def create_delivery_snapshot(job_id, state, target_lang="", provider="", model="
         frozen = state.get("glossary_frozen") or {}
         source_hash = hashlib.sha256(source).hexdigest() if source else \
             str(frozen.get("source_hash") or "")
+        source_identity = {
+            "filename": state.get("filename", ""),
+            "source_hash": source_hash,
+            "source_page_count": state.get("source_page_count"),
+        }
+        from folith.page_scope import page_scope_for_state  # noqa: PLC0415
+        scope = page_scope_for_state(state)
+        if scope:
+            source_identity.update({
+                "page_range": scope["page_range"],
+                "source_total_pages": scope["source_total_pages"],
+                "omitted_page_ranges": list(scope["omitted_page_ranges"]),
+                "partial_page_range": bool(scope.get("partial")),
+                "page_scope": dict(scope),
+            })
         manifest = _snapshots.create_snapshot(
             _c.job_dir(job_id), job_id, state,
             _c._delivery_asset_bundle(job_id, state, target_lang, provider, model),
-            source_identity={
-                "filename": state.get("filename", ""),
-                "source_hash": source_hash,
-                "source_page_count": state.get("source_page_count"),
-            },
+            source_identity=source_identity,
             active_terminology_version={
                 "version": frozen.get("version"),
                 "glossary_hash": frozen.get("glossary_hash"),
