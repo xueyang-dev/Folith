@@ -1,6 +1,6 @@
 # Folith 0.8.8 发布说明
 
-代码基线为 `v0.8.8-rc.1`（`cfa4e82d`），之后只改了本文件、CHANGELOG 与四处版本号（0.8.8）。本文件只写该基线上**已合入**的里程碑「v0.8.8 · Basic CLI, Bench & Usage Accuracy」改动，不含 `cfa4e82d` 之后的 0.8.9 改动。
+代码基线为 `v0.8.8-rc.1`（`cfa4e82d`）；rc.2 在其上只加了一处 CLI 修复（#1018），以及本文件、CHANGELOG 与四处版本号（0.8.8）。本文件只写该基线上**已合入**的里程碑「v0.8.8 · Basic CLI, Bench & Usage Accuracy」改动，不含 `cfa4e82d` 之后的 0.8.9 改动。
 
 本版主题是**基础 CLI、Bench 与使用体验、准确度**：提供可脚本化的 CLI 读写、运行、导出、等待与自检命令及离线小样 Bench；审校页新增风险分、三条队列与筛选计数，完善整段照抄/部分漏译检测、术语与实体处理及项目风格指南；同时补齐骨架加载、后台导出/批注/PDF 预览、更新提示卡片与自动下载开关等交互改进。CLI 与更新功能仍有未完成的验收边界，见「已知限制与未验收项」。
 
@@ -16,6 +16,7 @@
 - **连接列表（#971）**：`connections` 只显示已保存连接的 ID、名称、模型与思考强度，不暴露密钥。
 - **结构化进度事件（#1005）**：所有子命令支持 `--events jsonl`，进度事件以 JSON Lines 写到 stderr（`started` / `stage` / `progress` / `waiting_human` / `usage` / `warning` / `finished`），字段收敛脱敏，不含密钥、原文正文或本机绝对路径；stdout 仍为最终结果 JSON。
 - **流与清单一致性（#990 / #1004）**：非 UTF-8 的 stdout/stderr 下 `--json` 与 `--help` 不再编码崩溃或乱码；工作稿清单改用共用函数，CLI 与 GUI 的工作稿导出均写 `delivery_status="draft"`、`export_kind="working"`、`frozen=false`，任务自身状态与冻结快照保持不变。
+- **进度、运行连接与失败原因（#1016 / #1018）**：`status` / `show` / `run` / `resume` 显示真实进度（引擎未记整体进度时用当前阶段的段数，已完成任务显示满格，拿不到时写「未知」）；模型请求失败时显示错误类型、HTTP 状态和服务方错误码（例如余额不足、额度用尽），不保存服务方返回的原文，下次成功即清除，`--events` 同时发出 `model_request_failed` 警告；`show` 显示任务实际使用的连接。
 - **CLI skill 文档（#973）**：附带经完整示例校验的 CLI 使用 skill，覆盖运行、恢复、查看、退出码 3 与工作稿/冻结版区分。
 - **离线 Bench 小样（#961 / #968）**：固定 20 段合成样本的离线回放 Bench，可用于脚本与 `folith bench --suite smoke --json`；CLI 每次运行使用独立临时工作目录，不读取上次 TM/产物。
 - **离线指标（#985）**：小样报告增加术语遵守率、跨章译名一致性、格式/占位符完整性和费用/耗时（`--repeat-runs` 噪声范围；离线回放 0 次 provider 调用，token 为字符估算并明确非账单）；MetricX / CometKiwi / 跨家族 LLM 评委只声明接口，未下载或调用。
