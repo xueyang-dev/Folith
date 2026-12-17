@@ -125,11 +125,11 @@ La compilación para Windows no está firmada. SmartScreen puede mostrar un avis
 ```bash
 git clone https://github.com/xueyang-dev/Folith.git
 cd Folith
-python -m pip install -e .
+python -m pip install -e ".[gui]"
 python -m folith.qt
 ```
 
-Requiere Python 3.10+; PySide6 forma parte de las dependencias. Opcionalmente, instala [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) para localizar las líneas de las páginas escaneadas. Sin él, las páginas escaneadas pasan por completo al modelo de visión.
+Requiere Python 3.10+. Para usar solo la CLI, instala con `python -m pip install -e .` (sin PySide6); el cliente de escritorio necesita el extra `gui` (`pip install -e ".[gui]"`), que incluye PySide6. Opcionalmente, instala [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) para localizar las líneas de las páginas escaneadas. Sin él, las páginas escaneadas pasan por completo al modelo de visión.
 
 ### Paquete de Python (para desarrolladores)
 
