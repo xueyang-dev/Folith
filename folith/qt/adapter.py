@@ -4939,11 +4939,9 @@ def export_plan(job_id: str, destination: str | os.PathLike[str],
     state = load_state(job_id)
     if not state.get("p2_done"):
         raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
+    bundle = _commands.build_working_delivery_bundle(
+        job_id, target_lang=str(state.get("target_lang") or ""),
+        provider=config.provider if config else "", model=config.model if config else "")
     dest_dir = Path(destination).expanduser()
     source_name = _source_name(job_id, state)
     missing = sorted(delivery_file_name(source_name, name) for name, data in bundle.items()
@@ -4970,11 +4968,9 @@ def export_current_assets(job_id: str, destination: str | os.PathLike[str],
     state = load_state(job_id)
     if not state.get("p2_done"):
         raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
+    bundle = _commands.build_working_delivery_bundle(
+        job_id, target_lang=str(state.get("target_lang") or ""),
+        provider=config.provider if config else "", model=config.model if config else "")
     dest_dir = Path(destination).expanduser()
     source_name = _source_name(job_id, state)
     missing = [delivery_file_name(source_name, name) for name, data in bundle.items()

@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
 
+from folith.application import commands as _commands
+
 from . import adapter, i18n, motion
 
 
@@ -58,11 +60,9 @@ def _build_worker(job_id: str, destination: str, config) -> dict:
         raise adapter.AdapterError("这个任务还没有可导出的译文。")
     baseline = _translation_fingerprint(state)
     source_name = str(state.get("filename") or "")
-    bundle = adapter.core.build_delivery_assets(
-        job_id, state=state,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
+    bundle = _commands.build_working_delivery_bundle(
+        job_id, state, target_lang=str(state.get("target_lang") or ""),
+        provider=config.provider if config else "", model=config.model if config else "")
     dest_dir = Path(destination).expanduser()
     missing = [adapter.delivery_file_name(source_name, name)
                for name, data in bundle.items() if data is None]

@@ -5,13 +5,13 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, json, re, time
+import hashlib, re, time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from folith.application.commands import (
-    ApplicationError, import_document, resume_job as resume_job_command,
-    start_job, stop_job_for_exit,
+    ApplicationError, build_working_delivery_bundle, import_document,
+    resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
 from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
 from folith.application.job_config import (
@@ -391,8 +391,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
                             hint="处理阻塞项或检查任务配置后重试。")
             try:
-                bundle = core.build_delivery_assets(
-                    job_id, state=dict(state, delivery_status="draft"),
+                bundle = build_working_delivery_bundle(
+                    job_id, state,
                     target_lang=str(state.get("target_lang") or ""),
                     provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
             except RuntimeError as exc:
@@ -402,15 +402,6 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             if missing:
                 raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
                             hint="检查任务配置后重试。")
-            if "delivery_manifest.json" in bundle:
-                try:
-                    m = json.loads(bundle["delivery_manifest.json"].decode("utf-8"))
-                    if isinstance(m, dict):
-                        m.update(delivery_status="draft", export_kind="working", frozen=False)
-                        bundle["delivery_manifest.json"] = (
-                            json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                except (UnicodeDecodeError, ValueError):
-                    pass
             planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
     else:
         try:
