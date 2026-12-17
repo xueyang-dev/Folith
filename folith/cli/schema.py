@@ -252,6 +252,7 @@ STATUS_RESULT_SCHEMA = {
         "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "error": _STR,
+        "last_model_error": _STR_NULL,
         "usage": USAGE_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
@@ -288,6 +289,8 @@ SHOW_RESULT_SCHEMA = {
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
         "error": _STR,
+        "last_model_error": _STR_NULL,
+        "active_connection": _STR_NULL,
     },
 }
 
@@ -343,6 +346,7 @@ _PLAN_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
         "source": _STR, "preset": _STR, "target_lang": _STR, "project_id": _STR_NULL,
+        "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
@@ -355,6 +359,7 @@ _PLAN_SCHEMA = {
 def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
+             "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
@@ -738,6 +743,140 @@ VALIDATE_RESULT_SCHEMA = {
     },
 }
 
+CANDIDATE_ROW_SCHEMA = {
+    "type": "object",
+    "required": [
+        "candidate_id", "segment_uid", "segment_index", "segment_id", "source",
+        "baseline_target", "target", "candidate_target", "current_target",
+        "target_hash", "base_hash", "change_hash", "origin", "origin_label",
+        "instruction", "author", "candidate_source", "change_source",
+        "rationale", "provider", "model", "generated_at", "usage", "status",
+        "status_label", "adoptable", "conflict", "conflict_reason",
+        "protection", "protection_labels", "protected", "checks",
+        "finding_ids", "diff", "resolved_at", "note", "adopted_revision", "line",
+    ],
+    "properties": {
+        "candidate_id": _STR,
+        "segment_uid": _STR,
+        "segment_index": _INT_NULL,
+        "segment_id": _STR,
+        "source": _STR,
+        "baseline_target": _STR,
+        "target": _STR,
+        "candidate_target": _STR,
+        "current_target": _STR,
+        "target_hash": _STR_NULL,
+        "base_hash": _STR,
+        "change_hash": _STR,
+        "origin": _STR,
+        "origin_label": _STR,
+        "instruction": _STR,
+        "author": _STR,
+        "candidate_source": _STR,
+        "change_source": _STR,
+        "rationale": _STR,
+        "provider": _STR,
+        "model": _STR,
+        "generated_at": _STR,
+        "usage": {"type": "object"},
+        "status": _STR,
+        "status_label": _STR,
+        "adoptable": _BOOL,
+        "conflict": _STR_NULL,
+        "conflict_reason": _STR,
+        "protection": {"type": "array", "items": _STR},
+        "protection_labels": {"type": "array", "items": _STR},
+        "protected": _BOOL,
+        "checks": {"type": "object"},
+        "finding_ids": {"type": "array", "items": _STR},
+        "diff": {"type": "object"},
+        "resolved_at": {"type": ["string", "null"]},
+        "note": _STR,
+        "adopted_revision": _ANY,
+        "line": _INT_NULL,
+    },
+}
+
+PROPOSE_REJECTED_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "base_hash", "code", "stale", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "base_hash": _STR,
+        "code": _STR,
+        "stale": _BOOL,
+        "reason": _STR,
+    },
+}
+
+PROPOSE_DUPLICATE_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "candidate_id", "status", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "candidate_id": _STR,
+        "status": _STR,
+        "reason": _STR,
+        "of_line": _INT,
+    },
+}
+
+PROPOSE_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "dry_run",
+        "needs_human", "status",
+        "next_action", "gui_target", "created_count", "rejected_count",
+        "accepted_count", "duplicate_count", "created", "accepted",
+        "would_create", "rejected", "duplicates", "validation",
+        "validation_status", "blocking_count", "can_deliver", "issues",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "propose", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "dry_run": _BOOL,
+        "needs_human": _BOOL,
+        "status": {"type": "string", "enum": ["dry_run", "needs_human"]},
+        "next_action": _STR,
+        "gui_target": _STR,
+        "created_count": _INT,
+        "accepted_count": _INT,
+        "rejected_count": _INT,
+        "duplicate_count": _INT,
+        "created": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "accepted": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "would_create": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "rejected": {"type": "array", "items": PROPOSE_REJECTED_SCHEMA},
+        "duplicates": {"type": "array", "items": PROPOSE_DUPLICATE_SCHEMA},
+        "validation": VALIDATE_RESULT_SCHEMA,
+        "validation_status": _STR,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "issues": {"type": "array", "items": _STR},
+    },
+}
+
+CANDIDATES_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "count",
+        "pending_count", "candidates",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "candidates", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "count": _INT,
+        "pending_count": _INT,
+        "candidates": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -795,6 +934,10 @@ COMMANDS.update({
             {"name": "SOURCE", "type": "string", "required": True, "description": "源文件路径"},
             {"name": "--target", "type": "string", "required": False, "description": "目标语言"},
             {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
+            {"name": "--source", "type": "string", "required": False,
+             "description": "原文语言（如 English / 简体中文；省略时自动判断）"},
+            {"name": "--style", "type": "string", "required": False,
+             "description": "预设风格：academic / technical / professional / literary / legal / publicity / general"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
@@ -900,6 +1043,29 @@ COMMANDS.update({
             *_COMMON_ARGS,
         ],
         "result_schema": VALIDATE_RESULT_SCHEMA,
+    },
+})
+
+COMMANDS.update({
+    "propose": {
+        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--changes", "type": "string", "required": True,
+             "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
+            {"name": "--dry-run", "type": "boolean", "required": False,
+             "description": "只报告将创建的候选，不写入任务状态"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PROPOSE_RESULT_SCHEMA,
+    },
+    "candidates": {
+        "summary": "只读列出一个任务的候选译文、作者/来源/理由、状态与采用保护信息",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": CANDIDATES_RESULT_SCHEMA,
     },
 })
 

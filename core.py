@@ -2735,6 +2735,8 @@ def call_llm(provider, api_key, model, system_prompt, user_prompt,
                 exc = stopped
         _llm_dur = time.perf_counter() - _llm_started
         _record_llm_thread_stats(_llm_dur, failed=True)
+        # CX-11 §1：模型异常只留结构化诊断（状态码/错误类/请求 ID），原始回包文本不落盘。
+        detail = provider_error_detail(exc, stage="model_request", known_secrets=(str(api_key or ""),))
         run = trace.get_active_run(runtime_job_id)
         if run:
             run.record_model_call(
@@ -2745,18 +2747,14 @@ def call_llm(provider, api_key, model, system_prompt, user_prompt,
             )
             run.record_error(
                 stage="model_request", operation=model,
-                # CX-11 §1：trace 摘要会落盘并随备份讨论，模型异常只留结构化
-                # 诊断（状态码/错误类/请求 ID），原始回包文本一律不进任何字段。
                 error_type=type(exc).__name__,
-                message=provider_error_detail(
-                    exc, stage="model_request",
-                    known_secrets=(str(api_key or ""),)),
+                message=detail,
             )
         if runtime_job_id:
             # 失败必须立即持久化：既让 UI 不再停在"等待模型"，也保证崩溃恢复
             # 看到的是真实结果而不是一个永远不会结束的在途请求。
             _runtime_telemetry_request_failed(
-                runtime_job_id,
+                runtime_job_id, error=detail,
                 purpose=_current_llm_purpose(),
                 operation_id=_current_llm_operation_id(),
             )
@@ -14781,7 +14779,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None, on_captio
         return style_rules
     profile = state.get("document_profile")
     started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")) if started is None else started
-    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
+    target_lang, source_lang = _style_profile.style_direction(state, started=started)
     switched = _style_profile.genre_rules_replacing_default(current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
         return style_rules if started else _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)

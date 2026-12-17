@@ -1,4 +1,90 @@
 {
+  "candidates": {
+    "candidates": [
+      {
+        "adoptable": true,
+        "adopted_revision": null,
+        "author": "agent:snapshot",
+        "base_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "baseline_target": "Hello, world.",
+        "candidate_id": "cand-job-001-00001",
+        "candidate_source": "changeset",
+        "candidate_target": "Hello, snapshot.",
+        "change_hash": "4db36e50c10852bc460d7e5f249c13b61600b6a5dc0d3f407a7f09b6da106621",
+        "change_source": "changeset",
+        "checks": {},
+        "conflict": null,
+        "conflict_reason": "",
+        "current_target": "Hello, world.",
+        "diff": {
+          "changed": true,
+          "chunks": [
+            {
+              "tag": "equal",
+              "text": "Hello, "
+            },
+            {
+              "tag": "delete",
+              "text": "w"
+            },
+            {
+              "tag": "insert",
+              "text": "snapsh"
+            },
+            {
+              "tag": "equal",
+              "text": "o"
+            },
+            {
+              "tag": "delete",
+              "text": "rld"
+            },
+            {
+              "tag": "insert",
+              "text": "t"
+            },
+            {
+              "tag": "equal",
+              "text": "."
+            }
+          ],
+          "identical": false,
+          "ratio": 0.6207
+        },
+        "finding_ids": [],
+        "generated_at": "<TIMESTAMP>",
+        "instruction": "snapshot proposal",
+        "line": null,
+        "model": "",
+        "note": "",
+        "origin": "changeset_import",
+        "origin_label": "变更集导入",
+        "protected": false,
+        "protection": [],
+        "protection_labels": [],
+        "provider": "",
+        "rationale": "snapshot proposal",
+        "resolved_at": null,
+        "segment_id": "seg-job-001-0000",
+        "segment_index": 0,
+        "segment_uid": "seg-job-001-0000",
+        "source": "你好，世界。",
+        "status": "pending",
+        "status_label": "待采用",
+        "target": "Hello, snapshot.",
+        "target_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "usage": {
+          "unknown": true
+        }
+      }
+    ],
+    "command": "candidates",
+    "count": 1,
+    "data_dir": "<DATA_DIR>",
+    "job_id": "job-001",
+    "pending_count": 1,
+    "schema_version": 1
+  },
   "connections": {
     "command": "connections",
     "connections": [],
@@ -182,6 +268,254 @@
     "schema_version": 1,
     "unresolved_count": 0
   },
+  "propose": {
+    "accepted": [
+      {
+        "adoptable": true,
+        "adopted_revision": null,
+        "author": "agent:snapshot",
+        "base_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "baseline_target": "Hello, world.",
+        "candidate_id": "cand-job-001-00001",
+        "candidate_source": "changeset",
+        "candidate_target": "Hello, snapshot.",
+        "change_hash": "4db36e50c10852bc460d7e5f249c13b61600b6a5dc0d3f407a7f09b6da106621",
+        "change_source": "changeset",
+        "checks": {},
+        "conflict": null,
+        "conflict_reason": "",
+        "current_target": "Hello, world.",
+        "diff": {
+          "changed": true,
+          "chunks": [
+            {
+              "tag": "equal",
+              "text": "Hello, "
+            },
+            {
+              "tag": "delete",
+              "text": "w"
+            },
+            {
+              "tag": "insert",
+              "text": "snapsh"
+            },
+            {
+              "tag": "equal",
+              "text": "o"
+            },
+            {
+              "tag": "delete",
+              "text": "rld"
+            },
+            {
+              "tag": "insert",
+              "text": "t"
+            },
+            {
+              "tag": "equal",
+              "text": "."
+            }
+          ],
+          "identical": false,
+          "ratio": 0.6207
+        },
+        "finding_ids": [],
+        "generated_at": "<TIMESTAMP>",
+        "instruction": "snapshot proposal",
+        "line": 1,
+        "model": "",
+        "note": "",
+        "origin": "changeset_import",
+        "origin_label": "变更集导入",
+        "protected": false,
+        "protection": [],
+        "protection_labels": [],
+        "provider": "",
+        "rationale": "snapshot proposal",
+        "resolved_at": null,
+        "segment_id": "seg-job-001-0000",
+        "segment_index": 0,
+        "segment_uid": "seg-job-001-0000",
+        "source": "你好，世界。",
+        "status": "pending",
+        "status_label": "待采用",
+        "target": "Hello, snapshot.",
+        "target_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "usage": {
+          "unknown": true
+        }
+      }
+    ],
+    "accepted_count": 1,
+    "blocking_count": 1,
+    "can_deliver": false,
+    "command": "propose",
+    "created": [
+      {
+        "adoptable": true,
+        "adopted_revision": null,
+        "author": "agent:snapshot",
+        "base_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "baseline_target": "Hello, world.",
+        "candidate_id": "cand-job-001-00001",
+        "candidate_source": "changeset",
+        "candidate_target": "Hello, snapshot.",
+        "change_hash": "4db36e50c10852bc460d7e5f249c13b61600b6a5dc0d3f407a7f09b6da106621",
+        "change_source": "changeset",
+        "checks": {},
+        "conflict": null,
+        "conflict_reason": "",
+        "current_target": "Hello, world.",
+        "diff": {
+          "changed": true,
+          "chunks": [
+            {
+              "tag": "equal",
+              "text": "Hello, "
+            },
+            {
+              "tag": "delete",
+              "text": "w"
+            },
+            {
+              "tag": "insert",
+              "text": "snapsh"
+            },
+            {
+              "tag": "equal",
+              "text": "o"
+            },
+            {
+              "tag": "delete",
+              "text": "rld"
+            },
+            {
+              "tag": "insert",
+              "text": "t"
+            },
+            {
+              "tag": "equal",
+              "text": "."
+            }
+          ],
+          "identical": false,
+          "ratio": 0.6207
+        },
+        "finding_ids": [],
+        "generated_at": "<TIMESTAMP>",
+        "instruction": "snapshot proposal",
+        "line": 1,
+        "model": "",
+        "note": "",
+        "origin": "changeset_import",
+        "origin_label": "变更集导入",
+        "protected": false,
+        "protection": [],
+        "protection_labels": [],
+        "provider": "",
+        "rationale": "snapshot proposal",
+        "resolved_at": null,
+        "segment_id": "seg-job-001-0000",
+        "segment_index": 0,
+        "segment_uid": "seg-job-001-0000",
+        "source": "你好，世界。",
+        "status": "pending",
+        "status_label": "待采用",
+        "target": "Hello, snapshot.",
+        "target_hash": "f8c3bf62a9aa3e6fc1619c250e48abe7519373d3edf41be62eb5dc45199af2ef",
+        "usage": {
+          "unknown": true
+        }
+      }
+    ],
+    "created_count": 1,
+    "data_dir": "<DATA_DIR>",
+    "dry_run": false,
+    "duplicate_count": 0,
+    "duplicates": [],
+    "gui_target": "gui:job-001/workbench",
+    "issues": [
+      "必须处理的问题 1 个"
+    ],
+    "job_id": "job-001",
+    "needs_human": true,
+    "next_action": "gui:job-001/workbench",
+    "rejected": [],
+    "rejected_count": 0,
+    "schema_version": 1,
+    "status": "needs_human",
+    "validation": {
+      "blockers": [
+        {
+          "id": "f-6bebff975de5",
+          "message": "第二段需要人工确认",
+          "segment_index": 1,
+          "severity": "blocking",
+          "source": "finding",
+          "type": "check"
+        }
+      ],
+      "blocking": false,
+      "blocking_count": 1,
+      "can_deliver": false,
+      "command": "validate",
+      "data_dir": "<DATA_DIR>",
+      "delivery": {
+        "blocking_count": 1,
+        "can_deliver": false,
+        "delivery_status": "draft",
+        "issues": [],
+        "reason_codes": [
+          "unresolved_blocking_findings"
+        ],
+        "review_gate_ready": true,
+        "review_gate_required": false,
+        "review_required": false,
+        "snapshot": {
+          "current": false,
+          "diverged": false,
+          "integrity": false,
+          "latest_version": null
+        },
+        "status_label": "待审校",
+        "validation_status": "pass"
+      },
+      "entity_conflicts": 0,
+      "findings": [
+        {
+          "category": "",
+          "code": "",
+          "detector": "",
+          "id": "f-6bebff975de5",
+          "kind": "finding",
+          "message": "第二段需要人工确认",
+          "segment_index": 1,
+          "severity": "blocking",
+          "source": "persisted_finding",
+          "type": "check"
+        }
+      ],
+      "has_blockers": true,
+      "issues": [
+        "必须处理的问题 1 个"
+      ],
+      "job_id": "job-001",
+      "next_action": "gui:job-001/review",
+      "review_gate_ready": true,
+      "review_gate_required": false,
+      "review_issues": [
+        "必须处理的问题 1 个"
+      ],
+      "review_required": false,
+      "schema_version": 1,
+      "status": "fail",
+      "validation_issues": [],
+      "validation_status": "pass"
+    },
+    "validation_status": "fail",
+    "would_create": []
+  },
   "run": {
     "active": false,
     "blocking_count": 0,
@@ -205,6 +539,7 @@
         "max_batch_chars": 2400,
         "segmentation_mode": "sentence",
         "strict_terminology_governance": false,
+        "style_rules": "忠实原文语义与体裁语气，表达自然流畅；遵循术语表与专名一致译法；保留数字、引用标注与 URL；标点遵循目标语言规范。",
         "target_lang": "English",
         "translation_concurrency": 4,
         "use_tm": true
@@ -220,6 +555,8 @@
       "provider": "OpenAI",
       "segment_count": 2,
       "source": "<SOURCE>",
+      "source_lang": "English",
+      "style": "",
       "target_lang": "English"
     },
     "progress": {
@@ -462,6 +799,12 @@
             "active": {
               "type": "boolean"
             },
+            "active_connection": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "available_actions": {
               "items": {
                 "type": "string"
@@ -622,6 +965,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -1124,6 +1473,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -1771,6 +2126,18 @@
             "type": "string"
           },
           {
+            "description": "原文语言（如 English / 简体中文；省略时自动判断）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预设风格：academic / technical / professional / literary / legal / publicity / general",
+            "name": "--style",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "项目 ID",
             "name": "--project",
             "required": false,
@@ -1838,6 +2205,12 @@
             "job_id": {
               "type": "string"
             },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "next_action": {
               "type": "string"
             },
@@ -1901,6 +2274,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -2161,6 +2540,12 @@
             "job_id": {
               "type": "string"
             },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "next_action": {
               "type": "string"
             },
@@ -2224,6 +2609,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -2884,6 +3275,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -4398,6 +4795,1166 @@
           "type": "object"
         },
         "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象",
+            "name": "--changes",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "只报告将创建的候选，不写入任务状态",
+            "name": "--dry-run",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "propose",
+        "result_schema": {
+          "properties": {
+            "accepted": {
+              "items": {
+                "properties": {
+                  "adoptable": {
+                    "type": "boolean"
+                  },
+                  "adopted_revision": {},
+                  "author": {
+                    "type": "string"
+                  },
+                  "base_hash": {
+                    "type": "string"
+                  },
+                  "baseline_target": {
+                    "type": "string"
+                  },
+                  "candidate_id": {
+                    "type": "string"
+                  },
+                  "candidate_source": {
+                    "type": "string"
+                  },
+                  "candidate_target": {
+                    "type": "string"
+                  },
+                  "change_hash": {
+                    "type": "string"
+                  },
+                  "change_source": {
+                    "type": "string"
+                  },
+                  "checks": {
+                    "type": "object"
+                  },
+                  "conflict": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflict_reason": {
+                    "type": "string"
+                  },
+                  "current_target": {
+                    "type": "string"
+                  },
+                  "diff": {
+                    "type": "object"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "generated_at": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_label": {
+                    "type": "string"
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "protection_labels": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "rationale": {
+                    "type": "string"
+                  },
+                  "resolved_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "candidate_id",
+                  "segment_uid",
+                  "segment_index",
+                  "segment_id",
+                  "source",
+                  "baseline_target",
+                  "target",
+                  "candidate_target",
+                  "current_target",
+                  "target_hash",
+                  "base_hash",
+                  "change_hash",
+                  "origin",
+                  "origin_label",
+                  "instruction",
+                  "author",
+                  "candidate_source",
+                  "change_source",
+                  "rationale",
+                  "provider",
+                  "model",
+                  "generated_at",
+                  "usage",
+                  "status",
+                  "status_label",
+                  "adoptable",
+                  "conflict",
+                  "conflict_reason",
+                  "protection",
+                  "protection_labels",
+                  "protected",
+                  "checks",
+                  "finding_ids",
+                  "diff",
+                  "resolved_at",
+                  "note",
+                  "adopted_revision",
+                  "line"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "accepted_count": {
+              "type": "integer"
+            },
+            "blocking_count": {
+              "type": "integer"
+            },
+            "can_deliver": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "propose",
+              "type": "string"
+            },
+            "created": {
+              "items": {
+                "properties": {
+                  "adoptable": {
+                    "type": "boolean"
+                  },
+                  "adopted_revision": {},
+                  "author": {
+                    "type": "string"
+                  },
+                  "base_hash": {
+                    "type": "string"
+                  },
+                  "baseline_target": {
+                    "type": "string"
+                  },
+                  "candidate_id": {
+                    "type": "string"
+                  },
+                  "candidate_source": {
+                    "type": "string"
+                  },
+                  "candidate_target": {
+                    "type": "string"
+                  },
+                  "change_hash": {
+                    "type": "string"
+                  },
+                  "change_source": {
+                    "type": "string"
+                  },
+                  "checks": {
+                    "type": "object"
+                  },
+                  "conflict": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflict_reason": {
+                    "type": "string"
+                  },
+                  "current_target": {
+                    "type": "string"
+                  },
+                  "diff": {
+                    "type": "object"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "generated_at": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_label": {
+                    "type": "string"
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "protection_labels": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "rationale": {
+                    "type": "string"
+                  },
+                  "resolved_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "candidate_id",
+                  "segment_uid",
+                  "segment_index",
+                  "segment_id",
+                  "source",
+                  "baseline_target",
+                  "target",
+                  "candidate_target",
+                  "current_target",
+                  "target_hash",
+                  "base_hash",
+                  "change_hash",
+                  "origin",
+                  "origin_label",
+                  "instruction",
+                  "author",
+                  "candidate_source",
+                  "change_source",
+                  "rationale",
+                  "provider",
+                  "model",
+                  "generated_at",
+                  "usage",
+                  "status",
+                  "status_label",
+                  "adoptable",
+                  "conflict",
+                  "conflict_reason",
+                  "protection",
+                  "protection_labels",
+                  "protected",
+                  "checks",
+                  "finding_ids",
+                  "diff",
+                  "resolved_at",
+                  "note",
+                  "adopted_revision",
+                  "line"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "created_count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "duplicate_count": {
+              "type": "integer"
+            },
+            "duplicates": {
+              "items": {
+                "properties": {
+                  "candidate_id": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "of_line": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "line",
+                  "segment_id",
+                  "candidate_id",
+                  "status",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "gui_target": {
+              "type": "string"
+            },
+            "issues": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "needs_human": {
+              "type": "boolean"
+            },
+            "next_action": {
+              "type": "string"
+            },
+            "rejected": {
+              "items": {
+                "properties": {
+                  "base_hash": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "stale": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "line",
+                  "segment_id",
+                  "base_hash",
+                  "code",
+                  "stale",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "rejected_count": {
+              "type": "integer"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "dry_run",
+                "needs_human"
+              ],
+              "type": "string"
+            },
+            "validation": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "blocking": {
+                  "type": "boolean"
+                },
+                "blocking_count": {
+                  "type": "integer"
+                },
+                "can_deliver": {
+                  "type": "boolean"
+                },
+                "command": {
+                  "const": "validate",
+                  "type": "string"
+                },
+                "data_dir": {
+                  "type": "string"
+                },
+                "delivery": {
+                  "type": "object"
+                },
+                "entity_conflicts": {
+                  "type": "integer"
+                },
+                "findings": {
+                  "items": {
+                    "properties": {
+                      "category": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      },
+                      "detector": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "observed_targets": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "preferred_target": {
+                        "type": "string"
+                      },
+                      "segment_index": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "source_form": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "kind",
+                      "code",
+                      "severity",
+                      "type",
+                      "segment_index",
+                      "message"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_blockers": {
+                  "type": "boolean"
+                },
+                "issues": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "job_id": {
+                  "type": "string"
+                },
+                "next_action": {
+                  "type": "string"
+                },
+                "review_gate_ready": {
+                  "type": "boolean"
+                },
+                "review_gate_required": {
+                  "type": "boolean"
+                },
+                "review_issues": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "review_required": {
+                  "type": "boolean"
+                },
+                "schema_version": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "validation_issues": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schema_version",
+                "command",
+                "data_dir",
+                "job_id",
+                "status",
+                "validation_status",
+                "blocking",
+                "has_blockers",
+                "blocking_count",
+                "can_deliver",
+                "issues",
+                "validation_issues",
+                "review_issues",
+                "blockers",
+                "findings",
+                "entity_conflicts",
+                "review_required",
+                "review_gate_required",
+                "review_gate_ready",
+                "delivery",
+                "next_action"
+              ],
+              "type": "object"
+            },
+            "validation_status": {
+              "type": "string"
+            },
+            "would_create": {
+              "items": {
+                "properties": {
+                  "adoptable": {
+                    "type": "boolean"
+                  },
+                  "adopted_revision": {},
+                  "author": {
+                    "type": "string"
+                  },
+                  "base_hash": {
+                    "type": "string"
+                  },
+                  "baseline_target": {
+                    "type": "string"
+                  },
+                  "candidate_id": {
+                    "type": "string"
+                  },
+                  "candidate_source": {
+                    "type": "string"
+                  },
+                  "candidate_target": {
+                    "type": "string"
+                  },
+                  "change_hash": {
+                    "type": "string"
+                  },
+                  "change_source": {
+                    "type": "string"
+                  },
+                  "checks": {
+                    "type": "object"
+                  },
+                  "conflict": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflict_reason": {
+                    "type": "string"
+                  },
+                  "current_target": {
+                    "type": "string"
+                  },
+                  "diff": {
+                    "type": "object"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "generated_at": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_label": {
+                    "type": "string"
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "protection_labels": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "rationale": {
+                    "type": "string"
+                  },
+                  "resolved_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "candidate_id",
+                  "segment_uid",
+                  "segment_index",
+                  "segment_id",
+                  "source",
+                  "baseline_target",
+                  "target",
+                  "candidate_target",
+                  "current_target",
+                  "target_hash",
+                  "base_hash",
+                  "change_hash",
+                  "origin",
+                  "origin_label",
+                  "instruction",
+                  "author",
+                  "candidate_source",
+                  "change_source",
+                  "rationale",
+                  "provider",
+                  "model",
+                  "generated_at",
+                  "usage",
+                  "status",
+                  "status_label",
+                  "adoptable",
+                  "conflict",
+                  "conflict_reason",
+                  "protection",
+                  "protection_labels",
+                  "protected",
+                  "checks",
+                  "finding_ids",
+                  "diff",
+                  "resolved_at",
+                  "note",
+                  "adopted_revision",
+                  "line"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "dry_run",
+            "needs_human",
+            "status",
+            "next_action",
+            "gui_target",
+            "created_count",
+            "rejected_count",
+            "accepted_count",
+            "duplicate_count",
+            "created",
+            "accepted",
+            "would_create",
+            "rejected",
+            "duplicates",
+            "validation",
+            "validation_status",
+            "blocking_count",
+            "can_deliver",
+            "issues"
+          ],
+          "type": "object"
+        },
+        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "candidates",
+        "result_schema": {
+          "properties": {
+            "candidates": {
+              "items": {
+                "properties": {
+                  "adoptable": {
+                    "type": "boolean"
+                  },
+                  "adopted_revision": {},
+                  "author": {
+                    "type": "string"
+                  },
+                  "base_hash": {
+                    "type": "string"
+                  },
+                  "baseline_target": {
+                    "type": "string"
+                  },
+                  "candidate_id": {
+                    "type": "string"
+                  },
+                  "candidate_source": {
+                    "type": "string"
+                  },
+                  "candidate_target": {
+                    "type": "string"
+                  },
+                  "change_hash": {
+                    "type": "string"
+                  },
+                  "change_source": {
+                    "type": "string"
+                  },
+                  "checks": {
+                    "type": "object"
+                  },
+                  "conflict": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflict_reason": {
+                    "type": "string"
+                  },
+                  "current_target": {
+                    "type": "string"
+                  },
+                  "diff": {
+                    "type": "object"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "generated_at": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_label": {
+                    "type": "string"
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "protection_labels": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "rationale": {
+                    "type": "string"
+                  },
+                  "resolved_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_id": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "candidate_id",
+                  "segment_uid",
+                  "segment_index",
+                  "segment_id",
+                  "source",
+                  "baseline_target",
+                  "target",
+                  "candidate_target",
+                  "current_target",
+                  "target_hash",
+                  "base_hash",
+                  "change_hash",
+                  "origin",
+                  "origin_label",
+                  "instruction",
+                  "author",
+                  "candidate_source",
+                  "change_source",
+                  "rationale",
+                  "provider",
+                  "model",
+                  "generated_at",
+                  "usage",
+                  "status",
+                  "status_label",
+                  "adoptable",
+                  "conflict",
+                  "conflict_reason",
+                  "protection",
+                  "protection_labels",
+                  "protected",
+                  "checks",
+                  "finding_ids",
+                  "diff",
+                  "resolved_at",
+                  "note",
+                  "adopted_revision",
+                  "line"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "command": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "pending_count": {
+              "type": "integer"
+            },
+            "schema_version": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "count",
+            "pending_count",
+            "candidates"
+          ],
+          "type": "object"
+        },
+        "summary": "只读列出一个任务的候选译文、作者/来源/理由、状态与采用保护信息"
       }
     ],
     "data_dir": null,
@@ -4548,6 +6105,7 @@
   },
   "show": {
     "active": false,
+    "active_connection": null,
     "available_actions": [
       "view"
     ],
@@ -4718,6 +6276,10 @@
         "source": "default",
         "value": null
       },
+      "source_lang": {
+        "source": "default",
+        "value": null
+      },
       "source_suffix": {
         "source": "explicit",
         "value": "样书 第一章.docx"
@@ -4757,11 +6319,12 @@
     },
     "error": "",
     "job_id": "job-001",
+    "last_model_error": null,
     "next_action": "gui:job-001/review",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reason_codes": [
       "unresolved_blocking_findings"
@@ -4880,11 +6443,12 @@
     },
     "error": "",
     "job_id": "job-001",
+    "last_model_error": null,
     "next_action": "gui:job-001/review",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reason_codes": [
       "unresolved_blocking_findings"
@@ -5116,11 +6680,12 @@
     },
     "error": "",
     "job_id": "wait-job",
+    "last_model_error": null,
     "next_action": "gui:wait-job/delivery",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reached": "done",
     "reason_codes": [],
