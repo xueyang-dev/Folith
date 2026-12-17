@@ -319,6 +319,48 @@ def test_events_redact_absolute_paths_with_spaces_and_windows_shapes(tmp_path):
     assert cleaned["status"] == "prefix <path>"
 
 
+def test_events_redact_arbitrary_root_chinese_paths_and_keep_ordinary_text(tmp_path):
+    from folith.cli import entry
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path_cases = [
+        "/中文目录/我的书.txt",
+        "/中文 目录/我的 书.docx",
+        "/Users/张三/我的 文档/书.docx",
+        "C:\\用户\\张三\\My Documents\\书.docx",
+        "\\\\服务器\\共享 书\\我的 文档\\书.docx",
+    ]
+    for raw_path in path_cases:
+        assert entry._event_text(raw_path) == "<path>", raw_path
+        assert entry._event_text("前缀 " + raw_path + " 后缀") == "前缀 <path>"
+        assert entry._event_text("路径：" + raw_path) == "路径：<path>"
+        result = _run_cli(
+            ["status", raw_path, "--events", "jsonl",
+             "--data-dir", str(data_dir)], data_dir=data_dir)
+        assert result.returncode == 2, (raw_path, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        assert payload["error"]["code"] == "job_not_found"
+        events = _events(result)
+        assert [event["type"] for event in events] == ["started", "finished"]
+        assert all(event["job_id"] == "<path>" for event in events)
+        assert raw_path not in result.stderr
+        assert "中文目录" not in result.stderr and "我的书" not in result.stderr
+        assert "张三" not in result.stderr and "共享 书" not in result.stderr
+
+    ordinary = {
+        "job_id": "job-events-1",
+        "stage": "TRANSLATING",
+        "status": "running/section",
+        "next_action": "gui:job-events-1/review",
+        "url": "https://example.com/a/b?x=1&y=2",
+        "progress": "进度 50%：翻译/审校 和/or 1/2，普通 / 文本",
+        "relative": "dir/file.txt",
+        "slash": "/",
+    }
+    assert entry._event_clean(ordinary) == ordinary
+
+
 @pytest.mark.parametrize("args_tail", [
     ["status", "--events", "jsonl"],
     ["status", "job-x", "--events", "bad"],

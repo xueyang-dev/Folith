@@ -269,8 +269,8 @@ _HINTS = {
 _EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
 _EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _EVENT_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.@/\\-])(?:"
-    r"/(?:Users|home|private|tmp|var|opt|etc|mnt|Volumes|usr|bin|sbin|Library|Applications|root|srv|data|System|workspace|workspaces|app|run)(?:/|\b)"
+    r"(?<![\w.@/\\-])(?:"
+    r"/(?=[^\s/])"
     r"|[A-Za-z]:[\\/]"
     r"|\\\\"
     r"|~/"
@@ -286,8 +286,9 @@ def _event_text(value: Any) -> str:
     path_match = _EVENT_PATH_RE.search(text)
     if path_match is not None:
         # Event fields are short controlled values (job ids/statuses/stages).
-        # Once an absolute path begins, redact through the end so spaces,
-        # quotes and Windows separators inside the path cannot leak a suffix.
+        # Any absolute root is accepted; once one begins, redact through the
+        # end so spaces, Chinese text, quotes and Windows separators cannot
+        # leak a suffix.
         text = text[:path_match.start()] + "<path>"
     text = _EVENT_SECRET_RE.sub("<redacted>", text)
     return text[:240]
