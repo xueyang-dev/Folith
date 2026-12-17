@@ -485,7 +485,7 @@ def test_review_and_manual_edit_parity(parity_env):
     p = parity_env
     assert p["ready"] is True, p.get("error")
     cli, gui = p["cli_final_state"], p["gui_final_state"]
-    fields = ("readonly", "user_locked", "reviewed", "review_status",
+    fields = ("readonly", "user_locked", "reviewed", "review_status", "target",
               "review_failed", "human_edited", "human_accepted",
               "accepted_by_human", "target_provenance", "from_tm")
     cli_rows = [{key: pair.get(key) for key in fields} for pair in cli["pairs"]]
@@ -493,6 +493,7 @@ def test_review_and_manual_edit_parity(parity_env):
     assert cli_rows == gui_rows
     assert all(pair.get("reviewed") is True for pair in cli["pairs"])
     assert cli["pairs"][1]["target"] == EDIT_TEXT
+    assert gui["pairs"][1]["target"] == EDIT_TEXT
     assert cli["pairs"][1].get("human_edited") is True
     assert cli["review_stats"] == gui["review_stats"]
     assert cli["findings"] == gui["findings"]
