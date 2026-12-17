@@ -223,7 +223,7 @@ def test_existing_missing_source_gate_rows_are_blocking_until_translated(tmp_pat
     assert delivery.unresolved_blocking(state)
     with pytest.raises(RuntimeError) as caught:
         core.build_delivery_assets("missing", state)
-    assert "译文" in str(caught.value)
+    assert "原文片段未通过翻译准入门" in str(caught.value)
     approved, ok, errors = core.approve_delivery("missing")
     assert not ok and errors
     assert not approved.get("latest_delivery_snapshot_version")

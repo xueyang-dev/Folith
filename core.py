@@ -11577,14 +11577,23 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     original_layout = None
     validation = validate_delivery_translation_state(state)
     _record_delivery_validation_findings(state, validation)
-    if validation["blocking"]:
+    blocking_issues = [
+        issue for issue in validation.get("issues") or []
+        if issue.get("severity") == "blocking"
+        and not _delivery.is_untranslated_target_blocker(state, issue)
+    ]
+    blocking_findings = [
+        finding for finding in validation.get("blocking_findings") or []
+        if finding.get("severity") == "blocking"
+        and not _delivery.is_untranslated_target_blocker(state, finding)
+    ]
+    if blocking_issues or blocking_findings:
         save_job_state(job_id, state)
         blockers = [issue.get("message", "目标文本未通过交付检查")
-                    for issue in validation.get("issues") or []
-                    if issue.get("severity") == "blocking"]
+                    for issue in blocking_issues]
         blockers.extend(finding.get("summary") or finding.get("reason")
                         or "目标文本未通过交付检查"
-                        for finding in validation.get("blocking_findings") or [])
+                        for finding in blocking_findings)
         reasons = "；".join(dict.fromkeys(blockers))
         raise RuntimeError(
             "交付被 Translation Target Invariant 阻止"

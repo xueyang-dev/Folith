@@ -177,6 +177,31 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
     return isinstance(pair, dict) and not str(pair.get("target") or "").strip()
 
 
+def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
+    """Whether *blocker* is only a source paragraph whose target is empty.
+
+    Working-copy and original-format export must still build and report these
+    units instead of aborting the export chain (#1020/OC-196).  The delivery
+    gate keeps them blocking for preview, approval, snapshot and CLI prompts.
+    """
+    if not isinstance(blocker, dict):
+        return False
+    code = str(blocker.get("code") or blocker.get("invariant_code") or "")
+    category = str(blocker.get("category") or "")
+    summary = str(blocker.get("summary") or blocker.get("reason") or "")
+    if code != "empty_target" and not (
+            category == "completeness" and summary == "译文为空"):
+        return False
+    index = _segment_index(blocker)
+    pairs = state.get("pairs") or []
+    if index is None or not 0 <= index < len(pairs):
+        return False
+    pair = pairs[index]
+    return (isinstance(pair, dict) and not pair.get("excluded")
+            and str(pair.get("source") or "").strip()
+            and not str(pair.get("target") or "").strip())
+
+
 def _empty_target_finding(index: int, pair: Dict[str, Any]) -> Dict[str, Any]:
     """The blocking completeness finding for one source-with-empty-target pair."""
     source = str(pair.get("source") or "")

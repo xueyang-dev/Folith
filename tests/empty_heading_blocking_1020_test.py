@@ -102,9 +102,11 @@ def test_empty_heading_after_retry_is_blocking_must_review_and_export_prompt(
     assert any(issue.get("code") == "empty_target"
                and issue.get("severity") == "blocking"
                for issue in validation["issues"])
-    with pytest.raises(RuntimeError) as caught:
-        core.build_delivery_assets("empty-heading-blocked", state)
-    assert "译文" in str(caught.value)
+    # Export assets still build so untranslated units stay visible in reports
+    # and original-format write-back (#196); the gate above remains blocking.
+    bundle = core.build_delivery_assets("empty-heading-blocked", state)
+    assert isinstance(bundle, dict)
+    assert core.validate_delivery_translation_state(state)["blocking"] is True
 
 
 def test_legacy_empty_target_without_finding_still_counts_as_blocking(job_env):
