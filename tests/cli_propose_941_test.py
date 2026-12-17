@@ -106,9 +106,13 @@ def _seed(data_dir: Path, job_id: str = "propose-job") -> dict:
 
 
 def _change(segment_id: str, base_hash: str, target: str, *,
-            rationale: str = "说明", author: str = "agent:claude-code") -> dict:
-    return {"segment_id": segment_id, "base_hash": base_hash,
-            "target": target, "rationale": rationale, "author": author}
+            rationale: str = "说明", author: str = "agent:claude-code",
+            source: str | None = None) -> dict:
+    row = {"segment_id": segment_id, "base_hash": base_hash,
+           "target": target, "rationale": rationale, "author": author}
+    if source is not None:
+        row["source"] = source
+    return row
 
 
 def _write_changes(path: Path, lines: list[str | dict]) -> Path:
@@ -202,6 +206,33 @@ def test_propose_imports_candidates_with_protection_author_source_and_validation
     assert len(audits) == 2
     assert all(item.get("record_type") == "changeset" for item in audits)
     assert {item.get("actor") for item in audits} == {"agent:claude-code"}
+    assert all(item.get("source") == "cli" for item in audits)
+    log = state.get("operation_log")
+    assert isinstance(log, list) and len(log) == 1
+    entry = log[0]
+    assert entry["schema_version"] == 1
+    assert entry["sequence"] == 1
+    assert entry["operation_id"] == "op-propose-job-00001"
+    assert entry["operation"] == "propose"
+    assert entry["permission"] == "write_candidate"
+    assert entry["source"] == "cli"
+    assert entry["author"] == "agent:claude-code"
+    assert entry["authors"] == ["agent:claude-code"]
+    assert entry["job_id"] == "propose-job"
+    assert entry["dry_run"] is False
+    assert entry["origin"] == "changeset_import"
+    assert entry["created_count"] == 2
+    assert entry["rejected_count"] == 4
+    assert entry["duplicate_count"] == 0
+    assert entry["change_source"] == "changeset"
+    assert entry["change_sources"] == ["changeset"]
+    assert entry["candidate_ids"] == [
+        row["candidate_id"] for row in payload["created"]]
+    assert {row["segment_id"] for row in entry["changes"]} == {"uid-0", "uid-2"}
+    assert {row["base_hash"] for row in entry["changes"]} == {
+        _hash("Hello."), _hash("Human.")}
+    assert {row["change_hash"] for row in entry["changes"]} == {
+        row["change_hash"] for row in payload["created"]}
 
     before_candidates = _tree(data_dir)
     listed = _payload(_run_cli(
@@ -321,3 +352,133 @@ def test_propose_missing_changes_file_and_bible_prerequisite_are_clear(tmp_path)
     bible_payload = _payload(bible, code=2)
     assert bible_payload["error"]["code"] == "command_not_available"
     assert "bible" in bible_payload["error"]["message"]
+
+
+def test_operation_log_records_multiple_authors_and_change_sources(tmp_path):
+    data_dir = tmp_path / "data"
+    _seed(data_dir)
+    changes = _write_changes(tmp_path / "authors.jsonl", [
+        _change("uid-0", _hash("Hello."), "Agent A.", author="agent:a",
+                source="agent:script"),
+        _change("uid-2", _hash("Human."), "Agent B.", author="agent:b",
+                source="cli"),
+    ])
+    payload = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(changes), "--json",
+         "--data-dir", str(data_dir)], data_dir=data_dir), code=3)
+    state = job_repository.load_job_state_view(
+        "propose-job", output_dir=data_dir, include_layout=False)
+    entries = state["operation_log"]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["source"] == "cli"
+    assert entry["author"] == "agent:a"
+    assert entry["authors"] == ["agent:a", "agent:b"]
+    assert entry["change_sources"] == ["agent:script", "cli"]
+    assert entry["change_source"] == ""
+    rows = {row["segment_id"]: row for row in entry["changes"]}
+    assert rows["uid-0"]["author"] == "agent:a"
+    assert rows["uid-0"]["source"] == "agent:script"
+    assert rows["uid-2"]["author"] == "agent:b"
+    assert rows["uid-2"]["source"] == "cli"
+    assert set(entry["candidate_ids"]) == {
+        row["candidate_id"] for row in payload["created"]}
+    candidates = {record["candidate_target"]: record
+                  for record in state["translation_candidates"]}
+    assert candidates["Agent A."]["candidate_source"] == "agent:script"
+    assert candidates["Agent B."]["candidate_source"] == "cli"
+
+
+def test_operation_log_is_only_written_for_actual_candidate_writes(tmp_path):
+    data_dir = tmp_path / "data"
+    _seed(data_dir)
+    changes = _write_changes(tmp_path / "changes.jsonl", [
+        _change("uid-0", _hash("Hello."), "Logged once."),
+    ])
+    before = _tree(data_dir)
+    dry = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(changes), "--dry-run",
+         "--json", "--data-dir", str(data_dir)], data_dir=data_dir), code=0)
+    assert dry["dry_run"] is True
+    assert _tree(data_dir) == before
+    state = job_repository.load_job_state_view(
+        "propose-job", output_dir=data_dir, include_layout=False)
+    assert "operation_log" not in state
+
+    rejected = _write_changes(tmp_path / "rejected.jsonl", [
+        _change("uid-1", _hash("Locked."), "Locked change."),
+    ])
+    rejected_payload = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(rejected), "--json",
+         "--data-dir", str(data_dir)], data_dir=data_dir), code=3)
+    assert rejected_payload["created_count"] == 0
+    assert _tree(data_dir) == before
+
+    first = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(changes), "--json",
+         "--data-dir", str(data_dir)], data_dir=data_dir), code=3)
+    assert first["created_count"] == 1
+    state_path = data_dir / "propose-job" / "state.json"
+    state_bytes = state_path.read_bytes()
+    state = job_repository.load_job_state_view(
+        "propose-job", output_dir=data_dir, include_layout=False)
+    assert len(state["operation_log"]) == 1
+    assert state["operation_log"][0]["operation_id"] == "op-propose-job-00001"
+
+    duplicate = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(changes), "--json",
+         "--data-dir", str(data_dir)], data_dir=data_dir), code=3)
+    assert duplicate["duplicate_count"] == 1
+    assert state_path.read_bytes() == state_bytes
+    state = job_repository.load_job_state_view(
+        "propose-job", output_dir=data_dir, include_layout=False)
+    assert len(state["operation_log"]) == 1
+
+    second_changes = _write_changes(tmp_path / "second.jsonl", [
+        _change("uid-0", _hash("Hello."), "Logged twice.",
+                rationale="second write"),
+    ])
+    second = _payload(_run_cli(
+        ["propose", "propose-job", "--changes", str(second_changes), "--json",
+         "--data-dir", str(data_dir)], data_dir=data_dir), code=3)
+    assert second["created_count"] == 1
+    state = job_repository.load_job_state_view(
+        "propose-job", output_dir=data_dir, include_layout=False)
+    assert [entry["sequence"] for entry in state["operation_log"]] == [1, 2]
+    assert [entry["operation_id"] for entry in state["operation_log"]] == [
+        "op-propose-job-00001", "op-propose-job-00002"]
+    assert state["operation_log"][1]["candidate_ids"] == [
+        second["created"][0]["candidate_id"]]
+    assert {row["segment_id"] for row in state["operation_log"][1]["changes"]} == {
+        "uid-0"}
+
+
+def test_propose_validation_uses_the_shared_delivery_precheck_validator(
+        tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    _seed(data_dir)
+    from folith.application import cli_propose, cli_review, delivery_precheck
+
+    seen: list[str] = []
+    original = delivery_precheck.delivery_precheck
+
+    def spy(job_id, state, **kwargs):
+        seen.append(str(job_id))
+        return original(job_id, state, **kwargs)
+
+    monkeypatch.setattr(delivery_precheck, "delivery_precheck", spy)
+    changes = _write_changes(tmp_path / "shared-validator.jsonl", [
+        _change("uid-0", _hash("Hello."), "Preview.", rationale="same validator"),
+    ])
+    preview = cli_propose.propose_changes(
+        "propose-job", data_dir, str(changes), dry_run=True)
+    validate = cli_review.validate_view("propose-job", data_dir)
+    assert seen == ["propose-job", "propose-job"]
+    assert preview["validation"] == {
+        "schema_version": 1, "command": "validate",
+        "data_dir": str(data_dir.resolve()), **validate}
+    assert preview["needs_human"] is True
+    assert preview["next_action"] == preview["gui_target"] == "gui:propose-job/workbench"

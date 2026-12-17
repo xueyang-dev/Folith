@@ -675,7 +675,7 @@ def blocking_explanations(state: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def add_human_action(state: Dict[str, Any], finding_id_: str, action: str,
                      note: str = "", actor: str = "user", *,
-                     record_type: str = "") -> Dict[str, Any]:
+                     record_type: str = "", source: str = "") -> Dict[str, Any]:
     entry = {
         "finding_id": finding_id_,
         "action": action,
@@ -687,6 +687,8 @@ def add_human_action(state: Dict[str, Any], finding_id_: str, action: str,
     # audit rows stay byte-identical.
     if record_type:
         entry["record_type"] = record_type
+    if source:
+        entry["source"] = source
     state.setdefault("human_actions", []).append(entry)
     return state
 

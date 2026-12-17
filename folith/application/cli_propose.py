@@ -1,13 +1,15 @@
 """CLI changeset import as translation candidates (#941).
 
-Primary scope implemented here (independent of the still-missing #484 typed
-operation layer):
+Primary scope implemented here (using the minimal #484 operation-log slice;
+the full typed operation layer and remaining permission tiers stay in #484):
 
 * ``folith propose JOB --changes changes.jsonl [--dry-run] --json`` verifies
   each change against the authoritative task state (segment identity, target
   base hash, source-change markers, locks and exclusions), stages valid changes
-  through the existing candidate protection path and records author/source/
-  rationale/base hash on every candidate;
+  through the existing candidate protection path, records author/source/
+  rationale/base hash on every candidate and appends one minimal operation-log
+  entry in the same state snapshot (dry-run/rejected/duplicate paths write
+  nothing);
 * ``folith candidates JOB --json`` is a read-only projection of those candidates.
 
 Proposing never writes a confirmed translation.  Adoption, work-order approval
@@ -27,6 +29,7 @@ from folith.application.cli_review import _state_or_raise, validate_view
 from folith.application.cli_run import CliCommandError
 from folith.application.commands import JobNotFoundError
 from folith.application.inspection import pin_data_dir
+from folith.application import operations as _operations
 
 CHANGESET_SOURCE = "changeset"
 GUI_TARGET_SUFFIX = "workbench"
@@ -494,9 +497,19 @@ def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
             processed = _process_entries(job_id, fresh, entries, build_drafts=True)
             if processed["drafts"]:
                 first_author = str(processed["drafts"][0].get("author") or "changeset")
+                segment_ids = {
+                    spec["change"]["change_hash"]: spec["segment_id"]
+                    for spec in processed["accepted"]
+                }
+                operation = _operations.propose_operation_metadata(
+                    rejected_count=len(processed["rejected"]),
+                    duplicate_count=len(processed["duplicates"]),
+                    segment_ids=segment_ids,
+                )
                 commit = core.commit_candidates(
                     job_id, processed["drafts"], actor=first_author,
-                    audit_candidates=True)
+                    audit_candidates=True, audit_source=_operations.SOURCE_CLI,
+                    operation=operation)
                 processed["created"] = _bind_created(processed, commit)
             else:
                 processed["created"] = []
