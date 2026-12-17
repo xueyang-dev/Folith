@@ -71,7 +71,19 @@ def build_parser() -> argparse.ArgumentParser:
                                default="standard", help="翻译预设（默认 standard）")
             child.add_argument("--project", default=None, help="项目 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--pages", default=None,
+                               help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+        elif name == "connections":
+            child.add_argument("action", metavar="ACTION", nargs="?", choices=("add",),
+                               default=None, help="可选操作：add 新建连接（省略则列出连接）")
+            child.add_argument("--name", default=None, help="连接名称（add 必填）")
+            child.add_argument("--provider", default=None, help="提供商（add 必填）")
+            child.add_argument("--model", default=None, help="默认模型（add 必填）")
+            child.add_argument("--api-key-env", dest="api_key_env", default=None,
+                               help="保存 API Key 的环境变量名（add 用；不传密钥值）")
+            child.add_argument("--base-url", dest="base_url", default=None,
+                               help="API 地址（自定义中转站 / Local Gateway 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -533,6 +545,10 @@ def _render_show(result: Dict[str, Any]) -> str:
     lines = [
         f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
+    ]
+    if result.get("page_range"):
+        lines.append(f"页码范围：{result['page_range']}")
+    lines += [
         f"阶段：{result.get('stage') or '-'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
         f"{'是' if result.get('can_deliver') else '否'}",
@@ -635,14 +651,19 @@ def _render_schema(result: Dict[str, Any]) -> str:
 def _render_run(result: Dict[str, Any]) -> str:
     if result.get("dry_run"):
         plan = result.get("plan") or {}
-        return "\n".join([
+        lines = [
             f"任务 ID（计划）：{result.get('job_id')}",
             f"预设：{plan.get('preset')}，目标语言：{plan.get('target_lang')}",
             f"连接：{plan.get('connection')}（{plan.get('provider')} · {plan.get('model')}）",
+        ]
+        if plan.get("page_range"):
+            lines.append(f"页码范围：{plan['page_range']}")
+        lines.extend([
             f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
+        return "\n".join(lines)
     return _render_status(result)
 
 
@@ -847,6 +868,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     )
     from folith.application.cli_run import (  # noqa: PLC0415
         CliCommandError,
+        add_connection,
         export_job,
         list_connections,
         resume_job,
@@ -903,6 +925,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "jobs": rows,
                 }
             elif command == "connections":
+                if getattr(ns, "action", None) == "add":
+                    add_connection(
+                        data_dir,
+                        name=getattr(ns, "name", None),
+                        provider=getattr(ns, "provider", None),
+                        model=getattr(ns, "model", None),
+                        api_key_env=getattr(ns, "api_key_env", None),
+                        base_url=getattr(ns, "base_url", None),
+                    )
                 connections = list_connections(data_dir)
                 result = {
                     "schema_version": SCHEMA_VERSION,
@@ -942,6 +973,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
+                              pages=getattr(ns, "pages", None),
                               on_started=_on_started, **_progress_kw),
                 }
             elif command == "resume":

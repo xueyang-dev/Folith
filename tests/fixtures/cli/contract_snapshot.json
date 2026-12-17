@@ -502,6 +502,9 @@
             "next_action": {
               "type": "string"
             },
+            "page_range": {
+              "type": "string"
+            },
             "progress": {
               "properties": {
                 "done": {
@@ -1564,6 +1567,12 @@
             "type": "string"
           },
           {
+            "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）",
+            "name": "--pages",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "只输出计划，不调模型、不写任务",
             "name": "--dry-run",
             "required": false,
@@ -1656,6 +1665,12 @@
                 },
                 "online": {
                   "type": "boolean"
+                },
+                "page_range": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "preset": {
                   "type": "string"
@@ -1979,6 +1994,12 @@
                 },
                 "online": {
                   "type": "boolean"
+                },
+                "page_range": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "preset": {
                   "type": "string"
@@ -2439,6 +2460,42 @@
       {
         "arguments": [
           {
+            "description": "可选 add：新建连接；省略则列出已保存连接",
+            "name": "ACTION",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "连接名称（add 必填）",
+            "name": "--name",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）",
+            "name": "--provider",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "默认模型（add 必填）",
+            "name": "--model",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）",
+            "name": "--api-key-env",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "API 地址（自定义中转站 / Local Gateway 必填）",
+            "name": "--base-url",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -2514,7 +2571,7 @@
           ],
           "type": "object"
         },
-        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位"
+        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）"
       },
       {
         "arguments": [

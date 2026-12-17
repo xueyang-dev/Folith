@@ -5,7 +5,7 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, re, time
+import hashlib, os, re, time, uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -102,6 +102,120 @@ def list_connections(data_dir: Path) -> list[dict[str, str]]:
         for row in profile.get("connections") or []
         if isinstance(row, Mapping)
     ]
+
+
+def add_connection(data_dir: Path, *, name: Optional[str] = None,
+                   provider: Optional[str] = None, model: Optional[str] = None,
+                   api_key_env: Optional[str] = None,
+                   base_url: Optional[str] = None) -> dict[str, str]:
+    """Create a saved model connection without accepting a key on argv.
+
+    The API key is read from the environment variable named by
+    ``api_key_env`` (never from the command line); only the public selector
+    fields are returned.  The saved profile keeps the existing desktop-store
+    shape in provider_config.json, written owner-only by core.
+    """
+    resolved, core = pin_data_dir(data_dir), _core()
+    clean_name = str(name or "").strip()
+    clean_provider = str(provider or "").strip()
+    clean_model = str(model or "").strip()
+    env_name = str(api_key_env or "").strip()
+    clean_base = str(base_url or "").strip()
+    if not clean_name:
+        raise _fail("invalid_arguments", "缺少连接名称 --name。",
+                    hint="例如 --name 译者。", next_command="folith schema connections --json")
+    if not clean_provider:
+        raise _fail("invalid_arguments", "缺少提供商 --provider。",
+                    hint="例如 --provider OpenAI。", next_command="folith schema connections --json")
+    if not clean_model:
+        raise _fail("invalid_arguments", "缺少模型 --model。",
+                    hint="例如 --model gpt-5。", next_command="folith schema connections --json")
+    providers = getattr(core, "PROVIDERS", {})
+    provider_entry = providers.get(clean_provider) if isinstance(providers, Mapping) else None
+    if not isinstance(provider_entry, Mapping):
+        raise _fail("invalid_arguments", f"未知的提供商：{clean_provider}。",
+                    hint="请用 folith schema connections --json 查看受支持的连接参数。",
+                    next_command="folith schema connections --json")
+    key = ""
+    if env_name:
+        key = str(os.environ.get(env_name) or "").strip()
+        if not key:
+            raise _fail("connection_missing",
+                        f"环境变量 {env_name} 未设置或为空，未保存连接。",
+                        hint="先设置该环境变量（密钥值不会出现在命令参数、输出、事件或日志里）。",
+                        next_command="folith schema connections --json")
+    if clean_provider != "Local Gateway" and not key:
+        raise _fail("invalid_arguments",
+                    "缺少 API 密钥来源：请用 --api-key-env 指定保存密钥的环境变量名。",
+                    hint="例如 --api-key-env OPENAI_API_KEY；不要把密钥值直接放进命令行。",
+                    next_command="folith schema connections --json")
+    if clean_base:
+        try:
+            clean_base = core.normalize_openai_base_url(clean_base)
+            core.resolve_openai_base_url(clean_provider, clean_base)
+        except Exception as exc:  # noqa: BLE001 - never echo a URL that may carry credentials
+            raise _fail("invalid_arguments", "API 地址无效或格式不受支持。",
+                        hint="请检查 --base-url。",
+                        next_command="folith schema connections --json") from exc
+    elif provider_entry.get("custom_base_url"):
+        raise _fail("invalid_arguments", f"提供商 {clean_provider} 需要 --base-url。",
+                    hint="请填写 OpenAI 兼容的 API 地址。",
+                    next_command="folith schema connections --json")
+    raw = core.load_provider_config() or {}
+    raw = raw if isinstance(raw, Mapping) else {}
+    existing = [dict(row) for row in (raw.get("connections") or [])
+                if isinstance(row, Mapping)]
+    roles_raw = raw.get("connection_roles")
+    roles = dict(roles_raw) if isinstance(roles_raw, Mapping) else {}
+    models_raw = raw.get("connection_models")
+    models = dict(models_raw) if isinstance(models_raw, Mapping) else {}
+    levels_raw = raw.get("connection_levels")
+    levels = dict(levels_raw) if isinstance(levels_raw, Mapping) else {}
+    conn_id = uuid.uuid4().hex
+    profile = {
+        "id": conn_id,
+        "name": clean_name,
+        "provider": clean_provider,
+        "provider_id": "",
+        "custom": bool(provider_entry.get("custom_base_url")),
+        "model": clean_model,
+        "models": [clean_model],
+        "api_key": key,
+        "base_url": clean_base,
+        "protocol": str(provider_entry.get("kind") or "openai_compat"),
+        "model_modalities": {},
+        "reasoning_effort": "",
+    }
+    existing.append(profile)
+    if not str(roles.get("translation") or ""):
+        roles["translation"] = conn_id
+        models["translation"] = clean_model
+    selected = next((row for row in existing
+                     if str(row.get("id") or "") == str(roles.get("translation") or "")), None)
+    selected = selected if isinstance(selected, Mapping) else profile
+    reviewer = raw.get("reviewer") if isinstance(raw.get("reviewer"), Mapping) else None
+    try:
+        core.save_provider_config(
+            str(selected.get("provider") or clean_provider or ""),
+            str(selected.get("model") or clean_model or ""),
+            str(selected.get("api_key") or key or ""),
+            base_url=str(selected.get("base_url") or clean_base or "") or None,
+            reasoning_effort=str(selected.get("reasoning_effort")
+                                 or raw.get("reasoning_effort") or "") or None,
+            reviewer=reviewer,
+            connections=existing,
+            connection_roles=roles,
+            connection_models=models,
+            connection_levels=levels,
+        )
+    except Exception as exc:  # noqa: BLE001 - only the type, never a credential-bearing message
+        raise _fail("internal_error", f"无法保存连接配置（{type(exc).__name__}）。",
+                    hint="请检查数据目录权限后重试。",
+                    next_command="folith connections --json", exit_code=1) from exc
+    rows = list_connections(resolved)
+    return next((row for row in rows if row["id"] == conn_id),
+                {"id": conn_id, "name": clean_name, "model": clean_model,
+                 "reasoning_effort": ""})
 
 
 def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
@@ -212,8 +326,8 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
 
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
-          conflict: list[str]) -> Dict[str, Any]:
-    return {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
+          conflict: list[str], *, page_range: Optional[str] = None) -> Dict[str, Any]:
+    plan = {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
@@ -221,6 +335,94 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "segment_count": None, "estimated_calls": None, "estimated_tokens": None,
             "conflict_fields": list(conflict),
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
+    if page_range:
+        plan["page_range"] = page_range
+    return plan
+
+
+_PAGE_RANGE_RE = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
+
+
+def _parse_page_range(spec: Optional[str]) -> tuple[int, int, str]:
+    text = str(spec or "").strip()
+    match = _PAGE_RANGE_RE.match(text) if text else None
+    if not match:
+        raise _fail("invalid_arguments", "--pages 需要页码范围，例如 69-163。",
+                    hint="仅 PDF 支持 --pages；单页可写 N，范围写 N-M（含首尾）。",
+                    next_command="folith schema run --json")
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
+    if start < 1 or end < start:
+        raise _fail("invalid_arguments", f"页码范围无效：{text}（需要 1 <= 起始 <= 结束）。",
+                    hint="例如 --pages 69-163。", next_command="folith schema run --json")
+    return start, end, f"{start}-{end}"
+
+
+def _select_pdf_pages(path: Path, data: bytes, pages: Optional[str]) -> tuple[bytes, Optional[str]]:
+    """Crop a PDF to the inclusive page range before it enters import.
+
+    Applying the range before task identity/import means only those pages are
+    extracted and stored, while the normalized range is recorded in the task
+    state for `show` and status surfaces.
+    """
+    if pages is None:
+        return data, None
+    start, end, normalized = _parse_page_range(pages)
+    if path.suffix.lower() != ".pdf":
+        raise _fail("invalid_arguments", "--pages 仅支持 PDF 源文件。",
+                    hint="DOCX/TXT/EPUB 等格式不支持按页选择。",
+                    next_command="folith schema run --json")
+    try:
+        try:
+            import pymupdf as fitz  # noqa: PLC0415 - PyMuPDF >=1.24 public import name
+        except ImportError:
+            import fitz  # noqa: PLC0415 - fallback for older PyMuPDF aliases
+    except Exception as exc:  # noqa: BLE001
+        raise _fail("internal_error", "无法加载 PDF 页码支持。",
+                    hint="请确认 PyMuPDF 已安装。",
+                    next_command="folith schema run --json", exit_code=1) from exc
+    try:
+        with fitz.open(stream=data, filetype="pdf") as source:
+            count = int(source.page_count)
+            if count <= 0:
+                raise _fail("invalid_source", "PDF 不包含任何页面，无法选择页码范围。",
+                            hint="请检查源文件是否完整。")
+            if end > count:
+                raise _fail("invalid_arguments",
+                            f"页码范围 {normalized} 超出 PDF 总页数 {count}。",
+                            hint=f"请使用 1 到 {count} 之间的页码。",
+                            next_command="folith schema run --json")
+            out = fitz.open()
+            try:
+                out.insert_pdf(source, from_page=start - 1, to_page=end - 1)
+                # PyMuPDF otherwise writes a fresh random /ID on every save;
+                # deterministic bytes keep dry-run and reruns on the same page
+                # range on the same task id.
+                selected = out.tobytes(no_new_id=True)
+            finally:
+                out.close()
+    except CliCommandError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - don't echo PDF internals/paths
+        raise _fail("invalid_source", f"无法读取 PDF 页码范围（{type(exc).__name__}）。",
+                    hint="请确认文件是未加密且完整的 PDF。") from exc
+    if not selected:
+        raise _fail("invalid_source", "PDF 页码范围没有产生可导入的内容。",
+                    hint="请检查源文件与页码。")
+    return selected, normalized
+
+
+def _record_page_range(core: Any, job_id: str, page_range: str) -> None:
+    if not page_range:
+        return
+    lock = core.job_state_mutation_lock(job_id)
+    with lock:
+        state = core.load_job_state(job_id)
+        if not isinstance(state, Mapping) or state.get("page_range") == page_range:
+            return
+        state = dict(state)
+        state["page_range"] = page_range
+        core.save_job_state(job_id, state)
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
@@ -273,10 +475,12 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, dry_run: bool = False,
+            pages: Optional[str] = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     path, data = _read_source(source)
+    data, page_range = _select_pdf_pages(path, data, pages)
     conn = _resolve_connection(connection)
     target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
     sources = SettingsSources(explicit={**_preset_values(preset), "target_lang": target},
@@ -297,7 +501,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                     next_command=f"folith status {job_id} --json")
     if dry_run:
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
-                                         online, bool(reason), privacy_on, conflict), bool(summary))
+                                         online, bool(reason), privacy_on, conflict,
+                                         page_range=page_range), bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
@@ -315,6 +520,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                         hint="等待当前运行结束。", next_command=f"folith status {job_id} --json")
+    if page_range:
+        _record_page_range(core, job_id, page_range)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)

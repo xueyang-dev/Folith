@@ -283,6 +283,7 @@ SHOW_RESULT_SCHEMA = {
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
         "error": _STR,
+        "page_range": _STR,
     },
 }
 
@@ -342,7 +343,7 @@ _PLAN_SCHEMA = {
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
-        "effective_config": {"type": "object"},
+        "effective_config": {"type": "object"}, "page_range": _STR_NULL,
     },
 }
 
@@ -792,6 +793,8 @@ COMMANDS.update({
             {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            {"name": "--pages", "type": "string", "required": False,
+             "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             *_COMMON_ARGS,
         ],
@@ -833,8 +836,22 @@ COMMANDS.update({
         "result_schema": BENCH_RESULT_SCHEMA,
     },
     "connections": {
-        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
-        "arguments": [*_COMMON_ARGS],
+        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "可选 add：新建连接；省略则列出已保存连接"},
+            {"name": "--name", "type": "string", "required": False,
+             "description": "连接名称（add 必填）"},
+            {"name": "--provider", "type": "string", "required": False,
+             "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）"},
+            {"name": "--model", "type": "string", "required": False,
+             "description": "默认模型（add 必填）"},
+            {"name": "--api-key-env", "type": "string", "required": False,
+             "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
+            {"name": "--base-url", "type": "string", "required": False,
+             "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            *_COMMON_ARGS,
+        ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
     "wait": {

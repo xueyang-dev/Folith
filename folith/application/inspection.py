@@ -609,6 +609,12 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     return _scrub(payload, _secrets_for(state, _provider_profile()))
 
 
+def _page_range_value(state: Any) -> str:
+    if not isinstance(state, Mapping):
+        return ""
+    return str(state.get("page_range") or state.get("source_page_range") or "").strip()
+
+
 def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Full read-only view: summary, runtime, blockers, actions and settings."""
     resolved = pin_data_dir(data_dir)
@@ -673,6 +679,9 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "usage": _usage_payload(state.get("llm_usage")),
         "error": runtime.error or summary.error,
     }
+    page_range = _page_range_value(state)
+    if page_range:
+        payload["page_range"] = page_range
     return _scrub(payload, _secrets_for(state, _provider_profile()))
 
 
