@@ -583,7 +583,8 @@ def test_delivery_label_and_reason_codes_agree_when_cannot_deliver(tmp_path):
     assert delivery["status_label"] != "可以冻结交付"
     assert delivery["status_label"] == "待审校"
     assert shown["reason_codes"] == delivery["reason_codes"]
-    assert {"translation_target_validation", "entity_conflicts", "review_required"} <= set(
+    assert {"empty_target", "validation_blocked", "unresolved_blocking_findings",
+            "entity_conflicts", "review_required"} <= set(
         delivery["reason_codes"])
     assert delivery["issues"]
     assert any("尚无译文" in item or "实体冲突" in item for item in delivery["issues"])

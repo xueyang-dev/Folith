@@ -56,15 +56,16 @@ def test_unresolved_blocking_skips_fingerprinting_unrelated_actionable_findings(
     assert len(calls) == 5, f"不应为无关 actionable 算 finding_id：{len(calls)}"
 
 
-def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_downgrade():
-    """Exact parity with unresolved_findings for duplicate merging and empty-target downgrade."""
+def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_blocking():
+    """Exact parity with unresolved_findings for duplicate merging and empty targets."""
     state = {
+        "p2_done": True,
         "pairs": [
             {"source": "Hello", "target": ""},
             {"source": "World", "target": "世界"},
         ],
         "findings": [
-            # Empty-target completeness finding is downgraded to actionable → not blocking.
+            # Empty-target completeness finding is blocking (#1020).
             {
                 "type": "source_quality_gate",
                 "segment_index": 0,
@@ -102,9 +103,11 @@ def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_d
     expected = [f for f in delivery.unresolved_findings(state) if f.get("severity") == "blocking"]
     actual = delivery.unresolved_blocking(state)
     assert actual == expected
-    assert len(actual) == 1
-    assert actual[0]["duplicate_count"] == 2
-    assert actual[0]["evidence_refs"] == ["e1", "e2"]
+    assert len(actual) == 2
+    assert next(f for f in actual if f.get("segment_index") == 0)["reason"] == "Empty target"
+    merged = next(f for f in actual if f.get("segment_index") == 1)
+    assert merged["duplicate_count"] == 2
+    assert merged["evidence_refs"] == ["e1", "e2"]
 
 
 def test_leaked_scripts_skips_source_scan_when_target_is_clean(monkeypatch):

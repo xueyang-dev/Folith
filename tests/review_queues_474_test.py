@@ -244,6 +244,7 @@ def test_source_quality_flag_segment_is_must_review_and_all_is_complete():
 def _excluded_middle_state():
     state = _state(3, required=False)
     state["pairs"][1]["target"] = ""
+    state["pairs"][1]["excluded"] = True
     state["pairs"][1]["segment_id"] = 42
     return state
 

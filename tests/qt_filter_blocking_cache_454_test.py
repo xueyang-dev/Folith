@@ -43,7 +43,7 @@ def _finding(segment, *, severity="blocking", resolved=False, **extra):
 
 
 def _pairs():
-    """五段：0/1 是阻断，2 只是建议，3 是空译文的缺失阻断（会被降级），4 已解决。"""
+    """五段：0/1 是阻断，2 只是建议，3 是空译文的阻断（#1020），4 已解决。"""
     specs = [
         ("甲。", "译文甲", False),
         ("乙。", "译文乙", True),
@@ -155,7 +155,7 @@ def test_must_handle_filter_scans_blocking_once_across_search_and_status(bench, 
         f"unresolved_blocking 只能调用 1 次，实际 {len(calls)} 次。"
         "若筛选改回直调 adapter.unresolved_blocking，这里会大于 1。")
     assert view.filtered_indexes() == _expected(view._state)
-    assert view.filtered_indexes() == [0, 1]
+    assert view.filtered_indexes() == [0, 1, 3]
 
 
 def test_filtered_indexes_match_the_uncached_blocking_set(bench):
@@ -163,10 +163,10 @@ def test_filtered_indexes_match_the_uncached_blocking_set(bench):
     view, _app = bench
     view.only_issues_box.setChecked(True)
     cases = [
-        ("", "全部", [0, 1]),
+        ("", "全部", [0, 1, 3]),
         ("甲", "全部", [0]),
         ("乙", "全部", [1]),
-        ("", "待审校", [0]),
+        ("", "待审校", [0, 3]),
         ("", "已审校", [1]),
         ("不存在", "全部", []),
     ]
@@ -193,7 +193,7 @@ def test_apply_replaces_the_blocking_cache(bench, monkeypatch):
     calls, _real = _install_counter(monkeypatch)
     view.only_issues_box.setChecked(True)
     _drop_cache(view)
-    assert view.filtered_indexes() == [0, 1]
+    assert view.filtered_indexes() == [0, 1, 3]
     assert len(calls) == 1
 
     replaced = copy.deepcopy(view._state)
@@ -207,7 +207,7 @@ def test_apply_replaces_the_blocking_cache(bench, monkeypatch):
     assert len(calls) > before, "apply 换了状态对象，却没有重算阻断项"
     warmed = len(calls)
     assert view.filtered_indexes() == _expected(replaced)
-    assert view.filtered_indexes() == [1, 2]
+    assert view.filtered_indexes() == [1, 2, 3]
     assert len(calls) == warmed, "apply 之后的再次筛选不应再扫"
 
 
@@ -217,14 +217,14 @@ def test_review_and_delivery_deltas_recompute_blocking(bench, monkeypatch):
     calls, _real = _install_counter(monkeypatch)
     view.only_issues_box.setChecked(True)
     _drop_cache(view)
-    assert view.filtered_indexes() == [0, 1]
+    assert view.filtered_indexes() == [0, 1, 3]
     warmed = len(calls)
     assert warmed == 1
 
     # 活动域不动 findings：缓存还在，筛选结果不变。
     assert view.apply_delta(JOB_ID, [], [], domains=("activity",))
     assert view._blocking_items_cached is not None
-    assert view.filtered_indexes() == [0, 1]
+    assert view.filtered_indexes() == [0, 1, 3]
     assert len(calls) == warmed
 
     # findings 走 review 域（state_feed 里 extend findings → review/followup）。
@@ -232,14 +232,14 @@ def test_review_and_delivery_deltas_recompute_blocking(bench, monkeypatch):
     assert view.apply_delta(JOB_ID, [], [], domains=("review",))
     assert view._blocking_items_cached is None
     assert view.filtered_indexes() == _expected(view._state)
-    assert view.filtered_indexes() == [0, 1, 2]
+    assert view.filtered_indexes() == [0, 1, 2, 3]
     assert len(calls) == warmed + 1
     warmed = len(calls)
 
     # 再走一次 followup（findings 的另一个域）确认同样失效。
     view._state["findings"].append(_finding(4, finding_id="f-wu-again"))
     assert view.apply_delta(JOB_ID, [], [], domains=("followup",))
-    assert view.filtered_indexes() == [0, 1, 2, 4]
+    assert view.filtered_indexes() == [0, 1, 2, 3, 4]
     assert len(calls) == warmed + 1
     warmed = len(calls)
 
@@ -252,7 +252,7 @@ def test_review_and_delivery_deltas_recompute_blocking(bench, monkeypatch):
     assert view._blocking_items_cached is None
     assert view.filtered_indexes() == _expected(view._state)
     assert 0 not in view.filtered_indexes()
-    assert view.filtered_indexes() == [1, 2, 4]
+    assert view.filtered_indexes() == [1, 2, 3, 4]
     assert len(calls) == warmed + 1
 
     # 只有计数（has_blocking）而域是 stage 时，同样不能留着旧列表。
@@ -269,30 +269,30 @@ def test_review_and_delivery_deltas_recompute_blocking(bench, monkeypatch):
 
 
 def test_pair_and_edit_deltas_recompute_blocking(bench, monkeypatch):
-    """pairs / 人工修改会改变空译文降级，缓存不能继续把段 3 排除在外。"""
+    """pairs / 人工修改会改变空译文阻断，缓存不能继续把段 3 留在旧集合。"""
     view, _app = bench
     calls, _real = _install_counter(monkeypatch)
     view.only_issues_box.setChecked(True)
     _drop_cache(view)
-    assert 3 not in view.filtered_indexes()
-    assert view.filtered_indexes() == [0, 1]
+    assert 3 in view.filtered_indexes()
+    assert view.filtered_indexes() == [0, 1, 3]
     warmed = len(calls)
 
-    # 只声明 rows 域、不带行：填上译文后，缺失阻断不再被降级。
-    view._state["pairs"][3]["target"] = "译文丁"
+    # 只声明 rows 域、不带行：清空段 2 后，新的空译文阻断必须进入集合。
+    view._state["pairs"][2]["target"] = ""
     assert view.apply_delta(JOB_ID, [], [], domains=("rows",))
     assert view._blocking_items_cached is None
     assert view.filtered_indexes() == _expected(view._state)
-    assert view.filtered_indexes() == [0, 1, 3]
+    assert view.filtered_indexes() == [0, 1, 2, 3]
     assert len(calls) == warmed + 1
 
-    # 再清空，并走「变更行」而不是 review/delivery 域（人工修改的增量形状）。
+    # 再填回段 2，并走「变更行」而不是 review/delivery 域（人工修改的增量形状）。
     warmed = len(calls)
-    view._state["pairs"][3]["target"] = ""
-    view._state["pairs"][3]["human_edited"] = True
-    edited = adapter.segment_rows(JOB_ID, view._state)[3]
-    assert view.apply_delta(JOB_ID, [edited], [3], domains=("activity",))
-    assert 3 not in view.filtered_indexes()
+    view._state["pairs"][2]["target"] = "译文丙"
+    view._state["pairs"][2]["human_edited"] = True
+    edited = adapter.segment_rows(JOB_ID, view._state)[2]
+    assert view.apply_delta(JOB_ID, [edited], [2], domains=("activity",))
+    assert 2 not in view.filtered_indexes()
     assert view.filtered_indexes() == _expected(view._state)
-    assert view.filtered_indexes() == [0, 1]
+    assert view.filtered_indexes() == [0, 1, 3]
     assert len(calls) == warmed + 1

@@ -321,16 +321,13 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     if pairs_report is None:
         report = validate_translation_pairs(
             pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-            allow_empty=True,
+            allow_empty=False,
             source_links=(state.get("extraction_report") or {}).get("source_links") or None,
             document_profile=state.get("document_profile"))
     else:
         report = dict(pairs_report)
     from folith import copy_through as _copy_through
     from folith import delivery as _delivery
-    for finding in source_quality_findings:
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
     report["source_quality_gate"] = source_quality_gate
     report["source_quality_findings"] = source_quality_findings
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
@@ -661,7 +658,6 @@ def reconcile_delivery_gate(job_id, *, actor="system"):
 
 def _record_delivery_validation_findings(state, report, *, actor="system"):
     """Persist invariant/entity/QA findings for the review queue and re-count."""
-    from folith import delivery as _delivery
     cached_entity_findings = report.get("entity_findings")
     _refresh_entity_consistency(
         state,
@@ -673,8 +669,6 @@ def _record_delivery_validation_findings(state, report, *, actor="system"):
     for finding in state.setdefault("findings", []):
         if not isinstance(finding, dict) or finding.get("resolved"):
             continue
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
         if (finding.get("type") == "source_quality_gate"
                 and finding.get("segment_index") not in active_source_indexes):
             finding["resolved"] = True
