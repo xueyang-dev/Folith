@@ -116,7 +116,6 @@ def test_reading_height_adapts_and_the_page_scrolls(states, app):
     short_height = panel.item_body.height()
     assert short_height < 300
     panel.apply(visual.projection(states['long'])); QTest.qWait(50)
-    panel._toggle_group("suggested"); QTest.qWait(50)
     assert short_height < panel.item_body.height(), "长正文仍按内容长高"
     assert panel.item_body.verticalScrollBar().maximum() == 0, \
         "正文框自己滚动会和整页滚动打架"
