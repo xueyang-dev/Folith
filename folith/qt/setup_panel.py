@@ -650,6 +650,9 @@ class TaskSetupPanel(QWidget):
         只管外观与选中态，内容由每个页面自己给（设置页给的是步骤，这里给的是成本）。
         """
         options: list[dict] = []
+        bench = self._choices.get("mode_bench") or {}
+        bench_modes = bench.get("modes") if isinstance(bench, dict) else {}
+        bench_label = str(bench.get("measured_on") or "") if isinstance(bench, dict) else ""
         for item in self._choices.get("strategy_presets") or []:
             key = str(item.get("key") or "")
             if not key:
@@ -657,12 +660,22 @@ class TaskSetupPanel(QWidget):
             config = dict(item.get("config") or {})
             steps = tuple((icon_name, i18n.tr(label), bool(config.get(flag)))
                           for icon_name, label, flag in _MODE_STEPS) if config else ()
+            measured = (bench_modes.get(key) if isinstance(bench_modes, dict) else {}) or {}
+            bench_note = ""
+            if isinstance(measured, dict) and measured.get("calls"):
+                bench_note = i18n.tr(
+                    'Bench {v0}：{v1} 次调用 / {v2} token · {v3} 批；质量收益未实测。',
+                    v0=bench_label,
+                    v1=format(int(measured.get("calls") or 0), ","),
+                    v2=format(int(measured.get("input_tokens") or 0), ","),
+                    v3=int(measured.get("batches") or 0))
             options.append({
                 "key": key,
                 "label": i18n.tr(str(item.get("label") or key)),
                 "description": i18n.tr(str(item.get("description") or "")),
                 "icon": _MODE_ICONS.get(key, "check"),
                 "steps": steps,
+                "bench_note": bench_note,
             })
         return options
 
@@ -816,6 +829,12 @@ class TaskSetupPanel(QWidget):
         self.mode_selector = components.ModeCards()
         self.mode_selector.changed.connect(self._on_strategy_preset)
         body.addWidget(self.mode_selector)
+        self.mode_bench_note = QLabel("")
+        self.mode_bench_note.setObjectName("hint")
+        self.mode_bench_note.setWordWrap(True)
+        self.mode_bench_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.mode_bench_note.setVisible(False)
+        body.addWidget(self.mode_bench_note)
         self.mode_summary = self.overview.steps_label
 
         # 自定义状态：只在**实际生效的配置**与所选预设不同时亮出来，
@@ -1424,6 +1443,7 @@ class TaskSetupPanel(QWidget):
             for label, value in _THEORY_CHOICES:
                 self.theory_box.addItem(i18n.tr(label), value)
             self.mode_selector.set_options(self._mode_options())
+            self._sync_mode_bench_note()
             self.batch_seg.set_options([
                 (str(profile["key"]),
                  i18n.tr(str(profile.get("label") or profile["key"])))
@@ -1431,6 +1451,40 @@ class TaskSetupPanel(QWidget):
             self.delivery_selector.set_choices(self._choices)
         finally:
             self._loading = False
+
+    def _sync_mode_bench_note(self) -> None:
+        """Cite the measured three-mode Bench cost without inventing quality data."""
+        bench = self._choices.get("mode_bench")
+        modes = bench.get("modes") if isinstance(bench, dict) else None
+        label = str(bench.get("label") or "") if isinstance(bench, dict) else ""
+        if not isinstance(modes, dict) or not label or not all(
+                isinstance(modes.get(key), dict) and modes[key].get("calls")
+                for key in ("快速", "标准", "学术增强")):
+            self.mode_bench_note.setText("")
+            self.mode_bench_note.setToolTip("")
+            self.mode_bench_note.setVisible(False)
+            return
+        fast, standard, fine = (modes[key] for key in ("快速", "标准", "学术增强"))
+        segments = (bench.get("workload") or {}).get("segments") or 0
+        cost = i18n.tr(
+            'Bench 成本（{v0}，{v1} 段合成书，按段组批）：快速 {v2} 次调用 / {v3} token；'
+            '标准 {v4} 次 / {v5} token；精细 {v6} 次 / {v7} token。',
+            v0=label, v1=int(segments),
+            v2=int(fast.get("calls") or 0), v3=format(int(fast.get("input_tokens") or 0), ","),
+            v4=int(standard.get("calls") or 0),
+            v5=format(int(standard.get("input_tokens") or 0), ","),
+            v6=int(fine.get("calls") or 0), v7=format(int(fine.get("input_tokens") or 0), ","))
+        quality = i18n.tr(
+            '质量机制：快速仅翻译（无画像、术语识别、知识反馈、独立审校）；'
+            '标准增加文档画像、术语识别与知识反馈；'
+            '精细再增加风险批次独立审校与严格术语锁定。质量收益尚无 Bench 实测。')
+        self.mode_bench_note.setText(cost + "\n" + quality)
+        self.mode_bench_note.setToolTip(i18n.tr(
+            '来源：{v0}（合成 239 段、零延迟离线 mock，按段组批；只测成本，'
+            '不含真实模型或译文质量）。离线 20 段小样 Bench（#467）只回放固定样本、'
+            '不区分模式；完整发布 Bench 与人工语料质量对比尚未落地（#465、#466、#467）。',
+            v0=label))
+        self.mode_bench_note.setVisible(True)
 
     def set_projects(self, projects: list[dict]) -> None:
         """只刷新「归入项目」下拉框，并保留当前选中的项目（项目页新建/改名/归档/删除之后）。
