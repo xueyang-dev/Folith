@@ -297,15 +297,40 @@ def findings(records, pairs, concept_decisions=None, known_forms=()):
         rows = current_occurrences(record, pairs, known_forms=known_forms)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
+        source_forms = {
+            spelling(value).casefold()
+            for value in [record.get('source_form'), *(record.get('aliases') or [])]
+            if spelling(value)
+        }
+        translations = {
+            spelling(value).casefold()
+            for value in [record.get('preferred_target')]
+            + [item.get('target') for item in record.get('observations') or []]
+            if spelling(value)
+        } - source_forms
+        status = str(record.get('status') or '')
+        provenance = str(record.get('provenance') or '')
+        human_confirmed = (
+            status in {'locked', 'human_accepted'}
+            or provenance in {'human_locked', 'human_accepted'})
+        common_noun = is_common_noun(record.get('source_form'))
         # A lowercase Latin form is only a common noun when it is neither a
         # human-confirmed concept nor attested with multiple translations (#865).
-        if (record.get('status') != 'locked' and decision is None
-                and is_common_noun(record.get('source_form'))
-                and len(variants) < 2):
+        if not human_confirmed and decision is None and common_noun \
+                and len(variants) < 2:
             continue
         preferred = spelling(record.get('preferred_target')).casefold()
         accepted = {spelling(value).casefold() for value in record.get('accepted_variants') or []}
-        locked_mismatch = record.get('status') == 'locked' and variants - {preferred}
+        confirmed_mismatch = human_confirmed and bool(
+            variants - accepted - {preferred})
+        # A known proper name whose non-source translation exists elsewhere
+        # (registry preferred/observations) must be actionable even when this
+        # task slice keeps only the source spelling (#865).
+        source_kept_known = (
+            not common_noun
+            and str(record.get('behavior') or '') != 'preserve'
+            and bool(variants & source_forms)
+            and bool(translations))
         if decision and decision.get('keep_variants'):
             continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         decided = spelling((decision or {}).get('preferred_target')).casefold()
@@ -319,7 +344,10 @@ def findings(records, pairs, concept_decisions=None, known_forms=()):
                 continue
             variants = _distinct_variants(
                 {spelling(v).casefold() for row in rows for v in row['variants']})
-        elif variants <= accepted or (len(variants) < 2 and not locked_mismatch):
+        elif variants <= accepted or (
+                len(variants) < 2
+                and not confirmed_mismatch
+                and not source_kept_known):
             continue
         indexes = [row['index'] for row in rows]
         finding = {
