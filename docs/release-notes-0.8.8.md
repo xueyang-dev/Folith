@@ -61,7 +61,7 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 版本号四处 | **尚未改 0.8.8**：当前 `release/0.8.8` 基线 `cfa4e82d` 的 `pyproject.toml`、`core.py` User-Agent、`folith/ocr_online.py` User-Agent、`tests/smoke_test.py` 断言仍为 0.8.7；本 PR 仅改 CHANGELOG 与本文件，发布前需统一改为 0.8.8 |
+| 版本号四处 | **已改 0.8.8**：`pyproject.toml`、`core.py` User-Agent、`folith/ocr_online.py` User-Agent、`tests/smoke_test.py` 断言 |
 | 代码基线上的 CI | 按 `v0.8.8-rc.1` 标签记录：`cfa4e82d` 的 Main Full Regression `49988596710` 与 Release Validation `49988635135` 绿（含 Windows frozen 5 轮与 `--help` probe）；不将其当作原生人工验收 |
 | macOS / Windows 原生人工验收 | **本轮未新增/未验证**：原生窗口、真实终端、更新对话框与一键安装重启未人工验收；UI 改动仅自动化/offscreen/CI 记录 |
 | 未验收/开放项 | #456（延 0.8.9）、#486、#898、#899、#518 签名等见上；#1009 保存后停顿记 0.8.9；#465 / #466 / #467 移 0.9.0 |
