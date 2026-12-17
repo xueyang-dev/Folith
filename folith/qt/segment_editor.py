@@ -26,7 +26,8 @@ import math
 from bisect import bisect_left
 from functools import lru_cache
 
-from . import i18n, platform_ui
+from . import components
+from . import i18n
 from . import style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
@@ -242,9 +243,12 @@ class InlineSegmentEditor(QWidget):
         # 和按钮抢宽度——按钮被压到半截字时，"保存"就不可辨了（S3-01）。
         self.hint_label = style_module.ElideLabel(
             i18n.tr('{v0} 保存 · {v1} 保存并进入下一段',
-                    v0=platform_ui.shortcut_text("save"),
-                    v1=platform_ui.shortcut_text("save_next")))
+                    v0=components.key_hint_text("save"),
+                    v1=components.key_hint_text("save_next")))
         self.hint_label.setObjectName("hint")
+        # #524: the save buttons carry the shared keycaps; keep this legacy
+        # elide label as a hidden accessibility/tooltip fallback only.
+        self.hint_label.setVisible(False)
 
         # 保存条分两层：上面一行是"● 未保存 + 快捷键提示"，下面一层是动作按钮。
         # 按钮走 FlowRow：译文列在 1280 逻辑 px 下只有约 280–400 px，英文/西语/俄语

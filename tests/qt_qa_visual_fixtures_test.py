@@ -111,7 +111,10 @@ def test_reading_height_adapts_and_the_page_scrolls(states, app):
     is what pushed the page (and the window) minimum up, so long bodies are now
     carried by the detail column's scroll area instead.
     """
-    panel = ReviewPanel(); panel.resize(1440, 900)
+    # Keep a viewport shorter than the long body so the assertion is stable
+    # across compact platform font metrics (and after #524 removed the footer
+    # legend, which previously supplied extra vertical height on Linux).
+    panel = ReviewPanel(); panel.resize(1440, 560)
     panel.apply(visual.projection(states['empty_target'])); panel.show(); QTest.qWait(50)
     short_height = panel.item_body.height()
     assert short_height < 300

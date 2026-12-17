@@ -360,7 +360,9 @@ class WhatsNewDialog(QDialog):
             column.setSpacing(2)
             head = QLabel(i18n.tr(name))
             head.setObjectName("cardTitle")
-            body = QLabel(i18n.tr(text, v0=platform_ui.shortcut_text("source")))
+            body = QLabel(components.keycap_text(
+                i18n.tr(text, v0=components.KEYCAP_MARKER), "source"))
+            body.setTextFormat(Qt.TextFormat.RichText)
             body.setObjectName("hint")
             body.setWordWrap(True)
             column.addWidget(head)
@@ -438,7 +440,9 @@ class CoachMarks:
         column = QVBoxLayout(body)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme_module.SPACE["sm"])
-        label = QLabel(i18n.tr(text, v0=platform_ui.shortcut_text("source")))
+        label = QLabel(components.keycap_text(
+            i18n.tr(text, v0=components.KEYCAP_MARKER), "source"))
+        label.setTextFormat(Qt.TextFormat.RichText)
         label.setWordWrap(True)
         column.addWidget(label)
         got = QPushButton(i18n.tr('知道了'))

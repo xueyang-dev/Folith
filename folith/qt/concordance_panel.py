@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from folith import concordance
-from . import i18n, icons, platform_ui
+from . import components
+from . import i18n, icons
 from . import style as style_module
 from . import theme as theme_module
 from .style import Card
@@ -450,4 +451,4 @@ class ConcordancePanel(QWidget):
         return self._total
 
     def shortcut_text(self) -> str:
-        return platform_ui.shortcut_text("concordance")
+        return components.key_hint_text("concordance")

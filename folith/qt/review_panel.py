@@ -38,7 +38,6 @@ from . import components
 from . import i18n
 from . import platform_ui
 from folith import review_queues
-from . import theme as theme_module
 from . import icons
 from . import pdf_panel as pdf_panel_module
 from . import style as style_module
@@ -438,12 +437,15 @@ class ReviewPanel(QWidget):
         self._advance_hint = ""         # 处置成功后要去的下一项（窗口层消费）
 
         def button(text: str, icon_name: str, token: str = "text-secondary",
-                   name: str = "") -> QPushButton:
+                   name: str = "", *, action: str = "", hint_label: str = "") -> QPushButton:
             # 可省略按钮：审校页的动作按钮在长语言里比窗口的一半还宽（西语
             # "Confirmar y volver a traducir"），用它的 sizeHint 当最小宽度会
             # 把这页的布局最小宽度撑到 1000+（S3-04）。放得下全句、放不下省略
             # 并保留完整悬停提示；排版仍按 sizeHint 折行（FlowRow）。
-            widget = style_module.ElideButton(text)
+            if action:
+                widget = components.KeyHintButton(text, action, label=hint_label or text)
+            else:
+                widget = style_module.ElideButton(text)
             widget.setIcon(icons.icon(icon_name, 16, token))
             widget.setIconSize(QSize(16, 16))
             if name:
@@ -592,7 +594,7 @@ class ReviewPanel(QWidget):
                 review_queues.MUST_REVIEW if key == "must" else
                 review_queues.SPOT_CHECK if key == "spot" else review_queues.LOW_RISK)
             chip_button = self.queue_filter.button(key)
-            hint = platform_ui.shortcut_text(action)
+            hint = components.KeyHint.html(action)
             if chip_button is not None:
                 chip_button.setAccessibleName(i18n.tr(label))
                 chip_button.setAccessibleDescription(
@@ -646,18 +648,23 @@ class ReviewPanel(QWidget):
             i18n.tr('确认原文并重新翻译'), "check-circle", "text-on-accent", "primary")
         self.confirm_source_button.clicked.connect(self._emit_confirm_source)
 
+        labels = dict(platform_ui.REVIEW_ACTIONS)
         self.apply_button = button(
-            i18n.tr('暂存为候选'), "sliders", "text-on-accent", "primary")
+            i18n.tr('暂存为候选'), "sliders", "text-on-accent", "primary",
+            action="review_apply", hint_label=i18n.tr(labels["review_apply"]))
         self.apply_button.setToolTip(
             i18n.tr('把建议译文暂存为候选并显示差异；采用后才会写入译文'))
         self.apply_button.clicked.connect(self._emit_apply)
-        self.open_button = button(i18n.tr('确认问题存在'), "alert")
+        self.open_button = button(
+            i18n.tr('确认问题存在'), "alert",
+            action="review_open", hint_label=i18n.tr(labels["review_open"]))
         self.open_button.setToolTip(
             i18n.tr('问题是真的，但译文还没改：这一项保持待处理，仍会挡住交付'))
         self.open_button.clicked.connect(
             lambda: self._emit_resolve("confirmed_open"))
-        self.confirm_button = button(i18n.tr('确认已解决'), "check", "text-on-accent",
-                                     "primary")
+        self.confirm_button = button(
+            i18n.tr('确认已解决'), "check", "text-on-accent", "primary",
+            action="review_confirm", hint_label=i18n.tr(labels["review_confirm"]))
         self.confirm_button.setToolTip(
             i18n.tr('当前译文已经满足这一项要求（不修改译文）'))
         self.confirm_button.clicked.connect(
@@ -672,13 +679,21 @@ class ReviewPanel(QWidget):
         self._confirm_timer.setSingleShot(True)
         self._confirm_timer.setInterval(4000)
         self._confirm_timer.timeout.connect(self._reset_confirm_arm)
-        self.preserve_button = button(i18n.tr('保留当前译文'), "shield-check")
+        self.preserve_button = button(
+            i18n.tr('保留当前译文'), "shield-check",
+            action="review_keep", hint_label=i18n.tr(labels["review_keep"]))
         self.preserve_button.setToolTip(
             i18n.tr('这次不改：驳回这一项或接受它的风险，并记录理由'))
         self.preserve_button.clicked.connect(
             lambda: self._emit_resolve("preserved"))
-        self.edit_button = button(i18n.tr('修改译文'), "translate")
+        self.edit_button = button(
+            i18n.tr('修改译文'), "translate",
+            action="review_edit", hint_label=i18n.tr(labels["review_edit"]))
         self.edit_button.clicked.connect(self._emit_edit)
+        self.next_button = button(
+            i18n.tr('下一项'), "chevron-right",
+            action="review_next", hint_label=i18n.tr(labels["review_next"]))
+        self.next_button.clicked.connect(lambda: self._advance_to_next_item())
         self.review_button = button(i18n.tr('审校本段'), "shield-check")
         self.review_button.clicked.connect(self._emit_review)
         self.retranslate_button = button(i18n.tr('重译本段'), "refresh")
@@ -692,38 +707,19 @@ class ReviewPanel(QWidget):
         self.hint = QLabel("")
         self.hint.setWordWrap(True)
         self.hint.setProperty("role", "muted")
-        # 键位是没有写在按钮上的操作方式：给键盘用户一行看得见的清单。
-        # #524：键帽与绑定同源，来自 platform_ui；不再手抄一行字面键位说明。
-        self.shortcut_hint = QWidget()
-        self.shortcut_hint.setObjectName("transparent")
-        hint_row = QHBoxLayout(self.shortcut_hint)
-        hint_row.setContentsMargins(0, 0, 0, 0)
-        hint_row.setSpacing(6)
-        # C-60: uniform keycaps + one-line labels in a tidy 2-column grid.
-        from .style import ElideLabel
-        from PySide6.QtWidgets import QGridLayout
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(theme_module.SPACE["sm"])
-        grid.setVerticalSpacing(2)
-        hint_row.addLayout(grid)   # attach before filling (qt-layout-order)
-        self._hint_cells: dict[str, QWidget] = {}
-        for cell_index, (action, label) in enumerate(platform_ui.REVIEW_ACTIONS):
-            cap = components.KeyHint(action, i18n.tr(label))
-            cap.setFixedWidth(26)
-            text = ElideLabel(i18n.tr(label))
-            text.setProperty("role", "muted")
-            cell = QWidget()
-            row = QHBoxLayout(cell)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(4)
-            row.addWidget(cap)
-            row.addWidget(text, 1)
-            grid.addWidget(cell, cell_index // 2, cell_index % 2)
-            self._hint_cells[action] = cell
-        self.shortcut_hint.setAccessibleName(i18n.tr('键盘快捷键：{v0}', v0=' · '.join(
-            f"{i18n.tr(label)} ({platform_ui.shortcut_text(action)})"
-            for action, label in platform_ui.REVIEW_ACTIONS)))
+        # #524: keycaps live next to their own action buttons (single source:
+        # platform_ui.REVIEW_ACTIONS). ``shortcut_hint`` is kept as the action
+        # bar alias for compatibility with existing introspection/tests.
+        self._hint_cells: dict[str, components.KeyHint] = {
+            action: button.key_hint for action, button in (
+                ("review_next", self.next_button),
+                ("review_apply", self.apply_button),
+                ("review_open", self.open_button),
+                ("review_confirm", self.confirm_button),
+                ("review_keep", self.preserve_button),
+                ("review_edit", self.edit_button),
+            )
+        }
 
         # 动作按钮会折行：俄语/西语/阿拉伯语的按钮文字比中文长得多，固定一行会把
         # 整页撑到 2600px 宽（默认窗口只有 1180px），右半列被裁掉。
@@ -766,9 +762,9 @@ class ReviewPanel(QWidget):
         action_layout.addWidget(self.note_edit)
         action_row = components.FlowRow(spacing=6, fill=False)
         action_layout.addLayout(action_row)
-        for widget in (self.apply_button, self.edit_button, self.confirm_button,
-                       self.confirm_source_button, self.review_button,
-                       self.audit_revoke_button):
+        for widget in (self.next_button, self.apply_button, self.edit_button,
+                       self.confirm_button, self.confirm_source_button,
+                       self.review_button, self.audit_revoke_button):
             action_row.addWidget(widget)
         alternative_row = components.FlowRow(spacing=6, fill=False)
         action_layout.addLayout(alternative_row)
@@ -776,7 +772,10 @@ class ReviewPanel(QWidget):
                        self.retranslate_button, self.style_rule_button):
             alternative_row.addWidget(widget)
         action_layout.addWidget(self.hint)
-        action_layout.addWidget(self.shortcut_hint)
+        self.shortcut_hint = self.action_bar
+        self.shortcut_hint.setAccessibleName(i18n.tr('键盘快捷键：{v0}', v0=' · '.join(
+            f"{i18n.tr(label)} ({self._hint_cells[action].text()})"
+            for action, label in platform_ui.REVIEW_ACTIONS)))
 
         # ---- 区域 B：译文工作区（中间，视觉中心；右侧可并排原页）---------------
         # Attach before filling: see tests/qt_layout_item_wrapper_test.py (SIGSEGV).
@@ -1031,10 +1030,11 @@ class ReviewPanel(QWidget):
                                (self.open_button, "review_open"),
                                (self.confirm_button, "review_confirm"),
                                (self.preserve_button, "review_keep"),
-                               (self.edit_button, "review_edit")):
+                               (self.edit_button, "review_edit"),
+                               (self.next_button, "review_next")):
             detail = widget.toolTip() or widget.text()
             widget.setAccessibleDescription(
-                f"{detail} ({platform_ui.shortcut_text(action)})")
+                f"{detail} ({self._hint_cells[action].text()})")
         self.list.setAccessibleDescription(self.shortcut_hint.accessibleName())
         self.setAccessibleName(i18n.tr('审校工作台'))
         chain = (self.list, self.source_confirm_box, self.source_note_edit,
@@ -1174,25 +1174,29 @@ class ReviewPanel(QWidget):
         return "conflict" if self._entity_for(item) else "finding"
 
     def _sync_shortcut_hint(self) -> None:
-        """Show only the shortcuts that act on the selected item (#767).
-
-        It used to appear whenever the queue had *anything* in it, so a 译名冲突
-        item still advertised A/O/C/K/E — five keys that do nothing there — and
-        cost two rows of the page for the privilege.
-        """
+        """Show only the keycaps that act on the selected item (#767)."""
         kind = self._item_kind(self.selected_item())
+        buttons = {
+            "review_next": self.next_button,
+            "review_apply": self.apply_button,
+            "review_open": self.open_button,
+            "review_confirm": self.confirm_button,
+            "review_keep": self.preserve_button,
+            "review_edit": self.edit_button,
+        }
+        next_available = (kind in _HINT_ACTION_SCOPES.get("review_next", ())
+                          and bool(self._next_item_id()))
+        self.next_button.setVisible(next_available)
         hints = []
-        for action, cell in self._hint_cells.items():
-            key = action.removeprefix("review_")
-            button = self._shortcut_buttons.get(key)
-            available = (not button.isHidden() and button.isEnabled()
-                         if button is not None else bool(self._next_item_id()))
+        for action, cap in self._hint_cells.items():
+            button = buttons[action]
+            available = (next_available if action == "review_next" else
+                         (not button.isHidden() and button.isEnabled()))
             visible = available and kind in _HINT_ACTION_SCOPES.get(action, ())
-            cell.setVisible(visible)
+            cap.setVisible(visible)
             if visible:
-                label = button.text() if button is not None else i18n.tr("下一项")
-                hints.append(platform_ui.shortcut_text(action) + " " + label)
-        self.shortcut_hint.setVisible(bool(hints))
+                hints.append(cap.text() + " " + button.text())
+        self.action_bar.setVisible(bool(hints) or not self.audit_revoke_button.isHidden())
         self.list.setAccessibleDescription(" · ".join(hints))
         self._sync_shortcut_focus()
 
@@ -2126,6 +2130,7 @@ class ReviewPanel(QWidget):
         self._set_actions(source=False, task=False, decision=False,
                           suggestion=False, edit=False)
         self.audit_revoke_button.setVisible(not self._busy)
+        self._sync_shortcut_hint()
         self.hint.setText(i18n.tr(
             '这是自动处理记录，仅供查看与撤销；不会作为人工决定项。'))
         self.conflict.setVisible(False)
@@ -2570,12 +2575,15 @@ class ReviewPanel(QWidget):
                     return seen
         return -1
 
-    def _goto_next_item(self) -> None:
-        if self._typing():
-            return
+    def _advance_to_next_item(self) -> None:
         index = self._visible_index()
         if 0 <= index + 1 < len(self._visible):
             self.list.setCurrentRow(self._list_row(index + 1))
+
+    def _goto_next_item(self) -> None:
+        if self._typing():
+            return
+        self._advance_to_next_item()
 
     def _next_item_id(self) -> str:
         index = self._visible_index()
@@ -2596,7 +2604,7 @@ class ReviewPanel(QWidget):
         """Keep the screen-reader description and live announcement in step (#897)."""
         detail = self.confirm_button.toolTip() or self.confirm_button.text()
         self.confirm_button.setAccessibleDescription(
-            f"{detail} ({platform_ui.shortcut_text('review_confirm')})")
+            f"{detail} ({self._hint_cells['review_confirm'].text()})")
         if armed:
             self.hint.setAccessibleName(message)
             self.hint.setAccessibleDescription(message)

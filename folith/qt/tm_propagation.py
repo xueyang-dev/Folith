@@ -15,6 +15,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QMessageBox, QProgressDialog
 
+from . import components
 from . import i18n, platform_ui
 
 _PREVIEW_KEY = (
@@ -122,7 +123,7 @@ class PropagationController(QObject):
         self.action.setShortcut(sequence)
         self.action.setShortcutContext(
             Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        hint = platform_ui.shortcut_text("propagation_apply")
+        hint = components.KeyHint.html("propagation_apply")
         if hint:
             self.action.setToolTip(
                 self.action.toolTip() + " · " + i18n.tr("快捷键") + " " + hint)

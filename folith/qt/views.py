@@ -2824,7 +2824,7 @@ class WorkbenchView(QWidget):
         self.concordance_button.setAccessibleName(i18n.tr('语料检索'))
         self.concordance_button.setToolTip(
             i18n.tr('在项目 TM 与任务中检索双语语料（{v0}）',
-                    v0=platform_ui.shortcut_text("concordance")))
+                    v0=components.KeyHint.html("concordance")))
         self.concordance_button.clicked.connect(
             lambda checked: self.set_concordance_open(checked))
         toolbar.addWidget(self.concordance_button)
@@ -2850,7 +2850,7 @@ class WorkbenchView(QWidget):
         self.outline_button.setIcon(icons.icon("list", 16, "text-secondary"))
         self.outline_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.outline_button.setToolTip(i18n.tr(
-            '在左侧展开文档结构（{v0}）', v0=platform_ui.shortcut_text("outline")))
+            '在左侧展开文档结构（{v0}）', v0=components.KeyHint.html("outline")))
         self.outline_button.clicked.connect(lambda checked: self.set_outline_open(checked))
         self.outline_button.setVisible(False)
         toolbar.addWidget(self.outline_button)
@@ -2986,11 +2986,11 @@ class WorkbenchView(QWidget):
         self.copy_source_button = _icon_button(QPushButton(i18n.tr('复制原文到译文')), "copy", "text-secondary")
         style_module.set_button(self.copy_source_button, "plain")
         self.copy_source_button.clicked.connect(self._copy_source_to_target)
-        self.save_next_button = QPushButton(i18n.tr('保存并下一段'))
-        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=platform_ui.shortcut_text("save_next")))
+        self.save_next_button = components.KeyHintButton(i18n.tr('保存并下一段'), "save_next")
+        self.save_next_button.setToolTip(i18n.tr('保存这一段并进入下一个待处理的段（{v0}）', v0=components.KeyHint.html("save_next")))
         self.save_next_button.clicked.connect(self.save_and_next)
-        self.submit_button = QPushButton(i18n.tr('保存'))
-        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=platform_ui.shortcut_text("save")))
+        self.submit_button = components.KeyHintButton(i18n.tr('保存'), "save")
+        self.submit_button.setToolTip(i18n.tr('保存并提交这一段（{v0}）', v0=components.KeyHint.html("save")))
         style_module.set_button(self.submit_button, "primary")
         self.submit_button.clicked.connect(self._submit)
         self.retranslate_button = _icon_button(QPushButton(i18n.tr('重译本段')), "sparkles", "text-secondary")
@@ -3794,8 +3794,7 @@ class WorkbenchView(QWidget):
         self.followup_drawer = QFrame()
         self.followup_drawer.setObjectName("followupDrawer")
         self.followup_drawer.setAccessibleName(i18n.tr('检查与修复'))
-        self.followup_drawer.setAccessibleDescription(
-            i18n.tr('处理任务中需要注意的问题；按 Esc 收起并返回编辑框。'))
+        self.followup_drawer.setAccessibleDescription(i18n.tr('处理任务中需要注意的问题；按 {v0} 收起并返回编辑框。', v0=components.key_hint_text("escape")))
         self._drawer_open = False
         self._motion = motion.Motion(self)
         drawer_layout = QVBoxLayout(self.followup_drawer)
@@ -3874,7 +3873,7 @@ class WorkbenchView(QWidget):
         self.tm_insert_action.setShortcutContext(
             Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.tm_insert_action.setToolTip(
-            i18n.tr('插入 TM 建议（{v0}）', v0=platform_ui.shortcut_text("tm_insert")))
+            i18n.tr('插入 TM 建议（{v0}）', v0=components.KeyHint.html("tm_insert")))
         self.tm_insert_action.triggered.connect(self._insert_top_tm_candidate)
         self.target_edit.addAction(self.tm_insert_action)
 
@@ -4702,18 +4701,18 @@ class WorkbenchView(QWidget):
         self.term_focus_label = QLabel("")
         self.term_focus_label.setTextFormat(Qt.TextFormat.PlainText)
 
-        def tool(text: str, tip: str, slot) -> QToolButton:
+        def tool(text: str, tip: str, slot, name: str = "") -> QToolButton:
             button = QToolButton()
             button.setObjectName("roundButton")
             button.setText(text)
             button.setToolTip(tip)
-            button.setAccessibleName(tip)
+            button.setAccessibleName(name or tip)
             button.clicked.connect(slot)
             return button
 
         self.term_prev_button = tool("↑", i18n.tr('上一处'), lambda: self.step_term_focus(-1))
         self.term_next_button = tool("↓", i18n.tr('下一处'), lambda: self.step_term_focus(1))
-        self.term_close_button = tool("✕", i18n.tr('结束定位（Esc）'), self.clear_term_focus)
+        self.term_close_button = tool("✕", i18n.tr('结束定位（{v0}）', v0=components.KeyHint.html("escape")), self.clear_term_focus, name=i18n.tr('结束定位（{v0}）', v0=components.key_hint_text("escape")))
         row.addWidget(self.term_focus_label, 1)
         row.addWidget(self.term_prev_button)
         row.addWidget(self.term_next_button)

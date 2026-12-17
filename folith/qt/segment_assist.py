@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import components
 from . import i18n, platform_ui
 from . import icons
 from . import style as style_module
@@ -886,12 +887,13 @@ class TMCandidateBox(QWidget):
         insert_button = QToolButton()
         insert_button.setObjectName("termInsert")
         insert_button.setText(i18n.tr('插入'))
-        shortcut_text = platform_ui.shortcut_text("tm_insert")
         insert_button.setToolTip(
-            i18n.tr('插入此建议到译文编辑框（{v0}）', v0=shortcut_text))
+            i18n.tr('插入此建议到译文编辑框（{v0}）',
+                    v0=components.KeyHint.html("tm_insert")))
         insert_button.clicked.connect(
             lambda _checked=False, text=target_text: self.insertRequested.emit(text))
         head.addWidget(insert_button)
+        head.addWidget(components.KeyHint("tm_insert", i18n.tr('插入')))
         if candidate.get("context_conflict"):
             warning = QHBoxLayout()
             body.addLayout(warning)

@@ -41,7 +41,10 @@ CONFLICT_ITEM = {
     "severity": "actionable", "severity_label": "建议检查", "category": "terminology",
     "identity_detail": "Nora",
     "title": "第 4 段 · 译名不一致：Nora",
-    "summary": "同一个专名在不同段落的译法不一致，" * 6,
+    # Compact platform fonts (Linux) made this shorter after #524 removed the
+    # footer legend; keep enough content that the page must scroll at 720
+    # regardless of font metrics.
+    "summary": "同一个专名在不同段落的译法不一致，" * 36,
     "reason": "译名漂移", "explanation": "同一个专名出现了多种译法。",
     "recommendation": "确认统一译名。", "source": "Nora opened the door.",
     "target": "诺拉推开了门。", "entity_source": "Nora",
@@ -176,7 +179,8 @@ def test_the_window_really_shrinks_to_720(lang):
         window.resize(1280, 720)
         _settle(app)
         assert window.height() == 720, "720px 高必须能真的缩到"
-        # 内容比视口高：页面靠滚动区承载，而不是把窗口撑大。
+        # 内容比视口高：页面靠滚动区承载，而不是把窗口撑大（fixture 长度
+        # 保证在紧凑字体/Linux 下仍溢出，不依赖具体字体行高）。
         assert panel.content_scroll.verticalScrollBar().maximum() > 0
     finally:
         window.close()
