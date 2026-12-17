@@ -339,6 +339,118 @@ def _registry_record_for(state: Optional[Mapping[str, Any]],
     return min(hits, key=lambda item: item[0])[1]
 
 
+def _batch_occurrences(state: Optional[Mapping[str, Any]],
+                       context: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """Compute occurrences for all registry records in one pass over pairs.
+
+    A candidate-substring trie narrows each pair to records whose variants can
+    match it; the per-record regex/exceptions are then applied only to those
+    candidates, preserving ``consistency.current_occurrences`` row semantics.
+    """
+    cached = context.get("_all_occurrences")
+    if cached is not None:
+        return cached
+    from . import entity_exceptions
+    from .terminology import term_matches
+
+    state = state or {}
+    pairs = state.get("pairs") or []
+    records = state.get("entity_registry")
+    rows_by_record: Dict[int, List[Dict[str, Any]]] = {}
+    if not isinstance(records, (list, tuple)):
+        context["_all_occurrences"] = rows_by_record
+        return rows_by_record
+    infos: Dict[int, Dict[str, Any]] = {}
+    trie: Dict[str, Any] = {}
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        record_id = id(record)
+        if record_id in infos:
+            continue
+        variants = {
+            consistency.spelling(item.get("target"))
+            for item in record.get("observations") or []
+        }
+        variants.add(consistency.spelling(record.get("preferred_target")))
+        nonempty = {variant for variant in variants if variant}
+        if not nonempty:
+            continue
+        recorded_indexes = set(record.get("occurrences") or []) | {
+            item.get("segment_id") for item in record.get("observations") or []}
+        recorded_indexes.add(record.get("first_seen_segment"))
+        recorded = sorted(
+            index for index in recorded_indexes
+            if isinstance(index, int) and not isinstance(index, bool)
+            and 0 <= index < len(pairs))
+        all_pairs = record.get("status") == "locked" or not recorded
+        info = {
+            "record": record,
+            "variants": variants,
+            "sources": [record.get("source_form") or "",
+                        *(record.get("aliases") or [])],
+            "all_pairs": all_pairs,
+            "allowed": None if all_pairs else set(recorded),
+            "pattern": None,
+            "excused": None,
+        }
+        infos[record_id] = info
+        for variant in nonempty:
+            node = trie
+            for char in variant.casefold():
+                node = node.setdefault(char, {})
+            node.setdefault("", []).append(record_id)
+    for index, pair in enumerate(pairs):
+        if not isinstance(pair, Mapping) or pair.get("excluded"):
+            continue
+        target = pair.get("target") or ""
+        folded_target = str(target).casefold()
+        candidates = set()
+        for start in range(len(folded_target)):
+            node = trie
+            for char in folded_target[start:]:
+                node = node.get(char)
+                if node is None:
+                    break
+                hits = node.get("")
+                if hits:
+                    candidates.update(hits)
+        if not candidates:
+            continue
+        source_text = pair.get("source") or ""
+        for record_id in candidates:
+            info = infos[record_id]
+            if info["allowed"] is not None and index not in info["allowed"]:
+                continue
+            if not any(term_matches(source, source_text)
+                       for source in info["sources"] if source):
+                continue
+            if info["pattern"] is None:
+                info["pattern"] = consistency._pattern(info["variants"])
+            pattern = info["pattern"]
+            if pattern is None:
+                continue
+            if info["excused"] is None:
+                info["excused"] = entity_exceptions.exception_index(
+                    info["record"], pairs=pairs, known_forms=())
+            protected_spans = entity_exceptions.spans(
+                target, info["excused"].get(index, ()))
+            matched = list(dict.fromkeys(
+                match.group() for match in pattern.finditer(target)
+                if not any(start <= match.start() and match.end() <= end
+                           for start, end in protected_spans)))
+            if matched:
+                rows_by_record.setdefault(record_id, []).append({
+                    "index": index,
+                    "source": pair.get("source") or "",
+                    "target": target,
+                    "variants": matched,
+                    "readonly": bool(pair.get("readonly")),
+                })
+    context["_all_occurrences"] = rows_by_record
+    return rows_by_record
+
+
 def _accepted_variants(state: Optional[Mapping[str, Any]],
                        finding: Mapping[str, Any], *,
                        context: Optional[Mapping[str, Any]] = None) -> set:
@@ -396,8 +508,11 @@ def _live_entity_view(state: Optional[Mapping[str, Any]],
         cache_key = ("_occurrences", id(record))
         rows = context.get(cache_key) if isinstance(context, dict) else None
         if rows is None:
-            rows = consistency.current_occurrences(
-                record, (state or {}).get("pairs") or [])
+            if isinstance(context, dict):
+                rows = _batch_occurrences(state, context).get(id(record), [])
+            else:
+                rows = consistency.current_occurrences(
+                    record, (state or {}).get("pairs") or [])
             if isinstance(context, dict):
                 context[cache_key] = rows
         if not rows:

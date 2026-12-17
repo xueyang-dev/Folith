@@ -1183,6 +1183,71 @@ def test_triage_context_indexes_match_old_resolver_scans(seed):
                 state, finding, triage_context=context)
 
 
+def _entity_triage_scale_state(count):
+    pairs, registry, findings, triage = [], [], [], {}
+    for index in range(count):
+        source = f"Entity{index}"
+        target = f"Entity{index} 译文"
+        pairs.append({"source": source, "target": target})
+        registry.append({
+            "source_form": source, "aliases": [], "status": "active",
+            "preferred_target": f"Variant{index}",
+            "observations": [{"target": f"Variant{index}"}],
+            "occurrences": [], "first_seen_segment": None,
+            "accepted_variants": [],
+        })
+        findings.append({
+            "finding_id": f"e-{index}", "type": "entity_conflict",
+            "severity": "actionable", "segment_index": index,
+            "source": source, "aliases": [], "status": "open",
+            "preferred_target": f"Variant{index}",
+            "observed_targets": [f"Variant{index}"],
+            "input_fingerprint": f"fp-{index}",
+            "summary": "entity", "reason": "entity",
+        })
+        triage[f"e-{index}"] = {
+            "disposition": "verified_safe", "actor_type": "rule",
+            "input_fingerprint": f"fp-{index}",
+            "snapshot": {
+                "source": source, "target": target, "summary": "",
+                "severity": "actionable", "detector": "",
+            },
+            "evidence": [{
+                "kind": "orthographic_equivalence", "ref": "x",
+            }],
+        }
+    return {
+        "pairs": pairs, "entity_registry": registry, "findings": findings,
+        "finding_triage": triage, "qa_triage_enabled": True,
+        "translation_core_review_required": False, "target_lang": "简体中文",
+    }
+
+
+def test_triage_context_batches_entity_occurrence_scan(monkeypatch):
+    state = _entity_triage_scale_state(60)
+    expected = [
+        finding_triage._live_entity_view(state, finding)
+        for finding in state["findings"]
+    ]
+    context = workbench_view._triage_context(state)
+    calls = 0
+    original = finding_triage.consistency.current_occurrences
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        finding_triage.consistency, "current_occurrences", counting)
+    actual = [
+        finding_triage._live_entity_view(state, finding, context=context)
+        for finding in state["findings"]
+    ]
+    assert actual == expected
+    assert calls == 0
+
+
 @pytest.mark.parametrize("seed", range(80))
 def test_term_hits_index_matches_reference_count(seed):
     rng = random.Random(seed)
