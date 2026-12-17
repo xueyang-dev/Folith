@@ -272,3 +272,73 @@ def test_gbk_events_are_ascii_and_parse_without_breaking_stdout(tmp_path):
     events = [json.loads(line.decode("ascii"))
               for line in result.stderr.splitlines() if line.strip()]
     assert {event["type"] for event in events} == ALLOWED_TYPES
+
+
+def test_events_redact_absolute_paths_with_spaces_and_windows_shapes(tmp_path):
+    from folith.cli import entry
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    unix_spaced = "/" + "/".join((
+        "Users", "alice", "Library", "Application Support", "Folit",
+        "data", "book.txt"))
+    win_spaced = "C:" + "\\" + "\\".join((
+        "Users", "Alice", "My Documents", "book.txt"))
+    unc_spaced = "\\\\" + "\\".join((
+        "fileserver", "Shared Books", "My Documents", "book.txt"))
+    mac_temp = "/private/var/folders/" + "Ab" + "/My Book/data.txt"
+    paths = [
+        unix_spaced,
+        win_spaced,
+        unc_spaced,
+    ]
+    for bad_path in paths:
+        result = _run_cli(
+            ["status", bad_path, "--events", "jsonl",
+             "--data-dir", str(data_dir)], data_dir=data_dir)
+        assert result.returncode == 2, (bad_path, result.stdout, result.stderr)
+        payload = _json_stdout(result)
+        assert payload["error"]["code"] == "job_not_found"
+        events = _events(result)
+        assert [event["type"] for event in events] == ["started", "finished"]
+        assert all(event["job_id"] == "<path>" for event in events)
+        for fragment in (bad_path, "alice", "Application Support",
+                         "Folit", "Alice", "My Documents", "fileserver",
+                         "Shared Books"):
+            assert fragment not in result.stderr
+
+    cleaned = entry._event_clean({
+        "job_id": unix_spaced,
+        "stage": win_spaced + " trailing",
+        "next_action": "gui:/" + "/".join(("Users", "alice", "My Job", "review")),
+        "status": "prefix " + mac_temp + " suffix",
+    })
+    assert cleaned["job_id"] == "<path>"
+    assert cleaned["stage"] == "<path>"
+    assert cleaned["next_action"] == "gui:<path>"
+    assert cleaned["status"] == "prefix <path>"
+
+
+@pytest.mark.parametrize("args_tail", [
+    ["status", "--events", "jsonl"],
+    ["status", "job-x", "--events", "bad"],
+    ["run", "--events", "jsonl"],
+])
+def test_argparse_errors_with_events_emit_final_json_and_event_stream(
+        tmp_path, args_tail):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    result = _run_cli([*args_tail, "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    payload = _json_stdout(result)
+    assert payload["schema_version"] == 1
+    error = payload["error"]
+    assert error["code"] == "invalid_arguments"
+    assert error["hint"] and error["next_command"].startswith("folith ")
+    assert "usage:" not in result.stderr and "error:" not in result.stderr
+    events = _events(result)
+    assert [event["type"] for event in events] == ["started", "finished"]
+    assert events[-1]["status"] == "error"
+    assert events[-1]["exit_code"] == 2
+    assert events[-1]["error_code"] == "invalid_arguments"
+    assert str(data_dir) not in result.stderr

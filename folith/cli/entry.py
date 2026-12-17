@@ -269,10 +269,11 @@ _HINTS = {
 _EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
 _EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _EVENT_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:@-])("
-    r"/(?:Users|home|private|tmp|var|opt|etc|mnt|Volumes|usr|bin|sbin|Library|Applications|root|srv|data)/[^\s\"'<>|,;]+"
-    r"|[A-Za-z]:[\\/][^\s\"'<>|,;]+"
-    r"|\\\\[^\s\"'<>|,;]+"
+    r"(?<![A-Za-z0-9_.@/\\-])(?:"
+    r"/(?:Users|home|private|tmp|var|opt|etc|mnt|Volumes|usr|bin|sbin|Library|Applications|root|srv|data|System|workspace|workspaces|app|run)(?:/|\b)"
+    r"|[A-Za-z]:[\\/]"
+    r"|\\\\"
+    r"|~/"
     r")"
 )
 _EVENT_SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_\-]{8,}|bearer\s+[A-Za-z0-9._\-]+)")
@@ -282,7 +283,12 @@ def _event_text(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
-    text = _EVENT_PATH_RE.sub("<path>", text)
+    path_match = _EVENT_PATH_RE.search(text)
+    if path_match is not None:
+        # Event fields are short controlled values (job ids/statuses/stages).
+        # Once an absolute path begins, redact through the end so spaces,
+        # quotes and Windows separators inside the path cannot leak a suffix.
+        text = text[:path_match.start()] + "<path>"
     text = _EVENT_SECRET_RE.sub("<redacted>", text)
     return text[:240]
 
@@ -425,6 +431,33 @@ class _JsonlEvents:
         if self.error_code:
             payload["error_code"] = _event_text(self.error_code)
         self._write(payload)
+
+
+def _events_requested(args: Sequence[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            break
+        if arg == "--events" or arg.startswith("--events="):
+            return True
+    return False
+
+
+def _emit_argparse_error(args: Sequence[str]) -> int:
+    command = args[0] if args and args[0] in COMMANDS else ""
+    emitter = _JsonlEvents(command, job_id="")
+    emitter.emit_started()
+    emitter.error_code = "invalid_arguments"
+    emitter.emit_finished(status="error", exit_code=2)
+    return _emit_error(
+        "invalid_arguments",
+        "命令行参数无效或缺失；请检查子命令、必填参数和选项值。",
+        json_mode=True,
+        command=command or None,
+        exit_code=2,
+        hint="可用 folith schema --json 查看命令和参数说明。",
+        next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                      or "folith schema --json"),
+    )
 
 
 def _render_jobs(result: Dict[str, Any]) -> str:
@@ -926,7 +959,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hint=_HINTS["command_not_available"],
         )
     parser = build_parser()
-    ns = parser.parse_args(args)
+    parse_stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(parse_stderr):
+            ns = parser.parse_args(args)
+    except SystemExit as stopped:
+        code = stopped.code if isinstance(stopped.code, int) else 2
+        captured = parse_stderr.getvalue()
+        if code == 2 and _events_requested(args):
+            return _emit_argparse_error(args)
+        if captured:
+            sys.stderr.write(captured)
+            sys.stderr.flush()
+        raise
     if not ns.command:
         parser.print_help(sys.stderr)
         return 2
