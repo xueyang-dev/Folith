@@ -267,19 +267,8 @@ def _resolution_actor_type(resolution: Mapping[str, Any]) -> str:
     return "rule"
 
 
-def _triage_context(state: Mapping[str, Any]) -> Dict[str, Any]:
-    from . import translation_candidates as _candidates
-    index = {}
-    for record in _candidates.candidate_records(state):
-        candidate_id = str(record.get("candidate_id") or "")
-        if candidate_id and candidate_id not in index:
-            index[candidate_id] = record
-    return {"candidate_index": index}
-
-
 def _triage_fields(state: Mapping[str, Any],
-                   finding: Mapping[str, Any], *,
-                   triage_context: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                   finding: Mapping[str, Any]) -> Dict[str, Any]:
     """Per-item read-only triage fields.  Called only when the switch is on.
 
     Never mutates the finding, never writes ``resolved``/``HumanDecision``:
@@ -289,8 +278,7 @@ def _triage_fields(state: Mapping[str, Any],
     key = _triage_key(finding)
     keyed = dict(finding)
     keyed["finding_id"] = key
-    disposition = _finding_triage.disposition_of(
-        state, keyed, context=triage_context)
+    disposition = _finding_triage.disposition_of(state, keyed)
     current = state.get(_finding_triage.STATE_KEY)
     entry = current.get(key) if isinstance(current, Mapping) else None
     entry = dict(entry) if isinstance(entry, Mapping) else {}
@@ -317,12 +305,7 @@ def _triage_fields(state: Mapping[str, Any],
     if candidate_id:
         try:
             from folith import translation_candidates as _candidates
-            candidate_index = (triage_context.get("candidate_index")
-                               if isinstance(triage_context, Mapping) else None)
-            if candidate_index is not None:
-                record = candidate_index.get(candidate_id)
-            else:
-                record = _candidates.by_id(state, candidate_id)
+            record = _candidates.by_id(state, candidate_id)
             if isinstance(record, Mapping):
                 candidate_target = str(record.get("candidate_target") or "")
                 candidate_status = str(record.get("status") or "")
@@ -349,23 +332,9 @@ def _finding_item(state: Mapping[str, Any], finding: Mapping[str, Any], *,
                   confirmations: Mapping[str, str] | None = None,
                   locked_entities: Mapping[str, str] | None = None,
                   context_index: Optional["delivery.FindingContextIndex"] = None,
-                  group_exceptions: Optional[Sequence[Mapping[str, Any]]] = None,
-                  group_exceptions_index: Optional["_finding_groups.ExceptionIndex"] = None,
-                  triage_context: Optional[Mapping[str, Any]] = None,
                   ) -> Dict[str, Any]:
     context = delivery.finding_context(dict(state), dict(finding),
                                         evidence_index=context_index)
-    if _finding_groups.enabled(state):
-        if group_exceptions is None:
-            group_exceptions = _finding_groups.normalize_exceptions(
-                state.get(_finding_groups.EXCEPTIONS_KEY))
-        if group_exceptions_index is None:
-            group_exceptions_index = _finding_groups.exception_index(group_exceptions)
-        group_annotation = _finding_groups.annotation(
-            finding, exceptions=group_exceptions,
-            exceptions_index=group_exceptions_index)
-    else:
-        group_annotation = {}
     segment_id = context.get("segment_index")
     severity = str(context.get("severity") or "informational")
     filter_group = {
@@ -451,10 +420,14 @@ def _finding_item(state: Mapping[str, Any], finding: Mapping[str, Any], *,
         "identity_stability": finding.get("identity_stability") or "legacy",
         # #101: only number/unit/tag/placeholder findings are grouped; every
         # other finding keeps exactly its previous shape.
-        **group_annotation,
+        **(_finding_groups.annotation(
+            finding,
+            exceptions=_finding_groups.normalize_exceptions(
+                state.get(_finding_groups.EXCEPTIONS_KEY)))
+           if _finding_groups.enabled(state) else {}),
         # #289: triage fields appear only when the switch is on; with the
         # switch off the item is byte-for-byte what it was before.
-        **(_triage_fields(state, finding, triage_context=triage_context)
+        **(_triage_fields(state, finding)
            if _finding_triage.enabled(state) else {}),
     }
     if finding.get("type") == "entity_conflict":
@@ -731,21 +704,10 @@ def _merge_term_cards(
 
 def _handled_items(state: Mapping[str, Any], *,
                    context_index: Optional["delivery.FindingContextIndex"] = None,
-                   group_exceptions: Optional[Sequence[Mapping[str, Any]]] = None,
-                   group_exceptions_index: Optional["_finding_groups.ExceptionIndex"] = None,
-                   triage_context: Optional[Mapping[str, Any]] = None,
                    ) -> List[Dict[str, Any]]:
     """Decisions already made, one card per concept, collapsed by default."""
     triage_on = _finding_triage.enabled(state)
     locked_entities = _locked_entity_targets(state)
-    if triage_on and triage_context is None:
-        triage_context = _triage_context(state)
-    if _finding_groups.enabled(state) and group_exceptions is None:
-        group_exceptions = _finding_groups.normalize_exceptions(
-            state.get(_finding_groups.EXCEPTIONS_KEY))
-    if _finding_groups.enabled(state) and group_exceptions is not None \
-            and group_exceptions_index is None:
-        group_exceptions_index = _finding_groups.exception_index(group_exceptions)
     items: List[Dict[str, Any]] = []
     for finding in state.get("findings") or []:
         if not isinstance(finding, Mapping):
@@ -758,10 +720,7 @@ def _handled_items(state: Mapping[str, Any], *,
         if context_index is None:
             context_index = delivery.finding_context_index(dict(state))
         item = _finding_item(state, finding, locked_entities=locked_entities,
-                             context_index=context_index,
-                             group_exceptions=group_exceptions,
-                             group_exceptions_index=group_exceptions_index,
-                             triage_context=triage_context)
+                             context_index=context_index)
         if triage_on:
             # #289: 「已处理」也要能看出是谁处理的。没有 triage 记录的旧式已解决
             # 发现，actor 默认归人工；disposition 用产生这条决定的处置动作本身。
@@ -784,9 +743,6 @@ def _handled_items(state: Mapping[str, Any], *,
 def _queue_items(state: Mapping[str, Any],
                  readiness: Mapping[str, Any], *,
                  context_index: Optional["delivery.FindingContextIndex"] = None,
-                 group_exceptions: Optional[Sequence[Mapping[str, Any]]] = None,
-                 group_exceptions_index: Optional["_finding_groups.ExceptionIndex"] = None,
-                 triage_context: Optional[Mapping[str, Any]] = None,
                  ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Human queue rows plus the automatic-handling audit rows (#289).
 
@@ -819,24 +775,13 @@ def _queue_items(state: Mapping[str, Any],
         if _current_finding(state, finding, index=index)
     ]
     confirmations = _open_confirmations(state)
-    if _finding_triage.enabled(state) and triage_context is None:
-        triage_context = _triage_context(state)
-    if _finding_groups.enabled(state) and group_exceptions is None:
-        group_exceptions = _finding_groups.normalize_exceptions(
-            state.get(_finding_groups.EXCEPTIONS_KEY))
-    if _finding_groups.enabled(state) and group_exceptions is not None \
-            and group_exceptions_index is None:
-        group_exceptions_index = _finding_groups.exception_index(group_exceptions)
     # #277: 一次建好「已锁定译名」索引，逐条发现项共用；登记每条都归一化太贵。
     locked_entities = _locked_entity_targets(state)
     if current_findings and context_index is None:
         context_index = delivery.finding_context_index(dict(state))
     items.extend(_finding_item(state, finding, confirmations=confirmations,
                                locked_entities=locked_entities,
-                               context_index=context_index,
-                               group_exceptions=group_exceptions,
-                               group_exceptions_index=group_exceptions_index,
-                               triage_context=triage_context)
+                               context_index=context_index)
                  for finding in current_findings)
     auto_items: List[Dict[str, Any]] = []
     if _finding_triage.enabled(state):
@@ -1022,19 +967,8 @@ def review_workbench_view(state: Mapping[str, Any], *,
     现在 ``delivery.unresolved_blocking(state)`` 是唯一的数，四个界面都读它。
     """
     context_index = delivery.finding_context_index(dict(state))
-    groups_enabled = _finding_groups.enabled(state)
-    group_exceptions = (_finding_groups.normalize_exceptions(
-        state.get(_finding_groups.EXCEPTIONS_KEY)) if groups_enabled else [])
-    group_exceptions_index = (_finding_groups.exception_index(group_exceptions)
-                              if groups_enabled else None)
-    triage_context = (_triage_context(state)
-                      if _finding_triage.enabled(state) else None)
     readiness = translation_evidence.translation_review_readiness(state)
-    items, auto_items = _queue_items(
-        state, readiness, context_index=context_index,
-        group_exceptions=group_exceptions,
-        group_exceptions_index=group_exceptions_index,
-        triage_context=triage_context)
+    items, auto_items = _queue_items(state, readiness, context_index=context_index)
     # One count for every surface: unresolved findings, not the queue projection
     # and not the possibly-stale review_stats.  The queue can omit a blocking
     # glossary/legacy finding that has no review receipt; the old max() covered
@@ -1052,11 +986,7 @@ def review_workbench_view(state: Mapping[str, Any], *,
         for name in ("pending", "rereview", "skipped", "suggested", "reference")
     }
     filter_counts["all"] = len(items)
-    handled = _handled_items(
-        state, context_index=context_index,
-        group_exceptions=group_exceptions,
-        group_exceptions_index=group_exceptions_index,
-        triage_context=triage_context)
+    handled = _handled_items(state, context_index=context_index)
     group_counts = {
         name: sum(item.get("list_group") == name for item in items + handled)
         for name in ("must", "suggested", "reference")
@@ -1078,8 +1008,9 @@ def review_workbench_view(state: Mapping[str, Any], *,
     }
     groups = (_finding_groups.group_findings(
         state.get("findings") or [],
-        exceptions=group_exceptions, exceptions_index=group_exceptions_index)
-        if groups_enabled else [])
+        exceptions=_finding_groups.normalize_exceptions(
+            state.get(_finding_groups.EXCEPTIONS_KEY)))
+        if _finding_groups.enabled(state) else [])
     risk_report = _segment_risk.assess_segments(
         state.get("pairs") or [],
         findings=state.get("findings") or [],

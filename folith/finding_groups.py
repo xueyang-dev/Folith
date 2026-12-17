@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from folith import translation_candidates as _cand
 
@@ -129,90 +129,7 @@ def _exceptions(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return normalize_exceptions(state.get(EXCEPTIONS_KEY))
 
 
-class ExceptionIndex:
-    """One-pass lookup for finding-group exceptions (first matching entry wins)."""
-
-    __slots__ = ("_by_group", "_by_token_none", "_by_token_segment",
-                 "_unhashable_segment")
-
-    def __init__(self, exceptions: Sequence[Mapping[str, Any]] = ()) -> None:
-        self._by_group: Dict[Any, tuple[int, str]] = {}
-        self._by_token_none: Dict[Any, tuple[int, str]] = {}
-        self._by_token_segment: Dict[Any, tuple[int, str]] = {}
-        self._unhashable_segment: List[tuple[int, Any, Any, Any, str]] = []
-        for position, entry in enumerate(exceptions or ()):
-            if not isinstance(entry, Mapping):
-                continue
-            reason = str(entry.get("reason") or "已登记为例外")
-            group_id = entry.get("group_id")
-            if group_id:
-                try:
-                    self._by_group.setdefault(group_id, (position, reason))
-                except TypeError:
-                    pass
-            group_type = entry.get("group_type")
-            token = entry.get("token")
-            if not (group_type and token):
-                continue
-            try:
-                key = (group_type, token)
-                hash(key)
-            except TypeError:
-                continue
-            allowed = entry.get("segment_index")
-            if allowed is None:
-                self._by_token_none.setdefault(key, (position, reason))
-                continue
-            try:
-                hash(allowed)
-            except TypeError:
-                self._unhashable_segment.append(
-                    (position, group_type, token, allowed, reason))
-                continue
-            self._by_token_segment.setdefault(
-                (group_type, token, allowed), (position, reason))
-
-    def excluded(self, finding: Mapping[str, Any]) -> str:
-        group_id = group_id_for(finding)
-        segment_index = finding.get("segment_index", finding.get("segment_id"))
-        best: Optional[tuple[int, str]] = None
-        if group_id:
-            hit = self._by_group.get(group_id)
-            if hit is not None:
-                best = hit
-        group_type = finding_group_type(finding)
-        token = finding_token(finding)
-        if group_type and token:
-            key = (group_type, token)
-            hit = self._by_token_none.get(key)
-            if hit is not None and (best is None or hit[0] < best[0]):
-                best = hit
-            try:
-                hit = self._by_token_segment.get((group_type, token, segment_index))
-            except TypeError:
-                hit = None
-            if hit is not None and (best is None or hit[0] < best[0]):
-                best = hit
-            for position, entry_type, entry_token, allowed, reason in \
-                    self._unhashable_segment:
-                if best is not None and position >= best[0]:
-                    break
-                if entry_type == group_type and entry_token == token \
-                        and (allowed is None or allowed == segment_index):
-                    best = (position, reason)
-                    break
-        return best[1] if best is not None else ""
-
-
-def exception_index(
-        exceptions: Sequence[Mapping[str, Any]] = ()) -> ExceptionIndex:
-    return ExceptionIndex(exceptions)
-
-
-def _excluded(finding: Mapping[str, Any], exceptions: Sequence[Mapping[str, Any]],
-              *, index: Optional[ExceptionIndex] = None) -> str:
-    if index is not None:
-        return index.excluded(finding)
+def _excluded(finding: Mapping[str, Any], exceptions: Sequence[Mapping[str, Any]]) -> str:
     group_id = group_id_for(finding)
     segment_index = finding.get("segment_index", finding.get("segment_id"))
     for entry in exceptions:
@@ -267,12 +184,9 @@ def group_findings(
     findings: Sequence[Mapping[str, Any]],
     *,
     exceptions: Sequence[Mapping[str, Any]] = (),
-    exceptions_index: Optional[ExceptionIndex] = None,
     max_groups: int = 500,
 ) -> List[Dict[str, Any]]:
     """Group groupable findings, preserving order of first occurrence."""
-    if exceptions_index is None:
-        exceptions_index = ExceptionIndex(exceptions)
     order: List[str] = []
     groups: Dict[str, Dict[str, Any]] = {}
     for index, finding in enumerate(findings or []):
@@ -299,7 +213,7 @@ def group_findings(
                 "resolved_count": 0,
             }
         group = groups[group_id]
-        reason = exceptions_index.excluded(finding)
+        reason = _excluded(finding, exceptions)
         member = _member(finding, index)
         if reason:
             member["excluded_reason"] = reason
@@ -335,12 +249,10 @@ def annotation(
     finding: Mapping[str, Any],
     *,
     exceptions: Sequence[Mapping[str, Any]] = (),
-    exceptions_index: Optional[ExceptionIndex] = None,
 ) -> Dict[str, Any]:
     """Group metadata for one finding; empty for non-groupable/excluded items."""
     group_id = group_id_for(finding)
-    if not group_id or _excluded(
-            finding, exceptions, index=exceptions_index):
+    if not group_id or _excluded(finding, exceptions):
         return {}
     group_type = finding_group_type(finding)
     return {
@@ -355,18 +267,14 @@ def annotate_findings(
     findings: Sequence[Mapping[str, Any]],
     *,
     exceptions: Sequence[Mapping[str, Any]] = (),
-    exceptions_index: Optional[ExceptionIndex] = None,
 ) -> List[Dict[str, Any]]:
     """Copy findings with ``finding_group_id`` / label for groupable items."""
-    if exceptions_index is None:
-        exceptions_index = ExceptionIndex(exceptions)
     annotated = []
     for finding in findings or []:
         if not isinstance(finding, Mapping):
             continue
         item = dict(finding)
-        item.update(annotation(finding, exceptions=exceptions,
-                               exceptions_index=exceptions_index))
+        item.update(annotation(finding, exceptions=exceptions))
         annotated.append(item)
     return annotated
 

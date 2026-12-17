@@ -25,7 +25,7 @@ target has zero letters of a target-specific script, matching the reported
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from . import script_leak
 from .engine.glossary_checks import is_no_translation_needed
@@ -240,61 +240,8 @@ def _state_glossary_entries(state: Mapping[str, Any]) -> Any:
     return entries if isinstance(entries, (list, tuple)) else ()
 
 
-class CopyThroughGlossaryIndex:
-    """Frozen-glossary lookups shared by copy-through checks on one state."""
-
-    __slots__ = ("_terms", "_preserve_root")
-
-    def __init__(self, state: Mapping[str, Any]) -> None:
-        terms = set()
-        root: Dict[str, Any] = {}
-        for entry in _state_glossary_entries(state):
-            if not isinstance(entry, Mapping):
-                continue
-            for field in ("source", "preferred", "target"):
-                form = _normalized(entry.get(field))
-                if form:
-                    terms.add(form.casefold())
-            if str(entry.get("behavior") or "") != "preserve":
-                continue
-            for form in (entry.get("source"), entry.get("target"),
-                         entry.get("preferred")):
-                value = _normalized(form).casefold()
-                if not value:
-                    continue
-                node = root
-                for char in value:
-                    node = node.setdefault(char, {})
-                node[""] = True
-        self._terms = terms
-        self._preserve_root = root
-
-    def covers(self, text: str) -> bool:
-        folded = _normalized(text).casefold()
-        return bool(folded and folded in self._terms)
-
-    def preserves(self, target: str) -> bool:
-        folded = target.casefold()
-        if not folded or not self._preserve_root:
-            return False
-        for start in range(len(folded)):
-            node = self._preserve_root
-            for char in folded[start:]:
-                node = node.get(char)
-                if node is None:
-                    break
-                if "" in node:
-                    return True
-        return False
-
-
-def copy_through_index(state: Mapping[str, Any]) -> CopyThroughGlossaryIndex:
-    return CopyThroughGlossaryIndex(state)
-
-
 def is_copy_through_pair(pair: Mapping[str, Any], target_lang: str, *,
-                         glossary_entries: Optional[Any] = None,
-                         glossary_index: Optional[CopyThroughGlossaryIndex] = None) -> bool:
+                         glossary_entries: Optional[Any] = None) -> bool:
     """True when a pair is verbatim source with no target-language letters."""
     source = _normalized(pair.get("source"))
     target = _normalized(pair.get("target"))
@@ -308,8 +255,7 @@ def is_copy_through_pair(pair: Mapping[str, Any], target_lang: str, *,
     # too, mainly for all-caps phrases that the name heuristic rejects.
     if _looks_like_proper_noun(source) or _looks_like_code(source):
         return False
-    if (glossary_index.covers(source) if glossary_index is not None
-            else _glossary_covers(glossary_entries, source)):
+    if _glossary_covers(glossary_entries, source):
         return False
     if is_no_translation_needed(source):
         return False
@@ -344,8 +290,7 @@ def _preserve_covered(state: Mapping[str, Any], target: str) -> bool:
 
 
 def is_unresolved_copy_through(state: Mapping[str, Any],
-                               finding: Mapping[str, Any], *,
-                               glossary_index: Optional[CopyThroughGlossaryIndex] = None) -> bool:
+                               finding: Mapping[str, Any]) -> bool:
     """True when this unresolved finding reports an unmarked copied segment."""
     if not isinstance(finding, Mapping):
         return False
@@ -364,9 +309,6 @@ def is_unresolved_copy_through(state: Mapping[str, Any],
         return False
     if not is_copy_through_pair(
             pair, str(state.get("target_lang") or ""),
-            glossary_entries=_state_glossary_entries(state),
-            glossary_index=glossary_index):
+            glossary_entries=_state_glossary_entries(state)):
         return False
-    if glossary_index is not None:
-        return not glossary_index.preserves(_normalized(pair.get("target")))
     return not _preserve_covered(state, _normalized(pair.get("target")))

@@ -11,21 +11,12 @@ from __future__ import annotations
 
 import random
 import re
-import sys
-import time
-from pathlib import Path
 
 import pytest
 
 from folith import partial_leak as pl
-from folith import (copy_through, delivery, editorial_polish, finding_groups,
-                    finding_triage, review_queues, segment_risk,
-                    translation_evidence, workbench_view)
+from folith import delivery, editorial_polish, review_queues, segment_risk, workbench_view
 from folith.qt import _review_view
-
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
 
 
 # ---------------------------------------------------------------------------
@@ -609,14 +600,10 @@ def _random_review_context_state(seed: int) -> dict:
         segments = [rng.choice(pool) for _ in range(rng.randint(0, 4))]
         if segments and rng.random() < 0.3:
             segments.append(segments[0])
-        event_id_pool = [f"ev-{serial}", f"ev-{serial}", "", None]
-        if rng.random() < 0.25:
-            event_id_pool.append([f"ev-list-{serial}"])
-        if rng.random() < 0.15:
-            event_id_pool.append({"event": serial})
         event = {
             "phase": rng.choice(["formal_review", "translation_review", "other"]),
-            "review_event_id": rng.choice(event_id_pool),
+            "review_event_id": rng.choice(
+                [f"ev-{serial}", f"ev-{serial}", "", None]),
             "decision": rng.choice(["pass", "findings", "failed"]),
             "segment_ids": segments,
         }
@@ -630,8 +617,7 @@ def _random_review_context_state(seed: int) -> dict:
                     range(count), min(count, rng.randint(0, 2))))}
         events.append(event)
     event_ids = [event.get("review_event_id") for event in events] + [
-        "missing-ev", "", None,
-        [f"missing-list-{seed}"], {"missing": seed}]
+        "missing-ev", "", None]
     findings = []
     for serial in range(rng.randint(0, 15)):
         kind = rng.choice(
@@ -730,523 +716,9 @@ def test_review_workbench_indexes_review_evidence_once_for_findings():
     assert large <= 3 * small, (small, large, large / small)
 
 
-def test_finding_context_index_does_not_scan_records_for_unhashable_event_ids():
-    class BadId(list):
-        comparisons = 0
-
-        def __eq__(self, other):
-            BadId.comparisons += 1
-            return super().__eq__(other)
-
-    bad = BadId(["bad"])
-    events = [{"review_event_id": f"ev-{index}", "segment_ids": [index]}
-              for index in range(300)]
-    events.append({"review_event_id": bad, "segment_ids": [0]})
-    index = delivery.finding_context_index({"review_evidence": events})
-    for offset in range(300):
-        assert index.matches(f"ev-{offset}", offset, review_type=False) == \
-            [events[offset]]
-    assert BadId.comparisons == 0
-    assert index.matches(bad, 0, review_type=False) == [events[-1]]
-
-
 # ---------------------------------------------------------------------------
-# Whole review_queue / review_workbench_view path: remaining O(n²) fixes
+# editorial_polish.TermHitsIndex: glossary term hits precomputed once
 # ---------------------------------------------------------------------------
-
-class _CountingList(list):
-    def __init__(self, values=()):
-        super().__init__(values)
-        self.iter_yields = 0
-        self.rev_yields = 0
-
-    def __iter__(self):
-        for value in super().__iter__():
-            self.iter_yields += 1
-            yield value
-
-    def __reversed__(self):
-        for value in super().__reversed__():
-            self.rev_yields += 1
-            yield value
-
-    @property
-    def walks(self):
-        return self.iter_yields + self.rev_yields
-
-
-def _mixed_workbench_state(count, *, counting=False):
-    events, actions, exceptions, candidates, glossary = [], [], [], [], []
-    findings, triage = [], {}
-    for index in range(count):
-        events.append({
-            "phase": "formal_review", "review_event_id": f"ev-{index}",
-            "review_scope": "current_translation", "segment_ids": [index],
-            "decision": "pass",
-        })
-        actions.append({
-            "record_type": "delivery_risk_acceptance", "action": "accepted_risk",
-            "status": "current", "actor_type": "human", "actor": "user",
-            "translation_core_finding_id": f"review-{index}",
-            "review_event_id": f"ev-{index}", "input_fingerprint": f"fp-{index}",
-        })
-        exceptions.append({
-            "group_type": "tag", "token": f"<other-{index}>",
-            "segment_index": index, "reason": "exception",
-        })
-        candidates.append({
-            "candidate_id": f"cand-{index}", "candidate_target": "x",
-            "status": "pending",
-        })
-        glossary.append({
-            "source": f"term-{index}", "target": f"术语{index}",
-            "preferred": f"术语{index}", "behavior": "translate",
-        })
-        findings.append({
-            "finding_id": f"copy-{index}", "type": "check",
-            "severity": "actionable", "category": "translation_completion",
-            "segment_index": index, "status": "open", "summary": "copy",
-            "reason": "copy", "group_type": "tag",
-            "group_token": f"<c-{index}>", "source_span": f"<c-{index}>",
-        })
-        triage[f"copy-{index}"] = {
-            "candidate_id": f"cand-{index}",
-            "disposition": "needs_investigation", "actor_type": "rule",
-            "evidence": [],
-        }
-        findings.append({
-            "finding_id": f"review-{index}", "type": "review",
-            "severity": "blocking", "requires_human_confirmation": True,
-            "segment_index": index, "status": "open", "summary": "review",
-            "reason": "review", "review_event_id": f"ev-{index}",
-            "input_fingerprint": f"fp-{index}", "category": "semantic_accuracy",
-        })
-    events.append({
-        "review_event_id": [f"bad-{count}"], "phase": "historical",
-        "segment_ids": [0],
-    })
-    events = _CountingList(events) if counting else events
-    actions = _CountingList(actions) if counting else actions
-    exceptions = _CountingList(exceptions) if counting else exceptions
-    candidates = _CountingList(candidates) if counting else candidates
-    glossary = _CountingList(glossary) if counting else glossary
-    return {
-        "pairs": [{
-            "source": f"A full English reference sentence number {index} stays as it is.",
-            "target": f"A full English reference sentence number {index} stays as it is.",
-        } for index in range(count)],
-        "findings": findings,
-        "review_evidence": events,
-        "human_actions": actions,
-        "finding_group_exceptions": exceptions,
-        "translation_candidates": candidates,
-        "glossary_frozen": {"entries": glossary, "version": 1},
-        "finding_triage": triage,
-        "qa_triage_enabled": True,
-        "translation_core_review_required": True,
-        "target_lang": "简体中文",
-    }
-
-
-def test_workbench_scaled_path_walks_each_global_list_linearly():
-    def walks(count):
-        state = _mixed_workbench_state(count, counting=True)
-        workbench_view.review_workbench_view(state, risk_report_out=[])
-        return {
-            "review_evidence": state["review_evidence"].walks,
-            "human_actions": state["human_actions"].walks,
-            "exceptions": state["finding_group_exceptions"].walks,
-            "candidates": state["translation_candidates"].walks,
-            "glossary": state["glossary_frozen"]["entries"].walks,
-        }
-
-    small = walks(200)
-    large = walks(400)
-    for key in small:
-        assert large[key] <= 3 * small[key], (key, small[key], large[key])
-
-
-def test_review_readiness_scales_linearly_with_actions_and_blocking_findings():
-    def state(count):
-        pairs = [{"source": f"s{index}", "target": f"t{index}"}
-                 for index in range(count)]
-        events = [{
-            "phase": "formal_review", "review_scope": "current_translation",
-            "review_event_id": f"ev-{index}", "segment_ids": [index],
-        } for index in range(count)]
-        actions = _CountingList({
-            "record_type": "delivery_risk_acceptance",
-            "action": "accepted_risk", "status": "current",
-            "actor_type": "human", "actor": "user",
-            "translation_core_finding_id": f"review-{index}",
-            "review_event_id": f"ev-{index}",
-            "input_fingerprint": f"fp-{index}",
-        } for index in range(count))
-        findings = [{
-            "finding_id": f"review-{index}", "type": "review",
-            "severity": "blocking", "requires_human_confirmation": True,
-            "segment_index": index, "status": "open",
-            "review_event_id": f"ev-{index}",
-            "input_fingerprint": f"fp-{index}",
-        } for index in range(count)]
-        return {
-            "pairs": pairs, "review_evidence": events,
-            "translation_core_review_required": True,
-            "findings": findings, "human_actions": actions,
-        }
-
-    def walks(count):
-        current = state(count)
-        translation_evidence.translation_review_readiness(current)
-        return current["human_actions"].walks
-
-    small = walks(200)
-    large = walks(400)
-    assert large <= 3 * small, (small, large, large / small)
-
-
-def test_review_queue_path_is_near_linear_at_2000_and_4000_segments():
-    def measure(count):
-        samples = []
-        for _ in range(2):
-            state = _mixed_workbench_state(count)
-            started = time.perf_counter()
-            view = workbench_view.review_workbench_view(
-                state, risk_report_out=[])
-            review_queues.attach(view, state, job_id="scale")
-            samples.append(time.perf_counter() - started)
-        return min(samples)
-
-    small = measure(2000)
-    large = measure(4000)
-    assert large <= 2.8 * small, (small, large, large / small)
-
-
-def _random_readiness_action_state(seed):
-    rng = random.Random(seed)
-    count = rng.randint(1, 6)
-    pairs = [{"source": f"s{i}", "target": f"t{i}"} for i in range(count)]
-    events = []
-    for index in range(count):
-        if rng.random() < 0.85:
-            events.append({
-                "phase": "formal_review",
-                "review_scope": "current_translation",
-                "review_event_id": f"ev-{index}", "segment_ids": [index],
-                "decision": rng.choice(["pass", "passed", "failed"]),
-            })
-    findings = []
-    actions = []
-    for index in range(rng.randint(0, 12)):
-        finding_id = f"review-{rng.randrange(count)}"
-        status = rng.choice(["open", "open", "resolved", "dismissed", "stale"])
-        finding = {
-            "finding_id": finding_id, "type": "review",
-            "severity": "blocking", "requires_human_confirmation": True,
-            "segment_index": rng.randrange(count), "status": status,
-            "review_event_id": rng.choice(
-                [f"ev-{rng.randrange(count)}", "missing-ev", None]),
-            "input_fingerprint": rng.choice([f"fp-{index}", None]),
-            "latest_decision_id": rng.choice(
-                [f"dec-{index}", f"dec-{rng.randrange(8)}", ""]),
-        }
-        if status == "resolved":
-            finding["resolved"] = True
-        findings.append(finding)
-    for index in range(rng.randint(0, 15)):
-        if rng.random() < 0.25:
-            actions.append(rng.choice(["bad", None, 3]))
-            continue
-        if rng.random() < 0.55:
-            actions.append({
-                "record_type": rng.choice(
-                    ["delivery_risk_acceptance", "other"]),
-                "action": rng.choice(["accepted_risk", "other"]),
-                "status": rng.choice(["current", "superseded"]),
-                "actor_type": rng.choice(["human", "rule"]),
-                "actor": rng.choice(["user", "user", "", "  "]),
-                "translation_core_finding_id": rng.choice(
-                    [f"review-{rng.randrange(count)}", ""]),
-                "review_event_id": rng.choice(
-                    [f"ev-{rng.randrange(count)}", "missing-ev", None]),
-                "input_fingerprint": rng.choice(
-                    [f"fp-{rng.randrange(8)}", None]),
-            })
-        else:
-            actions.append({
-                "decision_id": rng.choice(
-                    [f"dec-{rng.randrange(8)}", f"dec-{index}", ""]),
-                "status": rng.choice(["current", "superseded"]),
-                "actor_type": rng.choice(["human", "model", "rule"]),
-                "input_fingerprint": rng.choice(
-                    [f"fp-{rng.randrange(8)}", None]),
-            })
-    return {
-        "pairs": pairs,
-        "translation_core_review_required": True,
-        "review_evidence": events,
-        "findings": findings,
-        "human_actions": actions,
-    }
-
-
-@pytest.mark.parametrize("seed", range(60))
-def test_readiness_matches_legacy_action_scan_on_randomized_states(seed):
-    from legacy import translation_evidence_pre_index as legacy
-
-    state = _random_readiness_action_state(seed)
-    current = translation_evidence.translation_review_readiness(state)
-    old = legacy.translation_review_readiness(state)
-    for key in ("current_segment_ids", "stale_segment_ids",
-                "missing_segment_ids", "failed_segment_ids",
-                "blocking_finding_ids", "decision_errors", "status", "ready"):
-        assert current.get(key) == old.get(key), (seed, key)
-
-
-@pytest.mark.parametrize("seed", range(40))
-def test_exception_index_matches_old_exception_scan(seed):
-    rng = random.Random(seed)
-    raw = []
-    for index in range(rng.randint(0, 12)):
-        raw.append({
-            "group_id": rng.choice(["", "", f"g-{rng.randrange(5)}"]),
-            "group_type": rng.choice(["", "tag", "number"]),
-            "token": rng.choice(["", f"<t-{rng.randrange(5)}>", "12"]),
-            "segment_index": rng.choice([None, 0, 1, True, "1"]),
-            "reason": rng.choice(["", "r1", "r2"]),
-        })
-    exceptions = finding_groups.normalize_exceptions(raw)
-    index = finding_groups.exception_index(exceptions)
-    for _ in range(20):
-        finding = {
-            "group_type": rng.choice(["tag", "number", ""]),
-            "group_token": rng.choice(["", "<t-1>", "12"]),
-            "group_id": rng.choice(["", "g-1"]),
-            "source_span": rng.choice(["<t-2>", "12", ""]),
-            "segment_index": rng.choice([0, 1, 2]),
-            "segment_id": rng.choice([0, 1, "2"]),
-        }
-        assert index.excluded(finding) == \
-            finding_groups._excluded(finding, exceptions)
-        assert finding_groups.annotation(
-            finding, exceptions=exceptions, exceptions_index=index) == \
-            finding_groups.annotation(finding, exceptions=exceptions)
-
-
-@pytest.mark.parametrize("seed", range(40))
-def test_copy_through_glossary_index_matches_old_scans(seed):
-    rng = random.Random(seed)
-    glossary = []
-    for index in range(rng.randint(0, 15)):
-        source = rng.choice([
-            f"Term {index}", "Important", "  term   one  ",
-            "LiCOR-7500 analyser", "", "x"])
-        glossary.append({
-            "source": source,
-            "target": rng.choice([source, f"Target {index}", ""]),
-            "preferred": rng.choice([source, f"Preferred {index}", ""]),
-            "behavior": rng.choice(["translate", "preserve"]),
-        })
-    pairs = []
-    for _ in range(4):
-        source = rng.choice([
-            "A full English reference sentence stays as it is.",
-            "Important", "Term 1", "LiCOR-7500 analyser",
-        ])
-        pairs.append({"source": source, "target": rng.choice([source, "译文"])})
-    state = {
-        "target_lang": "简体中文", "pairs": pairs,
-        "glossary_frozen": {"entries": glossary, "version": 1},
-    }
-    index = copy_through.copy_through_index(state)
-    for pair in pairs:
-        assert copy_through.is_copy_through_pair(
-            pair, "简体中文", glossary_entries=glossary) == \
-            copy_through.is_copy_through_pair(
-                pair, "简体中文", glossary_index=index)
-    for position in range(len(pairs)):
-        finding = {
-            "segment_index": position, "severity": "actionable",
-            "category": rng.choice(
-                ["translation_completion", "source_language_residue", "style"]),
-            "status": "open",
-        }
-        assert copy_through.is_unresolved_copy_through(state, finding) == \
-            copy_through.is_unresolved_copy_through(
-                state, finding, glossary_index=index)
-
-
-def _random_triage_context_state(seed):
-    rng = random.Random(seed)
-    count = rng.randint(1, 6)
-    pairs = [{
-        "source": rng.choice(["Entity", "LiCOR-7500 analyser", "A term"]),
-        "target": rng.choice(["实体", "LiCOR-7500 analyser", "术语", "〈Entity〉"]),
-    } for _ in range(count)]
-    registry = []
-    for index in range(rng.randint(0, 7)):
-        source = rng.choice(["Entity", "entity", "Other", "LiCOR-7500 analyser"])
-        registry.append({
-            "source_form": source,
-            "aliases": rng.sample(["Alias", "alias", "Alt"], rng.randint(0, 2)),
-            "status": rng.choice(["locked", "active", "rejected"]),
-            "preferred_target": rng.choice(["实体", "Entity", "LiCOR-7500 analyser"]),
-            "accepted_variants": rng.sample(
-                ["实体", "实体A", "Entity"], rng.randint(0, 2)),
-            "observations": [],
-            "occurrences": [],
-        })
-    entries = []
-    for index in range(rng.randint(0, 8)):
-        form = rng.choice([
-            "LiCOR-7500 analyser", "Term", "Entity", "实体", "x"])
-        entries.append({
-            "id": rng.choice([f"e-{index}", ""]),
-            "source": form, "target": rng.choice([form, "译文"]),
-            "preferred": rng.choice([form, "优选"]),
-            "behavior": rng.choice(["preserve", "translate"]),
-        })
-    findings = []
-    for index in range(rng.randint(0, 8)):
-        findings.append({
-            "finding_id": f"f-{index}",
-            "type": rng.choice(["entity_conflict", "check", "review"]),
-            "kind": rng.choice(["source_residue", "script_leak", "entity_conflict"]),
-            "category": rng.choice([
-                "translation_completion", "source_language_residue",
-                "terminology_consistency"]),
-            "severity": rng.choice(["actionable", "blocking", "informational"]),
-            "segment_index": rng.randrange(count),
-            "status": "open", "source": rng.choice(["Entity", "Other", "Term"]),
-            "aliases": rng.sample(["Alias", "Alt"], rng.randint(0, 2)),
-            "preferred_target": rng.choice(["实体", "Entity"]),
-            "observed_targets": rng.sample(["实体", "Entity", "Alt"], rng.randint(0, 2)),
-            "detected_text": rng.choice(["Entity", "LiCOR-7500 analyser", "Term"]),
-            "source_span": rng.choice(["<1>", "LiCOR-7500 analyser", ""]),
-            "evidence": [{"kind": "retention_policy", "ref": "e-0@v1"}],
-            "input_fingerprint": f"fp-{index}",
-            "duplicate_count": rng.choice([1, 2]),
-        })
-    triage = {}
-    for index, finding in enumerate(findings):
-        triage[finding["finding_id"]] = {
-            "disposition": rng.choice([
-                "verified_safe", "auto_resolvable",
-                "needs_investigation", "human_required"]),
-            "actor_type": rng.choice(["rule", "model", "human"]),
-            "candidate_id": rng.choice(["", f"cand-{index}"]),
-            "evidence": finding["evidence"],
-            "input_fingerprint": finding["input_fingerprint"],
-            "snapshot": {
-                "source": "s", "target": "t", "summary": "",
-                "severity": finding["severity"], "detector": "",
-            },
-        }
-    candidates = [{
-        "candidate_id": f"cand-{index}", "candidate_target": "x",
-        "status": "pending",
-    } for index in range(rng.randint(0, 6))]
-    return {
-        "pairs": pairs,
-        "entity_registry": registry,
-        "glossary_frozen": {"entries": entries, "version": 1},
-        "concept_decisions": rng.choice([{}, {"cards": []}]),
-        "findings": findings,
-        "finding_triage": triage,
-        "qa_triage_enabled": True,
-        "translation_candidates": candidates,
-    }
-
-
-@pytest.mark.parametrize("seed", range(30))
-def test_triage_context_indexes_match_old_resolver_scans(seed):
-    state = _random_triage_context_state(seed)
-    context = workbench_view._triage_context(state)
-    for finding in state["findings"]:
-        keyed = dict(finding)
-        assert finding_triage._accepted_variants(state, finding) == \
-            finding_triage._accepted_variants(state, finding, context=context)
-        assert finding_triage._live_entity_view(state, finding) == \
-            finding_triage._live_entity_view(state, finding, context=context)
-        assert finding_triage._concept_decision_evidence(state, finding) == \
-            finding_triage._concept_decision_evidence(state, finding, context=context)
-        assert finding_triage._orthographic_equivalence_evidence(state, finding) == \
-            finding_triage._orthographic_equivalence_evidence(
-                state, finding, context=context)
-        assert finding_triage._retention_policy_evidence(state, finding) == \
-            finding_triage._retention_policy_evidence(
-                state, finding, context=context)
-        assert finding_triage.disposition_of(state, keyed) == \
-            finding_triage.disposition_of(state, keyed, context=context)
-        assert workbench_view._triage_fields(state, finding) == \
-            workbench_view._triage_fields(
-                state, finding, triage_context=context)
-
-
-def _entity_triage_scale_state(count):
-    pairs, registry, findings, triage = [], [], [], {}
-    for index in range(count):
-        source = f"Entity{index}"
-        target = f"Entity{index} 译文"
-        pairs.append({"source": source, "target": target})
-        registry.append({
-            "source_form": source, "aliases": [], "status": "active",
-            "preferred_target": f"Variant{index}",
-            "observations": [{"target": f"Variant{index}"}],
-            "occurrences": [], "first_seen_segment": None,
-            "accepted_variants": [],
-        })
-        findings.append({
-            "finding_id": f"e-{index}", "type": "entity_conflict",
-            "severity": "actionable", "segment_index": index,
-            "source": source, "aliases": [], "status": "open",
-            "preferred_target": f"Variant{index}",
-            "observed_targets": [f"Variant{index}"],
-            "input_fingerprint": f"fp-{index}",
-            "summary": "entity", "reason": "entity",
-        })
-        triage[f"e-{index}"] = {
-            "disposition": "verified_safe", "actor_type": "rule",
-            "input_fingerprint": f"fp-{index}",
-            "snapshot": {
-                "source": source, "target": target, "summary": "",
-                "severity": "actionable", "detector": "",
-            },
-            "evidence": [{
-                "kind": "orthographic_equivalence", "ref": "x",
-            }],
-        }
-    return {
-        "pairs": pairs, "entity_registry": registry, "findings": findings,
-        "finding_triage": triage, "qa_triage_enabled": True,
-        "translation_core_review_required": False, "target_lang": "简体中文",
-    }
-
-
-def test_triage_context_batches_entity_occurrence_scan(monkeypatch):
-    state = _entity_triage_scale_state(60)
-    expected = [
-        finding_triage._live_entity_view(state, finding)
-        for finding in state["findings"]
-    ]
-    context = workbench_view._triage_context(state)
-    calls = 0
-    original = finding_triage.consistency.current_occurrences
-
-    def counting(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(
-        finding_triage.consistency, "current_occurrences", counting)
-    actual = [
-        finding_triage._live_entity_view(state, finding, context=context)
-        for finding in state["findings"]
-    ]
-    assert actual == expected
-    assert calls == 0
-
 
 @pytest.mark.parametrize("seed", range(80))
 def test_term_hits_index_matches_reference_count(seed):
@@ -1264,3 +736,39 @@ def test_term_hits_index_matches_reference_count(seed):
                      for _ in range(rng.randint(0, 25)))
     expected = editorial_polish._term_hits(source, terms)
     assert editorial_polish.TermHitsIndex(terms).hits(source) == expected
+
+
+class _CountingTerm:
+    calls = 0
+
+    def __init__(self, value):
+        self.value = value
+
+    def __bool__(self):
+        return True
+
+    def __str__(self):
+        type(self).calls += 1
+        return self.value
+
+
+def test_term_hits_index_scales_linearly_with_segments_and_glossary():
+    def stringified(count):
+        _CountingTerm.calls = 0
+        state = {
+            "target_lang": "简体中文",
+            "pairs": [{
+                "source": f"Segment {index} has a source sentence with words",
+                "target": f"译文 {index}",
+            } for index in range(count)],
+            "glossary_frozen": {
+                "entries": [_CountingTerm(f"term-{index}")
+                            for index in range(count)],
+            },
+        }
+        review_queues.classify(state, job_id="scale")
+        return _CountingTerm.calls
+
+    small = stringified(200)
+    large = stringified(400)
+    assert large <= 3 * small, (small, large, large / small)

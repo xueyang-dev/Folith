@@ -434,31 +434,6 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
 
     blocking_ids, decision_errors = [], []
     actions = state.get("human_actions") or []
-    decision_index = {}
-    risk_actions = {}
-    risk_by_finding = {}
-    has_unhashable_risk = False
-    for item in actions:
-        if not isinstance(item, Mapping):
-            continue
-        try:
-            decision_index[item.get("decision_id")] = item
-        except TypeError:
-            pass
-        if item.get("record_type") == "delivery_risk_acceptance" \
-                and item.get("action") == "accepted_risk" \
-                and item.get("status") == "current" \
-                and item.get("actor_type") == "human" \
-                and str(item.get("actor") or "").strip():
-            action_finding = str(item.get("translation_core_finding_id") or "")
-            action_event = item.get("review_event_id")
-            action_fingerprint = item.get("input_fingerprint")
-            risk_by_finding.setdefault(action_finding, []).append(
-                (action_event, action_fingerprint, item))
-            try:
-                risk_actions[(action_finding, action_event, action_fingerprint)] = item
-            except TypeError:
-                has_unhashable_risk = True
     for finding in state.get("findings") or []:
         if not isinstance(finding, Mapping) or finding.get("type") != "review" \
                 or finding.get("severity") != "blocking" \
@@ -471,22 +446,20 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
             continue
         finding_id = str(finding.get("finding_id") or "")
         status = str(finding.get("status") or "open")
-        event_id = event.get("review_event_id")
-        fingerprint = finding.get("input_fingerprint")
-        risk_acceptance = None
-        if has_unhashable_risk:
-            risk_acceptance = next(
-                (item for action_event, action_fp, item
-                 in reversed(risk_by_finding.get(finding_id, []))
-                 if action_event == event_id and action_fp == fingerprint), None)
-        else:
-            try:
-                risk_acceptance = risk_actions.get((finding_id, event_id, fingerprint))
-            except TypeError:
-                risk_acceptance = next(
-                    (item for action_event, action_fp, item
-                     in reversed(risk_by_finding.get(finding_id, []))
-                     if action_event == event_id and action_fp == fingerprint), None)
+        risk_acceptance = next((item for item in reversed(actions)
+                                if isinstance(item, Mapping)
+                                and item.get("record_type") ==
+                                "delivery_risk_acceptance"
+                                and item.get("action") == "accepted_risk"
+                                and item.get("status") == "current"
+                                and item.get("actor_type") == "human"
+                                and str(item.get("translation_core_finding_id") or "") ==
+                                finding_id
+                                and item.get("review_event_id") ==
+                                event.get("review_event_id")
+                                and item.get("input_fingerprint") ==
+                                finding.get("input_fingerprint")
+                                and str(item.get("actor") or "").strip()), None)
         if risk_acceptance is not None and finding.get("resolved"):
             continue
         if status == "open":
@@ -498,7 +471,9 @@ def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
             decision_errors.append({"finding_id": finding_id, "status": "stale"})
             continue
         decision_id = str(finding.get("latest_decision_id") or "")
-        decision = decision_index.get(decision_id)
+        decision = next((item for item in reversed(actions)
+                         if isinstance(item, Mapping)
+                         and item.get("decision_id") == decision_id), None)
         if decision is None:
             blocking_ids.append(finding_id)
             decision_errors.append({"finding_id": finding_id, "status": "missing"})

@@ -301,171 +301,14 @@ def _spell_fold(value: Any) -> str:
     return consistency.spelling(value).casefold()
 
 
-def _registry_lookup(state: Optional[Mapping[str, Any]],
-                     context: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    if context is None:
-        return None
-    lookup = context.get("_registry_lookup")
-    if lookup is None:
-        lookup = {}
-        records = (state or {}).get("entity_registry")
-        if isinstance(records, (list, tuple)):
-            for position, record in enumerate(records):
-                if not isinstance(record, Mapping):
-                    continue
-                forms = [record.get("source_form"), *(record.get("aliases") or [])]
-                for form in forms:
-                    key = _spell_fold(form) if form else ""
-                    if key and key not in lookup:
-                        lookup[key] = (position, record)
-        if isinstance(context, dict):
-            context["_registry_lookup"] = lookup
-    return lookup
-
-
-def _registry_record_for(state: Optional[Mapping[str, Any]],
-                         finding: Mapping[str, Any],
-                         context: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
-    lookup = _registry_lookup(state, context)
-    if lookup is None:
-        return None
-    wanted = {_spell_fold(finding.get("source") or "")}
-    for alias in finding.get("aliases") or []:
-        wanted.add(_spell_fold(alias))
-    wanted.discard("")
-    hits = [lookup[form] for form in wanted if form in lookup]
-    if not hits:
-        return None
-    return min(hits, key=lambda item: item[0])[1]
-
-
-def _batch_occurrences(state: Optional[Mapping[str, Any]],
-                       context: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
-    """Compute occurrences for all registry records in one pass over pairs.
-
-    A candidate-substring trie narrows each pair to records whose variants can
-    match it; the per-record regex/exceptions are then applied only to those
-    candidates, preserving ``consistency.current_occurrences`` row semantics.
-    """
-    cached = context.get("_all_occurrences")
-    if cached is not None:
-        return cached
-    from . import entity_exceptions
-    from .terminology import term_matches
-
-    state = state or {}
-    pairs = state.get("pairs") or []
-    records = state.get("entity_registry")
-    rows_by_record: Dict[int, List[Dict[str, Any]]] = {}
-    if not isinstance(records, (list, tuple)):
-        context["_all_occurrences"] = rows_by_record
-        return rows_by_record
-    infos: Dict[int, Dict[str, Any]] = {}
-    trie: Dict[str, Any] = {}
-    for record in records:
-        if not isinstance(record, Mapping):
-            continue
-        record_id = id(record)
-        if record_id in infos:
-            continue
-        variants = {
-            consistency.spelling(item.get("target"))
-            for item in record.get("observations") or []
-        }
-        variants.add(consistency.spelling(record.get("preferred_target")))
-        nonempty = {variant for variant in variants if variant}
-        if not nonempty:
-            continue
-        recorded_indexes = set(record.get("occurrences") or []) | {
-            item.get("segment_id") for item in record.get("observations") or []}
-        recorded_indexes.add(record.get("first_seen_segment"))
-        recorded = sorted(
-            index for index in recorded_indexes
-            if isinstance(index, int) and not isinstance(index, bool)
-            and 0 <= index < len(pairs))
-        all_pairs = record.get("status") == "locked" or not recorded
-        info = {
-            "record": record,
-            "variants": variants,
-            "sources": [record.get("source_form") or "",
-                        *(record.get("aliases") or [])],
-            "all_pairs": all_pairs,
-            "allowed": None if all_pairs else set(recorded),
-            "pattern": None,
-            "excused": None,
-        }
-        infos[record_id] = info
-        for variant in nonempty:
-            node = trie
-            for char in variant.casefold():
-                node = node.setdefault(char, {})
-            node.setdefault("", []).append(record_id)
-    for index, pair in enumerate(pairs):
-        if not isinstance(pair, Mapping) or pair.get("excluded"):
-            continue
-        target = pair.get("target") or ""
-        folded_target = str(target).casefold()
-        candidates = set()
-        for start in range(len(folded_target)):
-            node = trie
-            for char in folded_target[start:]:
-                node = node.get(char)
-                if node is None:
-                    break
-                hits = node.get("")
-                if hits:
-                    candidates.update(hits)
-        if not candidates:
-            continue
-        source_text = pair.get("source") or ""
-        for record_id in candidates:
-            info = infos[record_id]
-            if info["allowed"] is not None and index not in info["allowed"]:
-                continue
-            if not any(term_matches(source, source_text)
-                       for source in info["sources"] if source):
-                continue
-            if info["pattern"] is None:
-                info["pattern"] = consistency._pattern(info["variants"])
-            pattern = info["pattern"]
-            if pattern is None:
-                continue
-            if info["excused"] is None:
-                info["excused"] = entity_exceptions.exception_index(
-                    info["record"], pairs=pairs, known_forms=())
-            protected_spans = entity_exceptions.spans(
-                target, info["excused"].get(index, ()))
-            matched = list(dict.fromkeys(
-                match.group() for match in pattern.finditer(target)
-                if not any(start <= match.start() and match.end() <= end
-                           for start, end in protected_spans)))
-            if matched:
-                rows_by_record.setdefault(record_id, []).append({
-                    "index": index,
-                    "source": pair.get("source") or "",
-                    "target": target,
-                    "variants": matched,
-                    "readonly": bool(pair.get("readonly")),
-                })
-    context["_all_occurrences"] = rows_by_record
-    return rows_by_record
-
-
 def _accepted_variants(state: Optional[Mapping[str, Any]],
-                       finding: Mapping[str, Any], *,
-                       context: Optional[Mapping[str, Any]] = None) -> set:
+                       finding: Mapping[str, Any]) -> set:
     """Accepted spellings of this finding's entity, from ``state["entity_registry"]``.
 
     ``consistency.findings`` folds these in with the same ``spelling`` helper; a
     human accepting a variant is a real decision, so it belongs in the allowed
     set.  Absent registry, the set is empty (fail-closed).
     """
-    if context is not None:
-        record = _registry_record_for(state, finding, context)
-        if record is None:
-            return set()
-        return {_spell_fold(value) for value in record.get("accepted_variants") or []
-                if _spell_fold(value)}
     records = (state or {}).get("entity_registry")
     if not isinstance(records, (list, tuple)):
         return set()
@@ -487,8 +330,7 @@ def _accepted_variants(state: Optional[Mapping[str, Any]],
 
 
 def _live_entity_view(state: Optional[Mapping[str, Any]],
-                      finding: Mapping[str, Any], *,
-                      context: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+                      finding: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """The entity conflict as it reads from the registry and the current text.
 
     A stored finding keeps the spellings it was detected with, and its
@@ -499,30 +341,6 @@ def _live_entity_view(state: Optional[Mapping[str, Any]],
     """
     if str(finding.get("type") or "") != "entity_conflict":
         return None
-    if context is not None:
-        record = _registry_record_for(state, finding, context)
-        if record is None:
-            return None
-        if record.get("status") == "rejected":
-            return None
-        cache_key = ("_occurrences", id(record))
-        rows = context.get(cache_key) if isinstance(context, dict) else None
-        if rows is None:
-            if isinstance(context, dict):
-                rows = _batch_occurrences(state, context).get(id(record), [])
-            else:
-                rows = consistency.current_occurrences(
-                    record, (state or {}).get("pairs") or [])
-            if isinstance(context, dict):
-                context[cache_key] = rows
-        if not rows:
-            return None
-        live = dict(finding)
-        live["occurrences"] = rows
-        live["observed_targets"] = sorted(
-            {str(value) for row in rows for value in row.get("variants") or []})
-        live["preferred_target"] = record.get("preferred_target")
-        return live
     records = (state or {}).get("entity_registry")
     if not isinstance(records, (list, tuple)):
         return None
@@ -550,8 +368,7 @@ def _live_entity_view(state: Optional[Mapping[str, Any]],
 
 
 def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
-                               finding: Mapping[str, Any], *,
-                               context: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, str]]:
+                               finding: Mapping[str, Any]) -> Optional[Dict[str, str]]:
     """A stored concept decision that actually covers every current spelling.
 
     A card being present does **not** settle a finding, and ``keep_variants``
@@ -568,7 +385,7 @@ def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
     decisions = (state or {}).get("concept_decisions")
     if not decisions:
         return None
-    live = _live_entity_view(state, finding, context=context)
+    live = _live_entity_view(state, finding)
     if live is None:
         return None
     probes = []
@@ -590,7 +407,7 @@ def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
         return None
 
     preferred_key = _spell_fold(preferred)
-    accepted = _accepted_variants(state, finding, context=context)
+    accepted = _accepted_variants(state, finding)
     surfaces: List[str] = []
 
     # Per-occurrence check: the exception of one segment must not vouch for a
@@ -627,10 +444,9 @@ def _concept_decision_evidence(state: Optional[Mapping[str, Any]],
 
 def _orthographic_equivalence_evidence(
         state: Optional[Mapping[str, Any]],
-        finding: Mapping[str, Any], *,
-        context: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, str]]:
+        finding: Mapping[str, Any]) -> Optional[Dict[str, str]]:
     """The current target forms differ only by brackets around the whole form."""
-    live = _live_entity_view(state, finding, context=context)
+    live = _live_entity_view(state, finding)
     if live is None:
         return None
     distinct = sorted(set(_variant_forms(live)))
@@ -653,8 +469,7 @@ _RETENTION_CATEGORIES = frozenset({"translation_completion", "source_language_re
 
 def _retention_policy_evidence(
         state: Optional[Mapping[str, Any]],
-        finding: Mapping[str, Any], *,
-        context: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, str]]:
+        finding: Mapping[str, Any]) -> Optional[Dict[str, str]]:
     """A frozen ``preserve`` entry covers source text the target really kept.
 
     The policy only answers "is it fine that this text stayed as it is?".  A
@@ -677,32 +492,6 @@ def _retention_policy_evidence(
     if target_key not in _span_key(_pair_for(state, finding).get("target")):
         return None
     version = frozen.get("version")
-    if context is not None:
-        index = context.get("_retention_index") if isinstance(context, dict) else None
-        if index is None:
-            index = {}
-            for entry in entries:
-                if not isinstance(entry, Mapping):
-                    continue
-                if str(entry.get("behavior") or "").strip() != "preserve":
-                    continue
-                entry_id = str(entry.get("id") or "").strip()
-                if not entry_id:
-                    continue
-                for form in (entry.get("target"), entry.get("source"),
-                             entry.get("preferred")):
-                    if form:
-                        key = _span_key(form)
-                        if key not in index:
-                            index[key] = (entry_id, version)
-            if isinstance(context, dict):
-                context["_retention_index"] = index
-        hit = index.get(target_key)
-        if hit is None:
-            return None
-        entry_id, hit_version = hit
-        return {"kind": RETENTION_POLICY, "ref": f"{entry_id}@v{hit_version}",
-                "detail": f"frozen preserve entry {entry_id}"}
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
@@ -730,13 +519,12 @@ _RESOLVER_BY_KIND = dict(_RESOLVERS)
 
 def _evidence_holds(state: Optional[Mapping[str, Any]],
                     finding: Mapping[str, Any],
-                    item: Mapping[str, Any], *,
-                    context: Optional[Mapping[str, Any]] = None) -> bool:
+                    item: Mapping[str, Any]) -> bool:
     """Whether one evidence item still reproduces from the current state."""
     resolver = _RESOLVER_BY_KIND.get(str(item.get("kind") or ""))
     if resolver is None:
         return False
-    resolved = resolver(state, finding, context=context)
+    resolved = resolver(state, finding)
     return bool(resolved) and resolved.get("ref") == str(item.get("ref") or "")
 
 
@@ -755,8 +543,7 @@ def _is_merged_row(finding: Mapping[str, Any]) -> bool:
 
 def _verified_safe_evidence_valid(state: Optional[Mapping[str, Any]],
                                   finding: Mapping[str, Any],
-                                  evidence: Any, *,
-                                  context: Optional[Mapping[str, Any]] = None) -> bool:
+                                  evidence: Any) -> bool:
     """``verified_safe`` needs one allowlisted, currently-holding producing item."""
     if not isinstance(evidence, (list, tuple)) or not evidence:
         return False
@@ -768,8 +555,7 @@ def _verified_safe_evidence_valid(state: Optional[Mapping[str, Any]],
         kind = str(item.get("kind") or "")
         if kind not in EVIDENCE_KINDS:
             return False
-        if kind in PRODUCING_EVIDENCE_KINDS and _evidence_holds(
-                state, finding, item, context=context):
+        if kind in PRODUCING_EVIDENCE_KINDS and _evidence_holds(state, finding, item):
             return True
     return False
 
@@ -890,8 +676,7 @@ def revoke(state: Dict[str, Any], finding_id: str, *, reason: str = "",
 
 
 def disposition_of(state: Optional[Mapping[str, Any]],
-                   finding: Mapping[str, Any], *,
-                   context: Optional[Mapping[str, Any]] = None) -> str:
+                   finding: Mapping[str, Any]) -> str:
     """Return the effective disposition for one finding.  Fail-closed.
 
     A ``blocking`` severity always reads as ``blocking``, whatever is stored and
@@ -938,8 +723,7 @@ def disposition_of(state: Optional[Mapping[str, Any]],
                     or str(item.get("kind") or "") not in EVIDENCE_KINDS:
                 return DEFAULT_DISPOSITION
         if disposition == VERIFIED_SAFE \
-                and not _verified_safe_evidence_valid(
-                    state, finding, evidence, context=context):
+                and not _verified_safe_evidence_valid(state, finding, evidence):
             return DEFAULT_DISPOSITION
         return _cap_for_actor(disposition, entry.get("actor_type"))
     except Exception:  # noqa: BLE001 - a broken record must never read as safe
