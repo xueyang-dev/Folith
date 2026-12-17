@@ -352,161 +352,33 @@ def _effective_settings(state: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
     """Read-only projection of the delivery gate (no preview repair writes)."""
-    core = _core()
-    from folith import delivery as delivery_module  # noqa: PLC0415
-    from folith import translation_evidence  # noqa: PLC0415
-    from folith.engine import delivery_state  # noqa: PLC0415
+    from folith.application.delivery_precheck import delivery_precheck  # noqa: PLC0415
 
-    raw_state = dict(state) if isinstance(state, Mapping) else {}
-    validation = delivery_state.validate_delivery_translation_state(raw_state)
-    state_dict = delivery_state.project_gate_reconciliation(raw_state, validation)
-    try:
-        snapshot = core.delivery_snapshot_status(job_id, state_dict)
-    except Exception:  # noqa: BLE001 - a broken snapshot is reported as not current
-        snapshot = {"latest": None, "current": False, "diverged": False, "integrity": False}
-    review = translation_evidence.translation_review_readiness(state_dict)
-    legacy_blocking = list(delivery_module.unresolved_blocking(state_dict))
-    review_needed = delivery_module.delivery_review_required(state_dict, validation)
-    blocking_count = max(len(review.get("blocking_finding_ids") or []),
-                         len(legacy_blocking))
-    can_deliver = (
-        bool(state_dict.get("p2_done"))
-        and not validation.get("blocking")
-        and not snapshot.get("current")
-        and not legacy_blocking
-        and not review_needed.get("required")
-        and (not review.get("required") or bool(review.get("ready")))
-    )
-    issues: List[str] = []
-    for item in validation.get("issues") or []:
-        message = str(item.get("message") or item) if isinstance(item, Mapping) else str(item)
-        if message:
-            issues.append(message)
-    try:
-        issues.extend(delivery_module.blocking_finding_messages(validation))
-    except Exception:  # noqa: BLE001
-        pass
-    if review_needed.get("required"):
-        conflicts = int(review_needed.get("entity_conflict_count") or 0)
-        if conflicts:
-            issues.append(f"实体冲突 {conflicts} 组未解决，需人工确认译名")
-        else:
-            issues.append("交付校验要求人工复核，请先处理标记的问题")
-    if review.get("required") and not review.get("ready"):
-        if review.get("blocking_finding_ids"):
-            issues.append(f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
-        else:
-            issues.append("审校尚未完成")
-    reason_codes: List[str] = []
-
-    def add_reason(value: Any) -> None:
-        code = str(value or "").strip()
-        if code and code not in reason_codes:
-            reason_codes.append(code)
-
-    if not can_deliver:
-        if not state_dict.get("p2_done"):
-            add_reason("translation_incomplete")
-        for item in validation.get("issues") or []:
-            if isinstance(item, Mapping):
-                add_reason(item.get("code") or item.get("invariant_code"))
-        for finding in validation.get("blocking_findings") or []:
-            if isinstance(finding, Mapping):
-                add_reason(finding.get("invariant_code") or finding.get("code"))
-        if validation.get("blocking"):
-            add_reason("validation_blocked")
-        if str(validation.get("status") or "") == "review_required":
-            add_reason("validation_review_required")
-        if legacy_blocking:
-            add_reason("unresolved_blocking_findings")
-        if review_needed.get("required"):
-            for code in review_needed.get("reasons") or []:
-                add_reason(code)
-            add_reason("review_required")
-        if review.get("required") and not review.get("ready"):
-            status = str(review.get("status") or "")
-            add_reason({"missing": "review_gate_missing",
-                        "stale": "review_gate_stale",
-                        "failed": "review_gate_failed"}.get(status, "review_gate_not_ready"))
-            add_reason("review_required")
-        if snapshot.get("current"):
-            add_reason("snapshot_current")
-        if not reason_codes:
-            add_reason("delivery_not_ready")
-    status_label = str(core.task_status_label(state_dict, job_id) or "")
-    if can_deliver:
-        if status_label in {"待审校", "暂不满足交付条件"}:
-            status_label = "可以冻结交付"
-    elif status_label == "可以冻结交付":
-        if validation.get("blocking"):
-            status_label = "暂不满足交付条件"
-        elif review_needed.get("required") or (
-                review.get("required") and not review.get("ready")):
-            status_label = "待审校"
-        else:
-            status_label = "暂不满足交付条件"
-    blockers: List[Dict[str, Any]] = []
-    for index, finding in enumerate(legacy_blocking):
-        if not isinstance(finding, Mapping):
-            continue
-        try:
-            identifier = str(finding.get("finding_id") or finding.get("id")
-                             or delivery_module.finding_id(dict(finding), index))
-        except Exception:  # noqa: BLE001
-            identifier = str(finding.get("finding_id") or finding.get("id") or index)
-        segment_index = finding.get("segment_index")
-        if isinstance(segment_index, bool) or not isinstance(segment_index, int):
-            segment_index = None
-        blockers.append({
-            "id": identifier,
-            "type": str(finding.get("type") or ""),
-            "severity": str(finding.get("severity") or "blocking"),
-            "segment_index": segment_index,
-            "message": str(finding.get("summary") or finding.get("reason")
-                            or finding.get("message") or ""),
-            "source": "finding",
-        })
-    latest = snapshot.get("latest") if isinstance(snapshot, Mapping) else None
-    latest = latest if isinstance(latest, Mapping) else {}
-    delivery = {
-        "status_label": status_label,
-        "delivery_status": str(state_dict.get("delivery_status") or "draft"),
-        "blocking_count": blocking_count,
-        "can_deliver": bool(can_deliver),
-        "validation_status": str(validation.get("status") or ""),
-        "review_required": bool(review_needed.get("required")),
-        "review_gate_required": bool(review.get("required")),
-        "review_gate_ready": bool(review.get("ready")),
-        "issues": issues,
-        "reason_codes": reason_codes,
-        "snapshot": {
-            "latest_version": latest.get("snapshot_version"),
-            "current": bool(snapshot.get("current")),
-            "diverged": bool(snapshot.get("diverged")),
-            "integrity": bool(snapshot.get("integrity")),
-        },
-    }
-    scope = page_scope_for_state(state_dict)
-    if scope:
-        delivery["page_range"] = scope["page_range"]
-        delivery["source_total_pages"] = scope["source_total_pages"]
-        delivery["omitted_page_ranges"] = list(scope["omitted_page_ranges"])
-        delivery["partial_page_range"] = bool(scope.get("partial"))
-        delivery["page_scope"] = scope
-        if scope.get("partial"):
-            delivery["warnings"] = [scope["note"]]
+    precheck = delivery_precheck(job_id, state, project_gate=True)
     return {
-        "blockers": blockers,
-        "blocking_count": int(blocking_count),
-        "can_deliver": bool(can_deliver),
-        "delivery": delivery,
+        "blockers": precheck["blockers"],
+        "blocking_count": precheck["blocking_count"],
+        "can_deliver": precheck["can_deliver"],
+        "delivery": precheck["delivery"],
     }
 
 
-def _next_action(job_id: str, status: str, delivery: Mapping[str, Any]) -> str:
+def _next_action(job_id: str, status: str, delivery: Mapping[str, Any],
+                 *, state: Mapping[str, Any] | None = None) -> str:
     """Executable hand-off target (a GUI place; prose is never the contract)."""
     if status in _ACTIVE_STATUSES:
         return f"gui:{job_id}/workbench"
+    if state is not None:
+        from folith.application.next_step import next_step
+
+        step = next_step(state, delivery=delivery, runtime_status=status)
+        if step["target"] == "review":
+            return f"gui:{job_id}/review"
+        if step["target"] == "delivery" and (
+                delivery.get("can_deliver") or status == "completed"):
+            return f"gui:{job_id}/delivery"
+        if step["target"] == "delivery":
+            return f"gui:{job_id}/workbench"
     if delivery.get("blocking_count") or (
             delivery.get("review_gate_required") and not delivery.get("review_gate_ready")):
         return f"gui:{job_id}/review"
@@ -716,7 +588,8 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
         "reason_codes": list(delivery["delivery"].get("reason_codes") or []),
-        "next_action": _next_action(job_id, runtime.status, delivery["delivery"]),
+        "next_action": _next_action(job_id, runtime.status, delivery["delivery"],
+                                    state=state),
         "error": runtime.error or summary.error,
         "last_model_error": _last_model_error(runtime),
         "usage": _usage_payload(state.get("llm_usage")),
@@ -779,7 +652,8 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
         "reason_codes": list(delivery_payload.get("reason_codes") or []),
-        "next_action": _next_action(job_id, runtime.status, delivery_payload),
+        "next_action": _next_action(job_id, runtime.status, delivery_payload,
+                                    state=state),
         "summary": _summary_payload(summary),
         "runtime": _runtime_payload(runtime),
         "blockers": delivery["blockers"],
