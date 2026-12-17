@@ -169,20 +169,21 @@ def test_same_source_different_context_is_suggested_not_auto_reused(
     state, prompts, reasons = _run("tm-context-conflict", document)
 
     shared = state["pairs"][1]
-    assert shared["target"] == "共享句旧译。", "译文应作为建议预填"
+    assert shared["target"] == "第2段译文。", "冲突段应交给模型按当前语境改写"
     assert shared["tm_context_conflict"] is True
     assert shared["from_tm"] is False
-    # The conflicted hit is pre-filled but *routed to independent review*
-    # instead of being adopted; a clean review is what makes it deliverable.
+    # The conflicted hit is passed as a reference to the model and still
+    # routed to independent review; a clean review makes the rewritten target
+    # deliverable.
     assert shared["review_status"] == "reviewed_context_conflict"
     assert shared["reviewed"] is True
     assert shared["target_provenance"] == "tm_context_conflict_reviewed"
     assert state.get("tm_conflict_count") == 1
     assert state.get("tm_used_count") in (None, 0), "冲突不得计为直接复用"
-    # No translation call was spent on the conflicted segment.
     offered = _numbered_sources(prompts)
-    assert "The shared sentence." not in offered, "冲突段落不得送去翻译"
-    assert "First line." in offered and "Last line." in offered
+    assert "The shared sentence." in offered
+    assert any("共享句旧译。" in prompt for prompt in prompts), \
+        "旧 TM 译文必须作为显式参考进入当前提示"
     assert reasons.count("context_conflict") == 1
     assert reasons.count("miss") == 2, "其余两段是真实 miss"
 

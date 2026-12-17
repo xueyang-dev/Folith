@@ -37,7 +37,7 @@ def _glossary(state: Mapping[str, Any]) -> tuple[List[models.GlossaryEntry], str
 
 def _translation_memory(
     state: Mapping[str, Any], translation_memory: Any,
-    include_state_pairs: bool = True,
+    include_state_translation_memory: bool = True,
 ) -> List[Dict[str, Any]]:
     records = []
     if isinstance(translation_memory, Mapping):
@@ -47,7 +47,7 @@ def _translation_memory(
     elif isinstance(translation_memory, list):
         records.extend(dict(value) for value in translation_memory
                        if isinstance(value, Mapping))
-    if include_state_pairs:
+    if include_state_translation_memory:
         for index, pair in enumerate(state.get("pairs") or []):
             if isinstance(pair, Mapping) and pair.get("reviewed") \
                     and not pair.get("stale_due_to_glossary"):

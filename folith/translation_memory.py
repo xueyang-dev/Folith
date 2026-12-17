@@ -25,6 +25,75 @@ from .textual import normalize_language
 # ␟ SYMBOL FOR UNIT SEPARATOR：真实文本里不会出现，因此键可以无歧义地拆开。
 TM_SCOPE_SEP = "\u241f"
 
+#: Explicit provenance tiers for promoted translation-memory entries (#677).
+#: Human-authored and independently reviewed memories stay trusted for exact
+#: reuse; raw model output is kept distinguishable instead of being mixed into
+#: the trusted pool (#109).
+TM_PROVENANCE_HUMAN_EDITED = "human_edited"
+TM_PROVENANCE_HUMAN_ACCEPTED = "human_accepted"
+TM_PROVENANCE_REVIEWED_CLEAN = "reviewed_clean"
+TM_PROVENANCE_GENERATED = "generated"
+_TM_TIER_ALIASES = {
+    "human_edit": TM_PROVENANCE_HUMAN_EDITED,
+    "human_accepted": TM_PROVENANCE_HUMAN_ACCEPTED,
+    "human_accepted_by_human": TM_PROVENANCE_HUMAN_ACCEPTED,
+    "reviewed_clean": TM_PROVENANCE_REVIEWED_CLEAN,
+    "deterministic_clean": TM_PROVENANCE_REVIEWED_CLEAN,
+    "generated": TM_PROVENANCE_GENERATED,
+    "model_generated": TM_PROVENANCE_GENERATED,
+}
+
+
+def tm_provenance_tier(record: Optional[Mapping[str, Any]]) -> str:
+    """Read the explicit promotion tier; legacy/imported records have none."""
+    if not isinstance(record, Mapping):
+        return ""
+    raw = str(record.get("provenance_tier") or record.get("provenance") or "").strip().lower()
+    return _TM_TIER_ALIASES.get(raw, raw)
+
+
+def tm_provenance_trusted(record: Optional[Mapping[str, Any]]) -> bool:
+    """Untrusted model-only observations never enter the auto-reuse pool."""
+    return tm_provenance_tier(record) != TM_PROVENANCE_GENERATED
+
+
+def tm_provenance_fields(tier: str) -> Dict[str, Any]:
+    """Record fields for one explicit tier (used when writing and recovering)."""
+    resolved = _TM_TIER_ALIASES.get(str(tier or "").strip().lower(), str(tier or "").strip().lower())
+    fields: Dict[str, Any] = {
+        "provenance": resolved,
+        "provenance_tier": resolved,
+        "target_provenance": resolved,
+    }
+    if resolved == TM_PROVENANCE_HUMAN_EDITED:
+        fields.update(reviewed=True, human_edited=True)
+    elif resolved == TM_PROVENANCE_HUMAN_ACCEPTED:
+        fields.update(reviewed=True, human_accepted=True)
+    elif resolved == TM_PROVENANCE_REVIEWED_CLEAN:
+        fields.update(reviewed=True)
+    elif resolved == TM_PROVENANCE_GENERATED:
+        fields.update(reviewed=False)
+    return fields
+
+
+def tm_pair_tier(pair: Optional[Mapping[str, Any]]) -> str:
+    """Trusted tier represented by one task pair, or empty when not promotable."""
+    if not isinstance(pair, Mapping):
+        return ""
+    provenance = str(pair.get("target_provenance") or "").strip().lower()
+    if pair.get("human_edited") or provenance in {"human_edit", "human_edited"}:
+        return TM_PROVENANCE_HUMAN_EDITED
+    if pair.get("human_accepted") or pair.get("accepted_by_human") \
+            or provenance in {"human_accepted", "human", "reviewed_human"}:
+        return TM_PROVENANCE_HUMAN_ACCEPTED
+    if pair.get("tm_context_conflict"):
+        # A reviewed rewrite for one context is not context-free reusable TM;
+        # only an explicit human edit/acceptance can promote it. (#677/#107)
+        return ""
+    if pair.get("reviewed"):
+        return TM_PROVENANCE_REVIEWED_CLEAN
+    return ""
+
 
 def tm_scope_key(target_lang, source) -> str:
     """作用域键 = 目标语言 + 原文；目标语言无法证明时返回空串。"""

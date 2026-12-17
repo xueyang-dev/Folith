@@ -70,6 +70,11 @@ def test_control_dismiss_with_a_real_save_promotes_into_the_tm():
     core.decide_translation_review_finding(
         JOB, finding_id, "dismiss", "alice", actor_type="human")
     assert _has_entry(state)
+    record = core.load_tm(core.tm_project_id(state))[
+        core.tm_scope_key("简体中文", SOURCE)]
+    assert record["provenance"] == "human_accepted"
+    assert record["human_accepted"] is True
+    assert record["reviewed"] is True
 
 
 def test_failed_save_after_dismiss_leaves_the_tm_untouched(monkeypatch):

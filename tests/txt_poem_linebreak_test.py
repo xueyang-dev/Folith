@@ -426,7 +426,8 @@ SINGLE_LINE_TARGET = "玫瑰红 紫罗兰蓝 糖儿甜 你也是。"
 
 
 def _tm_poem_pair(tmp_path, monkeypatch, *, seed_source, seed_target,
-                  previous=None, next_=None, paras=None, poem_index=0):
+                  previous=None, next_=None, paras=None, poem_index=0,
+                  model_reply="不应调用模型"):
     old_output = core.OUTPUT_DIR
     old_call = core.call_llm
     core.OUTPUT_DIR = tmp_path
@@ -434,7 +435,7 @@ def _tm_poem_pair(tmp_path, monkeypatch, *, seed_source, seed_target,
     def fake_llm(_provider, _api_key, _model, system_prompt, _user_prompt, **_kwargs):
         if "知识抽取" in (system_prompt or ""):
             return "[]"
-        return json.dumps(["不应调用模型"], ensure_ascii=False)
+        return json.dumps([model_reply], ensure_ascii=False)
 
     core.call_llm = fake_llm
     tm = {}
@@ -492,13 +493,15 @@ def test_tm_normalized_single_line_poem_is_review_required(tmp_path, monkeypatch
 
 
 def test_tm_context_conflict_single_line_poem_is_review_required(tmp_path, monkeypatch):
+    rewritten = "按当前语境改写后的单行译文。"
     pair = _tm_poem_pair(
         tmp_path, monkeypatch,
         seed_source=PUNCTUATED_POEM.replace("\n", " "),
         seed_target=SINGLE_LINE_TARGET,
         previous="Seed previous paragraph.", next_="Seed next paragraph.",
-        paras=["Before poem.", PUNCTUATED_POEM, "After poem."], poem_index=1)
-    _assert_line_break_review(pair)
+        paras=["Before poem.", PUNCTUATED_POEM, "After poem."], poem_index=1,
+        model_reply=rewritten)
+    _assert_line_break_review(pair, target=rewritten)
     assert pair.get("tm_context_conflict") is True
 
 

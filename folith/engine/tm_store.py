@@ -16,7 +16,9 @@ from folith import project as _project
 from folith import translation_target as _translation_target
 from folith.textual import has_textual_content
 from folith.textual import normalize_language
-from folith.translation_memory import tm_context_status, tm_legacy_keys
+from folith.translation_memory import (
+    tm_context_status, tm_legacy_keys, tm_provenance_trusted,
+)
 from folith.engine._link import core as _c
 
 
@@ -108,6 +110,7 @@ def tm_index(tm, target_lang=None):
 def _tm_hit(record, language, key):
     return isinstance(record, dict) and bool(record.get("reviewed")) \
         and bool(record.get("target")) \
+        and tm_provenance_trusted(record) \
         and _c.tm_record_language(key, record) == language
 
 
