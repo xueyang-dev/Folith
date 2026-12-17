@@ -1,0 +1,542 @@
+"""CLI changeset import as translation candidates (#941).
+
+Primary scope implemented here (independent of the still-missing #484 typed
+operation layer):
+
+* ``folith propose JOB --changes changes.jsonl [--dry-run] --json`` verifies
+  each change against the authoritative task state (segment identity, target
+  base hash, source-change markers, locks and exclusions), stages valid changes
+  through the existing candidate protection path and records author/source/
+  rationale/base hash on every candidate;
+* ``folith candidates JOB --json`` is a read-only projection of those candidates.
+
+Proposing never writes a confirmed translation.  Adoption, work-order approval
+and freezing remain in the GUI: the result reports ``needs_human`` with a GUI
+target.  Re-submitting the identical changeset returns the existing candidate
+instead of adding a duplicate, and ``--dry-run`` builds previews on an
+unmodified read-only state.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from folith.application.cli_review import _state_or_raise, validate_view
+from folith.application.cli_run import CliCommandError
+from folith.application.commands import JobNotFoundError
+from folith.application.inspection import pin_data_dir
+
+CHANGESET_SOURCE = "changeset"
+GUI_TARGET_SUFFIX = "workbench"
+
+
+def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
+    return CliCommandError(code, message, **kw)
+
+
+def _core():
+    import core  # noqa: PLC0415
+
+    return core
+
+
+def _target_hash(target: Any) -> str:
+    return hashlib.sha256(str(target or "").encode("utf-8")).hexdigest()
+
+
+def _source_hash(source: Any) -> str:
+    return hashlib.sha256(str(source or "").encode("utf-8")).hexdigest()
+
+
+def _segment_id(job_id: str, index: int, pair: Mapping[str, Any]) -> str:
+    from folith import finalization  # noqa: PLC0415
+
+    return str(finalization.segment_id(job_id, index, pair))
+
+
+def _pair_source(pair: Mapping[str, Any]) -> str:
+    return str(pair.get("source") or "")
+
+
+def _segment_uid(pair: Mapping[str, Any]) -> str:
+    return str(pair.get("segment_uid") or "")
+
+
+def _pair_locked(pair: Mapping[str, Any]) -> bool:
+    from folith import segment_locks  # noqa: PLC0415
+
+    return bool(segment_locks.is_locked(pair) or pair.get("locked")
+                or pair.get("user_locked") or pair.get("readonly"))
+
+
+def _change_hash(change: Mapping[str, str]) -> str:
+    payload = json.dumps(change, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def parse_changes_file(path_value: str) -> List[Dict[str, Any]]:
+    """Parse JSON Lines changes without touching task state."""
+    raw_path = str(path_value or "").strip()
+    if not raw_path:
+        raise _fail(
+            "invalid_arguments", "缺少 --changes 变更集文件。",
+            hint="用 --changes changes.jsonl 指定每行一个 JSON 变更的文件。",
+            next_command="folith schema propose --json")
+    path = Path(raw_path).expanduser()
+    try:
+        if not path.is_file():
+            raise _fail(
+                "invalid_arguments", f"找不到变更集文件：{path}",
+                hint="检查路径；每行一个 JSON 对象。",
+                next_command="folith schema propose --json")
+        text = path.read_text(encoding="utf-8-sig")
+    except CliCommandError:
+        raise
+    except (OSError, UnicodeError) as exc:
+        raise _fail(
+            "invalid_arguments", f"无法读取变更集文件：{path}（{type(exc).__name__}）",
+            hint="确认文件是 UTF-8 JSON Lines 且可读。",
+            next_command="folith schema propose --json") from exc
+    entries: List[Dict[str, Any]] = []
+    for line_number, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            value = json.loads(raw)
+        except ValueError as exc:
+            entries.append({
+                "line": line_number, "error": "invalid_json",
+                "message": f"invalid JSON: {getattr(exc, 'msg', str(exc))}",
+            })
+            continue
+        if not isinstance(value, dict):
+            entries.append({
+                "line": line_number, "error": "invalid_change",
+                "message": "each changeset line must be a JSON object",
+            })
+            continue
+        entries.append({"line": line_number, "change": value})
+    if not entries:
+        raise _fail(
+            "invalid_arguments", "变更集文件为空。",
+            hint="每行写一个 {segment_id, base_hash, target, rationale, author} 对象。",
+            next_command="folith schema propose --json")
+    return entries
+
+
+def _rejected(line: int, segment_id: str, base_hash: str, code: str,
+              reason: str, *, stale: bool) -> Dict[str, Any]:
+    return {
+        "line": line,
+        "segment_id": segment_id,
+        "base_hash": base_hash,
+        "code": code,
+        "stale": bool(stale),
+        "reason": reason,
+    }
+
+
+def _duplicate(line: int, segment_id: str, candidate_id: str,
+               status: str, *, of_line: Optional[int] = None) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {
+        "line": line,
+        "segment_id": segment_id,
+        "candidate_id": candidate_id,
+        "status": status,
+        "reason": "duplicate_changeset",
+    }
+    if of_line is not None:
+        entry["of_line"] = int(of_line)
+    return entry
+
+
+def _candidate_row(view: Mapping[str, Any], *, line: Optional[int],
+                   segment_id: str, pair: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    row = dict(view)
+    if not row.get("base_hash"):
+        row["base_hash"] = _target_hash(row.get("baseline_target"))
+    row.update({
+        "line": line,
+        "segment_id": segment_id,
+        "target": str(row.get("candidate_target") or ""),
+        "target_hash": (_target_hash(pair.get("target"))
+                        if pair is not None else None),
+        "change_source": str(row.get("candidate_source") or ""),
+    })
+    return row
+
+
+def _change_fields(entry: Mapping[str, Any]) -> Tuple[Optional[Dict[str, str]], Dict[str, Any]]:
+    """Validate one parsed line; return ``(normalized_change, rejection)``."""
+    line = int(entry.get("line") or 0)
+    if "change" not in entry:
+        return None, _rejected(
+            line, "", "", "invalid_change",
+            f"invalid_change: {entry.get('message') or 'malformed line'}",
+            stale=False)
+    raw = entry.get("change")
+    if not isinstance(raw, Mapping):
+        return None, _rejected(line, "", "", "invalid_change",
+                               "invalid_change: change must be a JSON object",
+                               stale=False)
+    raw_sid = raw.get("segment_id")
+    raw_hash = raw.get("base_hash")
+    segment_id = raw_sid.strip() if isinstance(raw_sid, str) else ""
+    raw_base_text = raw_hash.strip() if isinstance(raw_hash, str) else ""
+    target = raw.get("target")
+    rationale = raw.get("rationale", "")
+    author = raw.get("author")
+    source = raw.get("source", "")
+    if source is None or (isinstance(source, str) and not source.strip()):
+        source = CHANGESET_SOURCE
+    problems: List[str] = []
+    if not segment_id:
+        problems.append("segment_id")
+    if not raw_base_text:
+        problems.append("base_hash")
+    if not isinstance(target, str) or not target.strip():
+        problems.append("target")
+    if not isinstance(author, str) or not author.strip():
+        problems.append("author")
+    if rationale is None:
+        rationale = ""
+    if not isinstance(rationale, str):
+        problems.append("rationale")
+    if not isinstance(source, str) or not source.strip():
+        problems.append("source")
+    raw_source_hash = raw.get("base_source_hash")
+    if raw_source_hash is not None and not isinstance(raw_source_hash, str):
+        problems.append("base_source_hash")
+    if problems:
+        return None, _rejected(
+            line, segment_id, raw_base_text, "invalid_change",
+            "invalid_change: missing or invalid " + ", ".join(problems),
+            stale=False)
+    normalized = {
+        "segment_id": segment_id,
+        "base_hash": raw_base_text,
+        "target": str(target),
+        "rationale": rationale,
+        "author": author.strip(),
+        "source": source.strip(),
+        "base_source_hash": (raw_source_hash.strip()
+                             if isinstance(raw_source_hash, str) else ""),
+    }
+    normalized["change_hash"] = _change_hash({
+        key: normalized[key]
+        for key in ("segment_id", "base_hash", "target", "rationale",
+                    "author", "source", "base_source_hash")
+    })
+    return normalized, {}
+
+
+def _segments_by_id(job_id: str, state: Mapping[str, Any]
+                    ) -> Tuple[List[Mapping[str, Any]], Dict[str, int]]:
+    pairs = [pair if isinstance(pair, Mapping) else {}
+             for pair in state.get("pairs") or []]
+    mapping: Dict[str, int] = {}
+    for index, pair in enumerate(pairs):
+        mapping.setdefault(_segment_id(job_id, index, pair), index)
+    return pairs, mapping
+
+
+def _existing_duplicate(state: Mapping[str, Any],
+                        change: Mapping[str, str]) -> Optional[Mapping[str, Any]]:
+    from folith import translation_candidates as _candidates  # noqa: PLC0415
+
+    for record in reversed(_candidates.candidate_records(state)):
+        if str(record.get("change_hash") or "") == change["change_hash"]:
+            return record
+    return None
+
+
+def _process_entries(job_id: str, state: Mapping[str, Any],
+                     entries: List[Dict[str, Any]], *,
+                     build_drafts: bool) -> Dict[str, Any]:
+    pairs, segment_map = _segments_by_id(job_id, state)
+    accepted: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, Any]] = []
+    duplicates: List[Dict[str, Any]] = []
+    seen_hashes: Dict[str, int] = {}
+    for entry in entries:
+        change, failure = _change_fields(entry)
+        if change is None:
+            rejected.append(failure)
+            continue
+        line = int(entry.get("line") or 0)
+        segment_id = change["segment_id"]
+        base_hash = change["base_hash"]
+        index = segment_map.get(segment_id)
+        if index is None:
+            rejected.append(_rejected(
+                line, segment_id, base_hash, "segment_missing",
+                "stale: segment not found", stale=True))
+            continue
+        pair = pairs[index]
+        if pair.get("excluded"):
+            rejected.append(_rejected(
+                line, segment_id, base_hash, "segment_excluded",
+                "stale: segment is excluded", stale=True))
+            continue
+        if _pair_locked(pair):
+            rejected.append(_rejected(
+                line, segment_id, base_hash, "locked",
+                "stale: segment is locked", stale=True))
+            continue
+        source_hash = _source_hash(_pair_source(pair))
+        source_changed = bool(pair.get("retranslation_required")) \
+            or bool(pair.get("source_human_edited")) \
+            or str(pair.get("source_provenance") or "") == "human_edit" \
+            or str(pair.get("review_status") or "") == "needs_retranslation"
+        if change["base_source_hash"]:
+            source_changed = (source_changed
+                              or change["base_source_hash"].lower() != source_hash)
+        if source_changed:
+            rejected.append(_rejected(
+                line, segment_id, base_hash, "source_changed",
+                "stale: source changed since the author read the segment",
+                stale=True))
+            continue
+        current_hash = _target_hash(pair.get("target"))
+        if base_hash.lower() != current_hash:
+            rejected.append(_rejected(
+                line, segment_id, base_hash, "target_changed",
+                "stale: target changed since base_hash", stale=True))
+            continue
+        duplicate = _existing_duplicate(state, change)
+        if duplicate is not None:
+            duplicates.append(_duplicate(
+                line, segment_id,
+                str(duplicate.get("candidate_id") or ""),
+                str(duplicate.get("status") or "")))
+            continue
+        if change["change_hash"] in seen_hashes:
+            duplicates.append(_duplicate(
+                line, segment_id, "", "pending",
+                of_line=seen_hashes[change["change_hash"]]))
+            continue
+        seen_hashes[change["change_hash"]] = line
+        accepted.append({
+            "line": line,
+            "index": index,
+            "pair": pair,
+            "change": change,
+            "segment_id": segment_id,
+            "target_hash": current_hash,
+        })
+
+    drafts: List[Dict[str, Any]] = []
+    if build_drafts:
+        from folith import translation_candidates as _candidates  # noqa: PLC0415
+
+        for spec in accepted:
+            change = spec["change"]
+            pair = spec["pair"]
+            drafts.append({
+                "segment_index": spec["index"],
+                "segment_uid": _segment_uid(pair),
+                # Existing resolver fallback uses draft["source"] as source text.
+                "source": _pair_source(pair),
+                "baseline": _candidates.pair_signature(pair),
+                "candidate_target": change["target"],
+                "origin": _candidates.ORIGIN_CHANGESET,
+                "instruction": change["rationale"],
+                "author": change["author"],
+                "candidate_source": change["source"],
+                "rationale": change["rationale"],
+                "base_hash": change["base_hash"],
+                "change_hash": change["change_hash"],
+                "finding_ids": [],
+            })
+    return {
+        "accepted": accepted,
+        "rejected": rejected,
+        "duplicates": duplicates,
+        "drafts": drafts,
+        "created": [],
+        "segment_map": segment_map,
+        "pairs": pairs,
+    }
+
+
+def _preview_created(job_id: str, state: Mapping[str, Any],
+                     processed: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    from folith import translation_candidates as _candidates  # noqa: PLC0415
+
+    sequence = int(state.get(_candidates.CANDIDATE_SEQ_KEY) or 0)
+    line_to_id: Dict[int, str] = {}
+    created: List[Dict[str, Any]] = []
+    for spec in processed["accepted"]:
+        sequence += 1
+        candidate_id = f"cand-{job_id}-{sequence:05d}"
+        change = spec["change"]
+        pair = spec["pair"]
+        record = _candidates.make_record(
+            candidate_id=candidate_id,
+            segment_uid=_segment_uid(pair),
+            segment_index=spec["index"],
+            pair=pair,
+            baseline=_candidates.pair_signature(pair),
+            candidate_target=change["target"],
+            origin=_candidates.ORIGIN_CHANGESET,
+            instruction=change["rationale"],
+            author=change["author"],
+            candidate_source=change["source"],
+            rationale=change["rationale"],
+            base_hash=change["base_hash"],
+            change_hash=change["change_hash"],
+            finding_ids=[],
+        )
+        view = _candidates.public_view(record, pair=pair)
+        created.append(_candidate_row(
+            view, line=spec["line"], segment_id=spec["segment_id"], pair=pair))
+        line_to_id[spec["line"]] = candidate_id
+    for duplicate in processed["duplicates"]:
+        if not duplicate.get("candidate_id") and duplicate.get("of_line"):
+            duplicate["candidate_id"] = line_to_id.get(int(duplicate["of_line"]), "")
+    return created
+
+
+def _bind_created(processed: Dict[str, Any],
+                  commit: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    by_hash = {
+        str(view.get("change_hash") or ""): view
+        for view in commit.get("created") or []
+        if isinstance(view, Mapping)
+    }
+    line_to_id: Dict[int, str] = {}
+    created: List[Dict[str, Any]] = []
+    for spec in processed["accepted"]:
+        change = spec["change"]
+        view = by_hash.get(str(change["change_hash"]))
+        if view is None:
+            processed["rejected"].append(_rejected(
+                spec["line"], spec["segment_id"], change["base_hash"],
+                "candidate_rejected",
+                "candidate staging rejected this change", stale=False))
+            continue
+        row = _candidate_row(
+            view, line=spec["line"], segment_id=spec["segment_id"],
+            pair=spec["pair"])
+        created.append(row)
+        line_to_id[spec["line"]] = str(row.get("candidate_id") or "")
+    for duplicate in processed["duplicates"]:
+        if not duplicate.get("candidate_id") and duplicate.get("of_line"):
+            duplicate["candidate_id"] = line_to_id.get(int(duplicate["of_line"]), "")
+    return created
+
+
+def _validation_report(job_id: str, resolved: Path) -> Dict[str, Any]:
+    view = validate_view(job_id, resolved)
+    return {
+        "schema_version": 1,
+        "command": "validate",
+        "data_dir": str(resolved),
+        **view,
+    }
+
+
+def _result(job_id: str, resolved: Path, processed: Mapping[str, Any], *,
+            dry_run: bool) -> Dict[str, Any]:
+    validation = _validation_report(job_id, resolved)
+    created = [dict(row) for row in processed.get("created") or []]
+    rejected = [dict(row) for row in processed.get("rejected") or []]
+    duplicates = [dict(row) for row in processed.get("duplicates") or []]
+    target = f"gui:{job_id}/{GUI_TARGET_SUFFIX}"
+    return {
+        "job_id": job_id,
+        "dry_run": bool(dry_run),
+        "needs_human": True,
+        "status": "dry_run" if dry_run else "needs_human",
+        "next_action": target,
+        "gui_target": target,
+        "created_count": len(created),
+        "accepted_count": len(created),
+        "rejected_count": len(rejected),
+        "duplicate_count": len(duplicates),
+        "created": created,
+        "accepted": created,
+        "would_create": created if dry_run else [],
+        "rejected": rejected,
+        "duplicates": duplicates,
+        "validation": validation,
+        "validation_status": str(validation.get("status") or ""),
+        "blocking_count": int(validation.get("blocking_count") or 0),
+        "can_deliver": bool(validation.get("can_deliver")),
+        "issues": list(validation.get("issues") or []),
+    }
+
+
+def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
+                    dry_run: bool = False) -> Dict[str, Any]:
+    """Validate a changeset and import valid changes as pending candidates."""
+    resolved = pin_data_dir(data_dir)
+    entries = parse_changes_file(changes_path)
+    job_id, state = _state_or_raise(job_id, resolved)
+    processed = _process_entries(job_id, state, entries, build_drafts=True)
+    if dry_run:
+        processed["created"] = _preview_created(job_id, state, processed)
+        return _result(job_id, resolved, processed, dry_run=True)
+    if not processed["drafts"]:
+        return _result(job_id, resolved, processed, dry_run=False)
+
+    from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
+
+    core = _core()
+    try:
+        with core.job_state_mutation_lock(job_id):
+            fresh = core.load_job_state(job_id)
+            if not isinstance(fresh, dict):
+                raise JobNotFoundError(f"任务 {job_id} 不存在。")
+            processed = _process_entries(job_id, fresh, entries, build_drafts=True)
+            if processed["drafts"]:
+                first_author = str(processed["drafts"][0].get("author") or "changeset")
+                commit = core.commit_candidates(
+                    job_id, processed["drafts"], actor=first_author,
+                    audit_candidates=True)
+                processed["created"] = _bind_created(processed, commit)
+            else:
+                processed["created"] = []
+    except StoreLockTimeout as exc:
+        raise _fail(
+            "lock_timeout", str(exc),
+            hint="任务正被其他操作占用，请稍后重试。",
+            next_command=f"folith status {job_id} --json") from exc
+    except RuntimeError as exc:
+        message = str(exc)
+        if "后台处理" in message or "正在运行" in message:
+            raise _fail(
+                "job_busy", message,
+                hint="等待当前运行结束后再提交变更集。",
+                next_command=f"folith status {job_id} --json") from exc
+        raise
+    return _result(job_id, resolved, processed, dry_run=False)
+
+
+def candidates_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Read-only projection of all candidate records for one task."""
+    resolved = pin_data_dir(data_dir)
+    job_id, state = _state_or_raise(job_id, resolved)
+    from folith import translation_candidates as _candidates  # noqa: PLC0415
+
+    pairs, _segment_map = _segments_by_id(job_id, state)
+    rows: List[Dict[str, Any]] = []
+    for record in _candidates.candidate_records(state):
+        index = _candidates.resolve_segment_index(state, record)
+        pair = (pairs[index]
+                if isinstance(index, int) and 0 <= index < len(pairs) else None)
+        segment_id = (_segment_id(job_id, index, pair)
+                      if pair is not None and isinstance(index, int)
+                      else str(record.get("segment_uid") or ""))
+        view = _candidates.public_view(record, pair=pair)
+        rows.append(_candidate_row(view, line=None, segment_id=segment_id, pair=pair))
+    return {
+        "job_id": job_id,
+        "count": len(rows),
+        "pending_count": sum(1 for row in rows
+                             if str(row.get("status") or "") == _candidates.STATUS_PENDING),
+        "candidates": rows,
+    }

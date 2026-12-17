@@ -2526,6 +2526,7 @@
   "继续上次的工作": "Pick up where you left off",
   "继续处理": "Continue processing",
   "继续处理 {v0} 个必须处理的问题": "Resolve required issues ({v0})",
+  "继续审校": "Continue reviewing",
   "继续时从上次保存的位置接着翻译。": "Continuing picks up where it last saved.",
   "继续时只重做这一批剩下的 {v0} 段，已保存的批次不会重做。": "Continuing redoes only the {v0} remaining segments of this batch; saved batches are kept.",
   "继续生成需要先在「设置」里配置当前模型的 API Key。": "Configure the current model's API key in Settings before continuing generation.",

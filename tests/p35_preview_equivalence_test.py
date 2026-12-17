@@ -184,6 +184,13 @@ def _reference_classify(state, *, job_id):
         if isinstance(finding, dict):
             expected.update(review_queues._indexes(finding.get("segment_indexes")))
     expected.update(failed_segments)
+    # #1020: a completed task must route source paragraphs with an empty target
+    # to must-review even when review is not required.
+    if state.get("p2_done"):
+        expected.update(index for index, pair in enumerate(pairs)
+                        if isinstance(pair, dict) and not pair.get("excluded")
+                        and str(pair.get("source") or "").strip()
+                        and not str(pair.get("target") or "").strip())
     if readiness.get("required"):
         expected.update(index for index, pair in enumerate(pairs)
                         if isinstance(pair, dict) and not pair.get("excluded")

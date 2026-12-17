@@ -164,7 +164,7 @@ def _merge_unresolved_findings(
 
 
 def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any]) -> bool:
-    """Missing text is a delivery notice, including legacy source-gate rows."""
+    """Whether *finding* describes a source paragraph with an empty target."""
     if not (finding.get("invariant_code") == "empty_target"
             or finding.get("category") == "completeness"
             or finding.get("type") == "source_quality_gate"):
@@ -177,14 +177,77 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
     return isinstance(pair, dict) and not str(pair.get("target") or "").strip()
 
 
+def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
+    """Whether *blocker* is only a source paragraph whose target is empty.
+
+    Working-copy and original-format export must still build and report these
+    units instead of aborting the export chain (#1020/OC-196).  The delivery
+    gate keeps them blocking for preview, approval, snapshot and CLI prompts.
+    """
+    if not isinstance(blocker, dict):
+        return False
+    code = str(blocker.get("code") or blocker.get("invariant_code") or "")
+    category = str(blocker.get("category") or "")
+    summary = str(blocker.get("summary") or blocker.get("reason") or "")
+    if code != "empty_target" and not (
+            category == "completeness" and summary == "译文为空"):
+        return False
+    index = _segment_index(blocker)
+    pairs = state.get("pairs") or []
+    if index is None or not 0 <= index < len(pairs):
+        return False
+    pair = pairs[index]
+    return (isinstance(pair, dict) and not pair.get("excluded")
+            and str(pair.get("source") or "").strip()
+            and not str(pair.get("target") or "").strip())
+
+
+def _empty_target_finding(index: int, pair: Dict[str, Any]) -> Dict[str, Any]:
+    """The blocking completeness finding for one source-with-empty-target pair."""
+    source = str(pair.get("source") or "")
+    return {
+        "segment_index": index,
+        "segment_id": index,
+        "type": "check",
+        "severity": "blocking",
+        "category": "completeness",
+        "summary": "译文为空",
+        "source_span": source,
+        "target_span": "",
+        "explanation": (
+            "原文存在，但当前段落没有任何译文内容，无法确认信息是否被完整传达。"),
+        "recommendation": (
+            "补译本段后，检查是否覆盖原文的全部句子、限制条件和专有名词。"),
+        "confidence": None,
+        "detector": "Deterministic QA",
+        "diagnostic_version": 1,
+        "reason": "译文为空",
+    }
+
+
 def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    covered_missing: set[int] = set()
+    translation_finished = bool(state.get("p2_done"))
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict):
             findings.append(finding)
             continue
         if is_missing_translation_finding(state, finding):
-            findings.append({**finding, "severity": "actionable"})
+            if not translation_finished:
+                # While translation is still running (or a failed/stopped task
+                # has not finished it), an empty target is unfinished work, not
+                # a delivered blocker.  The task overview must stay in its
+                # translating/resume state; delivery validation remains strict.
+                findings.append({**finding, "severity": "actionable"})
+                continue
+            if not finding.get("resolved") and not (
+                    finding.get("status") == "stale"
+                    and finding.get("superseded_by_review_event_id")):
+                index = _segment_index(finding)
+                if index is not None:
+                    covered_missing.add(index)
+            findings.append({**finding, "severity": "blocking"})
             continue
         # #883: a whole segment still identical to its source, with no target-
         # language letters left, is not a "suggestion" even when the detector
@@ -198,6 +261,21 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
             })
             continue
         findings.append(finding)
+    # A source paragraph with no target is a blocking item even when an old
+    # task never persisted a finding for it (or its finding was downgraded by
+    # the old delivery-notice path).  One projection source, so every surface
+    # (delivery gate, CLI blocking_count, review queue) sees the same blocker.
+    if translation_finished:
+        for index, pair in enumerate(state.get("pairs") or []):
+            if not isinstance(pair, dict) or pair.get("excluded"):
+                continue
+            if not str(pair.get("source") or "").strip():
+                continue
+            if str(pair.get("target") or "").strip():
+                continue
+            if index in covered_missing:
+                continue
+            findings.append(_empty_target_finding(index, pair))
     return findings
 
 
@@ -542,15 +620,12 @@ def unresolved_blocking(state: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         sev = source.get("severity")
         if sev == "blocking":
-            if is_missing_translation_finding(state, source):
-                candidates.append((False, {**source, "severity": "actionable"}))
-            else:
-                has_blocking = True
-                blocking_buckets.add(_finding_bucket_key(source))
-                legacy = str(source.get("finding_id") or source.get("id") or "")
-                if legacy:
-                    blocking_legacy_ids.add(legacy)
-                candidates.append((True, source))
+            has_blocking = True
+            blocking_buckets.add(_finding_bucket_key(source))
+            legacy = str(source.get("finding_id") or source.get("id") or "")
+            if legacy:
+                blocking_legacy_ids.add(legacy)
+            candidates.append((True, source))
         elif sev == "actionable":
             candidates.append((False, source))
     if not has_blocking:
@@ -683,7 +758,7 @@ REVIEW_REQUIRED_TRANSLATION_TARGET = "translation_target_validation"
 REVIEW_REQUIRED_ENTITY_CONFLICTS = "entity_conflicts"
 
 #: Non-blocking target issues that have always been human-approvable.
-_ACCEPTED_REVIEW_ISSUE_CODES = frozenset({"empty_target"})
+_ACCEPTED_REVIEW_ISSUE_CODES = frozenset()
 
 
 def delivery_review_required(state: Dict[str, Any],
@@ -714,10 +789,9 @@ def delivery_review_required(state: Dict[str, Any],
     reasons: List[str] = []
     issues = [item for item in validation.get("issues") or []
               if isinstance(item, dict)]
-    # ``empty_target`` is the documented "export this missing segment as an
-    # empty cell" path: the human has always been allowed to freeze it, so it
-    # keeps that contract.  Every other non-blocking target issue (plus any
-    # entity conflict) must not silently become final (#798/CX-127).
+    # A missing target is now a blocking item, never an approvable notice
+    # (#1020); every non-blocking target issue plus any entity conflict must
+    # not silently become final (#798/CX-127).
     review_issues = [item for item in issues
                      if str(item.get("code") or "") not in _ACCEPTED_REVIEW_ISSUE_CODES]
     if str(validation.get("status") or "") == "review_required" and (review_issues or conflicts):
@@ -849,7 +923,7 @@ def approve_delivery(state: Dict[str, Any], note: str = "", actor: str = "user",
         return state, False, [
             f"Translation Core review gate={review['status']}，不能进入 final"]
     target_report = translation_target.validate_translation_pairs(
-        state.get("pairs") or [], allow_empty=True)
+        state.get("pairs") or [], allow_empty=False)
     pair_count_mismatch = bool(
         state.get("paras") and len(state.get("pairs") or []) != len(state.get("paras") or [])
     )

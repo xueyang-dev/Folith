@@ -142,6 +142,20 @@ BLOCKER_SCHEMA = {
     },
 }
 
+PAGE_SCOPE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "selected_page_count": _INT,
+        "omitted_page_count": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "omitted_pages": {"type": "array", "items": _INT},
+        "partial": _BOOL,
+        "note": _STR,
+    },
+}
+
 DELIVERY_SCHEMA = {
     "type": "object",
     "required": [
@@ -159,7 +173,13 @@ DELIVERY_SCHEMA = {
         "review_gate_required": _BOOL,
         "review_gate_ready": _BOOL,
         "issues": {"type": "array", "items": _STR},
+        "warnings": {"type": "array", "items": _STR},
         "reason_codes": {"type": "array", "items": _STR},
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
         "snapshot": {
             "type": "object",
             "required": ["latest_version", "current", "diverged", "integrity"],
@@ -257,6 +277,11 @@ STATUS_RESULT_SCHEMA = {
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
         "delivery": DELIVERY_SCHEMA,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -291,6 +316,11 @@ SHOW_RESULT_SCHEMA = {
         "error": _STR,
         "last_model_error": _STR_NULL,
         "active_connection": _STR_NULL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -346,11 +376,16 @@ _PLAN_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
         "source": _STR, "preset": _STR, "target_lang": _STR, "project_id": _STR_NULL,
+        "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
-        "effective_config": {"type": "object"},
+        "effective_config": {"type": "object"}, "page_range": _STR_NULL,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -360,6 +395,9 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
              "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+                 "partial_page_range", "page_scope"):
+        props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
                          "reused", "dry_run", "plan"],
@@ -381,6 +419,11 @@ EXPORT_RESULT_SCHEMA = {
             "name", "path", "size", "sha256"],
             "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -739,6 +782,145 @@ VALIDATE_RESULT_SCHEMA = {
         "review_gate_ready": _BOOL,
         "delivery": {"type": "object"},
         "next_action": _STR,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
+    },
+}
+
+CANDIDATE_ROW_SCHEMA = {
+    "type": "object",
+    "required": [
+        "candidate_id", "segment_uid", "segment_index", "segment_id", "source",
+        "baseline_target", "target", "candidate_target", "current_target",
+        "target_hash", "base_hash", "change_hash", "origin", "origin_label",
+        "instruction", "author", "candidate_source", "change_source",
+        "rationale", "provider", "model", "generated_at", "usage", "status",
+        "status_label", "adoptable", "conflict", "conflict_reason",
+        "protection", "protection_labels", "protected", "checks",
+        "finding_ids", "diff", "resolved_at", "note", "adopted_revision", "line",
+    ],
+    "properties": {
+        "candidate_id": _STR,
+        "segment_uid": _STR,
+        "segment_index": _INT_NULL,
+        "segment_id": _STR,
+        "source": _STR,
+        "baseline_target": _STR,
+        "target": _STR,
+        "candidate_target": _STR,
+        "current_target": _STR,
+        "target_hash": _STR_NULL,
+        "base_hash": _STR,
+        "change_hash": _STR,
+        "origin": _STR,
+        "origin_label": _STR,
+        "instruction": _STR,
+        "author": _STR,
+        "candidate_source": _STR,
+        "change_source": _STR,
+        "rationale": _STR,
+        "provider": _STR,
+        "model": _STR,
+        "generated_at": _STR,
+        "usage": {"type": "object"},
+        "status": _STR,
+        "status_label": _STR,
+        "adoptable": _BOOL,
+        "conflict": _STR_NULL,
+        "conflict_reason": _STR,
+        "protection": {"type": "array", "items": _STR},
+        "protection_labels": {"type": "array", "items": _STR},
+        "protected": _BOOL,
+        "checks": {"type": "object"},
+        "finding_ids": {"type": "array", "items": _STR},
+        "diff": {"type": "object"},
+        "resolved_at": {"type": ["string", "null"]},
+        "note": _STR,
+        "adopted_revision": _ANY,
+        "line": _INT_NULL,
+    },
+}
+
+PROPOSE_REJECTED_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "base_hash", "code", "stale", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "base_hash": _STR,
+        "code": _STR,
+        "stale": _BOOL,
+        "reason": _STR,
+    },
+}
+
+PROPOSE_DUPLICATE_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "candidate_id", "status", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "candidate_id": _STR,
+        "status": _STR,
+        "reason": _STR,
+        "of_line": _INT,
+    },
+}
+
+PROPOSE_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "dry_run",
+        "needs_human", "status",
+        "next_action", "gui_target", "created_count", "rejected_count",
+        "accepted_count", "duplicate_count", "created", "accepted",
+        "would_create", "rejected", "duplicates", "validation",
+        "validation_status", "blocking_count", "can_deliver", "issues",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "propose", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "dry_run": _BOOL,
+        "needs_human": _BOOL,
+        "status": {"type": "string", "enum": ["dry_run", "needs_human"]},
+        "next_action": _STR,
+        "gui_target": _STR,
+        "created_count": _INT,
+        "accepted_count": _INT,
+        "rejected_count": _INT,
+        "duplicate_count": _INT,
+        "created": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "accepted": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "would_create": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "rejected": {"type": "array", "items": PROPOSE_REJECTED_SCHEMA},
+        "duplicates": {"type": "array", "items": PROPOSE_DUPLICATE_SCHEMA},
+        "validation": VALIDATE_RESULT_SCHEMA,
+        "validation_status": _STR,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "issues": {"type": "array", "items": _STR},
+    },
+}
+
+CANDIDATES_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "count",
+        "pending_count", "candidates",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "candidates", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "count": _INT,
+        "pending_count": _INT,
+        "candidates": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
     },
 }
 
@@ -799,8 +981,14 @@ COMMANDS.update({
             {"name": "SOURCE", "type": "string", "required": True, "description": "源文件路径"},
             {"name": "--target", "type": "string", "required": False, "description": "目标语言"},
             {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
+            {"name": "--source", "type": "string", "required": False,
+             "description": "原文语言（如 English / 简体中文；省略时自动判断）"},
+            {"name": "--style", "type": "string", "required": False,
+             "description": "预设风格：academic / technical / professional / literary / legal / publicity / general"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            {"name": "--pages", "type": "string", "required": False,
+             "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             *_COMMON_ARGS,
         ],
@@ -842,8 +1030,22 @@ COMMANDS.update({
         "result_schema": BENCH_RESULT_SCHEMA,
     },
     "connections": {
-        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
-        "arguments": [*_COMMON_ARGS],
+        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "可选 add：新建连接；省略则列出已保存连接"},
+            {"name": "--name", "type": "string", "required": False,
+             "description": "连接名称（add 必填）"},
+            {"name": "--provider", "type": "string", "required": False,
+             "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）"},
+            {"name": "--model", "type": "string", "required": False,
+             "description": "默认模型（add 必填）"},
+            {"name": "--api-key-env", "type": "string", "required": False,
+             "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
+            {"name": "--base-url", "type": "string", "required": False,
+             "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            *_COMMON_ARGS,
+        ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
     "wait": {
@@ -904,6 +1106,29 @@ COMMANDS.update({
             *_COMMON_ARGS,
         ],
         "result_schema": VALIDATE_RESULT_SCHEMA,
+    },
+})
+
+COMMANDS.update({
+    "propose": {
+        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--changes", "type": "string", "required": True,
+             "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
+            {"name": "--dry-run", "type": "boolean", "required": False,
+             "description": "只报告将创建的候选，不写入任务状态"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PROPOSE_RESULT_SCHEMA,
+    },
+    "candidates": {
+        "summary": "只读列出一个任务的候选译文、作者/来源/理由、状态与采用保护信息",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": CANDIDATES_RESULT_SCHEMA,
     },
 })
 
