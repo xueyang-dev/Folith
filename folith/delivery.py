@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import copy_through as _copy_through
 from . import segmentation as _segmentation, translation_target, workflow_errors
@@ -307,7 +307,118 @@ def likely_proper_noun(text: str) -> bool:
     return sum(word[0].isupper() for word in words) >= 2
 
 
-def finding_context(state: Dict[str, Any], finding: Dict[str, Any]) -> Dict[str, Any]:
+class FindingContextIndex:
+    """One-pass lookup over review_evidence for building many finding contexts."""
+
+    __slots__ = ("_records", "_no_event", "_by_event", "_by_segment",
+                 "_by_segment_text", "_has_unhashable_event")
+
+    def __init__(self, state: Dict[str, Any]) -> None:
+        self._records: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
+        self._no_event: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
+        self._by_event: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._by_segment: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._by_segment_text: Dict[str, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._has_unhashable_event = False
+        for position, entry in enumerate(state.get("review_evidence") or []):
+            if not isinstance(entry, Mapping):
+                continue
+            segment_ids = entry.get("segment_ids") or []
+            segment_texts = {str(value) for value in segment_ids}
+            record = (position, entry, segment_ids, segment_texts)
+            self._records.append(record)
+            event_id = entry.get("review_event_id")
+            if event_id:
+                try:
+                    self._by_event.setdefault(event_id, []).append(record)
+                except TypeError:
+                    self._has_unhashable_event = True
+            else:
+                self._no_event.append(record)
+            seen_raw: set[Any] = set()
+            seen_text: set[str] = set()
+            for value in segment_ids:
+                try:
+                    if value not in seen_raw:
+                        self._by_segment.setdefault(value, []).append(record)
+                        seen_raw.add(value)
+                except TypeError:
+                    pass
+                text = str(value)
+                if text not in seen_text:
+                    self._by_segment_text.setdefault(text, []).append(record)
+                    seen_text.add(text)
+
+    @staticmethod
+    def _segment_matches(record: Tuple[int, Mapping[str, Any], Any, set[str]],
+                         segment_index: Any) -> bool:
+        _, _, segment_ids, segment_texts = record
+        return segment_index in segment_ids or str(segment_index) in segment_texts
+
+    def _segment_candidates(self, segment_index: Any):
+        try:
+            raw = self._by_segment.get(segment_index, [])
+        except TypeError:
+            raw = []
+        text = self._by_segment_text.get(str(segment_index), [])
+        if not raw:
+            return list(text)
+        if not text:
+            return list(raw)
+        merged = []
+        left = right = 0
+        while left < len(raw) and right < len(text):
+            if raw[left][0] < text[right][0]:
+                merged.append(raw[left])
+                left += 1
+            elif text[right][0] < raw[left][0]:
+                merged.append(text[right])
+                right += 1
+            else:
+                merged.append(raw[left])
+                left += 1
+                right += 1
+        merged.extend(raw[left:])
+        merged.extend(text[right:])
+        return merged
+
+    def matches(self, event_id: Any, segment_index: Any, *,
+                review_type: bool) -> List[Mapping[str, Any]]:
+        if event_id:
+            try:
+                hash(event_id)
+            except TypeError:
+                return [record[1] for record in self._records
+                        if record[1].get("review_event_id") == event_id
+                        and self._segment_matches(record, segment_index)]
+            if self._has_unhashable_event:
+                return [record[1] for record in self._records
+                        if record[1].get("review_event_id") == event_id
+                        and self._segment_matches(record, segment_index)]
+            event_records = self._by_event.get(event_id, [])
+            segment_records = self._segment_candidates(segment_index)
+            if len(event_records) <= len(segment_records):
+                return [record[1] for record in event_records
+                        if self._segment_matches(record, segment_index)]
+            return [record[1] for record in segment_records
+                    if record[1].get("review_event_id") == event_id]
+        if not review_type:
+            return []
+        segment_records = self._segment_candidates(segment_index)
+        if len(self._no_event) <= len(segment_records):
+            return [record[1] for record in self._no_event
+                    if self._segment_matches(record, segment_index)]
+        return [record[1] for record in segment_records
+                if not record[1].get("review_event_id")]
+
+
+def finding_context_index(state: Dict[str, Any]) -> FindingContextIndex:
+    """Build one reusable review_evidence index for finding_context."""
+    return FindingContextIndex(state)
+
+
+def finding_context(state: Dict[str, Any], finding: Dict[str, Any], *,
+                    evidence_index: Optional[FindingContextIndex] = None) -> Dict[str, Any]:
     """Build the review card context from persisted translation/evidence state."""
     index = _segment_index(finding)
     event_id = finding.get("review_event_id") or finding.get("finding_instance_id")
@@ -315,28 +426,22 @@ def finding_context(state: Dict[str, Any], finding: Dict[str, Any]) -> Dict[str,
     pairs = state.get("pairs") or []
     pair = pairs[index] if index is not None and 0 <= index < len(pairs) else {}
     review_evidence = []
-    for entry in state.get("review_evidence") or []:
-        # The event test is cheap and selective, so it goes first; the segment
-        # test (which stringifies every id) then runs for one entry instead of
-        # every review event of the task, for every finding on the review page.
-        if not ((event_id and entry.get("review_event_id") == event_id)
-                or (not event_id and finding.get("type") == "review"
-                    and not entry.get("review_event_id"))):
-            continue
-        segment_ids = entry.get("segment_ids") or []
-        if index in segment_ids or str(index) in {str(x) for x in segment_ids}:
-            trace_evidence_ids = [str(item) for item in entry.get("evidence_ids") or []
-                                  if str(item) in finding_evidence_refs]
-            trace_requests = [dict(request) for request in entry.get("requests") or []
-                              if str(request.get("evidence_id")) in finding_evidence_refs]
-            review_evidence.append({
-                "phase": entry.get("phase"),
-                "decision": entry.get("decision"),
-                "evidence_ids": trace_evidence_ids,
-                "requests": trace_requests,
-                "completion_receipt": entry.get("completion_receipt") or {},
-                "review_event_id": entry.get("review_event_id"),
-            })
+    if evidence_index is None:
+        evidence_index = finding_context_index(state)
+    for entry in evidence_index.matches(
+            event_id, index, review_type=finding.get("type") == "review"):
+        trace_evidence_ids = [str(item) for item in entry.get("evidence_ids") or []
+                              if str(item) in finding_evidence_refs]
+        trace_requests = [dict(request) for request in entry.get("requests") or []
+                          if str(request.get("evidence_id")) in finding_evidence_refs]
+        review_evidence.append({
+            "phase": entry.get("phase"),
+            "decision": entry.get("decision"),
+            "evidence_ids": trace_evidence_ids,
+            "requests": trace_requests,
+            "completion_receipt": entry.get("completion_receipt") or {},
+            "review_event_id": entry.get("review_event_id"),
+        })
     detected = finding_detected_text(finding)
     finding_type = str(finding.get("type") or "")
     category = str(finding.get("category") or "").strip()
@@ -925,7 +1030,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
             candidate = _segmentation.target_line_text(
                 source, core.clean_xml_chars(repaired[0]),
                 preserve_lines=preserve_lines)
-            if core.is_incomplete_translation(source, target) or not core._repair.content_loss(target, candidate, target_lang):
+            if core._repair.adoptable_repaired(source, target, candidate, target_lang, core.is_incomplete_translation, glossary):
                 target = candidate
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,

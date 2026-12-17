@@ -12,12 +12,16 @@ from __future__ import annotations
 import argparse
 import codecs
 import contextlib
+import io
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, Optional, Sequence
 
-from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
+from folith.cli.schema import (
+    COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
+)
 
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
@@ -48,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
                            help="stdout 输出单个 JSON 对象；日志走 stderr")
         child.add_argument("--data-dir", default=None,
                            help="覆盖数据目录（必须可用；不会悄悄换目录）")
+        child.add_argument("--events", choices=("jsonl",), default=None,
+                           help="按 JSON Lines 向 stderr 写入进度事件"
+                                "（固定类型：started / stage / progress / waiting_human / "
+                                "usage / warning / finished）；stdout 仍只有一个最终 JSON")
         if name == "jobs":
             child.add_argument("--status", default=None, help="按任务状态过滤")
             child.add_argument("--project", default=None, help="按项目 ID 过滤")
@@ -82,6 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
             child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
+            child.add_argument("--repeat-runs", type=int, default=1,
+                               help="同一离线配置重复运行次数（>=2 时预热后测量本机耗时与噪声范围）")
         elif name == "segments":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--range", dest="range_spec", default=None,
@@ -156,10 +166,34 @@ def _cli_stream_encoding(stream: Any) -> Optional[str]:
     return _encoding_for_codepage(codepage)
 
 
+class _NullStream:
+    """Sink for windowed frozen CLI invocations with no stdout/stderr (#898)."""
+
+    encoding = "utf-8"
+    errors = "backslashreplace"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+
 def _configure_cli_streams() -> None:
     """Configure stdout/stderr for this CLI invocation only (entry-level)."""
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
         if stream is None:
+            setattr(sys, name, _NullStream())
             continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
@@ -247,6 +281,200 @@ _HINTS = {
     "command_not_available": (
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
 }
+
+_EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
+_EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
+_EVENT_PATH_RE = re.compile(
+    r"(?<![\w.@/\\-])(?:"
+    r"/(?=[^\s/])"
+    r"|[A-Za-z]:[\\/]"
+    r"|\\\\"
+    r"|~/"
+    r")"
+)
+_EVENT_SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_\-]{8,}|bearer\s+[A-Za-z0-9._\-]+)")
+
+
+def _event_text(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    path_match = _EVENT_PATH_RE.search(text)
+    if path_match is not None:
+        # Event fields are short controlled values (job ids/statuses/stages).
+        # Any absolute root is accepted; once one begins, redact through the
+        # end so spaces, Chinese text, quotes and Windows separators cannot
+        # leak a suffix.
+        text = text[:path_match.start()] + "<path>"
+    text = _EVENT_SECRET_RE.sub("<redacted>", text)
+    return text[:240]
+
+
+def _event_clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return _event_text(value)
+    if isinstance(value, dict):
+        return {str(key): _event_clean(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_event_clean(item) for item in value]
+    return value
+
+
+def _event_progress(progress: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(progress, dict):
+        return None
+    def number(value: Any) -> Any:
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return {"done": number(progress.get("done")), "total": number(progress.get("total")),
+            "percent": number(progress.get("percent"))}
+
+
+def _event_usage(usage: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(usage, dict):
+        return None
+    cleaned: Dict[str, Any] = {}
+    for key in ("available", "calls", "failures", "latency_seconds"):
+        if key in usage and (isinstance(usage[key], (int, float)) or usage[key] is None):
+            cleaned[key] = usage[key]
+    for key in ("reported", "estimated"):
+        block = usage.get(key)
+        if isinstance(block, dict):
+            cleaned[key] = {
+                str(name): item for name, item in block.items()
+                if isinstance(item, (int, float)) or item is None
+            }
+    return cleaned
+
+
+class _JsonlEvents:
+    """Write the fixed-type CLI event stream to stderr, one JSON object per line."""
+
+    def __init__(self, command: str, *, job_id: str = "") -> None:
+        self.command = command
+        self.job_id = str(job_id or "")
+        self.started = False
+        self.result_status = ""
+        self.error_code = ""
+        self._stage: Optional[tuple[str, str]] = None
+        self._progress: Optional[str] = None
+        self._usage: Optional[str] = None
+        self._waiting: Optional[tuple[str, str]] = None
+        self._warning = False
+
+    def _write(self, payload: Dict[str, Any]) -> None:
+        event = _event_clean(payload)
+        if event.get("type") not in EVENT_TYPES:
+            return
+        sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
+                                    separators=(",", ":")) + "\n")
+        sys.stderr.flush()
+
+    def emit_started(self, *, job_id: str = "", reused: bool = False) -> None:
+        if self.started:
+            return
+        if job_id:
+            self.job_id = str(job_id)
+        self.started = True
+        self._write({"type": "started", "job_id": self.job_id,
+                     "reused": bool(reused)})
+
+    def emit_result_snapshot(self, payload: Any, *, command: str = "",
+                             final: bool = False, exit_code: int = 0) -> None:
+        if not isinstance(payload, dict):
+            return
+        command = command or self.command
+        if command not in _EVENT_JOB_COMMANDS:
+            return
+        if payload.get("job_id"):
+            self.job_id = str(payload["job_id"])
+        if command in ("run", "resume") and not self.started:
+            self.emit_started(job_id=self.job_id, reused=bool(payload.get("reused")))
+        status = _event_text(payload.get("status"))
+        if final and status:
+            self.result_status = status
+        stage = _event_text(payload.get("stage"))
+        if stage:
+            marker = (stage, status)
+            if marker != self._stage:
+                self._stage = marker
+                self._write({"type": "stage", "job_id": self.job_id,
+                             "stage": stage, "status": status})
+        progress = _event_progress(payload.get("progress"))
+        if progress is not None:
+            marker = repr(progress)
+            if marker != self._progress:
+                self._progress = marker
+                self._write({"type": "progress", "job_id": self.job_id,
+                             "progress": progress, **progress})
+        waiting = self._waiting_human(status, payload, exit_code=exit_code if final else 0)
+        if waiting is not None:
+            marker = (waiting["status"], waiting["next_action"])
+            if marker != self._waiting:
+                self._waiting = marker
+                self._write({"type": "waiting_human", "job_id": self.job_id, **waiting})
+        usage_source = payload.get("usage") if isinstance(payload.get("usage"), dict) else (
+            payload if command == "usage" else None)
+        usage = _event_usage(usage_source)
+        if usage is not None:
+            marker = repr(sorted(usage.items()))
+            if marker != self._usage:
+                self._usage = marker
+                flat = {key: usage[key] for key in
+                        ("available", "calls", "failures", "latency_seconds")
+                        if key in usage}
+                self._write({"type": "usage", "job_id": self.job_id,
+                             "usage": usage, **flat})
+        warnings = payload.get("warnings")
+        if isinstance(warnings, list) and warnings and not self._warning:
+            self._warning = True
+            self._write({"type": "warning", "job_id": self.job_id,
+                         "code": "operation_warning", "message": "operation_warning"})
+
+    @staticmethod
+    def _waiting_human(status: str, payload: Dict[str, Any], *,
+                       exit_code: int) -> Optional[Dict[str, str]]:
+        reached = _event_text(payload.get("reached"))
+        blocked = (status == "completed"
+                   and int(payload.get("blocking_count") or 0) > 0)
+        if status in _EVENT_HUMAN_STATUSES or reached == "human" or blocked or exit_code == 3:
+            return {"status": status, "next_action": _event_text(payload.get("next_action"))}
+        return None
+
+    def emit_finished(self, *, status: str, exit_code: int) -> None:
+        if not self.started:
+            self.emit_started(job_id=self.job_id)
+        payload = {"type": "finished", "job_id": self.job_id,
+                   "status": _event_text(status), "exit_code": int(exit_code)}
+        if self.error_code:
+            payload["error_code"] = _event_text(self.error_code)
+        self._write(payload)
+
+
+def _events_requested(args: Sequence[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            break
+        if arg == "--events" or arg.startswith("--events="):
+            return True
+    return False
+
+
+def _emit_argparse_error(args: Sequence[str]) -> int:
+    command = args[0] if args and args[0] in COMMANDS else ""
+    emitter = _JsonlEvents(command, job_id="")
+    emitter.emit_started()
+    emitter.error_code = "invalid_arguments"
+    emitter.emit_finished(status="error", exit_code=2)
+    return _emit_error(
+        "invalid_arguments",
+        "命令行参数无效或缺失；请检查子命令、必填参数和选项值。",
+        json_mode=True,
+        command=command or None,
+        exit_code=2,
+        hint="可用 folith schema --json 查看命令和参数说明。",
+        next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                      or "folith schema --json"),
+    )
 
 
 def _render_jobs(result: Dict[str, Any]) -> str:
@@ -507,9 +735,12 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
 
-def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
+def _handle_schema(ns: argparse.Namespace, json_mode: bool,
+                   events: Optional[_JsonlEvents] = None) -> int:
     selected = getattr(ns, "command_name", None)
     if selected is not None and selected not in COMMANDS:
+        if events is not None:
+            events.error_code = "command_not_available"
         return _emit_error(
             "command_not_available",
             f"schema 没有命令 {selected!r}",
@@ -524,6 +755,8 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
         try:
             data_dir = resolve_data_dir(ns.data_dir)
         except DataDirUnusableError as exc:
+            if events is not None:
+                events.error_code = "data_dir_unusable"
             return _emit_error(
                 "data_dir_unusable", str(exc), json_mode=json_mode,
                 command="schema", hint=_HINTS["data_dir_unusable"])
@@ -540,7 +773,8 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
     return 0
 
 
-def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
+def _dispatch_bench(ns: argparse.Namespace, json_mode: bool,
+                    events: Optional[_JsonlEvents] = None) -> int:
     from folith.application import DataDirUnusableError, resolve_data_dir  # noqa: PLC0415
     from folith.application.cli_run import CliCommandError, bench_job  # noqa: PLC0415
 
@@ -548,12 +782,17 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
         try:
             resolve_data_dir(ns.data_dir)
         except DataDirUnusableError as exc:
+            if events is not None:
+                events.error_code = "data_dir_unusable"
             return _emit_error("data_dir_unusable", str(exc), json_mode=json_mode,
                                command="bench", hint=_HINTS["data_dir_unusable"])
     try:
-        with contextlib.redirect_stdout(sys.stderr):
-            payload = bench_job(getattr(ns, "suite", "smoke"))
+        with contextlib.redirect_stdout(io.StringIO() if events is not None else sys.stderr):
+            payload = bench_job(getattr(ns, "suite", "smoke"),
+                                repeat_runs=getattr(ns, "repeat_runs", 1))
     except CliCommandError as exc:
+        if events is not None:
+            events.error_code = exc.code
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command="bench",
             exit_code=exc.exit_code,
@@ -561,6 +800,8 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
             next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
                           or "folith schema bench --json"))
     except Exception as exc:  # noqa: BLE001
+        if events is not None:
+            events.error_code = "internal_error"
         return _emit_error("internal_error", type(exc).__name__, json_mode=json_mode,
                            command="bench", exit_code=1,
                            hint="Bench 执行失败；请检查临时目录与安装完整性。",
@@ -573,11 +814,28 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
 def _dispatch(ns: argparse.Namespace) -> int:
     command = str(ns.command or "")
     jsonl_mode = bool(getattr(ns, "jsonl", False))
-    json_mode = bool(getattr(ns, "json", False)) or jsonl_mode
+    events_enabled = str(getattr(ns, "events", "") or "") == "jsonl"
+    json_mode = (bool(getattr(ns, "json", False)) or events_enabled
+                 or jsonl_mode)
+    emitter = (_JsonlEvents(command, job_id=str(getattr(ns, "job", "") or ""))
+               if events_enabled else None)
+    if emitter is not None and command not in ("run", "resume"):
+        emitter.emit_started()
+    code = _dispatch_impl(ns, command, json_mode, emitter)
+    if emitter is not None:
+        if not emitter.started:
+            emitter.emit_started()
+        emitter.emit_finished(status=emitter.result_status or ("ok" if code == 0 else "error"),
+                              exit_code=code)
+    return code
+
+
+def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
+                   emitter: Optional[_JsonlEvents]) -> int:
     if command == "schema":
-        return _handle_schema(ns, json_mode)
+        return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
-        return _dispatch_bench(ns, json_mode)
+        return _dispatch_bench(ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -600,6 +858,8 @@ def _dispatch(ns: argparse.Namespace) -> int:
     try:
         data_dir = resolve_data_dir(ns.data_dir)
     except DataDirUnusableError as exc:
+        if emitter is not None:
+            emitter.error_code = "data_dir_unusable"
         return _emit_error(
             "data_dir_unusable", str(exc), json_mode=json_mode,
             command=command, hint=_HINTS["data_dir_unusable"])
@@ -608,6 +868,9 @@ def _dispatch(ns: argparse.Namespace) -> int:
     real_stdout = sys.stdout
 
     def _on_started(job_id: str, reused: bool) -> None:
+        if emitter is not None:
+            emitter.emit_started(job_id=job_id, reused=reused)
+            return
         event = {"type": "started", "job_id": job_id, "reused": bool(reused)}
         if json_mode:
             sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
@@ -617,11 +880,17 @@ def _dispatch(ns: argparse.Namespace) -> int:
             real_stdout.write(f"任务 ID：{job_id}\n")
             real_stdout.flush()
 
+    def _on_progress(payload: Dict[str, Any]) -> None:
+        if emitter is not None:
+            emitter.emit_result_snapshot(payload, command=command)
+
+    _progress_kw = {"on_progress": _on_progress} if emitter is not None else {}
+
     result_exit = 0
     try:
         # Anything a core library prints must not pollute the single JSON
         # object on stdout: logs and diagnostics go to stderr.
-        with contextlib.redirect_stdout(sys.stderr):
+        with contextlib.redirect_stdout(io.StringIO() if emitter is not None else sys.stderr):
             if command == "jobs":
                 rows = list_jobs_view(
                     data_dir, status=getattr(ns, "status", None),
@@ -673,7 +942,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
-                              on_started=_on_started),
+                              on_started=_on_started, **_progress_kw),
                 }
             elif command == "resume":
                 result = {
@@ -682,7 +951,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **resume_job(ns.job, data_dir,
                                  connection=getattr(ns, "connection", None),
-                                 on_started=_on_started),
+                                 on_started=_on_started, **_progress_kw),
                 }
             elif command == "export":
                 result = {
@@ -702,7 +971,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **wait_job(ns.job, data_dir,
                                until=str(getattr(ns, "until", "any") or "any"),
-                               timeout=getattr(ns, "timeout", None)),
+                               timeout=getattr(ns, "timeout", None), **_progress_kw),
                 }
             elif command == "doctor":
                 result = {
@@ -745,11 +1014,15 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     **cli_review.validate_view(ns.job, data_dir),
                 }
             else:  # pragma: no cover - parser restricts the commands
+                if emitter is not None:
+                    emitter.error_code = "command_not_available"
                 return _emit_error(
                     "command_not_available", f"未知命令：{command}",
                     json_mode=json_mode, command=command,
                     hint=_HINTS["command_not_available"])
     except CliCommandError as exc:
+        if emitter is not None:
+            emitter.error_code = exc.code
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command=command,
             exit_code=exc.exit_code,
@@ -757,14 +1030,20 @@ def _dispatch(ns: argparse.Namespace) -> int:
             next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
                           or "folith schema --json"))
     except JobNotFoundError as exc:
+        if emitter is not None:
+            emitter.error_code = "job_not_found"
         return _emit_error(
             "job_not_found", str(exc), json_mode=json_mode,
             command=command, hint=_HINTS["job_not_found"])
     except DataDirUnusableError as exc:
+        if emitter is not None:
+            emitter.error_code = "data_dir_unusable"
         return _emit_error(
             "data_dir_unusable", str(exc), json_mode=json_mode,
             command=command, hint=_HINTS["data_dir_unusable"])
     except Exception as exc:  # noqa: BLE001 - never leak a raw credential-bearing traceback
+        if emitter is not None:
+            emitter.error_code = "internal_error"
         return _emit_error(
             "internal_error", type(exc).__name__, json_mode=json_mode,
             command=command, exit_code=1,
@@ -784,7 +1063,10 @@ def _dispatch(ns: argparse.Namespace) -> int:
             result_exit = 3
         elif status in {"paused", "waiting_manual", "idle_incomplete"}:
             result_exit = 3
-    if jsonl_mode:
+    if emitter is not None:
+        emitter.emit_result_snapshot(result, command=command, final=True,
+                                     exit_code=result_exit)
+    if bool(getattr(ns, "jsonl", False)):
         for row in result.get(command) or []:
             _write_json({"schema_version": SCHEMA_VERSION, **dict(row)})
         return result_exit
@@ -808,7 +1090,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hint=_HINTS["command_not_available"],
         )
     parser = build_parser()
-    ns = parser.parse_args(args)
+    parse_stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(parse_stderr):
+            ns = parser.parse_args(args)
+    except SystemExit as stopped:
+        code = stopped.code if isinstance(stopped.code, int) else 2
+        captured = parse_stderr.getvalue()
+        if code == 2 and _events_requested(args):
+            return _emit_argparse_error(args)
+        if captured:
+            sys.stderr.write(captured)
+            sys.stderr.flush()
+        raise
     if not ns.command:
         parser.print_help(sys.stderr)
         return 2

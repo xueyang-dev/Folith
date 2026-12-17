@@ -1043,9 +1043,32 @@ class EngineDialog(QDialog):
                                       theme_module.SPACE["md"], theme_module.SPACE["sm"])
         update_row.addWidget(update_hint)
         update_group.add_row(update_holder)
+
+        self.update_auto_download_switch = components.Switch()
+        self.update_auto_download_switch.setObjectName("settingsUpdateAutoDownloadSwitch")
+        self.update_auto_download_switch.setAccessibleName(i18n.tr('自动下载更新'))
+        self.update_auto_download_switch.setChecked(preferences.update_auto_download())
+        self.update_auto_download_switch.toggled.connect(self._on_update_auto_download_toggled)
+        update_group.add_row(_setting_row(i18n.tr('自动下载更新'), self.update_auto_download_switch))
+        auto_download_hint = QLabel(
+            i18n.tr('发现可用更新后自动在后台下载安装包；安装与重启仍需你确认。隐私模式下不会联网。'))
+        auto_download_hint.setObjectName("hint")
+        auto_download_hint.setWordWrap(True)
+        auto_download_holder = QWidget()
+        auto_download_row = QHBoxLayout(auto_download_holder)
+        auto_download_row.setContentsMargins(theme_module.SPACE["md"], theme_module.SPACE["xs"],
+                                             theme_module.SPACE["md"], theme_module.SPACE["sm"])
+        auto_download_row.addWidget(auto_download_hint)
+        update_group.add_row(auto_download_holder)
         page_layout.addWidget(update_group)
         page_layout.addStretch(1)
         return page
+
+    def _on_update_auto_download_toggled(self, enabled: bool) -> None:
+        if getattr(self, "_loading", False):
+            return
+        preferences.set_update_auto_download(bool(enabled))
+        self.preferencesChanged.emit()
 
     def _on_privacy_mode_toggled(self, enabled: bool) -> None:
         if getattr(self, "_loading", False):
@@ -1234,6 +1257,7 @@ class EngineDialog(QDialog):
         self.language_preference = str(
             self.language_box.currentData() or i18n.DEFAULT_LANGUAGE)
         preferences.set_update_check_on_launch(self.update_check_switch.isChecked())
+        preferences.set_update_auto_download(self.update_auto_download_switch.isChecked())
         self._defaults_timer.stop()
         self.preferencesChanged.emit()
         self.connectionApplied.emit()

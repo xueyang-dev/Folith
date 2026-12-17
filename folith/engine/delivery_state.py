@@ -313,6 +313,7 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
             document_profile=state.get("document_profile"))
     else:
         report = dict(pairs_report)
+    from folith import copy_through as _copy_through
     from folith import delivery as _delivery
     for finding in source_quality_findings:
         if _delivery.is_missing_translation_finding(state, finding):
@@ -322,6 +323,11 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
     report["blocking_findings"].extend(
         finding for finding in source_quality_findings if finding.get("severity") == "blocking")
+    existing_keys = {_gate_problem_key(finding) for finding in report["blocking_findings"]}
+    report["blocking_findings"].extend(
+        finding for finding in _delivery.unresolved_blocking(state)
+        if finding.get("delivery_blocker") == _copy_through.DELIVERY_BLOCKER
+        and _gate_problem_key(finding) not in existing_keys)
     issues = list(report.get("issues") or [])
     if state.get("p2_done") and len(pairs) != len(state.get("paras") or []):
         issues.append({

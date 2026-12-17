@@ -10,6 +10,10 @@ from typing import Any, Dict, List
 
 SCHEMA_VERSION = 1
 
+EVENT_TYPES = (
+    "started", "stage", "progress", "waiting_human", "usage", "warning", "finished",
+)
+
 _STR = {"type": "string"}
 _STR_NULL = {"type": ["string", "null"]}
 _INT = {"type": "integer"}
@@ -185,6 +189,8 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
     {"name": "--data-dir", "type": "string", "required": False,
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+    {"name": "--events", "type": "string", "required": False,
+     "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
 ]
 
 _COMMON_RESULT_PROPS = {
@@ -382,6 +388,7 @@ BENCH_RESULT_SCHEMA = {
         "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
         "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
         "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+        "noise_range": {"type": "object"},
     },
 }
 
@@ -819,6 +826,8 @@ COMMANDS.update({
         "arguments": [
             {"name": "--suite", "type": "string", "required": False,
              "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            {"name": "--repeat-runs", "type": "integer", "required": False,
+             "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）"},
             *_COMMON_ARGS,
         ],
         "result_schema": BENCH_RESULT_SCHEMA,

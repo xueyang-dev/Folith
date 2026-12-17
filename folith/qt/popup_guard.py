@@ -108,6 +108,8 @@ class PopupGuard(QObject):
         self._foreground = True if _headless(app) else (
             app.applicationState() == Qt.ApplicationState.ApplicationActive)
         self._pending: "weakref.WeakSet[QWidget]" = weakref.WeakSet()
+        self._popovers: "weakref.WeakSet[QWidget]" = weakref.WeakSet()
+        self._tooltips: "set[QWidget]" = set()
         app.applicationStateChanged.connect(self._on_application_state_changed)
         app.installEventFilter(self)
 
@@ -129,6 +131,17 @@ class PopupGuard(QObject):
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
         kind = event.type()
+        if kind in (QEvent.Type.Show, QEvent.Type.Hide) and isinstance(watched, QWidget):
+            try:
+                if (watched.windowType() & Qt.WindowType.WindowType_Mask
+                        ) == Qt.WindowType.ToolTip:
+                    if kind == QEvent.Type.Show:
+                        self._tooltips.add(watched)
+                    else:
+                        self._tooltips.discard(watched)
+                    return False
+            except RuntimeError:
+                pass
         if kind not in _OWNER_EVENTS:
             return False
         if not _is_owner_window(watched):
@@ -158,6 +171,12 @@ class PopupGuard(QObject):
     def forget(self, popover) -> None:
         self._pending.discard(popover)
 
+    def track_popover(self, popover) -> None:
+        self._popovers.add(popover)
+
+    def untrack_popover(self, popover) -> None:
+        self._popovers.discard(popover)
+
     def _resume_pending(self) -> None:
         for popover in list(self._pending):
             if not isValid(popover):
@@ -186,17 +205,14 @@ class PopupGuard(QObject):
         app = self._app
         QToolTip.hideText()
         # QToolTip.hideText() is a no-op on the offscreen platform (and may race
-        # the native hatch elsewhere); hiding the visible ToolTip labels makes
-        # loss of focus deterministic.
-        for widget in list(app.topLevelWidgets()):
+        # the native hatch elsewhere); hide tracked ToolTip labels directly.
+        tooltips, self._tooltips = list(self._tooltips), set()
+        for widget in tooltips:
             try:
-                if not widget.isVisible():
-                    continue
-                kind = widget.windowType() & Qt.WindowType.WindowType_Mask
-                if kind == Qt.WindowType.ToolTip:
+                if isValid(widget) and widget.isVisible():
                     widget.hide()
             except RuntimeError:
-                continue
+                pass
 
         seen: set[int] = set()
         for _ in range(_MAX_CLOSE_ROUNDS):
@@ -206,19 +222,14 @@ class PopupGuard(QObject):
             seen.add(id(popup))
             self._dismiss(popup)
 
-        # Fallback for a visible Qt.Popup that is not reported as the active
-        # popup (for example a Popover whose owner was hidden mid-show).
-        for widget in list(app.topLevelWidgets()):
-            if id(widget) in seen:
+        for popover in list(self._popovers):
+            if id(popover) in seen:
                 continue
-            try:
-                if not widget.isVisible():
-                    continue
-                kind = widget.windowType() & Qt.WindowType.WindowType_Mask
-                if kind == Qt.WindowType.Popup:
-                    self._dismiss(widget)
-            except RuntimeError:
+            if not isValid(popover):
+                self._popovers.discard(popover)
                 continue
+            seen.add(id(popover))
+            self._dismiss(popover)
 
     @staticmethod
     def _dismiss(popup) -> None:

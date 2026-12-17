@@ -75,7 +75,7 @@ jobs:
     # it uses and installs the real desktop dependency set.
     name: macOS Qt candidate (build, frozen flow, DMG, release checks)
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
