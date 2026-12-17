@@ -142,6 +142,20 @@ BLOCKER_SCHEMA = {
     },
 }
 
+PAGE_SCOPE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "selected_page_count": _INT,
+        "omitted_page_count": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "omitted_pages": {"type": "array", "items": _INT},
+        "partial": _BOOL,
+        "note": _STR,
+    },
+}
+
 DELIVERY_SCHEMA = {
     "type": "object",
     "required": [
@@ -159,7 +173,13 @@ DELIVERY_SCHEMA = {
         "review_gate_required": _BOOL,
         "review_gate_ready": _BOOL,
         "issues": {"type": "array", "items": _STR},
+        "warnings": {"type": "array", "items": _STR},
         "reason_codes": {"type": "array", "items": _STR},
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
         "snapshot": {
             "type": "object",
             "required": ["latest_version", "current", "diverged", "integrity"],
@@ -257,6 +277,11 @@ STATUS_RESULT_SCHEMA = {
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
         "delivery": DELIVERY_SCHEMA,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -291,6 +316,11 @@ SHOW_RESULT_SCHEMA = {
         "error": _STR,
         "last_model_error": _STR_NULL,
         "active_connection": _STR_NULL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -351,7 +381,11 @@ _PLAN_SCHEMA = {
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
-        "effective_config": {"type": "object"},
+        "effective_config": {"type": "object"}, "page_range": _STR_NULL,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -361,6 +395,9 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
              "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+                 "partial_page_range", "page_scope"):
+        props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
                          "reused", "dry_run", "plan"],
@@ -382,6 +419,11 @@ EXPORT_RESULT_SCHEMA = {
             "name", "path", "size", "sha256"],
             "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -740,6 +782,11 @@ VALIDATE_RESULT_SCHEMA = {
         "review_gate_ready": _BOOL,
         "delivery": {"type": "object"},
         "next_action": _STR,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -940,6 +987,8 @@ COMMANDS.update({
              "description": "预设风格：academic / technical / professional / literary / legal / publicity / general"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            {"name": "--pages", "type": "string", "required": False,
+             "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             *_COMMON_ARGS,
         ],
@@ -981,8 +1030,22 @@ COMMANDS.update({
         "result_schema": BENCH_RESULT_SCHEMA,
     },
     "connections": {
-        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
-        "arguments": [*_COMMON_ARGS],
+        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "可选 add：新建连接；省略则列出已保存连接"},
+            {"name": "--name", "type": "string", "required": False,
+             "description": "连接名称（add 必填）"},
+            {"name": "--provider", "type": "string", "required": False,
+             "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）"},
+            {"name": "--model", "type": "string", "required": False,
+             "description": "默认模型（add 必填）"},
+            {"name": "--api-key-env", "type": "string", "required": False,
+             "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
+            {"name": "--base-url", "type": "string", "required": False,
+             "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            *_COMMON_ARGS,
+        ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
     "wait": {

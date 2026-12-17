@@ -29,6 +29,7 @@ from folith.application.settings import (
     SettingsSources,
     resolve_effective_settings,
 )
+from folith.page_scope import add_scope_fields, page_scope_for_state
 
 __all__ = [
     "DataDirUnusableError",
@@ -485,6 +486,15 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
             "integrity": bool(snapshot.get("integrity")),
         },
     }
+    scope = page_scope_for_state(state_dict)
+    if scope:
+        delivery["page_range"] = scope["page_range"]
+        delivery["source_total_pages"] = scope["source_total_pages"]
+        delivery["omitted_page_ranges"] = list(scope["omitted_page_ranges"])
+        delivery["partial_page_range"] = bool(scope.get("partial"))
+        delivery["page_scope"] = scope
+        if scope.get("partial"):
+            delivery["warnings"] = [scope["note"]]
     return {
         "blockers": blockers,
         "blocking_count": int(blocking_count),
@@ -714,7 +724,14 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
     }
+    add_scope_fields(payload, page_scope_for_state(state))
     return _scrub(payload, _secrets_for(state, _provider_profile()))
+
+
+def _page_range_value(state: Any) -> str:
+    if not isinstance(state, Mapping):
+        return ""
+    return str(state.get("page_range") or state.get("source_page_range") or "").strip()
 
 
 def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
@@ -774,6 +791,13 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "last_model_error": _last_model_error(runtime),
         "active_connection": _active_connection(runtime),
     }
+    scope = page_scope_for_state(state)
+    if scope:
+        add_scope_fields(payload, scope)
+    else:
+        page_range = _page_range_value(state)
+        if page_range:
+            payload["page_range"] = page_range
     return _scrub(payload, _secrets_for(state, _provider_profile()))
 
 

@@ -45,10 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
         description=f"Folith CLI（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
+        allow_abbrev=False,
     )
     subparsers = parser.add_subparsers(dest="command")
     for name, meta in COMMANDS.items():
-        child = subparsers.add_parser(name, help=meta["summary"])
+        child = subparsers.add_parser(name, help=meta["summary"],
+                                      allow_abbrev=False)
         child.add_argument("--json", action="store_true",
                            help="stdout 输出单个 JSON 对象；日志走 stderr")
         child.add_argument("--data-dir", default=None,
@@ -77,7 +79,19 @@ def build_parser() -> argparse.ArgumentParser:
                                     "literary / legal / publicity / general；省略用默认风格")
             child.add_argument("--project", default=None, help="项目 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--pages", default=None,
+                               help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+        elif name == "connections":
+            child.add_argument("action", metavar="ACTION", nargs="?", choices=("add",),
+                               default=None, help="可选操作：add 新建连接（省略则列出连接）")
+            child.add_argument("--name", default=None, help="连接名称（add 必填）")
+            child.add_argument("--provider", default=None, help="提供商（add 必填）")
+            child.add_argument("--model", default=None, help="默认模型（add 必填）")
+            child.add_argument("--api-key-env", dest="api_key_env", default=None,
+                               help="保存 API Key 的环境变量名（add 用；不传密钥值）")
+            child.add_argument("--base-url", dest="base_url", default=None,
+                               help="API 地址（自定义中转站 / Local Gateway 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -507,6 +521,19 @@ def _render_jobs(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_scope_line(result: Dict[str, Any]) -> str:
+    scope = result.get("page_scope") or {}
+    page_range = str(scope.get("page_range") or result.get("page_range") or "")
+    if not page_range:
+        return ""
+    note = str(scope.get("note") or "")
+    partial = bool(scope.get("partial") or result.get("partial_page_range"))
+    if partial:
+        note = note or "仅导入所选页面，其余源页面未进入任务和交付。"
+        return f"页码范围：{page_range}（部分范围：{note}）"
+    return f"页码范围：{page_range}" + (f"（{note}）" if note else "")
+
+
 def _delivery_block_reason(result: Dict[str, Any]) -> str:
     delivery = result.get("delivery") or {}
     issues = [str(item).strip() for item in delivery.get("issues") or [] if str(item).strip()]
@@ -552,6 +579,9 @@ def _render_status(result: Dict[str, Any]) -> str:
         lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     if result.get("last_model_error"):
         lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     return "\n".join(lines)
@@ -585,6 +615,11 @@ def _render_show(result: Dict[str, Any]) -> str:
     lines = [
         f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
+    ]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
+    lines += [
         f"阶段：{result.get('stage') or '-'}",
         f"运行连接：{result.get('active_connection') or '未记录'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
@@ -670,6 +705,9 @@ def _render_validate(result: Dict[str, Any]) -> str:
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
     ]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     for row in result.get("findings") or []:
         lines.append(
             f"- [{row.get('severity')}] {row.get('source')}: "
@@ -736,10 +774,15 @@ def _render_run(result: Dict[str, Any]) -> str:
             f"任务 ID（计划）：{result.get('job_id')}",
             f"预设：{plan.get('preset')}，目标语言：{plan.get('target_lang')}",
             f"连接：{plan.get('connection')}（{plan.get('provider')} · {plan.get('model')}）",
+        ]
+        plan_scope_line = _render_scope_line(plan)
+        if plan_scope_line:
+            lines.append(plan_scope_line)
+        lines.extend([
             f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
-        ]
+        ])
         segment_count = plan.get("segment_count")
         calls = plan.get("estimated_calls")
         tokens = plan.get("estimated_tokens")
@@ -757,6 +800,9 @@ def _render_export(result: Dict[str, Any]) -> str:
     lines = [f"任务：{result.get('job_id')}",
              f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
              f"输出目录：{result.get('output_dir')}"]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     for item in result.get("files") or []:
         if result.get("dry_run"):
             lines.append(f"  {item.get('name')}  （预演，未生成）")
@@ -961,6 +1007,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     )
     from folith.application.cli_run import (  # noqa: PLC0415
         CliCommandError,
+        add_connection,
         export_job,
         list_connections,
         resume_job,
@@ -1017,6 +1064,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "jobs": rows,
                 }
             elif command == "connections":
+                if getattr(ns, "action", None) == "add":
+                    add_connection(
+                        data_dir,
+                        name=getattr(ns, "name", None),
+                        provider=getattr(ns, "provider", None),
+                        model=getattr(ns, "model", None),
+                        api_key_env=getattr(ns, "api_key_env", None),
+                        base_url=getattr(ns, "base_url", None),
+                    )
                 connections = list_connections(data_dir)
                 result = {
                     "schema_version": SCHEMA_VERSION,
@@ -1053,9 +1109,12 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **run_job(ns.source, data_dir, target_lang=getattr(ns, "target", None),
                               preset=getattr(ns, "preset", "standard"),
+                              source_lang=getattr(ns, "source_lang", None),
+                              style=getattr(ns, "style", None),
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
+                              pages=getattr(ns, "pages", None),
                               on_started=_on_started, **_progress_kw),
                 }
             elif command == "resume":
@@ -1228,9 +1287,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ns = parser.parse_args(args)
     except SystemExit as stopped:
         code = stopped.code if isinstance(stopped.code, int) else 2
+        if code == 2:
+            # Never echo argparse's raw argv fragments: a mistyped flag such
+            # as --api-key <secret> must not leak the supposed value to
+            # stdout/stderr (or an event stream).
+            if _events_requested(args):
+                return _emit_argparse_error(args)
+            command = args[0] if args and args[0] in COMMANDS else ""
+            message = "命令行参数无效或缺失；请检查子命令、必填参数和选项值。"
+            hint = "可用 folith schema --json 查看命令和参数说明。"
+            if "--json" in args or "--jsonl" in args:
+                return _emit_error(
+                    "invalid_arguments", message, json_mode=True,
+                    command=command or None, exit_code=2, hint=hint,
+                    next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                                  or "folith schema --json"))
+            sys.stderr.write(
+                f"error[invalid_arguments]: {message}\n"
+                f"hint: {hint}\n"
+                f"next: folith schema --json\n")
+            sys.stderr.flush()
+            return 2
         captured = parse_stderr.getvalue()
-        if code == 2 and _events_requested(args):
-            return _emit_argparse_error(args)
         if captured:
             sys.stderr.write(captured)
             sys.stderr.flush()

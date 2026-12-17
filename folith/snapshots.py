@@ -273,7 +273,9 @@ def _create_snapshot_locked(root, job_root, job_id, state, assets,
                 item["name"]: item["sha256"] for item in asset_records
             },
         }
-        for key in ("skipped_assets", "renderer_notes", "original_layout"):
+        for key in ("skipped_assets", "renderer_notes", "original_layout",
+                    "page_range", "source_total_pages", "omitted_page_ranges",
+                    "partial_page_range", "page_scope"):
             if key in delivery_manifest:
                 manifest[key] = deepcopy(delivery_manifest[key])
         (temp_dir / MANIFEST_FILE).write_bytes(manifest_bytes(manifest))
