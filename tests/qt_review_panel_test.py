@@ -947,18 +947,24 @@ def test_review_panel_changed_view_only_recreates_changed_cards(panel):
     view = _scale_view([_scale_item(index) for index in range(12)])
     panel.apply(view)
     before = [panel.list.item(index) for index in range(panel.list.count())]
+    before_text = [entry.text() for entry in before]
     changed = copy.deepcopy(view)
     changed["queue_items"][4]["summary"] = "只改这一条"
     panel.apply(changed)
     after = [panel.list.item(index) for index in range(panel.list.count())]
     assert len(before) == len(after)
-    changed_rows = [position for position, (old, new) in enumerate(zip(before, after))
-                    if old is not new]
-    # Only the card row for finding:4 changes; header and all other cards stay.
+    changed_rows = [
+        position for position, (old_text, new_text)
+        in enumerate(zip(before_text, [entry.text() for entry in after]))
+        if old_text != new_text]
+    # Only the card row for finding:4 changes; header/all other rows and their
+    # QListWidgetItem objects stay untouched.
     assert len(changed_rows) == 1, changed_rows
     row = changed_rows[0]
     assert "finding:4" in str(after[row].data(256))
     assert "只改这一条" in after[row].text()
+    assert all(old is new for position, (old, new) in enumerate(zip(before, after))
+               if position != row)
 
 
 def test_review_panel_defers_hidden_build_and_flushes_on_return(qtbot_free_app):
@@ -1018,3 +1024,82 @@ def test_review_panel_large_projection_stays_under_one_second(qtbot_free_app):
             view = projection
     assert max(props) < 1.0, props
     assert panel.list.count() == 6261
+
+
+def test_review_panel_theme_switch_refreshes_detail_with_current_theme(
+        panel, qtbot_free_app):
+    import copy
+    from folith.qt import i18n
+    from folith.qt import style
+    from folith.qt.review_panel import ReviewPanel
+
+    app = qtbot_free_app
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        style.apply_theme(app, "light")
+        view = _view(_delivery_item())
+        panel.apply(view)
+        light_html = panel.item_body.toHtml()
+        style.apply_theme(app, "dark")
+        panel.apply(copy.deepcopy(view))
+        dark_html = panel.item_body.toHtml()
+        fresh = ReviewPanel()
+        fresh.apply(copy.deepcopy(view))
+        assert dark_html == fresh.item_body.toHtml()
+        assert dark_html != light_html
+    finally:
+        style.apply_theme(app, "light")
+        i18n.set_language(previous_language)
+
+
+def test_review_panel_busy_updates_action_buttons_on_same_view(panel):
+    import copy
+    view = _view(_item())
+    panel.apply(copy.deepcopy(view), busy=False)
+    assert panel.confirm_button.isEnabled()
+    assert panel.open_button.isEnabled()
+    panel.apply(copy.deepcopy(view), busy=True)
+    assert not panel.confirm_button.isEnabled()
+    assert not panel.open_button.isEnabled()
+    assert not panel.preserve_button.isEnabled()
+    assert not panel.edit_button.isEnabled()
+    panel.apply(copy.deepcopy(view), busy=False)
+    assert panel.confirm_button.isEnabled()
+    assert panel.open_button.isEnabled()
+    assert panel.preserve_button.isEnabled()
+    assert panel.edit_button.isEnabled()
+
+
+def test_review_panel_language_switch_does_not_recompute_card_payload_twice(
+        panel, qtbot_free_app):
+    import copy
+    from folith.qt import i18n
+
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        items = [_scale_item(index) for index in range(40)]
+        view = _scale_view(items)
+        panel.apply(view)
+        calls = []
+        original = panel._card_payload
+
+        def counting(item):
+            calls.append(item.get("id"))
+            return original(item)
+
+        panel._card_payload = counting
+        i18n.set_language("fr")
+        panel.apply(copy.deepcopy(view))
+        assert len(calls) <= len(items), calls
+        assert _list_snapshot(panel) == _list_snapshot(_fresh_french_panel(view))
+    finally:
+        i18n.set_language(previous_language)
+
+
+def _fresh_french_panel(view):
+    from folith.qt.review_panel import ReviewPanel
+    fresh = ReviewPanel()
+    fresh.apply(view)
+    return fresh

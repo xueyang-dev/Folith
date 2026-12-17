@@ -123,10 +123,11 @@ def _stable_digest(value: object) -> str:
     return hashlib.blake2s(raw.encode("utf-8"), digest_size=16).hexdigest()
 
 
-def _view_signature(view: dict) -> tuple:
+def _view_signature(view: dict, *, busy: bool = False) -> tuple:
     content = {key: value for key, value in (view or {}).items()
                if not str(key).startswith("_")}
-    return i18n.language(), _stable_digest(content)
+    return (i18n.language(), style_module.current_theme(), bool(busy),
+            _stable_digest(content))
 
 
 def _term_card_title(item: dict) -> str:
@@ -971,7 +972,7 @@ class ReviewPanel(QWidget):
     def _flush_pending_list(self) -> None:
         if not self._is_page_active() or not self._list_dirty:
             return
-        signature = _view_signature(self._view)
+        signature = _view_signature(self._view, busy=self._busy)
         if self._list_built and signature == self._applied_signature:
             self._list_dirty = False
             return
@@ -1132,7 +1133,7 @@ class ReviewPanel(QWidget):
         active = [key for key in GROUP_ORDER if self._expanded.get(key)]
         self._filter_key = active[0] if len(active) == 1 else ""
         if self._is_page_active():
-            signature = _view_signature(self._view)
+            signature = _view_signature(self._view, busy=busy)
             if self._list_built and signature == self._applied_signature:
                 self._list_dirty = False
             else:
@@ -1300,16 +1301,18 @@ class ReviewPanel(QWidget):
         specs: list[dict] = []
         occurrences: dict[tuple[str, str], int] = {}
 
-        def add_spec(kind: str, base_key: str, fingerprint: str, *,
+        def add_spec(kind: str, base_key: str, fingerprint: object, *,
                      item: dict | None = None, group: str = "",
                      count: int = 0, visible: bool = False,
-                     audit_key: str = "") -> None:
+                     audit_key: str = "",
+                     payload: tuple[str, str] | None = None) -> None:
             occurrence = occurrences.get((kind, base_key), 0)
             occurrences[(kind, base_key)] = occurrence + 1
             specs.append({
                 "kind": kind, "key": (kind, base_key, occurrence),
                 "fingerprint": fingerprint, "item": item, "group": group,
                 "count": count, "visible": visible, "audit_key": audit_key,
+                "payload": payload,
             })
 
         for key in GROUP_ORDER:
@@ -1333,7 +1336,8 @@ class ReviewPanel(QWidget):
                     text, accessible = self._card_payload(item)
                     add_spec("card", item_id,
                              (item_id, text, accessible),
-                             item=item, group=key, visible=True)
+                             item=item, group=key, visible=True,
+                             payload=(text, accessible))
         return specs
 
     def _insert_spec_row(self, row: int, spec: dict) -> None:
@@ -1354,7 +1358,8 @@ class ReviewPanel(QWidget):
                 "widget": card,
             }
         else:
-            entry = self._add_card(spec["item"], row=row)
+            entry = self._add_card(
+                spec["item"], row=row, payload=spec.get("payload"))
             record = {
                 "key": spec["key"], "kind": "card",
                 "fingerprint": spec["fingerprint"], "item": entry,
@@ -1392,6 +1397,15 @@ class ReviewPanel(QWidget):
             self._group_buttons[spec["group"]] = button
         record["fingerprint"] = spec["fingerprint"]
 
+    def _update_card(self, record: dict, spec: dict) -> None:
+        text, accessible = spec["payload"]
+        entry = record["item"]
+        entry.setText(text)
+        entry.setToolTip(text)
+        entry.setData(Qt.ItemDataRole.UserRole, spec["item"].get("id"))
+        entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
+        record["fingerprint"] = spec["fingerprint"]
+
     def _rebuild_list(self) -> None:
         specs = self._list_specs()
         previous_selected = getattr(self, "_selected_id", "")
@@ -1423,6 +1437,8 @@ class ReviewPanel(QWidget):
                         if record["fingerprint"] != spec["fingerprint"]:
                             if spec["kind"] == "header":
                                 self._update_group_header(record, spec)
+                            elif spec["kind"] == "card":
+                                self._update_card(record, spec)
                             else:
                                 self._remove_row(position)
                                 self._insert_spec_row(position, spec)
@@ -1562,8 +1578,10 @@ class ReviewPanel(QWidget):
         text = f"{title}\n{second}" if second else title
         return text, f"{title}. {second}".strip()
 
-    def _add_card(self, item: dict, *, row: int | None = None):
-        text, accessible = self._card_payload(item)
+    def _add_card(self, item: dict, *, row: int | None = None,
+                  payload: tuple[str, str] | None = None):
+        text, accessible = (payload if payload is not None
+                            else self._card_payload(item))
         entry = QListWidgetItem(text)
         entry.setData(Qt.ItemDataRole.UserRole, item.get("id"))
         # 统一紧凑行高：两行摘要固定到 46px，队列看起来是整齐的一列而不是高度参差的卡片。
