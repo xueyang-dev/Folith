@@ -216,19 +216,13 @@ def _segment_result(
     target = pair.get("target")
     target_report = translation_target.validate_translation_target(
         source, target, segment_index=index,
-        allow_json=bool(pair.get("target_is_json")), allow_empty=True,
+        allow_json=bool(pair.get("target_is_json")), allow_empty=False,
     )
     from folith.engine._link import core as _c
     qa_findings = _c.check_translation_batch(
         [str(source or "")], [str(target or "")], glossary or [], target_lang,
         source_links=source_links, document_profile=document_profile,
     )
-    if not str(target or "").strip():
-        # Mirrors validate_translation_pairs(..., allow_empty=True): an empty
-        # target is a notice, not a blocking completeness finding.
-        for finding in qa_findings:
-            if isinstance(finding, dict) and finding.get("category") == "completeness":
-                finding["severity"] = "actionable"
     for finding in qa_findings:
         if isinstance(finding, dict):
             finding["segment_index"] = index

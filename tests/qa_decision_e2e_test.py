@@ -71,11 +71,11 @@ def test_a_missing_translation_is_detected_projected_and_cleared_by_edit(job):
     missing = [f for f in state["findings"] if f.get("segment_index") == 0]
     assert missing, "detector must flag the untranslated segment"
     assert state["pairs"][0]["target"] == ""            # UI shows it truthfully empty
-    # Delivery treats missing text as a visible notice, never a hard block.
+    # A source segment with no target is a visible must-review blocker (#1020).
     queue = delivery.review_queue_findings(state)
     assert any(f.get("segment_index") == 0 for f in queue)
-    assert all(f.get("severity") != "blocking"
-               for f in delivery.unresolved_findings(state)
+    assert any(f.get("severity") == "blocking"
+               for f in delivery.unresolved_blocking(state)
                if f.get("segment_index") == 0)
     assert delivery.is_missing_translation_finding(state, missing[0])
 
