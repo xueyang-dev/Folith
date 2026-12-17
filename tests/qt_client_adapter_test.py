@@ -1951,7 +1951,6 @@ def _canned_server(content: str, seen: list):
     ("[]", "wrong_item_count"),
     (json.dumps(["A.", "B.", "C."]), "wrong_item_count"),
     ('["译文', "unparseable_transport_wrapper"),
-    (json.dumps([""]), "empty_item_or_unsupported_item"),
 ])
 def test_bad_translation_protocol_is_rejected_without_partial_writes(
         adapter_env, tmp_path, content, needle):

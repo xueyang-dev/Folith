@@ -56,6 +56,7 @@ from .task_details_panel import TaskDetailsPanel
 from .stagebar import StageBar
 from . import stage as stage_model
 from . import status_voice
+from folith.application.next_step import next_step_for_row
 from . import style as style_module
 from .status_text import stalled_minutes as _stalled_minutes
 from .status_text import start_button_label
@@ -395,6 +396,8 @@ class _TaskCard(QFrame):
         self._voice = voice
 
         # 问题数：浮在纸页右上角，单独可点。
+        self._next_step = next_step_for_row(row)
+        self.setProperty("nextTarget", self._next_step["target"])
         self.attention = CheckStatusButton(self)
         self.attention.set_count(row.attention_count, row.attention_tone or "warning")
         self.attention.setVisible(bool(row.attention_count))
@@ -587,6 +590,7 @@ class HomeView(QWidget):
 
     importRequested = Signal()
     openRequested = Signal(str)
+    openStepRequested = Signal(str, str)
     checkRequested = Signal(str)
     deleteRequested = Signal(str)
     refreshRequested = Signal()
@@ -872,6 +876,7 @@ class HomeView(QWidget):
         # ---- 继续上次的工作（最近一个还没交付、也没出错的任务） -----------------
         self.continue_card = self._build_continue_card()
         self._continue_job_id = ""
+        self._continue_next_target = ""
 
         # ---- 任务表 --------------------------------------------------------
         self.table = QTableWidget(0, len(self.COLUMNS), self)
@@ -1229,12 +1234,21 @@ class HomeView(QWidget):
         self.continue_button = QPushButton(i18n.tr('打开任务'))
         style_module.set_button(self.continue_button, "primary")
         self.continue_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.continue_button.clicked.connect(
-            lambda: self._continue_job_id and self.openRequested.emit(self._continue_job_id))
+        self.continue_button.clicked.connect(self._open_continue)
         style_module.fit_button(self.continue_button, max_width=200)
         row.addWidget(self.continue_button, 0, Qt.AlignmentFlag.AlignVCenter)
         card.setVisible(False)
         return card
+
+    def _open_continue(self) -> None:
+        if not self._continue_job_id:
+            return
+        page = {"review": "review", "delivery": "deliver",
+                "translation": "translate"}.get(self._continue_next_target, "")
+        if page:
+            self.openStepRequested.emit(self._continue_job_id, page)
+        else:
+            self.openRequested.emit(self._continue_job_id)
 
     #: 低于这个高度，"继续"卡收成一行（只留名称、阶段和按钮），把纵向空间留给封面；
     #: 它是最常用的入口，所以收窄而不是隐藏。
@@ -1263,11 +1277,20 @@ class HomeView(QWidget):
         self._sync_continue_density()
         if not show:
             self._continue_job_id = ""
+            self._continue_next_target = ""
             return
         if self._continue_job_id != row.job_id:
             self.continue_paper.set_image(None)
             self.continue_paper.set_document(row.filename, row.segment_count)
         self._continue_job_id = row.job_id
+        step = next_step_for_row(row)
+        self._continue_next_target = step["target"]
+        self.continue_card.setProperty("nextTarget", step["target"])
+        labels = {"review": "继续审校", "delivery": "前往交付",
+                  "translation": "继续翻译"}
+        self.continue_button.setText(
+            i18n.tr(labels.get(step["target"], "打开任务")))
+        self.continue_button.setProperty("nextTarget", step["target"])
         self._request_preview(row.job_id, row.filename, self.continue_paper)
         self.continue_title.setText(row.title)
         self.continue_title.setToolTip(row.title)
@@ -5260,7 +5283,6 @@ class WorkbenchView(QWidget):
             self._layout_translation_columns()
         super().hideEvent(event)
 
-
     def current_page_id(self) -> str:
         widget = self.tabs.currentWidget()
         return next((key for key, page in self._pages.items() if page is widget), "")
@@ -6330,15 +6352,14 @@ class WorkbenchView(QWidget):
                                      unit=unit,
                                      job_id=str(getattr(self, "job_id", "") or ""),
                                      stage_title=stage_title)
-        # F2：这一次运行跑完了，不等于这个任务做完了。只要交付门禁还挂着未解决的
-        # 阻断项，页头就不能说「已完成」——它与交付页、审校步骤条必须同一个数。
-        blocking = self.blocking_items()
         run_finished = tone == "done"
-        if run_finished and blocking:
-            # 语气改成"需要处理"，但这条运行确实结束了：进度条保持隐藏，
-            # 否则会显示一条 0% 的空条（审查回归项）。
-            tone = "attention"
-            line = i18n.tr('还有 {v0} 个问题待处理', v0=len(blocking))
+        if run_finished:
+            # 工作台顶栏用实时校验与实时阻断数；任务卡只读摘要 attention 类别数。
+            task_copy = status_voice.workbench_status_copy(
+                self._state, self._delivery_preview,
+                str(getattr(self, "job_id", "") or ""),
+                blocking=self.blocking_count())
+            tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
         self.run_status.track.setVisible(tone != "done" and not run_finished)
@@ -6995,12 +7016,14 @@ class WorkbenchView(QWidget):
         self._loaded_text = target or ""
 
     def _text_changed(self) -> None:
-        self._place_inline_editor()
         if self._loading:
-            return
-        self._dirty = True
-        self._sync_inline_footer()
-        self._autosave.start()
+            return self._place_inline_editor()
+        self._dirty = self.target_edit.toPlainText() != self._loaded_text
+        if not self._dirty and self.job_id:
+            segment_editor.clear_reverted_draft(self, adapter.clear_draft)
+        if not self._sync_inline_footer():
+            self._place_inline_editor()
+        self._autosave.start() if self._dirty else self._autosave.stop()
 
     # ---- 就地编辑：当前行展开、编辑框跟随 ----------------------------------
     def _activate_position(self, position: int) -> None:
@@ -7237,18 +7260,13 @@ class WorkbenchView(QWidget):
             cursor.setPosition(min(keep, limit))
         self.target_edit.setTextCursor(cursor)
 
-    def _sync_inline_footer(self) -> None:
+    def _sync_inline_footer(self) -> bool:
         """改过（或有草稿）才出现保存条；没改时编辑框下面什么都没有。"""
         row = self._rows_by_index.get(self._current_index)
         has_draft = bool(row and row.has_draft)
         stale = bool(row and row.stale_draft)
         visible = bool(self._dirty or has_draft)
-        if stale:
-            text = i18n.tr('⚠ 草稿基于旧译文')
-        elif visible:
-            text = i18n.tr('● 未保存')
-        else:
-            text = ""
+        text = i18n.tr('⚠ 草稿基于旧译文') if stale else i18n.tr('● 未保存') if visible else ""
         self.inline_editor.state_label.setText(text)
         self.inline_editor.state_label.setProperty("error", "true" if stale else "false")
         style_module.repolish(self.inline_editor.state_label)
@@ -7257,6 +7275,7 @@ class WorkbenchView(QWidget):
         self.inline_editor.set_footer_visible(visible)
         if was != visible:
             self._place_inline_editor()
+        return was != visible
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""

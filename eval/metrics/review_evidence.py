@@ -18,8 +18,10 @@ Metrics per arm:
 * serious-error recall, misses by category;
 * review calls, estimated prompt/completion tokens, wall time;
 * clean segments that were still reviewed (policy cost/false-positive reviews);
-* skipped-segment verification: skipped is not reviewed, not approved, not
-  TM-eligible; ``coverage_complete`` is false.
+* skipped-segment verification: skipped is not reviewed, not approved, and not
+  trusted/auto-reusable TM (untrusted generated observations may be recorded
+  under #677, but never become lookup/candidate results); ``coverage_complete``
+  is false.
 
 Usage::
 
@@ -53,6 +55,7 @@ from folith import review_gate  # noqa: E402
 from folith import translation_evidence  # noqa: E402
 from folith import translation_memory  # noqa: E402
 from folith import usage  # noqa: E402
+from folith.engine import tm_store  # noqa: E402
 from folith.storage import job_repository as repo  # noqa: E402
 
 DATA_DIR = ROOT / "eval" / "review_evidence"
@@ -341,18 +344,7 @@ def _score_arm(samples: Sequence[Mapping[str, Any]],
     skipped_pairs = [(index, pair) for index, pair in enumerate(pairs)
                      if str(pair.get("review_status") or "")
                      == review_gate.SKIPPED_LOW_RISK]
-    skip_violations = []
-    for index, pair in skipped_pairs:
-        if pair.get("reviewed"):
-            skip_violations.append(f"{index}: reviewed")
-        if pair.get("accepted_target"):
-            skip_violations.append(f"{index}: accepted_target")
-        if str(pair.get("target_provenance") or "") not in {"generated", ""}:
-            skip_violations.append(f"{index}: provenance={pair.get('target_provenance')}")
-        key = translation_memory.tm_scope_key(TARGET_LANG,
-                                              str(pair.get("source") or ""))
-        if key and key in tm:
-            skip_violations.append(f"{index}: in_tm")
+    skip_violations, skipped_tm_observations = _check_skipped_pairs(pairs, tm)
     readiness = translation_evidence.translation_review_readiness(state)
     stats_out = state.get("review_stats") or {}
     review_calls = provider.calls.get("review", 0)
@@ -387,11 +379,13 @@ def _score_arm(samples: Sequence[Mapping[str, Any]],
         "review_stats": stats_out,
         "reviewed_segments": sum(1 for pair in pairs if pair.get("reviewed")),
         "skipped_segments": len(skipped_pairs),
+        "skipped_tm_observations": skipped_tm_observations,
         "clean_segments_reviewed": clean_segments_reviewed,
         "skip_violations": skip_violations,
         "skipped_never_reviewed": not skip_violations,
-        "skipped_not_tm_eligible": all(
-            "in_tm" not in violation for violation in skip_violations),
+        "skipped_not_tm_eligible": not any(
+            marker in violation for violation in skip_violations
+            for marker in ("in_tm", "tm_reusable", "tm_candidate")),
         "readiness": {
             "required": readiness.get("required"),
             "status": readiness.get("status"),
@@ -406,6 +400,53 @@ def _score_arm(samples: Sequence[Mapping[str, Any]],
         "deterministic_false_positive_findings": sum(
             item["deterministic_false_positive_findings"] for item in per_sample),
     }
+
+
+def _check_skipped_pairs(pairs: Sequence[Mapping[str, Any]],
+                         tm: Mapping[str, Any]) -> Tuple[List[str], int]:
+    """Check skipped pairs against the #677 provenance-aware TM contract.
+
+    Skipped low-risk segments may leave an explicit *untrusted* generated TM
+    observation (#677) but must never be reviewed/accepted, trusted, or
+    returned by exact/fuzzy reusable lookup.  Any other TM record for a skipped
+    source is a violation; the pre-#677 harness treated every stored entry as
+    TM-eligible, which is why #994's provenance tier broke it.
+    """
+    skipped_pairs = [(index, pair) for index, pair in enumerate(pairs)
+                     if str(pair.get("review_status") or "")
+                     == review_gate.SKIPPED_LOW_RISK]
+    skip_violations: List[str] = []
+    observations = 0
+    candidate_index = tm_store.tm_candidate_index(tm, TARGET_LANG)
+    for index, pair in skipped_pairs:
+        if pair.get("reviewed"):
+            skip_violations.append(f"{index}: reviewed")
+        if pair.get("accepted_target"):
+            skip_violations.append(f"{index}: accepted_target")
+        if str(pair.get("target_provenance") or "") not in {"generated", ""}:
+            skip_violations.append(f"{index}: provenance={pair.get('target_provenance')}")
+        source = str(pair.get("source") or "")
+        key = translation_memory.tm_scope_key(TARGET_LANG, source)
+        record = tm.get(key) if key else None
+        if record is not None:
+            generated_observation = (
+                isinstance(record, Mapping)
+                and not record.get("reviewed")
+                and not record.get("accepted_target")
+                and translation_memory.tm_provenance_tier(record)
+                == translation_memory.TM_PROVENANCE_GENERATED
+                and not translation_memory.tm_provenance_trusted(record))
+            if generated_observation:
+                observations += 1
+            else:
+                skip_violations.append(f"{index}: in_tm")
+        hit, _reason = core.tm_lookup(tm, source, target_lang=TARGET_LANG)
+        if hit is not None:
+            skip_violations.append(f"{index}: tm_reusable")
+        if tm_store.tm_candidates(tm, source, TARGET_LANG,
+                                  index=candidate_index):
+            skip_violations.append(f"{index}: tm_candidate")
+    return skip_violations, observations
 
 
 def _count_by(items: Iterable[Mapping[str, Any]], key: str) -> Dict[str, int]:
@@ -442,8 +483,10 @@ def _policy_recommendation(always: Mapping[str, Any],
             "Policy recommendation: keep the modes explicit rather than declaring "
             "them equivalent. If the default is risk_selective (#64), the report "
             "must not claim full-review recall, and skipped segments must stay "
-            "visibly skipped (this run verifies reviewed=false, no approval, no TM "
-            "promotion). A future mode that samples review work cannot be "
+            "visibly skipped (this run verifies reviewed=false, no approval, no "
+            "trusted/auto-reusable TM promotion; untrusted generated observations "
+            "stay excluded from lookup/candidates). A future mode that samples "
+            "review work cannot be "
             "justified by this harness alone.")
     else:
         lines.append(
@@ -555,7 +598,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"| 确定性假阳性（对照段上的 check finding） | "
         f"{arms['always']['deterministic_false_positive_findings']}"
         f" | {arms['risk_selective']['deterministic_false_positive_findings']} |",
-        f"| 跳过段违规（reviewed/approved/TM） | {len(arms['always']['skip_violations'])}"
+        f"| 跳过段违规（reviewed/approved/可信 TM/可复用） | {len(arms['always']['skip_violations'])}"
         f" | {len(arms['risk_selective']['skip_violations'])} |",
         "",
         "## 分领域召回",

@@ -9,12 +9,13 @@ Two independent optimizations are pinned here:
 """
 from __future__ import annotations
 
+import random
 import re
 
 import pytest
 
 from folith import partial_leak as pl
-from folith import review_queues, segment_risk, workbench_view
+from folith import delivery, editorial_polish, review_queues, segment_risk, workbench_view
 from folith.qt import _review_view
 
 
@@ -183,6 +184,13 @@ def _reference_classify(state, *, job_id):
         if isinstance(finding, dict):
             expected.update(review_queues._indexes(finding.get("segment_indexes")))
     expected.update(failed_segments)
+    # #1020: a completed task must route source paragraphs with an empty target
+    # to must-review even when review is not required.
+    if state.get("p2_done"):
+        expected.update(index for index, pair in enumerate(pairs)
+                        if isinstance(pair, dict) and not pair.get("excluded")
+                        and str(pair.get("source") or "").strip()
+                        and not str(pair.get("target") or "").strip())
     if readiness.get("required"):
         expected.update(index for index, pair in enumerate(pairs)
                         if isinstance(pair, dict) and not pair.get("excluded")
@@ -409,3 +417,365 @@ def test_report_dict_shape_remains_stable_with_all_risks_retained():
     assert len(report.all_risks) == 2
     assert set(report.to_dict()) == {
         "threshold", "flagged_count", "scored_count", "skipped_count", "flagged"}
+
+
+def _randomized_state(seed: int) -> dict:
+    rng = random.Random(seed)
+    count = rng.randint(1, 30)
+    pairs = []
+    for index in range(count):
+        pair = {"source": f"Source {index}", "target": f"译文-{index}"}
+        if rng.random() < 0.85:
+            pair["segment_id"] = rng.choice(
+                [index, str(index), f" {index} ", (index * 7) % (count + 5)])
+        if rng.random() < 0.08:
+            pair["target"] = ""
+        if rng.random() < 0.08:
+            pair["readonly"] = True
+        if rng.random() < 0.08:
+            pair.update(tm_match="fuzzy", tm_score=rng.uniform(0.5, 0.9))
+        if rng.random() < 0.08:
+            pair["qe_score"] = rng.uniform(0.1, 0.4)
+        pairs.append(pair)
+    segment_ids = [pair["segment_id"] for pair in pairs
+                   if pair.get("segment_id") is not None]
+    locations = list(range(count))
+    raw_locations = locations + [str(index) for index in locations]
+    if count > 1:
+        raw_locations.append(f" {rng.randrange(count)} ")
+    findings = []
+    for serial in range(rng.randint(0, count * 2)):
+        finding = {
+            "type": rng.choice(["check", "glossary", "entity_conflict",
+                                "review", "source_quality_gate"]),
+            "severity": rng.choice(["blocking", "actionable", "critical",
+                                    "informational"]),
+            "category": rng.choice(["semantic_accuracy",
+                                    "terminology_consistency",
+                                    "entity_conflict"]),
+            "status": rng.choice(["open", "open", "open", "resolved", "ignored",
+                                  "closed", "dismissed", "stale"]),
+            "summary": f"finding-{serial}",
+        }
+        location = rng.choice([
+            "segment_index", "segment_indexes", "affected_segment_ids",
+            "segment_id", "segment_index+segment_id"])
+        if location == "segment_index":
+            finding["segment_index"] = rng.choice(raw_locations)
+        elif location == "segment_indexes":
+            finding["segment_indexes"] = [
+                rng.choice(raw_locations)
+                for _ in range(rng.randint(1, 3))]
+        elif location == "affected_segment_ids":
+            finding["affected_segment_ids"] = [
+                rng.choice(raw_locations)
+                for _ in range(rng.randint(1, 3))]
+        elif location == "segment_id":
+            finding["segment_id"] = (
+                rng.choice(segment_ids) if segment_ids and rng.random() < 0.7
+                else rng.choice([rng.randrange(-1, count + 4),
+                                 str(rng.randrange(count)), "not-a-number"]))
+        else:
+            finding["segment_index"] = rng.choice(raw_locations)
+            finding["segment_id"] = (rng.choice(segment_ids) if segment_ids
+                                     else rng.randrange(count))
+        if finding["status"] == "resolved":
+            finding["resolved"] = True
+        elif finding["status"] == "dismissed":
+            finding["dismissed"] = True
+        if rng.random() < 0.1:
+            finding["type"] = "glossary"
+            finding["detector"] = "Terminology QA"
+        findings.append(finding)
+    flags = []
+    for _ in range(rng.randint(0, 3)):
+        flags.append({
+            "segment_index": rng.choice(raw_locations),
+            "text": "fragment",
+            **({"confirmed": True} if rng.random() < 0.2 else {}),
+            **({"resolved": True} if rng.random() < 0.2 else {}),
+        })
+    reviewed = [index for index in range(count) if rng.random() < 0.7]
+    state = {
+        "target_lang": "English",
+        "translation_core_review_required": rng.random() < 0.7,
+        "p1_done": True,
+        "p2_done": True,
+        "pairs": pairs,
+        "findings": findings,
+        "source_quality_gate": {"flags": flags},
+        "review_evidence": [{
+            "phase": "formal_review", "review_event_id": "ev-random",
+            "segment_ids": reviewed, "decision": "pass",
+        }],
+    }
+    if rng.random() < 0.3:
+        state["glossary_frozen"] = {"entries": [
+            {"source": f"Source {rng.randrange(count)}", "target": "术语"}]}
+    if rng.random() < 0.3:
+        state["editorial_difficulty"] = {
+            index: rng.uniform(0.0, 0.7) for index in range(count)
+            if rng.random() < 0.3}
+    return state
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_classify_matches_reference_on_randomized_findings(seed):
+    state = _randomized_state(seed)
+    expected = _reference_classify(state, job_id=f"random-{seed}")
+    assert review_queues.classify(
+        state, job_id=f"random-{seed}") == expected
+
+
+def test_classify_scales_linearly_with_segments_and_findings(monkeypatch):
+    def state(count):
+        return {
+            "pairs": [{"segment_id": index, "source": f"Source {index}",
+                       "target": f"译文-{index}"}
+                      for index in range(count)],
+            "findings": [{"type": "check", "severity": "blocking",
+                          "segment_index": index, "status": "open",
+                          "summary": "problem"}
+                         for index in range(0, count, 10)],
+        }
+
+    def processed(count):
+        calls = 0
+        original = segment_risk._is_active
+
+        def counting(finding):
+            nonlocal calls
+            calls += 1
+            return original(finding)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(segment_risk, "_is_active", counting)
+            review_queues.classify(state(count), job_id="scale")
+        return calls
+
+    small = processed(2000)
+    large = processed(4000)
+    assert large <= 3 * small, (small, large)
+
+
+# ---------------------------------------------------------------------------
+# review_workbench_view: one review_evidence index for finding contexts
+# ---------------------------------------------------------------------------
+
+_REAL_FINDING_CONTEXT = delivery.finding_context
+
+
+def _reference_finding_context(state, finding):
+    """Old per-finding full scan of review_evidence, used as the oracle."""
+    index = delivery._segment_index(finding)
+    event_id = finding.get("review_event_id") or finding.get("finding_instance_id")
+    matched = []
+    for entry in state.get("review_evidence") or []:
+        if not ((event_id and entry.get("review_event_id") == event_id)
+                or (not event_id and finding.get("type") == "review"
+                    and not entry.get("review_event_id"))):
+            continue
+        segment_ids = entry.get("segment_ids") or []
+        if index in segment_ids or str(index) in {str(x) for x in segment_ids}:
+            matched.append(entry)
+    reduced = dict(state)
+    reduced["review_evidence"] = matched
+    return _REAL_FINDING_CONTEXT(reduced, dict(finding))
+
+
+def _reference_review_workbench_view(state):
+    def scanning(context_state, finding, **kwargs):
+        return _reference_finding_context(context_state, finding)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(delivery, "finding_context", scanning)
+        return workbench_view.review_workbench_view(state)
+
+
+def _random_review_context_state(seed: int) -> dict:
+    rng = random.Random(seed)
+    count = rng.randint(1, 10)
+    pairs = [
+        {"source": f"Source {index}", "target": f"译文-{index}",
+         "segment_id": rng.choice([index, str(index)])}
+        for index in range(count)
+    ]
+    events = []
+    for serial in range(rng.randint(0, 8)):
+        pool = [*range(count), *[str(index) for index in range(count)],
+                None, "ghost", f" {rng.randrange(count)} "]
+        segments = [rng.choice(pool) for _ in range(rng.randint(0, 4))]
+        if segments and rng.random() < 0.3:
+            segments.append(segments[0])
+        event = {
+            "phase": rng.choice(["formal_review", "translation_review", "other"]),
+            "review_event_id": rng.choice(
+                [f"ev-{serial}", f"ev-{serial}", "", None]),
+            "decision": rng.choice(["pass", "findings", "failed"]),
+            "segment_ids": segments,
+        }
+        if rng.random() < 0.5:
+            event["evidence_ids"] = [f"ref-{serial}-0", f"ref-{serial}-1"]
+        if rng.random() < 0.5:
+            event["requests"] = [{"evidence_id": f"ref-{serial}-0", "payload": "x"}]
+        if rng.random() < 0.4:
+            event["completion_receipt"] = {
+                "reviewed_segment_ids": list(rng.sample(
+                    range(count), min(count, rng.randint(0, 2))))}
+        events.append(event)
+    event_ids = [event.get("review_event_id") for event in events] + [
+        "missing-ev", "", None]
+    findings = []
+    for serial in range(rng.randint(0, 15)):
+        kind = rng.choice(
+            ["check", "review", "glossary", "entity_conflict", "source_quality_gate"])
+        finding = {
+            "finding_id": f"f-{seed}-{serial}", "type": kind,
+            "severity": rng.choice(["blocking", "actionable", "informational"]),
+            "category": rng.choice(
+                ["semantic_accuracy", "terminology_consistency", "style"]),
+            "summary": f"summary-{serial}", "reason": "reason",
+            "explanation": "explanation", "recommendation": "recommendation",
+            "status": rng.choice(["open", "open", "resolved", "dismissed"]),
+        }
+        if finding["status"] == "resolved":
+            finding["resolved"] = True
+        if rng.random() < 0.85:
+            if rng.random() < 0.5:
+                finding["segment_index"] = rng.choice(
+                    [*range(count), str(rng.randrange(count)), None])
+            if rng.random() < 0.5:
+                finding["segment_id"] = rng.choice(
+                    [*range(count), str(rng.randrange(count)), None])
+        if rng.random() < 0.75:
+            finding[rng.choice(["review_event_id", "finding_instance_id"])] = \
+                rng.choice(event_ids)
+        if kind == "review" and rng.random() < 0.4:
+            finding["input_fingerprint"] = f"fp-{serial}"
+        if rng.random() < 0.7:
+            finding["evidence_refs"] = [
+                f"ref-{rng.randrange(max(1, len(events)))}-{rng.randint(0, 1)}"
+                for _ in range(rng.randint(0, 2))]
+        if rng.random() < 0.3:
+            finding["suggested_target"] = "suggestion"
+        findings.append(finding)
+    return {
+        "pairs": pairs, "findings": findings, "review_evidence": events,
+        "target_lang": "简体中文",
+        "translation_core_review_required": rng.random() < 0.7,
+    }
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_review_finding_context_and_workbench_match_reference_on_randomized_states(seed):
+    state = _random_review_context_state(seed)
+    for finding in state["findings"]:
+        assert delivery.finding_context(state, dict(finding)) == \
+            _reference_finding_context(state, dict(finding)), (seed, finding)
+    assert workbench_view.review_workbench_view(state) == \
+        _reference_review_workbench_view(state), seed
+
+
+class _CountingEvidence(list):
+    def __init__(self, values=()):
+        super().__init__(values)
+        self.iterations = 0
+        self.yielded = 0
+
+    def __iter__(self):
+        self.iterations += 1
+        for value in super().__iter__():
+            self.yielded += 1
+            yield value
+
+
+def _workbench_scale_state(count):
+    events = _CountingEvidence(
+        {
+            "phase": "formal_review", "review_event_id": f"ev-{index}",
+            "segment_ids": [index], "decision": "pass",
+            "evidence_ids": [f"ref-{index}"], "requests": [],
+        }
+        for index in range(count))
+    return {
+        "pairs": [{"segment_id": index, "source": f"Source {index}",
+                   "target": f"译文-{index}"} for index in range(count)],
+        "findings": [{
+            "finding_id": f"f-{index}", "type": "check",
+            "severity": "actionable", "category": "semantic_accuracy",
+            "summary": "problem", "status": "open", "segment_index": index,
+            "review_event_id": f"ev-{index}", "evidence_refs": [f"ref-{index}"],
+        } for index in range(count)],
+        "review_evidence": events,
+        "target_lang": "简体中文",
+        "translation_core_review_required": True,
+    }
+
+
+def test_review_workbench_indexes_review_evidence_once_for_findings():
+    def yielded(count):
+        state = _workbench_scale_state(count)
+        workbench_view.review_workbench_view(state)
+        return state["review_evidence"].yielded
+
+    small = yielded(200)
+    large = yielded(400)
+    assert large <= 3 * small, (small, large, large / small)
+
+
+# ---------------------------------------------------------------------------
+# editorial_polish.TermHitsIndex: glossary term hits precomputed once
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("seed", range(80))
+def test_term_hits_index_matches_reference_count(seed):
+    rng = random.Random(seed)
+    alphabet = "abAB fO"
+    terms = []
+    for _ in range(rng.randint(0, 10)):
+        value = "".join(rng.choice(alphabet)
+                        for _ in range(rng.randint(0, 6)))
+        terms.append(rng.choice([
+            value, value.upper(), f"  {value}  ",
+            {"source": value}, {"term": value}, {"text": value},
+        ]))
+    source = "".join(rng.choice(alphabet)
+                     for _ in range(rng.randint(0, 25)))
+    expected = editorial_polish._term_hits(source, terms)
+    assert editorial_polish.TermHitsIndex(terms).hits(source) == expected
+
+
+class _CountingTerm:
+    calls = 0
+
+    def __init__(self, value):
+        self.value = value
+
+    def __bool__(self):
+        return True
+
+    def __str__(self):
+        type(self).calls += 1
+        return self.value
+
+
+def test_term_hits_index_scales_linearly_with_segments_and_glossary():
+    def stringified(count):
+        _CountingTerm.calls = 0
+        state = {
+            "target_lang": "简体中文",
+            "pairs": [{
+                "source": f"Segment {index} has a source sentence with words",
+                "target": f"译文 {index}",
+            } for index in range(count)],
+            "glossary_frozen": {
+                "entries": [_CountingTerm(f"term-{index}")
+                            for index in range(count)],
+            },
+        }
+        review_queues.classify(state, job_id="scale")
+        return _CountingTerm.calls
+
+    small = stringified(200)
+    large = stringified(400)
+    assert large <= 3 * small, (small, large, large / small)

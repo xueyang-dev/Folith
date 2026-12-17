@@ -164,6 +164,75 @@ def test_oc34_end_to_end_latin_accent_loss_goes_to_review(tmp_path, monkeypatch)
                for f in result["findings"])
 
 
+def test_copy_through_segments_are_auto_repaired(tmp_path, monkeypatch):
+    pairs = [
+        ("Space has become an important component of economic development.",
+         "太空已成为经济发展的重要组成部分。"),
+        ("The Cat Sat",
+         "猫坐着。"),
+        ("A full English reference title stays as it is.",
+         "完整的英文参考文献标题保持原样。"),
+        ("Eine kurze deutsche Referenz bleibt unverändert.",
+         "一条简短的德文参考文献保持不变。"),
+    ]
+    sources = [source for source, _ in pairs]
+    repairs = [target for _, target in pairs]
+    result = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-copy-through",
+        sources=sources, translations=list(sources), repairs=repairs)
+    assert [pair["target"] for pair in result["pairs"]] == repairs
+    overlay = result["repair_overlays"][0]
+    assert overlay["status"] == "accepted"
+    assert all(decision["status"] == "accepted"
+               for decision in overlay["repair_decisions"])
+
+
+def test_content_loss_repairs_still_go_to_review(tmp_path, monkeypatch):
+    cases = [
+        ("The library note quotes “Il va à Paris” in French.",
+         "书库的注释中引用了“Il va à Paris”这句法语。",
+         "图书馆的注释中引用了“Il va Paris”这句法语。"),
+        ("There are 2 examples and 5 notes.",
+         "共有 2 个 examples，以及五条笔记。",
+         "共有两个 examples，以及五条笔记。"),
+        ("The method uses DNA testing.",
+         "使用 DNA testing 检测。",
+         "使用检测。"),
+    ]
+    sources = [source for source, _, _ in cases]
+    formals = [formal for _, formal, _ in cases]
+    repairs = [candidate for _, _, candidate in cases]
+    result = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-content-loss-review",
+        sources=sources, translations=formals, repairs=repairs,
+        glossary=[_glossary_entry("library", "图书馆")])
+    assert [pair["target"] for pair in result["pairs"]] == formals
+    overlay = result["repair_overlays"][0]
+    assert overlay["status"] == "needs_review"
+    assert all(decision["status"] == "needs_review"
+               and decision["reason"] == "content_loss"
+               for decision in overlay["repair_decisions"])
+
+
+def test_copy_through_guard_does_not_auto_rewrite_marked_segments(tmp_path, monkeypatch):
+    preserve = models.normalize_glossary_entry({
+        "source": "IMPORTANT NOTICE", "target": "IMPORTANT NOTICE",
+        "preferred": "IMPORTANT NOTICE", "behavior": "preserve",
+        "status": "locked", "scope": "document"})
+    assert preserve is not None
+    sources = ["IMPORTANT NOTICE", "Albert Einstein", "print(x)"]
+    result = _run_translate(
+        tmp_path, monkeypatch, job_id="repair-marked-segments",
+        sources=sources, translations=list(sources),
+        repairs=["重要通知", "阿尔伯特·爱因斯坦", "打印(x)"],
+        glossary=[preserve])
+    assert [pair["target"] for pair in result["pairs"]] == sources
+    overlay = result["repair_overlays"][0]
+    assert all(decision["status"] == "needs_review"
+               and decision["reason"] == "content_loss"
+               for decision in overlay["repair_decisions"])
+
+
 def test_needs_review_overlay_keeps_only_other_accepted_segments():
     overlay = repair.create_overlay(
         ["旧一", "旧二"], ["新一", "新二"], [{"segment_index": 0}, {"segment_index": 1}],
@@ -198,3 +267,17 @@ def test_delivery_candidate_guard_keeps_formal_on_content_loss(monkeypatch):
     result = delivery._generate_candidate_text(
         request, "p", "k", "m", "简体中文", "", "", [], {})
     assert result["candidate_target"] == good
+
+
+def test_delivery_candidate_guard_adopts_copy_through_repair(monkeypatch):
+    source = "Space has become an important component of economic development."
+    candidate = "太空已成为经济发展的重要组成部分。"
+    monkeypatch.setattr(core, "translate_batch", lambda *a, **k: [source])
+    monkeypatch.setattr(core, "check_translation_batch", lambda *a, **k: [
+        {"severity": "actionable", "segment_index": 0,
+         "category": "translation_completion", "reason": "x"}])
+    request = {"source": source, "context_prev": [], "context_next": []}
+    monkeypatch.setattr(core, "repair_batch", lambda *a, **k: [candidate])
+    result = delivery._generate_candidate_text(
+        request, "p", "k", "m", "简体中文", "", "", [], {})
+    assert result["candidate_target"] == candidate

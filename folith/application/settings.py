@@ -218,6 +218,7 @@ _TASK_FIELDS: Tuple[_Field, ...] = (
     _Field("reviewer_base_url"),
     _Field("reasoning_effort", truthy=True),
     _Field("target_lang", truthy=True, state_keys=("target_lang",)),
+    _Field("source_lang", truthy=True, state_keys=("source_lang",)),
     # The task-setup panel saves the strategy preset into the job state; without
     # these state keys the live EngineConfig (the global task defaults) won and a
     # 快速 task still ran term extraction and the independent review.
@@ -452,6 +453,9 @@ def resolve_effective_settings(sources: SettingsSources) -> EffectiveSettings:
         value, layer = _from_layers(spec.name, spec.live_layers, sources, truthy=False)
         values[spec.name] = None if value is _MISSING else value
         provenance[spec.name] = layer
+    source_origin = str(state.get("source_lang_source") or "").strip()
+    if values.get("source_lang") and source_origin:
+        provenance["source_lang"] = source_origin
 
     # Delivery is task-scoped like the rest of the task definition: a task that
     # already declares its products keeps them.

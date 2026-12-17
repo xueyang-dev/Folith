@@ -29,6 +29,7 @@ from folith.application.settings import (
     SettingsSources,
     resolve_effective_settings,
 )
+from folith.page_scope import add_scope_fields, page_scope_for_state
 
 __all__ = [
     "DataDirUnusableError",
@@ -175,6 +176,33 @@ def _progress_view(done: Optional[int], total: Optional[int]) -> Dict[str, Any]:
         return {"done": None, "total": None, "percent": None}
     percent = round(100 * int(done) / int(total)) if int(total) else None
     return {"done": int(done), "total": int(total), "percent": percent}
+
+
+def _runtime_progress(runtime, summary) -> Dict[str, Any]:
+    """Overall progress when the engine tracks it, else the current stage's units (#1016)."""
+    count = int(getattr(summary, "segment_count", 0) or 0)
+    if runtime.status == "completed" and count:
+        return _progress_view(count, count)
+    if runtime.progress_done is not None and runtime.progress_total is not None:
+        return _progress_view(runtime.progress_done, runtime.progress_total)
+    stage = (runtime.payload or {}).get("stage_progress")
+    total = stage.get("total") if isinstance(stage, Mapping) else None
+    if isinstance(total, int) and total > 0:
+        return _progress_view(int(stage.get("completed") or 0), total)
+    return _progress_view(None, None)
+
+
+def _last_model_error(runtime) -> Optional[str]:
+    """The provider diagnostic of the latest failed model request, cleared by the next success."""
+    raw = (runtime.payload or {}).get("runtime")
+    text = str(raw.get("last_model_error") or "").strip() if isinstance(raw, Mapping) else ""
+    return text or None
+
+
+def _active_connection(runtime) -> Optional[str]:
+    """The connection the job last ran on (its own pipeline_config), not today's default."""
+    view = (runtime.payload or {}).get("active_connection")
+    return str(view.get("label") or "") or None if isinstance(view, Mapping) else None
 
 
 def _url_credential_values(value: Any) -> set[str]:
@@ -324,96 +352,33 @@ def _effective_settings(state: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
     """Read-only projection of the delivery gate (no preview repair writes)."""
-    core = _core()
-    from folith import delivery as delivery_module  # noqa: PLC0415
-    from folith import translation_evidence  # noqa: PLC0415
-    from folith.engine import delivery_state  # noqa: PLC0415
+    from folith.application.delivery_precheck import delivery_precheck  # noqa: PLC0415
 
-    state_dict = dict(state) if isinstance(state, Mapping) else {}
-    validation = delivery_state.validate_delivery_translation_state(state_dict)
-    try:
-        snapshot = core.delivery_snapshot_status(job_id, state_dict)
-    except Exception:  # noqa: BLE001 - a broken snapshot is reported as not current
-        snapshot = {"latest": None, "current": False, "diverged": False, "integrity": False}
-    review = translation_evidence.translation_review_readiness(state_dict)
-    legacy_blocking = list(delivery_module.unresolved_blocking(state_dict))
-    review_needed = delivery_module.delivery_review_required(state_dict, validation)
-    blocking_count = max(len(review.get("blocking_finding_ids") or []),
-                         len(legacy_blocking))
-    can_deliver = (
-        bool(state_dict.get("p2_done"))
-        and not validation.get("blocking")
-        and not snapshot.get("current")
-        and not legacy_blocking
-        and not review_needed.get("required")
-        and (not review.get("required") or bool(review.get("ready")))
-    )
-    issues: List[str] = []
-    for item in validation.get("issues") or []:
-        message = str(item.get("message") or item) if isinstance(item, Mapping) else str(item)
-        if message:
-            issues.append(message)
-    try:
-        issues.extend(delivery_module.blocking_finding_messages(validation))
-    except Exception:  # noqa: BLE001
-        pass
-    if review.get("required") and not review.get("ready"):
-        if review.get("blocking_finding_ids"):
-            issues.append(f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
-        else:
-            issues.append("审校尚未完成")
-    blockers: List[Dict[str, Any]] = []
-    for index, finding in enumerate(legacy_blocking):
-        if not isinstance(finding, Mapping):
-            continue
-        try:
-            identifier = str(finding.get("finding_id") or finding.get("id")
-                             or delivery_module.finding_id(dict(finding), index))
-        except Exception:  # noqa: BLE001
-            identifier = str(finding.get("finding_id") or finding.get("id") or index)
-        segment_index = finding.get("segment_index")
-        if isinstance(segment_index, bool) or not isinstance(segment_index, int):
-            segment_index = None
-        blockers.append({
-            "id": identifier,
-            "type": str(finding.get("type") or ""),
-            "severity": str(finding.get("severity") or "blocking"),
-            "segment_index": segment_index,
-            "message": str(finding.get("summary") or finding.get("reason")
-                            or finding.get("message") or ""),
-            "source": "finding",
-        })
-    latest = snapshot.get("latest") if isinstance(snapshot, Mapping) else None
-    latest = latest if isinstance(latest, Mapping) else {}
-    delivery = {
-        "status_label": "",
-        "delivery_status": str(state_dict.get("delivery_status") or "draft"),
-        "blocking_count": blocking_count,
-        "can_deliver": bool(can_deliver),
-        "validation_status": str(validation.get("status") or ""),
-        "review_required": bool(review_needed.get("required")),
-        "review_gate_required": bool(review.get("required")),
-        "review_gate_ready": bool(review.get("ready")),
-        "issues": issues,
-        "snapshot": {
-            "latest_version": latest.get("snapshot_version"),
-            "current": bool(snapshot.get("current")),
-            "diverged": bool(snapshot.get("diverged")),
-            "integrity": bool(snapshot.get("integrity")),
-        },
-    }
+    precheck = delivery_precheck(job_id, state, project_gate=True)
     return {
-        "blockers": blockers,
-        "blocking_count": int(blocking_count),
-        "can_deliver": bool(can_deliver),
-        "delivery": delivery,
+        "blockers": precheck["blockers"],
+        "blocking_count": precheck["blocking_count"],
+        "can_deliver": precheck["can_deliver"],
+        "delivery": precheck["delivery"],
     }
 
 
-def _next_action(job_id: str, status: str, delivery: Mapping[str, Any]) -> str:
+def _next_action(job_id: str, status: str, delivery: Mapping[str, Any],
+                 *, state: Mapping[str, Any] | None = None) -> str:
     """Executable hand-off target (a GUI place; prose is never the contract)."""
     if status in _ACTIVE_STATUSES:
         return f"gui:{job_id}/workbench"
+    if state is not None:
+        from folith.application.next_step import next_step
+
+        step = next_step(state, delivery=delivery, runtime_status=status)
+        if step["target"] == "review":
+            return f"gui:{job_id}/review"
+        if step["target"] == "delivery" and (
+                delivery.get("can_deliver") or status == "completed"):
+            return f"gui:{job_id}/delivery"
+        if step["target"] == "delivery":
+            return f"gui:{job_id}/workbench"
     if delivery.get("blocking_count") or (
             delivery.get("review_gate_required") and not delivery.get("review_gate_ready")):
         return f"gui:{job_id}/review"
@@ -539,6 +504,26 @@ def _degraded_runtime_payload() -> Dict[str, Any]:
     }
 
 
+def _degraded_delivery(summary: Any) -> Dict[str, Any]:
+    label = str(summary.status_label or "")
+    if label == "可以冻结交付":
+        label = "暂不满足交付条件"
+    return {
+        "status_label": label,
+        "delivery_status": "draft",
+        "blocking_count": 0,
+        "can_deliver": False,
+        "validation_status": "",
+        "review_required": False,
+        "review_gate_required": False,
+        "review_gate_ready": False,
+        "issues": [],
+        "reason_codes": ["state_unavailable"],
+        "snapshot": {"latest_version": None, "current": False,
+                     "diverged": False, "integrity": False},
+    }
+
+
 def _secrets_for(state: Mapping[str, Any], profile: Mapping[str, Any]) -> set[str]:
     return _collect_secret_values(profile, _raw_provider_config(), state or {})
 
@@ -580,16 +565,19 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "error": summary.error,
+            "last_model_error": None,
             "usage": _usage_payload({}),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "summary": _summary_payload(summary),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
     delivery = _delivery_facts(job_id, state)
-    progress = _progress_view(runtime.progress_done, runtime.progress_total)
+    progress = _runtime_progress(runtime, summary)
     payload = {
         "job_id": job_id,
         "status": runtime.status,
@@ -599,13 +587,24 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
-        "next_action": _next_action(job_id, runtime.status, delivery["delivery"]),
+        "reason_codes": list(delivery["delivery"].get("reason_codes") or []),
+        "next_action": _next_action(job_id, runtime.status, delivery["delivery"],
+                                    state=state),
         "error": runtime.error or summary.error,
+        "last_model_error": _last_model_error(runtime),
         "usage": _usage_payload(state.get("llm_usage")),
         "runtime": _runtime_payload(runtime),
+        "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
     }
+    add_scope_fields(payload, page_scope_for_state(state))
     return _scrub(payload, _secrets_for(state, _provider_profile()))
+
+
+def _page_range_value(state: Any) -> str:
+    if not isinstance(state, Mapping):
+        return ""
+    return str(state.get("page_range") or state.get("source_page_range") or "").strip()
 
 
 def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
@@ -626,43 +625,35 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "summary": _summary_payload(summary),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "blockers": [],
-            "delivery": {
-                "status_label": summary.status_label,
-                "delivery_status": "draft",
-                "blocking_count": 0,
-                "can_deliver": False,
-                "validation_status": "",
-                "review_required": False,
-                "review_gate_required": False,
-                "review_gate_ready": False,
-                "issues": [],
-                "snapshot": {"latest_version": None, "current": False,
-                             "diverged": False, "integrity": False},
-            },
             "available_actions": list(summary.available_actions),
             "effective_settings": _effective_settings({}),
             "usage": _usage_payload({}),
             "error": summary.error,
+            "last_model_error": None,
+            "active_connection": None,
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
     delivery = _delivery_facts(job_id, state)
     delivery_payload = dict(delivery["delivery"])
-    delivery_payload["status_label"] = summary.status_label
     payload = {
         "job_id": job_id,
         "status": runtime.status,
         "status_label": runtime.status_label or summary.status_label,
         "stage": runtime.stage or summary.stage,
-        "progress": _progress_view(runtime.progress_done, runtime.progress_total),
+        "progress": _runtime_progress(runtime, summary),
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
-        "next_action": _next_action(job_id, runtime.status, delivery_payload),
+        "reason_codes": list(delivery_payload.get("reason_codes") or []),
+        "next_action": _next_action(job_id, runtime.status, delivery_payload,
+                                    state=state),
         "summary": _summary_payload(summary),
         "runtime": _runtime_payload(runtime),
         "blockers": delivery["blockers"],
@@ -671,7 +662,16 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "effective_settings": _effective_settings(state),
         "usage": _usage_payload(state.get("llm_usage")),
         "error": runtime.error or summary.error,
+        "last_model_error": _last_model_error(runtime),
+        "active_connection": _active_connection(runtime),
     }
+    scope = page_scope_for_state(state)
+    if scope:
+        add_scope_fields(payload, scope)
+    else:
+        page_range = _page_range_value(state)
+        if page_range:
+            payload["page_range"] = page_range
     return _scrub(payload, _secrets_for(state, _provider_profile()))
 
 

@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import copy_through as _copy_through
 from . import segmentation as _segmentation, translation_target, workflow_errors
@@ -164,7 +164,7 @@ def _merge_unresolved_findings(
 
 
 def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any]) -> bool:
-    """Missing text is a delivery notice, including legacy source-gate rows."""
+    """Whether *finding* describes a source paragraph with an empty target."""
     if not (finding.get("invariant_code") == "empty_target"
             or finding.get("category") == "completeness"
             or finding.get("type") == "source_quality_gate"):
@@ -177,14 +177,77 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
     return isinstance(pair, dict) and not str(pair.get("target") or "").strip()
 
 
+def is_untranslated_target_blocker(state: Dict[str, Any], blocker: Any) -> bool:
+    """Whether *blocker* is only a source paragraph whose target is empty.
+
+    Working-copy and original-format export must still build and report these
+    units instead of aborting the export chain (#1020/OC-196).  The delivery
+    gate keeps them blocking for preview, approval, snapshot and CLI prompts.
+    """
+    if not isinstance(blocker, dict):
+        return False
+    code = str(blocker.get("code") or blocker.get("invariant_code") or "")
+    category = str(blocker.get("category") or "")
+    summary = str(blocker.get("summary") or blocker.get("reason") or "")
+    if code != "empty_target" and not (
+            category == "completeness" and summary == "译文为空"):
+        return False
+    index = _segment_index(blocker)
+    pairs = state.get("pairs") or []
+    if index is None or not 0 <= index < len(pairs):
+        return False
+    pair = pairs[index]
+    return (isinstance(pair, dict) and not pair.get("excluded")
+            and str(pair.get("source") or "").strip()
+            and not str(pair.get("target") or "").strip())
+
+
+def _empty_target_finding(index: int, pair: Dict[str, Any]) -> Dict[str, Any]:
+    """The blocking completeness finding for one source-with-empty-target pair."""
+    source = str(pair.get("source") or "")
+    return {
+        "segment_index": index,
+        "segment_id": index,
+        "type": "check",
+        "severity": "blocking",
+        "category": "completeness",
+        "summary": "译文为空",
+        "source_span": source,
+        "target_span": "",
+        "explanation": (
+            "原文存在，但当前段落没有任何译文内容，无法确认信息是否被完整传达。"),
+        "recommendation": (
+            "补译本段后，检查是否覆盖原文的全部句子、限制条件和专有名词。"),
+        "confidence": None,
+        "detector": "Deterministic QA",
+        "diagnostic_version": 1,
+        "reason": "译文为空",
+    }
+
+
 def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    covered_missing: set[int] = set()
+    translation_finished = bool(state.get("p2_done"))
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict):
             findings.append(finding)
             continue
         if is_missing_translation_finding(state, finding):
-            findings.append({**finding, "severity": "actionable"})
+            if not translation_finished:
+                # While translation is still running (or a failed/stopped task
+                # has not finished it), an empty target is unfinished work, not
+                # a delivered blocker.  The task overview must stay in its
+                # translating/resume state; delivery validation remains strict.
+                findings.append({**finding, "severity": "actionable"})
+                continue
+            if not finding.get("resolved") and not (
+                    finding.get("status") == "stale"
+                    and finding.get("superseded_by_review_event_id")):
+                index = _segment_index(finding)
+                if index is not None:
+                    covered_missing.add(index)
+            findings.append({**finding, "severity": "blocking"})
             continue
         # #883: a whole segment still identical to its source, with no target-
         # language letters left, is not a "suggestion" even when the detector
@@ -198,6 +261,21 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
             })
             continue
         findings.append(finding)
+    # A source paragraph with no target is a blocking item even when an old
+    # task never persisted a finding for it (or its finding was downgraded by
+    # the old delivery-notice path).  One projection source, so every surface
+    # (delivery gate, CLI blocking_count, review queue) sees the same blocker.
+    if translation_finished:
+        for index, pair in enumerate(state.get("pairs") or []):
+            if not isinstance(pair, dict) or pair.get("excluded"):
+                continue
+            if not str(pair.get("source") or "").strip():
+                continue
+            if str(pair.get("target") or "").strip():
+                continue
+            if index in covered_missing:
+                continue
+            findings.append(_empty_target_finding(index, pair))
     return findings
 
 
@@ -307,7 +385,118 @@ def likely_proper_noun(text: str) -> bool:
     return sum(word[0].isupper() for word in words) >= 2
 
 
-def finding_context(state: Dict[str, Any], finding: Dict[str, Any]) -> Dict[str, Any]:
+class FindingContextIndex:
+    """One-pass lookup over review_evidence for building many finding contexts."""
+
+    __slots__ = ("_records", "_no_event", "_by_event", "_by_segment",
+                 "_by_segment_text", "_has_unhashable_event")
+
+    def __init__(self, state: Dict[str, Any]) -> None:
+        self._records: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
+        self._no_event: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
+        self._by_event: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._by_segment: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._by_segment_text: Dict[str, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
+        self._has_unhashable_event = False
+        for position, entry in enumerate(state.get("review_evidence") or []):
+            if not isinstance(entry, Mapping):
+                continue
+            segment_ids = entry.get("segment_ids") or []
+            segment_texts = {str(value) for value in segment_ids}
+            record = (position, entry, segment_ids, segment_texts)
+            self._records.append(record)
+            event_id = entry.get("review_event_id")
+            if event_id:
+                try:
+                    self._by_event.setdefault(event_id, []).append(record)
+                except TypeError:
+                    self._has_unhashable_event = True
+            else:
+                self._no_event.append(record)
+            seen_raw: set[Any] = set()
+            seen_text: set[str] = set()
+            for value in segment_ids:
+                try:
+                    if value not in seen_raw:
+                        self._by_segment.setdefault(value, []).append(record)
+                        seen_raw.add(value)
+                except TypeError:
+                    pass
+                text = str(value)
+                if text not in seen_text:
+                    self._by_segment_text.setdefault(text, []).append(record)
+                    seen_text.add(text)
+
+    @staticmethod
+    def _segment_matches(record: Tuple[int, Mapping[str, Any], Any, set[str]],
+                         segment_index: Any) -> bool:
+        _, _, segment_ids, segment_texts = record
+        return segment_index in segment_ids or str(segment_index) in segment_texts
+
+    def _segment_candidates(self, segment_index: Any):
+        try:
+            raw = self._by_segment.get(segment_index, [])
+        except TypeError:
+            raw = []
+        text = self._by_segment_text.get(str(segment_index), [])
+        if not raw:
+            return list(text)
+        if not text:
+            return list(raw)
+        merged = []
+        left = right = 0
+        while left < len(raw) and right < len(text):
+            if raw[left][0] < text[right][0]:
+                merged.append(raw[left])
+                left += 1
+            elif text[right][0] < raw[left][0]:
+                merged.append(text[right])
+                right += 1
+            else:
+                merged.append(raw[left])
+                left += 1
+                right += 1
+        merged.extend(raw[left:])
+        merged.extend(text[right:])
+        return merged
+
+    def matches(self, event_id: Any, segment_index: Any, *,
+                review_type: bool) -> List[Mapping[str, Any]]:
+        if event_id:
+            try:
+                hash(event_id)
+            except TypeError:
+                return [record[1] for record in self._records
+                        if record[1].get("review_event_id") == event_id
+                        and self._segment_matches(record, segment_index)]
+            if self._has_unhashable_event:
+                return [record[1] for record in self._records
+                        if record[1].get("review_event_id") == event_id
+                        and self._segment_matches(record, segment_index)]
+            event_records = self._by_event.get(event_id, [])
+            segment_records = self._segment_candidates(segment_index)
+            if len(event_records) <= len(segment_records):
+                return [record[1] for record in event_records
+                        if self._segment_matches(record, segment_index)]
+            return [record[1] for record in segment_records
+                    if record[1].get("review_event_id") == event_id]
+        if not review_type:
+            return []
+        segment_records = self._segment_candidates(segment_index)
+        if len(self._no_event) <= len(segment_records):
+            return [record[1] for record in self._no_event
+                    if self._segment_matches(record, segment_index)]
+        return [record[1] for record in segment_records
+                if not record[1].get("review_event_id")]
+
+
+def finding_context_index(state: Dict[str, Any]) -> FindingContextIndex:
+    """Build one reusable review_evidence index for finding_context."""
+    return FindingContextIndex(state)
+
+
+def finding_context(state: Dict[str, Any], finding: Dict[str, Any], *,
+                    evidence_index: Optional[FindingContextIndex] = None) -> Dict[str, Any]:
     """Build the review card context from persisted translation/evidence state."""
     index = _segment_index(finding)
     event_id = finding.get("review_event_id") or finding.get("finding_instance_id")
@@ -315,28 +504,22 @@ def finding_context(state: Dict[str, Any], finding: Dict[str, Any]) -> Dict[str,
     pairs = state.get("pairs") or []
     pair = pairs[index] if index is not None and 0 <= index < len(pairs) else {}
     review_evidence = []
-    for entry in state.get("review_evidence") or []:
-        # The event test is cheap and selective, so it goes first; the segment
-        # test (which stringifies every id) then runs for one entry instead of
-        # every review event of the task, for every finding on the review page.
-        if not ((event_id and entry.get("review_event_id") == event_id)
-                or (not event_id and finding.get("type") == "review"
-                    and not entry.get("review_event_id"))):
-            continue
-        segment_ids = entry.get("segment_ids") or []
-        if index in segment_ids or str(index) in {str(x) for x in segment_ids}:
-            trace_evidence_ids = [str(item) for item in entry.get("evidence_ids") or []
-                                  if str(item) in finding_evidence_refs]
-            trace_requests = [dict(request) for request in entry.get("requests") or []
-                              if str(request.get("evidence_id")) in finding_evidence_refs]
-            review_evidence.append({
-                "phase": entry.get("phase"),
-                "decision": entry.get("decision"),
-                "evidence_ids": trace_evidence_ids,
-                "requests": trace_requests,
-                "completion_receipt": entry.get("completion_receipt") or {},
-                "review_event_id": entry.get("review_event_id"),
-            })
+    if evidence_index is None:
+        evidence_index = finding_context_index(state)
+    for entry in evidence_index.matches(
+            event_id, index, review_type=finding.get("type") == "review"):
+        trace_evidence_ids = [str(item) for item in entry.get("evidence_ids") or []
+                              if str(item) in finding_evidence_refs]
+        trace_requests = [dict(request) for request in entry.get("requests") or []
+                          if str(request.get("evidence_id")) in finding_evidence_refs]
+        review_evidence.append({
+            "phase": entry.get("phase"),
+            "decision": entry.get("decision"),
+            "evidence_ids": trace_evidence_ids,
+            "requests": trace_requests,
+            "completion_receipt": entry.get("completion_receipt") or {},
+            "review_event_id": entry.get("review_event_id"),
+        })
     detected = finding_detected_text(finding)
     finding_type = str(finding.get("type") or "")
     category = str(finding.get("category") or "").strip()
@@ -437,15 +620,12 @@ def unresolved_blocking(state: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         sev = source.get("severity")
         if sev == "blocking":
-            if is_missing_translation_finding(state, source):
-                candidates.append((False, {**source, "severity": "actionable"}))
-            else:
-                has_blocking = True
-                blocking_buckets.add(_finding_bucket_key(source))
-                legacy = str(source.get("finding_id") or source.get("id") or "")
-                if legacy:
-                    blocking_legacy_ids.add(legacy)
-                candidates.append((True, source))
+            has_blocking = True
+            blocking_buckets.add(_finding_bucket_key(source))
+            legacy = str(source.get("finding_id") or source.get("id") or "")
+            if legacy:
+                blocking_legacy_ids.add(legacy)
+            candidates.append((True, source))
         elif sev == "actionable":
             candidates.append((False, source))
     if not has_blocking:
@@ -495,7 +675,7 @@ def blocking_explanations(state: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def add_human_action(state: Dict[str, Any], finding_id_: str, action: str,
                      note: str = "", actor: str = "user", *,
-                     record_type: str = "") -> Dict[str, Any]:
+                     record_type: str = "", source: str = "") -> Dict[str, Any]:
     entry = {
         "finding_id": finding_id_,
         "action": action,
@@ -507,6 +687,8 @@ def add_human_action(state: Dict[str, Any], finding_id_: str, action: str,
     # audit rows stay byte-identical.
     if record_type:
         entry["record_type"] = record_type
+    if source:
+        entry["source"] = source
     state.setdefault("human_actions", []).append(entry)
     return state
 
@@ -578,7 +760,7 @@ REVIEW_REQUIRED_TRANSLATION_TARGET = "translation_target_validation"
 REVIEW_REQUIRED_ENTITY_CONFLICTS = "entity_conflicts"
 
 #: Non-blocking target issues that have always been human-approvable.
-_ACCEPTED_REVIEW_ISSUE_CODES = frozenset({"empty_target"})
+_ACCEPTED_REVIEW_ISSUE_CODES = frozenset()
 
 
 def delivery_review_required(state: Dict[str, Any],
@@ -609,10 +791,9 @@ def delivery_review_required(state: Dict[str, Any],
     reasons: List[str] = []
     issues = [item for item in validation.get("issues") or []
               if isinstance(item, dict)]
-    # ``empty_target`` is the documented "export this missing segment as an
-    # empty cell" path: the human has always been allowed to freeze it, so it
-    # keeps that contract.  Every other non-blocking target issue (plus any
-    # entity conflict) must not silently become final (#798/CX-127).
+    # A missing target is now a blocking item, never an approvable notice
+    # (#1020); every non-blocking target issue plus any entity conflict must
+    # not silently become final (#798/CX-127).
     review_issues = [item for item in issues
                      if str(item.get("code") or "") not in _ACCEPTED_REVIEW_ISSUE_CODES]
     if str(validation.get("status") or "") == "review_required" and (review_issues or conflicts):
@@ -744,7 +925,7 @@ def approve_delivery(state: Dict[str, Any], note: str = "", actor: str = "user",
         return state, False, [
             f"Translation Core review gate={review['status']}，不能进入 final"]
     target_report = translation_target.validate_translation_pairs(
-        state.get("pairs") or [], allow_empty=True)
+        state.get("pairs") or [], allow_empty=False)
     pair_count_mismatch = bool(
         state.get("paras") and len(state.get("pairs") or []) != len(state.get("paras") or [])
     )
@@ -925,7 +1106,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
             candidate = _segmentation.target_line_text(
                 source, core.clean_xml_chars(repaired[0]),
                 preserve_lines=preserve_lines)
-            if core.is_incomplete_translation(source, target) or not core._repair.content_loss(target, candidate, target_lang):
+            if core._repair.adoptable_repaired(source, target, candidate, target_lang, core.is_incomplete_translation, glossary):
                 target = candidate
     remaining = core.check_translation_batch(
         [source], [target], glossary, target_lang, section_profile=section_profile,

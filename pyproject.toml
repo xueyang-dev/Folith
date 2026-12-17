@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "foliothread"
-version = "0.8.7"
+version = "0.8.8"
 description = "Folith · 译页 — Agentic Translation Workspace"
 readme = "README.md"
 license = "MIT"
@@ -21,6 +21,7 @@ Repository = "https://github.com/xueyang-dev/Folith"
 Issues = "https://github.com/xueyang-dev/Folith/issues"
 
 [project.optional-dependencies]
+gui = ["PySide6>=6.11"]
 test = ["pytest>=8,<9", "pikepdf>=10", "ruff==0.17.5"]
 
 [project.scripts]
@@ -45,7 +46,8 @@ py-modules = ["core"]
 include-package-data = true
 
 [tool.setuptools.packages.find]
-include = ["folith*"]
+namespaces = true
+include = ["folith*", "benchmark.small_sample*", "eval.metrics*"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
@@ -53,3 +55,4 @@ dependencies = {file = ["requirements.txt"]}
 [tool.setuptools.package-data]
 "folith.desktop" = ["*.ps1"]
 folith = ["resources/*.txt", "resources/locales/zh-CN.json", "resources/locales/en.json", "resources/locales/es.json", "resources/locales/ru.json", "resources/locales/ar.json", "resources/locales/fr.json", "resources/locales/de.json", "resources/locales/qt-*.json", "resources/brand/*.svg", "resources/brand/*.png"]
+"benchmark.small_sample" = ["sample.json"]

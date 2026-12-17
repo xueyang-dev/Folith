@@ -365,6 +365,7 @@ def _reviewer_signal(
 def _difficulty_value(
     pair: Mapping[str, Any], explicit: Any, *,
     index: int, glossary: Sequence[Any],
+    glossary_index: Any = None,
 ) -> Any:
     if explicit is not None:
         return explicit
@@ -382,7 +383,8 @@ def _difficulty_value(
     }
     try:
         return score_segment_difficulty(
-            text_pair, index=index, glossary=glossary, findings=())
+            text_pair, index=index, glossary=glossary, findings=(),
+            glossary_index=glossary_index)
     except Exception:  # noqa: BLE001 - optional dependency must never break QA
         return None
 
@@ -413,6 +415,7 @@ def _segment_signals(
     findings: Sequence[Mapping[str, Any]],
     glossary: Sequence[Any],
     difficulty: Any,
+    glossary_index: Any = None,
 ) -> List[RiskSignal]:
     signals: List[RiskSignal] = []
     blocking = actionable = 0
@@ -454,7 +457,8 @@ def _segment_signals(
     if reviewer is not None:
         signals.append(reviewer)
     difficulty_signal = _difficulty_signal(_difficulty_value(
-        pair, difficulty, index=index, glossary=glossary))
+        pair, difficulty, index=index, glossary=glossary,
+        glossary_index=glossary_index))
     if difficulty_signal is not None:
         signals.append(difficulty_signal)
     return signals
@@ -494,6 +498,7 @@ def assess_segment(
     index: int = 0,
     findings: Sequence[Mapping[str, Any]] = (),
     glossary: Iterable[Any] = (),
+    glossary_index: Any = None,
     difficulty: Any = None,
     threshold: float = RISK_THRESHOLD,
     skip_protected: bool = True,
@@ -517,7 +522,8 @@ def assess_segment(
             own_findings.append(finding)
     signals = _segment_signals(
         pair, index=index, findings=own_findings,
-        glossary=list(glossary), difficulty=difficulty)
+        glossary=glossary, difficulty=difficulty,
+        glossary_index=glossary_index)
     score = min(_CAP, sum(signal.weight for signal in signals))
     return SegmentRisk(
         index=index, segment_id=segment_id,
@@ -566,6 +572,10 @@ def assess_segments(
     """
     findings = list(findings or ())
     glossary = list(glossary or ())
+    term_index = None
+    if glossary:
+        from .editorial_polish import TermHitsIndex
+        term_index = TermHitsIndex(glossary)
     signature = risk_input_signature(
         pairs, findings, glossary, difficulty=difficulty,
         threshold=threshold, skip_protected=skip_protected)
@@ -597,7 +607,8 @@ def assess_segments(
             explicit = difficulty[index] if index < len(difficulty) else None
         risk = assess_segment(
             pair, index=index, findings=by_index.get(index, ()),
-            glossary=terms, difficulty=explicit, threshold=threshold,
+            glossary=terms, glossary_index=term_index,
+            difficulty=explicit, threshold=threshold,
             skip_protected=skip_protected)
         all_risks.append(risk)
         if risk.skipped:

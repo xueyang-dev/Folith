@@ -12,18 +12,23 @@ from __future__ import annotations
 import argparse
 import codecs
 import contextlib
+import io
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, Optional, Sequence
 
-from folith.cli.schema import COMMANDS, ERRORS, SCHEMA_VERSION, command_entries
+from folith.cli.schema import (
+    COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
+)
 
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 
-#: Reserved command names from the CLI contract (none remain after wait/doctor).
-RESERVED_COMMANDS: tuple[str, ...] = ()
+#: Reserved command names whose prerequisite feature is not on main yet.
+#: Living Book Bible (#795/#848) is planned for 0.9.1.
+RESERVED_COMMANDS: tuple[str, ...] = ("bible",)
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
 
@@ -40,14 +45,20 @@ def build_parser() -> argparse.ArgumentParser:
         description=f"Folith CLI（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）",
         epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
+        allow_abbrev=False,
     )
     subparsers = parser.add_subparsers(dest="command")
     for name, meta in COMMANDS.items():
-        child = subparsers.add_parser(name, help=meta["summary"])
+        child = subparsers.add_parser(name, help=meta["summary"],
+                                      allow_abbrev=False)
         child.add_argument("--json", action="store_true",
                            help="stdout 输出单个 JSON 对象；日志走 stderr")
         child.add_argument("--data-dir", default=None,
                            help="覆盖数据目录（必须可用；不会悄悄换目录）")
+        child.add_argument("--events", choices=("jsonl",), default=None,
+                           help="按 JSON Lines 向 stderr 写入进度事件"
+                                "（固定类型：started / stage / progress / waiting_human / "
+                                "usage / warning / finished）；stdout 仍只有一个最终 JSON")
         if name == "jobs":
             child.add_argument("--status", default=None, help="按任务状态过滤")
             child.add_argument("--project", default=None, help="按项目 ID 过滤")
@@ -61,9 +72,26 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--target", default=None, help="目标语言")
             child.add_argument("--preset", choices=("fast", "standard", "precise"),
                                default="standard", help="翻译预设（默认 standard）")
+            child.add_argument("--source", dest="source_lang", default=None,
+                               help="原文语言（如 English / 简体中文；省略时自动判断）")
+            child.add_argument("--style", default=None,
+                               help="预设风格：academic / technical / professional / "
+                                    "literary / legal / publicity / general；省略用默认风格")
             child.add_argument("--project", default=None, help="项目 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--pages", default=None,
+                               help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+        elif name == "connections":
+            child.add_argument("action", metavar="ACTION", nargs="?", choices=("add",),
+                               default=None, help="可选操作：add 新建连接（省略则列出连接）")
+            child.add_argument("--name", default=None, help="连接名称（add 必填）")
+            child.add_argument("--provider", default=None, help="提供商（add 必填）")
+            child.add_argument("--model", default=None, help="默认模型（add 必填）")
+            child.add_argument("--api-key-env", dest="api_key_env", default=None,
+                               help="保存 API Key 的环境变量名（add 用；不传密钥值）")
+            child.add_argument("--base-url", dest="base_url", default=None,
+                               help="API 地址（自定义中转站 / Local Gateway 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -82,6 +110,32 @@ def build_parser() -> argparse.ArgumentParser:
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
             child.add_argument("--suite", default="smoke", help="Bench 套件（默认 smoke）")
+            child.add_argument("--repeat-runs", type=int, default=1,
+                               help="同一离线配置重复运行次数（>=2 时预热后测量本机耗时与噪声范围）")
+        elif name == "segments":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--range", dest="range_spec", default=None,
+                               help="段落下标半开区间 A:B（0 起始，含 A 不含 B）")
+            child.add_argument("--fields", default=None,
+                               help="逗号分隔的输出字段（例如 segment_id,target_hash）")
+            child.add_argument("--jsonl", action="store_true",
+                               help="每段输出一行 JSON（stdout）")
+        elif name == "findings":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--severity", action="append", default=None,
+                               help="只保留给定严重度（blocking / actionable / informational，可重复或逗号分隔）")
+            child.add_argument("--jsonl", action="store_true",
+                               help="每条发现项输出一行 JSON（stdout）")
+        elif name in ("names", "validate"):
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "propose":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--changes", required=True,
+                               help="变更集 JSONL 文件路径（每行一个变更对象）")
+            child.add_argument("--dry-run", action="store_true",
+                               help="只报告将创建的候选，不写入任务状态")
+        elif name == "candidates":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
     return parser
 
 
@@ -140,10 +194,34 @@ def _cli_stream_encoding(stream: Any) -> Optional[str]:
     return _encoding_for_codepage(codepage)
 
 
+class _NullStream:
+    """Sink for windowed frozen CLI invocations with no stdout/stderr (#898)."""
+
+    encoding = "utf-8"
+    errors = "backslashreplace"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+
 def _configure_cli_streams() -> None:
     """Configure stdout/stderr for this CLI invocation only (entry-level)."""
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
         if stream is None:
+            setattr(sys, name, _NullStream())
             continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
@@ -232,6 +310,206 @@ _HINTS = {
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
 }
 
+_EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
+_EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
+_EVENT_PATH_RE = re.compile(
+    r"(?<![\w.@/\\-])(?:"
+    r"/(?=[^\s/])"
+    r"|[A-Za-z]:[\\/]"
+    r"|\\\\"
+    r"|~/"
+    r")"
+)
+_EVENT_SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_\-]{8,}|bearer\s+[A-Za-z0-9._\-]+)")
+
+
+def _event_text(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    path_match = _EVENT_PATH_RE.search(text)
+    if path_match is not None:
+        # Event fields are short controlled values (job ids/statuses/stages).
+        # Any absolute root is accepted; once one begins, redact through the
+        # end so spaces, Chinese text, quotes and Windows separators cannot
+        # leak a suffix.
+        text = text[:path_match.start()] + "<path>"
+    text = _EVENT_SECRET_RE.sub("<redacted>", text)
+    return text[:240]
+
+
+def _event_clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return _event_text(value)
+    if isinstance(value, dict):
+        return {str(key): _event_clean(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_event_clean(item) for item in value]
+    return value
+
+
+def _event_progress(progress: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(progress, dict):
+        return None
+    def number(value: Any) -> Any:
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return {"done": number(progress.get("done")), "total": number(progress.get("total")),
+            "percent": number(progress.get("percent"))}
+
+
+def _event_usage(usage: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(usage, dict):
+        return None
+    cleaned: Dict[str, Any] = {}
+    for key in ("available", "calls", "failures", "latency_seconds"):
+        if key in usage and (isinstance(usage[key], (int, float)) or usage[key] is None):
+            cleaned[key] = usage[key]
+    for key in ("reported", "estimated"):
+        block = usage.get(key)
+        if isinstance(block, dict):
+            cleaned[key] = {
+                str(name): item for name, item in block.items()
+                if isinstance(item, (int, float)) or item is None
+            }
+    return cleaned
+
+
+class _JsonlEvents:
+    """Write the fixed-type CLI event stream to stderr, one JSON object per line."""
+
+    def __init__(self, command: str, *, job_id: str = "") -> None:
+        self.command = command
+        self.job_id = str(job_id or "")
+        self.started = False
+        self.result_status = ""
+        self.error_code = ""
+        self._stage: Optional[tuple[str, str]] = None
+        self._progress: Optional[str] = None
+        self._usage: Optional[str] = None
+        self._waiting: Optional[tuple[str, str]] = None
+        self._warning = False
+        self._model_error = ""
+
+    def _write(self, payload: Dict[str, Any]) -> None:
+        event = _event_clean(payload)
+        if event.get("type") not in EVENT_TYPES:
+            return
+        sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
+                                    separators=(",", ":")) + "\n")
+        sys.stderr.flush()
+
+    def emit_started(self, *, job_id: str = "", reused: bool = False) -> None:
+        if self.started:
+            return
+        if job_id:
+            self.job_id = str(job_id)
+        self.started = True
+        self._write({"type": "started", "job_id": self.job_id,
+                     "reused": bool(reused)})
+
+    def emit_result_snapshot(self, payload: Any, *, command: str = "",
+                             final: bool = False, exit_code: int = 0) -> None:
+        if not isinstance(payload, dict):
+            return
+        command = command or self.command
+        if command not in _EVENT_JOB_COMMANDS:
+            return
+        if payload.get("job_id"):
+            self.job_id = str(payload["job_id"])
+        if command in ("run", "resume") and not self.started:
+            self.emit_started(job_id=self.job_id, reused=bool(payload.get("reused")))
+        status = _event_text(payload.get("status"))
+        if final and status:
+            self.result_status = status
+        stage = _event_text(payload.get("stage"))
+        if stage:
+            marker = (stage, status)
+            if marker != self._stage:
+                self._stage = marker
+                self._write({"type": "stage", "job_id": self.job_id,
+                             "stage": stage, "status": status})
+        progress = _event_progress(payload.get("progress"))
+        if progress is not None:
+            marker = repr(progress)
+            if marker != self._progress:
+                self._progress = marker
+                self._write({"type": "progress", "job_id": self.job_id,
+                             "progress": progress, **progress})
+        waiting = self._waiting_human(status, payload, exit_code=exit_code if final else 0)
+        if waiting is not None:
+            marker = (waiting["status"], waiting["next_action"])
+            if marker != self._waiting:
+                self._waiting = marker
+                self._write({"type": "waiting_human", "job_id": self.job_id, **waiting})
+        usage_source = payload.get("usage") if isinstance(payload.get("usage"), dict) else (
+            payload if command == "usage" else None)
+        usage = _event_usage(usage_source)
+        if usage is not None:
+            marker = repr(sorted(usage.items()))
+            if marker != self._usage:
+                self._usage = marker
+                flat = {key: usage[key] for key in
+                        ("available", "calls", "failures", "latency_seconds")
+                        if key in usage}
+                self._write({"type": "usage", "job_id": self.job_id,
+                             "usage": usage, **flat})
+        model_error = _event_text(payload.get("last_model_error"))
+        if model_error and model_error != self._model_error:
+            self._write({"type": "warning", "job_id": self.job_id,
+                         "code": "model_request_failed", "message": model_error})
+        self._model_error = model_error
+        warnings = payload.get("warnings")
+        if isinstance(warnings, list) and warnings and not self._warning:
+            self._warning = True
+            self._write({"type": "warning", "job_id": self.job_id,
+                         "code": "operation_warning", "message": "operation_warning"})
+
+    @staticmethod
+    def _waiting_human(status: str, payload: Dict[str, Any], *,
+                       exit_code: int) -> Optional[Dict[str, str]]:
+        reached = _event_text(payload.get("reached"))
+        blocked = (status == "completed"
+                   and int(payload.get("blocking_count") or 0) > 0)
+        if status in _EVENT_HUMAN_STATUSES or reached == "human" or blocked or exit_code == 3:
+            return {"status": status, "next_action": _event_text(payload.get("next_action"))}
+        return None
+
+    def emit_finished(self, *, status: str, exit_code: int) -> None:
+        if not self.started:
+            self.emit_started(job_id=self.job_id)
+        payload = {"type": "finished", "job_id": self.job_id,
+                   "status": _event_text(status), "exit_code": int(exit_code)}
+        if self.error_code:
+            payload["error_code"] = _event_text(self.error_code)
+        self._write(payload)
+
+
+def _events_requested(args: Sequence[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            break
+        if arg == "--events" or arg.startswith("--events="):
+            return True
+    return False
+
+
+def _emit_argparse_error(args: Sequence[str]) -> int:
+    command = args[0] if args and args[0] in COMMANDS else ""
+    emitter = _JsonlEvents(command, job_id="")
+    emitter.emit_started()
+    emitter.error_code = "invalid_arguments"
+    emitter.emit_finished(status="error", exit_code=2)
+    return _emit_error(
+        "invalid_arguments",
+        "命令行参数无效或缺失；请检查子命令、必填参数和选项值。",
+        json_mode=True,
+        command=command or None,
+        exit_code=2,
+        hint="可用 folith schema --json 查看命令和参数说明。",
+        next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                      or "folith schema --json"),
+    )
+
 
 def _render_jobs(result: Dict[str, Any]) -> str:
     lines = [f"数据目录：{result['data_dir']}",
@@ -243,6 +521,46 @@ def _render_jobs(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_scope_line(result: Dict[str, Any]) -> str:
+    scope = result.get("page_scope") or {}
+    page_range = str(scope.get("page_range") or result.get("page_range") or "")
+    if not page_range:
+        return ""
+    note = str(scope.get("note") or "")
+    partial = bool(scope.get("partial") or result.get("partial_page_range"))
+    if partial:
+        note = note or "仅导入所选页面，其余源页面未进入任务和交付。"
+        return f"页码范围：{page_range}（部分范围：{note}）"
+    return f"页码范围：{page_range}" + (f"（{note}）" if note else "")
+
+
+def _delivery_block_reason(result: Dict[str, Any]) -> str:
+    delivery = result.get("delivery") or {}
+    issues = [str(item).strip() for item in delivery.get("issues") or [] if str(item).strip()]
+    codes = [str(code) for code in (
+        result.get("reason_codes") or delivery.get("reason_codes") or [])]
+    review_needed = any(
+        code in {"translation_target_validation", "entity_conflicts", "review_required"}
+        or code.startswith("review_gate_") for code in codes)
+    if issues:
+        parts = issues[:3]
+        if review_needed and not any("需要先审校" in part for part in parts):
+            parts.append("需要先审校")
+        return "；".join(parts)
+    if review_needed:
+        return "需要先审校"
+    if "translation_incomplete" in codes:
+        return "翻译尚未完成"
+    if "snapshot_current" in codes:
+        return "已有当前冻结版本"
+    if "state_unavailable" in codes:
+        return "任务状态不可读，无法判断交付条件"
+    if any(code in {"validation_blocked", "validation_review_required",
+                    "unresolved_blocking_findings"} for code in codes):
+        return "需要先处理阻塞项"
+    return "暂不满足交付条件"
+
+
 def _render_status(result: Dict[str, Any]) -> str:
     progress = result.get("progress") or {}
     percent = progress.get("percent")
@@ -251,13 +569,21 @@ def _render_status(result: Dict[str, Any]) -> str:
         f"任务：{result['job_id']}",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
         f"阶段：{result.get('stage') or '-'}",
-        f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）",
+        (f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）"
+         if progress.get("total") is not None else "进度：未知"),
         f"阻塞项：{result.get('blocking_count')}",
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
     ]
+    if not result.get("can_deliver"):
+        lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     return "\n".join(lines)
 
 
@@ -289,20 +615,30 @@ def _render_show(result: Dict[str, Any]) -> str:
     lines = [
         f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
+    ]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
+    lines += [
         f"阶段：{result.get('stage') or '-'}",
+        f"运行连接：{result.get('active_connection') or '未记录'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
         f"{'是' if result.get('can_deliver') else '否'}",
         f"可执行操作：{', '.join(result.get('available_actions') or []) or '-'}",
         f"下一步：{result.get('next_action')}",
     ]
+    if not result.get("can_deliver"):
+        lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     blockers = result.get("blockers") or []
     if blockers:
         lines.append("阻塞项：")
         for item in blockers:
             lines.append(f"  - [{item.get('severity')}] {item.get('message')}")
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     settings = result.get("effective_settings") or {}
     if settings:
-        lines.append("有效配置（值 · 来源）：")
+        lines.append("有效配置（值 · 来源；连接类字段是桌面端当前默认，下次运行未指定 --connection 时才会用到）：")
         for name in sorted(settings):
             entry = settings[name] or {}
             lines.append(f"  {name} = {entry.get('value')!r} · {entry.get('source')}")
@@ -312,6 +648,115 @@ def _render_show(result: Dict[str, Any]) -> str:
 
 def _render_usage(result: Dict[str, Any]) -> str:
     return f"任务：{result['job_id']}\n" + _render_usage_payload(result)
+
+
+def _render_segments(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result['job_id']}",
+        f"段落：{result.get('count', 0)} / {result.get('segment_count', 0)}",
+    ]
+    for row in result.get("segments") or []:
+        lines.append(
+            f"#{row.get('segment_index')} {row.get('segment_id')} "
+            f"[{row.get('status')}] locked={row.get('locked')} "
+            f"({row.get('lock_kind') or '-'}) provenance={row.get('provenance')} "
+            f"hash={str(row.get('target_hash') or '')[:12]}")
+        if "source" in row or "target" in row:
+            lines.append(f"  原文：{row.get('source', '')}")
+            lines.append(f"  译文：{row.get('target', '')}")
+    return "\n".join(lines)
+
+
+def _render_findings(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result['job_id']}",
+             f"发现项：{result.get('count', 0)}"]
+    for row in result.get("findings") or []:
+        lines.append(
+            f"- [{row.get('severity')}] 段 {row.get('segment_index')} "
+            f"{row.get('finding_id')} {row.get('summary') or row.get('reason')}")
+        evidence = row.get("evidence") or {}
+        if evidence.get("evidence_refs") or evidence.get("review_event_id"):
+            lines.append(
+                f"  证据：{', '.join(evidence.get('evidence_refs') or []) or '-'}"
+                f" · event={evidence.get('review_event_id') or '-'}")
+    return "\n".join(lines)
+
+
+def _render_names(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result['job_id']}",
+             f"人名/实体：{result.get('count', 0)}",
+             f"未解决冲突：{result.get('unresolved_count', 0)}"]
+    for row in result.get("names") or []:
+        lines.append(
+            f"- {row.get('source_form')} -> {row.get('preferred_target')} "
+            f"[{row.get('status')}] evidence={len(row.get('evidence') or [])}")
+    for row in result.get("conflicts") or []:
+        lines.append(
+            f"! {row.get('source_form')} 需确认：偏好 "
+            f"{row.get('preferred_target')} / 观察到 "
+            f"{', '.join(row.get('observed_targets') or [])}")
+    return "\n".join(lines)
+
+
+def _render_validate(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result['job_id']}",
+        f"校验：{result.get('status')}（阻塞项 {result.get('blocking_count', 0)}）",
+        f"可交付：{'是' if result.get('can_deliver') else '否'}",
+        f"下一步：{result.get('next_action')}",
+    ]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
+    for row in result.get("findings") or []:
+        lines.append(
+            f"- [{row.get('severity')}] {row.get('source')}: "
+            f"{row.get('message')}")
+    if result.get("review_issues"):
+        lines.append("交付问题：")
+        for message in result.get("review_issues") or []:
+            lines.append(f"  - {message}")
+    return "\n".join(lines)
+
+
+def _render_propose(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"状态：{result.get('status')}"
+        + ("（预演，未写入）" if result.get("dry_run") else ""),
+        f"候选：新建 {result.get('created_count', 0)}，"
+        f"拒绝 {result.get('rejected_count', 0)}，"
+        f"重复 {result.get('duplicate_count', 0)}",
+        f"校验：{result.get('validation_status')}"
+        f"（阻塞项 {result.get('blocking_count', 0)}）",
+        f"下一步：{result.get('next_action')}",
+    ]
+    for row in result.get("created") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: {row.get('candidate_id')} "
+            f"{row.get('segment_id')} [{row.get('status')}] "
+            f"作者={row.get('author') or '-'} 来源={row.get('change_source') or '-'}")
+    for row in result.get("rejected") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: 拒绝 {row.get('code')} — {row.get('reason')}")
+    for row in result.get("duplicates") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: 重复 {row.get('candidate_id') or '(同批首行)'}")
+    return "\n".join(lines)
+
+
+def _render_candidates(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"候选：{result.get('count', 0)}（待采用 {result.get('pending_count', 0)}）",
+    ]
+    for row in result.get("candidates") or []:
+        lines.append(
+            f"- {row.get('candidate_id')} {row.get('segment_id')} "
+            f"[{row.get('status')}] 作者={row.get('author') or '-'} "
+            f"来源={row.get('change_source') or '-'} "
+            f"new={str(row.get('candidate_target') or '')[:40]}")
+    return "\n".join(lines)
 
 
 def _render_schema(result: Dict[str, Any]) -> str:
@@ -325,14 +770,29 @@ def _render_schema(result: Dict[str, Any]) -> str:
 def _render_run(result: Dict[str, Any]) -> str:
     if result.get("dry_run"):
         plan = result.get("plan") or {}
-        return "\n".join([
+        lines = [
             f"任务 ID（计划）：{result.get('job_id')}",
             f"预设：{plan.get('preset')}，目标语言：{plan.get('target_lang')}",
             f"连接：{plan.get('connection')}（{plan.get('provider')} · {plan.get('model')}）",
+        ]
+        plan_scope_line = _render_scope_line(plan)
+        if plan_scope_line:
+            lines.append(plan_scope_line)
+        lines.extend([
             f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
+        segment_count = plan.get("segment_count")
+        calls = plan.get("estimated_calls")
+        tokens = plan.get("estimated_tokens")
+        segment_text = str(segment_count) if isinstance(segment_count, int) else "未知"
+        calls_text = f"约 {calls} 次" if isinstance(calls, int) else "未知"
+        tokens_text = f"约 {tokens} token" if isinstance(tokens, int) else "未知"
+        lines.append(
+            f"估算（非实际用量）：段数：{segment_text}；"
+            f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
+        return "\n".join(lines)
     return _render_status(result)
 
 
@@ -340,8 +800,14 @@ def _render_export(result: Dict[str, Any]) -> str:
     lines = [f"任务：{result.get('job_id')}",
              f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
              f"输出目录：{result.get('output_dir')}"]
+    scope_line = _render_scope_line(result)
+    if scope_line:
+        lines.append(scope_line)
     for item in result.get("files") or []:
-        lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+        if result.get("dry_run"):
+            lines.append(f"  {item.get('name')}  （预演，未生成）")
+        else:
+            lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
     return "\n".join(lines)
 
 
@@ -413,13 +879,28 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_doctor(result))
     elif command == "schema":
         _write_text(_render_schema(result))
+    elif command == "segments":
+        _write_text(_render_segments(result))
+    elif command == "findings":
+        _write_text(_render_findings(result))
+    elif command == "names":
+        _write_text(_render_names(result))
+    elif command == "validate":
+        _write_text(_render_validate(result))
+    elif command == "propose":
+        _write_text(_render_propose(result))
+    elif command == "candidates":
+        _write_text(_render_candidates(result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
 
-def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
+def _handle_schema(ns: argparse.Namespace, json_mode: bool,
+                   events: Optional[_JsonlEvents] = None) -> int:
     selected = getattr(ns, "command_name", None)
     if selected is not None and selected not in COMMANDS:
+        if events is not None:
+            events.error_code = "command_not_available"
         return _emit_error(
             "command_not_available",
             f"schema 没有命令 {selected!r}",
@@ -434,6 +915,8 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
         try:
             data_dir = resolve_data_dir(ns.data_dir)
         except DataDirUnusableError as exc:
+            if events is not None:
+                events.error_code = "data_dir_unusable"
             return _emit_error(
                 "data_dir_unusable", str(exc), json_mode=json_mode,
                 command="schema", hint=_HINTS["data_dir_unusable"])
@@ -450,7 +933,8 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool) -> int:
     return 0
 
 
-def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
+def _dispatch_bench(ns: argparse.Namespace, json_mode: bool,
+                    events: Optional[_JsonlEvents] = None) -> int:
     from folith.application import DataDirUnusableError, resolve_data_dir  # noqa: PLC0415
     from folith.application.cli_run import CliCommandError, bench_job  # noqa: PLC0415
 
@@ -458,12 +942,17 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
         try:
             resolve_data_dir(ns.data_dir)
         except DataDirUnusableError as exc:
+            if events is not None:
+                events.error_code = "data_dir_unusable"
             return _emit_error("data_dir_unusable", str(exc), json_mode=json_mode,
                                command="bench", hint=_HINTS["data_dir_unusable"])
     try:
-        with contextlib.redirect_stdout(sys.stderr):
-            payload = bench_job(getattr(ns, "suite", "smoke"))
+        with contextlib.redirect_stdout(io.StringIO() if events is not None else sys.stderr):
+            payload = bench_job(getattr(ns, "suite", "smoke"),
+                                repeat_runs=getattr(ns, "repeat_runs", 1))
     except CliCommandError as exc:
+        if events is not None:
+            events.error_code = exc.code
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command="bench",
             exit_code=exc.exit_code,
@@ -471,6 +960,8 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
             next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
                           or "folith schema bench --json"))
     except Exception as exc:  # noqa: BLE001
+        if events is not None:
+            events.error_code = "internal_error"
         return _emit_error("internal_error", type(exc).__name__, json_mode=json_mode,
                            command="bench", exit_code=1,
                            hint="Bench 执行失败；请检查临时目录与安装完整性。",
@@ -482,11 +973,29 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool) -> int:
 
 def _dispatch(ns: argparse.Namespace) -> int:
     command = str(ns.command or "")
-    json_mode = bool(getattr(ns, "json", False))
+    jsonl_mode = bool(getattr(ns, "jsonl", False))
+    events_enabled = str(getattr(ns, "events", "") or "") == "jsonl"
+    json_mode = (bool(getattr(ns, "json", False)) or events_enabled
+                 or jsonl_mode)
+    emitter = (_JsonlEvents(command, job_id=str(getattr(ns, "job", "") or ""))
+               if events_enabled else None)
+    if emitter is not None and command not in ("run", "resume"):
+        emitter.emit_started()
+    code = _dispatch_impl(ns, command, json_mode, emitter)
+    if emitter is not None:
+        if not emitter.started:
+            emitter.emit_started()
+        emitter.emit_finished(status=emitter.result_status or ("ok" if code == 0 else "error"),
+                              exit_code=code)
+    return code
+
+
+def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
+                   emitter: Optional[_JsonlEvents]) -> int:
     if command == "schema":
-        return _handle_schema(ns, json_mode)
+        return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
-        return _dispatch_bench(ns, json_mode)
+        return _dispatch_bench(ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -498,24 +1007,37 @@ def _dispatch(ns: argparse.Namespace) -> int:
     )
     from folith.application.cli_run import (  # noqa: PLC0415
         CliCommandError,
+        add_connection,
         export_job,
         list_connections,
         resume_job,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
+    from folith.application import cli_propose, cli_review  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
     except DataDirUnusableError as exc:
-        return _emit_error(
-            "data_dir_unusable", str(exc), json_mode=json_mode,
-            command=command, hint=_HINTS["data_dir_unusable"])
+        if command == "doctor" and ns.data_dir is None and exc.reason == "目录不存在":
+            # A fresh CLI-only install has no default data directory yet.
+            # doctor is read-only: report it as unavailable without creating it
+            # or silently switching to another directory.
+            data_dir = exc.data_dir
+        else:
+            if emitter is not None:
+                emitter.error_code = "data_dir_unusable"
+            return _emit_error(
+                "data_dir_unusable", str(exc), json_mode=json_mode,
+                command=command, hint=_HINTS["data_dir_unusable"])
     data_dir_text = str(data_dir)
 
     real_stdout = sys.stdout
 
     def _on_started(job_id: str, reused: bool) -> None:
+        if emitter is not None:
+            emitter.emit_started(job_id=job_id, reused=reused)
+            return
         event = {"type": "started", "job_id": job_id, "reused": bool(reused)}
         if json_mode:
             sys.stderr.write(_json_text(event, stream=sys.stderr, sort_keys=True,
@@ -525,11 +1047,17 @@ def _dispatch(ns: argparse.Namespace) -> int:
             real_stdout.write(f"任务 ID：{job_id}\n")
             real_stdout.flush()
 
+    def _on_progress(payload: Dict[str, Any]) -> None:
+        if emitter is not None:
+            emitter.emit_result_snapshot(payload, command=command)
+
+    _progress_kw = {"on_progress": _on_progress} if emitter is not None else {}
+
     result_exit = 0
     try:
         # Anything a core library prints must not pollute the single JSON
         # object on stdout: logs and diagnostics go to stderr.
-        with contextlib.redirect_stdout(sys.stderr):
+        with contextlib.redirect_stdout(io.StringIO() if emitter is not None else sys.stderr):
             if command == "jobs":
                 rows = list_jobs_view(
                     data_dir, status=getattr(ns, "status", None),
@@ -542,6 +1070,15 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "jobs": rows,
                 }
             elif command == "connections":
+                if getattr(ns, "action", None) == "add":
+                    add_connection(
+                        data_dir,
+                        name=getattr(ns, "name", None),
+                        provider=getattr(ns, "provider", None),
+                        model=getattr(ns, "model", None),
+                        api_key_env=getattr(ns, "api_key_env", None),
+                        base_url=getattr(ns, "base_url", None),
+                    )
                 connections = list_connections(data_dir)
                 result = {
                     "schema_version": SCHEMA_VERSION,
@@ -578,10 +1115,13 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **run_job(ns.source, data_dir, target_lang=getattr(ns, "target", None),
                               preset=getattr(ns, "preset", "standard"),
+                              source_lang=getattr(ns, "source_lang", None),
+                              style=getattr(ns, "style", None),
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
-                              on_started=_on_started),
+                              pages=getattr(ns, "pages", None),
+                              on_started=_on_started, **_progress_kw),
                 }
             elif command == "resume":
                 result = {
@@ -590,7 +1130,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **resume_job(ns.job, data_dir,
                                  connection=getattr(ns, "connection", None),
-                                 on_started=_on_started),
+                                 on_started=_on_started, **_progress_kw),
                 }
             elif command == "export":
                 result = {
@@ -610,7 +1150,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **wait_job(ns.job, data_dir,
                                until=str(getattr(ns, "until", "any") or "any"),
-                               timeout=getattr(ns, "timeout", None)),
+                               timeout=getattr(ns, "timeout", None), **_progress_kw),
                 }
             elif command == "doctor":
                 result = {
@@ -619,12 +1159,65 @@ def _dispatch(ns: argparse.Namespace) -> int:
                     "data_dir": data_dir_text,
                     **doctor_report(data_dir),
                 }
+            elif command == "segments":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "segments",
+                    "data_dir": data_dir_text,
+                    **cli_review.segments_view(
+                        ns.job, data_dir,
+                        range_spec=getattr(ns, "range_spec", None),
+                        fields=getattr(ns, "fields", None)),
+                }
+            elif command == "findings":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "findings",
+                    "data_dir": data_dir_text,
+                    **cli_review.findings_view(
+                        ns.job, data_dir,
+                        severities=getattr(ns, "severity", None)),
+                }
+            elif command == "names":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "names",
+                    "data_dir": data_dir_text,
+                    **cli_review.names_view(ns.job, data_dir),
+                }
+            elif command == "validate":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "validate",
+                    "data_dir": data_dir_text,
+                    **cli_review.validate_view(ns.job, data_dir),
+                }
+            elif command == "propose":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "propose",
+                    "data_dir": data_dir_text,
+                    **cli_propose.propose_changes(
+                        ns.job, data_dir, str(getattr(ns, "changes", "") or ""),
+                        dry_run=bool(getattr(ns, "dry_run", False))),
+                }
+            elif command == "candidates":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "candidates",
+                    "data_dir": data_dir_text,
+                    **cli_propose.candidates_view(ns.job, data_dir),
+                }
             else:  # pragma: no cover - parser restricts the commands
+                if emitter is not None:
+                    emitter.error_code = "command_not_available"
                 return _emit_error(
                     "command_not_available", f"未知命令：{command}",
                     json_mode=json_mode, command=command,
                     hint=_HINTS["command_not_available"])
     except CliCommandError as exc:
+        if emitter is not None:
+            emitter.error_code = exc.code
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command=command,
             exit_code=exc.exit_code,
@@ -632,14 +1225,20 @@ def _dispatch(ns: argparse.Namespace) -> int:
             next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
                           or "folith schema --json"))
     except JobNotFoundError as exc:
+        if emitter is not None:
+            emitter.error_code = "job_not_found"
         return _emit_error(
             "job_not_found", str(exc), json_mode=json_mode,
             command=command, hint=_HINTS["job_not_found"])
     except DataDirUnusableError as exc:
+        if emitter is not None:
+            emitter.error_code = "data_dir_unusable"
         return _emit_error(
             "data_dir_unusable", str(exc), json_mode=json_mode,
             command=command, hint=_HINTS["data_dir_unusable"])
     except Exception as exc:  # noqa: BLE001 - never leak a raw credential-bearing traceback
+        if emitter is not None:
+            emitter.error_code = "internal_error"
         return _emit_error(
             "internal_error", type(exc).__name__, json_mode=json_mode,
             command=command, exit_code=1,
@@ -659,6 +1258,15 @@ def _dispatch(ns: argparse.Namespace) -> int:
             result_exit = 3
         elif status in {"paused", "waiting_manual", "idle_incomplete"}:
             result_exit = 3
+    if command == "propose" and not result.get("dry_run"):
+        result_exit = 3
+    if emitter is not None:
+        emitter.emit_result_snapshot(result, command=command, final=True,
+                                     exit_code=result_exit)
+    if bool(getattr(ns, "jsonl", False)):
+        for row in result.get(command) or []:
+            _write_json({"schema_version": SCHEMA_VERSION, **dict(row)})
+        return result_exit
     _emit_result(command, result, json_mode=json_mode)
     return result_exit
 
@@ -679,7 +1287,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hint=_HINTS["command_not_available"],
         )
     parser = build_parser()
-    ns = parser.parse_args(args)
+    parse_stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(parse_stderr):
+            ns = parser.parse_args(args)
+    except SystemExit as stopped:
+        code = stopped.code if isinstance(stopped.code, int) else 2
+        if code == 2:
+            # Never echo argparse's raw argv fragments: a mistyped flag such
+            # as --api-key <secret> must not leak the supposed value to
+            # stdout/stderr (or an event stream).
+            if _events_requested(args):
+                return _emit_argparse_error(args)
+            command = args[0] if args and args[0] in COMMANDS else ""
+            message = "命令行参数无效或缺失；请检查子命令、必填参数和选项值。"
+            hint = "可用 folith schema --json 查看命令和参数说明。"
+            if "--json" in args or "--jsonl" in args:
+                return _emit_error(
+                    "invalid_arguments", message, json_mode=True,
+                    command=command or None, exit_code=2, hint=hint,
+                    next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
+                                  or "folith schema --json"))
+            sys.stderr.write(
+                f"error[invalid_arguments]: {message}\n"
+                f"hint: {hint}\n"
+                f"next: folith schema --json\n")
+            sys.stderr.flush()
+            return 2
+        captured = parse_stderr.getvalue()
+        if captured:
+            sys.stderr.write(captured)
+            sys.stderr.flush()
+        raise
     if not ns.command:
         parser.print_help(sys.stderr)
         return 2

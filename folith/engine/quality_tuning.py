@@ -73,6 +73,7 @@ def build_translator_system(
     *,
     source_text: str = "",
     response_format_mode: str = "array",
+    source_lang: str = "",
 ) -> str:
     """Build a focused, non-contradictory system prompt for batch translation.
 
@@ -96,10 +97,14 @@ def build_translator_system(
             "原文的阿拉伯-印度数字（如 ١٢٣、۴۵）在中文、英文等译文中改写为 123、45，"
             "脚注标号 (١) 写作 (1)、引用标注 [٣] 写作 [3]；目标语言本身使用此类数字时保持原样。"
         )
+    if source_lang:
+        style_rules = _style_profile.apply_literary_zh_rules(
+            style_rules, target_lang=target_lang, source_lang=source_lang)
+    style_before, style_after = _style_profile.split_literary_zh_block(style_rules)
     if str(glossary_text or "").strip():
         lines.append(str(glossary_text).strip())
-    if str(style_rules or "").strip():
-        lines.append(str(style_rules).strip())
+    if style_before:
+        lines.append(style_before)
     output_rule = (
         "不要输出分析过程，请严格按响应 JSON Schema 输出合法的 JSON 对象"
         "（translations 数组与待翻译段落一一对应且等长），不要包含任何解释文字。"
@@ -112,6 +117,8 @@ def build_translator_system(
         "原文没有编号的段落不要新增编号或列表标记（如 1.、[1]、(a)、•）。",
         output_rule,
     ])
+    if style_after:
+        lines.extend(["", style_after])
     return "\n".join(lines)
 
 

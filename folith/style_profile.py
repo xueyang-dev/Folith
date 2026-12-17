@@ -162,6 +162,78 @@ def style_profile_id(profile: Dict[str, Any]) -> str:
 
 _RECOMMENDED_RULES_LIMIT = 6
 
+#: 文学风格英译中规则：仅在文学风格、目标语言为简体中文、源语言为英文时启用。
+LITERARY_ZH_HEADING = "译入中文时的补充规则："
+LITERARY_ZH_RULES: Tuple[str, ...] = (
+    "1. 长定语、从句层层叠加时，先抓主干，再按中文语序拆成分句；条件、否定、范围不得丢。原作刻意写长的句子保留节奏。",
+    "2. 被动句和抽象名词作主语的句子，优先写成「谁做了什么」；原文没说是谁做的，不要补。",
+    "3. 代词所指不清时改用原词；多义词按上下文定义，不取最常见义。",
+    "4. 习语和比喻先弄清意思；形象在中文里说得通就保留，说不通就换成意思相当的说法，不加解释。",
+    "5. 有意的重复、反讽、粗俗和口语保留原有力度，不拔高，不改成书面语。",
+)
+LITERARY_ZH_BLOCK = LITERARY_ZH_HEADING + "\n" + "\n".join(LITERARY_ZH_RULES)
+
+
+def literary_zh_rules_active(target_lang: str, source_lang: str) -> bool:
+    """True when the 5 literary English-to-Simplified-Chinese rules apply."""
+    from .engine.glossary_checks import is_simplified_chinese_target
+    from .textual import is_english_language
+    return bool(str(target_lang or "").strip() and str(source_lang or "").strip()
+                and is_simplified_chinese_target(target_lang)
+                and is_english_language(source_lang))
+
+
+def style_direction(state: Any, *, started: bool = False) -> Tuple[str, str]:
+    """Resolve the task direction for style rules, recording a detected source."""
+    from . import source_languages
+
+    source_languages.ensure_state_language(state)
+    if started or not isinstance(state, dict):
+        return "", ""
+    return str(state.get("target_lang") or ""), str(state.get("source_lang") or "")
+
+
+def apply_literary_zh_rules(style_rules: str, *, target_lang: str = "",
+                             source_lang: str = "") -> str:
+    """Append the 5 rules after literary base rules; user rules stay last."""
+    text = str(style_rules or "")
+    if LITERARY_ZH_BLOCK in text or not literary_zh_rules_active(target_lang, source_lang):
+        return text
+    base = "；".join(STYLE_PROFILES["literary"]["rules"])
+    stripped = text.strip()
+    if not stripped.startswith(base):
+        return text
+    tail = stripped[len(base):].strip()
+    if tail.startswith(("。", "；")):
+        tail = tail[1:].strip()
+    result = base + "。\n\n" + LITERARY_ZH_BLOCK
+    return result + ("\n" + tail if tail else "")
+
+
+def split_literary_zh_block(style_rules: str) -> Tuple[str, str]:
+    """Separate the 5-rule block from surrounding style rules for prompt order."""
+    text = str(style_rules or "")
+    if LITERARY_ZH_BLOCK not in text:
+        return text.strip(), ""
+    before, after = text.split(LITERARY_ZH_BLOCK, 1)
+    block = LITERARY_ZH_BLOCK
+    tail = after.strip()
+    if tail:
+        block += "\n" + tail
+    return before.strip(), block
+
+
+def merge_user_style_rules(style_rules: str, user_rules: str) -> str:
+    """Put user/project rules after the 5-rule block; keep legacy order otherwise."""
+    text = str(style_rules or "")
+    extra = str(user_rules or "").strip()
+    if not extra:
+        return text
+    stripped = text.strip()
+    if LITERARY_ZH_BLOCK in stripped:
+        return stripped + "\n" + extra
+    return "；".join(part for part in (extra, stripped) if part)
+
 
 def _recommended_rule_texts(value: Any) -> List[str]:
     """把 ``recommended_rules`` 里的自然语言规则取出来（没有就不编）。
@@ -207,14 +279,17 @@ def _recommended_rule_texts(value: Any) -> List[str]:
     return texts
 
 
-def profile_to_rules(profile: Dict[str, Any]) -> str:
+def profile_to_rules(profile: Dict[str, Any], *, target_lang: str = "",
+                     source_lang: str = "") -> str:
     """把选中的 Style Profile（含微调参数与推荐规则）转成管线用的规则文本。"""
     profile = profile or {}
     base_id = profile.get("selected") or profile.get("recommended_style") or "general"
-    rules = list(STYLE_PROFILES.get(base_id, STYLE_PROFILES["general"])["rules"])
+    target_lang = str(target_lang or profile.get("target_lang") or "")
+    source_lang = str(source_lang or profile.get("source_lang") or "")
+    base_rules = list(STYLE_PROFILES.get(base_id, STYLE_PROFILES["general"])["rules"])
     # 智能画像给出的规则优先于模板里的同类说明：放在基础规则之后，模型按顺序读，
     # 后面的具体补充覆盖前面的泛化说法。
-    rules.extend(_recommended_rule_texts(profile.get("recommended_rules")))
+    extras = _recommended_rule_texts(profile.get("recommended_rules"))
     adjustments = profile.get("adjustments") or {}
     for key, label in (("formality", "表达正式度"),
                        ("terminology", "术语保守程度"),
@@ -222,7 +297,13 @@ def profile_to_rules(profile: Dict[str, Any]) -> str:
                        ("form_preservation", "原文形式保留")):
         value = adjustments.get(key)
         if isinstance(value, (int, float)):
-            rules.append(f"{label}：{int(value)}/100")
+            extras.append(f"{label}：{int(value)}/100")
+    if base_id == "literary" and literary_zh_rules_active(target_lang, source_lang):
+        parts = ["；".join(base_rules) + "。", LITERARY_ZH_BLOCK]
+        if extras:
+            parts.append("；".join(extras) + "。")
+        return "\n\n".join(parts)
+    rules = [*base_rules, *extras]
     return "；".join(rules) + "。" if rules else "保持原文风格。"
 
 
@@ -305,6 +386,8 @@ def genre_rules_replacing_default(
     document_profile: Any,
     *,
     legacy_defaults: tuple[str, ...] = (),
+    target_lang: str = "",
+    source_lang: str = "",
 ) -> Optional[Tuple[str, str]]:
     """Replace an untouched product default with the detected genre's style rules.
 
@@ -321,11 +404,14 @@ def genre_rules_replacing_default(
     profile_id = infer_style_profile_id(document_profile)
     if not profile_id or profile_id not in STYLE_PROFILES:
         return None
-    return profile_id, profile_to_rules({"selected": profile_id})
+    return profile_id, profile_to_rules(
+        {"selected": profile_id}, target_lang=target_lang, source_lang=source_lang)
 
 
 def literary_rules_replacing_default(style_rules: str, default_rules: str,
-                                     document_profile: Any) -> Optional[str]:
+                                     document_profile: Any, *,
+                                     target_lang: str = "",
+                                     source_lang: str = "") -> Optional[str]:
     """把未经修改的产品默认风格（学术书面语、专名保留原文）换成文学风格。
 
     只有规则里仍含完整的默认文本时才替换；用户或项目写过的规则原样保留。
@@ -339,7 +425,8 @@ def literary_rules_replacing_default(style_rules: str, default_rules: str,
         return None
     if not is_fiction_profile(document_profile):
         return None
-    return profile_to_rules({"selected": "literary"})
+    return profile_to_rules(
+        {"selected": "literary"}, target_lang=target_lang, source_lang=source_lang)
 
 
 # ---------------- 结构化推荐 ----------------

@@ -1717,6 +1717,9 @@ def review_translation_batch_with_evidence(
             "finding 使用给出的全局 segment_id（不要用 segment_index），字段为 "
             "category、severity、summary、explanation、recommendation、source_span、"
             "target_span、confidence、detector，可带 evidence_refs 与 suggested_target；"
+            "若 finding 的 category 为 translation_completion 或 source_language_residue"
+            "（或 deterministic_checks 已指出整段照抄/源语残留），必须按 actionable 报告，"
+            "并在 suggested_target 给出完整、可直接替换的目标语译文，不得只记录发现；"
             "source_span/target_span 必须是原文/译文中的精确连续片段，无法可靠定位时为 null；"
             "confidence 为 0 到 1 的数字或 null。" + identity_prompt +
             "示例：{\"segment_id\": 0, \"category\": \"semantic_accuracy\", "

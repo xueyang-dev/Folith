@@ -70,11 +70,11 @@ The Windows build is unsigned. SmartScreen may warn on first launch: check the S
 ```bash
 git clone https://github.com/xueyang-dev/Folith.git
 cd Folith
-python -m pip install -e .
+python -m pip install -e ".[gui]"
 python -m folith.qt
 ```
 
-Requires Python 3.10+; PySide6 is part of the dependencies. Optionally install [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) to locate the lines of scanned pages. Without it, scanned pages go entirely to the vision model.
+Requires Python 3.10+. For the CLI only, install with `python -m pip install -e .` (without PySide6); the desktop client needs the `gui` extra (`pip install -e ".[gui]"`), which includes PySide6. Optionally install [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) to locate the lines of scanned pages. Without it, scanned pages go entirely to the vision model.
 
 ### Python package (for developers)
 
