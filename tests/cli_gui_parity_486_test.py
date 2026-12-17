@@ -324,6 +324,12 @@ def _docx_readable(path: Path) -> list[str]:
 
 
 
+def _frozen_snapshot_manifest_bytes(job_id: str) -> bytes:
+    from folith import snapshots
+
+    return snapshots.stored_manifest_bytes(Path(core.job_dir(job_id)), 1)
+
+
 @pytest.fixture(scope="module")
 def parity_env(tmp_path_factory):
     """One CLI job + one GUI job through their real entries plus GUI decisions."""
@@ -358,36 +364,41 @@ def parity_env(tmp_path_factory):
             result["gui_run_state"] = json.loads(
                 (gui_data / gui_job / "state.json").read_text(encoding="utf-8"))
 
-            # Same human decisions, then GUI working export, then GUI freeze/save.
+            # Same human decisions; freeze a version first, then export the
+            # working copy from the already-final task (#1004/OC-146).
             _apply_human_decisions(app, window, gui_job)
-            gui_working = tmp / "gui_working"
-            window._choose_directory = lambda _title: str(gui_working)
-            window.export_copy()
-            _wait_export_copy(app, window, gui_job, gui_working)
-            result["gui_working_dir"] = gui_working
-
             gui_snapshot = tmp / "gui_snapshot"
             window._choose_directory = lambda _title: str(gui_snapshot)
             window.deliver()
             _wait_snapshot_delivery(app, window, gui_job, gui_snapshot)
             result["gui_snapshot_dir"] = gui_snapshot
+            result["gui_snapshot_before_working"] = _frozen_snapshot_manifest_bytes(gui_job)
+
+            gui_working = tmp / "gui_working"
+            window._choose_directory = lambda _title: str(gui_working)
+            window.export_copy()
+            _wait_export_copy(app, window, gui_job, gui_working)
+            result["gui_working_dir"] = gui_working
+            result["gui_snapshot_after_working"] = _frozen_snapshot_manifest_bytes(gui_job)
             result["gui_final_state"] = json.loads(
                 (gui_data / gui_job / "state.json").read_text(encoding="utf-8"))
 
-        # --- CLI-created job: same GUI decisions, then CLI exports -------
+        # --- CLI-created job: same GUI decisions, freeze, then CLI exports ---
         with _gui_session(app, tmp / "cli_session_decisions", cli_data, config) as window:
             open_job_and_wait(window, cli_job)
             _apply_human_decisions(app, window, cli_job)
+            window._choose_directory = lambda _title: ""
+            window.deliver()
+            _wait_snapshot_delivery(app, window, cli_job, None)
+            result["cli_snapshot_before_working"] = _frozen_snapshot_manifest_bytes(cli_job)
+
             cli_working = tmp / "cli_working"
             _run_cli([
                 "export", cli_job, "--working", "--json",
                 "--output", str(cli_working), "--data-dir", str(cli_data),
             ], data_dir=cli_data)
             result["cli_working_dir"] = cli_working
-
-            window._choose_directory = lambda _title: ""
-            window.deliver()
-            _wait_snapshot_delivery(app, window, cli_job, None)
+            result["cli_snapshot_after_working"] = _frozen_snapshot_manifest_bytes(cli_job)
             result["cli_final_state"] = json.loads(
                 (cli_data / cli_job / "state.json").read_text(encoding="utf-8"))
 
@@ -488,22 +499,27 @@ def test_review_and_manual_edit_parity(parity_env):
     assert cli["review_evidence"] == gui.get("review_evidence")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CLI working export writes export_kind='working' and frozen=False into "
-           "delivery_manifest.json; GUI working export omits both fields (#486 parity "
-           "difference, recorded for a follow-up fix)",
-)
 def test_working_export_manifest_parity(parity_env):
-    """CLI `export --working` and GUI export-copy should emit the same manifest."""
+    """After a frozen version exists, CLI and GUI working exports match and mark draft."""
     p = parity_env
     assert p["ready"] is True, p.get("error")
     cli, gui = p["cli_working_dir"], p["gui_working_dir"]
     assert sorted(path.name for path in cli.iterdir()) == sorted(
         path.name for path in gui.iterdir())
+    for label, root in (("CLI", cli), ("GUI", gui)):
+        manifest = _read_manifest(root)
+        assert manifest["delivery_status"] == "draft", (label, manifest)
+        assert manifest["export_kind"] == "working", (label, manifest)
+        assert manifest["frozen"] is False, (label, manifest)
     cli_manifest = _normalize_manifest(_read_manifest(cli))
     gui_manifest = _normalize_manifest(_read_manifest(gui))
     assert cli_manifest == gui_manifest
+    # Exporting a working copy must not rewrite the task's own status or the
+    # frozen snapshot manifest.
+    assert p["cli_final_state"]["delivery_status"] == "final"
+    assert p["gui_final_state"]["delivery_status"] == "final"
+    assert p["cli_snapshot_before_working"] == p["cli_snapshot_after_working"]
+    assert p["gui_snapshot_before_working"] == p["gui_snapshot_after_working"]
 
 
 def test_snapshot_export_manifest_parity(parity_env):
