@@ -36,7 +36,7 @@ from folith.desktop import exit_flow
 from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
-from folith import review_queues as _review_queues
+from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
 from folith import segment_locks as _segment_locks
 from folith import state_feed as _state_feed
@@ -2769,11 +2769,7 @@ def batch_apply_entity_repair(job_id: str, source: str, target: str) -> dict:
 
 def activity_signature(job_id: str) -> str:
     """事件日志有没有变化（避免每秒钟重读整个文件）。"""
-    try:
-        stat = core.runtime_events_path(job_id).stat()
-    except OSError:
-        return "missing"
-    return f"{stat.st_mtime_ns}:{stat.st_size}"
+    return _role_events.activity_signature(job_id)
 
 
 def record_notice(job_id: str, message: str, *, error: bool = False, detail: str = "") -> None:
@@ -2784,11 +2780,9 @@ def record_notice(job_id: str, message: str, *, error: bool = False, detail: str
         metadata={"detail": detail})
 
 
-def activity_events(job_id: str, limit: int = 200) -> list[dict]:
-    from folith import runtime_events_view as _events
-
-    return _events.activity_rows(
-        core.read_runtime_events(job_id, limit, visibility="user"))
+def activity_events(job_id: str, limit: int = 200, *,
+                    state: dict | None = None) -> list[dict]:
+    return _role_events.activity_events(job_id, limit=limit, state=state)
 
 
 def workbench_models(job_id: str, state: dict, *,
@@ -2825,7 +2819,8 @@ def workbench_models(job_id: str, state: dict, *,
             ("review", lambda: review_queue(job_id, state)),
             ("terms", lambda: glossary_view(
                 job_id, state, count_occurrences=count_occurrences)),
-            ("activity", lambda: activity_events(job_id))):
+            ("activity", lambda: activity_events(job_id, state=state)),
+            ("role_events", lambda: _role_events.load_role_events(job_id, state=state))):
         try:
             models[name] = build()
         except Exception:  # noqa: BLE001 - one failed projection must not hide the rest

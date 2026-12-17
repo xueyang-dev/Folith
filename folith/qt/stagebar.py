@@ -34,6 +34,8 @@ class StepButton(QAbstractButton):
     卡住的步骤前面一个警示色叹号，还没轮到的只有文字。
     """
 
+    artifactRequested = Signal(str)
+
     HEIGHT = 28
     MARKER = 12
     #: Horizontal padding on each side of the label. Never shrink this to gain
@@ -52,6 +54,10 @@ class StepButton(QAbstractButton):
         self._compact = False
         self._label = ""
         self._hint = ""
+        self._role = ""
+        self._role_status = ""
+        self._role_active = False
+        self._artifact = ""
         self._state = stage_model.TODO
         self._active = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -65,13 +71,19 @@ class StepButton(QAbstractButton):
 
     # ---- 数据 ---------------------------------------------------------------
     def set_step(self, label: str, state: str, hint: str, *,
-                 full_label: str | None = None) -> None:
+                 full_label: str | None = None,
+                 role: str = "", role_status: str = "",
+                 artifact: str = "", role_active: bool = False) -> None:
         full_label = full_label or label
         if (label, state, hint, full_label) == (self._label, self._state,
-                                                self._hint, getattr(self, "_full_label", label)):
+                                                self._hint, getattr(self, "_full_label", label)) \
+                and (role, role_status, artifact, role_active) == (
+                    self._role, self._role_status, self._artifact, self._role_active):
             return
         self._label, self._state, self._hint = label, state, hint
         self._full_label = full_label
+        self._role, self._role_status = role, role_status
+        self._artifact, self._role_active = artifact, bool(role_active)
         # 「准备」一旦完成就不再是一个可去的地方：设置已写进任务，翻译页就是它的延续。
         inert = (state == stage_model.LOCKED
                  or (self.step_id == stage_model.PREPARE and state == stage_model.DONE))
@@ -81,13 +93,22 @@ class StepButton(QAbstractButton):
         tip = (f"{full_label} · {i18n.tr('译前设置已保存到本任务')}"
                if self.step_id == stage_model.PREPARE and state == stage_model.DONE
                else f"{full_label} {hint}".strip())
+        role_line = role + (f" · {role_status}" if role_status else "") if role else ""
+        if role_line or artifact:
+            extra = [tip] if tip else []
+            if role_line:
+                extra.append(role_line)
+            if artifact:
+                extra.append(artifact)
+            tip = "\n".join(extra)
         self.setToolTip(tip)
         # W-84: the self-drawn stage bar is invisible to UIA except through the
         # accessible name; it must carry the complete step name (the compact
         # label may be a number only).  The status hint stays appended — the
         # existing contract test and screen readers both rely on it.
         self.setAccessibleName(f"{full_label} {hint}".strip())
-        self.setAccessibleDescription(hint)
+        self.setAccessibleDescription("\n".join(
+            line for line in (hint, role_line, artifact) if line))
         self.updateGeometry()
         self.update()
 
@@ -109,6 +130,25 @@ class StepButton(QAbstractButton):
 
     def hint(self) -> str:
         return self._hint
+
+    def role(self) -> str:
+        return self._role
+
+    def role_status(self) -> str:
+        return self._role_status
+
+    def role_active(self) -> bool:
+        return self._role_active
+
+    def artifact(self) -> str:
+        return self._artifact
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._artifact:
+            self.artifactRequested.emit(self._artifact)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def is_active(self) -> bool:
         return self._active
@@ -344,6 +384,8 @@ class StageBar(QWidget):
 
     #: 请求切到某一页（页面 id）。
     pageRequested = Signal(str)
+    #: 双击步骤条上一步的角色产物：打开真实产物文件。
+    artifactRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -356,6 +398,8 @@ class StageBar(QWidget):
         self._actions: list[tuple[str, str]] = []
         self._badge = 0
         self._side_visible = True
+        self._role_steps: dict = {}
+        self._active_roles: list = []
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -378,6 +422,7 @@ class StageBar(QWidget):
             button = StepButton(step_id, number)
             button.clicked.connect(
                 lambda _checked=False, s=step_id: self.pageRequested.emit(STEP_PAGES[s]))
+            button.artifactRequested.connect(self.artifactRequested.emit)
             self.steps[step_id] = button
             track_row.addWidget(button)
         # 胶囊居中：左右各一段弹性空间，旁路入口「更多」紧跟在胶囊右边。
@@ -426,6 +471,9 @@ class StageBar(QWidget):
 
     def set_stages(self, view: dict) -> None:
         steps = {item["id"]: item for item in view.get("steps") or []}
+        role_steps = view.get("role_steps") or {}
+        self._role_steps = dict(role_steps) if isinstance(role_steps, dict) else {}
+        self._active_roles = list(view.get("active_roles") or ())
         # B-134：记住阶段模型给出的当前步。运行期它与「当前页」可能不同（正在译后
         # 检查时用户仍停在翻译页），步骤条高亮要跟**阶段**走，见 ``_sync_active``。
         self._stage_current = str(view.get("current") or "")
@@ -441,15 +489,27 @@ class StageBar(QWidget):
                                 stage_model.LOCKED, "",
                                 full_label=i18n.tr(stage_model.STEP_LABELS[step_id]))
             else:
+                role = role_steps.get(step_id) or {}
                 button.set_step(item.get("short_label") or item["label"],
                                 item["state"], item.get("hint", ""),
-                                full_label=item["label"])
+                                full_label=item["label"],
+                                role=str(role.get("role_label") or ""),
+                                role_status=str(role.get("status_label") or ""),
+                                artifact=str(role.get("artifact_path") or ""),
+                                role_active=bool(role.get("active")))
             if index > 0:
                 self._connectors[index - 1].set_done(previous_done)
             # 跳过的一步不挡路：后面那段连线照样算通。
             previous_done = button.state() in (stage_model.DONE, stage_model.SKIPPED)
         self._sync_active()
         self._sync_compact()
+
+    def role_steps(self) -> dict:
+        return {key: dict(value) for key, value in self._role_steps.items()
+                if isinstance(value, dict)}
+
+    def active_roles(self) -> list:
+        return [dict(item) for item in self._active_roles if isinstance(item, dict)]
 
     def set_more_pages(self, pages: list[tuple[str, str]], *, badge: int = 0,
                        actions: list[tuple[str, str]] = ()) -> None:

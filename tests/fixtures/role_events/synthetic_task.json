@@ -1,0 +1,88 @@
+{
+  "job_id": "synthetic-role-task-001",
+  "state": {
+    "schema_version": 2,
+    "job_id": "synthetic-role-task-001",
+    "p2_done": true,
+    "human_actions": [
+      {
+        "action": "finding_resolved",
+        "finding_id": "f-002",
+        "actor": "user",
+        "timestamp": "2026-12-16T08:00:30+00:00",
+        "note": "人工确认合成术语"
+      }
+    ],
+    "delivery_snapshots": [
+      {
+        "version": 1,
+        "created_at": "2026-12-16T08:01:00+00:00",
+        "asset_count": 2
+      }
+    ]
+  },
+  "journal": [
+    {
+      "schema": 2,
+      "mutation": "translation_batch_committed",
+      "seq": 1,
+      "ts": "2026-12-16T08:00:00+00:00",
+      "batch": 0,
+      "offset": 0,
+      "segment_ids": [0, 1],
+      "attempt": 1,
+      "pairs": [
+        {"source": "Synthetic source A.", "target": "合成译文 A。"},
+        {"source": "Synthetic source B.", "target": "合成译文 B。"}
+      ],
+      "extend": {
+        "repair_overlays": [
+          {
+            "batch": 0,
+            "offset": 0,
+            "status": "accepted",
+            "segment_id": 0
+          }
+        ],
+        "review_evidence": [
+          {
+            "batch": 0,
+            "phase": "semantic_review",
+            "decision": "completed",
+            "segment_ids": [0, 1],
+            "review_event_id": "review-call-001",
+            "completion_receipt": {
+              "status": "completed",
+              "reviewed_segment_ids": [0, 1]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "runtime_state": {
+    "status": "running",
+    "operation_id": "translation_generation",
+    "phase": "translation_generation",
+    "attempt": 2,
+    "started_at": "2026-12-16T08:00:00+00:00",
+    "last_progress_at": "2026-12-16T08:02:00+00:00",
+    "updated_at": "2026-12-16T08:02:00+00:00"
+  },
+  "runtime_events": [
+    {
+      "event": "pipeline_resumed",
+      "timestamp": "2026-12-16T08:01:50+00:00",
+      "metadata": {
+        "attempt": 2,
+        "operation_id": "translation_generation",
+        "call_id": "resume-call-001"
+      }
+    }
+  ],
+  "delivery_manifest": {
+    "snapshot_version": 1,
+    "created_at": "2026-12-16T08:01:00+00:00",
+    "assets": []
+  }
+}

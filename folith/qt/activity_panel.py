@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n, platform_ui
+from . import role_event_text
 from . import icons
 from . import style as style_module
 
@@ -33,6 +34,7 @@ INPUT_GRACE_MS = 150
 
 class ActivityPanel(QWidget):
     revealLogRequested = Signal()
+    artifactRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -42,6 +44,7 @@ class ActivityPanel(QWidget):
         self._input_at = float("-inf")
         self._unseen = 0
         self._live = False
+        self._rows: list[dict] = []
         self.list = QListWidget()
         self.list.setObjectName("activityList")
         self.list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
@@ -64,6 +67,7 @@ class ActivityPanel(QWidget):
         self.jump_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.jump_button.clicked.connect(self.scroll_to_latest)
         self.jump_button.setVisible(False)
+        self.list.itemDoubleClicked.connect(self._artifact_for_item)
         self.empty = QLabel(i18n.tr('还没有活动记录。任务开始运行后，这里会显示每一步。'))
         self.empty.setProperty("role", "muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -87,6 +91,7 @@ class ActivityPanel(QWidget):
 
     def set_rows(self, rows: list[dict], *, signature: str = "") -> None:
         self._signature = signature
+        self._rows = [dict(row) for row in rows if isinstance(row, dict)]
         scrollbar = self.list.verticalScrollBar()
         position = scrollbar.value()
         before = self.list.count()
@@ -95,13 +100,19 @@ class ActivityPanel(QWidget):
         self.list.clear()
         for row in rows:
             status = str(row.get("status") or "completed")
-            label = i18n.tr_dynamic(str(row.get("label") or ""))
+            if row.get("role_event"):
+                label = role_event_text.label(row)
+                detail = role_event_text.detail(row)
+            else:
+                label = i18n.tr_dynamic(str(row.get("label") or ""))
+                detail = str(row.get("detail") or "")
             item = QListWidgetItem(
                 f"{_MARK.get(status, '·')}  {row.get('timestamp') or ''}   {label}")
+            item.setData(Qt.ItemDataRole.UserRole, dict(row))
             item.setForeground(style_module.qcolor(
                 style_module.text_color(_TONE.get(status, "text-secondary"))))
             # 步骤的完整说明（例如失败原因）放在悬停提示里。
-            item.setToolTip(label + ("\n\n" + str(row["detail"]) if row.get("detail") else ""))
+            item.setToolTip(label + ("\n\n" + detail if detail else ""))
             self.list.addItem(item)
         self._live = live
         self.empty.setVisible(not rows)
@@ -184,3 +195,13 @@ class ActivityPanel(QWidget):
 
     def texts(self) -> list[str]:
         return [self.list.item(i).text() for i in range(self.list.count())]
+
+    def rows(self) -> list[dict]:
+        return [dict(row) for row in self._rows]
+
+    def _artifact_for_item(self, item: QListWidgetItem) -> None:
+        row = item.data(Qt.ItemDataRole.UserRole) or {}
+        for artifact in row.get("artifacts") or []:
+            if isinstance(artifact, dict) and artifact.get("path"):
+                self.artifactRequested.emit(str(artifact["path"]))
+                return
