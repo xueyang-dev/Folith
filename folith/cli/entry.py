@@ -360,6 +360,7 @@ class _JsonlEvents:
         self._usage: Optional[str] = None
         self._waiting: Optional[tuple[str, str]] = None
         self._warning = False
+        self._model_error = ""
 
     def _write(self, payload: Dict[str, Any]) -> None:
         event = _event_clean(payload)
@@ -424,6 +425,11 @@ class _JsonlEvents:
                         if key in usage}
                 self._write({"type": "usage", "job_id": self.job_id,
                              "usage": usage, **flat})
+        model_error = _event_text(payload.get("last_model_error"))
+        if model_error and model_error != self._model_error:
+            self._write({"type": "warning", "job_id": self.job_id,
+                         "code": "model_request_failed", "message": model_error})
+        self._model_error = model_error
         warnings = payload.get("warnings")
         if isinstance(warnings, list) and warnings and not self._warning:
             self._warning = True
@@ -522,7 +528,8 @@ def _render_status(result: Dict[str, Any]) -> str:
         f"任务：{result['job_id']}",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
         f"阶段：{result.get('stage') or '-'}",
-        f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）",
+        (f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）"
+         if progress.get("total") is not None else "进度：未知"),
         f"阻塞项：{result.get('blocking_count')}",
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
@@ -531,6 +538,8 @@ def _render_status(result: Dict[str, Any]) -> str:
         lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     return "\n".join(lines)
 
 
@@ -563,6 +572,7 @@ def _render_show(result: Dict[str, Any]) -> str:
         f"任务：{result['job_id']}（{result['summary'].get('filename')}）",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
         f"阶段：{result.get('stage') or '-'}",
+        f"运行连接：{result.get('active_connection') or '未记录'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
         f"{'是' if result.get('can_deliver') else '否'}",
         f"可执行操作：{', '.join(result.get('available_actions') or []) or '-'}",
@@ -575,9 +585,11 @@ def _render_show(result: Dict[str, Any]) -> str:
         lines.append("阻塞项：")
         for item in blockers:
             lines.append(f"  - [{item.get('severity')}] {item.get('message')}")
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     settings = result.get("effective_settings") or {}
     if settings:
-        lines.append("有效配置（值 · 来源）：")
+        lines.append("有效配置（值 · 来源；连接类字段是桌面端当前默认，下次运行未指定 --connection 时才会用到）：")
         for name in sorted(settings):
             entry = settings[name] or {}
             lines.append(f"  {name} = {entry.get('value')!r} · {entry.get('source')}")

@@ -252,6 +252,7 @@ STATUS_RESULT_SCHEMA = {
         "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "error": _STR,
+        "last_model_error": _STR_NULL,
         "usage": USAGE_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
@@ -288,6 +289,8 @@ SHOW_RESULT_SCHEMA = {
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
         "error": _STR,
+        "last_model_error": _STR_NULL,
+        "active_connection": _STR_NULL,
     },
 }
 
@@ -355,6 +358,7 @@ _PLAN_SCHEMA = {
 def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
+             "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,

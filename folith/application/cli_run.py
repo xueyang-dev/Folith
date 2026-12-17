@@ -199,6 +199,7 @@ def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, An
             "active": bool(p.get("active")), "blocking_count": int(p.get("blocking_count") or 0),
             "can_deliver": bool(p.get("can_deliver")), "next_action": str(p.get("next_action") or ""),
             "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
+            "last_model_error": p.get("last_model_error"),
             "reused": bool(reused), "dry_run": False, "plan": None}
 
 

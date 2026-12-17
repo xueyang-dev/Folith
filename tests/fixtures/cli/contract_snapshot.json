@@ -462,6 +462,12 @@
             "active": {
               "type": "boolean"
             },
+            "active_connection": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "available_actions": {
               "items": {
                 "type": "string"
@@ -622,6 +628,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -1124,6 +1136,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -1838,6 +1856,12 @@
             "job_id": {
               "type": "string"
             },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "next_action": {
               "type": "string"
             },
@@ -2160,6 +2184,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -2884,6 +2914,12 @@
             },
             "job_id": {
               "type": "string"
+            },
+            "last_model_error": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "next_action": {
               "type": "string"
@@ -4548,6 +4584,7 @@
   },
   "show": {
     "active": false,
+    "active_connection": null,
     "available_actions": [
       "view"
     ],
@@ -4757,11 +4794,12 @@
     },
     "error": "",
     "job_id": "job-001",
+    "last_model_error": null,
     "next_action": "gui:job-001/review",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reason_codes": [
       "unresolved_blocking_findings"
@@ -4880,11 +4918,12 @@
     },
     "error": "",
     "job_id": "job-001",
+    "last_model_error": null,
     "next_action": "gui:job-001/review",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reason_codes": [
       "unresolved_blocking_findings"
@@ -5116,11 +5155,12 @@
     },
     "error": "",
     "job_id": "wait-job",
+    "last_model_error": null,
     "next_action": "gui:wait-job/delivery",
     "progress": {
-      "done": null,
-      "percent": null,
-      "total": null
+      "done": 2,
+      "percent": 100,
+      "total": 2
     },
     "reached": "done",
     "reason_codes": [],
