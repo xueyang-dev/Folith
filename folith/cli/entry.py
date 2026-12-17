@@ -374,6 +374,7 @@ class _JsonlEvents:
         self._usage: Optional[str] = None
         self._waiting: Optional[tuple[str, str]] = None
         self._warning = False
+        self._model_error = ""
 
     def _write(self, payload: Dict[str, Any]) -> None:
         event = _event_clean(payload)
@@ -438,6 +439,11 @@ class _JsonlEvents:
                         if key in usage}
                 self._write({"type": "usage", "job_id": self.job_id,
                              "usage": usage, **flat})
+        model_error = _event_text(payload.get("last_model_error"))
+        if model_error and model_error != self._model_error:
+            self._write({"type": "warning", "job_id": self.job_id,
+                         "code": "model_request_failed", "message": model_error})
+        self._model_error = model_error
         warnings = payload.get("warnings")
         if isinstance(warnings, list) and warnings and not self._warning:
             self._warning = True
@@ -514,6 +520,33 @@ def _render_scope_line(result: Dict[str, Any]) -> str:
     return f"页码范围：{page_range}" + (f"（{note}）" if note else "")
 
 
+def _delivery_block_reason(result: Dict[str, Any]) -> str:
+    delivery = result.get("delivery") or {}
+    issues = [str(item).strip() for item in delivery.get("issues") or [] if str(item).strip()]
+    codes = [str(code) for code in (
+        result.get("reason_codes") or delivery.get("reason_codes") or [])]
+    review_needed = any(
+        code in {"translation_target_validation", "entity_conflicts", "review_required"}
+        or code.startswith("review_gate_") for code in codes)
+    if issues:
+        parts = issues[:3]
+        if review_needed and not any("需要先审校" in part for part in parts):
+            parts.append("需要先审校")
+        return "；".join(parts)
+    if review_needed:
+        return "需要先审校"
+    if "translation_incomplete" in codes:
+        return "翻译尚未完成"
+    if "snapshot_current" in codes:
+        return "已有当前冻结版本"
+    if "state_unavailable" in codes:
+        return "任务状态不可读，无法判断交付条件"
+    if any(code in {"validation_blocked", "validation_review_required",
+                    "unresolved_blocking_findings"} for code in codes):
+        return "需要先处理阻塞项"
+    return "暂不满足交付条件"
+
+
 def _render_status(result: Dict[str, Any]) -> str:
     progress = result.get("progress") or {}
     percent = progress.get("percent")
@@ -522,16 +555,21 @@ def _render_status(result: Dict[str, Any]) -> str:
         f"任务：{result['job_id']}",
         f"状态：{result.get('status')}（{result.get('status_label')}）",
         f"阶段：{result.get('stage') or '-'}",
-        f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）",
+        (f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）"
+         if progress.get("total") is not None else "进度：未知"),
         f"阻塞项：{result.get('blocking_count')}",
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
     ]
+    if not result.get("can_deliver"):
+        lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
     scope_line = _render_scope_line(result)
     if scope_line:
         lines.append(scope_line)
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     return "\n".join(lines)
 
 
@@ -569,19 +607,24 @@ def _render_show(result: Dict[str, Any]) -> str:
         lines.append(scope_line)
     lines += [
         f"阶段：{result.get('stage') or '-'}",
+        f"运行连接：{result.get('active_connection') or '未记录'}",
         f"阻塞项：{result.get('blocking_count')}，可交付："
         f"{'是' if result.get('can_deliver') else '否'}",
         f"可执行操作：{', '.join(result.get('available_actions') or []) or '-'}",
         f"下一步：{result.get('next_action')}",
     ]
+    if not result.get("can_deliver"):
+        lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     blockers = result.get("blockers") or []
     if blockers:
         lines.append("阻塞项：")
         for item in blockers:
             lines.append(f"  - [{item.get('severity')}] {item.get('message')}")
+    if result.get("last_model_error"):
+        lines.append(f"最近一次模型请求失败：{result['last_model_error']}")
     settings = result.get("effective_settings") or {}
     if settings:
-        lines.append("有效配置（值 · 来源）：")
+        lines.append("有效配置（值 · 来源；连接类字段是桌面端当前默认，下次运行未指定 --connection 时才会用到）：")
         for name in sorted(settings):
             entry = settings[name] or {}
             lines.append(f"  {name} = {entry.get('value')!r} · {entry.get('source')}")
@@ -686,6 +729,15 @@ def _render_run(result: Dict[str, Any]) -> str:
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
+        segment_count = plan.get("segment_count")
+        calls = plan.get("estimated_calls")
+        tokens = plan.get("estimated_tokens")
+        segment_text = str(segment_count) if isinstance(segment_count, int) else "未知"
+        calls_text = f"约 {calls} 次" if isinstance(calls, int) else "未知"
+        tokens_text = f"约 {tokens} token" if isinstance(tokens, int) else "未知"
+        lines.append(
+            f"估算（非实际用量）：段数：{segment_text}；"
+            f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
         return "\n".join(lines)
     return _render_status(result)
 
@@ -698,7 +750,10 @@ def _render_export(result: Dict[str, Any]) -> str:
     if scope_line:
         lines.append(scope_line)
     for item in result.get("files") or []:
-        lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+        if result.get("dry_run"):
+            lines.append(f"  {item.get('name')}  （预演，未生成）")
+        else:
+            lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
     return "\n".join(lines)
 
 

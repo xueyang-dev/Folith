@@ -161,7 +161,7 @@ DELIVERY_SCHEMA = {
     "required": [
         "status_label", "delivery_status", "blocking_count", "can_deliver",
         "validation_status", "review_required", "review_gate_required",
-        "review_gate_ready", "issues", "snapshot",
+        "review_gate_ready", "issues", "reason_codes", "snapshot",
     ],
     "properties": {
         "status_label": _STR,
@@ -174,6 +174,7 @@ DELIVERY_SCHEMA = {
         "review_gate_ready": _BOOL,
         "issues": {"type": "array", "items": _STR},
         "warnings": {"type": "array", "items": _STR},
+        "reason_codes": {"type": "array", "items": _STR},
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -254,7 +255,8 @@ STATUS_RESULT_SCHEMA = {
     "required": [
         "schema_version", "command", "data_dir", "job_id", "status",
         "status_label", "stage", "progress", "active", "blocking_count",
-        "can_deliver", "next_action", "error", "usage", "runtime", "summary",
+        "can_deliver", "reason_codes", "next_action", "error", "usage",
+        "runtime", "summary", "delivery",
     ],
     "properties": {
         **_COMMON_RESULT_PROPS,
@@ -267,11 +269,14 @@ STATUS_RESULT_SCHEMA = {
         "active": _BOOL,
         "blocking_count": _INT,
         "can_deliver": _BOOL,
+        "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "error": _STR,
+        "last_model_error": _STR_NULL,
         "usage": USAGE_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
+        "delivery": DELIVERY_SCHEMA,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -285,7 +290,7 @@ SHOW_RESULT_SCHEMA = {
     "required": [
         "schema_version", "command", "data_dir", "job_id", "status",
         "status_label", "stage", "progress", "active", "blocking_count",
-        "can_deliver", "next_action", "summary", "runtime", "blockers",
+        "can_deliver", "reason_codes", "next_action", "summary", "runtime", "blockers",
         "delivery", "available_actions", "effective_settings", "usage", "error",
     ],
     "properties": {
@@ -299,6 +304,7 @@ SHOW_RESULT_SCHEMA = {
         "active": _BOOL,
         "blocking_count": _INT,
         "can_deliver": _BOOL,
+        "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "summary": JOB_SUMMARY_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
@@ -308,6 +314,8 @@ SHOW_RESULT_SCHEMA = {
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
         "error": _STR,
+        "last_model_error": _STR_NULL,
+        "active_connection": _STR_NULL,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -384,6 +392,7 @@ _PLAN_SCHEMA = {
 def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
+             "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
     for name in ("page_range", "source_total_pages", "omitted_page_ranges",
                  "partial_page_range", "page_scope"):
@@ -407,7 +416,7 @@ EXPORT_RESULT_SCHEMA = {
         "snapshot_version": _INT_NULL, "output_dir": _STR,
         "files": {"type": "array", "items": {"type": "object", "required": [
             "name", "path", "size", "sha256"],
-            "properties": {"name": _STR, "path": _STR, "size": _INT, "sha256": _STR}}},
+            "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,

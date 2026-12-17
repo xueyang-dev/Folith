@@ -179,12 +179,41 @@ def test_run_dry_run_plan_is_offline_and_writes_nothing(tmp_path):
     assert payload["plan"]["connection"] == "OpenAI · gpt-5"
     assert payload["plan"]["base_url"] == "https://relay.invalid/v1"
     assert payload["plan"]["privacy_blocked"] is False
-    assert payload["plan"]["segment_count"] is None
+    assert payload["plan"]["segment_count"] == 1
+    assert payload["plan"]["estimated_calls"] > 0
+    assert payload["plan"]["estimated_tokens"] > 0
     assert _tree_hash(data_dir) == before
     assert not (data_dir / payload["job_id"]).exists()
+    human = _run_cli(["run", str(book), "--target", "English", "--preset", "standard",
+                      "--dry-run", "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert human.returncode == 0, (human.stdout, human.stderr)
+    assert "段数：1" in human.stdout
+    assert "估算" in human.stdout
+    assert "预计调用" in human.stdout
+    assert _tree_hash(data_dir) == before
     stream = result.stdout + result.stderr
     for secret in (SYNTHETIC_KEY, URL_PASSWORD_AUTH, URL_QUERY_AUTH):
         assert secret not in stream
+
+
+def test_run_dry_run_reports_unknown_when_source_cannot_be_estimated(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider(data_dir)
+    broken = tmp_path / "损坏的.docx"
+    broken.write_bytes(b"not a real docx zip")
+    before = _tree_hash(data_dir)
+    result = _run_cli(["run", str(broken), "--target", "English", "--dry-run", "--json",
+                       "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    plan = _json(result)["plan"]
+    assert plan["segment_count"] is None
+    assert plan["estimated_calls"] is None
+    assert plan["estimated_tokens"] is None
+    assert _tree_hash(data_dir) == before
+    human = _run_cli(["run", str(broken), "--target", "English", "--dry-run",
+                      "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert human.returncode == 0, (human.stdout, human.stderr)
+    assert "未知" in human.stdout
 
 
 def test_run_requires_saved_connection_and_never_decides_network_silently(tmp_path):
@@ -408,6 +437,14 @@ def test_export_working_draft_never_freezes_or_overwrites(tmp_path):
     assert dry.returncode == 0, dry.stderr
     dry_payload = _json(dry)
     assert dry_payload["dry_run"] is True and dry_payload["files"]
+    assert all(item["size"] is None for item in dry_payload["files"])
+    assert not out.exists()
+    human_dry = _run_cli(["export", "job-export", "--working", "--dry-run",
+                          "--output", str(out), "--data-dir", str(data_dir)],
+                         data_dir=data_dir)
+    assert human_dry.returncode == 0, (human_dry.stdout, human_dry.stderr)
+    assert "0 bytes" not in human_dry.stdout
+    assert "（预演，未生成）" in human_dry.stdout
     assert not out.exists()
     first = _run_cli(["export", "job-export", "--working", "--json",
                       "--output", str(out), "--data-dir", str(data_dir)],
