@@ -12,7 +12,8 @@ from . import critical_path as _critical_path
 from . import translation_target
 from .textual import has_textual_content
 from .translation_memory import (
-    TM_CONTEXT_NEXT, TM_CONTEXT_PREV, tm_context_fields,
+    TM_CONTEXT_NEXT, TM_CONTEXT_PREV, TM_PROVENANCE_HUMAN_EDITED,
+    tm_context_fields, tm_pair_tier, tm_provenance_fields,
 )
 
 
@@ -224,7 +225,12 @@ def _state_entries(
     entries = {}
     pairs = state.get("pairs") or []
     for index, pair in enumerate(pairs):
-        if not pair.get("reviewed") or pair.get("stale_due_to_glossary"):
+        if pair.get("stale_due_to_glossary"):
+            continue
+        tier = tm_pair_tier(pair)
+        if pair.get("tm_context_conflict") and not tier:
+            continue
+        if not pair.get("reviewed") and tier != TM_PROVENANCE_HUMAN_EDITED:
             continue
         source, target = pair.get("source"), pair.get("target")
         if not _eligible(source, target):
@@ -244,6 +250,8 @@ def _state_entries(
                        if index + 1 < len(pairs) and isinstance(pairs[index + 1], dict)
                        else None)
         entry = {**entry, **tm_context_fields(previous_source, next_source)}
+        if tier:
+            entry.update(tm_provenance_fields(tier))
         entries[key] = entry
     return entries
 
@@ -288,6 +296,10 @@ def reconcile_translation_memory(
             for field in (TM_CONTEXT_PREV, TM_CONTEXT_NEXT):
                 if item.get(field):
                     entry[field] = str(item[field])
+            for field in ("provenance", "provenance_tier", "target_provenance",
+                          "reviewed", "human_edited", "human_accepted"):
+                if field in item:
+                    entry[field] = item[field]
             desired[key] = entry
             if initial_tm.get(key) != entry:
                 recovered_sources.add(key)
@@ -300,10 +312,20 @@ def reconcile_translation_memory(
 
 
 def batch_entries(pairs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [
-        {"source": str(pair.get("source") or ""),
-         "target": str(pair.get("target") or "")}
-        for pair in pairs
-        if pair.get("reviewed") and not pair.get("stale_due_to_glossary")
-        and _eligible(pair.get("source"), pair.get("target"))
-    ]
+    entries = []
+    for pair in pairs:
+        if pair.get("stale_due_to_glossary"):
+            continue
+        tier = tm_pair_tier(pair)
+        if pair.get("tm_context_conflict") and not tier:
+            continue
+        if not pair.get("reviewed") and tier != TM_PROVENANCE_HUMAN_EDITED:
+            continue
+        if not _eligible(pair.get("source"), pair.get("target")):
+            continue
+        entry = {"source": str(pair.get("source") or ""),
+                 "target": str(pair.get("target") or "")}
+        if tier:
+            entry.update(tm_provenance_fields(tier))
+        entries.append(entry)
+    return entries

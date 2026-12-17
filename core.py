@@ -114,6 +114,7 @@ from folith import rendered_qa as _rendered_qa
 from folith import project as _project
 from folith import project_style as _project_style
 from folith import translation_memory as _tm_scope
+from folith import tm_promotion as _tm_promotion
 from folith import concordance as _concordance
 from folith import retrospective as _retrospective
 from folith import finding_groups as _finding_groups
@@ -1291,6 +1292,7 @@ from folith.engine.delivery_state import (  # noqa: F401  (re-export: core keeps
     _invalidate_final_delivery_state,
     _invalidate_translation_reviews,
     _is_pdf_source,
+    invalidate_tm_for_segments,
     _mark_translation_truth_changed,
     _reconcile_final_delivery_snapshot,
     _record_delivery_validation_findings,
@@ -4106,6 +4108,8 @@ TM_CONTEXT_PREV = _tm_scope.TM_CONTEXT_PREV
 ConcordanceItem = _concordance.ConcordanceItem
 search_concordance = _concordance.search_concordance
 TM_CONTEXT_NEXT = _tm_scope.TM_CONTEXT_NEXT
+_promote_human_reviewed_segment = _tm_promotion.promote_human_reviewed_segment
+_write_tm_promotions = _tm_promotion.write_tm_promotions
 
 
 # 归一化只做**可证明等价**的处理：同一段文字在不同来源下的排版差异。
@@ -4210,7 +4214,10 @@ def load_tm(project_id=None):
         except Exception:
             return _TranslationMemory()
         return _TranslationMemory({k: v for k, v in raw.items()
-                if isinstance(v, dict) and (v.get("reviewed") or v.get("withdrawn_reason"))
+                if isinstance(v, dict)
+                and (v.get("reviewed") or v.get("withdrawn_reason")
+                     or _tm_scope.tm_provenance_tier(v)
+                     == _tm_scope.TM_PROVENANCE_GENERATED)
                 and _tm_eligible(tm_unscope_key(k)[1], v.get("target"))})
     return _TranslationMemory()
 
@@ -6766,6 +6773,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             # 1) 翻译记忆精确命中直接复用；但命中若破坏锁定术语则视为未命中
             batch_pairs = [None] * len(batch)
             to_translate = []  # (index, clean_source)
+            tm_conflict_references = {}
             blocked_local_indexes = set()
             _paras_all = paras
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
@@ -6814,13 +6822,18 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                if pair.get("line_break_review_required") else "tm_used_count")
                         state[key] = int(state.get(key) or 0) + 1
                 elif hit and tm_match == "context_conflict":
-                    # 原文相同、语境不同：把记忆译文当作**建议**预填，绝不
-                    # 以"已审校"复用。reviewed=False + 明确原因，让它进入
-                    # 人工确认路径（审查队列里的待审校项）。
-                    batch_pairs[i] = _line_break.tm_context_pair(
-                        clean_src, hit["target"], preserve_lines=preserve_lines)
+                    # #677：原文相同、语境不同时不把旧译预填后跳过模型；
+                    # 放进 to_translate，把旧译作为显式参考让模型按当前语境
+                    # 改写（仍保留冲突标记，不能当作已审校复用）。
                     with commit_lock:
                         state["tm_conflict_count"] = state.get("tm_conflict_count", 0) + 1
+                    to_translate.append((i, clean_src))
+                    if _locked_guard.allows_tm_hit(
+                            clean_src, hit["target"], source_index, section_profile):
+                        tm_conflict_references[i] = {
+                            "source": clean_src,
+                            "target": str(hit.get("target") or ""),
+                        }
                 elif not has_textual_content(clean_src):
                     batch_pairs[i] = {"source": clean_src, "target": clean_src,
                                       "initial_target": clean_src,
@@ -6912,6 +6925,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         # 按自然段组批：告诉模型哪些句子同属一段（渲染时分段显示）。
                         context_packet["current_paragraphs"] = [
                             segment_paragraph[offset + i] for i, _ in to_translate]
+            if tm_conflict_references:
+                context_packet["tm_conflict_reference_context"] = [
+                    {"segment_index": offset + i, **reference}
+                    for i, reference in tm_conflict_references.items()]
             # #656: render this packet exactly once.  The prompt is built here and
             # both the provider request and the commit-path audit record consume
             # this result, instead of the commit path re-rendering the same
@@ -6994,6 +7011,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 for (i, src), tgt in zip(to_translate, targets):
                     batch_pairs[i] = _line_break.generated_pair(
                         src, clean_xml_chars(tgt), preserve_lines=preserve_lines)
+                    if i in tm_conflict_references:
+                        batch_pairs[i].update(
+                            tm_context_conflict=True, tm_match="context_conflict",
+                            tm_review_reason="same_source_different_context")
 
             batch_sources = [p["source"] for p in batch_pairs]
             batch_targets = [p["target"] for p in batch_pairs]
@@ -7945,8 +7966,11 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         p["accepted_target"] = p["target"]
                         p["target_provenance"] = "tm_approved" if p.get("from_tm") else "reviewed"
                         if use_tm:
-                            _key = tm_put(tm, p["source"], p["target"], _tm_lang,
-                                          **tm_context_fields(prev_src, next_src))
+                            _key = tm_put(
+                                tm, p["source"], p["target"], _tm_lang,
+                                **{**tm_context_fields(prev_src, next_src),
+                                   **_tm_promotion.tm_provenance_fields(
+                                       _tm_promotion.TM_PROVENANCE_REVIEWED_CLEAN)})
                             if _key:
                                 _norm = tm_normalize(p["source"])
                                 if _norm and _norm not in tm_norm_index:
@@ -8010,27 +8034,14 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             "batch": bi, "offset": offset, "phase": "state_commit_done",
             "pairs_count": len(pairs),
         })
-        tm_entries = _checkpoint.batch_entries([
-            pair for pair in batch_pairs
-            if not pair.get("from_tm")
-            and pair.get("review_status") == "reviewed_clean"
-        ]) if enable_review and use_tm and review_succeeded else []
+        tm_entries = _tm_promotion.batch_promotion_entries(
+            batch_pairs, offset=offset, paras=paras,
+            enable_review=enable_review, use_tm=use_tm,
+            review_succeeded=review_succeeded, review_failed=review_failed,
+            review_skipped=review_skipped,
+            blocked_local_indexes=blocked_local_indexes, findings=findings)
         if tm_entries:
-            # #107：pending 事件里也带上下文指纹，恢复时不会把"有上下文的
-            # 记忆"降级成"语境未知"。按 (source, target) 找回该段的邻居。
-            _ctx_by_pair = {}
-            for _index, _pair in enumerate(batch_pairs):
-                _ctx_by_pair[(str(_pair.get("source") or ""),
-                              str(_pair.get("target") or ""))] = tm_context_fields(
-                    paras[offset + _index - 1].replace('\n', ' ')
-                    if offset + _index > 0 else None,
-                    paras[offset + _index + 1].replace('\n', ' ')
-                    if offset + _index + 1 < len(paras) else None)
-            for _entry in tm_entries:
-                _entry.update(_ctx_by_pair.get(
-                    (str(_entry.get("source") or ""),
-                     str(_entry.get("target") or "")), {}))
-        if tm_entries:
+            _tm_promotion.apply_entries_to_tm(tm, tm_entries, _tm_lang)
             # Accumulate onto the snapshot window instead of rewriting the whole
             # project TM once per batch.  Recovery does not depend on this
             # write: `checkpoint.reconcile_translation_memory` rebuilds the
@@ -11048,11 +11059,14 @@ def save_translation_edit(job_id, index, target, actor="user"):
 
     _mark_translation_truth_changed(
         job_id, state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
-        actor=actor, action="translation_edit")
+        actor=actor, action="translation_edit", defer_tm=True)
     _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
     save_job_state(job_id, state)
+    invalidate_tm_for_segments(
+        state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建")
+    _tm_promotion.promote_human_edit(state, job_id, index, actor=actor)
     return state
 
 
@@ -12266,71 +12280,6 @@ def _translation_review_finding(state, finding_id):
                 candidates[-1] if candidates else None)
 
 
-def _promote_human_reviewed_segment(state, segment_id, actor):
-    """Promote one currently clean human-confirmed pair in ``state``.
-
-    Returns the TM entry to write, or None. The caller writes it with
-    ``_write_tm_promotions`` only after the job state has been saved, so a
-    failed save never leaves the TM ahead of the task.
-    """
-    from folith import delivery as _delivery
-    pairs = state.get("pairs") or []
-    if not isinstance(segment_id, int) or not 0 <= segment_id < len(pairs):
-        return None
-    if any(_delivery._segment_index(item) == segment_id
-           for item in _delivery.unresolved_findings(state)):
-        return None
-    pair = pairs[segment_id]
-    deterministic = check_translation_batch(
-        [str(pair.get("source") or "")], [str(pair.get("target") or "")],
-        state.get("glossary") or [], state.get("target_lang") or "简体中文",
-        document_profile=state.get("document_profile"),
-        source_links=_link_integrity.source_links_from_state(state) or None)
-    if any(item.get("severity") in {"blocking", "actionable"}
-           for item in deterministic):
-        return None
-    pair["reviewed"] = True
-    pair["review_status"] = "reviewed_human"
-    pair["accepted_target"] = pair.get("target") or ""
-    pair["target_provenance"] = "human_accepted"
-    pair["human_accepted"] = True
-    pair["accepted_by_human"] = actor
-    if state.get("use_tm", True) and _tm_eligible(pair.get("source"), pair.get("target")):
-        # #107: the deferred promotion carries the neighbour context so the TM
-        # keeps it through the save-then-write path (main's #109 ordering).
-        _prev = (pairs[segment_id - 1].get("source")
-                 if segment_id > 0 and isinstance(pairs[segment_id - 1], dict) else None)
-        _next = (pairs[segment_id + 1].get("source")
-                 if segment_id + 1 < len(pairs)
-                 and isinstance(pairs[segment_id + 1], dict) else None)
-        _ctx = tm_context_fields(_prev, _next)
-        return (tm_project_id(state), str(pair.get("source") or ""),
-                str(pair.get("target") or ""), state_target_lang(state),
-                str(_ctx.get(TM_CONTEXT_PREV) or ""),
-                str(_ctx.get(TM_CONTEXT_NEXT) or ""))
-    return None
-
-
-def _write_tm_promotions(promotions):
-    """状态保存成功后再写翻译记忆；TM 是派生缓存，可由 reconcile 重建。
-
-    Each promotion is ``(project_id, source, target, target_lang,
-    ctx_prev, ctx_next)``; the context fields stay empty for legacy callers.
-    """
-    for promotion in promotions:
-        project_id, source, target, target_lang = promotion[:4]
-        ctx_prev = promotion[4] if len(promotion) > 4 else ""
-        ctx_next = promotion[5] if len(promotion) > 5 else ""
-        tm = load_tm(project_id)
-        fields = {}
-        if ctx_prev:
-            fields[TM_CONTEXT_PREV] = ctx_prev
-        if ctx_next:
-            fields[TM_CONTEXT_NEXT] = ctx_next
-        tm_put(tm, source, target, target_lang, **fields)
-        save_tm(tm, project_id)
-
-
 @_serialized_job_mutation
 def decide_translation_review_finding(
     job_id, finding_id, decision, actor, *, actor_type, note="",
@@ -12349,7 +12298,8 @@ def decide_translation_review_finding(
     segment_id = updated.get("segment_id")
     promotions = []
     if decision in {"accept_resolution", "dismiss"}:
-        promotion = _promote_human_reviewed_segment(state, segment_id, actor)
+        promotion = _tm_promotion.promote_human_reviewed_segment(
+            state, segment_id, actor)
         if promotion:
             promotions.append(promotion)
     _recount_reviewed_segments(state)
@@ -12360,7 +12310,7 @@ def decide_translation_review_finding(
     state["has_blocking"] = bool(_delivery.unresolved_blocking(state))
     state["delivery_status"] = _delivery.compute_delivery_status(state)
     save_job_state(job_id, state)
-    _write_tm_promotions(promotions)
+    _tm_promotion.write_tm_promotions(promotions)
     return state, updated, record
 
 
@@ -12698,7 +12648,8 @@ def review_translation_segments(
                 pair["review_status"] = "reviewed_clean"
                 pair["accepted_target"] = target
                 pair["target_provenance"] = "reviewed"
-                if state.get("use_tm", True) and _tm_eligible(source, target):
+                if state.get("use_tm", True) and _tm_eligible(source, target) \
+                        and not pair.get("tm_context_conflict"):
                     _prev = (pairs[segment_id - 1].get("source")
                              if segment_id > 0 and isinstance(pairs[segment_id - 1], dict)
                              else None)
@@ -12706,7 +12657,9 @@ def review_translation_segments(
                              if segment_id + 1 < len(pairs)
                              and isinstance(pairs[segment_id + 1], dict) else None)
                     if tm_put(tm, source, target, state_target_lang(state),
-                              **tm_context_fields(_prev, _next)):
+                              **{**tm_context_fields(_prev, _next),
+                                 **_tm_promotion.tm_provenance_fields(
+                                     _tm_promotion.TM_PROVENANCE_REVIEWED_CLEAN)}):
                         tm_changed = True
             else:
                 pair["reviewed"] = False
@@ -12933,7 +12886,7 @@ def mark_findings_resolved(job_id, finding_ids, action, note="", actor="user"):
                     state, finding["finding_id"], mapped[action], actor,
                     actor_type="human", note=note)
             if mapped[action] in {"accept_resolution", "dismiss"}:
-                promotion = _promote_human_reviewed_segment(
+                promotion = _tm_promotion.promote_human_reviewed_segment(
                     state, updated.get("segment_id"), actor)
                 if promotion:
                     promotions.append(promotion)
@@ -12950,7 +12903,7 @@ def mark_findings_resolved(job_id, finding_ids, action, note="", actor="user"):
     _recount_reviewed_segments(state)
     _delivery.refresh_review_state(state)
     save_job_state(job_id, state)
-    _write_tm_promotions(promotions)
+    _tm_promotion.write_tm_promotions(promotions)
     return state
 
 
@@ -13851,7 +13804,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 必须在 state/pipeline_config 定型之前完成，否则 state["style_rules"] 与
     # 运行时实际使用的风格会不一致（存储值与实际值分叉）。
     # 只对尚未开始工作的任务注入：进行中的任务不能因为项目记忆变化而改术语。
-    project_entries: list = []
+    project_entries: list = []; project_style = ""
     if not state.get("glossary") and not str(state.get("glossary_frozen") or ""):
         project_entries, project_style, project_meta = _project_memory_injection(
             state, target_lang=target_lang)
@@ -13861,10 +13814,6 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             added = [e for e in project_entries
                      if str(e.get("source") or "").casefold() not in known]
             user_glossary = list(user_glossary or []) + added
-            if project_style:
-                style_rules = "；".join(
-                    part for part in (project_style, str(style_rules or "").strip())
-                    if part)
             state["project_memory"] = {
                 **project_meta,
                 "injected_entry_ids": [e["id"] for e in added],
@@ -13872,9 +13821,18 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             }
 
     # 文学作品沿用了产品默认（学术）风格时，恢复运行沿用此前的自动切换。
-    from folith import privacy_mode as _privacy_mode
+    from folith import privacy_mode as _privacy_mode, style_profile as _style_profile
+    task_started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done"))
+    def resolve_style(base_rules, **kwargs):
+        if not project_style: return _resolve_auto_literary_style(state, base_rules, started=task_started, **kwargs)
+        probe = _resolve_auto_literary_style(dict(state), base_rules, started=task_started)
+        if _style_profile.LITERARY_ZH_BLOCK in probe:
+            return _style_profile.merge_user_style_rules(_resolve_auto_literary_style(
+                state, base_rules, started=task_started, **kwargs), project_style)
+        return _resolve_auto_literary_style(state, _style_profile.merge_user_style_rules(
+            base_rules, project_style), started=task_started, **kwargs)
     _privacy_mode.on_pipeline_start(job_id, state)
-    style_rules = _resolve_auto_literary_style(state, style_rules)
+    base_style_rules = style_rules; style_rules = resolve_style(base_style_rules)
     previous_target_lang = str(state.get("target_lang") or "")
     previous_style_rules = str(state.get("style_rules") or "")
     review_required = bool(state.get("translation_core_review_required")) \
@@ -14519,8 +14477,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 画像确认是文学作品、而风格仍是产品默认的学术规则时，在翻译开始前换成
     # 「文学表达」：默认规则要求专名保留原文、保持学术书面语，用在小说上会
     # 让品牌名/线索词留英文、反复括注原文。
-    resolved_style_rules = _resolve_auto_literary_style(
-        state, style_rules, warnings=warnings, on_caption=on_caption)
+    resolved_style_rules = resolve_style(base_style_rules, warnings=warnings, on_caption=on_caption)
     if resolved_style_rules != style_rules:
         style_rules = resolved_style_rules
         state["style_rules"] = style_rules
@@ -14762,8 +14719,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 _SCAN_STREAMS = contextvars.ContextVar("folith_scan_streams", default=None)
 
 
-def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
-                                 on_caption=None):
+def _resolve_auto_literary_style(state, style_rules, *, warnings=None, on_caption=None, started=None):
     """Style rules to use, adapting an untouched default to the detected genre.
 
     The switch is recorded in the task state so a resume (whose caller passes
@@ -14771,11 +14727,8 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
     segment has a translation: a book must not change style half way through.
     """
     from folith import style_profile as _style_profile
-    from folith.application.settings import (
-        DEFAULT_STYLE_RULES as _default_rules,
-        LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules,
-    )
-
+    from folith.application.settings import (DEFAULT_STYLE_RULES as _default_rules,
+        LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules)
     current = str(style_rules or "")
     record = state.get(_style_profile.AUTO_STYLE_STATE_KEY)
     if isinstance(record, dict) and record.get("to") and record.get("from") == current:
@@ -14784,10 +14737,11 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
            for pair in state.get("pairs") or [] if isinstance(pair, dict)):
         return style_rules
     profile = state.get("document_profile")
-    switched = _style_profile.genre_rules_replacing_default(
-        current, _default_rules, profile, legacy_defaults=(_legacy_rules,))
+    started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")) if started is None else started
+    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
+    switched = _style_profile.genre_rules_replacing_default(current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
-        return style_rules
+        return style_rules if started else _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)
     profile_id, new_rules = switched
     profile_name = (_style_profile.STYLE_PROFILES.get(profile_id) or {}).get("name") or profile_id
     genre = str((profile or {}).get("genre") or (profile or {}).get("domain") or "")
@@ -14795,8 +14749,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
         "from": current, "to": new_rules, "profile": profile_id, "genre": genre,
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    message = (f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为"
-               f"「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。")
+    message = f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。"
     if warnings is not None and message not in warnings:
         warnings.append(message)
     if on_caption:

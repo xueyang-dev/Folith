@@ -1343,6 +1343,7 @@ PROMPT_COST_CATEGORIES = {
     "【当前语义单元摘要】": "document_context",
     "【当前单元翻译提示】": "document_context",
     "【模糊翻译记忆参考（仅参考，不可照抄；按当前原文调整）】": "tm_context",
+    "【翻译记忆旧译参考（原文相同语境不同，仅参考，不可照抄；请按当前上下文改写）】": "tm_context",
     "【当前单元叙事线索】": "document_context",
     "【文体与翻译规则】": "style",
     "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
@@ -1531,6 +1532,14 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
     # these keys are absent (every `fixed` packet) the rendered output is
     # byte-identical to the pre-dynamic renderer.
     dynamic_sections = []
+    tm_conflict_items = packet.get("tm_conflict_reference_context") or []
+    if tm_conflict_items:
+        dynamic_sections.append((
+            "【翻译记忆旧译参考（原文相同语境不同，仅参考，不可照抄；请按当前上下文改写）】",
+            "\n".join(
+                f"- 段 {item.get('segment_index', '?')} 原文：{item.get('source', '')}"
+                f"\n  参考译文（旧语境，仅供改写）：{item.get('target', '')}"
+                for item in tm_conflict_items if isinstance(item, dict))))
     tm_reference_items = packet.get("tm_reference_context") or []
     if tm_reference_items:
         dynamic_sections.append((

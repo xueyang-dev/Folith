@@ -1029,6 +1029,14 @@ class TaskSetupPanel(QWidget):
         sample_row.addWidget(self.style_sample, 1)
         inner.addWidget(self.style_sample_row)
 
+        # 文学风格英译中规则说明（仅文学 + 英文源 + 简体中文时显示）。
+        self.style_rules_note = QLabel("")
+        self.style_rules_note.setObjectName("hint")
+        self.style_rules_note.setWordWrap(True)
+        self.style_rules_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.style_rules_note.setVisible(False)
+        inner.addWidget(self.style_rules_note)
+
         # ---- 补充约束（可选；占位文字就是说明） -----------------------------------
         self.style_custom = QLineEdit()
         self.style_custom.setPlaceholderText(
@@ -1077,6 +1085,26 @@ class TaskSetupPanel(QWidget):
             if hasattr(self, "target_box") else ""
         self.style_cards.set_sample_language(lang)
         self._sync_style_sample()
+        self._sync_style_rules_note()
+
+    def _sync_style_rules_note(self) -> None:
+        from folith import style_profile as _style_profile
+
+        if not hasattr(self, "style_rules_note"):
+            return
+        active = (hasattr(self, "target_box") and hasattr(self, "source_box")
+                  and str(self.style_box.currentData() or "") == "literary"
+                  and _style_profile.literary_zh_rules_active(
+                      self.target_box.currentText().strip(),
+                      str(self.source_box.currentData() or "")))
+        if not active:
+            self.style_rules_note.clear()
+            self.style_rules_note.setVisible(False)
+            return
+        heading = i18n.tr_dynamic(_style_profile.LITERARY_ZH_HEADING)
+        rules = "\n".join(i18n.tr_dynamic(rule) for rule in _style_profile.LITERARY_ZH_RULES)
+        self.style_rules_note.setText(f"{heading}\n{rules}")
+        self.style_rules_note.setVisible(True)
 
     def _sync_style_sample(self) -> None:
         """示例只跟着选中的风格走；沿用设置或目标语言没有示例时整行收起。"""
@@ -1093,6 +1121,7 @@ class TaskSetupPanel(QWidget):
             self.style_cards.set_selected(str(self.style_box.currentData() or ""))
             self.style_inherit_button.setChecked(not chosen)
             self._sync_style_sample()
+            self._sync_style_rules_note()
         # 没有手动选风格时，风格来自智能画像的分析建议（摘要说出这一点，而不是"沿用设置"）。
         self.style_section.set_summary(
             self.style_box.currentText() if chosen else i18n.tr('智能画像分析建议'))
@@ -1104,7 +1133,9 @@ class TaskSetupPanel(QWidget):
             return None
         return {"selected": base, "source": "user_override",
                 "adjustments": {key: slider.value() for key, slider in self.style_sliders.items()},
-                "custom_rules": self.style_custom.text().strip()}
+                "custom_rules": self.style_custom.text().strip(),
+                "target_lang": self.target_box.currentText().strip(),
+                "source_lang": str(self.source_box.currentData() or "")}
 
     # -- 原文语言 ------------------------------------------------------------
     def _source_picked_by_user(self) -> None:
@@ -1114,6 +1145,8 @@ class TaskSetupPanel(QWidget):
 
     def _source_changed(self) -> None:
         value = str(self.source_box.currentData() or "")
+        if hasattr(self, "style_rules_note"):
+            self._sync_style_rules_note()
         # 左栏的元信息跟着说"原文：…"（自动识别时不说）。
         if hasattr(self, "overview"):
             self.overview.set_document(self.overview._job_id, self.overview._filename,
@@ -1574,6 +1607,7 @@ class TaskSetupPanel(QWidget):
             self._sync_strategy_note()
             self._sync_batch_hint()
             self._sync_research_visibility()
+            self._sync_style_rules_note()
         finally:
             self._loading = False
 
