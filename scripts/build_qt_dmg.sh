@@ -33,8 +33,44 @@ TARGET="$DIST/$NAME"
 VOLUME="Folith ${VERSION}"
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/folith-qt-dmg-XXXXXX")"
-cleanup() { rm -rf "$STAGE"; }
+ERR_LOG=""
+cleanup() {
+  rm -rf "$STAGE"
+  if [[ -n "$ERR_LOG" ]]; then rm -f "$ERR_LOG"; fi
+}
 trap cleanup EXIT
+
+create_dmg() {
+  local target="$1" attempt rc err
+  ERR_LOG="$(mktemp "${TMPDIR:-/tmp}/folith-qt-hdiutil-XXXXXX")"
+  for attempt in 1 2 3; do
+    rm -f "$target"
+    : > "$ERR_LOG"
+    if hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDZO \
+        -fs HFS+ "$target" >"$ERR_LOG" 2>&1; then
+      rm -f "$ERR_LOG"
+      ERR_LOG=""
+      return 0
+    else
+      rc=$?
+      err="$(cat "$ERR_LOG")"
+    fi
+    if [[ -n "$err" ]]; then printf '%s\n' "$err" >&2; fi
+    if [[ "$err" != *"Resource busy"* ]]; then
+      echo "[error] hdiutil create failed (attempt $attempt/3, non-retryable error); aborting" >&2
+      rm -f "$target" "$ERR_LOG"
+      ERR_LOG=""
+      return "$rc"
+    fi
+    echo "[warn] hdiutil create: Resource busy (attempt $attempt/3)" >&2
+    rm -f "$target"
+    if [[ "$attempt" -lt 3 ]]; then sleep 3; fi
+  done
+  echo "[error] hdiutil create failed after 3 attempts: Resource busy" >&2
+  rm -f "$ERR_LOG"
+  ERR_LOG=""
+  return 1
+}
 
 echo "[1/5] staging $APP"
 ditto "$APP" "$STAGE/Folith.app"
@@ -59,9 +95,7 @@ Folith 桌面端（Qt）— 受邀 Private Beta 候选
 TXT
 
 echo "[2/5] creating $NAME"
-rm -f "$TARGET"
-hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDZO \
-  -fs HFS+ "$TARGET" >/dev/null
+create_dmg "$TARGET"
 
 echo "[3/5] verifying image"
 if [[ "$SKIP_VERIFY" -eq 0 ]]; then
