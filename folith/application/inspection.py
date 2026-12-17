@@ -358,11 +358,65 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
         issues.extend(delivery_module.blocking_finding_messages(validation))
     except Exception:  # noqa: BLE001
         pass
+    if review_needed.get("required"):
+        conflicts = int(review_needed.get("entity_conflict_count") or 0)
+        if conflicts:
+            issues.append(f"实体冲突 {conflicts} 组未解决，需人工确认译名")
+        else:
+            issues.append("交付校验要求人工复核，请先处理标记的问题")
     if review.get("required") and not review.get("ready"):
         if review.get("blocking_finding_ids"):
             issues.append(f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
         else:
             issues.append("审校尚未完成")
+    reason_codes: List[str] = []
+
+    def add_reason(value: Any) -> None:
+        code = str(value or "").strip()
+        if code and code not in reason_codes:
+            reason_codes.append(code)
+
+    if not can_deliver:
+        if not state_dict.get("p2_done"):
+            add_reason("translation_incomplete")
+        for item in validation.get("issues") or []:
+            if isinstance(item, Mapping):
+                add_reason(item.get("code") or item.get("invariant_code"))
+        for finding in validation.get("blocking_findings") or []:
+            if isinstance(finding, Mapping):
+                add_reason(finding.get("invariant_code") or finding.get("code"))
+        if validation.get("blocking"):
+            add_reason("validation_blocked")
+        if str(validation.get("status") or "") == "review_required":
+            add_reason("validation_review_required")
+        if legacy_blocking:
+            add_reason("unresolved_blocking_findings")
+        if review_needed.get("required"):
+            for code in review_needed.get("reasons") or []:
+                add_reason(code)
+            add_reason("review_required")
+        if review.get("required") and not review.get("ready"):
+            status = str(review.get("status") or "")
+            add_reason({"missing": "review_gate_missing",
+                        "stale": "review_gate_stale",
+                        "failed": "review_gate_failed"}.get(status, "review_gate_not_ready"))
+            add_reason("review_required")
+        if snapshot.get("current"):
+            add_reason("snapshot_current")
+        if not reason_codes:
+            add_reason("delivery_not_ready")
+    status_label = str(core.task_status_label(state_dict, job_id) or "")
+    if can_deliver:
+        if status_label in {"待审校", "暂不满足交付条件"}:
+            status_label = "可以冻结交付"
+    elif status_label == "可以冻结交付":
+        if validation.get("blocking"):
+            status_label = "暂不满足交付条件"
+        elif review_needed.get("required") or (
+                review.get("required") and not review.get("ready")):
+            status_label = "待审校"
+        else:
+            status_label = "暂不满足交付条件"
     blockers: List[Dict[str, Any]] = []
     for index, finding in enumerate(legacy_blocking):
         if not isinstance(finding, Mapping):
@@ -387,7 +441,7 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
     latest = snapshot.get("latest") if isinstance(snapshot, Mapping) else None
     latest = latest if isinstance(latest, Mapping) else {}
     delivery = {
-        "status_label": "",
+        "status_label": status_label,
         "delivery_status": str(state_dict.get("delivery_status") or "draft"),
         "blocking_count": blocking_count,
         "can_deliver": bool(can_deliver),
@@ -396,6 +450,7 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
         "review_gate_required": bool(review.get("required")),
         "review_gate_ready": bool(review.get("ready")),
         "issues": issues,
+        "reason_codes": reason_codes,
         "snapshot": {
             "latest_version": latest.get("snapshot_version"),
             "current": bool(snapshot.get("current")),
@@ -540,6 +595,26 @@ def _degraded_runtime_payload() -> Dict[str, Any]:
     }
 
 
+def _degraded_delivery(summary: Any) -> Dict[str, Any]:
+    label = str(summary.status_label or "")
+    if label == "可以冻结交付":
+        label = "暂不满足交付条件"
+    return {
+        "status_label": label,
+        "delivery_status": "draft",
+        "blocking_count": 0,
+        "can_deliver": False,
+        "validation_status": "",
+        "review_required": False,
+        "review_gate_required": False,
+        "review_gate_ready": False,
+        "issues": [],
+        "reason_codes": ["state_unavailable"],
+        "snapshot": {"latest_version": None, "current": False,
+                     "diverged": False, "integrity": False},
+    }
+
+
 def _secrets_for(state: Mapping[str, Any], profile: Mapping[str, Any]) -> set[str]:
     return _collect_secret_values(profile, _raw_provider_config(), state or {})
 
@@ -581,10 +656,12 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "error": summary.error,
             "usage": _usage_payload({}),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "summary": _summary_payload(summary),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
@@ -600,10 +677,12 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
+        "reason_codes": list(delivery["delivery"].get("reason_codes") or []),
         "next_action": _next_action(job_id, runtime.status, delivery["delivery"]),
         "error": runtime.error or summary.error,
         "usage": _usage_payload(state.get("llm_usage")),
         "runtime": _runtime_payload(runtime),
+        "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
     }
     return _scrub(payload, _secrets_for(state, _provider_profile()))
@@ -627,23 +706,12 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "summary": _summary_payload(summary),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "blockers": [],
-            "delivery": {
-                "status_label": summary.status_label,
-                "delivery_status": "draft",
-                "blocking_count": 0,
-                "can_deliver": False,
-                "validation_status": "",
-                "review_required": False,
-                "review_gate_required": False,
-                "review_gate_ready": False,
-                "issues": [],
-                "snapshot": {"latest_version": None, "current": False,
-                             "diverged": False, "integrity": False},
-            },
             "available_actions": list(summary.available_actions),
             "effective_settings": _effective_settings({}),
             "usage": _usage_payload({}),
@@ -653,7 +721,6 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     runtime = get_job_runtime(job_id, state)
     delivery = _delivery_facts(job_id, state)
     delivery_payload = dict(delivery["delivery"])
-    delivery_payload["status_label"] = summary.status_label
     payload = {
         "job_id": job_id,
         "status": runtime.status,
@@ -663,6 +730,7 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
+        "reason_codes": list(delivery_payload.get("reason_codes") or []),
         "next_action": _next_action(job_id, runtime.status, delivery_payload),
         "summary": _summary_payload(summary),
         "runtime": _runtime_payload(runtime),
