@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional
 
 from .workbench_view import review_workbench_view
+from .application.next_step import next_step
 
 
 VOCABULARY = {
@@ -166,6 +167,7 @@ def project_workspace_state(
     state = state or {}
     review = review_workbench_view(state)
     readiness = review["readiness"]
+    step = next_step(state, review=review)
     report_stale = bool(report_stale or
                         (state.get("dependency_impact") or {}).get("status") == "stale")
     pairs = state.get("pairs") or []
@@ -212,6 +214,9 @@ def project_workspace_state(
     elif review_required and not readiness.get("ready"):
         stage, stage_label = "review", readiness.get("label") or "需要审校"
         next_action = recovery_action("rereview" if readiness.get("status") in {"stale", "failed"} else "review")
+    elif step["target"] == "review":
+        stage, stage_label = "review", "需要处理问题"
+        next_action = recovery_action("review")
     elif report_stale:
         stage, stage_label, next_action = "report", "报告需要更新", recovery_action("report")
     elif not review_required:
@@ -226,6 +231,7 @@ def project_workspace_state(
         "stage": stage,
         "stage_label": stage_label,
         "next_action": next_action,
+        "next_step": step,
         "total_segments": total,
         "translated_segments": translated,
         "review_required": review_required,

@@ -4605,7 +4605,8 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
     state = state if state is not None else load_state(job_id)
     validation = core.validate_delivery_translation_state(state)
     state, validation = _reconcile_delivery_gate_for_preview(job_id, state, validation)
-    snapshot = core.delivery_snapshot_status(job_id, state)
+    from folith.application.delivery_precheck import delivery_precheck, issue_messages
+    precheck = delivery_precheck(job_id, state, validation=validation)
     configured = core.normalize_delivery_config(
         state.get("delivery_config"),
         enable_report=state.get("report_enabled", False),
@@ -4614,100 +4615,21 @@ def delivery_preview(job_id: str, config: EngineConfig | None = None, *,
         configured,
         include_original_docx=core.original_format_docx_applicable(
             state.get("filename", "")))
-    # 交付门禁**还要求审校就绪**（`folith.delivery` 里用的是同一个函数）。
-    # 以前这里只问"有没有阻断项"，于是出现"预览说可以交付、真点下去被门禁拒绝"
-    # 的不一致：按钮亮着，用户点了才被告知未就绪。
-    review = translation_evidence.translation_review_readiness(state)
-    review_issues: list[str] = []
-    if review.get("required") and not review.get("ready"):
-        detail = []
-        for key, label in (("missing_segment_ids", "未审校"),
-                           ("stale_segment_ids", "需重新审校"),
-                           ("failed_segment_ids", "审校失败")):
-            count = len(review.get(key) or [])
-            if count:
-                detail.append(f"{label} {count} 段")
-        if review.get("blocking_finding_ids"):
-            detail.append(f"阻断项 {len(review['blocking_finding_ids'])} 个")
-        # 不把核心的状态枚举（failed / missing …）原样写给用户：具体缺什么已经在
-        # `detail` 里（审校失败 N 段 / 需重新审校 N 段 …）。
-        review_issues.append(
-            "审校未完成" + (f"（{'、'.join(detail)}）" if detail else ""))
-    # 接受剩余风险后交付：只剩"必须处理的发现项还没有人工决定"这一种阻断时才可用
-    # （与 Streamlit 交付页、核心 approve_delivery(accept_blocking=True) 同一判据）。
-    # 译文完整性、报告这类硬门禁不能用"接受风险"跳过。
-
     from folith import delivery as _delivery
-    from folith import workbench_view as _workbench_view
     from . import i18n
-    # #798: `review_required` can be non-blocking (unresolved entity conflicts).
-    # It still must be stated in the delivery summary and prevent freezing.
-    review_needed = _delivery.delivery_review_required(state, validation)
-    conflict_count = int(review_needed.get("entity_conflict_count") or 0)
-    risk = _workbench_view._risk_acceptance(state, review)
-    # 两种阻断都算：审校收据里的必须处理项，以及旧式（无收据）的 blocking 发现项。
-    legacy_blocking = _delivery.unresolved_blocking(state)
-    blocking_count = max(len(review.get("blocking_finding_ids") or []),
-                         len(legacy_blocking))
-    review_ok = (not review.get("required") or bool(review.get("ready"))
-                 or bool(risk.get("available")))
-    can_accept_risk = (bool(state.get("p2_done")) and not validation.get("blocking")
-                       and not snapshot.get("current") and blocking_count > 0
-                       and review_ok and not review_needed["required"])
-    if legacy_blocking:
-        count = len(legacy_blocking)
-        review_issues.append(i18n.tr_n("必须处理的问题 {v0} 个", count, v0=count))
-    if review_needed["required"]:
-        if conflict_count:
-            review_issues.append(i18n.tr_n(
-                "实体冲突 {v0} 组未解决，需人工确认译名", conflict_count,
-                v0=conflict_count))
-        else:
-            review_issues.append(
-                i18n.tr("交付校验要求人工复核，请先处理标记的问题"))
-    # 交付页正文、顶部和按钮必须是同一判据（issue 2）：门禁阻断时绝不承诺
-    # "可以冻结交付"。这里只覆盖会自相矛盾的那个标签；"待审校"等已经如实的
-    # 标签保持原样。首页用 core.task_status_label 的同一判据（见 delivery_state）。
-    status_label = core.task_status_label(state, job_id)
-    if validation.get("blocking") and status_label == "可以冻结交付":
-        status_label = "暂不满足交付条件"
-    elif review_needed["required"] and status_label == "可以冻结交付":
-        # The label must say why the primary action is unavailable (#798).
-        status_label = "待审校"
     preview = {
-        "can_accept_risk": can_accept_risk,
-        "blocking_count": blocking_count,
-        "status_label": status_label,
-        "delivery_status": ("review_required"
-                            if review_needed["required"]
-                            and (state.get("delivery_status") or "") in ("approved", "final")
-                            else (state.get("delivery_status") or "draft")),
-        "delivery_review": review_needed,
+        "can_accept_risk": precheck["can_accept_risk"],
+        "blocking_count": precheck["blocking_count"],
+        "status_label": precheck["status_label"],
+        "delivery_status": precheck["delivery_status"],
+        "delivery_review": precheck["review_needed"],
         "validation": validation,
-        "blocking": bool(validation.get("blocking")),
-        # ``validation["issues"]`` are engine dicts (code/message/severity); the
-        # page renders this list as text, so hand it the human-readable message.
-        # Leaving the dicts in made a document-level problem (pair count, missing
-        # source pages) render as a Python literal instead of a sentence.
-        "issues": ([str(item.get("message") or item) if isinstance(item, dict) else str(item)
-                    for item in validation.get("issues") or []]
-                   + _delivery.blocking_finding_messages(validation)
-                   + review_issues),
-        "snapshot": snapshot,
+        "blocking": precheck["blocking"],
+        "issues": issue_messages(precheck, tr=i18n.tr, tr_n=i18n.tr_n),
+        "snapshot": precheck["snapshot"],
         "asset_names": names,
-        "review_gate": {
-            "required": bool(review.get("required")),
-            "ready": bool(review.get("ready")),
-            "status": review.get("status"),
-        },
-        # Re-freezing an unchanged, already-current snapshot would only create a
-        # duplicate version; the button is disabled while it is current.
-        "can_deliver": bool(state.get("p2_done"))
-        and not validation.get("blocking")
-        and not snapshot.get("current")
-        and not legacy_blocking
-        and not review_needed["required"]
-        and (not review.get("required") or bool(review.get("ready"))),
+        "review_gate": precheck["review_gate"],
+        "can_deliver": precheck["can_deliver"],
     }
     # QA triage supplies explanation, never permission.  Add the key only when
     # triage is on so a switch-off preview is byte-for-byte unchanged.

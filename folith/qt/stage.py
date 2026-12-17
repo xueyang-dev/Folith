@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from . import i18n
+from folith.application.next_step import next_step
 
 PREPARE, TRANSLATE, REVIEW, DELIVER = "prepare", "translate", "review", "deliver"
 STEP_IDS = (PREPARE, TRANSLATE, REVIEW, DELIVER)
@@ -278,6 +279,9 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
         # 改为在 current 计算里优先取 review。
 
     steps = [prepare, translate, review_step, deliver]
+    step = next_step(state, review=review, delivery=delivery,
+                     runtime_status=str(runtime.get("status") or ""),
+                     facts={"blocking_count": blocking})
 
     if qa_running:
         # 检查 / 审校进行中：当前步就是审校（翻译即便仍是「进行中」也不抢）。
@@ -294,4 +298,5 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
     return {"steps": steps, "current": current,
             "headline": headline,
             "running": running,
+            "next_step": step,
             "action": None if running else _action(review, delivery, current)}

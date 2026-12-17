@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Mapping
 
 from . import delivery as _delivery
+from .application.next_step import next_step
 from .translation_planner import plan_findings
 from .workbench_view import review_workbench_view
 
@@ -465,6 +466,8 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
         _int(queue_counts.get("blocking")) + plan_blocking,
         len(_delivery.unresolved_blocking(dict(state))) if state else 0,
     )
+    step = next_step(state, review=review_view,
+                     facts={"blocking_count": blocking_count})
     suggestion_count = _int(queue_counts.get("actionable")) + plan_actionable
     informational_count = _int(queue_counts.get("informational")) + plan_informational
 
@@ -737,6 +740,9 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
                 f"{review_skipped:,} 段未送审（只把有风险信号的批次送独立审校）")
     facts_line = " · ".join(fact_parts)
 
+    if primary and step["target"] == "review":
+        primary = {**primary, "destination": "review"}
+
     return {
         "lifecycle": lifecycle,
         "reason": reason,
@@ -749,6 +755,7 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
         "capabilities": capabilities,
         "disabled_summary": disabled,
         "primary_action": primary,
+        "next_step": step,
         "secondary_actions": secondary,
         "blocking_count": blocking_count,
         "suggestion_count": suggestion_count,

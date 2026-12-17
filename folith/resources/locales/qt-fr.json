@@ -2519,6 +2519,7 @@
   "继续上次的工作": "Reprendre là où vous vous étiez arrêté",
   "继续处理": "Continuer",
   "继续处理 {v0} 个必须处理的问题": "Traiter les problèmes obligatoires ({v0})",
+  "继续审校": "Continuer la révision",
   "继续时从上次保存的位置接着翻译。": "La reprise se poursuit à partir du dernier emplacement enregistré.",
   "继续时只重做这一批剩下的 {v0} 段，已保存的批次不会重做。": "La reprise ne refait que les {v0} segment(s) restant(s) de ce lot ; les lots enregistrés sont conservés.",
   "继续生成需要先在「设置」里配置当前模型的 API Key。": "Pour continuer la génération, vous devez d'abord configurer la clé API du modèle actuel dans les « Paramètres ».",

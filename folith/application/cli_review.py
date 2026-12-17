@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith.application.cli_run import CliCommandError
 from folith.application.commands import JobNotFoundError
-from folith.application.inspection import _delivery_facts, _load_state, _next_action, pin_data_dir
+from folith.application.inspection import _load_state, _next_action, pin_data_dir
 from folith.application.read_models import get_job, get_job_runtime
 
 SEGMENT_FIELDS = (
@@ -454,63 +454,25 @@ def state_dict(state: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(state)
 
 
-def _delivery_issue_messages(state: Mapping[str, Any],
-                             validation: Mapping[str, Any]) -> List[str]:
-    """Same blocker messages the GUI delivery preview shows for this state."""
-    from folith import delivery as _delivery  # noqa: PLC0415
-    from folith import translation_evidence  # noqa: PLC0415
-
-    review = translation_evidence.translation_review_readiness(dict(state))
-    review_needed = _delivery.delivery_review_required(dict(state), dict(validation))
-    issues: List[str] = [
-        str(item.get("message") or item) if isinstance(item, Mapping) else str(item)
-        for item in validation.get("issues") or []
-    ]
-    try:
-        issues.extend(_delivery.blocking_finding_messages(dict(validation)))
-    except Exception:  # noqa: BLE001
-        pass
-    if review.get("required") and not review.get("ready"):
-        detail = []
-        for key, label in (("missing_segment_ids", "未审校"),
-                           ("stale_segment_ids", "需重新审校"),
-                           ("failed_segment_ids", "审校失败")):
-            count = len(review.get(key) or [])
-            if count:
-                detail.append(f"{label} {count} 段")
-        if review.get("blocking_finding_ids"):
-            detail.append(f"阻断项 {len(review['blocking_finding_ids'])} 个")
-        issues.append("审校未完成" + (f"（{'、'.join(detail)}）" if detail else ""))
-    legacy_blocking = list(_delivery.unresolved_blocking(dict(state)))
-    if legacy_blocking:
-        issues.append(f"必须处理的问题 {len(legacy_blocking)} 个")
-    if review_needed.get("required"):
-        conflicts = int(review_needed.get("entity_conflict_count") or 0)
-        if conflicts:
-            issues.append(f"实体冲突 {conflicts} 组未解决，需人工确认译名")
-        else:
-            issues.append("交付校验要求人工复核，请先处理标记的问题")
-    return issues
-
-
 def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Run deterministic checks + delivery pre-check; same blockers as GUI."""
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
-    from folith.engine import delivery_state  # noqa: PLC0415
+    from folith.application.delivery_precheck import (  # noqa: PLC0415
+        delivery_precheck, issue_messages as render_issue_messages,
+    )
 
-    raw_state = dict(state)
-    validation = delivery_state.validate_delivery_translation_state(raw_state)
-    state = delivery_state.project_gate_reconciliation(raw_state, validation)
-    facts = _delivery_facts(job_id, state)
-    delivery = facts["delivery"]
+    precheck = delivery_precheck(job_id, state, project_gate=True)
+    state = precheck["state"]
+    validation = precheck["validation"]
+    delivery = precheck["delivery"]
     findings = _validation_findings(job_id, state, validation)
     runtime = get_job_runtime(job_id, state)
-    can_deliver = bool(facts["can_deliver"])
-    issue_messages = _delivery_issue_messages(state, validation)
-    blocking = bool(validation.get("blocking"))
+    can_deliver = bool(precheck["can_deliver"])
+    issue_messages = render_issue_messages(precheck)
+    blocking = bool(precheck["blocking"])
     has_blockers = bool(blocking
-                        or facts["blocking_count"] > 0
+                        or precheck["blocking_count"] > 0
                         or (delivery.get("review_gate_required")
                             and not delivery.get("review_gate_ready"))
                         or delivery.get("review_required"))
@@ -521,17 +483,17 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "validation_status": str(validation.get("status") or ""),
         "blocking": blocking,
         "has_blockers": has_blockers,
-        "blocking_count": int(facts["blocking_count"]),
+        "blocking_count": int(precheck["blocking_count"]),
         "can_deliver": can_deliver,
         "issues": issue_messages,
         "validation_issues": list(validation.get("issues") or []),
         "review_issues": issue_messages,
-        "blockers": list(facts.get("blockers") or []),
+        "blockers": list(precheck.get("blockers") or []),
         "findings": findings,
         "entity_conflicts": len(validation.get("entity_findings") or []),
         "review_required": bool(delivery.get("review_required")),
         "review_gate_required": bool(delivery.get("review_gate_required")),
         "review_gate_ready": bool(delivery.get("review_gate_ready")),
         "delivery": delivery,
-        "next_action": _next_action(job_id, runtime.status, delivery),
+        "next_action": _next_action(job_id, runtime.status, delivery, state=state),
     }
