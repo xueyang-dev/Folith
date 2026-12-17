@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import core  # noqa: E402
@@ -45,6 +45,28 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 @pytest.fixture(scope="module")
 def qt_app():
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_top_level_widgets_after_module(qt_app):
+    """Delete widgets this module created before the interpreter tears Qt down.
+
+    The shared conftest intentionally skips its per-test widget sweep on Linux;
+    this file creates dozens of top-level setup panels, so without a module-end
+    sweep Linux exits with hundreds of live top-level widgets (and can SIGSEGV
+    after pytest prints "61 passed").
+    """
+    yield
+    app = qt_app
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    for widget in list(QApplication.topLevelWidgets()):
+        try:
+            widget.deleteLater()
+        except RuntimeError:
+            pass
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 @pytest.fixture()
