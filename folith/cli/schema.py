@@ -385,6 +385,9 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+                 "partial_page_range", "page_scope"):
+        props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
                          "reused", "dry_run", "plan"],

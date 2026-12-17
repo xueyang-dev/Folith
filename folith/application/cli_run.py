@@ -376,21 +376,27 @@ def _complete(job_id: str, resolved: Path) -> bool:
 
 
 def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
-    return {"job_id": job_id, "status": str(p.get("status") or ""),
-            "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
-            "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
-            "active": bool(p.get("active")), "blocking_count": int(p.get("blocking_count") or 0),
-            "can_deliver": bool(p.get("can_deliver")), "next_action": str(p.get("next_action") or ""),
-            "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
-            "reused": bool(reused), "dry_run": False, "plan": None}
+    result = {"job_id": job_id, "status": str(p.get("status") or ""),
+              "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
+              "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
+              "active": bool(p.get("active")),
+              "blocking_count": int(p.get("blocking_count") or 0),
+              "can_deliver": bool(p.get("can_deliver")),
+              "next_action": str(p.get("next_action") or ""),
+              "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
+              "reused": bool(reused), "dry_run": False, "plan": None}
+    add_scope_fields(result, p.get("page_scope"))
+    return result
 
 
 def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, Any]:
-    return {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
-            "progress": {"done": None, "total": None, "percent": None}, "active": False,
-            "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
-            "error": "", "usage": _usage_payload({}), "reused": bool(reused),
-            "dry_run": True, "plan": plan}
+    result = {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
+              "progress": {"done": None, "total": None, "percent": None}, "active": False,
+              "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
+              "error": "", "usage": _usage_payload({}), "reused": bool(reused),
+              "dry_run": True, "plan": plan}
+    add_scope_fields(result, plan.get("page_scope"))
+    return result
 
 
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,

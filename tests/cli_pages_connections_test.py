@@ -553,7 +553,10 @@ def test_run_pages_partial_scope_is_explicit_in_views_export_manifest_and_freeze
         ["run", str(pdf), "--pages", "2-3", "--json", "--data-dir", str(data_dir)],
         data_dir=data_dir, script=_FAKE_PAGES_RUN)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    job_id = _json_stdout(result)["job_id"]
+    run_payload = _json_stdout(result)
+    job_id = run_payload["job_id"]
+    assert run_payload["page_scope"]["partial"] is True
+    assert run_payload["page_range"] == "2-3"
     job_dir = data_dir / job_id
     state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
     assert state["page_range"] == "2-3"

@@ -1811,6 +1811,59 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
+            },
             "plan": {
               "properties": {
                 "base_url": {
@@ -1978,6 +2031,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "stage": {
               "type": "string"
@@ -2196,6 +2255,59 @@
             "next_action": {
               "type": "string"
             },
+            "omitted_page_ranges": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page_range": {
+              "type": "string"
+            },
+            "page_scope": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                },
+                "omitted_page_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "omitted_page_ranges": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "omitted_pages": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "page_range": {
+                  "type": "string"
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "selected_page_count": {
+                  "type": "integer"
+                },
+                "source_total_pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "partial_page_range": {
+              "type": "boolean"
+            },
             "plan": {
               "properties": {
                 "base_url": {
@@ -2363,6 +2475,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "source_total_pages": {
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "stage": {
               "type": "string"
