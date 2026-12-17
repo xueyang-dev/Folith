@@ -26,8 +26,9 @@ from folith.cli.schema import (
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 
-#: Reserved command names from the CLI contract (none remain after wait/doctor).
-RESERVED_COMMANDS: tuple[str, ...] = ()
+#: Reserved command names whose prerequisite feature is not on main yet.
+#: Living Book Bible (#795/#848) is planned for 0.9.1.
+RESERVED_COMMANDS: tuple[str, ...] = ("bible",)
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
 
@@ -71,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--target", default=None, help="目标语言")
             child.add_argument("--preset", choices=("fast", "standard", "precise"),
                                default="standard", help="翻译预设（默认 standard）")
+            child.add_argument("--source", dest="source_lang", default=None,
+                               help="原文语言（如 English / 简体中文；省略时自动判断）")
+            child.add_argument("--style", default=None,
+                               help="预设风格：academic / technical / professional / "
+                                    "literary / legal / publicity / general；省略用默认风格")
             child.add_argument("--project", default=None, help="项目 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
             child.add_argument("--pages", default=None,
@@ -121,6 +127,14 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--jsonl", action="store_true",
                                help="每条发现项输出一行 JSON（stdout）")
         elif name in ("names", "validate"):
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "propose":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--changes", required=True,
+                               help="变更集 JSONL 文件路径（每行一个变更对象）")
+            child.add_argument("--dry-run", action="store_true",
+                               help="只报告将创建的候选，不写入任务状态")
+        elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
     return parser
 
@@ -705,6 +719,46 @@ def _render_validate(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_propose(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"状态：{result.get('status')}"
+        + ("（预演，未写入）" if result.get("dry_run") else ""),
+        f"候选：新建 {result.get('created_count', 0)}，"
+        f"拒绝 {result.get('rejected_count', 0)}，"
+        f"重复 {result.get('duplicate_count', 0)}",
+        f"校验：{result.get('validation_status')}"
+        f"（阻塞项 {result.get('blocking_count', 0)}）",
+        f"下一步：{result.get('next_action')}",
+    ]
+    for row in result.get("created") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: {row.get('candidate_id')} "
+            f"{row.get('segment_id')} [{row.get('status')}] "
+            f"作者={row.get('author') or '-'} 来源={row.get('change_source') or '-'}")
+    for row in result.get("rejected") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: 拒绝 {row.get('code')} — {row.get('reason')}")
+    for row in result.get("duplicates") or []:
+        lines.append(
+            f"- 行 {row.get('line')}: 重复 {row.get('candidate_id') or '(同批首行)'}")
+    return "\n".join(lines)
+
+
+def _render_candidates(result: Dict[str, Any]) -> str:
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"候选：{result.get('count', 0)}（待采用 {result.get('pending_count', 0)}）",
+    ]
+    for row in result.get("candidates") or []:
+        lines.append(
+            f"- {row.get('candidate_id')} {row.get('segment_id')} "
+            f"[{row.get('status')}] 作者={row.get('author') or '-'} "
+            f"来源={row.get('change_source') or '-'} "
+            f"new={str(row.get('candidate_target') or '')[:40]}")
+    return "\n".join(lines)
+
+
 def _render_schema(result: Dict[str, Any]) -> str:
     lines = []
     for entry in result.get("commands") or []:
@@ -833,6 +887,10 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_names(result))
     elif command == "validate":
         _write_text(_render_validate(result))
+    elif command == "propose":
+        _write_text(_render_propose(result))
+    elif command == "candidates":
+        _write_text(_render_candidates(result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
@@ -956,7 +1014,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
-    from folith.application import cli_review  # noqa: PLC0415
+    from folith.application import cli_propose, cli_review  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -1051,6 +1109,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **run_job(ns.source, data_dir, target_lang=getattr(ns, "target", None),
                               preset=getattr(ns, "preset", "standard"),
+                              source_lang=getattr(ns, "source_lang", None),
+                              style=getattr(ns, "style", None),
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
@@ -1126,6 +1186,22 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **cli_review.validate_view(ns.job, data_dir),
                 }
+            elif command == "propose":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "propose",
+                    "data_dir": data_dir_text,
+                    **cli_propose.propose_changes(
+                        ns.job, data_dir, str(getattr(ns, "changes", "") or ""),
+                        dry_run=bool(getattr(ns, "dry_run", False))),
+                }
+            elif command == "candidates":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "candidates",
+                    "data_dir": data_dir_text,
+                    **cli_propose.candidates_view(ns.job, data_dir),
+                }
             else:  # pragma: no cover - parser restricts the commands
                 if emitter is not None:
                     emitter.error_code = "command_not_available"
@@ -1176,6 +1252,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             result_exit = 3
         elif status in {"paused", "waiting_manual", "idle_incomplete"}:
             result_exit = 3
+    if command == "propose" and not result.get("dry_run"):
+        result_exit = 3
     if emitter is not None:
         emitter.emit_result_snapshot(result, command=command, final=True,
                                      exit_code=result_exit)

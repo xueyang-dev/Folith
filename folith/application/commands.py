@@ -198,6 +198,13 @@ def import_document(
         state["delivery_config"] = dict(contract.delivery_config)
         if created:
             _apply_task_defaults(state, contract)
+            from folith import source_languages as _source_languages
+            explicit_source = str(
+                (sources.explicit or {}).get("source_lang") or "").strip()
+            if explicit_source:
+                state["source_lang"] = (
+                    _source_languages.match(explicit_source) or explicit_source)
+                state["source_lang_source"] = "explicit"
         core.save_job_state(job_id, state)
         if not created:
             # A re-import may replace the source bytes; the persisted outline
@@ -291,6 +298,8 @@ def apply_task_setup(
             for key in PANEL_STATE_KEYS:
                 if key in explicit and explicit[key] is not None:
                     state[key] = explicit[key]
+                    if key == "source_lang" and str(explicit[key]).strip():
+                        state["source_lang_source"] = "explicit"
             if target_lang is not None:
                 text = str(target_lang).strip()
                 if text:

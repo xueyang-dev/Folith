@@ -134,6 +134,11 @@ def _stage_drafts_in_state(
             provider=str(draft.get("provider") or ""),
             model=str(draft.get("model") or ""),
             instruction=str(draft.get("instruction") or ""),
+            author=str(draft.get("author") or ""),
+            candidate_source=str(draft.get("candidate_source") or ""),
+            rationale=str(draft.get("rationale") or ""),
+            base_hash=str(draft.get("base_hash") or ""),
+            change_hash=str(draft.get("change_hash") or ""),
             usage=draft.get("usage"),
             finding_ids=draft.get("finding_ids") or (),
             truth_version=draft.get("truth_version", truth_version),
@@ -159,7 +164,8 @@ def _stage_drafts_in_state(
 
 @_serialized_job_mutation
 def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
-                      actor: str = "user") -> Dict[str, Any]:
+                      actor: str = "user",
+                      audit_candidates: bool = False) -> Dict[str, Any]:
     """Persist generated texts as candidates; the working translation is untouched.
 
     ``drafts`` carries what the model call produced, together with the baseline
@@ -173,6 +179,16 @@ def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
     if not draft_list:
         return {"created": [], "rejected": [], "state": state}
     created, rejected = _stage_drafts_in_state(state, job_id, draft_list)
+    if audit_candidates and created:
+        from folith import delivery as _delivery
+
+        for view in created:
+            _delivery.add_human_action(
+                state, f"candidate:{view.get('candidate_id')}",
+                "candidate_proposed",
+                str(view.get("rationale") or ""),
+                str(view.get("author") or actor),
+                record_type="changeset")
     _c.save_job_state(job_id, state)
     return {"created": created, "rejected": rejected, "state": state}
 
