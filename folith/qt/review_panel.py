@@ -16,14 +16,16 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-    QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+    QTabWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from . import adapter
@@ -110,6 +112,21 @@ TERM_ROWS_SHOWN = 40
 def _escape(text: object) -> str:
     return (str(text or "").replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;"))
+
+
+def _stable_digest(value: object) -> str:
+    try:
+        raw = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":"), default=repr)
+    except (TypeError, ValueError):
+        raw = repr(value)
+    return hashlib.blake2s(raw.encode("utf-8"), digest_size=16).hexdigest()
+
+
+def _view_signature(view: dict) -> tuple:
+    content = {key: value for key, value in (view or {}).items()
+               if not str(key).startswith("_")}
+    return i18n.language(), _stable_digest(content)
 
 
 def _term_card_title(item: dict) -> str:
@@ -384,6 +401,13 @@ class ReviewPanel(QWidget):
         self._view: dict = {}
         self._items: list[dict] = []
         self._visible: list[dict] = []
+        self._row_records: list[dict] = []
+        self._list_built = False
+        self._list_dirty = False
+        self._applied_signature = None
+        self._standalone_active = True
+        self._page_active_override: bool | None = None
+        self._bound_tab: QTabWidget | None = None
         self._selected_id = ""
         self._handled: list[dict] = []
         # #289: 自动处理审计列表（开关关闭时永远是空的，页面与今天一致）。
@@ -908,6 +932,78 @@ class ReviewPanel(QWidget):
         self._render_detail()
         self._sync_accessibility()
 
+    def _bind_tab_widget(self) -> None:
+        if self._bound_tab is not None:
+            return
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QTabWidget):
+                self._bound_tab = parent
+                try:
+                    parent.currentChanged.connect(self._on_tab_current_changed)
+                except RuntimeError:
+                    self._bound_tab = None
+                return
+            parent = parent.parentWidget()
+
+    def _on_tab_current_changed(self, _index: int) -> None:
+        if self._is_page_active():
+            self._flush_pending_list()
+
+    def _is_page_active(self) -> bool:
+        override = self._page_active_override
+        if override is not None:
+            return override
+        self._bind_tab_widget()
+        if self._bound_tab is not None:
+            current = self._bound_tab.currentWidget()
+            if current is self:
+                return True
+            return bool(current is not None and current.isAncestorOf(self))
+        return self._standalone_active
+
+    def set_page_active(self, active: bool) -> None:
+        """Explicitly mark the review page active/inactive (used by hosts/tests)."""
+        self._page_active_override = bool(active)
+        if active:
+            self._flush_pending_list()
+
+    def _flush_pending_list(self) -> None:
+        if not self._is_page_active() or not self._list_dirty:
+            return
+        signature = _view_signature(self._view)
+        if self._list_built and signature == self._applied_signature:
+            self._list_dirty = False
+            return
+        self._applied_signature = signature
+        self._rebuild_list()
+        self._list_built = True
+        self._list_dirty = False
+
+    def event(self, event) -> bool:  # noqa: N802 - Qt override
+        etype = event.type()
+        if etype == QEvent.Type.ParentChange:
+            result = super().event(event)
+            self._bind_tab_widget()
+            return result
+        if etype == QEvent.Type.Show:
+            self._standalone_active = True
+            result = super().event(event)
+            self._bind_tab_widget()
+            if self._is_page_active():
+                self._flush_pending_list()
+            return result
+        if etype == QEvent.Type.Hide:
+            if self._bound_tab is None:
+                self._standalone_active = False
+            return super().event(event)
+        return super().event(event)
+
+    def hide(self) -> None:  # noqa: N802 - Qt override
+        if getattr(self, "_bound_tab", None) is None:
+            self._standalone_active = False
+        super().hide()
+
     def _sync_accessibility(self) -> None:
         """把工具提示里的语义补成辅助描述，并固定详情区的 Tab 顺序。
 
@@ -1035,7 +1131,17 @@ class ReviewPanel(QWidget):
                 self._expanded["reference"] = True
         active = [key for key in GROUP_ORDER if self._expanded.get(key)]
         self._filter_key = active[0] if len(active) == 1 else ""
-        self._rebuild_list()
+        if self._is_page_active():
+            signature = _view_signature(self._view)
+            if self._list_built and signature == self._applied_signature:
+                self._list_dirty = False
+            else:
+                self._applied_signature = signature
+                self._rebuild_list()
+                self._list_built = True
+                self._list_dirty = False
+        else:
+            self._list_dirty = True
         self._sync_review_queues()
         self._sync_empty(readiness)
         self._sync_shortcut_hint()
@@ -1175,8 +1281,7 @@ class ReviewPanel(QWidget):
             item.get("segment_index") if isinstance(item.get("segment_index"), int) else 10**9,
             str(item.get("id") or "")))
 
-    def _rebuild_list(self) -> None:
-        wanted = self._selected_id
+    def _list_specs(self) -> list[dict]:
         queue_filter = getattr(self, "_queue_filter", "all")
         items = [item for item in self._items
                  if queue_filter == "all"
@@ -1188,77 +1293,199 @@ class ReviewPanel(QWidget):
             buckets[self._group_of(item)].append(item)
         for item in handled:
             buckets["reference"].append(item)
-        # #289: 审计组保持投影给出的顺序（按记录创建时间），不再按优先级重排。
         buckets["auto"] = list(audit)
         for key, rows in buckets.items():
             if key != "auto":
                 buckets[key] = self._sorted(rows)
-        self.list.blockSignals(True)
-        self.list.clear()
-        self._group_buttons.clear()
-        self._visible = []
+        specs: list[dict] = []
+        occurrences: dict[tuple[str, str], int] = {}
+
+        def add_spec(kind: str, base_key: str, fingerprint: str, *,
+                     item: dict | None = None, group: str = "",
+                     count: int = 0, visible: bool = False,
+                     audit_key: str = "") -> None:
+            occurrence = occurrences.get((kind, base_key), 0)
+            occurrences[(kind, base_key)] = occurrence + 1
+            specs.append({
+                "kind": kind, "key": (kind, base_key, occurrence),
+                "fingerprint": fingerprint, "item": item, "group": group,
+                "count": count, "visible": visible, "audit_key": audit_key,
+            })
+
         for key in GROUP_ORDER:
             rows = buckets[key]
             if not rows:
                 continue
-            self._add_group_header(key, len(rows))
+            header_fp = _stable_digest((
+                key, len(rows), bool(self._expanded[key]), i18n.language(),
+                self._view.get("triage_stats") if key == "auto" else None))
+            add_spec("header", key, header_fp, group=key, count=len(rows))
             if not self._expanded[key]:
                 continue
             for item in rows:
                 if key == "auto":
-                    self._add_audit_card(item)
+                    record_key = str(item.get("triage_record_key") or "")
+                    add_spec("audit", record_key,
+                             _stable_digest((i18n.language(), item)),
+                             item=item, group=key, audit_key=record_key)
                 else:
-                    self._add_card(item)
-                    self._visible.append(item)
-        row = next((position for position, item in enumerate(self._visible)
-                    if item.get("id") == wanted), 0 if self._visible else -1)
-        if self._visible:
-            self.list.setCurrentRow(self._list_row(row))
+                    item_id = str(item.get("id") or "")
+                    text, accessible = self._card_payload(item)
+                    add_spec("card", item_id,
+                             (item_id, text, accessible),
+                             item=item, group=key, visible=True)
+        return specs
+
+    def _insert_spec_row(self, row: int, spec: dict) -> None:
+        if spec["kind"] == "header":
+            entry, button = self._add_group_header(
+                spec["group"], spec["count"], row=row)
+            record = {
+                "key": spec["key"], "kind": "header", "group": spec["group"],
+                "fingerprint": spec["fingerprint"], "item": entry,
+                "widget": button,
+            }
+        elif spec["kind"] == "audit":
+            entry, card = self._add_audit_card(spec["item"], row=row)
+            record = {
+                "key": spec["key"], "kind": "audit",
+                "audit_key": spec["audit_key"],
+                "fingerprint": spec["fingerprint"], "item": entry,
+                "widget": card,
+            }
         else:
-            self.list.setCurrentRow(-1)
-        self.list.blockSignals(False)
-        # The rows were rebuilt with signals blocked, so _current_changed never
-        # ran: if the selection identity actually moved (e.g. the group holding
-        # the current finding was collapsed and another group's first row is now
-        # selected), the explanation must be invalidated here too (#753 CX-80).
-        new_selected = (str(self._visible[row].get("id"))
-                        if 0 <= row < len(self._visible) else "")
-        if new_selected != getattr(self, "_selected_id", ""):
-            self._reset_explanation()
-        self._selected_id = new_selected
+            entry = self._add_card(spec["item"], row=row)
+            record = {
+                "key": spec["key"], "kind": "card",
+                "fingerprint": spec["fingerprint"], "item": entry,
+                "widget": None,
+            }
+        self._row_records.insert(row, record)
+
+    def _remove_row(self, row: int) -> None:
+        record = self._row_records.pop(row)
+        item = record.get("item")
+        widget = record.get("widget")
+        if widget is not None:
+            try:
+                self.list.removeItemWidget(item)
+            except RuntimeError:
+                pass
+        self.list.takeItem(row)
+        if widget is not None:
+            try:
+                widget.setParent(None)
+            except RuntimeError:
+                pass
+            try:
+                widget.deleteLater()
+            except RuntimeError:
+                pass
+        if record.get("kind") == "header" \
+                and self._group_buttons.get(record.get("group")) is widget:
+            self._group_buttons.pop(record.get("group"), None)
+
+    def _update_group_header(self, record: dict, spec: dict) -> None:
+        button = record.get("widget")
+        if button is not None:
+            self._configure_group_header(button, spec["group"], spec["count"])
+            self._group_buttons[spec["group"]] = button
+        record["fingerprint"] = spec["fingerprint"]
+
+    def _rebuild_list(self) -> None:
+        specs = self._list_specs()
+        previous_selected = getattr(self, "_selected_id", "")
+        previous_audit = getattr(self, "_selected_audit_key", "")
+        was_blocked = self.list.signalsBlocked()
+        self.list.blockSignals(True)
+        try:
+            consistent = len(self._row_records) == self.list.count()
+            if consistent:
+                for position, record in enumerate(self._row_records):
+                    if record.get("item") is not self.list.item(position):
+                        consistent = False
+                        break
+            if not consistent:
+                self.list.clear()
+                self._group_buttons.clear()
+                self._row_records = []
+                for spec in specs:
+                    self._insert_spec_row(len(self._row_records), spec)
+            else:
+                wanted_keys = {spec["key"] for spec in specs}
+                for position in range(len(self._row_records) - 1, -1, -1):
+                    if self._row_records[position]["key"] not in wanted_keys:
+                        self._remove_row(position)
+                for position, spec in enumerate(specs):
+                    if position < len(self._row_records) \
+                            and self._row_records[position]["key"] == spec["key"]:
+                        record = self._row_records[position]
+                        if record["fingerprint"] != spec["fingerprint"]:
+                            if spec["kind"] == "header":
+                                self._update_group_header(record, spec)
+                            else:
+                                self._remove_row(position)
+                                self._insert_spec_row(position, spec)
+                        continue
+                    found = next(
+                        (candidate for candidate in range(
+                            position + 1, len(self._row_records))
+                         if self._row_records[candidate]["key"] == spec["key"]),
+                        None)
+                    if found is not None:
+                        self._remove_row(found)
+                    self._insert_spec_row(position, spec)
+                while len(self._row_records) > len(specs):
+                    self._remove_row(len(self._row_records) - 1)
+            self._visible = [spec["item"] for spec in specs if spec["visible"]]
+            wanted = previous_selected
+            row = next((position for position, item in enumerate(self._visible)
+                        if item.get("id") == wanted),
+                       0 if self._visible else -1)
+            audit_row = None
+            if previous_audit:
+                audit_row = next(
+                    (position for position, record in enumerate(self._row_records)
+                     if record.get("kind") == "audit"
+                     and record.get("audit_key") == previous_audit), None)
+            if audit_row is not None:
+                self.list.setCurrentRow(audit_row)
+                new_selected = ""
+                new_audit = previous_audit
+            else:
+                if self._visible:
+                    self.list.setCurrentRow(self._list_row(row))
+                else:
+                    self.list.setCurrentRow(-1)
+                new_selected = (str(self._visible[row].get("id"))
+                                if 0 <= row < len(self._visible) else "")
+                new_audit = ""
+            if new_selected != previous_selected or new_audit != previous_audit:
+                self._reset_explanation()
+            self._selected_id = new_selected
+            self._selected_audit_key = new_audit
+        finally:
+            self.list.blockSignals(was_blocked)
         self.empty_label.setVisible(not self._visible and not (
-            self._expanded["auto"] and audit))
+            self._expanded["auto"] and self._auto
+            and getattr(self, "_queue_filter", "all") == "all"))
         self.empty_label.setText(
             i18n.tr('这一队没有项目。')
-            if queue_filter != "all"
+            if getattr(self, "_queue_filter", "all") != "all"
             else i18n.tr('展开分组查看其中的项目。')
             if self._items or self._handled or self._auto
             else i18n.tr('审校队列是空的：没有需要人工处理的项目。'))
         self._sync_filter_chips(self._group_counts())
         self._render_detail()
-        # #767/CX-84: signals are blocked above, so `_current_changed` never runs
-        # and the legend kept describing the *previous* item after a collapsed
-        # group moved the selection (conflict → finding still showed only `N`).
         self._sync_shortcut_hint()
 
-    def _add_group_header(self, key: str, count: int) -> None:
-        entry = QListWidgetItem()
-        entry.setFlags(Qt.ItemFlag.NoItemFlags)
-        entry.setSizeHint(QSize(0, 30))
-        self.list.addItem(entry)
+    def _configure_group_header(self, button: QPushButton, key: str, count: int) -> None:
         expanded = self._expanded[key]
-        button = QPushButton(f"{i18n.tr(GROUP_LABELS[key])} · {count}")
-        button.setObjectName("reviewGroupHeader")
-        button.setCheckable(True)
+        button.setText(f"{i18n.tr(GROUP_LABELS[key])} · {count}")
         button.setChecked(expanded)
         button.setIcon(icons.icon("chevron-down" if expanded else "chevron-right",
                                   13, "text-muted"))
-        button.setIconSize(QSize(13, 13))
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.clicked.connect(lambda _checked=False, name=key: self._toggle_group(name))
         if key == "auto":
-            # #289: 组头让键盘/读屏用户也能核对总数守恒——自动处理不是把问题藏起来。
             stats = self._view.get("triage_stats") or {}
             buckets = stats.get("buckets") or {}
             button.setAccessibleDescription(i18n.tr(
@@ -1267,8 +1494,27 @@ class ReviewPanel(QWidget):
                 v0=int(buckets.get("must") or 0), v1=int(buckets.get("suggested") or 0),
                 v2=int(buckets.get("reference") or 0), v3=int(buckets.get("auto") or 0),
                 v4=int(stats.get("total_findings") or 0)))
+
+    def _add_group_header(self, key: str, count: int, *,
+                          row: int | None = None):
+        entry = QListWidgetItem()
+        entry.setFlags(Qt.ItemFlag.NoItemFlags)
+        entry.setSizeHint(QSize(0, 30))
+        button = QPushButton()
+        button.setObjectName("reviewGroupHeader")
+        button.setCheckable(True)
+        button.setIconSize(QSize(13, 13))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.clicked.connect(lambda _checked=False, name=key: self._toggle_group(name))
+        self._configure_group_header(button, key, count)
+        if row is None:
+            self.list.addItem(entry)
+        else:
+            self.list.insertItem(row, entry)
         self.list.setItemWidget(entry, button)
         self._group_buttons[key] = button
+        return entry, button
 
     @staticmethod
     def _item_status(item: dict) -> str:
@@ -1280,7 +1526,7 @@ class ReviewPanel(QWidget):
             return i18n.tr("已驳回") if item.get("status") == "dismissed" else i18n.tr("已处理")
         return i18n.tr_dynamic(str(item.get("severity_label") or ""))
 
-    def _add_card(self, item: dict) -> None:
+    def _card_payload(self, item: dict) -> tuple[str, str]:
         title = self._item_title(item)
         label = self._item_status(item)
         decision = i18n.tr_dynamic(str(item.get("decision_label") or ""))
@@ -1314,6 +1560,10 @@ class ReviewPanel(QWidget):
                 tags.append(group_copy)
         second = " · ".join(dict.fromkeys(tags))
         text = f"{title}\n{second}" if second else title
+        return text, f"{title}. {second}".strip()
+
+    def _add_card(self, item: dict, *, row: int | None = None):
+        text, accessible = self._card_payload(item)
         entry = QListWidgetItem(text)
         entry.setData(Qt.ItemDataRole.UserRole, item.get("id"))
         # 统一紧凑行高：两行摘要固定到 46px，队列看起来是整齐的一列而不是高度参差的卡片。
@@ -1321,9 +1571,12 @@ class ReviewPanel(QWidget):
         # 队列只有两行；完整问题放进悬停提示，读屏读同一份文本，不再显示
         # 截断到 60 字却没有省略号的半句话。
         entry.setToolTip(text)
-        entry.setData(Qt.ItemDataRole.AccessibleTextRole,
-                      f"{title}. {second}".strip())
-        self.list.addItem(entry)
+        entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
+        if row is None:
+            self.list.addItem(entry)
+        else:
+            self.list.insertItem(row, entry)
+        return entry
 
     def _finding_group_copy(self, item: dict) -> str:
         """一行分组摘要：类型 · token · 出现次数 · 影响段落数（数据来自 #101）。"""
@@ -1341,7 +1594,7 @@ class ReviewPanel(QWidget):
                        v2=int(group.get("occurrence_count") or 0),
                        v3=int(group.get("segment_count") or 0))
 
-    def _add_audit_card(self, item: dict) -> None:
+    def _add_audit_card(self, item: dict, *, row: int | None = None):
         """#289: 审计列表里的一行——可展开看证据与快照，可撤销回人工队列。
 
         复用仓库已有的可展开行原语 ``IssueCard``（「检查与修复」抽屉同款）。
@@ -1415,8 +1668,12 @@ class ReviewPanel(QWidget):
                                 (card.title.text(), head,
                                  i18n.tr('自动处理（审计）')) if value)
         entry.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
-        self.list.addItem(entry)
+        if row is None:
+            self.list.addItem(entry)
+        else:
+            self.list.insertItem(row, entry)
         self.list.setItemWidget(entry, card)
+        return entry, card
 
     def _list_row(self, visible_index: int) -> int:
         """``_visible`` 里的位置 → 列表行（跳过组标题）。"""
