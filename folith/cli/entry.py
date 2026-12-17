@@ -858,11 +858,17 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     try:
         data_dir = resolve_data_dir(ns.data_dir)
     except DataDirUnusableError as exc:
-        if emitter is not None:
-            emitter.error_code = "data_dir_unusable"
-        return _emit_error(
-            "data_dir_unusable", str(exc), json_mode=json_mode,
-            command=command, hint=_HINTS["data_dir_unusable"])
+        if command == "doctor" and ns.data_dir is None and exc.reason == "目录不存在":
+            # A fresh CLI-only install has no default data directory yet.
+            # doctor is read-only: report it as unavailable without creating it
+            # or silently switching to another directory.
+            data_dir = exc.data_dir
+        else:
+            if emitter is not None:
+                emitter.error_code = "data_dir_unusable"
+            return _emit_error(
+                "data_dir_unusable", str(exc), json_mode=json_mode,
+                command=command, hint=_HINTS["data_dir_unusable"])
     data_dir_text = str(data_dir)
 
     real_stdout = sys.stdout

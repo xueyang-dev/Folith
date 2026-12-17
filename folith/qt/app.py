@@ -18,6 +18,22 @@ from typing import Any
 from . import i18n
 from . import bootstrap
 
+_GUI_DEPENDENCY_HINT = (
+    "Folith 桌面端需要 PySide6；请安装桌面依赖：pip install 'folith[gui]'"
+    "（Folith desktop requires PySide6: pip install 'folith[gui]'）"
+)
+
+
+def _missing_pyside6(exc: BaseException) -> bool:
+    """Whether *exc* is the missing Python GUI extra (not another ImportError)."""
+    name = str(getattr(exc, "name", "") or "")
+    return name == "PySide6" or name.startswith("PySide6.") or "PySide6" in str(exc)
+
+
+def _print_gui_dependency_hint() -> int:
+    print(_GUI_DEPENDENCY_HINT, file=sys.stderr, flush=True)
+    return 1
+
 
 class ExternalFileQueue:
     """把"应用外部交来的文档"排队到主窗口就绪为止。
@@ -177,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         code = exc.code
         exit_code = 0 if code is None else (code if isinstance(code, int) else 1)
         raise
+    except ImportError as exc:
+        if not _missing_pyside6(exc):
+            exit_code = 1
+            raise
+        exit_code = 1
+        return _print_gui_dependency_hint()
     except BaseException:
         exit_code = 1
         raise
@@ -375,6 +397,13 @@ def _main(argv: list[str] | None = None) -> int:
             "fixture": args.selftest_fixture,
             "screenshot": args.selftest_screenshot,
         }
+    try:
+        from importlib.util import find_spec
+
+        if find_spec("PySide6") is None:
+            return _print_gui_dependency_hint()
+    except (ImportError, ValueError):
+        pass
     # The translation worker runs in-process and does CPU-bound work (JSON,
     # python-docx, hashing).  With the default 5 ms GIL switch interval a large
     # job can starve the GUI thread for up to a second, which the Beta
