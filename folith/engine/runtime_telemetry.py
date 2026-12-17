@@ -55,15 +55,19 @@ class _RuntimeTelemetryCoalescer:
                     purpose=purpose, operation_id=operation_id)
 
     def request_finished(self, purpose=None, *, operation_id=None, reasoning_level=None):
+        # 成功一次就清掉上次失败原因：CLI 只提示仍然有效的失败。
         self.submit(active_delta=-1, status="running", phase="running",
                     event_name="llm_response_received", purpose=purpose,
-                    operation_id=operation_id, reasoning_level=reasoning_level)
+                    operation_id=operation_id, reasoning_level=reasoning_level,
+                    last_model_error="")
 
     def request_failed(self, error=None, *, purpose=None, operation_id=None):
+        # error 只接受 provider_error_detail 的结构化诊断，不接受原始异常文本。
+        detail = str(error)[:240] if error else ""
         self.submit(force=True, active_delta=-1, status="running", phase="running",
-                    event=str(error)[:240] if error else "模型请求失败",
+                    event=f"模型请求失败（{detail}）" if detail else "模型请求失败",
                     event_name="llm_request_failed", purpose=purpose,
-                    operation_id=operation_id)
+                    operation_id=operation_id, last_model_error=detail or None)
 
     def submit(self, *, active_delta=0, force=False, purpose=None, operation_id=None, **changes):
         """Record one telemetry update; flush on the leading or trailing edge."""

@@ -10,7 +10,7 @@
 
 ### 用户可见
 
-- 基础 CLI：入口分流子命令，提供只读 `jobs` / `show` / `status` / `usage` / `schema`（#960）、`run` / `resume` / `export`（#964）、`wait` / `doctor`（#987）、`connections`（#971）与 `bench --suite smoke`（#968）；所有子命令支持 `--events jsonl` 脱敏进度事件（#1005）；非 UTF-8 stdout/stderr 安全输出（#990）；工作稿清单改用共用函数，CLI 与 GUI 均标 `delivery_status="draft"`、`export_kind="working"`、`frozen=false`（#1004）；附带经示例校验的 CLI skill 文档（#973）。
+- 基础 CLI：入口分流子命令，提供只读 `jobs` / `show` / `status` / `usage` / `schema`（#960）、`run` / `resume` / `export`（#964）、`wait` / `doctor`（#987）、`connections`（#971）与 `bench --suite smoke`（#968）；所有子命令支持 `--events jsonl` 脱敏进度事件（#1005）；`status` / `show` / `run` 显示真实进度、实际运行连接与模型请求失败原因（#1016 / #1018）；非 UTF-8 stdout/stderr 安全输出（#990）；工作稿清单改用共用函数，CLI 与 GUI 均标 `delivery_status="draft"`、`export_kind="working"`、`frozen=false`（#1004）；附带经示例校验的 CLI skill 文档（#973）。
 - 离线 Bench：固定 20 段合成样本离线小样（#961 / #968），增加术语遵守率、跨章译名一致性、格式/占位符完整性与费用/耗时指标（#985）；外部评委只声明接口，全量 release Bench 与版本对比未实现（#467）。
 - 审校：三条队列「必审 / 抽查 / 低风险」（#926）、段级风险分与原因（#924）、筛选计数与分栏打磨（#933）、风险说明与布局回归修复（#947）；同家族审校提示与跨家族建议（#935）；整段照抄阻断交付并要求审校给出改稿（#904 / #982）；段内部分泄漏与源文比例检测（#918）；自动修订只动告警译段，删源语词/数字转待核（#913）；新增编号/列表标记检测（#909）；德文序数不再在句点处误切分（#911）。
 - 术语、实体与用量：未批准/Unapproved 术语不进提示，自动 provisional 与锁定术语冲突不注入（#989）；实体首选译名按来源等级与出现次数选择，拒绝未翻译原形（#957）；统一译名决定后关闭不一致卡片（#919）；任务概览优先使用供应商 token 用量（#916）；AI 解读空答案显示原因与下一步（#910）；并行摘要继承推理档位与思考开关（#907）。
