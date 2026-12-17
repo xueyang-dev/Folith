@@ -44,11 +44,13 @@ class OfflineProvider:
         *,
         glossary: list[dict] | None = None,
         drop_preserved_on: set[int] | None = None,
+        drop_preserved_all: bool = False,
         repair_leaves_defect: bool = False,
         review_blocking_segments: set[int] | None = None,
     ) -> None:
         self.glossary = [dict(entry) for entry in (glossary or [])]
         self.drop_preserved_on = set(drop_preserved_on or ())
+        self.drop_preserved_all = bool(drop_preserved_all)
         self.repair_leaves_defect = repair_leaves_defect
         self.review_blocking_segments = set(review_blocking_segments or ())
         self.calls: dict[str, int] = {
@@ -176,11 +178,13 @@ class OfflineProvider:
         body = "".join(parts) or "本段无可翻译内容。"
         preserved = list(core.extract_preserved_tokens(source).keys())
         if preserved:
+            drop = self.drop_preserved_all or (
+                self.drop_preserved_on and index in self.drop_preserved_on)
             keep = [token for token in preserved
-                    if not (self.drop_preserved_on and index in self.drop_preserved_on)]
+                    if not drop]
             if keep:
                 body += " " + " ".join(keep)
-            elif "{{artifact_path}}" in preserved and self.drop_preserved_on:
+            elif "{{artifact_path}}" in preserved and drop:
                 # 故意丢弃占位符：用于验证确定性检查能拦住结构破坏。
                 body += " 已写入输出目录。"
         return body

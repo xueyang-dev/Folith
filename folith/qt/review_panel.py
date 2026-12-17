@@ -1395,15 +1395,6 @@ class ReviewPanel(QWidget):
             except RuntimeError:
                 pass
         self.list.takeItem(row)
-        if widget is not None:
-            try:
-                widget.setParent(None)
-            except RuntimeError:
-                pass
-            try:
-                widget.deleteLater()
-            except RuntimeError:
-                pass
         if record.get("kind") == "header" \
                 and self._group_buttons.get(record.get("group")) is widget:
             self._group_buttons.pop(record.get("group"), None)
