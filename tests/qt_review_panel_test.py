@@ -809,3 +809,297 @@ def test_attention_card_copy_follows_the_ui_language(qtbot_free_app, ui_language
         texts = widget.texts()
         assert texts, f"{code}: 注意卡是空的"
         assert not any(_has_cjk(text) for text in texts), f"{code}: {texts!r}"
+
+
+# ---------------------------------------------------------------------------
+# #1009: signature skip, hidden-page dirty flag, incremental card updates
+# ---------------------------------------------------------------------------
+
+def _scale_item(index, **overrides):
+    item = {
+        "id": f"finding:{index}", "kind": "finding",
+        "filter_group": "pending", "priority": 2, "segment_index": index,
+        "finding_id": f"f{index}", "core_finding": False,
+        "requires_human_confirmation": False, "decidable": True,
+        "severity": "blocking", "severity_label": "必须处理",
+        "title": f"第 {index + 1} 段 · 问题 {index}",
+        "summary": f"摘要 {index}", "suggested_target": "",
+        "finding_type": "check",
+    }
+    item.update(overrides)
+    return item
+
+
+def _scale_view(items, *, groups=None):
+    counts = {"must": 0, "suggested": 0, "reference": 0, "auto": 0}
+    for item in items:
+        group = str(item.get("list_group") or "must")
+        if group in counts:
+            counts[group] += 1
+    return {
+        "queue_items": list(items),
+        "filter_counts": {"all": len(items), "pending": len(items)},
+        "readiness": {"label": "待审校", "detail": "有未处理项"},
+        "finding_groups": list(groups or []),
+        "group_counts": counts,
+        "qa_triage_enabled": False,
+    }
+
+
+def _list_snapshot(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+    rows = []
+    for row in range(panel.list.count()):
+        entry = panel.list.item(row)
+        widget = panel.list.itemWidget(entry)
+        rows.append((
+            entry.text(), entry.toolTip(),
+            entry.data(Qt.ItemDataRole.UserRole),
+            entry.data(Qt.ItemDataRole.UserRole + 1),
+            entry.data(Qt.ItemDataRole.AccessibleTextRole),
+            type(widget).__name__ if widget is not None else "",
+            widget.text() if isinstance(widget, QPushButton) else "",
+            widget.isChecked() if isinstance(widget, QPushButton) else None,
+        ))
+    return rows
+
+
+def test_review_panel_skips_list_rebuild_when_view_signature_unchanged(panel):
+    import copy
+    second = _scale_item(1, list_group="suggested")
+    view = _scale_view([_scale_item(0), _scale_item(2), second])
+    panel.apply(view)
+    panel._toggle_group("suggested")
+    panel.select_item_id("finding:1")
+    assert panel.selected_item().get("id") == "finding:1"
+    expanded = dict(panel._expanded)
+    rows_before = [panel.list.item(index)
+                   for index in range(panel.list.count())]
+    rebuilt = []
+    original = panel._rebuild_list
+
+    def counting_rebuild():
+        rebuilt.append(True)
+        original()
+
+    panel._rebuild_list = counting_rebuild
+    panel.apply(copy.deepcopy(view))
+    assert rebuilt == []
+    assert [panel.list.item(index)
+            for index in range(panel.list.count())] == rows_before
+    assert panel.selected_item().get("id") == "finding:1"
+    assert panel._expanded == expanded
+
+
+def test_review_panel_incremental_update_matches_full_rebuild(panel):
+    import copy
+    import random
+    from folith.qt.review_panel import ReviewPanel
+    rng = random.Random(1009)
+    items = [_scale_item(index) for index in range(24)]
+    view = _scale_view(items)
+    panel.apply(view)
+    reference = ReviewPanel()
+    reference.apply(copy.deepcopy(view))
+    for step in range(18):
+        changed = copy.deepcopy(view)
+        queue = changed["queue_items"]
+        action = rng.choice(["summary", "title", "severity", "move", "add",
+                             "remove", "group", "order"])
+        if action == "summary" and queue:
+            queue[rng.randrange(len(queue))]["summary"] = f"新摘要 {step}"
+        elif action == "title" and queue:
+            queue[rng.randrange(len(queue))]["title"] = f"新标题 {step}"
+        elif action == "severity" and queue:
+            queue[rng.randrange(len(queue))]["severity_label"] = f"等级 {step}"
+        elif action == "move" and len(queue) > 1:
+            item = queue.pop(rng.randrange(len(queue)))
+            queue.insert(rng.randrange(len(queue) + 1), item)
+        elif action == "add":
+            queue.append(_scale_item(1000 + step, priority=6,
+                                     list_group=rng.choice(["must", "suggested"])))
+        elif action == "remove" and queue:
+            queue.pop(rng.randrange(len(queue)))
+        elif action == "group" and queue:
+            item = queue[rng.randrange(len(queue))]
+            item["list_group"] = rng.choice(["must", "suggested", "reference"])
+        elif action == "order" and len(queue) > 1:
+            rng.shuffle(queue)
+        changed["group_counts"] = {
+            name: sum((item.get("list_group") or "must") == name for item in queue)
+            for name in ("must", "suggested", "reference", "auto")
+        }
+        panel.apply(changed)
+        reference = ReviewPanel()
+        reference.apply(copy.deepcopy(changed))
+        assert _list_snapshot(panel) == _list_snapshot(reference), (
+            step, action)
+        assert [item.get("id") for item in panel._visible] == \
+            [item.get("id") for item in reference._visible], (step, action)
+        assert panel._selected_id == reference._selected_id, (step, action)
+        assert panel._expanded == reference._expanded, (step, action)
+        view = changed
+
+
+def test_review_panel_changed_view_only_recreates_changed_cards(panel):
+    import copy
+    view = _scale_view([_scale_item(index) for index in range(12)])
+    panel.apply(view)
+    before = [panel.list.item(index) for index in range(panel.list.count())]
+    before_text = [entry.text() for entry in before]
+    changed = copy.deepcopy(view)
+    changed["queue_items"][4]["summary"] = "只改这一条"
+    panel.apply(changed)
+    after = [panel.list.item(index) for index in range(panel.list.count())]
+    assert len(before) == len(after)
+    changed_rows = [
+        position for position, (old_text, new_text)
+        in enumerate(zip(before_text, [entry.text() for entry in after]))
+        if old_text != new_text]
+    # Only the card row for finding:4 changes; header/all other rows and their
+    # QListWidgetItem objects stay untouched.
+    assert len(changed_rows) == 1, changed_rows
+    row = changed_rows[0]
+    assert "finding:4" in str(after[row].data(256))
+    assert "只改这一条" in after[row].text()
+    assert all(old is new for position, (old, new) in enumerate(zip(before, after))
+               if position != row)
+
+
+def test_review_panel_defers_hidden_build_and_flushes_on_return(qtbot_free_app):
+    from PySide6.QtWidgets import QTabWidget, QWidget
+    from folith.qt.review_panel import ReviewPanel
+    tabs = QTabWidget()
+    other = QWidget()
+    panel = ReviewPanel()
+    tabs.addTab(other, "other")
+    tabs.addTab(panel, "review")
+    tabs.setCurrentIndex(0)
+    first = _scale_view([_scale_item(0), _scale_item(1)])
+    panel.apply(first)
+    assert panel.list.count() == 0
+    assert panel._list_dirty is True
+    tabs.setCurrentWidget(panel)
+    assert panel.list.count() > 0
+    assert panel._list_dirty is False
+    panel._toggle_group("suggested")
+    panel.select_item_id("finding:0")
+    expanded = dict(panel._expanded)
+    # Hide again, apply a changed view: list stays stale, only dirty is set.
+    tabs.setCurrentWidget(other)
+    second = _scale_view([_scale_item(0, summary="隐藏期间变化"),
+                          _scale_item(1), _scale_item(2)])
+    panel.apply(second)
+    assert panel._list_dirty is True
+    assert "隐藏期间变化" not in "".join(
+        panel.list.item(i).text() for i in range(panel.list.count()))
+    tabs.setCurrentWidget(panel)
+    assert panel._list_dirty is False
+    assert panel.selected_item().get("id") == "finding:0"
+    assert panel._expanded == expanded
+    assert "隐藏期间变化" in "".join(
+        panel.list.item(i).text() for i in range(panel.list.count()))
+    tabs.deleteLater()
+
+
+def test_review_panel_large_projection_stays_under_one_second(qtbot_free_app):
+    import copy
+    import time
+    from folith.qt.review_panel import ReviewPanel
+    items = [_scale_item(index) for index in range(6260)]
+    view = _scale_view(items)
+    panel = ReviewPanel()
+    panel.apply(view)
+    assert panel.list.count() == 6261
+    props = []
+    for step in range(10):
+        projection = copy.deepcopy(view)
+        if step % 2:
+            projection["queue_items"][step]["summary"] = f"刷新 {step}"
+        started = time.perf_counter()
+        panel.apply(projection)
+        props.append(time.perf_counter() - started)
+        if step % 2:
+            view = projection
+    assert max(props) < 1.0, props
+    assert panel.list.count() == 6261
+
+
+def test_review_panel_theme_switch_refreshes_detail_with_current_theme(
+        panel, qtbot_free_app):
+    import copy
+    from folith.qt import i18n
+    from folith.qt import style
+    from folith.qt.review_panel import ReviewPanel
+
+    app = qtbot_free_app
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        style.apply_theme(app, "light")
+        view = _view(_delivery_item())
+        panel.apply(view)
+        light_html = panel.item_body.toHtml()
+        style.apply_theme(app, "dark")
+        panel.apply(copy.deepcopy(view))
+        dark_html = panel.item_body.toHtml()
+        fresh = ReviewPanel()
+        fresh.apply(copy.deepcopy(view))
+        assert dark_html == fresh.item_body.toHtml()
+        assert dark_html != light_html
+    finally:
+        style.apply_theme(app, "light")
+        i18n.set_language(previous_language)
+
+
+def test_review_panel_busy_updates_action_buttons_on_same_view(panel):
+    import copy
+    view = _view(_item())
+    panel.apply(copy.deepcopy(view), busy=False)
+    assert panel.confirm_button.isEnabled()
+    assert panel.open_button.isEnabled()
+    panel.apply(copy.deepcopy(view), busy=True)
+    assert not panel.confirm_button.isEnabled()
+    assert not panel.open_button.isEnabled()
+    assert not panel.preserve_button.isEnabled()
+    assert not panel.edit_button.isEnabled()
+    panel.apply(copy.deepcopy(view), busy=False)
+    assert panel.confirm_button.isEnabled()
+    assert panel.open_button.isEnabled()
+    assert panel.preserve_button.isEnabled()
+    assert panel.edit_button.isEnabled()
+
+
+def test_review_panel_language_switch_does_not_recompute_card_payload_twice(
+        panel, qtbot_free_app):
+    import copy
+    from folith.qt import i18n
+
+    previous_language = i18n.language()
+    try:
+        i18n.set_language("zh-CN")
+        items = [_scale_item(index) for index in range(40)]
+        view = _scale_view(items)
+        panel.apply(view)
+        calls = []
+        original = panel._card_payload
+
+        def counting(item):
+            calls.append(item.get("id"))
+            return original(item)
+
+        panel._card_payload = counting
+        i18n.set_language("fr")
+        panel.apply(copy.deepcopy(view))
+        assert len(calls) <= len(items), calls
+        assert _list_snapshot(panel) == _list_snapshot(_fresh_french_panel(view))
+    finally:
+        i18n.set_language(previous_language)
+
+
+def _fresh_french_panel(view):
+    from folith.qt.review_panel import ReviewPanel
+    fresh = ReviewPanel()
+    fresh.apply(view)
+    return fresh

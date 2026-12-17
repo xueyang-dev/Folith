@@ -5,13 +5,13 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, json, re, time
+import hashlib, re, time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from folith.application.commands import (
-    ApplicationError, import_document, resume_job as resume_job_command,
-    start_job, stop_job_for_exit,
+    ApplicationError, build_working_delivery_bundle, import_document,
+    resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
 from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
 from folith.application.job_config import (
@@ -224,12 +224,17 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
-          reused: bool) -> Dict[str, Any]:
+          reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     if on_started is not None:
         on_started(job_id, reused)
+    last_seen = None
     try:
         while True:
-            if (str(job_status_view(job_id, resolved).get("status") or "") in _TERMINAL
+            payload = job_status_view(job_id, resolved)
+            if on_progress is not None and payload != last_seen:
+                on_progress(payload)
+                last_seen = payload
+            if (str(payload.get("status") or "") in _TERMINAL
                     and not job_has_live_worker(job_id)):
                 break
             time.sleep(0.05)
@@ -268,7 +273,8 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, dry_run: bool = False,
-            on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+            on_started: Optional[Callable[[str, bool], None]] = None,
+            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     path, data = _read_source(source)
     conn = _resolve_connection(connection)
@@ -319,11 +325,12 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused)
+    return _wait(job_id, resolved, on_started, reused, on_progress=on_progress)
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
-               on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+               on_started: Optional[Callable[[str, bool], None]] = None,
+               on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     job_id = str(job_id or "").strip()
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
@@ -356,7 +363,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused=True)
+    return _wait(job_id, resolved, on_started, reused=True, on_progress=on_progress)
 
 
 def _filename(source_name: str, asset_name: str) -> str:
@@ -391,8 +398,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
                             hint="处理阻塞项或检查任务配置后重试。")
             try:
-                bundle = core.build_delivery_assets(
-                    job_id, state=dict(state, delivery_status="draft"),
+                bundle = build_working_delivery_bundle(
+                    job_id, state,
                     target_lang=str(state.get("target_lang") or ""),
                     provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
             except RuntimeError as exc:
@@ -402,15 +409,6 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             if missing:
                 raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
                             hint="检查任务配置后重试。")
-            if "delivery_manifest.json" in bundle:
-                try:
-                    m = json.loads(bundle["delivery_manifest.json"].decode("utf-8"))
-                    if isinstance(m, dict):
-                        m.update(delivery_status="draft", export_kind="working", frozen=False)
-                        bundle["delivery_manifest.json"] = (
-                            json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                except (UnicodeDecodeError, ValueError):
-                    pass
             planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
     else:
         try:
@@ -483,19 +481,33 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
-def bench_job(suite: str = "smoke") -> Dict[str, Any]:
-    """Run one isolated offline Bench suite and return its report + actual dirs."""
+def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
+    """Run one isolated offline Bench suite and return its report + actual dirs.
+
+    ``repeat_runs >= 2`` uses the small-sample runner's warmed repeat mode and
+    adds measured local elapsed times plus the run-to-run noise range.
+    """
     name = str(suite or "").strip()
     if name != "smoke":
         raise _fail("unknown_suite", f"未知的 Bench suite：{name!r}（目前只支持 smoke）。",
                     hint="用法：folith bench --suite smoke --json",
                     next_command="folith bench --suite smoke --json")
+    if isinstance(repeat_runs, bool) or not isinstance(repeat_runs, int) \
+            or repeat_runs < 1:
+        raise _fail(
+            "invalid_arguments",
+            "--repeat-runs 必须是 >= 1 的整数（>=2 时预热后测量耗时与 noise_range）。",
+            hint="用法：folith bench --suite smoke --json --repeat-runs 2",
+            next_command="folith bench --suite smoke --json --repeat-runs 2")
     import tempfile
     from benchmark.small_sample import run as small_sample
 
     try:
         sample = small_sample.load_sample()
-        report = small_sample.build_report(sample)
+        if repeat_runs < 2:
+            report = small_sample.build_report(sample)
+        else:
+            report = small_sample.build_repeat_report(sample, runs=repeat_runs)
     except (small_sample.SampleError, OSError, ValueError) as exc:
         raise _fail("invalid_arguments", f"Bench 小样不可用：{exc}",
                     hint="检查 benchmark/small_sample/sample.json。",

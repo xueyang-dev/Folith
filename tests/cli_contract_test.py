@@ -178,6 +178,13 @@ def _build_contract_fixture(root: Path) -> Path:
     return data_dir
 
 
+def _build_wait_fixture(root: Path) -> Path:
+    """Clean completed job so the snapshot locks wait's success shape."""
+    data_dir = root / "wait data"
+    _make_job(data_dir, "wait-job", filename="等待 样书.docx")
+    return data_dir
+
+
 def _tree_snapshot(root: Path) -> dict[str, str]:
     files: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
@@ -315,6 +322,7 @@ raise SystemExit(code)
         ["status", "job-001", "--json", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
+        ["doctor", "--json", "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -337,7 +345,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
-                     "run", "resume", "export", "bench", "connections"]
+                     "run", "resume", "export", "bench", "connections",
+                     "wait", "doctor"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -352,6 +361,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     selected = _json_stdout(selected_result)
     assert [entry["name"] for entry in selected["commands"]] == ["usage"]
 
+    wait_data = _build_wait_fixture(tmp_path)
     result_by_command = {
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -359,6 +369,9 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "usage": _run_cli(["usage", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "connections": _run_cli(["connections", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "schema": root_schema_result,
+        "wait": _run_cli(["wait", "wait-job", "--json", "--data-dir", str(wait_data)],
+                         data_dir=wait_data),
+        "doctor": _run_cli(["doctor", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
@@ -370,6 +383,15 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         _assert_matches_schema(payload, schemas[command], path=f"$.{command}")
         normalized = json.loads(json.dumps(payload, ensure_ascii=False))
         normalized["data_dir"] = "<DATA_DIR>" if normalized.get("data_dir") else None
+        if command == "doctor":
+            normalized["checks"]["data_dir"]["path"] = "<DATA_DIR>"
+            # OCR availability depends on the host (installed Tesseract/Paddle);
+            # schema validation above locks the shape, values are host facts.
+            normalized["ok"] = "<HOST>"
+            normalized["checks"]["ocr"] = {
+                "ok": "<HOST>", "local_available": "<HOST>",
+                "remote_available": "<HOST>", "backends": "<HOST>",
+            }
         actual[command] = normalized
 
     assert SNAPSHOT_PATH.is_file(), (
@@ -677,15 +699,16 @@ def test_connections_only_lists_public_fields(tmp_path):
     assert _tree_snapshot(tmp_path) == before
 
 
-def test_reserved_commands_return_stable_error(tmp_path):
-    for command in ("wait", "doctor"):
-        result = _run_cli([command, "--json"], data_dir=tmp_path)
-        assert result.returncode == 2, (command, result.stdout, result.stderr)
-        payload = _json_stdout(result)
-        error = payload["error"]
-        assert error["code"] == "command_not_available"
-        assert error["hint"] and error["next_command"].startswith("folith ")
-        assert command in error["hint"]
+def test_wait_and_doctor_are_implemented(tmp_path):
+    assert "wait" in IMPLEMENTED_COMMANDS and "doctor" in IMPLEMENTED_COMMANDS
+    missing = _run_cli(["wait", "absent", "--json"], data_dir=tmp_path)
+    assert missing.returncode == 2
+    assert _json_stdout(missing)["error"]["code"] == "job_not_found"
+    doctor = _run_cli(["doctor", "--json"], data_dir=tmp_path)
+    assert doctor.returncode == 0
+    payload = _json_stdout(doctor)
+    assert payload["command"] == "doctor"
+    assert set(payload["checks"]) == {"data_dir", "connections", "privacy", "ocr"}
 
 
 def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):

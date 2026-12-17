@@ -411,9 +411,15 @@ class AboutPage(QWidget):
         self.cancel_update_button = QPushButton(i18n.tr('取消下载'))
         style_module.set_button(self.cancel_update_button, "secondary", small=True)
         self.cancel_update_button.clicked.connect(self.updater.cancel)
+        self.update_dialog_button = QPushButton(i18n.tr('查看更新…'))
+        style_module.set_button(self.update_dialog_button, "secondary", small=True)
+        self.update_dialog_button.clicked.connect(self.open_update_dialog)
+        self.update_dialog_button.setVisible(False)
         actions.addWidget(self.install_button, 0)
         actions.addWidget(self.cancel_update_button, 0)
+        actions.addWidget(self.update_dialog_button, 0)
         actions.addWidget(self.update_button, 0)
+        self._update_dialog = None
 
         # 折叠更新抽屉：默认零占位
         self.update_drawer = QFrame()
@@ -571,6 +577,14 @@ class AboutPage(QWidget):
     def check_update(self) -> None:
         self.updater.check()
 
+    def open_update_dialog(self):
+        """Open or focus the dedicated UpdateDialog synced to ``self.updater``."""
+        from .update_dialog import UpdateDialog
+        if self._update_dialog is None:
+            self._update_dialog = UpdateDialog(self.updater, parent=self.window())
+        self._update_dialog.present()
+        return self._update_dialog
+
     def _update_action(self):
         if self.updater.state == "ready":
             self.updater.restartRequested.emit()
@@ -594,6 +608,14 @@ class AboutPage(QWidget):
             update.state in {"newer", "download-failed", "cancelled"} and bool(getattr(update, "manifest", None))))
         self.install_button.setText(i18n.tr('重启并更新') if update.state == "ready" else i18n.tr('下载更新'))
         self.cancel_update_button.setVisible(update.state == "downloading")
+        show_dialog_btn = update.state in {
+            "newer", "downloading", "cancelling", "ready", "download-failed", "cancelled",
+        }
+        self.update_dialog_button.setVisible(show_dialog_btn)
+        self.update_dialog_button.setText(
+            i18n.tr('查看下载进度…') if update.state in {"downloading", "cancelling"}
+            else i18n.tr('查看更新…')
+        )
         self.update_progress.setVisible(update.state in {"downloading", "cancelling"})
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(int(update.received * 100 / update.total) if update.total else 0)

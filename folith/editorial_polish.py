@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -242,6 +243,70 @@ def _term_hits(source: str, terms: Iterable[Any]) -> int:
     return hits
 
 
+class TermHitsIndex:
+    """Prebuilt Aho-Corasick matcher for glossary term occurrence counts."""
+
+    __slots__ = ("_children", "_fail", "_outputs")
+
+    def __init__(self, terms: Iterable[Any]) -> None:
+        counts: Dict[str, int] = {}
+        for term in terms or ():
+            if isinstance(term, Mapping):
+                candidate = term.get("source") or term.get("term") or term.get("text")
+            else:
+                candidate = term
+            text = str(candidate or "").strip().casefold()
+            if len(text) < 2:
+                continue
+            counts[text] = counts.get(text, 0) + 1
+        children: List[Dict[str, int]] = [{}]
+        fail: List[int] = [0]
+        outputs: List[List[Tuple[str, int]]] = [[]]
+        for term, multiplicity in counts.items():
+            node = 0
+            for char in term:
+                nxt = children[node].get(char)
+                if nxt is None:
+                    nxt = len(children)
+                    children[node][char] = nxt
+                    children.append({})
+                    fail.append(0)
+                    outputs.append([])
+                node = nxt
+            outputs[node].append((term, multiplicity))
+        queue = deque(children[0].values())
+        while queue:
+            node = queue.popleft()
+            for char, nxt in children[node].items():
+                queue.append(nxt)
+                fallback = fail[node]
+                while fallback and char not in children[fallback]:
+                    fallback = fail[fallback]
+                fail[nxt] = children[fallback].get(char, 0)
+                if outputs[fail[nxt]]:
+                    outputs[nxt].extend(outputs[fail[nxt]])
+        self._children = children
+        self._fail = fail
+        self._outputs = outputs
+
+    def hits(self, source: str) -> int:
+        folded = source.casefold()
+        node = 0
+        total = 0
+        last_end: Dict[str, int] = {}
+        for position, char in enumerate(folded):
+            while node and char not in self._children[node]:
+                node = self._fail[node]
+            node = self._children[node].get(char, 0)
+            for term, multiplicity in self._outputs[node]:
+                end = position + 1
+                previous = last_end.get(term)
+                if previous is None or end - len(term) >= previous:
+                    total += multiplicity
+                    last_end[term] = end
+        return total
+
+
 def _human_protection(pair: Mapping[str, Any]) -> str:
     """Return ``""`` or the human-protection reason for one pair.
 
@@ -331,6 +396,7 @@ def score_segment_difficulty(
     index: int = 0,
     glossary: Iterable[Any] = (),
     findings: Sequence[Mapping[str, Any]] = (),
+    glossary_index: Optional[TermHitsIndex] = None,
 ) -> SegmentDifficulty:
     """Return a deterministic difficulty score in ``[0, 1]``.
 
@@ -347,7 +413,8 @@ def score_segment_difficulty(
     clauses = len(_CLAUSE_RE.findall(visible))
     placeholders = len(_PLACEHOLDER_RE.findall(source))
     dialogue_marks = len(_DIALOGUE_RE.findall(visible))
-    terms = _term_hits(visible, glossary)
+    terms = (glossary_index.hits(visible) if glossary_index is not None
+             else _term_hits(visible, glossary))
 
     features = {
         "long_sentence": _saturate((longest - 18.0) / 42.0),

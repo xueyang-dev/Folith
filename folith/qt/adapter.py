@@ -4000,12 +4000,12 @@ def style_profile_choices() -> list[dict]:
             for key, value in STYLE_PROFILES.items()]
 
 
-def style_rules_from_selection(selection: dict) -> str:
+def style_rules_from_selection(selection: dict, target_lang: str = "", source_lang: str = "") -> str:
     """把用户的风格选择落成管线使用的规则文本（含自定义规则）。"""
     from folith.style_profile import profile_to_rules
 
     selection = dict(selection or {})
-    rules = profile_to_rules(selection)
+    rules = profile_to_rules(selection, target_lang=target_lang, source_lang=source_lang)
     custom = str(selection.get("custom_rules") or "").strip()
     if custom:
         rules = rules.rstrip("。") + "。" + custom + "。"
@@ -4939,11 +4939,9 @@ def export_plan(job_id: str, destination: str | os.PathLike[str],
     state = load_state(job_id)
     if not state.get("p2_done"):
         raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
+    bundle = _commands.build_working_delivery_bundle(
+        job_id, target_lang=str(state.get("target_lang") or ""),
+        provider=config.provider if config else "", model=config.model if config else "")
     dest_dir = Path(destination).expanduser()
     source_name = _source_name(job_id, state)
     missing = sorted(delivery_file_name(source_name, name) for name, data in bundle.items()
@@ -4970,11 +4968,9 @@ def export_current_assets(job_id: str, destination: str | os.PathLike[str],
     state = load_state(job_id)
     if not state.get("p2_done"):
         raise AdapterError("这个任务还没有可导出的译文。")
-    bundle = core.build_delivery_assets(
-        job_id,
-        target_lang=str(state.get("target_lang") or ""),
-        provider=config.provider if config else "",
-        model=config.model if config else "")
+    bundle = _commands.build_working_delivery_bundle(
+        job_id, target_lang=str(state.get("target_lang") or ""),
+        provider=config.provider if config else "", model=config.model if config else "")
     dest_dir = Path(destination).expanduser()
     source_name = _source_name(job_id, state)
     missing = [delivery_file_name(source_name, name) for name, data in bundle.items()

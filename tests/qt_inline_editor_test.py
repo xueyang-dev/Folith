@@ -188,6 +188,72 @@ def test_save_bar_appears_only_after_a_change(bench):
     assert view.submit_button.isVisibleTo(view.inline_editor)
 
 
+def test_reverting_edit_to_committed_text_clears_dirty_and_writes_no_draft(bench):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    import core
+
+    view, app = bench
+    view.select_segment(0)
+    _pump(app)
+    edit = view.target_edit
+    original = edit.toPlainText()
+    edit.setFocus()
+    edit.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClick(edit, Qt.Key.Key_X)
+    _pump(app)
+    assert view._dirty and view.inline_editor.footer.isVisibleTo(view.inline_editor)
+    QTest.keyClick(edit, Qt.Key.Key_Backspace)
+    _pump(app)
+    assert edit.toPlainText() == original
+    assert not view._dirty
+    assert not view.inline_editor.footer.isVisibleTo(view.inline_editor)
+    assert view.flush_draft()
+    assert core.load_translation_drafts(view.job_id) == {}
+    view.select_segment(1)
+    _pump(app)
+    assert core.load_translation_drafts(view.job_id) == {}
+
+
+def test_reverting_after_autosave_clears_the_saved_draft(bench):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    from folith.qt import adapter
+    import core
+
+    view, app = bench
+    view.select_segment(0)
+    _pump(app)
+    edit = view.target_edit
+    original = edit.toPlainText()
+    edit.setFocus()
+    edit.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClick(edit, Qt.Key.Key_X)
+    _pump(app)
+    assert view.flush_draft()  # the 1.5 s autosave has persisted the edit
+    assert core.load_translation_drafts(view.job_id)["s0"]["text"] == original + "x"
+    rows = adapter.segment_rows(view.job_id)
+    view.apply(view.job_id, view._state, rows,
+               getattr(view, "_last_runtime", {}), getattr(view, "_snapshots", []))
+    _pump(app)
+    assert view._rows[0].has_draft
+    assert view.inline_editor.footer.isVisibleTo(view.inline_editor)
+    QTest.keyClick(edit, Qt.Key.Key_Backspace)
+    _pump(app)
+    assert edit.toPlainText() == original
+    assert not view._dirty
+    assert core.load_translation_drafts(view.job_id) == {}
+    assert not view._rows[0].has_draft
+    assert not view.inline_editor.footer.isVisibleTo(view.inline_editor)
+    view.select_segment(1)
+    _pump(app)
+    view.select_segment(0)
+    _pump(app)
+    assert view.target_edit.toPlainText() == original
+
+
 def test_translation_arriving_in_the_open_row_shows_up_without_reselecting(bench):
     """#166：停在当前段不动时，后台返回的译文要自己出现，而不是等用户换行。"""
     view, app = bench

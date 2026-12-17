@@ -543,3 +543,74 @@ def test_build_application_installs_the_popup_guard_directly(app):
     installed = getattr(built, "_folith_popup_guard", None)
     assert isinstance(installed, popup_guard.PopupGuard)
     assert popup_guard.install(built) is installed
+
+
+def _forbid_top_level_widgets(monkeypatch):
+    def forbidden():
+        raise AssertionError("popup guard must not walk topLevelWidgets()")
+    monkeypatch.setattr(QApplication, "topLevelWidgets", staticmethod(forbidden))
+
+
+def test_owner_move_hide_and_close_do_not_walk_top_level_widgets(
+        app, guard, host, monkeypatch):
+    _forbid_top_level_widgets(monkeypatch)
+    popup, _anchor_widget, closed = _open_popover(host, app, monkeypatch)
+    host.move(host.x() + 40, host.y() + 30)
+    app.processEvents()
+    assert not popup.isVisible() and closed == [True]
+
+    popup2, _anchor_widget2, closed2 = _open_popover(host, app, monkeypatch)
+    host.hide()
+    app.processEvents()
+    assert not popup2.isVisible() and closed2 == [True]
+    host.show()
+    app.processEvents()
+
+    popup3, _anchor_widget3, closed3 = _open_popover(host, app, monkeypatch)
+    host.close()
+    app.processEvents()
+    assert not popup3.isVisible() and closed3 == [True]
+
+
+def test_foreground_loss_closes_popover_menu_dropdown_and_tooltip_without_walk(
+        app, guard, host, monkeypatch):
+    _forbid_top_level_widgets(monkeypatch)
+
+    popup, _anchor_widget, closed = _open_popover(host, app, monkeypatch)
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    assert not popup.isVisible() and closed == [True]
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+
+    menu = QMenu(host)
+    menu.addAction("Do something")
+    menu.popup(host.mapToGlobal(QPoint(20, 20)))
+    app.processEvents()
+    assert menu.isVisible()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    app.processEvents()
+    assert not menu.isVisible() and app.activePopupWidget() is None
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+
+    combo = QComboBox(host)
+    combo.addItems(["one", "two"])
+    combo.show()
+    app.processEvents()
+    combo.showPopup()
+    app.processEvents()
+    assert app.activePopupWidget() is not None
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    app.processEvents()
+    assert app.activePopupWidget() is None and not combo.view().isVisible()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()
+
+    QToolTip.showText(host.mapToGlobal(QPoint(20, 20)), "context tip", host)
+    app.processEvents()
+    assert QToolTip.isVisible()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    app.processEvents()
+    assert not QToolTip.isVisible()
+    app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+    app.processEvents()

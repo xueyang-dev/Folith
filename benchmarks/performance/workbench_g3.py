@@ -180,8 +180,11 @@ def benchmark(repo, root, rounds):
         main.open_job(job_id)
         view = main.workbench
         deadline = time.monotonic() + 120
+        # #929 paints the grid before whole-book projections finish; wait for
+        # the complete open before taking any latency sample.
         while (main._opening_job_id or main._current_job_id != job_id
-               or view.visible_segment_count() != SEGMENTS):
+               or view.visible_segment_count() != SEGMENTS
+               or getattr(view, "_projections_loading", False)):
             if time.monotonic() > deadline:
                 raise RuntimeError("The 10,000-segment workbench did not finish opening")
             app.processEvents()

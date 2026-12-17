@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtWidgets import QLayout, QSizePolicy, QWidget, QWidgetItem
 
 from . import theme as theme_module
@@ -59,6 +59,8 @@ class FlowRow(QLayout):
         items = self._items = []
         self.destroyed.connect(lambda *_: items.clear())
         self._fill = bool(fill)
+        self._height_cache: dict[int, int] = {}
+        self._watched_parent: QWidget | None = None
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(theme_module.SPACE["xs"] if spacing is None else spacing)
 
@@ -88,8 +90,48 @@ class FlowRow(QLayout):
     def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt naming
         return True
 
+    def _sync_parent_filter(self) -> None:
+        parent = self.parentWidget()
+        if parent is self._watched_parent:
+            return
+        if self._watched_parent is not None:
+            try:
+                self._watched_parent.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self._watched_parent = parent
+        self._height_cache.clear()
+        if parent is not None:
+            parent.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if watched is self._watched_parent and event.type() in (
+                QEvent.Type.LayoutRequest, QEvent.Type.FontChange,
+                QEvent.Type.StyleChange, QEvent.Type.LanguageChange,
+                QEvent.Type.LayoutDirectionChange):
+            self._height_cache.clear()
+        return False
+
+    def invalidate(self) -> None:  # noqa: N802 - Qt naming
+        cache = getattr(self, "_height_cache", None)
+        if cache is not None:
+            cache.clear()
+        super().invalidate()
+
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt naming
-        return self._arrange(QRect(0, 0, width, 0), apply=False)
+        width = int(width)
+        self._sync_parent_filter()
+        cache = getattr(self, "_height_cache", None)
+        if cache is not None:
+            cached = cache.get(width)
+            if cached is not None:
+                return cached
+        height = self._arrange(QRect(0, 0, width, 0), apply=False)
+        if cache is not None:
+            if len(cache) >= 32:
+                cache.clear()
+            cache[width] = height
+        return height
 
     def setGeometry(self, rect) -> None:  # noqa: N802 - Qt naming
         super().setGeometry(rect)
@@ -99,6 +141,7 @@ class FlowRow(QLayout):
         return [item for item in self._items if not item.isEmpty()]
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
+        self._sync_parent_filter()
         items = self._visible()
         width = self.spacing() * max(0, len(items) - 1)
         height = 0
@@ -110,6 +153,7 @@ class FlowRow(QLayout):
         return QSize(width + margins.left() + margins.right(), height + margins.top() + margins.bottom())
 
     def minimumSize(self) -> QSize:  # noqa: N802 - Qt naming
+        self._sync_parent_filter()
         items = self._visible()
         # 最小宽度取每个控件**自己声明**的下限（``minimumSizeHint`` / ``minimumWidth``），
         # 而不是 ``sizeHint``：可省略的控件（``ElideButton`` 等）与设置了
@@ -122,6 +166,7 @@ class FlowRow(QLayout):
         return QSize(width + margins.left() + margins.right(), height + margins.top() + margins.bottom())
 
     def _arrange(self, rect, *, apply: bool) -> int:
+        self._sync_parent_filter()
         margins = self.contentsMargins()
         inner = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
         space = self.spacing()

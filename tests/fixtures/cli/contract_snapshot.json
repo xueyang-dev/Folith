@@ -6,6 +6,46 @@
     "data_dir": "<DATA_DIR>",
     "schema_version": 1
   },
+  "doctor": {
+    "checks": {
+      "connections": {
+        "code": "",
+        "configured": true,
+        "default": {
+          "label": "OpenAI · gpt-5",
+          "model": "gpt-5",
+          "provider": "OpenAI"
+        },
+        "ok": true,
+        "problem": "",
+        "saved": [],
+        "saved_count": 0
+      },
+      "data_dir": {
+        "ok": true,
+        "path": "<DATA_DIR>",
+        "readable": true,
+        "writable": true
+      },
+      "ocr": {
+        "backends": "<HOST>",
+        "local_available": "<HOST>",
+        "ok": "<HOST>",
+        "remote_available": "<HOST>"
+      },
+      "privacy": {
+        "blocked": false,
+        "enabled": false,
+        "ok": true,
+        "online_required": true,
+        "reason": ""
+      }
+    },
+    "command": "doctor",
+    "data_dir": "<DATA_DIR>",
+    "ok": "<HOST>",
+    "schema_version": 1
+  },
   "jobs": {
     "command": "jobs",
     "count": 1,
@@ -63,6 +103,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -221,6 +267,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -764,6 +816,12 @@
             "name": "--data-dir",
             "required": false,
             "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
           }
         ],
         "name": "status",
@@ -1169,6 +1227,12 @@
             "name": "--data-dir",
             "required": false,
             "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
           }
         ],
         "name": "usage",
@@ -1331,6 +1395,12 @@
             "name": "--data-dir",
             "required": false,
             "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
           }
         ],
         "name": "schema",
@@ -1446,6 +1516,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -1763,6 +1839,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -2100,6 +2182,12 @@
             "name": "--data-dir",
             "required": false,
             "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
           }
         ],
         "name": "export",
@@ -2199,6 +2287,12 @@
             "type": "string"
           },
           {
+            "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）",
+            "name": "--repeat-runs",
+            "required": false,
+            "type": "integer"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -2207,6 +2301,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -2229,6 +2329,9 @@
             },
             "mode": {
               "type": "string"
+            },
+            "noise_range": {
+              "type": "object"
             },
             "sample_id": {
               "type": "string"
@@ -2282,6 +2385,12 @@
           {
             "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
             "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
             "required": false,
             "type": "string"
           }
@@ -2344,6 +2453,690 @@
           "type": "object"
         },
         "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "等待目标：done / human / any（默认 any）",
+            "name": "--until",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "超时秒数（默认一直等待；超时退出码 4）",
+            "name": "--timeout",
+            "required": false,
+            "type": "number"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "wait",
+        "result_schema": {
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "blocking_count": {
+              "type": "integer"
+            },
+            "can_deliver": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "wait",
+              "type": "string"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error": {
+              "type": "string"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "next_action": {
+              "type": "string"
+            },
+            "progress": {
+              "properties": {
+                "done": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "percent": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "done",
+                "total",
+                "percent"
+              ],
+              "type": "object"
+            },
+            "reached": {
+              "enum": [
+                "done",
+                "human"
+              ],
+              "type": "string"
+            },
+            "runtime": {
+              "properties": {
+                "available_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "primary_action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_done": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "progress_total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "stage": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "status_label": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "status_label",
+                "stage",
+                "progress_done",
+                "progress_total",
+                "message",
+                "detail",
+                "available_actions",
+                "primary_action",
+                "error",
+                "retryable",
+                "updated_at"
+              ],
+              "type": "object"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "stage": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "status_label": {
+              "type": "string"
+            },
+            "summary": {
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "attention_count": {
+                  "type": "integer"
+                },
+                "attention_tone": {
+                  "type": "string"
+                },
+                "available_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "diverged": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "job_id": {
+                  "type": "string"
+                },
+                "primary_action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_label": {
+                  "type": "string"
+                },
+                "progress_percent": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "segment_count": {
+                  "type": "integer"
+                },
+                "snapshot_version": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "stage": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "status_label": {
+                  "type": "string"
+                },
+                "target_lang": {
+                  "type": "string"
+                },
+                "unreadable": {
+                  "type": "boolean"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "job_id",
+                "filename",
+                "project_id",
+                "target_lang",
+                "status",
+                "status_label",
+                "progress_label",
+                "stage",
+                "segment_count",
+                "updated_at",
+                "active",
+                "available_actions",
+                "primary_action",
+                "snapshot_version",
+                "diverged",
+                "unreadable",
+                "error",
+                "progress_percent",
+                "attention_count",
+                "attention_tone"
+              ],
+              "type": "object"
+            },
+            "until": {
+              "enum": [
+                "done",
+                "human",
+                "any"
+              ],
+              "type": "string"
+            },
+            "usage": {
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "calls": {
+                  "type": "integer"
+                },
+                "estimated": {
+                  "properties": {
+                    "calls": {
+                      "type": "integer"
+                    },
+                    "completion_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "prompt_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "total_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "calls",
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "total_tokens"
+                  ],
+                  "type": "object"
+                },
+                "failures": {
+                  "type": "integer"
+                },
+                "latency_seconds": {
+                  "type": "number"
+                },
+                "models": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "reported": {
+                  "properties": {
+                    "cached_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "calls": {
+                      "type": "integer"
+                    },
+                    "completion_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "prompt_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "reasoning_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "total_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "calls",
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "total_tokens",
+                    "cached_tokens",
+                    "reasoning_tokens"
+                  ],
+                  "type": "object"
+                },
+                "roles": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "available",
+                "calls",
+                "failures",
+                "latency_seconds",
+                "reported",
+                "estimated",
+                "roles",
+                "models"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "status",
+            "status_label",
+            "stage",
+            "progress",
+            "active",
+            "blocking_count",
+            "can_deliver",
+            "next_action",
+            "error",
+            "usage",
+            "runtime",
+            "summary",
+            "until",
+            "reached"
+          ],
+          "type": "object"
+        },
+        "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态"
+      },
+      {
+        "arguments": [
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "doctor",
+        "result_schema": {
+          "properties": {
+            "checks": {
+              "properties": {
+                "connections": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "default": {
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "provider",
+                        "model"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "problem": {
+                      "type": "string"
+                    },
+                    "saved": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "reasoning_effort": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "model",
+                          "reasoning_effort"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "saved_count": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "configured",
+                    "default",
+                    "saved_count",
+                    "saved",
+                    "problem",
+                    "code"
+                  ],
+                  "type": "object"
+                },
+                "data_dir": {
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "readable": {
+                      "type": "boolean"
+                    },
+                    "writable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "path",
+                    "readable",
+                    "writable"
+                  ],
+                  "type": "object"
+                },
+                "ocr": {
+                  "properties": {
+                    "backends": {
+                      "items": {
+                        "properties": {
+                          "available": {
+                            "type": "boolean"
+                          },
+                          "backend": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "remote": {
+                            "type": "boolean"
+                          },
+                          "state": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "backend",
+                          "available",
+                          "remote",
+                          "state",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "local_available": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "remote_available": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "local_available",
+                    "remote_available",
+                    "backends"
+                  ],
+                  "type": "object"
+                },
+                "privacy": {
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "online_required": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "enabled",
+                    "online_required",
+                    "blocked",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "data_dir",
+                "connections",
+                "privacy",
+                "ocr"
+              ],
+              "type": "object"
+            },
+            "command": {
+              "const": "doctor",
+              "type": "string"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "ok",
+            "checks"
+          ],
+          "type": "object"
+        },
+        "summary": "自检数据目录、连接、隐私模式与 OCR 资源；不输出密钥、不联网"
       }
     ],
     "data_dir": null,
@@ -2385,7 +3178,7 @@
       },
       "interrupted": {
         "exit_code": 4,
-        "meaning": "运行被中断，进度已保存",
+        "meaning": "运行被中断或等待超时，进度已保存",
         "next_command": "folith resume <job> --json"
       },
       "invalid_arguments": {
@@ -2877,5 +3670,86 @@
       }
     ],
     "schema_version": 1
+  },
+  "wait": {
+    "active": false,
+    "blocking_count": 0,
+    "can_deliver": true,
+    "command": "wait",
+    "data_dir": "<DATA_DIR>",
+    "error": "",
+    "job_id": "wait-job",
+    "next_action": "gui:wait-job/delivery",
+    "progress": {
+      "done": null,
+      "percent": null,
+      "total": null
+    },
+    "reached": "done",
+    "runtime": {
+      "available_actions": [
+        "view"
+      ],
+      "detail": "已完成",
+      "error": "",
+      "message": "任务处理",
+      "primary_action": null,
+      "progress_done": null,
+      "progress_total": null,
+      "retryable": false,
+      "stage": "任务处理",
+      "status": "completed",
+      "status_label": "已完成",
+      "updated_at": null
+    },
+    "schema_version": 1,
+    "stage": "任务处理",
+    "status": "completed",
+    "status_label": "已完成",
+    "summary": {
+      "active": false,
+      "attention_count": 0,
+      "attention_tone": "",
+      "available_actions": [],
+      "diverged": false,
+      "error": "",
+      "filename": "等待 样书.docx",
+      "job_id": "wait-job",
+      "primary_action": null,
+      "progress_label": "已完成",
+      "progress_percent": 100,
+      "project_id": "project-cli-fixture",
+      "segment_count": 2,
+      "snapshot_version": null,
+      "stage": "INGESTED",
+      "status": "idle",
+      "status_label": "可以冻结交付",
+      "target_lang": "English",
+      "unreadable": false,
+      "updated_at": "2026-12-15T00:00:00+00:00"
+    },
+    "until": "any",
+    "usage": {
+      "available": false,
+      "calls": 0,
+      "estimated": {
+        "calls": 0,
+        "completion_tokens": null,
+        "prompt_tokens": null,
+        "total_tokens": null
+      },
+      "failures": 0,
+      "latency_seconds": 0.0,
+      "models": [],
+      "reported": {
+        "cached_tokens": null,
+        "calls": 0,
+        "completion_tokens": null,
+        "prompt_tokens": null,
+        "reasoning_tokens": null,
+        "total_tokens": null
+      },
+      "roles": []
+    }
   }
 }

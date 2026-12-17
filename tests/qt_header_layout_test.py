@@ -148,6 +148,57 @@ def test_flow_layout_measures_each_item_once_per_placement(app, direction, monke
         host.close()
 
 
+def test_flow_row_height_cache_reuses_width_until_invalidated(app, monkeypatch):
+    row = flow_layout.FlowRow(spacing=8, fill=False)
+    button = style.ElideButton("Alpha")
+    row.addWidget(button)
+    host = _host(row, 400, height=160)
+    try:
+        original = flow_layout._width_bounds
+        calls = []
+
+        def counted(item):
+            calls.append(item)
+            return original(item)
+
+        monkeypatch.setattr(flow_layout, "_width_bounds", counted)
+        row.invalidate()
+        height = row.heightForWidth(400)
+        assert calls
+        measured = len(calls)
+        assert row.heightForWidth(400) == height
+        assert len(calls) == measured
+        row.heightForWidth(200)
+        assert len(calls) > measured
+        measured = len(calls)
+        button.setText("A much longer label that must wrap onto another line")
+        app.processEvents()
+        row.heightForWidth(400)
+        assert len(calls) > measured
+        measured = len(calls)
+        other = style.ElideButton("Beta")
+        row.addWidget(other)
+        app.processEvents()
+        row.heightForWidth(400)
+        assert len(calls) > measured
+        measured = len(calls)
+        other.hide()
+        app.processEvents()
+        row.heightForWidth(400)
+        assert len(calls) > measured
+        measured = len(calls)
+        from PySide6.QtGui import QFont
+
+        font = QFont(button.font())
+        font.setPointSizeF(button.font().pointSizeF() + 4)
+        button.setFont(font)
+        app.processEvents()
+        row.heightForWidth(400)
+        assert len(calls) > measured
+    finally:
+        host.close()
+
+
 # ---------------------------------------------------------- ElideButton ----
 
 

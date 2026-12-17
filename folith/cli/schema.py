@@ -10,6 +10,10 @@ from typing import Any, Dict, List
 
 SCHEMA_VERSION = 1
 
+EVENT_TYPES = (
+    "started", "stage", "progress", "waiting_human", "usage", "warning", "finished",
+)
+
 _STR = {"type": "string"}
 _STR_NULL = {"type": ["string", "null"]}
 _INT = {"type": "integer"}
@@ -185,6 +189,8 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
     {"name": "--data-dir", "type": "string", "required": False,
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+    {"name": "--events", "type": "string", "required": False,
+     "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
 ]
 
 _COMMON_RESULT_PROPS = {
@@ -382,6 +388,100 @@ BENCH_RESULT_SCHEMA = {
         "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
         "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
         "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+        "noise_range": {"type": "object"},
+    },
+}
+
+WAIT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [*STATUS_RESULT_SCHEMA["required"], "until", "reached"],
+    "properties": {
+        **STATUS_RESULT_SCHEMA["properties"],
+        "command": {"type": "string", "const": "wait"},
+        "until": {"type": "string", "enum": ["done", "human", "any"]},
+        "reached": {"type": "string", "enum": ["done", "human"]},
+    },
+}
+
+_DOCTOR_BACKEND_SCHEMA = {
+    "type": "object",
+    "required": ["backend", "available", "remote", "state", "reason"],
+    "properties": {
+        "backend": _STR,
+        "available": _BOOL,
+        "remote": _BOOL,
+        "state": _STR,
+        "reason": _STR,
+    },
+}
+
+DOCTOR_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "ok", "checks"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "doctor"},
+        "ok": _BOOL,
+        "checks": {
+            "type": "object",
+            "required": ["data_dir", "connections", "privacy", "ocr"],
+            "properties": {
+                "data_dir": {
+                    "type": "object",
+                    "required": ["ok", "path", "readable", "writable"],
+                    "properties": {
+                        "ok": _BOOL, "path": _STR,
+                        "readable": _BOOL, "writable": _BOOL,
+                    },
+                },
+                "connections": {
+                    "type": "object",
+                    "required": ["ok", "configured", "default", "saved_count",
+                                 "saved", "problem", "code"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "configured": _BOOL,
+                        "default": {
+                            "type": ["object", "null"],
+                            "required": ["label", "provider", "model"],
+                            "properties": {
+                                "label": _STR, "provider": _STR, "model": _STR,
+                            },
+                        },
+                        "saved_count": _INT,
+                        "saved": {"type": "array", "items": {
+                            "type": "object",
+                            "required": ["id", "name", "model", "reasoning_effort"],
+                            "properties": {
+                                "id": _STR, "name": _STR, "model": _STR,
+                                "reasoning_effort": _STR,
+                            },
+                        }},
+                        "problem": _STR,
+                        "code": _STR,
+                    },
+                },
+                "privacy": {
+                    "type": "object",
+                    "required": ["ok", "enabled", "online_required",
+                                 "blocked", "reason"],
+                    "properties": {
+                        "ok": _BOOL, "enabled": _BOOL, "online_required": _BOOL,
+                        "blocked": _BOOL, "reason": _STR,
+                    },
+                },
+                "ocr": {
+                    "type": "object",
+                    "required": ["ok", "local_available", "remote_available", "backends"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "local_available": {"type": "array", "items": _STR},
+                        "remote_available": _BOOL,
+                        "backends": {"type": "array", "items": _DOCTOR_BACKEND_SCHEMA},
+                    },
+                },
+            },
+        },
     },
 }
 
@@ -478,6 +578,8 @@ COMMANDS.update({
         "arguments": [
             {"name": "--suite", "type": "string", "required": False,
              "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            {"name": "--repeat-runs", "type": "integer", "required": False,
+             "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）"},
             *_COMMON_ARGS,
         ],
         "result_schema": BENCH_RESULT_SCHEMA,
@@ -486,6 +588,23 @@ COMMANDS.update({
         "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
         "arguments": [*_COMMON_ARGS],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
+    },
+    "wait": {
+        "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--until", "type": "string", "required": False,
+             "description": "等待目标：done / human / any（默认 any）"},
+            {"name": "--timeout", "type": "number", "required": False,
+             "description": "超时秒数（默认一直等待；超时退出码 4）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": WAIT_RESULT_SCHEMA,
+    },
+    "doctor": {
+        "summary": "自检数据目录、连接、隐私模式与 OCR 资源；不输出密钥、不联网",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": DOCTOR_RESULT_SCHEMA,
     },
 })
 
@@ -528,7 +647,7 @@ ERRORS.update({
                      "next_command": "folith status <job> --json"},
     "export_not_ready": {"exit_code": 5, "meaning": "不满足导出条件",
                          "next_command": "folith status <job> --json"},
-    "interrupted": {"exit_code": 4, "meaning": "运行被中断，进度已保存",
+    "interrupted": {"exit_code": 4, "meaning": "运行被中断或等待超时，进度已保存",
                     "next_command": "folith resume <job> --json"},
     "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",
                        "next_command": "folith schema --json"},

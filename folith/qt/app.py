@@ -8,6 +8,7 @@ order would put user projects inside the install directory.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import sys
@@ -231,7 +232,66 @@ def _selfcheck_lazy_imports(result_path: str | None) -> int:
     return 0 if report["ok"] else 1
 
 
+class _NullStream:
+    """Fallback stream for windowed frozen builds with no attached console (#898)."""
+
+    encoding = "utf-8"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _stream_is_utf8(stream: Any) -> bool:
+    """True when writing Unicode to ``stream`` cannot hit a code-page error."""
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return False
+    try:
+        return codecs.lookup(str(encoding)).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
+
+
+def _configure_desktop_stdio() -> None:
+    """Ensure desktop stdout/stderr never crash on Unicode or missing console (#898).
+
+    PyInstaller's isolated Windows windowed bootloader (``runw.exe``,
+    ``console=False``) ignores ``PYTHONUTF8=1`` and leaves redirected streams on
+    the host ANSI codepage (e.g. ``cp1252``), or leaves ``sys.stdout`` /
+    ``sys.stderr`` as ``None`` when unredirected.  Printing the Chinese
+    ``--help`` text (or non-ASCII JSON diagnostics) then raises
+    ``UnicodeEncodeError`` or ``AttributeError``, triggering PyInstaller's
+    blocking Win32 ``MessageBoxW`` dialog and hanging headless CI until timeout.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            setattr(sys, name, _NullStream())
+            continue
+        if _stream_is_utf8(stream):
+            # Already Unicode-safe (including pytest's UTF-8 capture streams):
+            # leave the caller's stream object/policy untouched.
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def _main(argv: list[str] | None = None) -> int:
+    _configure_desktop_stdio()
     args = _parser().parse_args(argv)
     # #518/CX-16 + CX-108: fired self-tests and smoke runs must not touch GitHub.
     # Forced markers (not setdefault): an inherited FOLITH_DISABLE_UPDATE_CHECK=0
