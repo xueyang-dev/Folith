@@ -9,7 +9,7 @@ import math
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from folith.application.cli_run import (CliCommandError, _contract, _privacy,
                                         _resolve_connection, list_connections)
@@ -41,7 +41,8 @@ def _wait_match(payload: Mapping[str, Any], until: str) -> str:
 
 
 def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
-             timeout: Optional[float] = None) -> Dict[str, Any]:
+             timeout: Optional[float] = None,
+             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """Wait read-only until ``done`` / ``human`` / ``any``; timeout is exit 4."""
     if until not in _WAIT_UNTIL:
         raise CliCommandError(
@@ -62,9 +63,13 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
     resolved = pin_data_dir(data_dir)
     job_id = str(job_id or "").strip()
     deadline = None if timeout_value is None else time.monotonic() + timeout_value
+    last_seen = None
     try:
         while True:
             payload = job_status_view(job_id, resolved)
+            if on_progress is not None and payload != last_seen:
+                on_progress(payload)
+                last_seen = payload
             live = job_has_live_worker(job_id)
             reached = "" if live else _wait_match(payload, until)
             if reached:

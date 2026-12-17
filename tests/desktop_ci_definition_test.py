@@ -41,3 +41,13 @@ def test_windows_uninstaller_removes_only_what_it_installed():
     build = (ROOT / "scripts" / "build_qt_windows.ps1").read_text(encoding="utf-8")
     assert '@("Folith.exe", "_internal")' in build
     assert "scripts/check_windows_installer_roundtrip.py" in _workflow_text()
+
+
+def test_macos_candidate_has_the_same_timeout_budget_as_windows():
+    """macOS full candidate now gets 90 minutes, matching the Windows candidate."""
+    text = _workflow_text()
+    macos = text.split("  qt-macos:", 1)[1].split("  qt-windows:", 1)[0]
+    windows = text.split("  qt-windows:", 1)[1]
+    assert "timeout-minutes: 90" in macos
+    assert "timeout-minutes: 60" not in macos
+    assert "timeout-minutes: 90" in windows

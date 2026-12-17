@@ -179,3 +179,34 @@ def test_bench_makes_no_network_calls(monkeypatch):
         assert payload["sample_id"] == "small-sample-467-v1"
     finally:
         shutil.rmtree(payload["work_dir"], ignore_errors=True)
+
+
+def test_bench_cli_repeat_runs_exposes_measured_time_and_noise_range(tmp_path):
+    result = _run_cli(
+        ["bench", "--suite", "smoke", "--json", "--repeat-runs", "2"],
+        tmp_path=tmp_path)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    payload = _json(result)
+    _assert_matches_schema(
+        payload,
+        next(e["result_schema"] for e in _schema(tmp_path)["commands"]
+             if e["name"] == "bench"),
+        path="$.bench")
+    time_block = payload["metrics"]["time"]
+    assert time_block["measured"] is True
+    assert time_block["runs"] == 2
+    assert time_block["warmup_runs"] == 1
+    assert len(time_block["elapsed_ms"]) == 2
+    assert payload["noise_range"]["runs"] == 2
+    assert payload["noise_range"]["elapsed_ms"]["range"] == round(
+        max(time_block["elapsed_ms"]) - min(time_block["elapsed_ms"]), 4)
+
+
+def test_bench_cli_rejects_invalid_repeat_runs_with_stable_error(tmp_path):
+    result = _run_cli(
+        ["bench", "--suite", "smoke", "--json", "--repeat-runs", "0"],
+        tmp_path=tmp_path)
+    assert result.returncode == 2
+    payload = _json(result)
+    assert payload["error"]["code"] == "invalid_arguments"
+    assert "--repeat-runs" in payload["error"]["message"]

@@ -7091,7 +7091,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             formal_targets, repaired, repair_local_indexes,
                             batch_pairs, findings=fixable, sources=batch_sources,
                             is_incomplete=is_incomplete_translation,
-                            target_lang=target_lang,
+                            target_lang=target_lang, glossary_entries=glossary,
                             normalise=lambda value, source: _segmentation.target_line_text(
                                 source, clean_xml_chars(value), preserve_lines=preserve_lines))
                         overlay = _repair.create_overlay(
@@ -13804,7 +13804,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 必须在 state/pipeline_config 定型之前完成，否则 state["style_rules"] 与
     # 运行时实际使用的风格会不一致（存储值与实际值分叉）。
     # 只对尚未开始工作的任务注入：进行中的任务不能因为项目记忆变化而改术语。
-    project_entries: list = []
+    project_entries: list = []; project_style = ""
     if not state.get("glossary") and not str(state.get("glossary_frozen") or ""):
         project_entries, project_style, project_meta = _project_memory_injection(
             state, target_lang=target_lang)
@@ -13814,10 +13814,6 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             added = [e for e in project_entries
                      if str(e.get("source") or "").casefold() not in known]
             user_glossary = list(user_glossary or []) + added
-            if project_style:
-                style_rules = "；".join(
-                    part for part in (project_style, str(style_rules or "").strip())
-                    if part)
             state["project_memory"] = {
                 **project_meta,
                 "injected_entry_ids": [e["id"] for e in added],
@@ -13825,9 +13821,18 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
             }
 
     # 文学作品沿用了产品默认（学术）风格时，恢复运行沿用此前的自动切换。
-    from folith import privacy_mode as _privacy_mode
+    from folith import privacy_mode as _privacy_mode, style_profile as _style_profile
+    task_started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done"))
+    def resolve_style(base_rules, **kwargs):
+        if not project_style: return _resolve_auto_literary_style(state, base_rules, started=task_started, **kwargs)
+        probe = _resolve_auto_literary_style(dict(state), base_rules, started=task_started)
+        if _style_profile.LITERARY_ZH_BLOCK in probe:
+            return _style_profile.merge_user_style_rules(_resolve_auto_literary_style(
+                state, base_rules, started=task_started, **kwargs), project_style)
+        return _resolve_auto_literary_style(state, _style_profile.merge_user_style_rules(
+            base_rules, project_style), started=task_started, **kwargs)
     _privacy_mode.on_pipeline_start(job_id, state)
-    style_rules = _resolve_auto_literary_style(state, style_rules)
+    base_style_rules = style_rules; style_rules = resolve_style(base_style_rules)
     previous_target_lang = str(state.get("target_lang") or "")
     previous_style_rules = str(state.get("style_rules") or "")
     review_required = bool(state.get("translation_core_review_required")) \
@@ -14472,8 +14477,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     # 画像确认是文学作品、而风格仍是产品默认的学术规则时，在翻译开始前换成
     # 「文学表达」：默认规则要求专名保留原文、保持学术书面语，用在小说上会
     # 让品牌名/线索词留英文、反复括注原文。
-    resolved_style_rules = _resolve_auto_literary_style(
-        state, style_rules, warnings=warnings, on_caption=on_caption)
+    resolved_style_rules = resolve_style(base_style_rules, warnings=warnings, on_caption=on_caption)
     if resolved_style_rules != style_rules:
         style_rules = resolved_style_rules
         state["style_rules"] = style_rules
@@ -14715,8 +14719,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
 _SCAN_STREAMS = contextvars.ContextVar("folith_scan_streams", default=None)
 
 
-def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
-                                 on_caption=None):
+def _resolve_auto_literary_style(state, style_rules, *, warnings=None, on_caption=None, started=None):
     """Style rules to use, adapting an untouched default to the detected genre.
 
     The switch is recorded in the task state so a resume (whose caller passes
@@ -14724,11 +14727,8 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
     segment has a translation: a book must not change style half way through.
     """
     from folith import style_profile as _style_profile
-    from folith.application.settings import (
-        DEFAULT_STYLE_RULES as _default_rules,
-        LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules,
-    )
-
+    from folith.application.settings import (DEFAULT_STYLE_RULES as _default_rules,
+        LEGACY_ACADEMIC_STYLE_RULES as _legacy_rules)
     current = str(style_rules or "")
     record = state.get(_style_profile.AUTO_STYLE_STATE_KEY)
     if isinstance(record, dict) and record.get("to") and record.get("from") == current:
@@ -14737,10 +14737,11 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
            for pair in state.get("pairs") or [] if isinstance(pair, dict)):
         return style_rules
     profile = state.get("document_profile")
-    switched = _style_profile.genre_rules_replacing_default(
-        current, _default_rules, profile, legacy_defaults=(_legacy_rules,))
+    started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")) if started is None else started
+    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
+    switched = _style_profile.genre_rules_replacing_default(current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
-        return style_rules
+        return style_rules if started else _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)
     profile_id, new_rules = switched
     profile_name = (_style_profile.STYLE_PROFILES.get(profile_id) or {}).get("name") or profile_id
     genre = str((profile or {}).get("genre") or (profile or {}).get("domain") or "")
@@ -14748,8 +14749,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None,
         "from": current, "to": new_rules, "profile": profile_id, "genre": genre,
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    message = (f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为"
-               f"「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。")
+    message = f"文档画像判断为「{genre or profile_name}」，默认风格已自动切换为「{profile_name}」。如需其他风格，请在任务设置里写明风格规则。"
     if warnings is not None and message not in warnings:
         warnings.append(message)
     if on_caption:

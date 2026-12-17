@@ -104,6 +104,7 @@ def test_review_finding_is_resolved_from_the_window(client):
         "category": "format_integrity", "summary": "占位符未被保留", "reason": "占位符丢失"}])
     _save(core, "wmreview0000001", state)
     window = _open(client, "wmreview0000001")
+    window.workbench.show_page("review")
     panel = window.workbench.review_panel
     assert panel.list.count() >= 1
     panel.confirm_button.click()

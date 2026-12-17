@@ -42,6 +42,7 @@ class UpdateNotice:
         self.latest = ""
         self.url = ""
         self.notes = ""
+        self.raw_notes = ""
         self.date = ""
         #: #518: the version the user put off ("Later"); it stays hidden until a
         #: newer release appears.  Persisted next to the check cache.
@@ -92,7 +93,8 @@ class UpdateNotice:
             return False
         self.latest = latest
         self.url = str(payload.get("url", ""))
-        self.notes = update_notes.highlights(payload.get("notes", ""))
+        self.raw_notes = str(payload.get("notes", ""))
+        self.notes = update_notes.highlights(self.raw_notes)
         self.date = str(payload.get("date", ""))
         # #518 "Later": the same release stays hidden across relaunches; only a
         # genuinely newer tag brings the pill back.
@@ -173,7 +175,8 @@ class UpdateNotice:
             return False
         self.latest = str(payload["latest"])
         self.url = str(payload["url"])
-        self.notes = update_notes.highlights(payload["notes"])
+        self.raw_notes = str(payload["notes"])
+        self.notes = update_notes.highlights(self.raw_notes)
         self.date = str(payload["date"])
         if self.dismisses(self.latest):
             return False
