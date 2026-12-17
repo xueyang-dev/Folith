@@ -15,6 +15,9 @@ _DETERMINERS = tuple(sorted(
                               ('个', '位', '名', '头', '只', '条', '匹', '本', '座', '家', '种')},
     key=len, reverse=True))
 _ENGLISH_ARTICLES = ('the ', 'a ', 'an ')
+#: 中文名称后的括注（原文/拼音注释），不当作保留了源文原形的译法变体。
+_CHINESE_PAREN_RE = re.compile(
+    r'(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])\s*[（(][^（()）]*[）)]')
 
 
 def _distinct_variants(variants):
@@ -36,7 +39,8 @@ def is_common_noun(source):
 
     模型偶尔把故事里反复出现的普通名词标成 ``named_object``；专名在英文、法文、
     西文等语言里总有大写（"the Shire"、"Ella"），所以只按这一条判断，不猜词表。
-    中日韩等不分大小写的原文不受影响。
+    中日韩等不分大小写的原文不受影响。调用方（``findings``）只在记录既不是
+    人工确认的概念、也没有多种译法时才按普通名词跳过（#865）。
     """
     text = str(source or '')
     letters = [char for char in text if char.isalpha() and char.isascii()]
@@ -202,24 +206,40 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
     return result, spans
 
 
-def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=()):
+def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(),
+                        full_scan=True):
+    """Occurrences of known target spellings and the kept source form (#865).
+
+    Translation variants come from observations, the preferred target, and the
+    source form / aliases themselves: when a translation leaves the source form
+    untranslated it is a variant too (any length, exact token match).  By
+    default every source-matching segment is scanned, not just recorded
+    occurrences, so a variant in a later/unrecorded segment is still found.
+    Repair previews keep the narrower #522 scope for undecided records so an
+    unreviewed segment is never rewritten without being shown.
+    """
     variants = {spelling(item.get('target')) for item in record.get('observations') or []}
     variants.add(spelling(record.get('preferred_target')))
+    sources = [record.get('source_form') or '', *(record.get('aliases') or [])]
+    for source in sources:
+        form = spelling(source)
+        if form:
+            variants.add(form)
     pattern = _pattern(variants)
     if pattern is None:
         return []
-    sources = [record.get('source_form') or '', *(record.get('aliases') or [])]
     rows = []
-    recorded_indexes = set(record.get('occurrences') or []) | {
-        item.get('segment_id') for item in record.get('observations') or []}
-    recorded_indexes.add(record.get('first_seen_segment'))
-    recorded = sorted(index for index in recorded_indexes
-                      if isinstance(index, int) and not isinstance(index, bool)
-                      and 0 <= index < len(pairs))
-    # A human decision (locked entity) may reveal a new bare variant in a segment
-    # that was not recorded at import time; undecided entities keep the old scope.
-    indexes = range(len(pairs)) if record.get('status') == 'locked' \
-        else (recorded or range(len(pairs)))
+    if full_scan:
+        indexes = range(len(pairs))
+    else:
+        recorded_indexes = set(record.get('occurrences') or []) | {
+            item.get('segment_id') for item in record.get('observations') or []}
+        recorded_indexes.add(record.get('first_seen_segment'))
+        indexes = sorted(index for index in recorded_indexes
+                         if isinstance(index, int) and not isinstance(index, bool)
+                         and 0 <= index < len(pairs))
+        if not indexes:
+            indexes = range(len(pairs))
     excused_by_segment = (entity_exceptions.exception_index(
         record, pairs=pairs, known_forms=known_forms)
         if include_exceptions else {})
@@ -230,6 +250,9 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         target = pair.get('target') or ''
         protected_spans = entity_exceptions.spans(
             target, excused_by_segment.get(index, ()))
+        protected_spans += [
+            (match.start(), match.end())
+            for match in _CHINESE_PAREN_RE.finditer(target)]
         matched = list(dict.fromkeys(
             match.group() for match in pattern.finditer(target)
             if not any(start <= match.start() and match.end() <= end
@@ -270,15 +293,19 @@ def findings(records, pairs, concept_decisions=None, known_forms=()):
     for record in records:
         if record.get('status') == 'rejected':
             continue
-        if record.get('status') != 'locked' and is_common_noun(record.get('source_form')):
-            continue
+        decision = concept_of(record) if concept_of else None
         rows = current_occurrences(record, pairs, known_forms=known_forms)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
+        # A lowercase Latin form is only a common noun when it is neither a
+        # human-confirmed concept nor attested with multiple translations (#865).
+        if (record.get('status') != 'locked' and decision is None
+                and is_common_noun(record.get('source_form'))
+                and len(variants) < 2):
+            continue
         preferred = spelling(record.get('preferred_target')).casefold()
         accepted = {spelling(value).casefold() for value in record.get('accepted_variants') or []}
         locked_mismatch = record.get('status') == 'locked' and variants - {preferred}
-        decision = concept_of(record) if concept_of else None
         if decision and decision.get('keep_variants'):
             continue  # 文字游戏/多义/各自符合语境：概念级“保持原样”
         decided = spelling((decision or {}).get('preferred_target')).casefold()
@@ -332,7 +359,9 @@ def preview(record, pairs, target, known_forms=()):
     # Base protected set: target always protected + caller-supplied extras that
     # contain at least one variant as a proper substring.
     changes = []
-    for row in current_occurrences(record, pairs, known_forms=known_forms):
+    for row in current_occurrences(
+            record, pairs, known_forms=known_forms,
+            full_scan=record.get('status') == 'locked'):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target.casefold()]
         if not variants_to_replace:
@@ -374,7 +403,9 @@ def change_snippets(record, pairs, target, known_forms=()):
     if not target_sp:
         return []
     result = []
-    for row in current_occurrences(record, pairs, known_forms=known_forms):
+    for row in current_occurrences(
+            record, pairs, known_forms=known_forms,
+            full_scan=record.get('status') == 'locked'):
         variants_to_replace = [v for v in row['variants']
                                 if spelling(v).casefold() != target_sp.casefold()]
         if not variants_to_replace:

@@ -873,7 +873,8 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
     registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
     record = registry._find(source_form)
     reviewed = {row["index"] for row in consistency.current_occurrences(
-        record, state.get("pairs") or [], include_exceptions=False)}
+        record, state.get("pairs") or [], include_exceptions=False,
+        full_scan=record.get("status") == "locked")}
     record["accepted_variants"] = []
     registry.lock(source_form, consistency.spelling(target), entity_type=record["entity_type"])
     state["entity_registry"] = registry.to_list()
