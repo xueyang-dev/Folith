@@ -47,6 +47,10 @@ def _g3_brief(g3: dict | None) -> str:
     lines = [
         f"g3 verdict={g3.get('verdict')!r} ok={g3.get('ok')!r}",
         f"over_budget={g3.get('over_budget')} missing={g3.get('missing')}",
+        f"insufficient_samples={g3.get('insufficient_samples')} "
+        f"ui_longest_stall_ms={g3.get('ui_longest_stall_ms')} "
+        f"ui_freeze_detected={g3.get('ui_freeze_detected')} "
+        f"ui_freeze_threshold_ms={g3.get('ui_freeze_threshold_ms')}",
         f"task_segments={g3.get('task_segments')}",
     ]
     operations = g3.get("operations") or {}
@@ -73,7 +77,9 @@ def _g3_problem(g3: dict | None) -> str | None:
     """Return the complete detail when g3 is not a clean pass, else None."""
     if not isinstance(g3, dict) or g3.get("ok") is not True:
         return _g3_brief(g3)
-    if g3.get("missing") or g3.get("over_budget"):
+    if g3.get("missing") or g3.get("over_budget") or g3.get("insufficient_samples"):
+        return _g3_brief(g3)
+    if g3.get("ui_freeze_detected") is True:
         return _g3_brief(g3)
     operations = g3.get("operations") or {}
     if set(operations) != set(G3_OPERATIONS):
@@ -123,17 +129,19 @@ def _recorder(mod, samples):
 def test_all_five_operations_within_budget_pass():
     mod = _module()
     recorder = _recorder(mod, {
-        "scroll": [1.0, 2.0, 3.0, 4.0, 5.0],
-        "select_segment": [10.0, 20.0, 30.0],
-        "type_echo": [2.0, 3.0],
-        "page_switch": [40.0, 50.0, 60.0],
-        "open_panel": [20.0, 25.0],
+        "scroll": [1.0, 2.0, 3.0, 4.0, 5.0] * 4,
+        "select_segment": [10.0, 20.0, 30.0] * 7,
+        "type_echo": [2.0, 3.0] * 10,
+        "page_switch": [40.0, 50.0, 60.0] * 7,
+        "open_panel": [20.0, 25.0] * 10,
     })
     report = mod.g3_report(recorder, segments=10000)
     assert report["ok"] is True and report["verdict"] == "pass"
     assert set(report["operations"]) == set(mod.CORE_OPERATIONS)
     assert report["operations"]["scroll"]["p95_ms"] is not None
     assert report["operations"]["scroll"]["budget_ms"] == 50.0
+    assert report["min_samples"] == 20
+    assert report["insufficient_samples"] == []
 
 
 def test_an_operation_over_budget_fails_and_is_named():
@@ -142,10 +150,10 @@ def test_an_operation_over_budget_fails_and_is_named():
     # index ceil(0.95*20)=19) lands on the slow tail.
     recorder = _recorder(mod, {
         "scroll": [1.0] * 17 + [900.0] * 3,
-        "select_segment": [5.0],
-        "type_echo": [5.0],
-        "page_switch": [5.0],
-        "open_panel": [5.0],
+        "select_segment": [5.0] * 20,
+        "type_echo": [5.0] * 20,
+        "page_switch": [5.0] * 20,
+        "open_panel": [5.0] * 20,
     })
     report = mod.g3_report(recorder, segments=10000)
     assert report["ok"] is False
@@ -163,9 +171,9 @@ def test_a_zero_scroll_is_labelled_a_clock_floor_not_a_silent_zero():
     """
     mod = _module()
     recorder = _recorder(mod, {
-        "scroll": [0.0] * 13,
-        "select_segment": [40.0], "type_echo": [5.0],
-        "page_switch": [5.0], "open_panel": [5.0],
+        "scroll": [0.0] * 20,
+        "select_segment": [40.0] * 20, "type_echo": [5.0] * 20,
+        "page_switch": [5.0] * 20, "open_panel": [5.0] * 20,
     })
     report = mod.g3_report(recorder, segments=10000)
     scroll = report["operations"]["scroll"]
@@ -177,8 +185,9 @@ def test_a_zero_scroll_is_labelled_a_clock_floor_not_a_silent_zero():
 def test_a_missing_operation_is_a_failure_not_a_silent_pass():
     mod = _module()
     recorder = _recorder(mod, {
-        "scroll": [1.0], "select_segment": [1.0], "type_echo": [1.0],
-        "page_switch": [1.0],  # open_panel never sampled
+        "scroll": [1.0] * 20, "select_segment": [1.0] * 20,
+        "type_echo": [1.0] * 20,
+        "page_switch": [1.0] * 20,  # open_panel never sampled
     })
     report = mod.g3_report(recorder, segments=10000)
     assert report["ok"] is False
@@ -188,7 +197,7 @@ def test_a_missing_operation_is_a_failure_not_a_silent_pass():
 
 def test_scenario_failures_fail_the_g3_verdict():
     mod = _module()
-    recorder = _recorder(mod, {name: [1.0] for name in mod.CORE_OPERATIONS})
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in mod.CORE_OPERATIONS})
     report = mod.g3_report(recorder, segments=10000,
                            failures=["panel(activity_popover): RuntimeError: boom"])
     assert report["ok"] is False and report["verdict"] == "fail:"
@@ -198,10 +207,117 @@ def test_scenario_failures_fail_the_g3_verdict():
 def test_the_report_says_which_task_size_the_numbers_came_from():
     """A 500-segment run must not read as if it measured the plan's 10,000."""
     mod = _module()
-    recorder = _recorder(mod, {name: [1.0] for name in mod.CORE_OPERATIONS})
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in mod.CORE_OPERATIONS})
     small = mod.g3_report(recorder, segments=500)
     assert small["task_segments"] == 500
     assert "10,000" in small["budgets_from"]
+
+
+def test_fewer_than_twenty_samples_is_insufficient_and_cannot_pass():
+    mod = _module()
+    recorder = _recorder(mod, {
+        "scroll": [1.0] * 19,
+        "select_segment": [1.0] * 20,
+        "type_echo": [1.0] * 20,
+        "page_switch": [1.0] * 20,
+        "open_panel": [1.0] * 20,
+    })
+    report = mod.g3_report(recorder, segments=10000)
+    assert report["ok"] is False
+    assert report["insufficient_samples"] == ["scroll"]
+    assert report["verdict"] == "fail:insufficient_samples:scroll"
+    assert report["sample_verdict"] == "样本不足"
+    row = report["operations"]["scroll"]
+    assert row["count"] == 19 and row["samples_sufficient"] is False
+    assert row["reason"] == "样本不足"
+    assert "样本不足" in json.dumps(report, ensure_ascii=False)
+
+
+def test_a_131_second_ui_stall_fails_even_when_every_operation_passes():
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "enabled": True,
+        "observed_s": 48.0,
+        "pulse_count": 1900,
+        "window": {"observed_s": 48.0},
+        "interval_ms": {"max": 131000.0},
+        "longest": {"interval_ms": 131000.0, "blocked_ms": 130975.0,
+                    "severity": "severe", "at": "2026-12-17T00:00:00.000Z"},
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ok"] is False
+    assert report["ui_longest_stall_ms"] == 131000.0
+    assert report["ui_stall_measured"] is True
+    assert report["ui_stall_within_target"] is False
+    assert report["ui_freeze_threshold_ms"] == 30_000.0
+    assert report["ui_freeze_detected"] is True
+    assert report["ui_stall_verdict"] == "freeze"
+    assert report["insufficient_samples"] == []
+    assert report["verdict"].startswith("fail:")
+    assert "ui_freeze:131000.0" in report["verdict"]
+
+
+def test_a_slow_ci_563ms_stall_is_reported_as_over_target_but_not_a_freeze():
+    """The CI short round must not depend on machine speed (Windows risk slice 563 ms)."""
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "enabled": True,
+        "observed_s": 48.0,
+        "pulse_count": 1900,
+        "window": {"observed_s": 48.0},
+        "interval_ms": {"max": 563.0},
+        "longest": {"interval_ms": 563.0, "blocked_ms": 538.0,
+                    "severity": "severe", "at": "2026-12-17T00:00:00.000Z"},
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ok"] is True and report["verdict"] == "pass"
+    assert report["ui_longest_stall_ms"] == 563.0
+    assert report["ui_stall_within_target"] is False
+    assert report["ui_stall_target_exceeded"] is True
+    assert report["ui_freeze_detected"] is False
+    assert report["ui_stall_verdict"] == "over_target"
+    assert _g3_problem(report) is None
+
+
+def test_the_freeze_gate_uses_the_product_ui_watchdog_timeout():
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "observed_s": 60.0,
+        "pulse_count": 2,
+        "window": {"observed_s": 60.0},
+        "interval_ms": {"max": 30_000.0},
+        "longest": {"interval_ms": 30_000.0, "blocked_ms": 29_975.0},
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ui_freeze_threshold_ms"] == 30_000.0
+    assert report["ui_freeze_detected"] is True
+    assert report["ok"] is False
+
+
+def test_clean_ui_window_reports_longest_interval_and_passes():
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "enabled": True,
+        "observed_s": 45.0,
+        "pulse_count": 1600,
+        "window": {"observed_s": 45.0},
+        "interval_ms": {"max": 42.0},
+        "longest": None,
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ok"] is True and report["verdict"] == "pass"
+    assert report["ui_longest_stall_ms"] == 42.0
+    assert report["ui_stall_within_target"] is True
+    assert report["ui_freeze_detected"] is False
+    assert report["ui_stall_verdict"] == "within_target"
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +346,15 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     # The task is built before measuring: its segment count is reported, and the
     # operations were driven on it (not on an empty window).
     assert report["translation"]["build"]["segments"] >= 1
+    # The S5 report carries the UI's longest stall even when all five p95s pass;
+    # the sampler window starts before the fresh open of the finished task.
+    assert report["metrics"]["gui_jank"]["measured"] is True
+    assert g3["ui_longest_stall_ms"] is not None
+    assert g3["ui_stall_measured"] is True
+    assert g3["ui_freeze_detected"] is False
+    assert g3["ui_freeze_threshold_ms"] == round(
+        float(report["metrics"]["ui_health"]["timeout_seconds"]) * 1000.0, 2)
+    assert g3["min_samples"] == 20
     # #899: every core operation must have enough samples that nearest-rank p95
     # is no longer identical to the single maximum (ceil(0.95 * 20) == 19 < 20).
     for name in G3_OPERATIONS:
@@ -258,10 +383,10 @@ def test_g3_failure_detail_names_operation_p95_budget_count_and_failures():
     long_failure = "panel(activity_popover): RuntimeError: " + "x" * 400
     recorder = _recorder(mod, {
         "scroll": [1.0] * 17 + [900.0] * 3,
-        "select_segment": [5.0],
-        "type_echo": [5.0],
-        "page_switch": [5.0],
-        "open_panel": [5.0],
+        "select_segment": [5.0] * 20,
+        "type_echo": [5.0] * 20,
+        "page_switch": [5.0] * 20,
+        "open_panel": [5.0] * 20,
     })
     g3 = mod.g3_report(
         recorder, segments=9999,
@@ -275,7 +400,7 @@ def test_g3_failure_detail_names_operation_p95_budget_count_and_failures():
     assert "task_segments=9999" in problem
     assert ("scroll: p95_ms=900.0 budget_ms=50.0 count=20 "
             "within_budget=False") in problem
-    assert ("select_segment: p95_ms=5.0 budget_ms=100.0 count=1 "
+    assert ("select_segment: p95_ms=5.0 budget_ms=100.0 count=20 "
             "within_budget=True") in problem
     assert "failures (2):" in problem
     assert long_failure in problem
@@ -285,7 +410,7 @@ def test_g3_failure_detail_names_operation_p95_budget_count_and_failures():
 
 def test_g3_problem_is_none_for_a_clean_pass_and_flags_any_inconsistency():
     mod = _module()
-    recorder = _recorder(mod, {name: [1.0] for name in G3_OPERATIONS})
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
     clean = mod.g3_report(recorder, segments=10000)
     assert _g3_problem(clean) is None
     inconsistent = dict(clean, ok=True, over_budget=["scroll"])
@@ -402,3 +527,105 @@ def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
     assert g3["ok"] is True
     for name in G3_OPERATIONS:
         assert g3["operations"][name]["count"] >= 20, (name, g3["operations"][name])
+
+
+def test_s5_waits_for_projections_before_interacting_and_refuses_fake_open():
+    """S5's 0.004 ms open_panel: early no-ops while projections load are not opens."""
+    from types import SimpleNamespace
+
+    mod = _module()
+    now = [0.0]
+    events: list[tuple[str, bool]] = []
+    visible = [False]
+
+    class _Bar:
+        def __init__(self):
+            self._v = 0
+
+        def maximum(self):
+            return 120
+
+        def value(self):
+            return self._v
+
+        def setValue(self, v):
+            self._v = v
+
+    class _Workbench:
+        _projections_loading = True
+
+        def __init__(self):
+            self.fake_open = False
+            self._bar = _Bar()
+            self.segment_list = SimpleNamespace(
+                verticalScrollBar=lambda: self._bar,
+                model=lambda: SimpleNamespace(rowCount=lambda: 10),
+            )
+            self.activity_popover = SimpleNamespace(
+                close=lambda: events.append(("activity_popover", False)),
+                isVisible=lambda: visible[0],
+            )
+
+        def visible_segment_count(self):
+            return 10
+
+        def select_segment(self, _index):
+            return True
+
+        def set_editor_text_for_test(self, _text):
+            pass
+
+        def flush_draft(self):
+            pass
+
+        def show_page(self, _page_id):
+            pass
+
+        def open_activity(self):
+            if self._projections_loading or self.fake_open:
+                return
+            events.append(("activity_popover", True))
+            visible[0] = True
+
+        def set_followup_drawer_open(self, open_):
+            events.append(("followup_drawer", bool(open_)))
+
+    wb = _Workbench()
+    window = SimpleNamespace(
+        workbench=wb,
+        submit_edit=lambda _i: None,
+        open_job=lambda _jid: None,
+        _opening_job_id="",
+        _current_job_id="job-1",
+    )
+    result = {"steps": [], "failures": []}
+    operations = mod.OperationRecorder()
+    driver = mod._InteractionDriver(
+        preset_job="job-1", app=SimpleNamespace(quit=lambda: None),
+        window=window, adapter=SimpleNamespace(), jank=None,
+        fixture=Path("dummy.epub"), seconds=45.0, settle_timeout=30.0,
+        result=result, operations=operations, clock=lambda: now[0],
+    )
+    driver.begin()
+    driver.tick()
+    assert driver.state == "open"
+    assert events == [] and operations.count("open_panel", "complete") == 0
+    now[0] += 5.0
+    driver.tick()
+    assert driver.state == "open" and events == []
+
+    wb._projections_loading = False
+    now[0] += 0.25
+    driver.tick()
+    assert driver.state == "interact"
+    now[0] += 1.1
+    driver.tick()
+    assert events and events[0] == ("activity_popover", True)
+    assert operations.count("open_panel", "complete") == 1
+
+    # A call that returns without making the popover visible is a failure, not a
+    # tiny "successful" sample.
+    visible[0] = False
+    wb.fake_open = True
+    with pytest.raises(RuntimeError, match="did not become visible"):
+        driver._toggle_panel(wb, "activity_popover", True)

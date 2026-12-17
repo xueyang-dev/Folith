@@ -445,6 +445,28 @@ CORE_OPERATIONS = {
     "open_panel": {"label": "打开抽屉或浮层", "budget_ms": 100.0},
 }
 
+#: G3's five operation budgets are p95 values, so a round needs enough samples
+#: for p95 to be a percentile rather than the maximum: nearest-rank p95 at
+#: n=20 indexes sample 19 (0-based 18), strictly below the max.  Fewer than 20
+#: samples is "样本不足" and can never be a pass, however small the p95 looks.
+MIN_SAMPLES_PER_OPERATION = 20
+
+#: The 0.8.2 plan's absolute responsiveness target: the longest single UI
+#: stall must stay under 500 ms (the same value as the existing severe tier).
+#: This is reported honestly as ``ui_stall_within_target`` but is not the
+#: G3 pass/fail gate: a shared CI runner can produce a ~600 ms scheduling gap
+#: with no product regression (p35's 1500 ms shared-CI allowance records the
+#: same effect).  A G3 round cannot depend on machine speed.
+UI_LONGEST_STALL_TARGET_MS = 500.0
+
+#: A freeze is a single UI stall at/above the product's own out-of-process
+#: UI-health watchdog timeout (``folith/desktop/ui_watchdog.py:18``
+#: ``TIMEOUT_SECONDS = 30.0``, carried as ``UiHealthMonitor.timeout``).  At that
+#: point the product itself declares the GUI unresponsive, independent of
+#: machine speed; a 131 s freeze is far above it.  ``run_source_s5`` passes the
+#: live monitor timeout; this is the fallback for direct ``g3_report`` calls.
+UI_FREEZE_TIMEOUT_MS = 30_000.0
+
 #: Operations the driver records because a reader needs them to interpret the
 #: five above (setup work, and the cost of closing what was opened).  They have
 #: no plan budget, so no verdict is attached to them.
@@ -2636,6 +2658,19 @@ class _InteractionDriver(_ScenarioDriver):
                 self.result["failures"].append("the big task never became current")
                 self._finish(settled=False)
             return
+        # S5 must measure the panels that open on the finished task, not the
+        # pending-projection no-ops.  ``Workbench.open_activity`` and
+        # ``set_followup_drawer_open`` return immediately while
+        # ``_projections_loading`` is true (and the window's background
+        # hydration still owns ``_open_request``), which recorded ~0.004 ms
+        # samples without ever opening a panel.  Wait for the task's initial
+        # projections to settle before the interaction window starts.
+        if not self._projections_ready():
+            if now > self._started + min(180.0, self.settle_timeout):
+                self.result["failures"].append(
+                    "the big task projections did not settle")
+                self._finish(settled=False)
+            return
         self.result["steps"].append({"step": "opened", "ok": True})
         # B-44 observational row: opening a task is one of the two things users
         # feel first.  No budget (the plan never set one), but measured and
@@ -2648,6 +2683,33 @@ class _InteractionDriver(_ScenarioDriver):
         self._last_panel = now
         self._phase("complete")
         self.state = "interact"
+
+    def _projections_ready(self) -> bool:
+        workbench = getattr(self.window, "workbench", None)
+        if bool(getattr(workbench, "_projections_loading", False)):
+            return False
+        if getattr(self.window, "_open_request", None) is not None:
+            return False
+        return True
+
+    def _toggle_panel(self, workbench, kind: str, open_: bool) -> None:
+        """Open/close a panel and refuse to count a no-op as an open."""
+        _ScenarioDriver._toggle_panel(workbench, kind, open_)
+        if not open_:
+            return
+        if kind == "activity_popover":
+            popover = getattr(workbench, "activity_popover", None)
+            visible = getattr(popover, "isVisible", None)
+            if callable(visible) and not visible():
+                raise RuntimeError("activity popover did not become visible")
+            return
+        opened = getattr(workbench, "followup_drawer_open", None)
+        if callable(opened) and not opened():
+            raise RuntimeError("followup drawer did not open")
+        popover = getattr(workbench, "followup_popover", None)
+        visible = getattr(popover, "isVisible", None)
+        if callable(visible) and not visible():
+            raise RuntimeError("followup popover did not become visible")
 
     @property
     def measurement_phase(self) -> str:
@@ -2762,6 +2824,10 @@ def run_source_s5(args: argparse.Namespace, fixture: Path, data_dir: Path,
 
     # -- measure: open it fresh and drive the five operations --------------
     window.close_job() if hasattr(window, "close_job") else None
+    # The S5 scenario window starts with the fresh open of the finished task:
+    # lifecycle stalls during open/hydration count too, because a frozen UI is
+    # not responsive even if every later interaction call is quick.
+    jank_checkpoint = jank.checkpoint() if jank is not None else None
     driver = _InteractionDriver(
         preset_job=job_id, app=app, window=window, adapter=adapter, jank=jank,
         fixture=fixture, seconds=args.seconds, settle_timeout=args.settle_timeout,
@@ -2774,6 +2840,13 @@ def run_source_s5(args: argparse.Namespace, fixture: Path, data_dir: Path,
         result["failures"].append(f"{type(exc).__name__}: {exc}")
         result["traceback"] = traceback.format_exc()
     finally:
+        if jank is not None and jank_checkpoint is not None:
+            result["gui_jank"] = _normalize_window(
+                jank.summary_since(jank_checkpoint))
+            result["gui_jank_process"] = _normalize_window(jank.summary())
+        else:
+            result["gui_jank"] = _normalize_window({})
+            result["gui_jank_process"] = _normalize_window({})
         result["operations"] = operations.report()
         result["translation"] = {
             "settled": bool(driver.finished),
@@ -2786,6 +2859,10 @@ def run_source_s5(args: argparse.Namespace, fixture: Path, data_dir: Path,
         result["g3"] = g3_report(
             operations, segments=int(task_build.get("segments") or 0),
             failures=result["failures"],
+            gui_jank=result.get("gui_jank"),
+            ui_freeze_threshold_ms=(
+                float(getattr(monitor, "timeout", UI_FREEZE_TIMEOUT_MS / 1000.0))
+                * 1000.0 if monitor is not None else None),
             observational={
                 "start_to_interactive": {
                     "label": "启动到可交互（进程启动 → 窗口可用）",
@@ -2801,16 +2878,88 @@ def run_source_s5(args: argparse.Namespace, fixture: Path, data_dir: Path,
             "reason": ("S5 measures the five interaction operations on a finished "
                        "task: there is no translating window, so R does not apply"),
         }
+        if monitor is not None:
+            try:
+                monitor.stop()
+            except Exception:  # noqa: BLE001 - report is already built
+                pass
     return result
+
+
+def _ui_longest_stall_summary(gui_jank: dict | None) -> dict:
+    """The longest product UI stall in a sampler window, or why it is unknown.
+
+    ``longest`` is the sampler's product-stall maximum (events >= the slow
+    threshold).  When the window measured no stall at all, its all-pulse
+    ``interval_ms.max`` is the real upper bound of the gap instead of reporting
+    a misleading zero.  Unmeasured windows stay unmeasured, never a fake 0 ms.
+    """
+    if gui_jank is None:
+        return {"measured": False, "supplied": False,
+                "reason": "no GUI stall window was supplied"}
+    if not isinstance(gui_jank, dict) or not gui_jank:
+        return {"measured": False, "supplied": True,
+                "reason": "empty GUI stall window"}
+    if gui_jank.get("measured") is False or gui_jank.get("enabled") is False:
+        return {"measured": False, "supplied": True,
+                "reason": _unmeasured_reason(gui_jank)}
+    longest = gui_jank.get("longest")
+    interval_ms = blocked_ms = None
+    severity = at = None
+    source = "longest"
+    if isinstance(longest, dict):
+        raw = longest.get("interval_ms")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            interval_ms = float(raw)
+        raw = longest.get("blocked_ms")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            blocked_ms = float(raw)
+        severity = longest.get("severity")
+        at = longest.get("at")
+    if interval_ms is None:
+        intervals = gui_jank.get("interval_ms")
+        raw = intervals.get("max") if isinstance(intervals, dict) else None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            interval_ms = float(raw)
+            source = "interval_ms.max"
+    if interval_ms is None:
+        return {"measured": False, "supplied": True,
+                "reason": "the sampler reported neither a longest stall nor pulse intervals"}
+    within = interval_ms <= UI_LONGEST_STALL_TARGET_MS
+    entry = {
+        "measured": True,
+        "supplied": True,
+        "interval_ms": round(interval_ms, 2),
+        "source": source,
+        "target_ms": UI_LONGEST_STALL_TARGET_MS,
+        "within_target": within,
+    }
+    if blocked_ms is not None:
+        entry["blocked_ms"] = round(blocked_ms, 2)
+    if severity is not None:
+        entry["severity"] = severity
+    if at is not None:
+        entry["at"] = at
+    return entry
 
 
 def g3_report(operations: OperationRecorder, *, segments: int,
               failures: list[str] | None = None,
-              observational: dict | None = None) -> dict:
+              observational: dict | None = None,
+              gui_jank: dict | None = None,
+              ui_freeze_threshold_ms: float | None = None) -> dict:
     """The G3 table: each core operation's p95 against the plan's budget.
 
-    ``ok`` requires every operation to have been sampled *and* to be within
-    budget; an operation with no sample is ``missing``, never a silent pass.
+    ``ok`` requires every operation to have at least
+    :data:`MIN_SAMPLES_PER_OPERATION` samples, to be within budget, and to be
+    free of scenario failures.  An operation with no sample is ``missing``;
+    a measured operation with fewer than 20 samples is ``insufficient_samples``
+    ("样本不足") and can never pass.  When a sampler window is supplied, its
+    longest single UI stall is reported honestly against the plan's 500 ms
+    target, and the round fails only when that stall is a freeze at/above the
+    product's UI-health watchdog timeout (30 s by default), which the product
+    itself declares unresponsive.  A 563 ms shared-CI scheduling gap stays a
+    target miss in the report, not a machine-speed-dependent G3 failure.
     """
     # ``OperationRecorder.report()`` wraps the per-operation blocks in a
     # ``{"operations": {...}}`` envelope (unit/clock/phases/missing beside it).
@@ -2819,12 +2968,21 @@ def g3_report(operations: OperationRecorder, *, segments: int,
     rows: dict = {}
     missing: list[str] = []
     over_budget: list[str] = []
+    insufficient: list[str] = []
+    min_samples = MIN_SAMPLES_PER_OPERATION
     for name, spec in CORE_OPERATIONS.items():
         entry = ((per_operation.get(name) or {}).get("phases") or {}).get("complete") or {}
         p95 = entry.get("p95")
+        raw_count = entry.get("count")
+        count = (int(raw_count)
+                 if isinstance(raw_count, (int, float))
+                 and not isinstance(raw_count, bool) else 0)
         if entry.get("measured") is False or p95 is None:
             missing.append(name)
             rows[name] = {"label": spec["label"], "p95_ms": None,
+                          "count": count,
+                          "min_samples": min_samples,
+                          "samples_sufficient": False,
                           "budget_ms": spec.get("budget_ms"),
                           "within_budget": None,
                           "reason": entry.get("reason") or "no sample"}
@@ -2832,10 +2990,19 @@ def g3_report(operations: OperationRecorder, *, segments: int,
         within = p95 <= float(spec.get("budget_ms"))
         if not within:
             over_budget.append(name)
-        rows[name] = {"label": spec["label"], "p95_ms": round(float(p95), 2),
-                      "count": entry.get("count"),
-                      "budget_ms": float(spec.get("budget_ms")),
-                      "within_budget": within}
+        sufficient = count >= min_samples
+        if not sufficient:
+            insufficient.append(name)
+        row = {"label": spec["label"], "p95_ms": round(float(p95), 2),
+               "count": count,
+               "min_samples": min_samples,
+               "samples_sufficient": sufficient,
+               "budget_ms": float(spec.get("budget_ms")),
+               "within_budget": within}
+        if not sufficient:
+            row["insufficient_samples"] = True
+            row["reason"] = "样本不足"
+        rows[name] = row
         if entry.get("at_clock_floor"):
             rows[name]["clock_floor"] = True
             rows[name]["note"] = entry.get("note")
@@ -2856,7 +3023,43 @@ def g3_report(operations: OperationRecorder, *, segments: int,
             "budget_ms": None,
             "observational": True,
         }
-    ok = bool(not missing and not over_budget and not (failures or []))
+    ui_stall = _ui_longest_stall_summary(gui_jank)
+    ui_measured = ui_stall.get("measured") is True
+    ui_unmeasured = gui_jank is not None and not ui_measured
+    ui_within = ui_stall.get("within_target") if ui_measured else None
+    freeze_ms = float(
+        ui_freeze_threshold_ms
+        if ui_freeze_threshold_ms is not None else UI_FREEZE_TIMEOUT_MS)
+    ui_freeze = bool(ui_measured
+                     and float(ui_stall.get("interval_ms") or 0.0) >= freeze_ms)
+    ui_target_exceeded = bool(ui_measured and not ui_within)
+    if ui_stall:
+        ui_stall = dict(ui_stall)
+        ui_stall["freeze_threshold_ms"] = freeze_ms
+        ui_stall["freeze"] = ui_freeze
+        ui_stall["over_target"] = ui_target_exceeded
+    if gui_jank is None:
+        ui_verdict = "not_supplied"
+    elif not ui_measured:
+        ui_verdict = "unmeasured"
+    elif ui_freeze:
+        ui_verdict = "freeze"
+    elif ui_target_exceeded:
+        ui_verdict = "over_target"
+    else:
+        ui_verdict = "within_target"
+    ok = bool(
+        not missing and not over_budget and not insufficient
+        and not ui_unmeasured and not ui_freeze
+        and not (failures or [])
+    )
+    verdict_tokens = [f"missing:{name}" for name in missing]
+    verdict_tokens += [f"over:{name}" for name in over_budget]
+    verdict_tokens += [f"insufficient_samples:{name}" for name in insufficient]
+    if ui_unmeasured:
+        verdict_tokens.append("ui_stall:unmeasured")
+    elif ui_freeze:
+        verdict_tokens.append(f"ui_freeze:{ui_stall.get('interval_ms')}")
     return {
         "scenario": "G3",
         "task_segments": segments,
@@ -2864,14 +3067,25 @@ def g3_report(operations: OperationRecorder, *, segments: int,
         "observational": observational,
         "missing": missing,
         "over_budget": over_budget,
+        "min_samples": min_samples,
+        "insufficient_samples": insufficient,
+        "sample_verdict": ("样本不足" if insufficient else "ok"),
+        "ui_longest_stall_ms": (ui_stall.get("interval_ms")
+                                if ui_measured else None),
+        "ui_longest_stall_target_ms": UI_LONGEST_STALL_TARGET_MS,
+        "ui_stall_measured": ui_measured,
+        "ui_stall_within_target": ui_within,
+        "ui_stall_target_exceeded": ui_target_exceeded,
+        "ui_freeze_threshold_ms": freeze_ms,
+        "ui_freeze_detected": ui_freeze,
+        "ui_stall_verdict": ui_verdict,
+        "ui_longest_stall": ui_stall,
         # #899: the g3 verdict failed on scenario failures too; keep the list in
         # the report so the test failure message can name every one of them.
         "failures": [str(item) for item in (failures or [])],
         "budgets_from": "0.8.2 plan §10 (p95, 10,000-segment task)",
         "ok": ok,
-        "verdict": ("pass" if ok else "fail:" + ",".join(
-            [f"missing:{name}" for name in missing]
-            + [f"over:{name}" for name in over_budget])),
+        "verdict": ("pass" if ok else "fail:" + ",".join(verdict_tokens)),
     }
 
 
@@ -3762,6 +3976,12 @@ def _summary_line(payload: dict) -> dict:
                        for name, row in (g3.get("operations") or {}).items()},
             "missing": g3.get("missing"),
             "over_budget": g3.get("over_budget"),
+            "insufficient_samples": g3.get("insufficient_samples"),
+            "ui_longest_stall_ms": g3.get("ui_longest_stall_ms"),
+            "ui_longest_stall_target_ms": g3.get("ui_longest_stall_target_ms"),
+            "ui_stall_within_target": g3.get("ui_stall_within_target"),
+            "ui_freeze_threshold_ms": g3.get("ui_freeze_threshold_ms"),
+            "ui_freeze_detected": g3.get("ui_freeze_detected"),
             "verdict": g3.get("verdict"),
         }
     if payload.get("scenario") == "S4":
@@ -3957,6 +4177,16 @@ def verify_round(directory: Path) -> dict:
             {name: row.get("p95_ms") for name, row in rows.items()})
         add("budget_verdict_recorded", bool(g3.get("verdict")),
             {"verdict": g3.get("verdict"), "over_budget": g3.get("over_budget")})
+        add("operation_samples_sufficient",
+            not (g3.get("insufficient_samples") or []),
+            {"min_samples": g3.get("min_samples"),
+             "insufficient_samples": g3.get("insufficient_samples"),
+             "counts": {name: row.get("count")
+                        for name, row in rows.items()}})
+        add("ui_longest_stall_recorded",
+            g3.get("ui_longest_stall_ms") is not None,
+            {"ui_longest_stall_ms": g3.get("ui_longest_stall_ms"),
+             "ui_stall_measured": g3.get("ui_stall_measured")})
         add("operation_samples_present", bool(operations.get("operations")),
             {"note": operations.get("note")}, required=False)
         ok = all(check["ok"] for check in checks if check.get("required", True))
