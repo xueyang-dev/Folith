@@ -18,7 +18,9 @@ from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
 from folith.application.read_models import get_job, job_has_live_worker
-from folith.application.settings import SettingsSources, resolve_effective_settings
+from folith.application.settings import (
+    DEFAULT_STYLE_RULES, SettingsSources, resolve_effective_settings,
+)
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
@@ -27,7 +29,8 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "pause
 _COMPARE = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
             "use_tm", "enable_understanding", "translation_concurrency", "batch_size",
             "max_batch_chars", "segmentation_mode", "knowledge_feedback")
-_CFG_FIELDS = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
+_CFG_FIELDS = ("target_lang", "style_rules", "auto_term", "enable_review",
+               "strict_terminology_governance",
                "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
                "max_batch_chars", "segmentation_mode", "knowledge_feedback")
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
@@ -86,6 +89,35 @@ def _preset_values(name: str) -> Dict[str, Any]:
     bs, chars = batch_params(cfg)
     return {**{k: v for k, v in cfg.items() if k != "batch_profile"},
             "batch_size": bs, "max_batch_chars": chars}
+
+
+def _source_language(value: Optional[str]) -> str:
+    if value is None or not str(value).strip():
+        return ""
+    from folith import source_languages  # noqa: PLC0415
+
+    matched = source_languages.match(str(value).strip())
+    if not matched:
+        raise _fail("invalid_arguments", f"未知原文语言：{value}。",
+                    hint="例如 English / 简体中文 / 日本語；列表见 folith doctor。")
+    return matched
+
+
+def _style_rules(value: Optional[str], target_lang: str,
+                 source_lang: str) -> tuple[str, str]:
+    style = str(value or "").strip()
+    if not style:
+        return DEFAULT_STYLE_RULES, ""
+    from folith import style_profile  # noqa: PLC0415
+
+    style_id = style if style in style_profile.STYLE_PROFILES else style.casefold()
+    if style_id not in style_profile.STYLE_PROFILES:
+        options = " / ".join(style_profile.STYLE_PROFILES)
+        raise _fail("invalid_arguments", f"未知风格：{value}（可选：{options}）。",
+                    hint="例如 --style literary；省略则用默认风格。")
+    return (style_profile.profile_to_rules(
+        {"selected": style_id}, target_lang=target_lang,
+        source_lang=source_lang), style_id)
 
 
 def list_connections(data_dir: Path) -> list[dict[str, str]]:
@@ -213,9 +245,11 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
 
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
-          conflict: list[str], figures: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+          conflict: list[str], figures: Optional[Mapping[str, Any]] = None,
+          *, source_lang: str = "", style: str = "") -> Dict[str, Any]:
     figures = figures or {}
     return {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
+            "source_lang": source_lang, "style": style,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
@@ -318,14 +352,24 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
 
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
-            connection: Optional[str] = None, dry_run: bool = False,
+            connection: Optional[str] = None, source_lang: Optional[str] = None,
+            style: Optional[str] = None, dry_run: bool = False,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     path, data = _read_source(source)
     conn = _resolve_connection(connection)
     target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
-    sources = SettingsSources(explicit={**_preset_values(preset), "target_lang": target},
+    source_value = _source_language(source_lang)
+    from folith import source_languages  # noqa: PLC0415
+    effective_source = source_value or source_languages.detect_from_bytes(
+        path.name, data)
+    style_rules, style_id = _style_rules(style, target, effective_source)
+    explicit = {**_preset_values(preset), "target_lang": target,
+                "style_rules": style_rules}
+    if source_value:
+        explicit["source_lang"] = source_value
+    sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
     if contract.connection_problem():
@@ -345,7 +389,9 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         figures = _plan_figures(path, data, contract)
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
                                          online, bool(reason), privacy_on, conflict,
-                                         figures=figures), bool(summary))
+                                         figures=figures,
+                                         source_lang=effective_source, style=style_id),
+                           bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")

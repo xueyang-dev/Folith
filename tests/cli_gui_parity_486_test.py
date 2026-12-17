@@ -38,6 +38,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from docx import Document  # noqa: E402
 
 import core  # noqa: E402
+from folith.application.settings import DEFAULT_STYLE_RULES  # noqa: E402
 from folith.qt.selftest import open_job_and_wait  # noqa: E402
 from scripts.qt_desktop_probe import StubEndpoint  # noqa: E402
 
@@ -117,7 +118,7 @@ def _parity_config(url: str):
         base_url=url, target_lang="简体中文",
         auto_term=True, enable_review=False, use_tm=True,
         enable_understanding=True, enable_source_cleanup=None,
-        translation_theory="", style_rules="",
+        translation_theory="", style_rules=DEFAULT_STYLE_RULES,
         segmentation_mode="sentence", translation_concurrency=4,
         enable_report=False, enable_annotate=True,
         deliver_plain_docx=True, deliver_bilingual_docx=True,

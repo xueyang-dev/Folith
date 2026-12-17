@@ -205,6 +205,7 @@
         "max_batch_chars": 2400,
         "segmentation_mode": "sentence",
         "strict_terminology_governance": false,
+        "style_rules": "忠实原文语义与体裁语气，表达自然流畅；遵循术语表与专名一致译法；保留数字、引用标注与 URL；标点遵循目标语言规范。",
         "target_lang": "English",
         "translation_concurrency": 4,
         "use_tm": true
@@ -220,6 +221,8 @@
       "provider": "OpenAI",
       "segment_count": 2,
       "source": "<SOURCE>",
+      "source_lang": "English",
+      "style": "",
       "target_lang": "English"
     },
     "progress": {
@@ -1789,6 +1792,18 @@
             "type": "string"
           },
           {
+            "description": "原文语言（如 English / 简体中文；省略时自动判断）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预设风格：academic / technical / professional / literary / legal / publicity / general",
+            "name": "--style",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "项目 ID",
             "name": "--project",
             "required": false,
@@ -1925,6 +1940,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -2254,6 +2275,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -4752,6 +4779,10 @@
         "value": null
       },
       "segmentation_mode": {
+        "source": "default",
+        "value": null
+      },
+      "source_lang": {
         "source": "default",
         "value": null
       },

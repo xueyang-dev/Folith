@@ -346,6 +346,7 @@ _PLAN_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
         "source": _STR, "preset": _STR, "target_lang": _STR, "project_id": _STR_NULL,
+        "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
@@ -799,6 +800,10 @@ COMMANDS.update({
             {"name": "SOURCE", "type": "string", "required": True, "description": "源文件路径"},
             {"name": "--target", "type": "string", "required": False, "description": "目标语言"},
             {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
+            {"name": "--source", "type": "string", "required": False,
+             "description": "原文语言（如 English / 简体中文；省略时自动判断）"},
+            {"name": "--style", "type": "string", "required": False,
+             "description": "预设风格：academic / technical / professional / literary / legal / publicity / general"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
