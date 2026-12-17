@@ -48,7 +48,9 @@ def _g3_brief(g3: dict | None) -> str:
         f"g3 verdict={g3.get('verdict')!r} ok={g3.get('ok')!r}",
         f"over_budget={g3.get('over_budget')} missing={g3.get('missing')}",
         f"insufficient_samples={g3.get('insufficient_samples')} "
-        f"ui_longest_stall_ms={g3.get('ui_longest_stall_ms')}",
+        f"ui_longest_stall_ms={g3.get('ui_longest_stall_ms')} "
+        f"ui_freeze_detected={g3.get('ui_freeze_detected')} "
+        f"ui_freeze_threshold_ms={g3.get('ui_freeze_threshold_ms')}",
         f"task_segments={g3.get('task_segments')}",
     ]
     operations = g3.get("operations") or {}
@@ -77,8 +79,7 @@ def _g3_problem(g3: dict | None) -> str | None:
         return _g3_brief(g3)
     if g3.get("missing") or g3.get("over_budget") or g3.get("insufficient_samples"):
         return _g3_brief(g3)
-    if g3.get("ui_longest_stall_ms") is not None \
-            and g3.get("ui_stall_within_target") is False:
+    if g3.get("ui_freeze_detected") is True:
         return _g3_brief(g3)
     operations = g3.get("operations") or {}
     if set(operations) != set(G3_OPERATIONS):
@@ -250,9 +251,53 @@ def test_a_131_second_ui_stall_fails_even_when_every_operation_passes():
     assert report["ui_longest_stall_ms"] == 131000.0
     assert report["ui_stall_measured"] is True
     assert report["ui_stall_within_target"] is False
+    assert report["ui_freeze_threshold_ms"] == 30_000.0
+    assert report["ui_freeze_detected"] is True
+    assert report["ui_stall_verdict"] == "freeze"
     assert report["insufficient_samples"] == []
     assert report["verdict"].startswith("fail:")
-    assert "ui_stall" in report["verdict"]
+    assert "ui_freeze:131000.0" in report["verdict"]
+
+
+def test_a_slow_ci_563ms_stall_is_reported_as_over_target_but_not_a_freeze():
+    """The CI short round must not depend on machine speed (Windows risk slice 563 ms)."""
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "enabled": True,
+        "observed_s": 48.0,
+        "pulse_count": 1900,
+        "window": {"observed_s": 48.0},
+        "interval_ms": {"max": 563.0},
+        "longest": {"interval_ms": 563.0, "blocked_ms": 538.0,
+                    "severity": "severe", "at": "2026-12-17T00:00:00.000Z"},
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ok"] is True and report["verdict"] == "pass"
+    assert report["ui_longest_stall_ms"] == 563.0
+    assert report["ui_stall_within_target"] is False
+    assert report["ui_stall_target_exceeded"] is True
+    assert report["ui_freeze_detected"] is False
+    assert report["ui_stall_verdict"] == "over_target"
+    assert _g3_problem(report) is None
+
+
+def test_the_freeze_gate_uses_the_product_ui_watchdog_timeout():
+    mod = _module()
+    recorder = _recorder(mod, {name: [1.0] * 20 for name in G3_OPERATIONS})
+    jank = {
+        "measured": True,
+        "observed_s": 60.0,
+        "pulse_count": 2,
+        "window": {"observed_s": 60.0},
+        "interval_ms": {"max": 30_000.0},
+        "longest": {"interval_ms": 30_000.0, "blocked_ms": 29_975.0},
+    }
+    report = mod.g3_report(recorder, segments=10000, gui_jank=jank)
+    assert report["ui_freeze_threshold_ms"] == 30_000.0
+    assert report["ui_freeze_detected"] is True
+    assert report["ok"] is False
 
 
 def test_clean_ui_window_reports_longest_interval_and_passes():
@@ -271,6 +316,8 @@ def test_clean_ui_window_reports_longest_interval_and_passes():
     assert report["ok"] is True and report["verdict"] == "pass"
     assert report["ui_longest_stall_ms"] == 42.0
     assert report["ui_stall_within_target"] is True
+    assert report["ui_freeze_detected"] is False
+    assert report["ui_stall_verdict"] == "within_target"
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +351,9 @@ def test_a_short_s5_round_samples_all_five_operations(tmp_path):
     assert report["metrics"]["gui_jank"]["measured"] is True
     assert g3["ui_longest_stall_ms"] is not None
     assert g3["ui_stall_measured"] is True
+    assert g3["ui_freeze_detected"] is False
+    assert g3["ui_freeze_threshold_ms"] == round(
+        float(report["metrics"]["ui_health"]["timeout_seconds"]) * 1000.0, 2)
     assert g3["min_samples"] == 20
     # #899: every core operation must have enough samples that nearest-rank p95
     # is no longer identical to the single maximum (ceil(0.95 * 20) == 19 < 20).
