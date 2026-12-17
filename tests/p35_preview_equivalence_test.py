@@ -15,7 +15,7 @@ import re
 import pytest
 
 from folith import partial_leak as pl
-from folith import review_queues, segment_risk, workbench_view
+from folith import delivery, review_queues, segment_risk, workbench_view
 from folith.qt import _review_view
 
 
@@ -549,3 +549,168 @@ def test_classify_scales_linearly_with_segments_and_findings(monkeypatch):
     small = processed(2000)
     large = processed(4000)
     assert large <= 3 * small, (small, large)
+
+
+# ---------------------------------------------------------------------------
+# review_workbench_view: one review_evidence index for finding contexts
+# ---------------------------------------------------------------------------
+
+_REAL_FINDING_CONTEXT = delivery.finding_context
+
+
+def _reference_finding_context(state, finding):
+    """Old per-finding full scan of review_evidence, used as the oracle."""
+    index = delivery._segment_index(finding)
+    event_id = finding.get("review_event_id") or finding.get("finding_instance_id")
+    matched = []
+    for entry in state.get("review_evidence") or []:
+        if not ((event_id and entry.get("review_event_id") == event_id)
+                or (not event_id and finding.get("type") == "review"
+                    and not entry.get("review_event_id"))):
+            continue
+        segment_ids = entry.get("segment_ids") or []
+        if index in segment_ids or str(index) in {str(x) for x in segment_ids}:
+            matched.append(entry)
+    reduced = dict(state)
+    reduced["review_evidence"] = matched
+    return _REAL_FINDING_CONTEXT(reduced, dict(finding))
+
+
+def _reference_review_workbench_view(state):
+    def scanning(context_state, finding, **kwargs):
+        return _reference_finding_context(context_state, finding)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(delivery, "finding_context", scanning)
+        return workbench_view.review_workbench_view(state)
+
+
+def _random_review_context_state(seed: int) -> dict:
+    rng = random.Random(seed)
+    count = rng.randint(1, 10)
+    pairs = [
+        {"source": f"Source {index}", "target": f"译文-{index}",
+         "segment_id": rng.choice([index, str(index)])}
+        for index in range(count)
+    ]
+    events = []
+    for serial in range(rng.randint(0, 8)):
+        pool = [*range(count), *[str(index) for index in range(count)],
+                None, "ghost", f" {rng.randrange(count)} "]
+        segments = [rng.choice(pool) for _ in range(rng.randint(0, 4))]
+        if segments and rng.random() < 0.3:
+            segments.append(segments[0])
+        event = {
+            "phase": rng.choice(["formal_review", "translation_review", "other"]),
+            "review_event_id": rng.choice(
+                [f"ev-{serial}", f"ev-{serial}", "", None]),
+            "decision": rng.choice(["pass", "findings", "failed"]),
+            "segment_ids": segments,
+        }
+        if rng.random() < 0.5:
+            event["evidence_ids"] = [f"ref-{serial}-0", f"ref-{serial}-1"]
+        if rng.random() < 0.5:
+            event["requests"] = [{"evidence_id": f"ref-{serial}-0", "payload": "x"}]
+        if rng.random() < 0.4:
+            event["completion_receipt"] = {
+                "reviewed_segment_ids": list(rng.sample(
+                    range(count), min(count, rng.randint(0, 2))))}
+        events.append(event)
+    event_ids = [event.get("review_event_id") for event in events] + [
+        "missing-ev", "", None]
+    findings = []
+    for serial in range(rng.randint(0, 15)):
+        kind = rng.choice(
+            ["check", "review", "glossary", "entity_conflict", "source_quality_gate"])
+        finding = {
+            "finding_id": f"f-{seed}-{serial}", "type": kind,
+            "severity": rng.choice(["blocking", "actionable", "informational"]),
+            "category": rng.choice(
+                ["semantic_accuracy", "terminology_consistency", "style"]),
+            "summary": f"summary-{serial}", "reason": "reason",
+            "explanation": "explanation", "recommendation": "recommendation",
+            "status": rng.choice(["open", "open", "resolved", "dismissed"]),
+        }
+        if finding["status"] == "resolved":
+            finding["resolved"] = True
+        if rng.random() < 0.85:
+            if rng.random() < 0.5:
+                finding["segment_index"] = rng.choice(
+                    [*range(count), str(rng.randrange(count)), None])
+            if rng.random() < 0.5:
+                finding["segment_id"] = rng.choice(
+                    [*range(count), str(rng.randrange(count)), None])
+        if rng.random() < 0.75:
+            finding[rng.choice(["review_event_id", "finding_instance_id"])] = \
+                rng.choice(event_ids)
+        if kind == "review" and rng.random() < 0.4:
+            finding["input_fingerprint"] = f"fp-{serial}"
+        if rng.random() < 0.7:
+            finding["evidence_refs"] = [
+                f"ref-{rng.randrange(max(1, len(events)))}-{rng.randint(0, 1)}"
+                for _ in range(rng.randint(0, 2))]
+        if rng.random() < 0.3:
+            finding["suggested_target"] = "suggestion"
+        findings.append(finding)
+    return {
+        "pairs": pairs, "findings": findings, "review_evidence": events,
+        "target_lang": "简体中文",
+        "translation_core_review_required": rng.random() < 0.7,
+    }
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_review_finding_context_and_workbench_match_reference_on_randomized_states(seed):
+    state = _random_review_context_state(seed)
+    for finding in state["findings"]:
+        assert delivery.finding_context(state, dict(finding)) == \
+            _reference_finding_context(state, dict(finding)), (seed, finding)
+    assert workbench_view.review_workbench_view(state) == \
+        _reference_review_workbench_view(state), seed
+
+
+class _CountingEvidence(list):
+    def __init__(self, values=()):
+        super().__init__(values)
+        self.iterations = 0
+        self.yielded = 0
+
+    def __iter__(self):
+        self.iterations += 1
+        for value in super().__iter__():
+            self.yielded += 1
+            yield value
+
+
+def _workbench_scale_state(count):
+    events = _CountingEvidence(
+        {
+            "phase": "formal_review", "review_event_id": f"ev-{index}",
+            "segment_ids": [index], "decision": "pass",
+            "evidence_ids": [f"ref-{index}"], "requests": [],
+        }
+        for index in range(count))
+    return {
+        "pairs": [{"segment_id": index, "source": f"Source {index}",
+                   "target": f"译文-{index}"} for index in range(count)],
+        "findings": [{
+            "finding_id": f"f-{index}", "type": "check",
+            "severity": "actionable", "category": "semantic_accuracy",
+            "summary": "problem", "status": "open", "segment_index": index,
+            "review_event_id": f"ev-{index}", "evidence_refs": [f"ref-{index}"],
+        } for index in range(count)],
+        "review_evidence": events,
+        "target_lang": "简体中文",
+        "translation_core_review_required": True,
+    }
+
+
+def test_review_workbench_indexes_review_evidence_once_for_findings():
+    def yielded(count):
+        state = _workbench_scale_state(count)
+        workbench_view.review_workbench_view(state)
+        return state["review_evidence"].yielded
+
+    small = yielded(200)
+    large = yielded(400)
+    assert large <= 3 * small, (small, large, large / small)
