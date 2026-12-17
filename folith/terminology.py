@@ -769,6 +769,331 @@ def _assign_scope(entry: models.GlossaryEntry, sections: List[Dict[str, Any]]) -
     return "document"
 
 
+# ---------------- 全书章节摘要 / 专名扫描候选（#795 Slice 2）----------------
+#
+# #795 的实证：给 distributed_sample 加窗口只把覆盖从 7 提到 8/25；真正已
+# 经在全文理解里抽出来的 ``section_digests.key_entities / key_terms`` 能覆盖
+# 20/25，再加一次不调用模型的全文专名扫描能到 23/25。这里把这些已有信息
+# 汇总成无「译名证据」的待核实候选：绝不编造译名，交由人工补全/接受。
+
+SECTION_DIGEST_MIN_SUPPORT = 4
+PROPER_NOUN_MIN_SEGMENTS = 3
+DOCUMENT_CANDIDATE_LIMIT = 30
+
+_PROPER_TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]*")
+_PROPER_JOIN_GAP_RE = re.compile(r"^[ \t]+$")
+_SENTENCE_BOUNDARY = frozenset(".!?。！？\n")
+_PROPER_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+    "can", "could", "did", "do", "does", "for", "from", "had", "has", "have",
+    "he", "her", "here", "hers", "him", "his", "how", "i", "if", "in", "into",
+    "is", "it", "its", "may", "me", "might", "more", "most", "must", "my",
+    "no", "not", "now", "of", "on", "once", "only", "or", "other", "our",
+    "out", "over", "own", "same", "she", "should", "so", "some", "such",
+    "than", "that", "the", "their", "theirs", "them", "then", "there", "these",
+    "they", "this", "those", "through", "to", "too", "under", "until", "up",
+    "very", "was", "we", "were", "what", "when", "where", "which", "while",
+    "who", "whom", "whose", "why", "will", "with", "would", "you", "your",
+    "yours", "after", "before", "again", "against", "all", "also", "any",
+    "because", "between", "both", "during", "each", "even", "ever", "every",
+    "few", "first", "last", "less", "many", "much", "never", "next", "off",
+    "often", "on", "one", "still", "though", "three", "two", "well", "yet",
+    "along", "across", "beyond", "behind", "near", "down", "back", "way",
+    "segment", "segments", "chapter", "chapters", "part", "parts", "volume",
+    "book", "section", "sections", "figure", "table", "page", "pages",
+    "appendix", "note", "notes", "copyright", "isbn", "press", "edition",
+    "rights", "reserved", "title", "contents", "prologue", "epilogue",
+})
+
+
+def _clean_candidate(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "").strip())
+    return text.strip(" ,;；。、")
+
+
+def _candidate_key(value: Any) -> str:
+    return _clean_candidate(value).casefold()
+
+
+def _is_capitalized_token(token: str) -> bool:
+    return bool(token) and token[0].isupper()
+
+
+def _candidate_is_usable(source: str) -> bool:
+    text = _clean_candidate(source)
+    if len(text) < 2 or len(text) > 120:
+        return False
+    tokens = [part for part in text.split() if part]
+    if not tokens:
+        return False
+    keys = [part.casefold() for part in tokens]
+    if all(key in _PROPER_STOPWORDS for key in keys):
+        return False
+    if len(tokens) == 1 and keys[0] in _PROPER_STOPWORDS:
+        return False
+    if keys[0] in {"segment", "segments", "chapter", "chapters", "part", "parts",
+                   "figure", "table", "page", "pages", "appendix"}:
+        return False
+    return True
+
+
+def _contains_candidate_word(haystack: str, needle: str) -> bool:
+    if not haystack or not needle or haystack.casefold() == needle.casefold():
+        return False
+    pattern = r"(?<![A-Za-z0-9_])" + re.escape(needle) + r"(?![A-Za-z0-9_])"
+    return re.search(pattern, haystack, re.IGNORECASE) is not None
+
+
+def _raw_candidate(source: str, *, origin: str, unit: str = "") -> Dict[str, Any]:
+    return {
+        "source": source,
+        "source_aliases": [],
+        "origins": {origin},
+        "digest_units": {unit} if unit else set(),
+        "occurrences": set(),
+    }
+
+
+def _merge_raw_candidate(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+    target["origins"].update(source["origins"])
+    target["digest_units"].update(source["digest_units"])
+    target["occurrences"].update(source["occurrences"])
+    for alias in source.get("source_aliases") or []:
+        if _candidate_key(alias) != _candidate_key(target["source"]) \
+                and alias not in target["source_aliases"]:
+            target["source_aliases"].append(alias)
+
+
+def _section_digest_candidates(
+    sections: Sequence[Any],
+    paragraphs: Sequence[str],
+    *,
+    min_support: int,
+) -> List[Dict[str, Any]]:
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for position, digest in enumerate(sections or []):
+        if not isinstance(digest, Mapping):
+            continue
+        if str(digest.get("status") or "") == "deterministic_fallback":
+            continue
+        unit = str(digest.get("unit_id") or f"digest-{position}")
+        for field, origin in (("key_entities", "section_entity"),
+                              ("key_terms", "section_term")):
+            values = digest.get(field) or []
+            if isinstance(values, str):
+                values = [values]
+            for value in values:
+                source = _clean_candidate(value)
+                if not _candidate_is_usable(source):
+                    continue
+                key = source.casefold()
+                record = grouped.get(key)
+                if record is None:
+                    record = _raw_candidate(source, origin=origin, unit=unit)
+                    grouped[key] = record
+                else:
+                    record["origins"].add(origin)
+                    record["digest_units"].add(unit)
+    threshold = max(1, int(min_support or 0))
+    out: List[Dict[str, Any]] = []
+    for record in grouped.values():
+        if len(record["digest_units"]) < threshold:
+            continue
+        occurrences = find_occurrences(record["source"], list(paragraphs))
+        if not occurrences:
+            continue
+        record["occurrences"].update(occurrences)
+        out.append(record)
+    return out
+
+
+def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
+    tokens = list(_PROPER_TOKEN_RE.finditer(text))
+    out: List[Tuple[str, int]] = []
+    index = 0
+    while index < len(tokens):
+        match = tokens[index]
+        token = match.group(0)
+        if not _is_capitalized_token(token):
+            index += 1
+            continue
+        group = [token]
+        cursor = index
+        while cursor + 1 < len(tokens):
+            gap = text[tokens[cursor].end():tokens[cursor + 1].start()]
+            nxt = tokens[cursor + 1].group(0)
+            if _PROPER_JOIN_GAP_RE.match(gap) and _is_capitalized_token(nxt):
+                group.append(nxt)
+                cursor += 1
+            else:
+                break
+        if 1 < len(group) <= 4:
+            out.append((" ".join(group), match.start()))
+        for part_match in tokens[index:cursor + 1]:
+            part = part_match.group(0)
+            if _is_capitalized_token(part):
+                out.append((part, part_match.start()))
+        index = cursor + 1
+    return out
+
+
+def _is_sentence_start(text: str, position: int) -> bool:
+    cursor = position - 1
+    while cursor >= 0 and text[cursor] in " \t\r":
+        cursor -= 1
+    if cursor < 0:
+        return True
+    return text[cursor] in _SENTENCE_BOUNDARY
+
+
+def _scan_proper_noun_records(
+    paragraphs: Sequence[str],
+    *,
+    min_segments: int = PROPER_NOUN_MIN_SEGMENTS,
+) -> List[Dict[str, Any]]:
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for index, raw_text in enumerate(paragraphs or []):
+        text = str(raw_text or "")
+        if not text:
+            continue
+        for surface, position in _proper_group_surfaces(text):
+            if not _candidate_is_usable(surface):
+                continue
+            key = surface.casefold()
+            record = grouped.get(key)
+            if record is None:
+                record = _raw_candidate(surface, origin="proper_noun_scan")
+                grouped[key] = record
+            record["occurrences"].add(index)
+            if not _is_sentence_start(text, position):
+                record["non_initial"] = True
+    threshold = max(1, int(min_segments or 0))
+    out: List[Dict[str, Any]] = []
+    for record in grouped.values():
+        if len(record["occurrences"]) < threshold:
+            continue
+        if not record.get("non_initial") and len(record["source"].split()) == 1:
+            continue
+        out.append(record)
+    return out
+
+
+def _public_candidate(candidate: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "source": candidate["source"],
+        "source_aliases": list(dict.fromkeys(candidate.get("source_aliases") or [])),
+        "occurrences": sorted(candidate.get("occurrences") or []),
+        "digest_support": len(candidate.get("digest_units") or []),
+        "origins": sorted(candidate.get("origins") or []),
+    }
+
+
+def scan_proper_nouns(
+    paragraphs: Sequence[str],
+    *,
+    min_segments: int = PROPER_NOUN_MIN_SEGMENTS,
+) -> List[Dict[str, Any]]:
+    """Deterministic full-text proper-noun scan (no model call).
+
+    Returns repeated capitalized names/phrases appearing in at least
+    ``min_segments`` distinct source segments.  A candidate must occur at
+    least once away from a sentence boundary (so ordinary sentence-initial
+    words are not promoted); all occurrences are still recorded.
+    """
+    return [
+        _public_candidate(record)
+        for record in _scan_proper_noun_records(
+            paragraphs, min_segments=min_segments)
+    ]
+
+
+def build_document_term_candidates(
+    paragraphs: Sequence[str],
+    section_digests: Optional[Sequence[Any]] = None,
+    *,
+    min_digest_support: int = SECTION_DIGEST_MIN_SUPPORT,
+    min_proper_noun_segments: int = PROPER_NOUN_MIN_SEGMENTS,
+    limit: int = DOCUMENT_CANDIDATE_LIMIT,
+) -> List[Dict[str, Any]]:
+    """Aggregate digest entities/terms + full-text proper nouns into candidates.
+
+    The result is deterministic, sorted by occurrence count, capped to
+    ``limit`` (default 30), and carries no invented translation.  Candidate
+    fields: ``source``, ``source_aliases``, ``occurrences``,
+    ``digest_support``, ``origins``.
+    """
+    raw = _section_digest_candidates(
+        section_digests or [], paragraphs, min_support=min_digest_support)
+    raw.extend(_scan_proper_noun_records(
+        paragraphs, min_segments=min_proper_noun_segments))
+    merged: Dict[str, Dict[str, Any]] = {}
+    for candidate in raw:
+        key = _candidate_key(candidate["source"])
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = candidate
+        else:
+            _merge_raw_candidate(existing, candidate)
+    # A scanned short form ("Strip", "Mara") belongs to the digest/summary
+    # phrase that already contains it ("the Strip", "Mara Kestrel").
+    for key, candidate in list(merged.items()):
+        if candidate is not merged.get(key):
+            continue
+        for other_key, other in merged.items():
+            if other_key == key or other is candidate:
+                continue
+            if not _contains_candidate_word(other["source"], candidate["source"]):
+                continue
+            if len(candidate["source"].split()) == 1 \
+                    and len(other["source"].split()) > 1 \
+                    and candidate["source"] not in other["source_aliases"]:
+                other["source_aliases"].append(candidate["source"])
+            _merge_raw_candidate(other, candidate)
+            merged.pop(key, None)
+            break
+    # Full name + given name/surname: merge unambiguously owned single-token
+    # forms into the multi-word full name, preserving them as source_aliases.
+    multiword = [
+        (key, candidate) for key, candidate in merged.items()
+        if 1 < len(candidate["source"].split()) <= 4
+        and str(candidate["source"].split()[0]).casefold() not in {"the", "a", "an"}
+    ]
+    for full_key, full in multiword:
+        if full_key not in merged:
+            continue
+        for token in full["source"].split():
+            token_key = token.casefold()
+            if len(token_key) < 2 or token_key in _PROPER_STOPWORDS:
+                continue
+            single_owners = [
+                key for key, candidate in merged.items()
+                if key != full_key and len(candidate["source"].split()) == 1
+                and candidate["source"].casefold() == token_key
+            ]
+            if len(single_owners) != 1:
+                continue
+            if any(
+                    key != full_key and len(other["source"].split()) > 1
+                    and token_key in [part.casefold() for part in other["source"].split()]
+                    for key, other in merged.items()):
+                continue
+            short = merged.get(single_owners[0])
+            if short is None:
+                continue
+            if short["source"] not in full["source_aliases"]:
+                full["source_aliases"].append(short["source"])
+            _merge_raw_candidate(full, short)
+            merged.pop(single_owners[0], None)
+    result: List[Dict[str, Any]] = []
+    for candidate in merged.values():
+        result.append(_public_candidate(candidate))
+    result.sort(key=lambda item: (
+        -len(item["occurrences"]), -item["digest_support"],
+        item["source"].casefold(), item["source"]))
+    cap = max(0, int(limit or 0))
+    return result[:cap] if cap else result
+
+
 def extract_auto_terms_v2(
     paragraphs: List[str],
     target_lang: str,
@@ -779,6 +1104,11 @@ def extract_auto_terms_v2(
     sections: Optional[List[Dict[str, Any]]] = None,
     call_llm: Optional[Callable] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    section_digests: Optional[Sequence[Any]] = None,
+    reserved_sources: Optional[Iterable[str]] = None,
+    min_digest_support: int = SECTION_DIGEST_MIN_SUPPORT,
+    min_proper_noun_segments: int = PROPER_NOUN_MIN_SEGMENTS,
+    candidate_limit: int = DOCUMENT_CANDIDATE_LIMIT,
 ) -> Tuple[List[models.GlossaryEntry], List[str]]:
     """分布式术语候选提取。返回 (entries, warnings)。
 
@@ -835,11 +1165,16 @@ def extract_auto_terms_v2(
                 controller.note_rate_limited()
                 continue
             break
-    if parsed is None:
+    extraction_failed = parsed is None
+    if extraction_failed:
         warnings.append("术语抽取失败（限流或返回格式异常），已跳过该步骤；"
                         "可稍后点击“继续处理”重试。")
-        return [], warnings
+        parsed = []
 
+    reserved = {
+        _candidate_key(value) for value in (reserved_sources or [])
+        if _candidate_key(value)
+    }
     profile_domain = (document_profile or {}).get("domain") or ""
     sections = sections or (document_profile or {}).get("sections") or []
     merged: Dict[str, models.GlossaryEntry] = {}
@@ -853,6 +1188,8 @@ def extract_auto_terms_v2(
         occurrences = find_occurrences(src, paragraphs)
         if not occurrences:
             rejected_zero_occurrence.append(src)
+            continue
+        if src.casefold() in reserved:
             continue
         if re.search(r"\s/\s", tgt):
             rejected_ambiguous.append(src)
@@ -895,10 +1232,65 @@ def extract_auto_terms_v2(
             + (f"（如：{sample}）" if sample else ""))
 
     entries = list(merged.values())
+    digest_has_content = any(
+        isinstance(item, Mapping)
+        and str(item.get("status") or "") != "deterministic_fallback"
+        and (item.get("key_entities") or item.get("key_terms"))
+        for item in section_digests or [])
+    if digest_has_content:
+        existing = {str(entry.get("source") or "").casefold() for entry in entries}
+        for candidate in build_document_term_candidates(
+                paragraphs, section_digests,
+                min_digest_support=min_digest_support,
+                min_proper_noun_segments=min_proper_noun_segments,
+                limit=candidate_limit):
+            key = str(candidate["source"] or "").casefold()
+            keys = {key} | {
+                str(alias or "").casefold()
+                for alias in candidate.get("source_aliases") or []}
+            if not key or key in existing or keys & reserved:
+                continue
+            origins = candidate.get("origins") or []
+            source_kind = "章节摘要" if any(
+                str(origin).startswith("section_") for origin in origins) else "全文专名扫描"
+            note = (
+                "译名待核实：来自" + source_kind
+                + "，未编造译名；请人工填写译名后锁定。")
+            entry = models.normalize_glossary_entry({
+                "source": candidate["source"],
+                "source_aliases": candidate.get("source_aliases") or [],
+                "target": "",
+                "preferred": "",
+                "proposed_target": "",
+                "behavior": "translate",
+                "status": "candidate",
+                "source_status": "auto",
+                "domain": profile_domain,
+                "scope": _assign_scope(
+                    {"occurrences": candidate["occurrences"]}, sections),
+                "note": note,
+                "confidence": 0.3,
+                "occurrences": candidate["occurrences"],
+                "evidence": [{
+                    "evidence_type": "model_knowledge",
+                    "source_name": "",
+                    "note": note,
+                    "quote": "",
+                    "url": "",
+                    "confidence": 0.3,
+                }],
+            })
+            if entry is None:
+                continue
+            entries.append(entry)
+            existing.add(key)
+    if extraction_failed and not entries:
+        return [], warnings
     for e in entries:
         if not e.get("scope"):
             e["scope"] = _assign_scope(e, sections)
-        e["confidence"] = 0.5
+        if not str(e.get("note") or "").startswith("译名待核实"):
+            e["confidence"] = 0.5
     return entries, warnings
 
 
