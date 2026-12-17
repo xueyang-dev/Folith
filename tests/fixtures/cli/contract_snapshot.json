@@ -1552,6 +1552,18 @@
             "type": "string"
           },
           {
+            "description": "原文语言（如 English / 简体中文；省略时自动判断）",
+            "name": "--source",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预设风格：academic / technical / professional / literary / legal / publicity / general",
+            "name": "--style",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "项目 ID",
             "name": "--project",
             "required": false,
@@ -1682,6 +1694,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -2005,6 +2023,12 @@
                   ]
                 },
                 "source": {
+                  "type": "string"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "style": {
                   "type": "string"
                 },
                 "target_lang": {
@@ -4402,6 +4426,10 @@
         "value": null
       },
       "segmentation_mode": {
+        "source": "default",
+        "value": null
+      },
+      "source_lang": {
         "source": "default",
         "value": null
       },

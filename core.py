@@ -14738,7 +14738,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None, on_captio
         return style_rules
     profile = state.get("document_profile")
     started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")) if started is None else started
-    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
+    target_lang, source_lang = _style_profile.style_direction(state, started=started)
     switched = _style_profile.genre_rules_replacing_default(current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
         return style_rules if started else _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)

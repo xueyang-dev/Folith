@@ -183,6 +183,16 @@ def literary_zh_rules_active(target_lang: str, source_lang: str) -> bool:
                 and is_english_language(source_lang))
 
 
+def style_direction(state: Any, *, started: bool = False) -> Tuple[str, str]:
+    """Resolve the task direction for style rules, recording a detected source."""
+    from . import source_languages
+
+    source_languages.ensure_state_language(state)
+    if started or not isinstance(state, dict):
+        return "", ""
+    return str(state.get("target_lang") or ""), str(state.get("source_lang") or "")
+
+
 def apply_literary_zh_rules(style_rules: str, *, target_lang: str = "",
                              source_lang: str = "") -> str:
     """Append the 5 rules after literary base rules; user rules stay last."""

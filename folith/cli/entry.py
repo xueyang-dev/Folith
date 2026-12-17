@@ -69,6 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--target", default=None, help="目标语言")
             child.add_argument("--preset", choices=("fast", "standard", "precise"),
                                default="standard", help="翻译预设（默认 standard）")
+            child.add_argument("--source", dest="source_lang", default=None,
+                               help="原文语言（如 English / 简体中文；省略时自动判断）")
+            child.add_argument("--style", default=None,
+                               help="预设风格：academic / technical / professional / "
+                                    "literary / legal / publicity / general；省略用默认风格")
             child.add_argument("--project", default=None, help="项目 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
