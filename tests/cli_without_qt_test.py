@@ -123,6 +123,16 @@ def test_help_still_works_without_pyside6(tmp_path):
     assert "usage: folith-qt" in result.stdout
 
 
+def test_core_wheel_ships_the_offline_bench_modules_and_sample():
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "namespaces = true" in pyproject
+    assert '"benchmark.small_sample*"' in pyproject
+    assert '"eval.metrics*"' in pyproject
+    assert '"benchmark.small_sample" = ["sample.json"]' in pyproject
+    assert (ROOT / "benchmark" / "small_sample" / "sample.json").is_file()
+    assert (ROOT / "eval" / "metrics" / "offline_bench.py").is_file()
+
+
 def test_clean_env_ci_job_installs_core_without_qt_and_runs_cli():
     workflow = (ROOT / ".github" / "workflows" / "pr-checks.yml").read_text(
         encoding="utf-8")
