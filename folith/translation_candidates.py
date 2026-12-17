@@ -68,6 +68,7 @@ ORIGIN_CONCEPT = "concept_revision"
 ORIGIN_TERM = "term_revision"
 ORIGIN_DETERMINISTIC_FIX = "deterministic_fix"
 ORIGIN_RETROSPECTIVE = "retrospective_revision"
+ORIGIN_CHANGESET = "changeset_import"
 
 ORIGIN_LABELS = {
     ORIGIN_TARGETED: "定点重译",
@@ -78,6 +79,7 @@ ORIGIN_LABELS = {
     ORIGIN_TERM: "术语修订",
     ORIGIN_DETERMINISTIC_FIX: "结构修复",
     ORIGIN_RETROSPECTIVE: "回溯一致性",
+    ORIGIN_CHANGESET: "变更集导入",
 }
 
 #: Why a candidate cannot be adopted.  The values reach the UI, which turns
@@ -256,6 +258,11 @@ def make_record(
     truth_version: int = 0,
     checks: Optional[Mapping[str, Any]] = None,
     note: str = "",
+    author: str = "",
+    candidate_source: str = "",
+    rationale: str = "",
+    base_hash: str = "",
+    change_hash: str = "",
 ) -> Dict[str, Any]:
     """Build one candidate record.
 
@@ -274,6 +281,14 @@ def make_record(
         "candidate_target": str(candidate_target or ""),
         "origin": str(origin or ORIGIN_TARGETED),
         "instruction": str(instruction or ""),
+        "author": str(author or ""),
+        # Internal provenance metadata for non-model imports; public_view keeps
+        # ``source`` as the original segment text for existing consumers.
+        "source": str(candidate_source or ""),
+        "candidate_source": str(candidate_source or ""),
+        "rationale": str(rationale or ""),
+        "base_hash": str(base_hash or ""),
+        "change_hash": str(change_hash or ""),
         "provider": str(provider or ""),
         "model": str(model or ""),
         "generated_at": now_iso(),
@@ -476,6 +491,11 @@ def public_view(record: Mapping[str, Any], *, pair: Mapping[str, Any] | None = N
         "origin": str(record.get("origin") or ""),
         "origin_label": ORIGIN_LABELS.get(str(record.get("origin") or ""), ""),
         "instruction": str(record.get("instruction") or ""),
+        "author": str(record.get("author") or ""),
+        "candidate_source": str(record.get("candidate_source") or ""),
+        "rationale": str(record.get("rationale") or ""),
+        "base_hash": str(record.get("base_hash") or ""),
+        "change_hash": str(record.get("change_hash") or ""),
         "provider": str(record.get("provider") or ""),
         "model": str(record.get("model") or ""),
         "generated_at": str(record.get("generated_at") or ""),
