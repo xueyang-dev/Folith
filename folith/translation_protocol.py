@@ -55,18 +55,23 @@ def _strip_code_fence(value: str) -> tuple[str, bool]:
     return candidate[:closing.start()].strip(), True
 
 
-def _item_text(item: Any, expected: int, response: Any) -> str:
+def _item_text(item: Any, expected: int, response: Any, *,
+               allow_empty: bool = False) -> str:
+    text_key = False
     if isinstance(item, str):
         text = item.strip()
     elif isinstance(item, dict):
         # The legacy array-of-objects form remains accepted, but arbitrary
         # objects are not silently converted by taking their first value.
+        text_key = any(key in item for key in _TEXT_KEYS)
         values = [item.get(key) for key in _TEXT_KEYS]
         text = next((value.strip() for value in values
                      if isinstance(value, str) and value.strip()), "")
     else:
         text = ""
     if not text:
+        if allow_empty and (isinstance(item, str) or (isinstance(item, dict) and text_key)):
+            return ""
         raise _error("empty_item_or_unsupported_item", expected, response)
     return text
 
@@ -156,13 +161,16 @@ def _decode_json(candidate: str, expected: int = 1) -> Optional[Any]:
     return None
 
 
-def _array_items(value: Sequence[Any], expected: int, response: Any) -> List[str]:
+def _array_items(value: Sequence[Any], expected: int, response: Any, *,
+                 allow_empty: bool = False) -> List[str]:
     if len(value) != expected:
         raise _error("wrong_item_count", expected, response)
-    return [_item_text(item, expected, response) for item in value]
+    return [_item_text(item, expected, response, allow_empty=allow_empty)
+            for item in value]
 
 
-def _object_items(value: Dict[str, Any], expected: int, response: Any) -> List[str]:
+def _object_items(value: Dict[str, Any], expected: int, response: Any, *,
+                  allow_empty: bool = False) -> List[str]:
     translations = value.get("translations")
     if isinstance(translations, list):
         if len(translations) != expected:
@@ -176,7 +184,8 @@ def _object_items(value: Dict[str, Any], expected: int, response: Any) -> List[s
             if isinstance(index, bool) or not isinstance(index, int):
                 raise _error("missing_translation_index", expected, response)
             indexes.append(index)
-            output.append(_item_text(item, expected, response))
+            output.append(_item_text(item, expected, response,
+                                     allow_empty=allow_empty))
         if indexes != list(range(expected)):
             raise _error("translation_indexes_not_sequential", expected, response)
         return output
@@ -185,12 +194,14 @@ def _object_items(value: Dict[str, Any], expected: int, response: Any) -> List[s
     # this narrow compatibility path; arbitrary objects are transport errors.
     if all(str(index) in value for index in range(1, expected + 1)) \
             and len(value) == expected:
-        return [_item_text(value[str(index)], expected, response)
+        return [_item_text(value[str(index)], expected, response,
+                           allow_empty=allow_empty)
                 for index in range(1, expected + 1)]
     raise _error("unsupported_structured_shape", expected, response)
 
 
-def _numbered_items(candidate: str, expected: int, response: Any) -> Optional[List[str]]:
+def _numbered_items(candidate: str, expected: int, response: Any, *,
+                    allow_empty: bool = False) -> Optional[List[str]]:
     matches = [_NUMBERED_LINE.match(line) for line in candidate.splitlines()]
     matches = [match for match in matches if match]
     if not matches:
@@ -199,12 +210,13 @@ def _numbered_items(candidate: str, expected: int, response: Any) -> Optional[Li
     if indexes != list(range(1, expected + 1)):
         raise _error("wrong_numbered_items", expected, response)
     output = [match.group(2).strip() for match in matches]
-    if any(not item for item in output):
+    if any(not item for item in output) and not allow_empty:
         raise _error("empty_item", expected, response)
     return output
 
 
-def parse_translation_response(response: Any, expected: int) -> List[str]:
+def parse_translation_response(response: Any, expected: int, *,
+                               allow_empty_items: bool = False) -> List[str]:
     """Parse one response into exactly ``expected`` translation strings.
 
     Accepted forms are the canonical JSON array, the explicit
@@ -215,20 +227,26 @@ def parse_translation_response(response: Any, expected: int) -> List[str]:
     if isinstance(expected, bool) or not isinstance(expected, int) or expected < 1:
         raise ValueError("expected must be a positive integer")
     if not isinstance(response, str) or not response.strip():
+        if allow_empty_items and expected == 1 and isinstance(response, str):
+            return [""]
         raise _error("empty_response", expected, response)
     raw = response.strip()
     candidate, fenced = _strip_code_fence(raw)
     decoded = _decode_json(candidate, expected=expected)
     if decoded is not None:
         if isinstance(decoded, list):
-            return _array_items(decoded, expected, response)
+            return _array_items(decoded, expected, response,
+                                allow_empty=allow_empty_items)
         if isinstance(decoded, dict):
-            return _object_items(decoded, expected, response)
+            return _object_items(decoded, expected, response,
+                                 allow_empty=allow_empty_items)
         raise _error("unsupported_json_shape", expected, response)
 
     # A single numbered line could be the translation itself (e.g. a
     # heading); there is no sequence to distinguish it from a wrapper.
-    numbered = _numbered_items(candidate, expected, response) if expected > 1 else None
+    numbered = (_numbered_items(candidate, expected, response,
+                                allow_empty=allow_empty_items)
+                if expected > 1 else None)
     if numbered is not None:
         return numbered
     if expected != 1:
@@ -242,10 +260,12 @@ def parse_translation_response(response: Any, expected: int) -> List[str]:
     return [candidate]
 
 
-def parse_translation_array(response: Any, expected: int) -> Optional[List[str]]:
+def parse_translation_array(response: Any, expected: int, *,
+                            allow_empty_items: bool = False) -> Optional[List[str]]:
     """Compatibility wrapper returning ``None`` instead of raising."""
     try:
-        return parse_translation_response(response, expected)
+        return parse_translation_response(
+            response, expected, allow_empty_items=allow_empty_items)
     except (TranslationProtocolError, ValueError):
         return None
 

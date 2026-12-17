@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QTableView, QVBoxLayout, QWidget,
 )
 
+import dataclasses
 import math
 from bisect import bisect_left
 from functools import lru_cache
@@ -29,6 +30,25 @@ from . import i18n, platform_ui
 from . import style as style_module
 from . import theme as theme_module
 from .flow_layout import FlowRow
+
+
+def clear_reverted_draft(view, clear_draft) -> None:
+    """Drop an autosaved draft once the editor is back on its committed text."""
+    row = view._rows_by_uid.get(view._loaded_uid)
+    if row is None or row.target != view._loaded_text:
+        return
+    try:
+        clear_draft(view.job_id, view._loaded_uid)
+    except Exception:  # noqa: BLE001 - keep typing usable if draft cleanup fails
+        return
+    if not row.has_draft:
+        return
+    row = dataclasses.replace(row, has_draft=False, draft_text="", stale_draft=False)
+    view._rows_by_index[row.index] = view._rows_by_uid[row.segment_uid] = row
+    if (position := view._pos_by_index.get(row.index)) is not None:
+        view._rows[position] = row
+    if 0 <= row.index < len(view._all_rows) and view._all_rows[row.index].index == row.index:
+        view._all_rows[row.index] = row
 
 
 @lru_cache(maxsize=4096)

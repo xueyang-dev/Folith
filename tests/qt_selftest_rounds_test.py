@@ -679,3 +679,63 @@ def test_round_timeout_kills_then_splits_logs_and_still_fails(
                 if event.get("event") == "rounds-finished"][-1]
     assert finished["timed_out"] is True
     assert finished["exit_code"] == -9
+
+
+def test_desktop_help_does_not_reconfigure_pytest_capture(capsys):
+    """OC-128 B1: desktop stdio setup must leave pytest's capture streams alone."""
+    from folith.qt import app as qt_app
+
+    stdout, stderr = sys.stdout, sys.stderr
+    before = (stdout, stderr,
+              getattr(stdout, "encoding", None), getattr(stdout, "errors", None),
+              getattr(stderr, "encoding", None), getattr(stderr, "errors", None))
+    with pytest.raises(SystemExit) as exc:
+        qt_app.main(["--help"])
+    assert exc.value.code == 0
+    after = (sys.stdout, sys.stderr,
+             getattr(sys.stdout, "encoding", None), getattr(sys.stdout, "errors", None),
+             getattr(sys.stderr, "encoding", None), getattr(sys.stderr, "errors", None))
+    assert after == before
+    assert "--selftest-rounds" in capsys.readouterr().out
+
+
+def test_cli_subcommand_succeeds_when_stdio_is_none_in_windowed_build(monkeypatch):
+    """OC-128 B2: frozen CLI path with missing stdio must not crash on write."""
+    from folith.qt import app as qt_app
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert qt_app.main(["schema", "--json"]) == 0
+
+
+def test_desktop_help_succeeds_under_cp1252_stream_like_windows_frozen(monkeypatch):
+    """#898: frozen Windows runw.exe ignores PYTHONUTF8=1 and opens stdout in cp1252.
+
+    Printing the Chinese --help text used to raise UnicodeEncodeError, which in
+    a windowed PyInstaller binary triggers a blocking Win32 MessageBoxW dialog
+    and hangs headless CI until the probe timeout kills it.
+    """
+    import io
+    from folith.qt import app as qt_app
+
+    buf = io.BytesIO()
+    stream = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict"))
+    with pytest.raises(SystemExit) as exc:
+        qt_app.main(["--help"])
+    assert exc.value.code == 0
+    stream.flush()
+    text = buf.getvalue().decode("utf-8")
+    assert "--selftest-rounds" in text
+
+
+def test_desktop_help_succeeds_when_stdio_is_none_in_windowed_build(monkeypatch):
+    """#898: unredirected windowed frozen builds start with sys.stdout/stderr=None."""
+    from folith.qt import app as qt_app
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    with pytest.raises(SystemExit) as exc:
+        qt_app.main(["--help"])
+    assert exc.value.code == 0

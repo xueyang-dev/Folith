@@ -8,6 +8,7 @@ order would put user projects inside the install directory.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import sys
@@ -16,6 +17,22 @@ from typing import Any
 
 from . import i18n
 from . import bootstrap
+
+_GUI_DEPENDENCY_HINT = (
+    "Folith 桌面端需要 PySide6；请安装桌面依赖：pip install 'folith[gui]'"
+    "（Folith desktop requires PySide6: pip install 'folith[gui]'）"
+)
+
+
+def _missing_pyside6(exc: BaseException) -> bool:
+    """Whether *exc* is the missing Python GUI extra (not another ImportError)."""
+    name = str(getattr(exc, "name", "") or "")
+    return name == "PySide6" or name.startswith("PySide6.") or "PySide6" in str(exc)
+
+
+def _print_gui_dependency_hint() -> int:
+    print(_GUI_DEPENDENCY_HINT, file=sys.stderr, flush=True)
+    return 1
 
 
 class ExternalFileQueue:
@@ -176,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         code = exc.code
         exit_code = 0 if code is None else (code if isinstance(code, int) else 1)
         raise
+    except ImportError as exc:
+        if not _missing_pyside6(exc):
+            exit_code = 1
+            raise
+        exit_code = 1
+        return _print_gui_dependency_hint()
     except BaseException:
         exit_code = 1
         raise
@@ -231,7 +254,66 @@ def _selfcheck_lazy_imports(result_path: str | None) -> int:
     return 0 if report["ok"] else 1
 
 
+class _NullStream:
+    """Fallback stream for windowed frozen builds with no attached console (#898)."""
+
+    encoding = "utf-8"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _stream_is_utf8(stream: Any) -> bool:
+    """True when writing Unicode to ``stream`` cannot hit a code-page error."""
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return False
+    try:
+        return codecs.lookup(str(encoding)).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
+
+
+def _configure_desktop_stdio() -> None:
+    """Ensure desktop stdout/stderr never crash on Unicode or missing console (#898).
+
+    PyInstaller's isolated Windows windowed bootloader (``runw.exe``,
+    ``console=False``) ignores ``PYTHONUTF8=1`` and leaves redirected streams on
+    the host ANSI codepage (e.g. ``cp1252``), or leaves ``sys.stdout`` /
+    ``sys.stderr`` as ``None`` when unredirected.  Printing the Chinese
+    ``--help`` text (or non-ASCII JSON diagnostics) then raises
+    ``UnicodeEncodeError`` or ``AttributeError``, triggering PyInstaller's
+    blocking Win32 ``MessageBoxW`` dialog and hanging headless CI until timeout.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            setattr(sys, name, _NullStream())
+            continue
+        if _stream_is_utf8(stream):
+            # Already Unicode-safe (including pytest's UTF-8 capture streams):
+            # leave the caller's stream object/policy untouched.
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def _main(argv: list[str] | None = None) -> int:
+    _configure_desktop_stdio()
     args = _parser().parse_args(argv)
     # #518/CX-16 + CX-108: fired self-tests and smoke runs must not touch GitHub.
     # Forced markers (not setdefault): an inherited FOLITH_DISABLE_UPDATE_CHECK=0
@@ -315,6 +397,13 @@ def _main(argv: list[str] | None = None) -> int:
             "fixture": args.selftest_fixture,
             "screenshot": args.selftest_screenshot,
         }
+    try:
+        from importlib.util import find_spec
+
+        if find_spec("PySide6") is None:
+            return _print_gui_dependency_hint()
+    except (ImportError, ValueError):
+        pass
     # The translation worker runs in-process and does CPU-bound work (JSON,
     # python-docx, hashing).  With the default 5 ms GIL switch interval a large
     # job can starve the GUI thread for up to a second, which the Beta

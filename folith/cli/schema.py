@@ -10,6 +10,10 @@ from typing import Any, Dict, List
 
 SCHEMA_VERSION = 1
 
+EVENT_TYPES = (
+    "started", "stage", "progress", "waiting_human", "usage", "warning", "finished",
+)
+
 _STR = {"type": "string"}
 _STR_NULL = {"type": ["string", "null"]}
 _INT = {"type": "integer"}
@@ -138,12 +142,26 @@ BLOCKER_SCHEMA = {
     },
 }
 
+PAGE_SCOPE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "selected_page_count": _INT,
+        "omitted_page_count": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "omitted_pages": {"type": "array", "items": _INT},
+        "partial": _BOOL,
+        "note": _STR,
+    },
+}
+
 DELIVERY_SCHEMA = {
     "type": "object",
     "required": [
         "status_label", "delivery_status", "blocking_count", "can_deliver",
         "validation_status", "review_required", "review_gate_required",
-        "review_gate_ready", "issues", "snapshot",
+        "review_gate_ready", "issues", "reason_codes", "snapshot",
     ],
     "properties": {
         "status_label": _STR,
@@ -155,6 +173,13 @@ DELIVERY_SCHEMA = {
         "review_gate_required": _BOOL,
         "review_gate_ready": _BOOL,
         "issues": {"type": "array", "items": _STR},
+        "warnings": {"type": "array", "items": _STR},
+        "reason_codes": {"type": "array", "items": _STR},
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
         "snapshot": {
             "type": "object",
             "required": ["latest_version", "current", "diverged", "integrity"],
@@ -185,6 +210,8 @@ _COMMON_ARGS: List[Dict[str, Any]] = [
      "description": "输出单个 JSON 对象（stdout）；日志走 stderr"},
     {"name": "--data-dir", "type": "string", "required": False,
      "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）"},
+    {"name": "--events", "type": "string", "required": False,
+     "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象"},
 ]
 
 _COMMON_RESULT_PROPS = {
@@ -228,7 +255,8 @@ STATUS_RESULT_SCHEMA = {
     "required": [
         "schema_version", "command", "data_dir", "job_id", "status",
         "status_label", "stage", "progress", "active", "blocking_count",
-        "can_deliver", "next_action", "error", "usage", "runtime", "summary",
+        "can_deliver", "reason_codes", "next_action", "error", "usage",
+        "runtime", "summary", "delivery",
     ],
     "properties": {
         **_COMMON_RESULT_PROPS,
@@ -241,11 +269,19 @@ STATUS_RESULT_SCHEMA = {
         "active": _BOOL,
         "blocking_count": _INT,
         "can_deliver": _BOOL,
+        "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "error": _STR,
+        "last_model_error": _STR_NULL,
         "usage": USAGE_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
+        "delivery": DELIVERY_SCHEMA,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -254,7 +290,7 @@ SHOW_RESULT_SCHEMA = {
     "required": [
         "schema_version", "command", "data_dir", "job_id", "status",
         "status_label", "stage", "progress", "active", "blocking_count",
-        "can_deliver", "next_action", "summary", "runtime", "blockers",
+        "can_deliver", "reason_codes", "next_action", "summary", "runtime", "blockers",
         "delivery", "available_actions", "effective_settings", "usage", "error",
     ],
     "properties": {
@@ -268,6 +304,7 @@ SHOW_RESULT_SCHEMA = {
         "active": _BOOL,
         "blocking_count": _INT,
         "can_deliver": _BOOL,
+        "reason_codes": {"type": "array", "items": _STR},
         "next_action": _STR,
         "summary": JOB_SUMMARY_SCHEMA,
         "runtime": RUNTIME_SCHEMA,
@@ -277,6 +314,13 @@ SHOW_RESULT_SCHEMA = {
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
         "error": _STR,
+        "last_model_error": _STR_NULL,
+        "active_connection": _STR_NULL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -332,11 +376,16 @@ _PLAN_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
         "source": _STR, "preset": _STR, "target_lang": _STR, "project_id": _STR_NULL,
+        "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
-        "effective_config": {"type": "object"},
+        "effective_config": {"type": "object"}, "page_range": _STR_NULL,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -344,7 +393,11 @@ _PLAN_SCHEMA = {
 def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
+             "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+    for name in ("page_range", "source_total_pages", "omitted_page_ranges",
+                 "partial_page_range", "page_scope"):
+        props[name] = STATUS_RESULT_SCHEMA["properties"][name]
     return {"type": "object",
             "required": ["schema_version", "command", "data_dir", *_RUN_FIELDS,
                          "reused", "dry_run", "plan"],
@@ -364,8 +417,13 @@ EXPORT_RESULT_SCHEMA = {
         "snapshot_version": _INT_NULL, "output_dir": _STR,
         "files": {"type": "array", "items": {"type": "object", "required": [
             "name", "path", "size", "sha256"],
-            "properties": {"name": _STR, "path": _STR, "size": _INT, "sha256": _STR}}},
+            "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
     },
 }
 
@@ -382,6 +440,487 @@ BENCH_RESULT_SCHEMA = {
         "data_dir": _STR, "work_dir": _STR, "suite": _STR, "mode": _STR,
         "sample_id": _STR, "sample_sha256": _STR, "segment_count": _INT,
         "max_segments": _INT, "target_lang": _STR, "metrics": {"type": "object"},
+        "noise_range": {"type": "object"},
+    },
+}
+
+WAIT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [*STATUS_RESULT_SCHEMA["required"], "until", "reached"],
+    "properties": {
+        **STATUS_RESULT_SCHEMA["properties"],
+        "command": {"type": "string", "const": "wait"},
+        "until": {"type": "string", "enum": ["done", "human", "any"]},
+        "reached": {"type": "string", "enum": ["done", "human"]},
+    },
+}
+
+_DOCTOR_BACKEND_SCHEMA = {
+    "type": "object",
+    "required": ["backend", "available", "remote", "state", "reason"],
+    "properties": {
+        "backend": _STR,
+        "available": _BOOL,
+        "remote": _BOOL,
+        "state": _STR,
+        "reason": _STR,
+    },
+}
+
+DOCTOR_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "ok", "checks"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "doctor"},
+        "ok": _BOOL,
+        "checks": {
+            "type": "object",
+            "required": ["data_dir", "connections", "privacy", "ocr"],
+            "properties": {
+                "data_dir": {
+                    "type": "object",
+                    "required": ["ok", "path", "readable", "writable"],
+                    "properties": {
+                        "ok": _BOOL, "path": _STR,
+                        "readable": _BOOL, "writable": _BOOL,
+                    },
+                },
+                "connections": {
+                    "type": "object",
+                    "required": ["ok", "configured", "default", "saved_count",
+                                 "saved", "problem", "code"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "configured": _BOOL,
+                        "default": {
+                            "type": ["object", "null"],
+                            "required": ["label", "provider", "model"],
+                            "properties": {
+                                "label": _STR, "provider": _STR, "model": _STR,
+                            },
+                        },
+                        "saved_count": _INT,
+                        "saved": {"type": "array", "items": {
+                            "type": "object",
+                            "required": ["id", "name", "model", "reasoning_effort"],
+                            "properties": {
+                                "id": _STR, "name": _STR, "model": _STR,
+                                "reasoning_effort": _STR,
+                            },
+                        }},
+                        "problem": _STR,
+                        "code": _STR,
+                    },
+                },
+                "privacy": {
+                    "type": "object",
+                    "required": ["ok", "enabled", "online_required",
+                                 "blocked", "reason"],
+                    "properties": {
+                        "ok": _BOOL, "enabled": _BOOL, "online_required": _BOOL,
+                        "blocked": _BOOL, "reason": _STR,
+                    },
+                },
+                "ocr": {
+                    "type": "object",
+                    "required": ["ok", "local_available", "remote_available", "backends"],
+                    "properties": {
+                        "ok": _BOOL,
+                        "local_available": {"type": "array", "items": _STR},
+                        "remote_available": _BOOL,
+                        "backends": {"type": "array", "items": _DOCTOR_BACKEND_SCHEMA},
+                    },
+                },
+            },
+        },
+    },
+}
+
+SEGMENT_ROW_SCHEMA = {
+    "type": "object",
+    # --fields selects any subset of these fields, so no property is required
+    # in the reusable row schema; the default (no --fields) emits all of them.
+    "properties": {
+        "segment_id": _STR,
+        "segment_index": _INT,
+        "segment_number": _INT,
+        "source": _STR,
+        "target": _STR,
+        "status": _STR,
+        "review_status": _STR,
+        "reviewed": _BOOL,
+        "target_provenance": _STR,
+        "provenance": _STR,
+        "from_tm": _BOOL,
+        "human_edited": _BOOL,
+        "human_accepted": _BOOL,
+        "locked": _BOOL,
+        "lock_kind": _STR_NULL,
+        "unlockable": _BOOL,
+        "excluded": _BOOL,
+        "readonly": _BOOL,
+        "retranslation_required": _BOOL,
+        "glossary_entry_ids": {"type": "array", "items": _STR},
+        "initial_target": _STR,
+        "target_hash": _STR,
+    },
+}
+
+SEGMENTS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id",
+                 "segment_count", "total", "range", "fields", "count", "segments"],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "segments", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "segment_count": _INT,
+        "total": _INT,
+        "range": {
+            "type": ["object", "null"],
+            "required": ["start", "end"],
+            "properties": {"start": _INT, "end": _INT},
+        },
+        "fields": {"type": ["array", "null"], "items": _STR},
+        "count": _INT,
+        "segments": {"type": "array", "items": SEGMENT_ROW_SCHEMA},
+    },
+}
+
+FINDING_EVIDENCE_SCHEMA = {
+    "type": "object",
+    "required": ["evidence_refs", "evidence_ids", "review_evidence",
+                 "source_span", "target_span", "detected_text",
+                 "duplicate_count", "stale_reason", "review_event_id"],
+    "properties": {
+        "evidence_refs": {"type": "array", "items": _STR},
+        "evidence_ids": {"type": "array", "items": _STR},
+        "review_evidence": {"type": "array", "items": {"type": "object"}},
+        "source_span": _STR,
+        "target_span": _STR,
+        "detected_text": _STR,
+        "duplicate_count": _INT,
+        "stale_reason": _STR_NULL,
+        "review_event_id": _STR_NULL,
+    },
+}
+
+FINDING_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["id", "finding_id", "core_finding_id", "type", "category",
+                 "severity", "status", "resolved", "segment_index",
+                 "segment_number", "segment_id", "reason", "summary", "source",
+                 "target", "source_span", "target_span", "detected_text",
+                 "explanation", "recommendation", "confidence", "detector",
+                 "preferred_target", "suggested_target",
+                 "requires_human_confirmation", "stale_reason", "review_event_id",
+                 "evidence_refs", "evidence_ids", "evidence"],
+    "properties": {
+        "id": _STR,
+        "finding_id": _STR,
+        "core_finding_id": _STR,
+        "type": _STR,
+        "category": _STR,
+        "severity": _STR,
+        "status": _STR,
+        "resolved": _BOOL,
+        "segment_index": _INT_NULL,
+        "segment_number": {"type": ["integer", "string"]},
+        "segment_id": _STR_NULL,
+        "reason": _STR,
+        "summary": _STR,
+        "source": _STR,
+        "target": _STR,
+        "source_span": _STR,
+        "target_span": _STR,
+        "detected_text": _STR,
+        "explanation": _STR,
+        "recommendation": _STR,
+        "confidence": _ANY,
+        "detector": _STR,
+        "preferred_target": _STR,
+        "suggested_target": _STR,
+        "requires_human_confirmation": _BOOL,
+        "stale_reason": _ANY,
+        "review_event_id": _ANY,
+        "evidence_refs": {"type": "array", "items": _STR},
+        "evidence_ids": {"type": "array", "items": _STR},
+        "evidence": FINDING_EVIDENCE_SCHEMA,
+    },
+}
+
+FINDINGS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id",
+                 "severity", "count", "findings"],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "findings", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "severity": {"type": ["array", "null"], "items": _STR},
+        "count": _INT,
+        "findings": {"type": "array", "items": FINDING_ROW_SCHEMA},
+    },
+}
+
+NAME_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["id", "source_form", "preferred_target", "observed_target",
+                 "entity_type", "behavior", "status", "provenance", "confidence",
+                 "scope", "aliases", "accepted_variants", "notes",
+                 "first_seen_segment", "occurrences", "segment_ids", "evidence",
+                 "source_evidence"],
+    "properties": {
+        "id": _STR,
+        "source_form": _STR,
+        "preferred_target": _STR,
+        "observed_target": _STR,
+        "entity_type": _STR,
+        "behavior": _STR,
+        "status": _STR,
+        "provenance": _STR,
+        "confidence": _ANY,
+        "scope": _STR,
+        "aliases": {"type": "array", "items": _STR},
+        "accepted_variants": {"type": "array", "items": _STR},
+        "notes": _STR,
+        "first_seen_segment": _ANY,
+        "occurrences": {"type": "array", "items": _INT},
+        "segment_ids": {"type": "array", "items": _STR},
+        "evidence": {"type": "array", "items": {"type": "object"}},
+        "source_evidence": {"type": "array", "items": {"type": "object"}},
+    },
+}
+
+NAME_CONFLICT_SCHEMA = {
+    "type": "object",
+    "required": ["id", "type", "severity", "source_form", "reason",
+                 "preferred_target", "observed_targets", "segment_index",
+                 "segment_indexes", "detector", "occurrences"],
+    "properties": {
+        "id": _STR,
+        "type": {"const": "entity_conflict", "type": "string"},
+        "severity": _STR,
+        "source_form": _STR,
+        "reason": _STR,
+        "preferred_target": _STR,
+        "observed_targets": {"type": "array", "items": _STR},
+        "segment_index": _INT_NULL,
+        "segment_indexes": {"type": "array", "items": _INT},
+        "detector": _STR,
+        "occurrences": {"type": "array", "items": {"type": "object"}},
+    },
+}
+
+NAMES_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id",
+                 "count", "names", "unresolved_count", "conflicts"],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "names", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "count": _INT,
+        "names": {"type": "array", "items": NAME_ROW_SCHEMA},
+        "unresolved_count": _INT,
+        "conflicts": {"type": "array", "items": NAME_CONFLICT_SCHEMA},
+    },
+}
+
+VALIDATE_FINDING_SCHEMA = {
+    "type": "object",
+    "required": ["source", "kind", "code", "severity", "type",
+                 "segment_index", "message"],
+    "properties": {
+        "source": _STR,
+        "kind": _STR,
+        "code": _STR,
+        "severity": _STR,
+        "type": _STR,
+        "category": _STR,
+        "detector": _STR,
+        "segment_index": _INT_NULL,
+        "message": _STR,
+        "id": _STR,
+        "source_form": _STR,
+        "preferred_target": _STR,
+        "observed_targets": {"type": "array", "items": _STR},
+    },
+}
+
+VALIDATE_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id", "status",
+                 "validation_status", "blocking", "has_blockers", "blocking_count",
+                 "can_deliver", "issues", "validation_issues", "review_issues",
+                 "blockers", "findings", "entity_conflicts", "review_required",
+                 "review_gate_required", "review_gate_ready", "delivery",
+                 "next_action"],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "validate", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "status": _STR,
+        "validation_status": _STR,
+        "blocking": _BOOL,
+        "has_blockers": _BOOL,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "issues": {"type": "array", "items": _STR},
+        "validation_issues": {"type": "array", "items": {"type": "object"}},
+        "review_issues": {"type": "array", "items": _STR},
+        "blockers": {"type": "array", "items": {"type": "object"}},
+        "findings": {"type": "array", "items": VALIDATE_FINDING_SCHEMA},
+        "entity_conflicts": _INT,
+        "review_required": _BOOL,
+        "review_gate_required": _BOOL,
+        "review_gate_ready": _BOOL,
+        "delivery": {"type": "object"},
+        "next_action": _STR,
+        "page_range": _STR,
+        "source_total_pages": _INT_NULL,
+        "omitted_page_ranges": {"type": "array", "items": _STR},
+        "partial_page_range": _BOOL,
+        "page_scope": PAGE_SCOPE_SCHEMA,
+    },
+}
+
+CANDIDATE_ROW_SCHEMA = {
+    "type": "object",
+    "required": [
+        "candidate_id", "segment_uid", "segment_index", "segment_id", "source",
+        "baseline_target", "target", "candidate_target", "current_target",
+        "target_hash", "base_hash", "change_hash", "origin", "origin_label",
+        "instruction", "author", "candidate_source", "change_source",
+        "rationale", "provider", "model", "generated_at", "usage", "status",
+        "status_label", "adoptable", "conflict", "conflict_reason",
+        "protection", "protection_labels", "protected", "checks",
+        "finding_ids", "diff", "resolved_at", "note", "adopted_revision", "line",
+    ],
+    "properties": {
+        "candidate_id": _STR,
+        "segment_uid": _STR,
+        "segment_index": _INT_NULL,
+        "segment_id": _STR,
+        "source": _STR,
+        "baseline_target": _STR,
+        "target": _STR,
+        "candidate_target": _STR,
+        "current_target": _STR,
+        "target_hash": _STR_NULL,
+        "base_hash": _STR,
+        "change_hash": _STR,
+        "origin": _STR,
+        "origin_label": _STR,
+        "instruction": _STR,
+        "author": _STR,
+        "candidate_source": _STR,
+        "change_source": _STR,
+        "rationale": _STR,
+        "provider": _STR,
+        "model": _STR,
+        "generated_at": _STR,
+        "usage": {"type": "object"},
+        "status": _STR,
+        "status_label": _STR,
+        "adoptable": _BOOL,
+        "conflict": _STR_NULL,
+        "conflict_reason": _STR,
+        "protection": {"type": "array", "items": _STR},
+        "protection_labels": {"type": "array", "items": _STR},
+        "protected": _BOOL,
+        "checks": {"type": "object"},
+        "finding_ids": {"type": "array", "items": _STR},
+        "diff": {"type": "object"},
+        "resolved_at": {"type": ["string", "null"]},
+        "note": _STR,
+        "adopted_revision": _ANY,
+        "line": _INT_NULL,
+    },
+}
+
+PROPOSE_REJECTED_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "base_hash", "code", "stale", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "base_hash": _STR,
+        "code": _STR,
+        "stale": _BOOL,
+        "reason": _STR,
+    },
+}
+
+PROPOSE_DUPLICATE_SCHEMA = {
+    "type": "object",
+    "required": ["line", "segment_id", "candidate_id", "status", "reason"],
+    "properties": {
+        "line": _INT,
+        "segment_id": _STR,
+        "candidate_id": _STR,
+        "status": _STR,
+        "reason": _STR,
+        "of_line": _INT,
+    },
+}
+
+PROPOSE_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "dry_run",
+        "needs_human", "status",
+        "next_action", "gui_target", "created_count", "rejected_count",
+        "accepted_count", "duplicate_count", "created", "accepted",
+        "would_create", "rejected", "duplicates", "validation",
+        "validation_status", "blocking_count", "can_deliver", "issues",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "propose", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "dry_run": _BOOL,
+        "needs_human": _BOOL,
+        "status": {"type": "string", "enum": ["dry_run", "needs_human"]},
+        "next_action": _STR,
+        "gui_target": _STR,
+        "created_count": _INT,
+        "accepted_count": _INT,
+        "rejected_count": _INT,
+        "duplicate_count": _INT,
+        "created": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "accepted": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "would_create": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
+        "rejected": {"type": "array", "items": PROPOSE_REJECTED_SCHEMA},
+        "duplicates": {"type": "array", "items": PROPOSE_DUPLICATE_SCHEMA},
+        "validation": VALIDATE_RESULT_SCHEMA,
+        "validation_status": _STR,
+        "blocking_count": _INT,
+        "can_deliver": _BOOL,
+        "issues": {"type": "array", "items": _STR},
+    },
+}
+
+CANDIDATES_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "count",
+        "pending_count", "candidates",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "candidates", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "count": _INT,
+        "pending_count": _INT,
+        "candidates": {"type": "array", "items": CANDIDATE_ROW_SCHEMA},
     },
 }
 
@@ -442,8 +981,14 @@ COMMANDS.update({
             {"name": "SOURCE", "type": "string", "required": True, "description": "源文件路径"},
             {"name": "--target", "type": "string", "required": False, "description": "目标语言"},
             {"name": "--preset", "type": "string", "required": False, "description": "fast / standard / precise"},
+            {"name": "--source", "type": "string", "required": False,
+             "description": "原文语言（如 English / 简体中文；省略时自动判断）"},
+            {"name": "--style", "type": "string", "required": False,
+             "description": "预设风格：academic / technical / professional / literary / legal / publicity / general"},
             {"name": "--project", "type": "string", "required": False, "description": "项目 ID"},
             {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            {"name": "--pages", "type": "string", "required": False,
+             "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
             *_COMMON_ARGS,
         ],
@@ -478,14 +1023,112 @@ COMMANDS.update({
         "arguments": [
             {"name": "--suite", "type": "string", "required": False,
              "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+            {"name": "--repeat-runs", "type": "integer", "required": False,
+             "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）"},
             *_COMMON_ARGS,
         ],
         "result_schema": BENCH_RESULT_SCHEMA,
     },
     "connections": {
-        "summary": "列出可供 --connection 选择的已保存连接，仅显示 ID、名称、模型和推理档位",
-        "arguments": [*_COMMON_ARGS],
+        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "可选 add：新建连接；省略则列出已保存连接"},
+            {"name": "--name", "type": "string", "required": False,
+             "description": "连接名称（add 必填）"},
+            {"name": "--provider", "type": "string", "required": False,
+             "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）"},
+            {"name": "--model", "type": "string", "required": False,
+             "description": "默认模型（add 必填）"},
+            {"name": "--api-key-env", "type": "string", "required": False,
+             "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
+            {"name": "--base-url", "type": "string", "required": False,
+             "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            *_COMMON_ARGS,
+        ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
+    },
+    "wait": {
+        "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--until", "type": "string", "required": False,
+             "description": "等待目标：done / human / any（默认 any）"},
+            {"name": "--timeout", "type": "number", "required": False,
+             "description": "超时秒数（默认一直等待；超时退出码 4）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": WAIT_RESULT_SCHEMA,
+    },
+    "doctor": {
+        "summary": "自检数据目录、连接、隐私模式与 OCR 资源；不输出密钥、不联网",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": DOCTOR_RESULT_SCHEMA,
+    },
+    "segments": {
+        "summary": "只读读取每段原文、译文、状态、锁定与来源，并带稳定 segment_id 和 target_hash",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--range", "type": "string", "required": False,
+             "description": "段落下标半开区间 A:B（0 起始，含 A 不含 B）"},
+            {"name": "--fields", "type": "string", "required": False,
+             "description": "逗号分隔的字段子集，例如 segment_id,target_hash"},
+            {"name": "--jsonl", "type": "boolean", "required": False,
+             "description": "每段输出一行 JSON（stdout），每行带 schema_version: 1"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": SEGMENTS_RESULT_SCHEMA,
+    },
+    "findings": {
+        "summary": "只读读取审校发现项及其证据（可按严重度过滤）",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--severity", "type": "string", "required": False,
+             "description": "严重度过滤：blocking / actionable / informational（可重复或逗号分隔）"},
+            {"name": "--jsonl", "type": "boolean", "required": False,
+             "description": "每条发现项输出一行 JSON（stdout），每行带 schema_version: 1"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": FINDINGS_RESULT_SCHEMA,
+    },
+    "names": {
+        "summary": "只读读取全书人名/实体检查结果、冲突与原文段落证据",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": NAMES_RESULT_SCHEMA,
+    },
+    "validate": {
+        "summary": "只读运行确定性检查与交付预检；返回发现项与 can_deliver（与 GUI 同一门禁）",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": VALIDATE_RESULT_SCHEMA,
+    },
+})
+
+COMMANDS.update({
+    "propose": {
+        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--changes", "type": "string", "required": True,
+             "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
+            {"name": "--dry-run", "type": "boolean", "required": False,
+             "description": "只报告将创建的候选，不写入任务状态"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PROPOSE_RESULT_SCHEMA,
+    },
+    "candidates": {
+        "summary": "只读列出一个任务的候选译文、作者/来源/理由、状态与采用保护信息",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": CANDIDATES_RESULT_SCHEMA,
     },
 })
 
@@ -528,7 +1171,7 @@ ERRORS.update({
                      "next_command": "folith status <job> --json"},
     "export_not_ready": {"exit_code": 5, "meaning": "不满足导出条件",
                          "next_command": "folith status <job> --json"},
-    "interrupted": {"exit_code": 4, "meaning": "运行被中断，进度已保存",
+    "interrupted": {"exit_code": 4, "meaning": "运行被中断或等待超时，进度已保存",
                     "next_command": "folith resume <job> --json"},
     "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",
                        "next_command": "folith schema --json"},

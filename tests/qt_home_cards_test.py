@@ -461,7 +461,8 @@ def test_complete_translation_does_not_imply_delivery(home, app):
     row.progress_percent = 100
     home.set_rows([row])
     assert home.continue_stage.text() == "待审校"
-    assert home.continue_button.text() == "打开任务"
+    assert home.continue_button.text() == "继续审校"
+    assert home.continue_button.property("nextTarget") == "review"
 
 
 def test_small_projects_share_a_row_when_space_permits(home, app):

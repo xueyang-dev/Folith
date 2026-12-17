@@ -865,6 +865,7 @@ def extract_auto_terms_v2(
                 "domain": str(item.get("domain") or "").strip() or profile_domain,
                 "scope": str(item.get("scope") or "").strip(),
                 "status": "candidate",
+                "source_status": "auto",
                 "occurrences": occurrences,
                 "evidence": [{
                     "evidence_type": "model_knowledge",
@@ -1149,6 +1150,25 @@ def reset_segment_matcher_cache() -> None:
 
 # ---------------- 相关术语选择 ----------------
 
+def prompt_glossary_entries(entries):
+    entries = list(entries)
+    locked = [e for e in entries if e.get("status") == "locked" and e.get("behavior") == "translate"]
+    marked = any(e.get("source_status") for e in locked)
+    kept = []
+    for e in entries:
+        if e.get("status") != "locked" and e.get("source_status") == "unapproved":
+            continue
+        if (e.get("status") != "locked" and e.get("behavior") == "translate"
+                and (e.get("source_status") == "auto"
+                     or (not e.get("source_status") and marked))):
+            src, tgt = str(e.get("source") or ""), str(e.get("target") or e.get("preferred") or "")
+            if any((target := str(t.get("preferred") or t.get("target") or "")) and not term_matches(target, tgt)
+                   and any(term_matches(form, src) for form in matching_source_forms(t)) for t in locked):
+                continue
+        kept.append(e)
+    return kept
+
+
 def select_glossary_for_segments(
     segments: List[str],
     glossary: List[models.GlossaryEntry],
@@ -1180,6 +1200,7 @@ def select_glossary_for_segments(
     provisional_count = 0
 
     normalized = models.normalize_glossary(glossary)
+    normalized = prompt_glossary_entries(normalized)
     # 一张术语表 -> 一份多模式匹配器（键为词形集合的内容修订号），逐段单遍扫描
     # 得到命中的**词形**；再由当前条目把词形解释成 entry。匹配器不存下标，
     # 因此删行、同词形不同结构、并发交替两张表都不会串用旧结果。
@@ -1282,6 +1303,7 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     给「本来就没有 ID、也不该多出 ID」的调用点（定点重译）用：选择逻辑（scope、
     歧义过滤、别名）与批量路径一致，只是不往提示词里塞审计元数据。
     """
+    entries = prompt_glossary_entries(entries)
     translate = [e for e in entries if e["behavior"] == "translate"
                  and str(e.get("preferred") or e.get("target") or "").strip()]
     translations_by_source = {}

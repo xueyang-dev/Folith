@@ -144,15 +144,16 @@ def test_decision_that_keeps_a_card_open_rebuilds_it_from_live_data(outputs):
     assert stored["segment_index"] == 0 and stored["segment_id"] == 0
 
 
-def test_undecided_entities_keep_the_existing_detection_scope(outputs):
+def test_undecided_entities_scan_all_source_matching_segments(outputs):
     state = _crown_state()
-    # Segment 2 is not a recorded occurrence and no human decision exists yet.
+    # #865: segment 2 is not a recorded occurrence, but source matching and
+    # variant counting cover every segment; the finding count stays one.
     state["pairs"].append({"source": "Crown again.", "target": "皇冠再次出现。"})
     state["findings"] = []
     job_id = _save(state)
     live = core.entity_consistency_queue(core.load_job_state(job_id))
     assert [item["source"] for item in live] == ["Crown"]
-    assert live[0]["segment_indexes"] == [0, 1]
+    assert live[0]["segment_indexes"] == [0, 1, 2]
 
 
 def test_unify_option_separates_changes_from_existing_occurrences(qapp):

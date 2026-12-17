@@ -97,6 +97,34 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  cli-core:
+    name: CLI core install without Qt
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the core package in a clean environment without PySide6
+        run: |
+          python -m venv "$RUNNER_TEMP/folith-core"
+          "$RUNNER_TEMP/folith-core/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/folith-core/bin/python" -m pip install .
+          "$RUNNER_TEMP/folith-core/bin/python" - <<'PY'
+          import importlib.util
+          assert importlib.util.find_spec("PySide6") is None, (
+              "PySide6 must not be installed by the core package")
+          PY
+      - name: Run the core CLI commands without Qt
+        run: |
+          export PATH="$RUNNER_TEMP/folith-core/bin:$PATH"
+          folith schema --json
+          folith doctor --json
+          folith bench --suite smoke --json
+
   linux:
     name: pytest (Linux, Python 3.11, PR tier)
     needs: changes
@@ -208,7 +236,7 @@ jobs:
     # never left with a Skipped or Pending required check, and a cancelled or
     # failed job anywhere above turns it red.
     name: PR Fast Checks
-    needs: [changes, docs, linux, shared-qt, windows-risk, package]
+    needs: [changes, docs, cli-core, linux, shared-qt, windows-risk, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

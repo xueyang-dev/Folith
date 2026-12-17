@@ -452,9 +452,11 @@ def test_workspace_progress_counts_terminology_and_review_dimensions():
     assert progress["review"]["total"] == 3
     assert progress["review"]["label"] == "2 / 3"
     assert progress["review"]["complete"] is False
-    assert progress["verdict"]["tone"] == "blue"
-    assert progress["verdict"]["label"] == "正在翻译"
-    assert progress["verdict"]["lifecycle"] == "translating"
+    # p2_done=True with Delta still empty: #1020 makes a source paragraph with
+    # no target a blocking delivery finding, so this is no longer "translating".
+    assert progress["verdict"]["tone"] == "red"
+    assert progress["verdict"]["label"] == "需要处理问题"
+    assert progress["verdict"]["lifecycle"] == "needs_attention"
 
 
 def test_workspace_progress_verdict_is_blocked_for_frozen_term():

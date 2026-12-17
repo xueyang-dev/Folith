@@ -330,8 +330,11 @@ def _triage_fields(state: Mapping[str, Any],
 
 def _finding_item(state: Mapping[str, Any], finding: Mapping[str, Any], *,
                   confirmations: Mapping[str, str] | None = None,
-                  locked_entities: Mapping[str, str] | None = None) -> Dict[str, Any]:
-    context = delivery.finding_context(dict(state), dict(finding))
+                  locked_entities: Mapping[str, str] | None = None,
+                  context_index: Optional["delivery.FindingContextIndex"] = None,
+                  ) -> Dict[str, Any]:
+    context = delivery.finding_context(dict(state), dict(finding),
+                                        evidence_index=context_index)
     segment_id = context.get("segment_index")
     severity = str(context.get("severity") or "informational")
     filter_group = {
@@ -699,7 +702,9 @@ def _merge_term_cards(
     return kept
 
 
-def _handled_items(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+def _handled_items(state: Mapping[str, Any], *,
+                   context_index: Optional["delivery.FindingContextIndex"] = None,
+                   ) -> List[Dict[str, Any]]:
     """Decisions already made, one card per concept, collapsed by default."""
     triage_on = _finding_triage.enabled(state)
     locked_entities = _locked_entity_targets(state)
@@ -712,7 +717,10 @@ def _handled_items(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
             continue
         if finding.get("superseded_by_review_event_id"):
             continue
-        item = _finding_item(state, finding, locked_entities=locked_entities)
+        if context_index is None:
+            context_index = delivery.finding_context_index(dict(state))
+        item = _finding_item(state, finding, locked_entities=locked_entities,
+                             context_index=context_index)
         if triage_on:
             # #289: 「已处理」也要能看出是谁处理的。没有 triage 记录的旧式已解决
             # 发现，actor 默认归人工；disposition 用产生这条决定的处置动作本身。
@@ -733,8 +741,9 @@ def _handled_items(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _queue_items(state: Mapping[str, Any],
-                 readiness: Mapping[str, Any]) -> tuple[List[Dict[str, Any]],
-                                                        List[Dict[str, Any]]]:
+                 readiness: Mapping[str, Any], *,
+                 context_index: Optional["delivery.FindingContextIndex"] = None,
+                 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Human queue rows plus the automatic-handling audit rows (#289).
 
     The split is a filter over the same projection: with the switch off the
@@ -768,8 +777,11 @@ def _queue_items(state: Mapping[str, Any],
     confirmations = _open_confirmations(state)
     # #277: 一次建好「已锁定译名」索引，逐条发现项共用；登记每条都归一化太贵。
     locked_entities = _locked_entity_targets(state)
+    if current_findings and context_index is None:
+        context_index = delivery.finding_context_index(dict(state))
     items.extend(_finding_item(state, finding, confirmations=confirmations,
-                               locked_entities=locked_entities)
+                               locked_entities=locked_entities,
+                               context_index=context_index)
                  for finding in current_findings)
     auto_items: List[Dict[str, Any]] = []
     if _finding_triage.enabled(state):
@@ -945,7 +957,8 @@ def _triage_stats(items: Sequence[Mapping[str, Any]],
     }
 
 
-def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
+def review_workbench_view(state: Mapping[str, Any], *,
+                          risk_report_out: Optional[List[Any]] = None) -> Dict[str, Any]:
     """Project authoritative review truth into one read-only workbench model.
 
     **阻断项只数一次**（2026-11-04 审校 F2）：审校队列的 ``counts`` 只看得见队列自己
@@ -953,8 +966,9 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
     以前这里、交付预检、页头和检查浮层各数一遍，于是出现「审校页说完成、交付页拦 1 项」。
     现在 ``delivery.unresolved_blocking(state)`` 是唯一的数，四个界面都读它。
     """
+    context_index = delivery.finding_context_index(dict(state))
     readiness = translation_evidence.translation_review_readiness(state)
-    items, auto_items = _queue_items(state, readiness)
+    items, auto_items = _queue_items(state, readiness, context_index=context_index)
     # One count for every surface: unresolved findings, not the queue projection
     # and not the possibly-stale review_stats.  The queue can omit a blocking
     # glossary/legacy finding that has no review receipt; the old max() covered
@@ -972,7 +986,7 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         for name in ("pending", "rereview", "skipped", "suggested", "reference")
     }
     filter_counts["all"] = len(items)
-    handled = _handled_items(state)
+    handled = _handled_items(state, context_index=context_index)
     group_counts = {
         name: sum(item.get("list_group") == name for item in items + handled)
         for name in ("must", "suggested", "reference")
@@ -1002,6 +1016,8 @@ def review_workbench_view(state: Mapping[str, Any]) -> Dict[str, Any]:
         findings=state.get("findings") or [],
         glossary=state.get("glossary") or (),
     )
+    if risk_report_out is not None:
+        risk_report_out.append(risk_report)
     risks_by_segment = risk_report.by_segment()
     for item in items + handled:
         segment_index = item.get("segment_index")

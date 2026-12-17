@@ -72,11 +72,11 @@ Windows 构建未签名。首次运行可能看到 SmartScreen 提示：核对 S
 ```bash
 git clone https://github.com/xueyang-dev/Folith.git
 cd Folith
-python -m pip install -e .
+python -m pip install -e ".[gui]"
 python -m folith.qt
 ```
 
-需要 Python 3.10+，PySide6 已包含在依赖里。可选：另装 [Tesseract OCR](https://github.com/tesseract-ocr/tesseract)，用于给扫描页定位每一行的位置；没有 Tesseract 时，扫描页会完全交给视觉模型处理。
+需要 Python 3.10+。只用 CLI 时可安装 `python -m pip install -e .`（不带 PySide6）；桌面端需要 `gui` 可选依赖（`pip install -e ".[gui]"`），其中包含 PySide6。可选：另装 [Tesseract OCR](https://github.com/tesseract-ocr/tesseract)，用于给扫描页定位每一行的位置；没有 Tesseract 时，扫描页会完全交给视觉模型处理。
 
 ### Python 包（面向开发者）
 

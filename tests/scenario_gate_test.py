@@ -474,8 +474,10 @@ def test_memory_gate_blocks_translation_until_glossary_is_frozen(fixtures):
 def test_delivery_gate_requires_human_decision_for_blocking_finding(fixtures):
     """Delivery gate：模型无法修好的结构破坏必须留给人，不能静默交付。"""
     path = fixtures["dir"] / "scenario-20p.docx"
-    # 每个批次的第一段都丢掉保留项，且修复不生效 -> 必然留下 blocking。
-    provider = OfflineProvider(drop_preserved_on={0}, repair_leaves_defect=True)
+    # 丢掉所有含保留项段落的保留项，且修复不生效 -> 必然留下 blocking。
+    # 不按批次内局部下标选择：context-conflict 段落现在也进入模型翻译后，
+    # 局部下标会随前置段数漂移（#677/#994），这里要的是稳定的结构破坏注入。
+    provider = OfflineProvider(drop_preserved_all=True, repair_leaves_defect=True)
     job_id = "scenariodeliverygate"
     with offline_job(provider):
         state = run_pipeline(job_id, path, provider=provider)

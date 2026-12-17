@@ -12,6 +12,7 @@ Commands accept plain Python values (never Streamlit/Qt objects), never read
 """
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +57,42 @@ class ImportedDocument:
     @property
     def opened_existing(self) -> bool:
         return not self.created
+
+
+def build_working_delivery_bundle(
+    job_id: str, state: Optional[Mapping[str, Any]] = None, *,
+    target_lang: str = "", provider: str = "", model: str = "",
+) -> dict[str, bytes]:
+    """Build delivery assets for a working-copy export (#486/#1004).
+
+    The bundle is built with ``delivery_status="draft"`` and its manifest is
+    stamped ``export_kind="working"`` / ``frozen=False``.  The caller's state
+    and any frozen snapshots are never modified.  When ``state`` is omitted the
+    authoritative state is read inside the task's state transaction lock.
+    """
+    core = _core()
+    with core.job_state_mutation_lock(job_id):
+        source_state = (dict(state) if state is not None
+                        else (core.load_job_state(job_id) or {}))
+        working_state = dict(source_state, delivery_status="draft")
+        if core.validate_delivery_translation_state(dict(source_state)).get("blocking"):
+            # Preserve the existing blocked-export failure path (core persists
+            # validation findings) without ever persisting the draft override
+            # into the task's own state.
+            working_state = dict(source_state)
+        bundle = core.build_delivery_assets(
+            job_id, state=working_state, target_lang=str(target_lang or ""),
+            provider=str(provider or ""), model=str(model or ""))
+    if "delivery_manifest.json" in bundle:
+        try:
+            manifest = json.loads(bundle["delivery_manifest.json"].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            manifest = None
+        if isinstance(manifest, dict):
+            manifest.update(delivery_status="draft", export_kind="working", frozen=False)
+            bundle["delivery_manifest.json"] = (
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return bundle
 
 
 def _core():
@@ -161,6 +198,13 @@ def import_document(
         state["delivery_config"] = dict(contract.delivery_config)
         if created:
             _apply_task_defaults(state, contract)
+            from folith import source_languages as _source_languages
+            explicit_source = str(
+                (sources.explicit or {}).get("source_lang") or "").strip()
+            if explicit_source:
+                state["source_lang"] = (
+                    _source_languages.match(explicit_source) or explicit_source)
+                state["source_lang_source"] = "explicit"
         core.save_job_state(job_id, state)
         if not created:
             # A re-import may replace the source bytes; the persisted outline
@@ -254,6 +298,8 @@ def apply_task_setup(
             for key in PANEL_STATE_KEYS:
                 if key in explicit and explicit[key] is not None:
                     state[key] = explicit[key]
+                    if key == "source_lang" and str(explicit[key]).strip():
+                        state["source_lang_source"] = "explicit"
             if target_lang is not None:
                 text = str(target_lang).strip()
                 if text:

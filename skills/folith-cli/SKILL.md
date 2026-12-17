@@ -7,10 +7,25 @@ description: 用 Folith 命令行翻译书稿、查看进度、恢复中断任�
 
 将示例中的书稿路径、目标语言、已保存的连接名、JOB、快照版本和输出目录替换为本次任务的实际值。路径含空格时保留引号。用户指定数据目录时，每条命令都追加相同的 `--data-dir` 和目录路径。只通过 CLI 读写任务，不读写内部状态文件，不索取或打印密钥。
 
+## 没有桌面端配置时新建连接
+
+密钥只从环境变量读取；不要把密钥值写进命令参数，也不要打印或粘贴到对话里。`--api-key-env` 只接受环境变量名。自定义中转站或 Local Gateway 还需要 `--base-url`。
+
+```sh
+folith connections add --name "译者" --provider "OpenAI" --model "gpt-5" --api-key-env OPENAI_API_KEY --json
+folith connections --json
+```
+
 ## 先预览，再运行
 
 ```sh
 folith run "./book.txt" --target "中文" --connection "译者" --dry-run --json
+```
+
+PDF 可用 `--pages` 只导入指定页码范围（含首尾，例如 69-163），任务会记录页码并可在 `folith show` 中看到：
+
+```sh
+folith run "./book.pdf" --pages 69-163 --target "中文" --connection "译者" --dry-run --json
 ```
 
 检查 `plan` 中的目标语言、连接、联网要求和配置冲突。若 `privacy_blocked` 为真或 `conflict_fields` 非空，停下并向用户说明原因。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
@@ -20,6 +35,12 @@ folith run "./book.txt" --target "中文" --connection "译者" --json
 ```
 
 记录返回的 `job_id`。若 `reused` 为真，沿用已有任务。分别捕获退出码、stdout 的 JSON 和 stderr 的进度信息。
+
+需要逐行读取结构化进度时，在命令末尾加 `--events jsonl`；事件按 JSON Lines 写到 stderr，`type` 固定为 `started` / `stage` / `progress` / `waiting_human` / `usage` / `warning` / `finished`，stdout 仍然只有最终 JSON 对象。事件不含密钥、原文正文或本机绝对路径。
+
+```sh
+folith run "./book.txt" --target "中文" --connection "译者" --json --events jsonl
+```
 
 ## 找回任务并继续
 
@@ -39,6 +60,18 @@ folith resume JOB --connection "译者" --json
 ```
 
 **退出码 3 时停止并告知用户。** 当 `error` 是对象时转述 `error.code`、原因和提示，提供 `error.next_command`。若返回的是任务结果，报告任务 ID、状态、阻塞数及 `next_action`，即使状态是 `completed` 也不能宣布可交付。将 `gui:` 开头的目标原样交给用户在桌面端处理。不要执行它、关闭隐私保护、代为确认译文、接受风险或冻结版本。
+
+任务在桌面端或另一个进程运行时，只读等待它结束或需要人工确认。`--timeout` 超时退出码为 4，任务不会被停止：
+
+```sh
+folith wait JOB --until any --timeout 600 --json
+```
+
+开始长任务前可检查数据目录、已保存连接、隐私模式和本地/线上 OCR 资源（不输出密钥、不联网）：
+
+```sh
+folith doctor --json
+```
 
 ## 按用户指定的版本导出
 

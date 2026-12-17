@@ -191,7 +191,7 @@ def _sample_indexes(pairs: Mapping[int, Mapping[str, Any]], candidates,
 
 def classify(state: Mapping[str, Any],
              readiness: Optional[Mapping[str, Any]] = None,
-             *, job_id: str = "") -> Dict[str, Any]:
+             *, job_id: str = "", risk_report: Any = None) -> Dict[str, Any]:
     """Return one routing row per reviewable segment."""
     from . import translation_evidence
 
@@ -222,6 +222,14 @@ def classify(state: Mapping[str, Any],
             continue
         expected.update(_indexes(finding.get("segment_indexes")))
     expected.update(failed_segments)
+    # A source paragraph with no target is always a must-review item, even
+    # when review is not required or an old task has no persisted finding.
+    if state.get("p2_done"):
+        expected.update(
+            index for index, pair in enumerate(pairs)
+            if isinstance(pair, Mapping) and not pair.get("excluded")
+            and str(pair.get("source") or "").strip()
+            and not str(pair.get("target") or "").strip())
     if readiness.get("required"):
         expected.update(index for index, pair in enumerate(pairs)
                         if isinstance(pair, Mapping) and not pair.get("excluded")
@@ -229,7 +237,19 @@ def classify(state: Mapping[str, Any],
     expected = {index for index in expected if 0 <= index < len(pairs)}
     glossary = _glossary(state)
     difficulty = state.get("editorial_difficulty")
+    term_index = None
+    if glossary:
+        from .editorial_polish import TermHitsIndex
+        term_index = TermHitsIndex(glossary)
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
+    keyed = segment_risk._findings_by_key(findings)
+    signature = segment_risk.risk_input_signature(
+        pairs, findings, glossary, difficulty=difficulty)
+    precomputed = None
+    if (risk_report is not None and signature
+            and getattr(risk_report, "input_signature", "") == signature
+            and len(getattr(risk_report, "all_risks", ())) == len(pairs)):
+        precomputed = {item.index: item for item in risk_report.all_risks}
 
     segments: Dict[str, Dict[str, Any]] = {}
     sample_pool: Dict[int, Mapping[str, Any]] = {}
@@ -246,12 +266,20 @@ def classify(state: Mapping[str, Any],
             reasons.append("malformed_output")
         if index in failed_segments:
             reasons.append("protocol_failure")
-        low = segment_risk.segment_is_low_risk(
-            pair, findings, index=index, glossary=glossary, difficulty=difficulty)
-        if not low and not reasons:
+        risk = precomputed.get(index) if precomputed is not None else None
+        if risk is None:
+            own = list(keyed["index"].get(index, ()))
+            segment_id = pair.get("segment_id", index)
+            sid = segment_risk._as_index(segment_id)
+            if sid is not None:
+                for finding in keyed["segment_id"].get(sid, ()):
+                    if finding not in own:
+                        own.append(finding)
             risk = segment_risk.assess_segment(
-                pair, index=index, findings=findings, glossary=glossary,
-                difficulty=difficulty)
+                pair, index=index, findings=own, glossary=glossary,
+                glossary_index=term_index, difficulty=difficulty)
+        low = not risk.flagged and not risk.skipped
+        if not low and not reasons:
             if risk.flagged:
                 reasons.extend(signal.code for signal in risk.reasons)
             elif risk.skipped:
@@ -302,9 +330,9 @@ def classify(state: Mapping[str, Any],
 
 def summary(state: Mapping[str, Any],
             readiness: Optional[Mapping[str, Any]] = None,
-            *, job_id: str = "") -> Dict[str, Any]:
+            *, job_id: str = "", risk_report: Any = None) -> Dict[str, Any]:
     """The review workbench / delivery manifest view of the three queues."""
-    result = classify(state, readiness, job_id=job_id)
+    result = classify(state, readiness, job_id=job_id, risk_report=risk_report)
     result["by_segment"] = {int(key): row for key, row in result["segments"].items()}
     return result
 
@@ -313,7 +341,8 @@ def attach(view: Dict[str, Any], state: Mapping[str, Any],
            readiness: Optional[Mapping[str, Any]] = None, *,
            job_id: str = "") -> Dict[str, Any]:
     """Add the three-queue projection to an already-built review view."""
-    routes = summary(state, readiness, job_id=job_id)
+    routes = summary(state, readiness, job_id=job_id,
+                     risk_report=view.pop("_risk_report", None))
     for row in [*(view.get("queue_items") or []),
                 *(view.get("auto_handled_items") or [])]:
         row["review_queue"] = queue_for_item(row, routes["by_segment"])

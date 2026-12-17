@@ -5,20 +5,22 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, json, re, time
+import hashlib, json, math, os, re, time, uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from folith.application.commands import (
-    ApplicationError, import_document, resume_job as resume_job_command,
-    start_job, stop_job_for_exit,
+    ApplicationError, build_working_delivery_bundle, import_document,
+    resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
 from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
 from folith.application.read_models import get_job, job_has_live_worker
-from folith.application.settings import SettingsSources, resolve_effective_settings
+from folith.application.settings import (
+    DEFAULT_STYLE_RULES, SettingsSources, resolve_effective_settings,
+)
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
 
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
@@ -27,7 +29,8 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "pause
 _COMPARE = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
             "use_tm", "enable_understanding", "translation_concurrency", "batch_size",
             "max_batch_chars", "segmentation_mode", "knowledge_feedback")
-_CFG_FIELDS = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
+_CFG_FIELDS = ("target_lang", "style_rules", "auto_term", "enable_review",
+               "strict_terminology_governance",
                "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
                "max_batch_chars", "segmentation_mode", "knowledge_feedback")
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
@@ -38,6 +41,9 @@ _ASSETS = (("deliver_plain_docx", "translation.docx"), ("deliver_bilingual_docx"
            ("deliver_evidence", "segment_evidence.jsonl"), ("deliver_tbx", "terms.tbx"),
            ("deliver_tmx", "memory.tmx"), ("deliver_jsonl", "bilingual.jsonl"),
            ("deliver_review_report", "review_report.md"))
+
+
+from folith.page_scope import add_scope_fields, page_scope_for_state
 
 
 class CliCommandError(ApplicationError):
@@ -88,6 +94,35 @@ def _preset_values(name: str) -> Dict[str, Any]:
             "batch_size": bs, "max_batch_chars": chars}
 
 
+def _source_language(value: Optional[str]) -> str:
+    if value is None or not str(value).strip():
+        return ""
+    from folith import source_languages  # noqa: PLC0415
+
+    matched = source_languages.match(str(value).strip())
+    if not matched:
+        raise _fail("invalid_arguments", f"未知原文语言：{value}。",
+                    hint="例如 English / 简体中文 / 日本語；列表见 folith doctor。")
+    return matched
+
+
+def _style_rules(value: Optional[str], target_lang: str,
+                 source_lang: str) -> tuple[str, str]:
+    style = str(value or "").strip()
+    if not style:
+        return DEFAULT_STYLE_RULES, ""
+    from folith import style_profile  # noqa: PLC0415
+
+    style_id = style if style in style_profile.STYLE_PROFILES else style.casefold()
+    if style_id not in style_profile.STYLE_PROFILES:
+        options = " / ".join(style_profile.STYLE_PROFILES)
+        raise _fail("invalid_arguments", f"未知风格：{value}（可选：{options}）。",
+                    hint="例如 --style literary；省略则用默认风格。")
+    return (style_profile.profile_to_rules(
+        {"selected": style_id}, target_lang=target_lang,
+        source_lang=source_lang), style_id)
+
+
 def list_connections(data_dir: Path) -> list[dict[str, str]]:
     """Expose only saved selectors and the model settings used by --connection."""
     pin_data_dir(data_dir)
@@ -103,6 +138,186 @@ def list_connections(data_dir: Path) -> list[dict[str, str]]:
         if isinstance(row, Mapping)
     ]
 
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROVIDER_CONFIG_KEYS = frozenset({
+    "provider", "model", "api_key", "base_url", "reasoning_effort",
+    "reviewer", "connections", "connection_roles", "connection_models",
+    "connection_levels",
+})
+
+
+def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path]:
+    """Read the existing config preserving unknown fields; refuse corrupt input.
+
+    ``core.load_provider_config`` normalizes and drops unknown keys (and
+    returns ``None`` for malformed JSON), so ``connections add`` must inspect
+    the raw file before changing it.  A missing file is the only writable
+    fresh state; any existing but unreadable/unrecognized file is left
+    byte-for-byte untouched.
+    """
+    path = Path(core.provider_config_path())
+    if not path.exists():
+        return None, path
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - never echo raw config contents
+        raise _fail(
+            "invalid_arguments",
+            "已有模型连接配置无法解析，未改动 provider_config.json；请先备份并修复后再试。",
+            hint="恢复或备份 provider_config.json 后重试；本命令不会覆盖损坏配置。",
+            next_command="folith connections --json") from exc
+    if not isinstance(raw, dict) or not any(key in raw for key in _PROVIDER_CONFIG_KEYS):
+        raise _fail(
+            "invalid_arguments",
+            "已有 provider_config.json 不是可识别的模型连接配置，未改动该文件。",
+            hint="请先备份并恢复 provider_config.json 后再重试。",
+            next_command="folith connections --json")
+    connections = raw.get("connections")
+    if connections is not None and (
+            not isinstance(connections, list)
+            or any(not isinstance(row, Mapping) for row in connections)):
+        raise _fail(
+            "invalid_arguments",
+            "已有 provider_config.json 的 connections 列表格式损坏，未改动该文件。",
+            hint="请先备份并修复 provider_config.json 后再重试。",
+            next_command="folith connections --json")
+    for key in ("connection_roles", "connection_models", "connection_levels",
+                "reviewer"):
+        value = raw.get(key)
+        if value is not None and not isinstance(value, Mapping):
+            raise _fail(
+                "invalid_arguments",
+                f"已有 provider_config.json 的 {key} 格式损坏，未改动该文件。",
+                hint="请先备份并修复 provider_config.json 后再重试。",
+                next_command="folith connections --json")
+    return raw, path
+
+
+def add_connection(data_dir: Path, *, name: Optional[str] = None,
+                   provider: Optional[str] = None, model: Optional[str] = None,
+                   api_key_env: Optional[str] = None,
+                   base_url: Optional[str] = None) -> dict[str, str]:
+    """Create a saved model connection without accepting a key on argv.
+
+    The API key is read from the environment variable named by
+    ``api_key_env`` (never from the command line); only the public selector
+    fields are returned.  Existing provider_config.json content, including
+    legacy top-level defaults and unknown fields, is preserved; corrupt or
+    unrecognized files are refused without writing.
+    """
+    resolved, core = pin_data_dir(data_dir), _core()
+    clean_name = str(name or "").strip()
+    clean_provider = str(provider or "").strip()
+    clean_model = str(model or "").strip()
+    env_name = str(api_key_env or "").strip() if api_key_env is not None else ""
+    clean_base = str(base_url or "").strip()
+    if not clean_name:
+        raise _fail("invalid_arguments", "缺少连接名称 --name。",
+                    hint="例如 --name 译者。", next_command="folith schema connections --json")
+    if not clean_provider:
+        raise _fail("invalid_arguments", "缺少提供商 --provider。",
+                    hint="例如 --provider OpenAI。", next_command="folith schema connections --json")
+    if not clean_model:
+        raise _fail("invalid_arguments", "缺少模型 --model。",
+                    hint="例如 --model gpt-5。", next_command="folith schema connections --json")
+    providers = getattr(core, "PROVIDERS", {})
+    provider_entry = providers.get(clean_provider) if isinstance(providers, Mapping) else None
+    if not isinstance(provider_entry, Mapping):
+        raise _fail("invalid_arguments", f"未知的提供商：{clean_provider}。",
+                    hint="请用 folith schema connections --json 查看受支持的连接参数。",
+                    next_command="folith schema connections --json")
+    if api_key_env is not None and not env_name:
+        raise _fail("invalid_arguments", "--api-key-env 不能为空。",
+                    hint="请传入环境变量名，例如 --api-key-env OPENAI_API_KEY；密钥值不要放进命令行。",
+                    next_command="folith schema connections --json")
+    if env_name and not _ENV_NAME_RE.match(env_name):
+        raise _fail("invalid_arguments",
+                    "API Key 环境变量名格式无效（只会是字母、数字、下划线，且不以数字开头）。",
+                    hint="例如 --api-key-env OPENAI_API_KEY；不要把密钥值放进命令行。",
+                    next_command="folith schema connections --json")
+    key = ""
+    if env_name:
+        key = str(os.environ.get(env_name) or "").strip()
+        if not key:
+            raise _fail("connection_missing",
+                        "指定的 API Key 环境变量未设置或为空，未保存连接。",
+                        hint="先设置该环境变量后重试（环境变量名和值不会回显）。",
+                        next_command="folith schema connections --json")
+    if clean_provider != "Local Gateway" and not key:
+        raise _fail("invalid_arguments",
+                    "缺少 API 密钥来源：请用 --api-key-env 指定保存密钥的环境变量名。",
+                    hint="例如 --api-key-env OPENAI_API_KEY；不要把密钥值直接放进命令行。",
+                    next_command="folith schema connections --json")
+    if clean_base:
+        try:
+            clean_base = core.normalize_openai_base_url(clean_base)
+            core.resolve_openai_base_url(clean_provider, clean_base)
+        except Exception as exc:  # noqa: BLE001 - never echo a URL that may carry credentials
+            raise _fail("invalid_arguments", "API 地址无效或格式不受支持。",
+                        hint="请检查 --base-url。",
+                        next_command="folith schema connections --json") from exc
+    elif provider_entry.get("custom_base_url"):
+        raise _fail("invalid_arguments", f"提供商 {clean_provider} 需要 --base-url。",
+                    hint="请填写 OpenAI 兼容的 API 地址。",
+                    next_command="folith schema connections --json")
+    raw, path = _read_provider_config_raw(core)
+    fresh = raw is None
+    payload = dict(raw) if raw is not None else {}
+    connections = [dict(row) for row in (payload.get("connections") or [])]         if not fresh else []
+    roles_raw = payload.get("connection_roles")
+    roles = dict(roles_raw) if isinstance(roles_raw, Mapping) else {}
+    models_raw = payload.get("connection_models")
+    models = dict(models_raw) if isinstance(models_raw, Mapping) else {}
+    levels_raw = payload.get("connection_levels")
+    levels = dict(levels_raw) if isinstance(levels_raw, Mapping) else {}
+    conn_id = uuid.uuid4().hex
+    profile = {
+        "id": conn_id,
+        "name": clean_name,
+        "provider": clean_provider,
+        "provider_id": "",
+        "custom": bool(provider_entry.get("custom_base_url")),
+        "model": clean_model,
+        "models": [clean_model],
+        "api_key": key,
+        "base_url": clean_base,
+        "protocol": str(provider_entry.get("kind") or "openai_compat"),
+        "model_modalities": {},
+        "reasoning_effort": "",
+    }
+    connections.append(profile)
+    legacy_default = bool(raw is not None and any(
+        str(raw.get(key_name) or "").strip()
+        for key_name in ("provider", "model", "api_key", "base_url")))
+    role_default = str(roles.get("translation") or "").strip()
+    connections_existed = bool(raw is not None and raw.get("connections"))
+    make_default = fresh or (
+        not legacy_default and not role_default and not connections_existed)
+    payload["connections"] = connections
+    if make_default:
+        payload["provider"] = clean_provider
+        payload["model"] = clean_model
+        payload["api_key"] = key
+        payload["base_url"] = clean_base
+        payload.setdefault("reasoning_effort", "")
+        roles["translation"] = conn_id
+        models["translation"] = clean_model
+        payload["connection_roles"] = roles
+        payload["connection_models"] = models
+        payload.setdefault("connection_levels", levels)
+    try:
+        from folith.engine.credential_file import write_credential_json  # noqa: PLC0415
+
+        write_credential_json(path, payload)
+    except Exception as exc:  # noqa: BLE001 - only the type, never a credential-bearing message
+        raise _fail("internal_error", f"无法保存连接配置（{type(exc).__name__}）。",
+                    hint="请检查数据目录权限后重试。",
+                    next_command="folith connections --json", exit_code=1) from exc
+    rows = list_connections(resolved)
+    return next((row for row in rows if row["id"] == conn_id),
+                {"id": conn_id, "name": clean_name, "model": clean_model,
+                 "reasoning_effort": ""})
 
 def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
     profile = _core().load_provider_config() or {}
@@ -193,43 +408,211 @@ def _complete(job_id: str, resolved: Path) -> bool:
 
 
 def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
-    return {"job_id": job_id, "status": str(p.get("status") or ""),
-            "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
-            "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
-            "active": bool(p.get("active")), "blocking_count": int(p.get("blocking_count") or 0),
-            "can_deliver": bool(p.get("can_deliver")), "next_action": str(p.get("next_action") or ""),
-            "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
-            "reused": bool(reused), "dry_run": False, "plan": None}
-
+    result = {"job_id": job_id, "status": str(p.get("status") or ""),
+              "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
+              "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
+              "active": bool(p.get("active")),
+              "blocking_count": int(p.get("blocking_count") or 0),
+              "can_deliver": bool(p.get("can_deliver")),
+              "next_action": str(p.get("next_action") or ""),
+              "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
+              "last_model_error": p.get("last_model_error"),
+              "reused": bool(reused), "dry_run": False, "plan": None}
+    add_scope_fields(result, p.get("page_scope"))
+    return result
 
 def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, Any]:
-    return {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
-            "progress": {"done": None, "total": None, "percent": None}, "active": False,
-            "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
-            "error": "", "usage": _usage_payload({}), "reused": bool(reused),
-            "dry_run": True, "plan": plan}
+    result = {"job_id": job_id, "status": "dry_run", "status_label": "预演（未运行）", "stage": "",
+              "progress": {"done": None, "total": None, "percent": None}, "active": False,
+              "blocking_count": 0, "can_deliver": False, "next_action": f"gui:{job_id}/workbench",
+              "error": "", "usage": _usage_payload({}), "reused": bool(reused),
+              "dry_run": True, "plan": plan}
+    add_scope_fields(result, plan.get("page_scope"))
+    return result
 
 
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
-          conflict: list[str]) -> Dict[str, Any]:
-    return {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
+          conflict: list[str], figures: Optional[Mapping[str, Any]] = None,
+          *, source_lang: str = "", style: str = "",
+          page_range: Optional[str] = None,
+          page_scope: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    figures = figures or {}
+    plan = {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
+            "source_lang": source_lang, "style": style,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
             "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
-            "segment_count": None, "estimated_calls": None, "estimated_tokens": None,
+            "segment_count": figures.get("segment_count"),
+            "estimated_calls": figures.get("estimated_calls"),
+            "estimated_tokens": figures.get("estimated_tokens"),
             "conflict_fields": list(conflict),
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
+    scope = page_scope or page_range
+    if scope:
+        from folith.page_scope import add_scope_fields, build_page_scope  # noqa: PLC0415
+
+        if not isinstance(scope, Mapping):
+            scope = build_page_scope(page_range)
+        add_scope_fields(plan, scope)
+        if page_range and not plan.get("page_range"):
+            plan["page_range"] = page_range
+    return plan
+
+_PAGE_RANGE_RE = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
+
+
+def _parse_page_range(spec: Optional[str]) -> tuple[int, int, str]:
+    text = str(spec or "").strip()
+    match = _PAGE_RANGE_RE.match(text) if text else None
+    if not match:
+        raise _fail("invalid_arguments", "--pages 需要页码范围，例如 69-163。",
+                    hint="仅 PDF 支持 --pages；单页可写 N，范围写 N-M（含首尾）。",
+                    next_command="folith schema run --json")
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
+    if start < 1 or end < start:
+        raise _fail("invalid_arguments", f"页码范围无效：{text}（需要 1 <= 起始 <= 结束）。",
+                    hint="例如 --pages 69-163。", next_command="folith schema run --json")
+    return start, end, f"{start}-{end}"
+
+
+def _select_pdf_pages(path: Path, data: bytes,
+                      pages: Optional[str]) -> tuple[bytes, Optional[dict[str, Any]]]:
+    """Crop a PDF to the inclusive page range before it enters import.
+
+    Applying the range before task identity/import means only those pages are
+    extracted and stored.  The returned scope records the selected range,
+    original total pages and omitted ranges so the delivery contract cannot
+    present a partial import as a complete book.
+    """
+    if pages is None:
+        return data, None
+    start, end, normalized = _parse_page_range(pages)
+    if path.suffix.lower() != ".pdf":
+        raise _fail("invalid_arguments", "--pages 仅支持 PDF 源文件。",
+                    hint="DOCX/TXT/EPUB 等格式不支持按页选择。",
+                    next_command="folith schema run --json")
+    try:
+        try:
+            import pymupdf as fitz  # noqa: PLC0415 - PyMuPDF >=1.24 public import name
+        except ImportError:
+            import fitz  # noqa: PLC0415 - fallback for older PyMuPDF aliases
+    except Exception as exc:  # noqa: BLE001
+        raise _fail("internal_error", "无法加载 PDF 页码支持。",
+                    hint="请确认 PyMuPDF 已安装。",
+                    next_command="folith schema run --json", exit_code=1) from exc
+    from folith.page_scope import build_page_scope  # noqa: PLC0415
+
+    try:
+        with fitz.open(stream=data, filetype="pdf") as source:
+            count = int(source.page_count)
+            if count <= 0:
+                raise _fail("invalid_source", "PDF 不包含任何页面，无法选择页码范围。",
+                            hint="请检查源文件是否完整。")
+            if end > count:
+                raise _fail("invalid_arguments",
+                            f"页码范围 {normalized} 超出 PDF 总页数 {count}。",
+                            hint=f"请使用 1 到 {count} 之间的页码。",
+                            next_command="folith schema run --json")
+            out = fitz.open()
+            try:
+                out.insert_pdf(source, from_page=start - 1, to_page=end - 1)
+                # PyMuPDF otherwise writes a fresh random /ID on every save;
+                # deterministic bytes keep dry-run and reruns on the same page
+                # range on the same task id.
+                selected = out.tobytes(no_new_id=True)
+            finally:
+                out.close()
+    except CliCommandError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - don't echo PDF internals/paths
+        raise _fail("invalid_source", f"无法读取 PDF 页码范围（{type(exc).__name__}）。",
+                    hint="请确认文件是未加密且完整的 PDF。") from exc
+    if not selected:
+        raise _fail("invalid_source", "PDF 页码范围没有产生可导入的内容。",
+                    hint="请检查源文件与页码。")
+    scope = build_page_scope(normalized, count)
+    return selected, scope
+
+
+def _record_page_range(core: Any, job_id: str, page_scope: Optional[Mapping[str, Any]]) -> None:
+    if not page_scope or not page_scope.get("page_range"):
+        return
+    page_range = str(page_scope["page_range"])
+    desired = {
+        "page_range": page_range,
+        "source_total_pages": page_scope.get("source_total_pages"),
+        "omitted_page_ranges": list(page_scope.get("omitted_page_ranges") or []),
+        "omitted_page_count": page_scope.get("omitted_page_count"),
+    }
+    lock = core.job_state_mutation_lock(job_id)
+    with lock:
+        state = core.load_job_state(job_id)
+        if not isinstance(state, Mapping):
+            return
+        if all(state.get(key) == value for key, value in desired.items()):
+            return
+        state = dict(state)
+        state.update(desired)
+        core.save_job_state(job_id, state)
+
+
+def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any]:
+    """Read-only rough segment/call/token estimate for an offline dry-run plan."""
+    try:
+        core = _core()
+        paragraphs, _warnings, _report = core.extract_document_paragraphs_with_report(
+            path.name, data, ocr_mode="off", ocr_max_pages=0)
+        paragraphs = [str(item).strip() for item in paragraphs if str(item).strip()]
+        if not paragraphs:
+            return {}
+        segments, _meta = core.segment_source_paragraphs(
+            paragraphs, mode=getattr(contract, "segmentation_mode", None))
+        segments = [str(item) for item in segments if str(item).strip()]
+        if not segments:
+            return {}
+        segment_count = len(segments)
+        chars = sum(len(item) for item in segments)
+        batches = max(segment_count / max(1, int(contract.batch_size or 4)),
+                      chars / max(1, int(contract.max_batch_chars or 2400)), 1.0)
+        calls = math.ceil(batches)
+        tokens = int(round(calls * 400 + chars * 0.3))
+        if contract.enable_understanding:
+            extra = max(2, math.ceil(chars / 12000))
+            calls += extra
+            tokens += int(round(chars * 0.3 + extra * 350))
+        if contract.auto_term:
+            calls += 1
+            tokens += 800
+        if contract.knowledge_feedback or contract.strict_terminology_governance:
+            feedback = math.ceil(batches * 0.9)
+            calls += feedback
+            tokens += feedback * 500
+        if contract.enable_review:
+            review_calls = max(1, math.ceil(batches * 0.1))
+            calls += review_calls
+            tokens += int(round(chars * 0.4))
+        return {"segment_count": segment_count,
+                "estimated_calls": int(calls),
+                "estimated_tokens": int(tokens)}
+    except Exception:  # noqa: BLE001 - estimates must never block an offline plan
+        return {}
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
-          reused: bool) -> Dict[str, Any]:
+          reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     if on_started is not None:
         on_started(job_id, reused)
+    last_seen = None
     try:
         while True:
-            if (str(job_status_view(job_id, resolved).get("status") or "") in _TERMINAL
+            payload = job_status_view(job_id, resolved)
+            if on_progress is not None and payload != last_seen:
+                on_progress(payload)
+                last_seen = payload
+            if (str(payload.get("status") or "") in _TERMINAL
                     and not job_has_live_worker(job_id)):
                 break
             time.sleep(0.05)
@@ -267,13 +650,27 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
 
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
-            connection: Optional[str] = None, dry_run: bool = False,
-            on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+            connection: Optional[str] = None, source_lang: Optional[str] = None,
+            style: Optional[str] = None, dry_run: bool = False,
+            pages: Optional[str] = None,
+            on_started: Optional[Callable[[str, bool], None]] = None,
+            on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     path, data = _read_source(source)
+    data, page_scope = _select_pdf_pages(path, data, pages)
+    page_range = str(page_scope["page_range"]) if page_scope else None
     conn = _resolve_connection(connection)
     target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
-    sources = SettingsSources(explicit={**_preset_values(preset), "target_lang": target},
+    source_value = _source_language(source_lang)
+    from folith import source_languages  # noqa: PLC0415
+    effective_source = source_value or source_languages.detect_from_bytes(
+        path.name, data)
+    style_rules, style_id = _style_rules(style, target, effective_source)
+    explicit = {**_preset_values(preset), "target_lang": target,
+                "style_rules": style_rules}
+    if source_value:
+        explicit["source_lang"] = source_value
+    sources = SettingsSources(explicit=explicit,
                               provider_profile=dict(conn["values"]))
     contract = _contract(sources)
     if contract.connection_problem():
@@ -290,8 +687,13 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
     if dry_run:
+        figures = _plan_figures(path, data, contract)
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
-                                         online, bool(reason), privacy_on, conflict), bool(summary))
+                                         online, bool(reason), privacy_on, conflict,
+                                         figures=figures,
+                                         source_lang=effective_source, style=style_id,
+                                         page_range=page_range, page_scope=page_scope),
+                           bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
@@ -309,6 +711,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                         hint="等待当前运行结束。", next_command=f"folith status {job_id} --json")
+    if page_scope:
+        _record_page_range(core, job_id, page_scope)
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
@@ -319,11 +723,12 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused)
+    return _wait(job_id, resolved, on_started, reused, on_progress=on_progress)
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
-               on_started: Optional[Callable[[str, bool], None]] = None) -> Dict[str, Any]:
+               on_started: Optional[Callable[[str, bool], None]] = None,
+               on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     job_id = str(job_id or "").strip()
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
@@ -356,7 +761,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused=True)
+    return _wait(job_id, resolved, on_started, reused=True, on_progress=on_progress)
 
 
 def _filename(source_name: str, asset_name: str) -> str:
@@ -391,8 +796,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
                             hint="处理阻塞项或检查任务配置后重试。")
             try:
-                bundle = core.build_delivery_assets(
-                    job_id, state=dict(state, delivery_status="draft"),
+                bundle = build_working_delivery_bundle(
+                    job_id, state,
                     target_lang=str(state.get("target_lang") or ""),
                     provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
             except RuntimeError as exc:
@@ -402,15 +807,6 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
             if missing:
                 raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
                             hint="检查任务配置后重试。")
-            if "delivery_manifest.json" in bundle:
-                try:
-                    m = json.loads(bundle["delivery_manifest.json"].decode("utf-8"))
-                    if isinstance(m, dict):
-                        m.update(delivery_status="draft", export_kind="working", frozen=False)
-                        bundle["delivery_manifest.json"] = (
-                            json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                except (UnicodeDecodeError, ValueError):
-                    pass
             planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
     else:
         try:
@@ -452,11 +848,16 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         target = (destination / name).resolve()
         if not dry_run:
             target.write_bytes(data)
-        files.append({"name": name, "path": str(target), "size": len(data),
+        files.append({"name": name, "path": str(target),
+                      "size": None if dry_run else len(data),
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})
-    return {"job_id": job_id, "source": source, "frozen": frozen,
-            "snapshot_version": version, "output_dir": str(destination),
-            "files": files, "conflicts": conflicts, "dry_run": bool(dry_run)}
+    result = {"job_id": job_id, "source": source, "frozen": frozen,
+              "snapshot_version": version, "output_dir": str(destination),
+              "files": files, "conflicts": conflicts, "dry_run": bool(dry_run)}
+    scope = page_scope_for_state(state)
+    if scope:
+        add_scope_fields(result, scope)
+    return result
 
 
 def export_job(job_id: str, data_dir: Path, *, working: bool = False,
@@ -483,19 +884,33 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
-def bench_job(suite: str = "smoke") -> Dict[str, Any]:
-    """Run one isolated offline Bench suite and return its report + actual dirs."""
+def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
+    """Run one isolated offline Bench suite and return its report + actual dirs.
+
+    ``repeat_runs >= 2`` uses the small-sample runner's warmed repeat mode and
+    adds measured local elapsed times plus the run-to-run noise range.
+    """
     name = str(suite or "").strip()
     if name != "smoke":
         raise _fail("unknown_suite", f"未知的 Bench suite：{name!r}（目前只支持 smoke）。",
                     hint="用法：folith bench --suite smoke --json",
                     next_command="folith bench --suite smoke --json")
+    if isinstance(repeat_runs, bool) or not isinstance(repeat_runs, int) \
+            or repeat_runs < 1:
+        raise _fail(
+            "invalid_arguments",
+            "--repeat-runs 必须是 >= 1 的整数（>=2 时预热后测量耗时与 noise_range）。",
+            hint="用法：folith bench --suite smoke --json --repeat-runs 2",
+            next_command="folith bench --suite smoke --json --repeat-runs 2")
     import tempfile
     from benchmark.small_sample import run as small_sample
 
     try:
         sample = small_sample.load_sample()
-        report = small_sample.build_report(sample)
+        if repeat_runs < 2:
+            report = small_sample.build_report(sample)
+        else:
+            report = small_sample.build_repeat_report(sample, runs=repeat_runs)
     except (small_sample.SampleError, OSError, ValueError) as exc:
         raise _fail("invalid_arguments", f"Bench 小样不可用：{exc}",
                     hint="检查 benchmark/small_sample/sample.json。",

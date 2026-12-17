@@ -178,6 +178,13 @@ def _build_contract_fixture(root: Path) -> Path:
     return data_dir
 
 
+def _build_wait_fixture(root: Path) -> Path:
+    """Clean completed job so the snapshot locks wait's success shape."""
+    data_dir = root / "wait data"
+    _make_job(data_dir, "wait-job", filename="等待 样书.docx")
+    return data_dir
+
+
 def _tree_snapshot(root: Path) -> dict[str, str]:
     files: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
@@ -315,6 +322,11 @@ raise SystemExit(code)
         ["status", "job-001", "--json", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
+        ["doctor", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -337,7 +349,9 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
-                     "run", "resume", "export", "bench", "connections"]
+                     "run", "resume", "export", "bench", "connections",
+                     "wait", "doctor", "segments", "findings", "names",
+                     "validate", "propose", "candidates"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -352,6 +366,18 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     selected = _json_stdout(selected_result)
     assert [entry["name"] for entry in selected["commands"]] == ["usage"]
 
+    wait_data = _build_wait_fixture(tmp_path)
+    changes_path = tmp_path / "changes-941.jsonl"
+    changes_path.write_text(json.dumps({
+        "segment_id": "seg-job-001-0000",
+        "base_hash": hashlib.sha256(b"Hello, world.").hexdigest(),
+        "target": "Hello, snapshot.",
+        "rationale": "snapshot proposal",
+        "author": "agent:snapshot",
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    dry_book = tmp_path / "dry-run 样书.txt"
+    dry_book.write_text("Hello world.\nThis is the second sentence.\n", encoding="utf-8")
+    dry_output = tmp_path / "dry export"
     result_by_command = {
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -359,17 +385,61 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "usage": _run_cli(["usage", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "connections": _run_cli(["connections", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "schema": root_schema_result,
+        "wait": _run_cli(["wait", "wait-job", "--json", "--data-dir", str(wait_data)],
+                         data_dir=wait_data),
+        "doctor": _run_cli(["doctor", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "segments": _run_cli(["segments", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "findings": _run_cli(["findings", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "names": _run_cli(["names", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "validate": _run_cli(["validate", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "propose": _run_cli(
+            ["propose", "job-001", "--changes", str(changes_path),
+             "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "candidates": _run_cli(
+            ["candidates", "job-001", "--json", "--data-dir", str(data_dir)],
+            data_dir=data_dir),
+        "run": _run_cli(["run", str(dry_book), "--target", "English", "--preset", "standard",
+                         "--dry-run", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "export": _run_cli(["export", "job-001", "--working", "--dry-run", "--json",
+                            "--output", str(dry_output), "--data-dir", str(data_dir)],
+                           data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
     for command, result in result_by_command.items():
-        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        expected_code = 3 if command == "propose" else 0
+        assert result.returncode == expected_code, (command, result.stdout, result.stderr)
         payload = _json_stdout(result)
         assert payload["schema_version"] == 1
         assert payload["command"] == command
         _assert_matches_schema(payload, schemas[command], path=f"$.{command}")
         normalized = json.loads(json.dumps(payload, ensure_ascii=False))
         normalized["data_dir"] = "<DATA_DIR>" if normalized.get("data_dir") else None
+        if command == "propose":
+            if isinstance(normalized.get("validation"), dict):
+                normalized["validation"]["data_dir"] = "<DATA_DIR>"
+            for row in (normalized.get("created") or []) + (
+                    normalized.get("accepted") or []) + (
+                    normalized.get("would_create") or []):
+                row["generated_at"] = "<TIMESTAMP>"
+        if command == "candidates":
+            for row in normalized.get("candidates") or []:
+                row["generated_at"] = "<TIMESTAMP>"
+        if command == "doctor":
+            normalized["checks"]["data_dir"]["path"] = "<DATA_DIR>"
+            # OCR availability depends on the host (installed Tesseract/Paddle);
+            # schema validation above locks the shape, values are host facts.
+            normalized["ok"] = "<HOST>"
+            normalized["checks"]["ocr"] = {
+                "ok": "<HOST>", "local_available": "<HOST>",
+                "remote_available": "<HOST>", "backends": "<HOST>",
+            }
+        if command == "run":
+            normalized["plan"]["source"] = "<SOURCE>"
+        if command == "export":
+            normalized["output_dir"] = "<OUTPUT_DIR>"
+            for item in normalized["files"]:
+                item["path"] = f"<OUTPUT_DIR>/{item['name']}"
         actual[command] = normalized
 
     assert SNAPSHOT_PATH.is_file(), (
@@ -475,6 +545,64 @@ def test_blocked_job_status_still_exits_0_and_points_to_gui_review(tmp_path):
     assert payload["blocking_count"] >= 1
     assert payload["can_deliver"] is False
     assert payload["next_action"] == "gui:job-blocked/review"
+
+
+def test_delivery_label_and_reason_codes_agree_when_cannot_deliver(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider_config(data_dir)
+    _make_job(data_dir, "job-review", state_overrides={
+        "paras": ["Crown", "Crown", "Untranslated"],
+        "pairs": [
+            {"source": "Crown", "target": "皇冠"},
+            {"source": "Crown", "target": "皇冠社"},
+            {"source": "Untranslated", "target": ""},
+        ],
+        "delivery_status": "review_required",
+        "delivery_validation": {
+            "status": "review_required",
+            "blocking": False,
+            "issues": [{
+                "code": "empty_target", "message": "该段尚无译文，导出时译文留空",
+                "severity": "actionable", "segment_index": 2,
+            }],
+        },
+        "entity_registry": [{
+            "source_form": "Crown", "preferred_target": "皇冠",
+            "entity_type": "organization", "status": "observed", "confidence": 0.8,
+            "observations": [
+                {"target": "皇冠", "segment_id": "s0", "provenance": "model_suggested"},
+                {"target": "皇冠社", "segment_id": "s1", "provenance": "model_suggested"},
+            ],
+        }],
+    })
+    shown = _json_stdout(_run_cli(
+        ["show", "job-review", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    delivery = shown["delivery"]
+    assert shown["can_deliver"] is False and delivery["can_deliver"] is False
+    assert delivery["status_label"] != "可以冻结交付"
+    assert delivery["status_label"] == "待审校"
+    assert shown["reason_codes"] == delivery["reason_codes"]
+    assert {"empty_target", "validation_blocked", "unresolved_blocking_findings",
+            "entity_conflicts", "review_required"} <= set(
+        delivery["reason_codes"])
+    assert delivery["issues"]
+    assert any("尚无译文" in item or "实体冲突" in item for item in delivery["issues"])
+
+    status = _json_stdout(_run_cli(
+        ["status", "job-review", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert status["can_deliver"] is False
+    assert status["reason_codes"] == delivery["reason_codes"]
+    assert status["delivery"]["status_label"] == delivery["status_label"]
+    assert status["delivery"]["issues"] == delivery["issues"]
+    for command in ("show", "status"):
+        human = _run_cli([command, "job-review", "--data-dir", str(data_dir)],
+                         data_dir=data_dir)
+        assert human.returncode == 0, (command, human.stdout, human.stderr)
+        assert "不可交付原因：" in human.stdout
+        assert ("尚无译文" in human.stdout or "实体冲突" in human.stdout
+                or "审校" in human.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -677,15 +805,16 @@ def test_connections_only_lists_public_fields(tmp_path):
     assert _tree_snapshot(tmp_path) == before
 
 
-def test_reserved_commands_return_stable_error(tmp_path):
-    for command in ("wait", "doctor"):
-        result = _run_cli([command, "--json"], data_dir=tmp_path)
-        assert result.returncode == 2, (command, result.stdout, result.stderr)
-        payload = _json_stdout(result)
-        error = payload["error"]
-        assert error["code"] == "command_not_available"
-        assert error["hint"] and error["next_command"].startswith("folith ")
-        assert command in error["hint"]
+def test_wait_and_doctor_are_implemented(tmp_path):
+    assert "wait" in IMPLEMENTED_COMMANDS and "doctor" in IMPLEMENTED_COMMANDS
+    missing = _run_cli(["wait", "absent", "--json"], data_dir=tmp_path)
+    assert missing.returncode == 2
+    assert _json_stdout(missing)["error"]["code"] == "job_not_found"
+    doctor = _run_cli(["doctor", "--json"], data_dir=tmp_path)
+    assert doctor.returncode == 0
+    payload = _json_stdout(doctor)
+    assert payload["command"] == "doctor"
+    assert set(payload["checks"]) == {"data_dir", "connections", "privacy", "ocr"}
 
 
 def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
@@ -698,6 +827,10 @@ def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
         ["status", "job-001", "--json", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
         ["show", "missing", "--json", "--data-dir", str(data_dir)],
         ["jobs", "--json", "--data-dir", str(tmp_path / "missing")],
     ]
@@ -764,6 +897,12 @@ def test_read_only_commands_leave_data_dir_files_and_hashes_unchanged(tmp_path):
         ["usage", "job-001", "--json", "--data-dir", str(data_dir)],
         ["schema", "--json", "--data-dir", str(data_dir)],
         ["show", "does-not-exist", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["segments", "job-001", "--jsonl", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--jsonl", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
     ]
     for args in commands:
         result = _run_cli(args, data_dir=data_dir)
@@ -795,6 +934,10 @@ def test_human_and_error_output_are_key_free(tmp_path):
         ["show", "job-001", "--data-dir", str(data_dir)],
         ["usage", "job-001", "--data-dir", str(data_dir)],
         ["schema"],
+        ["segments", "job-001", "--data-dir", str(data_dir)],
+        ["findings", "job-001", "--data-dir", str(data_dir)],
+        ["names", "job-001", "--data-dir", str(data_dir)],
+        ["validate", "job-001", "--data-dir", str(data_dir)],
         ["status", "missing", "--data-dir", str(data_dir)],
     ):
         result = _run_cli(args, data_dir=data_dir)

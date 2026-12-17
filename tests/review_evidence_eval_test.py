@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import core
+from folith import translation_memory
 from eval.metrics import review_evidence as harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,8 +61,56 @@ def test_harness_compares_modes_and_keeps_skips_untrusted():
         assert arm["skipped_never_reviewed"] is True
         assert arm["skipped_not_tm_eligible"] is True
     assert selective["skipped_segments"] > 0
+    assert selective["skipped_tm_observations"] == selective["skipped_segments"]
+    assert always["skipped_tm_observations"] == 0
     assert selective["readiness"]["coverage_complete"] is False
     assert selective["readiness"]["skipped_count"] == selective["skipped_segments"]
+
+
+def test_skipped_tm_observations_must_be_untrusted_and_never_reusable():
+    source = "A clean source sentence."
+    pair = {
+        "source": source, "target": "干净的机器译文。",
+        "review_status": "skipped_low_risk", "reviewed": False,
+        "target_provenance": "generated",
+    }
+    key = translation_memory.tm_scope_key(harness.TARGET_LANG, source)
+    generated = {
+        key: {
+            "target": "干净的机器译文。", "reviewed": False,
+            "provenance": "generated", "provenance_tier": "generated",
+            "target_provenance": "generated",
+            "target_lang": harness.TARGET_LANG,
+        },
+    }
+    violations, observations = harness._check_skipped_pairs([pair], generated)
+    assert violations == [] and observations == 1
+
+    # A reviewed/trusted TM entry for a skipped segment is still a violation and
+    # is rejected by lookup as well as candidate retrieval.
+    trusted = dict(generated[key], reviewed=True, provenance="reviewed_clean",
+                   provenance_tier="reviewed_clean",
+                   target_provenance="reviewed_clean")
+    violations, observations = harness._check_skipped_pairs(
+        [pair], {key: trusted})
+    assert observations == 0
+    assert any("in_tm" in item for item in violations)
+    assert any("tm_reusable" in item for item in violations)
+    assert any("tm_candidate" in item for item in violations)
+
+    # A generated record marked reviewed is not an acceptable observation.
+    marked_reviewed = dict(generated[key], reviewed=True)
+    violations, observations = harness._check_skipped_pairs(
+        [pair], {key: marked_reviewed})
+    assert observations == 0 and any("in_tm" in item for item in violations)
+
+    for mutated, marker in (
+        (dict(pair, reviewed=True), "reviewed"),
+        (dict(pair, accepted_target="干净的机器译文。"), "accepted_target"),
+        (dict(pair, target_provenance="reviewed_clean"), "provenance="),
+    ):
+        violations, _ = harness._check_skipped_pairs([mutated], generated)
+        assert any(marker in item for item in violations), (mutated, violations)
 
 
 def test_report_markdown_contains_denominators_and_limits():

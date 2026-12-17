@@ -125,11 +125,11 @@ Python, Git и инструменты разработчика не нужны. 
 ```bash
 git clone https://github.com/xueyang-dev/Folith.git
 cd Folith
-python -m pip install -e .
+python -m pip install -e ".[gui]"
 python -m folith.qt
 ```
 
-Нужен Python 3.10+; PySide6 входит в зависимости. По желанию установите [Tesseract OCR](https://github.com/tesseract-ocr/tesseract), чтобы находить положение строк на отсканированных страницах. Без него сканы целиком передаются модели зрения.
+Нужен Python 3.10+. Если нужен только CLI, установите `python -m pip install -e .` (без PySide6); для настольного клиента нужен дополнительный экстра-пакет `gui` (`pip install -e ".[gui]"`), включающий PySide6. По желанию установите [Tesseract OCR](https://github.com/tesseract-ocr/tesseract), чтобы находить положение строк на отсканированных страницах. Без него сканы целиком передаются модели зрения.
 
 ### Пакет Python (для разработчиков)
 

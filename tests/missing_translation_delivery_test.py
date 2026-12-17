@@ -1,12 +1,11 @@
 """Missing translations remain visible and exportable without weakening parsing."""
-import json
 import pytest
 from io import BytesIO
 
 from docx import Document
 
 import core
-from folith import assets, delivery, translation_target
+from folith import delivery, translation_target
 from folith.translation_evidence import translation_review_readiness
 
 
@@ -67,9 +66,11 @@ def test_lowercase_brand_year_heading_is_not_an_ocr_fragment():
     ])["flags"]
 
 
-def test_empty_model_target_remains_invalid_but_delivery_is_a_notice():
+def test_empty_model_target_remains_invalid_and_explicit_allow_empty_is_low_level():
     pair = {"source": "A chapter title", "target": ""}
     assert translation_target.validate_translation_target(**pair)["blocking"]
+    # Delivery (#1020) blocks empty targets; only explicit low-level asset
+    # builders still opt into allow_empty=True for their own report shape.
     report = translation_target.validate_translation_pairs([pair], allow_empty=True)
     assert not report["blocking"]
     assert report["issues"][0]["severity"] == "actionable"
@@ -196,7 +197,7 @@ def test_hyphenated_initialism_stays_inside_the_sentence(hyphen):
         f"The L.A.{hyphen}based gallery closed. Next sentence.") == 2
 
 
-def test_existing_missing_source_gate_rows_export_with_empty_cells(tmp_path, monkeypatch):
+def test_existing_missing_source_gate_rows_are_blocking_until_translated(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     state = core.new_job_state("report.pdf")
     state.update(
@@ -214,17 +215,15 @@ def test_existing_missing_source_gate_rows_export_with_empty_cells(tmp_path, mon
     )
     core.save_job_state("missing", state)
     report = core.validate_delivery_translation_state(state)
-    assert not report["blocking"]
-    assert report["source_quality_findings"][0]["severity"] == "actionable"
-    assert not delivery.unresolved_blocking(state)
-    bundle = core.build_delivery_assets("missing", state)
-    table = Document(BytesIO(bundle["bilingual.docx"])).tables[0]
-    assert table.rows[1].cells[0].text == "kati"
-    assert table.rows[1].cells[1].text == ""
-    assert table.rows[2].cells[1].text == "一句完整的话。"
-    assert json.loads(assets.build_jsonl(state).splitlines()[0])["target"] == ""
+    assert report["blocking"]
+    assert any(issue.get("code") == "empty_target"
+               and issue.get("severity") == "blocking"
+               for issue in report["issues"])
+    assert report["source_quality_findings"][0]["severity"] == "blocking"
+    assert delivery.unresolved_blocking(state)
+    with pytest.raises(RuntimeError) as caught:
+        core.build_delivery_assets("missing", state)
+    assert "原文片段未通过翻译准入门" in str(caught.value)
     approved, ok, errors = core.approve_delivery("missing")
-    assert ok, errors
-    assert approved["latest_delivery_snapshot_version"] == 1
-
-
+    assert not ok and errors
+    assert not approved.get("latest_delivery_snapshot_version")

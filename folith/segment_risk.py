@@ -29,6 +29,8 @@ rewriting arbitrary text.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -168,6 +170,8 @@ class SegmentRiskReport:
     flagged: Tuple[SegmentRisk, ...] = ()
     scored: int = 0
     skipped: int = 0
+    all_risks: Tuple[SegmentRisk, ...] = ()
+    input_signature: str = ""
 
     def by_segment(self) -> Dict[int, SegmentRisk]:
         """Canonical lookup by pair index only (#471 R7-6).
@@ -361,6 +365,7 @@ def _reviewer_signal(
 def _difficulty_value(
     pair: Mapping[str, Any], explicit: Any, *,
     index: int, glossary: Sequence[Any],
+    glossary_index: Any = None,
 ) -> Any:
     if explicit is not None:
         return explicit
@@ -378,7 +383,8 @@ def _difficulty_value(
     }
     try:
         return score_segment_difficulty(
-            text_pair, index=index, glossary=glossary, findings=())
+            text_pair, index=index, glossary=glossary, findings=(),
+            glossary_index=glossary_index)
     except Exception:  # noqa: BLE001 - optional dependency must never break QA
         return None
 
@@ -409,6 +415,7 @@ def _segment_signals(
     findings: Sequence[Mapping[str, Any]],
     glossary: Sequence[Any],
     difficulty: Any,
+    glossary_index: Any = None,
 ) -> List[RiskSignal]:
     signals: List[RiskSignal] = []
     blocking = actionable = 0
@@ -450,7 +457,8 @@ def _segment_signals(
     if reviewer is not None:
         signals.append(reviewer)
     difficulty_signal = _difficulty_signal(_difficulty_value(
-        pair, difficulty, index=index, glossary=glossary))
+        pair, difficulty, index=index, glossary=glossary,
+        glossary_index=glossary_index))
     if difficulty_signal is not None:
         signals.append(difficulty_signal)
     return signals
@@ -490,6 +498,7 @@ def assess_segment(
     index: int = 0,
     findings: Sequence[Mapping[str, Any]] = (),
     glossary: Iterable[Any] = (),
+    glossary_index: Any = None,
     difficulty: Any = None,
     threshold: float = RISK_THRESHOLD,
     skip_protected: bool = True,
@@ -513,7 +522,8 @@ def assess_segment(
             own_findings.append(finding)
     signals = _segment_signals(
         pair, index=index, findings=own_findings,
-        glossary=list(glossary), difficulty=difficulty)
+        glossary=glossary, difficulty=difficulty,
+        glossary_index=glossary_index)
     score = min(_CAP, sum(signal.weight for signal in signals))
     return SegmentRisk(
         index=index, segment_id=segment_id,
@@ -521,6 +531,29 @@ def assess_segment(
         flagged=score >= float(threshold),
         reasons=_ordered(signals),
     )
+
+
+def risk_input_signature(
+    pairs: Sequence[Mapping[str, Any]],
+    findings: Iterable[Mapping[str, Any]] = (),
+    glossary: Iterable[Any] = (),
+    *,
+    difficulty: Optional[Any] = None,
+    threshold: float = RISK_THRESHOLD,
+    skip_protected: bool = True,
+) -> str:
+    """Fingerprint every input that can change a risk report (cache binding)."""
+    payload = {
+        "pairs": list(pairs or ()), "findings": list(findings or ()),
+        "glossary": list(glossary or ()), "difficulty": difficulty,
+        "threshold": float(threshold), "skip_protected": bool(skip_protected),
+    }
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=repr)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def assess_segments(
@@ -537,6 +570,15 @@ def assess_segments(
     ``difficulty`` may be a mapping keyed by segment index, a sequence in pair
     order, or a single value applied to all pairs (tests and future provenance).
     """
+    findings = list(findings or ())
+    glossary = list(glossary or ())
+    term_index = None
+    if glossary:
+        from .editorial_polish import TermHitsIndex
+        term_index = TermHitsIndex(glossary)
+    signature = risk_input_signature(
+        pairs, findings, glossary, difficulty=difficulty,
+        threshold=threshold, skip_protected=skip_protected)
     keyed = _findings_by_key(findings)
     by_index: Dict[int, List[Mapping[str, Any]]] = {}
     for index, pair in enumerate(pairs):
@@ -549,8 +591,9 @@ def assess_segments(
                     if finding not in own:
                         own.append(finding)
         by_index[index] = own
-    terms = list(glossary)
+    terms = glossary
     flagged: List[SegmentRisk] = []
+    all_risks: List[SegmentRisk] = []
     skipped = 0
     for index, pair in enumerate(pairs):
         if not isinstance(pair, Mapping):
@@ -564,15 +607,18 @@ def assess_segments(
             explicit = difficulty[index] if index < len(difficulty) else None
         risk = assess_segment(
             pair, index=index, findings=by_index.get(index, ()),
-            glossary=terms, difficulty=explicit, threshold=threshold,
+            glossary=terms, glossary_index=term_index,
+            difficulty=explicit, threshold=threshold,
             skip_protected=skip_protected)
+        all_risks.append(risk)
         if risk.skipped:
             skipped += 1
         elif risk.flagged:
             flagged.append(risk)
     return SegmentRiskReport(
         threshold=float(threshold), flagged=tuple(flagged),
-        scored=len(pairs), skipped=skipped)
+        scored=len(pairs), skipped=skipped, all_risks=tuple(all_risks),
+        input_signature=signature)
 
 
 def segment_is_low_risk(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -182,7 +183,11 @@ def test_the_real_timer_expires_and_does_not_leak(app):
     try:
         panel._confirm_timer.setInterval(20)
         panel.confirm_button.click()
-        QTest.qWait(80)
+        assert panel._confirm_armed_id == "finding:a"
+        assert panel._confirm_timer.isActive()
+        deadline = time.monotonic() + 2.0
+        while panel._confirm_armed_id is not None and time.monotonic() < deadline:
+            QTest.qWait(10)
         assert panel._confirm_armed_id is None
         assert panel.confirm_button.text() == i18n.tr("确认已解决")
         panel.confirm_button.click()

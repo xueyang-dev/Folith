@@ -426,6 +426,9 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.home.importRequested.connect(self.choose_import)
         self.home.filesDropped.connect(self.import_dropped)
         self.home.openRequested.connect(self.open_job)
+        self.home.openStepRequested.connect(
+            lambda job_id, page: self.open_job(
+                job_id, after_open=lambda: self.workbench.show_page(page)))
         self.home.checkRequested.connect(self.open_job_checks)
         self.home.deleteRequested.connect(self.delete_jobs_requested)
         self.home.refreshRequested.connect(self.refresh_home)

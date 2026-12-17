@@ -64,7 +64,7 @@ def _reset_final_qa(state, reason=""):
 def _mark_translation_truth_changed(
     job_id, state, indexes, reason, *, actor="user", action="translation_changed",
     stale_translation_reviews=True, patches=None, preserve_tm=False,
-    deferred_staged_offsets=None,
+    deferred_staged_offsets=None, defer_tm=False,
 ):
     """Record one canonical CURRENT_TRANSLATION mutation and its impact slice.
 
@@ -111,7 +111,8 @@ def _mark_translation_truth_changed(
     }
     state["translation_truth"] = truth
     if stale_translation_reviews:
-        _invalidate_translation_reviews(state, indexes, reason, preserve_tm=preserve_tm)
+        _invalidate_translation_reviews(state, indexes, reason, preserve_tm=preserve_tm,
+                                        defer_tm=defer_tm)
     changed_segment_ids = list(truth["last_change"]["segment_ids"])
     from folith import academic_writer
     propagated = academic_writer.propagate_artifact_staleness(
@@ -154,8 +155,30 @@ def _mark_translation_truth_changed(
     return state
 
 
+def invalidate_tm_for_segments(state, indexes, reason, *, preserve_tm=False):
+    """Discard/withdraw TM entries after the matching state save succeeds."""
+    indexes = sorted({int(index) for index in indexes
+                      if isinstance(index, int) or str(index).lstrip("-").isdigit()})
+    tm = _c.load_tm(tm_project_id(state))
+    job_lang = state_target_lang(state)
+    pairs = state.get("pairs") or []
+    tm_changed = False
+    for index in indexes:
+        if not 0 <= index < len(pairs):
+            continue
+        source = str(pairs[index].get("source") or "")
+        changed_tm = (_c.tm_withdraw(tm, source, job_lang, reason=reason) if preserve_tm
+                      else _c.tm_discard(tm, source, job_lang))
+        if changed_tm:
+            tm_changed = True
+    if tm_changed:
+        _c.save_tm(tm, tm_project_id(state))
+    return tm_changed
+
+
 def _invalidate_translation_reviews(
     state, indexes, reason, *, review_event_ids=None, patches=None, preserve_tm=False,
+    defer_tm=False,
 ):
     """Revoke review/TM trust while preserving review and decision history."""
     # A whole-book consistency pass is a view over the current translation.
@@ -174,21 +197,11 @@ def _invalidate_translation_reviews(
     # target invalidates it even when the pair has no runtime review event to
     # revoke (legacy tasks, reviews recorded before runtime events existed).
     # Keeping that entry would let the next translation reuse the exact text
-    # the user just replaced.
-    tm = _c.load_tm(tm_project_id(state))
-    job_lang = state_target_lang(state)
+    # the user just replaced.  ``defer_tm`` lets a caller write the state first
+    # and call ``invalidate_tm_for_segments`` after it succeeds (#109/#677).
+    if not defer_tm:
+        invalidate_tm_for_segments(state, indexes, reason, preserve_tm=preserve_tm)
     pairs = state.get("pairs") or []
-    tm_changed = False
-    for index in indexes:
-        if not 0 <= index < len(pairs):
-            continue
-        source = str(pairs[index].get("source") or "")
-        changed_tm = (_c.tm_withdraw(tm, source, job_lang, reason=reason) if preserve_tm
-                      else _c.tm_discard(tm, source, job_lang))
-        if changed_tm:
-            tm_changed = True
-    if tm_changed:
-        _c.save_tm(tm, tm_project_id(state))
     if not any(changed.values()):
         return changed
     for index in indexes:
@@ -308,20 +321,23 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     if pairs_report is None:
         report = validate_translation_pairs(
             pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-            allow_empty=True,
+            allow_empty=False,
             source_links=(state.get("extraction_report") or {}).get("source_links") or None,
             document_profile=state.get("document_profile"))
     else:
         report = dict(pairs_report)
+    from folith import copy_through as _copy_through
     from folith import delivery as _delivery
-    for finding in source_quality_findings:
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
     report["source_quality_gate"] = source_quality_gate
     report["source_quality_findings"] = source_quality_findings
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
     report["blocking_findings"].extend(
         finding for finding in source_quality_findings if finding.get("severity") == "blocking")
+    existing_keys = {_gate_problem_key(finding) for finding in report["blocking_findings"]}
+    report["blocking_findings"].extend(
+        finding for finding in _delivery.unresolved_blocking(state)
+        if finding.get("delivery_blocker") == _copy_through.DELIVERY_BLOCKER
+        and _gate_problem_key(finding) not in existing_keys)
     issues = list(report.get("issues") or [])
     if state.get("p2_done") and len(pairs) != len(state.get("paras") or []):
         issues.append({
@@ -584,6 +600,30 @@ def apply_gate_reconciliation(state, report, *, actor="system"):
     return state
 
 
+def project_gate_reconciliation(state, report, *, actor="system"):
+    """Return a copy of ``state`` with the GUI's preview-time gate repair.
+
+    Read-only callers (CLI ``validate``/``status``) must not call
+    :func:`reconcile_delivery_gate` because it writes the repaired state to
+    disk.  This projects the same segment-scoped stale-finding repair the GUI
+    applies on open onto copies of the mutable containers, leaving the
+    caller's state and the job files untouched.
+    """
+    source_state = state or {}
+    projected = dict(source_state)
+    if projected.get("delivery_status") == "final":
+        return projected
+    if not gate_reconciliation_needed(projected, report):
+        return projected
+    projected["findings"] = [
+        dict(item) if isinstance(item, dict) else item
+        for item in source_state.get("findings") or []
+    ]
+    projected["human_actions"] = list(source_state.get("human_actions") or [])
+    projected["review_stats"] = dict(source_state.get("review_stats") or {})
+    return apply_gate_reconciliation(projected, report, actor=actor)
+
+
 @_serialized_job_mutation
 def reconcile_delivery_gate(job_id, *, actor="system"):
     """One-shot, open-path repair of persisted gate findings.
@@ -618,7 +658,6 @@ def reconcile_delivery_gate(job_id, *, actor="system"):
 
 def _record_delivery_validation_findings(state, report, *, actor="system"):
     """Persist invariant/entity/QA findings for the review queue and re-count."""
-    from folith import delivery as _delivery
     cached_entity_findings = report.get("entity_findings")
     _refresh_entity_consistency(
         state,
@@ -630,8 +669,6 @@ def _record_delivery_validation_findings(state, report, *, actor="system"):
     for finding in state.setdefault("findings", []):
         if not isinstance(finding, dict) or finding.get("resolved"):
             continue
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
         if (finding.get("type") == "source_quality_gate"
                 and finding.get("segment_index") not in active_source_indexes):
             finding["resolved"] = True
@@ -772,14 +809,25 @@ def create_delivery_snapshot(job_id, state, target_lang="", provider="", model="
         frozen = state.get("glossary_frozen") or {}
         source_hash = hashlib.sha256(source).hexdigest() if source else \
             str(frozen.get("source_hash") or "")
+        source_identity = {
+            "filename": state.get("filename", ""),
+            "source_hash": source_hash,
+            "source_page_count": state.get("source_page_count"),
+        }
+        from folith.page_scope import page_scope_for_state  # noqa: PLC0415
+        scope = page_scope_for_state(state)
+        if scope:
+            source_identity.update({
+                "page_range": scope["page_range"],
+                "source_total_pages": scope["source_total_pages"],
+                "omitted_page_ranges": list(scope["omitted_page_ranges"]),
+                "partial_page_range": bool(scope.get("partial")),
+                "page_scope": dict(scope),
+            })
         manifest = _snapshots.create_snapshot(
             _c.job_dir(job_id), job_id, state,
             _c._delivery_asset_bundle(job_id, state, target_lang, provider, model),
-            source_identity={
-                "filename": state.get("filename", ""),
-                "source_hash": source_hash,
-                "source_page_count": state.get("source_page_count"),
-            },
+            source_identity=source_identity,
             active_terminology_version={
                 "version": frozen.get("version"),
                 "glossary_hash": frozen.get("glossary_hash"),
