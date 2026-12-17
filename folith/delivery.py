@@ -179,6 +179,7 @@ def is_missing_translation_finding(state: Dict[str, Any], finding: Dict[str, Any
 
 def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    copy_index = None
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict):
             findings.append(finding)
@@ -190,7 +191,15 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
         # language letters left, is not a "suggestion" even when the detector
         # recorded it as actionable.  Promotion happens only at the delivery
         # boundary, so the finding keeps its detection severity everywhere else.
-        if _copy_through.is_unresolved_copy_through(state, finding):
+        if (copy_index is None
+                and not finding.get("resolved")
+                and finding.get("status") != "stale"
+                and str(finding.get("severity") or "") in {"actionable", "blocking"}
+                and str(finding.get("category") or "")
+                in _copy_through.COPY_THROUGH_CATEGORIES):
+            copy_index = _copy_through.copy_through_index(state)
+        if _copy_through.is_unresolved_copy_through(
+                state, finding, glossary_index=copy_index):
             findings.append({
                 **finding,
                 "severity": "blocking",
@@ -311,7 +320,7 @@ class FindingContextIndex:
     """One-pass lookup over review_evidence for building many finding contexts."""
 
     __slots__ = ("_records", "_no_event", "_by_event", "_by_segment",
-                 "_by_segment_text", "_has_unhashable_event")
+                 "_by_segment_text", "_unhashable_events")
 
     def __init__(self, state: Dict[str, Any]) -> None:
         self._records: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
@@ -319,7 +328,7 @@ class FindingContextIndex:
         self._by_event: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
         self._by_segment: Dict[Any, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
         self._by_segment_text: Dict[str, List[Tuple[int, Mapping[str, Any], Any, set[str]]]] = {}
-        self._has_unhashable_event = False
+        self._unhashable_events: List[Tuple[int, Mapping[str, Any], Any, set[str]]] = []
         for position, entry in enumerate(state.get("review_evidence") or []):
             if not isinstance(entry, Mapping):
                 continue
@@ -332,7 +341,7 @@ class FindingContextIndex:
                 try:
                     self._by_event.setdefault(event_id, []).append(record)
                 except TypeError:
-                    self._has_unhashable_event = True
+                    self._unhashable_events.append(record)
             else:
                 self._no_event.append(record)
             seen_raw: set[Any] = set()
@@ -388,11 +397,7 @@ class FindingContextIndex:
             try:
                 hash(event_id)
             except TypeError:
-                return [record[1] for record in self._records
-                        if record[1].get("review_event_id") == event_id
-                        and self._segment_matches(record, segment_index)]
-            if self._has_unhashable_event:
-                return [record[1] for record in self._records
+                return [record[1] for record in self._unhashable_events
                         if record[1].get("review_event_id") == event_id
                         and self._segment_matches(record, segment_index)]
             event_records = self._by_event.get(event_id, [])

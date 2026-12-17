@@ -229,6 +229,10 @@ def classify(state: Mapping[str, Any],
     expected = {index for index in expected if 0 <= index < len(pairs)}
     glossary = _glossary(state)
     difficulty = state.get("editorial_difficulty")
+    term_index = None
+    if glossary:
+        from .editorial_polish import TermHitsIndex
+        term_index = TermHitsIndex(glossary)
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
     keyed = segment_risk._findings_by_key(findings)
     signature = segment_risk.risk_input_signature(
@@ -265,7 +269,7 @@ def classify(state: Mapping[str, Any],
                         own.append(finding)
             risk = segment_risk.assess_segment(
                 pair, index=index, findings=own, glossary=glossary,
-                difficulty=difficulty)
+                glossary_index=term_index, difficulty=difficulty)
         low = not risk.flagged and not risk.skipped
         if not low and not reasons:
             if risk.flagged:
