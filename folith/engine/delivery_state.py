@@ -321,16 +321,13 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
     if pairs_report is None:
         report = validate_translation_pairs(
             pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
-            allow_empty=True,
+            allow_empty=False,
             source_links=(state.get("extraction_report") or {}).get("source_links") or None,
             document_profile=state.get("document_profile"))
     else:
         report = dict(pairs_report)
     from folith import copy_through as _copy_through
     from folith import delivery as _delivery
-    for finding in source_quality_findings:
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
     report["source_quality_gate"] = source_quality_gate
     report["source_quality_findings"] = source_quality_findings
     report["blocking_findings"] = list(report.get("blocking_findings") or [])
@@ -661,7 +658,6 @@ def reconcile_delivery_gate(job_id, *, actor="system"):
 
 def _record_delivery_validation_findings(state, report, *, actor="system"):
     """Persist invariant/entity/QA findings for the review queue and re-count."""
-    from folith import delivery as _delivery
     cached_entity_findings = report.get("entity_findings")
     _refresh_entity_consistency(
         state,
@@ -673,8 +669,6 @@ def _record_delivery_validation_findings(state, report, *, actor="system"):
     for finding in state.setdefault("findings", []):
         if not isinstance(finding, dict) or finding.get("resolved"):
             continue
-        if _delivery.is_missing_translation_finding(state, finding):
-            finding["severity"] = "actionable"
         if (finding.get("type") == "source_quality_gate"
                 and finding.get("segment_index") not in active_source_indexes):
             finding["resolved"] = True
@@ -815,14 +809,25 @@ def create_delivery_snapshot(job_id, state, target_lang="", provider="", model="
         frozen = state.get("glossary_frozen") or {}
         source_hash = hashlib.sha256(source).hexdigest() if source else \
             str(frozen.get("source_hash") or "")
+        source_identity = {
+            "filename": state.get("filename", ""),
+            "source_hash": source_hash,
+            "source_page_count": state.get("source_page_count"),
+        }
+        from folith.page_scope import page_scope_for_state  # noqa: PLC0415
+        scope = page_scope_for_state(state)
+        if scope:
+            source_identity.update({
+                "page_range": scope["page_range"],
+                "source_total_pages": scope["source_total_pages"],
+                "omitted_page_ranges": list(scope["omitted_page_ranges"]),
+                "partial_page_range": bool(scope.get("partial")),
+                "page_scope": dict(scope),
+            })
         manifest = _snapshots.create_snapshot(
             _c.job_dir(job_id), job_id, state,
             _c._delivery_asset_bundle(job_id, state, target_lang, provider, model),
-            source_identity={
-                "filename": state.get("filename", ""),
-                "source_hash": source_hash,
-                "source_page_count": state.get("source_page_count"),
-            },
+            source_identity=source_identity,
             active_terminology_version={
                 "version": frozen.get("version"),
                 "glossary_hash": frozen.get("glossary_hash"),

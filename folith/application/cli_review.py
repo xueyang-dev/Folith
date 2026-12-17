@@ -4,6 +4,7 @@ All commands compose existing core/application read models and never take the
 job mutation lock or write task state.  They stay usable while a worker runs.
 """
 from __future__ import annotations
+from folith.page_scope import add_scope_fields, page_scope_for_state
 
 import hashlib
 from pathlib import Path
@@ -470,6 +471,10 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     runtime = get_job_runtime(job_id, state)
     can_deliver = bool(precheck["can_deliver"])
     issue_messages = render_issue_messages(precheck)
+    scope = page_scope_for_state(state)
+    if scope and scope.get("partial"):
+        issue_messages = [*issue_messages, str(scope.get("note") or "")]
+        issue_messages = [message for message in issue_messages if message]
     blocking = bool(precheck["blocking"])
     has_blockers = bool(blocking
                         or precheck["blocking_count"] > 0
@@ -477,7 +482,7 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
                             and not delivery.get("review_gate_ready"))
                         or delivery.get("review_required"))
     status = "pass" if can_deliver else ("fail" if has_blockers else "not_ready")
-    return {
+    payload = {
         "job_id": job_id,
         "status": status,
         "validation_status": str(validation.get("status") or ""),
@@ -497,3 +502,5 @@ def validate_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "delivery": delivery,
         "next_action": _next_action(job_id, runtime.status, delivery, state=state),
     }
+    add_scope_fields(payload, scope)
+    return payload

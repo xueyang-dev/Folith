@@ -4455,7 +4455,8 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
                        "credential": _llm_transport.api_key_fingerprint(request_target.get("api_key", api_key))}
                       if provider == "Local Gateway" else {})})
         cached = result_cache.get(cache_key)
-        if cached is not None and len(cached) == len(segments):
+        if cached is not None and len(cached) == len(segments) \
+                and all(str(item or "").strip() for item in cached):
             if prompt_stats is not None:
                 prompt_stats.append(_translation_prompt_cost(
                     segments=segments, system_prompt=sys_prompt,
@@ -4498,9 +4499,11 @@ def translate_batch(segments, ctx_prev, ctx_next, glossary_text, style_rules, ta
                 _LLM_CTX.prompt_cost = previous_cost
             controller.note_success()
             targets = _numerals.normalize_targets(
-                _translation_protocol.parse_translation_response(res, len(segments)),
+                _translation_protocol.parse_translation_response(
+                    res, len(segments), allow_empty_items=True),
                 target_lang)
-            if result_cache is not None and cache_key is not None:
+            if result_cache is not None and cache_key is not None \
+                    and all(str(item or "").strip() for item in targets):
                 # Only a fully parsed, count-matching batch is cacheable.  A
                 # partial or malformed reply never reaches this line.
                 result_cache.put(cache_key, targets)
@@ -6946,6 +6949,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
 
             # 2) 未命中段落批次翻译
             _mark("_setup")
+            empty_target_local_indexes: set[int] = set()
             if to_translate:
                 _translation_runtime("translation_generation", f"正在翻译第 {offset + 1}–{offset + len(batch)} 段")
                 # Per-request prompt cost, aggregated by the caller after the
@@ -7004,11 +7008,49 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             _save_translation_failure()
                         raise
                     failure["recovered"] = True
+                empty_positions = [
+                    position for position, target in enumerate(targets)
+                    if not str(target or "").strip()]
+                if empty_positions:
+                    # A model can occasionally return an empty string for a
+                    # short heading inside an otherwise valid batch.  Retry
+                    # those segments once, then leave any still-empty target
+                    # in place for the blocking finding/review gate instead of
+                    # silently treating the paragraph as translated.
+                    retry_sources = [
+                        to_translate[position][1] for position in empty_positions]
+                    retry_targets = None
+                    try:
+                        retry_targets = translate_batch(
+                            retry_sources, ctx_prev, ctx_next, glossary_text,
+                            style_rules, target_lang,
+                            translator_config["provider"],
+                            translator_config["api_key"],
+                            translator_config["model"],
+                            context_packet=None,
+                            call_llm_fn=translator_call,
+                            prompt_stats=batch_prompt_cost,
+                            legacy_policy=legacy_policy)
+                    except Exception as retry_error:
+                        if _privacy_mode.is_privacy_blocked_error(retry_error) \
+                                or "任务已请求取消" in str(retry_error):
+                            raise
+                        retry_targets = None
+                    if retry_targets and len(retry_targets) == len(empty_positions):
+                        for position, retried in zip(empty_positions, retry_targets):
+                            if str(retried or "").strip():
+                                targets[position] = retried
+                    for position in empty_positions:
+                        if not str(targets[position] or "").strip():
+                            empty_target_local_indexes.add(
+                                to_translate[position][0])
                 with commit_lock:
                     _record_translation_prompt_cost(state, batch_prompt_cost)
                 for (i, src), tgt in zip(to_translate, targets):
                     batch_pairs[i] = _line_break.generated_pair(
                         src, clean_xml_chars(tgt), preserve_lines=preserve_lines)
+                    if i in empty_target_local_indexes:
+                        batch_pairs[i]["empty_target_retry_exhausted"] = True
                     if i in tm_conflict_references:
                         batch_pairs[i].update(
                             tm_context_conflict=True, tm_match="context_conflict",
@@ -7043,6 +7085,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                 f for f in findings
                 if f["severity"] in ("blocking", "actionable")
                 and f.get("segment_index") not in blocked_local_indexes
+                and f.get("segment_index") not in empty_target_local_indexes
             ]
             reviewable_local_indexes = [
                 index for index in range(len(batch_pairs))
@@ -11534,14 +11577,23 @@ def _delivery_asset_bundle(job_id, state, target_lang, provider, model):
     original_layout = None
     validation = validate_delivery_translation_state(state)
     _record_delivery_validation_findings(state, validation)
-    if validation["blocking"]:
+    blocking_issues = [
+        issue for issue in validation.get("issues") or []
+        if issue.get("severity") == "blocking"
+        and not _delivery.is_untranslated_target_blocker(state, issue)
+    ]
+    blocking_findings = [
+        finding for finding in validation.get("blocking_findings") or []
+        if finding.get("severity") == "blocking"
+        and not _delivery.is_untranslated_target_blocker(state, finding)
+    ]
+    if blocking_issues or blocking_findings:
         save_job_state(job_id, state)
         blockers = [issue.get("message", "目标文本未通过交付检查")
-                    for issue in validation.get("issues") or []
-                    if issue.get("severity") == "blocking"]
+                    for issue in blocking_issues]
         blockers.extend(finding.get("summary") or finding.get("reason")
                         or "目标文本未通过交付检查"
-                        for finding in validation.get("blocking_findings") or [])
+                        for finding in blocking_findings)
         reasons = "；".join(dict.fromkeys(blockers))
         raise RuntimeError(
             "交付被 Translation Target Invariant 阻止"
@@ -14736,7 +14788,7 @@ def _resolve_auto_literary_style(state, style_rules, *, warnings=None, on_captio
         return style_rules
     profile = state.get("document_profile")
     started = any(state.get(k) for k in ("pipeline_config", "p1_done", "p2_done")) if started is None else started
-    target_lang, source_lang = (("", "") if started else (str(state.get("target_lang") or ""), str(state.get("source_lang") or "")))
+    target_lang, source_lang = _style_profile.style_direction(state, started=started)
     switched = _style_profile.genre_rules_replacing_default(current, _default_rules, profile, legacy_defaults=(_legacy_rules,), target_lang=target_lang, source_lang=source_lang)
     if not switched:
         return style_rules if started else _style_profile.apply_literary_zh_rules(style_rules, target_lang=target_lang, source_lang=source_lang)

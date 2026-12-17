@@ -30,6 +30,7 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
     from folith import translation_evidence
     from folith import workbench_view
     from folith.engine import delivery_state
+    from folith.page_scope import page_scope_for_state
 
     state_dict = dict(state) if isinstance(state, Mapping) else {}
     if validation is None:
@@ -241,6 +242,15 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
         else:
             quick.append("审校尚未完成")
     delivery["issues"] = quick
+    scope = page_scope_for_state(state_dict)
+    if scope:
+        delivery["page_range"] = scope["page_range"]
+        delivery["source_total_pages"] = scope["source_total_pages"]
+        delivery["omitted_page_ranges"] = list(scope["omitted_page_ranges"])
+        delivery["partial_page_range"] = bool(scope.get("partial"))
+        delivery["page_scope"] = scope
+        if scope.get("partial"):
+            delivery["warnings"] = [scope["note"]]
     return result
 
 
