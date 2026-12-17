@@ -9,6 +9,7 @@ Two independent optimizations are pinned here:
 """
 from __future__ import annotations
 
+import random
 import re
 
 import pytest
@@ -409,3 +410,142 @@ def test_report_dict_shape_remains_stable_with_all_risks_retained():
     assert len(report.all_risks) == 2
     assert set(report.to_dict()) == {
         "threshold", "flagged_count", "scored_count", "skipped_count", "flagged"}
+
+
+def _randomized_state(seed: int) -> dict:
+    rng = random.Random(seed)
+    count = rng.randint(1, 30)
+    pairs = []
+    for index in range(count):
+        pair = {"source": f"Source {index}", "target": f"译文-{index}"}
+        if rng.random() < 0.85:
+            pair["segment_id"] = rng.choice(
+                [index, str(index), f" {index} ", (index * 7) % (count + 5)])
+        if rng.random() < 0.08:
+            pair["target"] = ""
+        if rng.random() < 0.08:
+            pair["readonly"] = True
+        if rng.random() < 0.08:
+            pair.update(tm_match="fuzzy", tm_score=rng.uniform(0.5, 0.9))
+        if rng.random() < 0.08:
+            pair["qe_score"] = rng.uniform(0.1, 0.4)
+        pairs.append(pair)
+    segment_ids = [pair["segment_id"] for pair in pairs
+                   if pair.get("segment_id") is not None]
+    locations = list(range(count))
+    raw_locations = locations + [str(index) for index in locations]
+    if count > 1:
+        raw_locations.append(f" {rng.randrange(count)} ")
+    findings = []
+    for serial in range(rng.randint(0, count * 2)):
+        finding = {
+            "type": rng.choice(["check", "glossary", "entity_conflict",
+                                "review", "source_quality_gate"]),
+            "severity": rng.choice(["blocking", "actionable", "critical",
+                                    "informational"]),
+            "category": rng.choice(["semantic_accuracy",
+                                    "terminology_consistency",
+                                    "entity_conflict"]),
+            "status": rng.choice(["open", "open", "open", "resolved", "ignored",
+                                  "closed", "dismissed", "stale"]),
+            "summary": f"finding-{serial}",
+        }
+        location = rng.choice([
+            "segment_index", "segment_indexes", "affected_segment_ids",
+            "segment_id", "segment_index+segment_id"])
+        if location == "segment_index":
+            finding["segment_index"] = rng.choice(raw_locations)
+        elif location == "segment_indexes":
+            finding["segment_indexes"] = [
+                rng.choice(raw_locations)
+                for _ in range(rng.randint(1, 3))]
+        elif location == "affected_segment_ids":
+            finding["affected_segment_ids"] = [
+                rng.choice(raw_locations)
+                for _ in range(rng.randint(1, 3))]
+        elif location == "segment_id":
+            finding["segment_id"] = (
+                rng.choice(segment_ids) if segment_ids and rng.random() < 0.7
+                else rng.choice([rng.randrange(-1, count + 4),
+                                 str(rng.randrange(count)), "not-a-number"]))
+        else:
+            finding["segment_index"] = rng.choice(raw_locations)
+            finding["segment_id"] = (rng.choice(segment_ids) if segment_ids
+                                     else rng.randrange(count))
+        if finding["status"] == "resolved":
+            finding["resolved"] = True
+        elif finding["status"] == "dismissed":
+            finding["dismissed"] = True
+        if rng.random() < 0.1:
+            finding["type"] = "glossary"
+            finding["detector"] = "Terminology QA"
+        findings.append(finding)
+    flags = []
+    for _ in range(rng.randint(0, 3)):
+        flags.append({
+            "segment_index": rng.choice(raw_locations),
+            "text": "fragment",
+            **({"confirmed": True} if rng.random() < 0.2 else {}),
+            **({"resolved": True} if rng.random() < 0.2 else {}),
+        })
+    reviewed = [index for index in range(count) if rng.random() < 0.7]
+    state = {
+        "target_lang": "English",
+        "translation_core_review_required": rng.random() < 0.7,
+        "p1_done": True,
+        "p2_done": True,
+        "pairs": pairs,
+        "findings": findings,
+        "source_quality_gate": {"flags": flags},
+        "review_evidence": [{
+            "phase": "formal_review", "review_event_id": "ev-random",
+            "segment_ids": reviewed, "decision": "pass",
+        }],
+    }
+    if rng.random() < 0.3:
+        state["glossary_frozen"] = {"entries": [
+            {"source": f"Source {rng.randrange(count)}", "target": "术语"}]}
+    if rng.random() < 0.3:
+        state["editorial_difficulty"] = {
+            index: rng.uniform(0.0, 0.7) for index in range(count)
+            if rng.random() < 0.3}
+    return state
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_classify_matches_reference_on_randomized_findings(seed):
+    state = _randomized_state(seed)
+    expected = _reference_classify(state, job_id=f"random-{seed}")
+    assert review_queues.classify(
+        state, job_id=f"random-{seed}") == expected
+
+
+def test_classify_scales_linearly_with_segments_and_findings(monkeypatch):
+    def state(count):
+        return {
+            "pairs": [{"segment_id": index, "source": f"Source {index}",
+                       "target": f"译文-{index}"}
+                      for index in range(count)],
+            "findings": [{"type": "check", "severity": "blocking",
+                          "segment_index": index, "status": "open",
+                          "summary": "problem"}
+                         for index in range(0, count, 10)],
+        }
+
+    def processed(count):
+        calls = 0
+        original = segment_risk._is_active
+
+        def counting(finding):
+            nonlocal calls
+            calls += 1
+            return original(finding)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(segment_risk, "_is_active", counting)
+            review_queues.classify(state(count), job_id="scale")
+        return calls
+
+    small = processed(2000)
+    large = processed(4000)
+    assert large <= 3 * small, (small, large)

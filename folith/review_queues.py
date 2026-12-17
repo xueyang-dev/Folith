@@ -230,6 +230,7 @@ def classify(state: Mapping[str, Any],
     glossary = _glossary(state)
     difficulty = state.get("editorial_difficulty")
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
+    keyed = segment_risk._findings_by_key(findings)
     signature = segment_risk.risk_input_signature(
         pairs, findings, glossary, difficulty=difficulty)
     precomputed = None
@@ -255,8 +256,15 @@ def classify(state: Mapping[str, Any],
             reasons.append("protocol_failure")
         risk = precomputed.get(index) if precomputed is not None else None
         if risk is None:
+            own = list(keyed["index"].get(index, ()))
+            segment_id = pair.get("segment_id", index)
+            sid = segment_risk._as_index(segment_id)
+            if sid is not None:
+                for finding in keyed["segment_id"].get(sid, ()):
+                    if finding not in own:
+                        own.append(finding)
             risk = segment_risk.assess_segment(
-                pair, index=index, findings=findings, glossary=glossary,
+                pair, index=index, findings=own, glossary=glossary,
                 difficulty=difficulty)
         low = not risk.flagged and not risk.skipped
         if not low and not reasons:
