@@ -5,7 +5,7 @@ APIs; never freezes a version, accepts a risk, or imports Qt.
 """
 from __future__ import annotations
 
-import hashlib, re, time
+import hashlib, math, re, time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -212,15 +212,60 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
 
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
-          conflict: list[str]) -> Dict[str, Any]:
+          conflict: list[str], figures: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    figures = figures or {}
     return {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
             "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
-            "segment_count": None, "estimated_calls": None, "estimated_tokens": None,
+            "segment_count": figures.get("segment_count"),
+            "estimated_calls": figures.get("estimated_calls"),
+            "estimated_tokens": figures.get("estimated_tokens"),
             "conflict_fields": list(conflict),
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
+
+
+def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any]:
+    """Read-only rough segment/call/token estimate for an offline dry-run plan."""
+    try:
+        core = _core()
+        paragraphs, _warnings, _report = core.extract_document_paragraphs_with_report(
+            path.name, data, ocr_mode="off", ocr_max_pages=0)
+        paragraphs = [str(item).strip() for item in paragraphs if str(item).strip()]
+        if not paragraphs:
+            return {}
+        segments, _meta = core.segment_source_paragraphs(
+            paragraphs, mode=getattr(contract, "segmentation_mode", None))
+        segments = [str(item) for item in segments if str(item).strip()]
+        if not segments:
+            return {}
+        segment_count = len(segments)
+        chars = sum(len(item) for item in segments)
+        batches = max(segment_count / max(1, int(contract.batch_size or 4)),
+                      chars / max(1, int(contract.max_batch_chars or 2400)), 1.0)
+        calls = math.ceil(batches)
+        tokens = int(round(calls * 400 + chars * 0.3))
+        if contract.enable_understanding:
+            extra = max(2, math.ceil(chars / 12000))
+            calls += extra
+            tokens += int(round(chars * 0.3 + extra * 350))
+        if contract.auto_term:
+            calls += 1
+            tokens += 800
+        if contract.knowledge_feedback or contract.strict_terminology_governance:
+            feedback = math.ceil(batches * 0.9)
+            calls += feedback
+            tokens += feedback * 500
+        if contract.enable_review:
+            review_calls = max(1, math.ceil(batches * 0.1))
+            calls += review_calls
+            tokens += int(round(chars * 0.4))
+        return {"segment_count": segment_count,
+                "estimated_calls": int(calls),
+                "estimated_tokens": int(tokens)}
+    except Exception:  # noqa: BLE001 - estimates must never block an offline plan
+        return {}
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
@@ -296,8 +341,10 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
     if dry_run:
+        figures = _plan_figures(path, data, contract)
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
-                                         online, bool(reason), privacy_on, conflict), bool(summary))
+                                         online, bool(reason), privacy_on, conflict,
+                                         figures=figures), bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
@@ -450,7 +497,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         target = (destination / name).resolve()
         if not dry_run:
             target.write_bytes(data)
-        files.append({"name": name, "path": str(target), "size": len(data),
+        files.append({"name": name, "path": str(target),
+                      "size": None if dry_run else len(data),
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})
     return {"job_id": job_id, "source": source, "frozen": frozen,
             "snapshot_version": version, "output_dir": str(destination),

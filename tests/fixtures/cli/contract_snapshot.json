@@ -132,6 +132,50 @@
     "ok": "<HOST>",
     "schema_version": 1
   },
+  "export": {
+    "command": "export",
+    "conflicts": [],
+    "data_dir": "<DATA_DIR>",
+    "dry_run": true,
+    "files": [
+      {
+        "name": "样书 第一章_translation.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_translation.docx",
+        "sha256": "",
+        "size": null
+      },
+      {
+        "name": "样书 第一章_bilingual.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_bilingual.docx",
+        "sha256": "",
+        "size": null
+      },
+      {
+        "name": "样书 第一章_terms.xlsx",
+        "path": "<OUTPUT_DIR>/样书 第一章_terms.xlsx",
+        "sha256": "",
+        "size": null
+      },
+      {
+        "name": "样书 第一章_segment_evidence.jsonl",
+        "path": "<OUTPUT_DIR>/样书 第一章_segment_evidence.jsonl",
+        "sha256": "",
+        "size": null
+      },
+      {
+        "name": "样书 第一章_delivery_manifest.json",
+        "path": "<OUTPUT_DIR>/样书 第一章_delivery_manifest.json",
+        "sha256": "",
+        "size": null
+      }
+    ],
+    "frozen": false,
+    "job_id": "job-001",
+    "output_dir": "<OUTPUT_DIR>",
+    "schema_version": 1,
+    "snapshot_version": null,
+    "source": "working"
+  },
   "findings": {
     "command": "findings",
     "count": 1,
@@ -422,6 +466,9 @@
         "can_deliver": false,
         "delivery_status": "draft",
         "issues": [],
+        "reason_codes": [
+          "unresolved_blocking_findings"
+        ],
         "review_gate_ready": true,
         "review_gate_required": false,
         "review_required": false,
@@ -431,7 +478,7 @@
           "integrity": false,
           "latest_version": null
         },
-        "status_label": "",
+        "status_label": "待审校",
         "validation_status": "pass"
       },
       "entity_conflicts": 0,
@@ -468,6 +515,79 @@
     },
     "validation_status": "fail",
     "would_create": []
+  },
+  "run": {
+    "active": false,
+    "blocking_count": 0,
+    "can_deliver": false,
+    "command": "run",
+    "data_dir": "<DATA_DIR>",
+    "dry_run": true,
+    "error": "",
+    "job_id": "9df74025d258ac39",
+    "next_action": "gui:9df74025d258ac39/workbench",
+    "plan": {
+      "base_url": "https://relay.invalid/v1",
+      "conflict_fields": [],
+      "connection": "OpenAI · gpt-5",
+      "effective_config": {
+        "auto_term": true,
+        "batch_size": 4,
+        "enable_review": false,
+        "enable_understanding": true,
+        "knowledge_feedback": true,
+        "max_batch_chars": 2400,
+        "segmentation_mode": "sentence",
+        "strict_terminology_governance": false,
+        "target_lang": "English",
+        "translation_concurrency": 4,
+        "use_tm": true
+      },
+      "estimated_calls": 5,
+      "estimated_tokens": 2424,
+      "model": "gpt-5",
+      "online": true,
+      "preset": "standard",
+      "privacy_blocked": false,
+      "privacy_mode": false,
+      "project_id": null,
+      "provider": "OpenAI",
+      "segment_count": 2,
+      "source": "<SOURCE>",
+      "target_lang": "English"
+    },
+    "progress": {
+      "done": null,
+      "percent": null,
+      "total": null
+    },
+    "reused": false,
+    "schema_version": 1,
+    "stage": "",
+    "status": "dry_run",
+    "status_label": "预演（未运行）",
+    "usage": {
+      "available": false,
+      "calls": 0,
+      "estimated": {
+        "calls": 0,
+        "completion_tokens": null,
+        "prompt_tokens": null,
+        "total_tokens": null
+      },
+      "failures": 0,
+      "latency_seconds": 0.0,
+      "models": [],
+      "reported": {
+        "cached_tokens": null,
+        "calls": 0,
+        "completion_tokens": null,
+        "prompt_tokens": null,
+        "reasoning_tokens": null,
+        "total_tokens": null
+      },
+      "roles": []
+    }
   },
   "schema": {
     "cli_version": 1,
@@ -752,6 +872,12 @@
                   },
                   "type": "array"
                 },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "review_gate_ready": {
                   "type": "boolean"
                 },
@@ -804,6 +930,7 @@
                 "review_gate_required",
                 "review_gate_ready",
                 "issues",
+                "reason_codes",
                 "snapshot"
               ],
               "type": "object"
@@ -860,6 +987,12 @@
                 "percent"
               ],
               "type": "object"
+            },
+            "reason_codes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "runtime": {
               "properties": {
@@ -1176,6 +1309,7 @@
             "active",
             "blocking_count",
             "can_deliver",
+            "reason_codes",
             "next_action",
             "summary",
             "runtime",
@@ -1239,6 +1373,86 @@
                 "null"
               ]
             },
+            "delivery": {
+              "properties": {
+                "blocking_count": {
+                  "type": "integer"
+                },
+                "can_deliver": {
+                  "type": "boolean"
+                },
+                "delivery_status": {
+                  "type": "string"
+                },
+                "issues": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "review_gate_ready": {
+                  "type": "boolean"
+                },
+                "review_gate_required": {
+                  "type": "boolean"
+                },
+                "review_required": {
+                  "type": "boolean"
+                },
+                "snapshot": {
+                  "properties": {
+                    "current": {
+                      "type": "boolean"
+                    },
+                    "diverged": {
+                      "type": "boolean"
+                    },
+                    "integrity": {
+                      "type": "boolean"
+                    },
+                    "latest_version": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "latest_version",
+                    "current",
+                    "diverged",
+                    "integrity"
+                  ],
+                  "type": "object"
+                },
+                "status_label": {
+                  "type": "string"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status_label",
+                "delivery_status",
+                "blocking_count",
+                "can_deliver",
+                "validation_status",
+                "review_required",
+                "review_gate_required",
+                "review_gate_ready",
+                "issues",
+                "reason_codes",
+                "snapshot"
+              ],
+              "type": "object"
+            },
             "error": {
               "type": "string"
             },
@@ -1275,6 +1489,12 @@
                 "percent"
               ],
               "type": "object"
+            },
+            "reason_codes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "runtime": {
               "properties": {
@@ -1591,11 +1811,13 @@
             "active",
             "blocking_count",
             "can_deliver",
+            "reason_codes",
             "next_action",
             "error",
             "usage",
             "runtime",
-            "summary"
+            "summary",
+            "delivery"
           ],
           "type": "object"
         },
@@ -2618,7 +2840,10 @@
                     "type": "string"
                   },
                   "size": {
-                    "type": "integer"
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -2908,6 +3133,86 @@
                 "null"
               ]
             },
+            "delivery": {
+              "properties": {
+                "blocking_count": {
+                  "type": "integer"
+                },
+                "can_deliver": {
+                  "type": "boolean"
+                },
+                "delivery_status": {
+                  "type": "string"
+                },
+                "issues": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "review_gate_ready": {
+                  "type": "boolean"
+                },
+                "review_gate_required": {
+                  "type": "boolean"
+                },
+                "review_required": {
+                  "type": "boolean"
+                },
+                "snapshot": {
+                  "properties": {
+                    "current": {
+                      "type": "boolean"
+                    },
+                    "diverged": {
+                      "type": "boolean"
+                    },
+                    "integrity": {
+                      "type": "boolean"
+                    },
+                    "latest_version": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "latest_version",
+                    "current",
+                    "diverged",
+                    "integrity"
+                  ],
+                  "type": "object"
+                },
+                "status_label": {
+                  "type": "string"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status_label",
+                "delivery_status",
+                "blocking_count",
+                "can_deliver",
+                "validation_status",
+                "review_required",
+                "review_gate_required",
+                "review_gate_ready",
+                "issues",
+                "reason_codes",
+                "snapshot"
+              ],
+              "type": "object"
+            },
             "error": {
               "type": "string"
             },
@@ -2951,6 +3256,12 @@
                 "human"
               ],
               "type": "string"
+            },
+            "reason_codes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "runtime": {
               "properties": {
@@ -3275,11 +3586,13 @@
             "active",
             "blocking_count",
             "can_deliver",
+            "reason_codes",
             "next_action",
             "error",
             "usage",
             "runtime",
             "summary",
+            "delivery",
             "until",
             "reached"
           ],
@@ -5751,6 +6064,9 @@
       "can_deliver": false,
       "delivery_status": "draft",
       "issues": [],
+      "reason_codes": [
+        "unresolved_blocking_findings"
+      ],
       "review_gate_ready": true,
       "review_gate_required": false,
       "review_required": false,
@@ -5941,6 +6257,9 @@
       "percent": null,
       "total": null
     },
+    "reason_codes": [
+      "unresolved_blocking_findings"
+    ],
     "runtime": {
       "available_actions": [
         "view"
@@ -6033,6 +6352,26 @@
     "can_deliver": false,
     "command": "status",
     "data_dir": "<DATA_DIR>",
+    "delivery": {
+      "blocking_count": 1,
+      "can_deliver": false,
+      "delivery_status": "draft",
+      "issues": [],
+      "reason_codes": [
+        "unresolved_blocking_findings"
+      ],
+      "review_gate_ready": true,
+      "review_gate_required": false,
+      "review_required": false,
+      "snapshot": {
+        "current": false,
+        "diverged": false,
+        "integrity": false,
+        "latest_version": null
+      },
+      "status_label": "待审校",
+      "validation_status": "pass"
+    },
     "error": "",
     "job_id": "job-001",
     "next_action": "gui:job-001/review",
@@ -6041,6 +6380,9 @@
       "percent": null,
       "total": null
     },
+    "reason_codes": [
+      "unresolved_blocking_findings"
+    ],
     "runtime": {
       "available_actions": [
         "view"
@@ -6195,6 +6537,9 @@
       "can_deliver": false,
       "delivery_status": "draft",
       "issues": [],
+      "reason_codes": [
+        "unresolved_blocking_findings"
+      ],
       "review_gate_ready": true,
       "review_gate_required": false,
       "review_required": false,
@@ -6204,7 +6549,7 @@
         "integrity": false,
         "latest_version": null
       },
-      "status_label": "",
+      "status_label": "待审校",
       "validation_status": "pass"
     },
     "entity_conflicts": 0,
@@ -6245,6 +6590,24 @@
     "can_deliver": true,
     "command": "wait",
     "data_dir": "<DATA_DIR>",
+    "delivery": {
+      "blocking_count": 0,
+      "can_deliver": true,
+      "delivery_status": "draft",
+      "issues": [],
+      "reason_codes": [],
+      "review_gate_ready": true,
+      "review_gate_required": false,
+      "review_required": false,
+      "snapshot": {
+        "current": false,
+        "diverged": false,
+        "integrity": false,
+        "latest_version": null
+      },
+      "status_label": "可以冻结交付",
+      "validation_status": "pass"
+    },
     "error": "",
     "job_id": "wait-job",
     "next_action": "gui:wait-job/delivery",
@@ -6254,6 +6617,7 @@
       "total": null
     },
     "reached": "done",
+    "reason_codes": [],
     "runtime": {
       "available_actions": [
         "view"

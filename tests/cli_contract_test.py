@@ -375,6 +375,9 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "rationale": "snapshot proposal",
         "author": "agent:snapshot",
     }, ensure_ascii=False) + "\n", encoding="utf-8")
+    dry_book = tmp_path / "dry-run 样书.txt"
+    dry_book.write_text("Hello world.\nThis is the second sentence.\n", encoding="utf-8")
+    dry_output = tmp_path / "dry export"
     result_by_command = {
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -395,6 +398,11 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "candidates": _run_cli(
             ["candidates", "job-001", "--json", "--data-dir", str(data_dir)],
             data_dir=data_dir),
+        "run": _run_cli(["run", str(dry_book), "--target", "English", "--preset", "standard",
+                         "--dry-run", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "export": _run_cli(["export", "job-001", "--working", "--dry-run", "--json",
+                            "--output", str(dry_output), "--data-dir", str(data_dir)],
+                           data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
@@ -426,6 +434,12 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                 "ok": "<HOST>", "local_available": "<HOST>",
                 "remote_available": "<HOST>", "backends": "<HOST>",
             }
+        if command == "run":
+            normalized["plan"]["source"] = "<SOURCE>"
+        if command == "export":
+            normalized["output_dir"] = "<OUTPUT_DIR>"
+            for item in normalized["files"]:
+                item["path"] = f"<OUTPUT_DIR>/{item['name']}"
         actual[command] = normalized
 
     assert SNAPSHOT_PATH.is_file(), (
@@ -531,6 +545,63 @@ def test_blocked_job_status_still_exits_0_and_points_to_gui_review(tmp_path):
     assert payload["blocking_count"] >= 1
     assert payload["can_deliver"] is False
     assert payload["next_action"] == "gui:job-blocked/review"
+
+
+def test_delivery_label_and_reason_codes_agree_when_cannot_deliver(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_provider_config(data_dir)
+    _make_job(data_dir, "job-review", state_overrides={
+        "paras": ["Crown", "Crown", "Untranslated"],
+        "pairs": [
+            {"source": "Crown", "target": "皇冠"},
+            {"source": "Crown", "target": "皇冠社"},
+            {"source": "Untranslated", "target": ""},
+        ],
+        "delivery_status": "review_required",
+        "delivery_validation": {
+            "status": "review_required",
+            "blocking": False,
+            "issues": [{
+                "code": "empty_target", "message": "该段尚无译文，导出时译文留空",
+                "severity": "actionable", "segment_index": 2,
+            }],
+        },
+        "entity_registry": [{
+            "source_form": "Crown", "preferred_target": "皇冠",
+            "entity_type": "organization", "status": "observed", "confidence": 0.8,
+            "observations": [
+                {"target": "皇冠", "segment_id": "s0", "provenance": "model_suggested"},
+                {"target": "皇冠社", "segment_id": "s1", "provenance": "model_suggested"},
+            ],
+        }],
+    })
+    shown = _json_stdout(_run_cli(
+        ["show", "job-review", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    delivery = shown["delivery"]
+    assert shown["can_deliver"] is False and delivery["can_deliver"] is False
+    assert delivery["status_label"] != "可以冻结交付"
+    assert delivery["status_label"] == "待审校"
+    assert shown["reason_codes"] == delivery["reason_codes"]
+    assert {"translation_target_validation", "entity_conflicts", "review_required"} <= set(
+        delivery["reason_codes"])
+    assert delivery["issues"]
+    assert any("尚无译文" in item or "实体冲突" in item for item in delivery["issues"])
+
+    status = _json_stdout(_run_cli(
+        ["status", "job-review", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir))
+    assert status["can_deliver"] is False
+    assert status["reason_codes"] == delivery["reason_codes"]
+    assert status["delivery"]["status_label"] == delivery["status_label"]
+    assert status["delivery"]["issues"] == delivery["issues"]
+    for command in ("show", "status"):
+        human = _run_cli([command, "job-review", "--data-dir", str(data_dir)],
+                         data_dir=data_dir)
+        assert human.returncode == 0, (command, human.stdout, human.stderr)
+        assert "不可交付原因：" in human.stdout
+        assert ("尚无译文" in human.stdout or "实体冲突" in human.stdout
+                or "审校" in human.stdout)
 
 
 # ---------------------------------------------------------------------------
