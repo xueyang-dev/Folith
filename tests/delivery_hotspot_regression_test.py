@@ -59,6 +59,7 @@ def test_unresolved_blocking_skips_fingerprinting_unrelated_actionable_findings(
 def test_unresolved_blocking_preserves_cross_severity_merge_and_missing_target_blocking():
     """Exact parity with unresolved_findings for duplicate merging and empty targets."""
     state = {
+        "p2_done": True,
         "pairs": [
             {"source": "Hello", "target": ""},
             {"source": "World", "target": "世界"},

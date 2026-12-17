@@ -203,11 +203,19 @@ def _empty_target_finding(index: int, pair: Dict[str, Any]) -> Dict[str, Any]:
 def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     covered_missing: set[int] = set()
+    translation_finished = bool(state.get("p2_done"))
     for finding in state.get("findings") or []:
         if not isinstance(finding, dict):
             findings.append(finding)
             continue
         if is_missing_translation_finding(state, finding):
+            if not translation_finished:
+                # While translation is still running (or a failed/stopped task
+                # has not finished it), an empty target is unfinished work, not
+                # a delivered blocker.  The task overview must stay in its
+                # translating/resume state; delivery validation remains strict.
+                findings.append({**finding, "severity": "actionable"})
+                continue
             if not finding.get("resolved") and not (
                     finding.get("status") == "stale"
                     and finding.get("superseded_by_review_event_id")):
@@ -232,16 +240,17 @@ def _delivery_findings(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     # task never persisted a finding for it (or its finding was downgraded by
     # the old delivery-notice path).  One projection source, so every surface
     # (delivery gate, CLI blocking_count, review queue) sees the same blocker.
-    for index, pair in enumerate(state.get("pairs") or []):
-        if not isinstance(pair, dict) or pair.get("excluded"):
-            continue
-        if not str(pair.get("source") or "").strip():
-            continue
-        if str(pair.get("target") or "").strip():
-            continue
-        if index in covered_missing:
-            continue
-        findings.append(_empty_target_finding(index, pair))
+    if translation_finished:
+        for index, pair in enumerate(state.get("pairs") or []):
+            if not isinstance(pair, dict) or pair.get("excluded"):
+                continue
+            if not str(pair.get("source") or "").strip():
+                continue
+            if str(pair.get("target") or "").strip():
+                continue
+            if index in covered_missing:
+                continue
+            findings.append(_empty_target_finding(index, pair))
     return findings
 
 

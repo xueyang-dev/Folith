@@ -224,11 +224,12 @@ def classify(state: Mapping[str, Any],
     expected.update(failed_segments)
     # A source paragraph with no target is always a must-review item, even
     # when review is not required or an old task has no persisted finding.
-    expected.update(
-        index for index, pair in enumerate(pairs)
-        if isinstance(pair, Mapping) and not pair.get("excluded")
-        and str(pair.get("source") or "").strip()
-        and not str(pair.get("target") or "").strip())
+    if state.get("p2_done"):
+        expected.update(
+            index for index, pair in enumerate(pairs)
+            if isinstance(pair, Mapping) and not pair.get("excluded")
+            and str(pair.get("source") or "").strip()
+            and not str(pair.get("target") or "").strip())
     if readiness.get("required"):
         expected.update(index for index, pair in enumerate(pairs)
                         if isinstance(pair, Mapping) and not pair.get("excluded")

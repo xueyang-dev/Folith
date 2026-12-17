@@ -56,7 +56,12 @@ def _run_stage(job_id: str, provider: OfflineProvider) -> dict:
             translation_concurrency=1, knowledge_feedback=False)
     finally:
         core.call_llm = old_call
-    return core.load_job_state(job_id)
+    finished = core.load_job_state(job_id)
+    # The pipeline marks the translation phase complete after translate_stage;
+    # only then can a still-empty target count as a finished blocker.
+    finished["p2_done"] = True
+    core.save_job_state(job_id, finished)
+    return finished
 
 
 def test_empty_heading_is_retried_once_and_uses_the_retry(job_env):
