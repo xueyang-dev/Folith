@@ -118,11 +118,11 @@ def translated(tmp_path, monkeypatch, qt_app):
 
 
 def test_a_finished_run_leaves_the_header(translated):
-    """P0：不能有停在 0 的进度条。跑完了只留「已完成」一行——它是运行记录的入口
+    """P0：不能有停在 0 的进度条。跑完了只留交付状态一行——它是运行记录的入口
     （「更多」菜单撤掉了，2026-10-17 试用反馈）。"""
     status = translated.run_status
-    assert "已完成" in status.line.text()
-    assert status.track.isHidden(), "“已完成”旁边不该是一根停在 0 的进度条"
+    assert status.line.text() == "可以冻结交付"
+    assert status.track.isHidden(), "交付状态旁边不该是一根停在 0 的进度条"
     assert not status.isHidden()
     assert translated.stage_bar.more_menu.actions() == []
     assert not translated.details_button.isHidden() and not translated.terms_button.isHidden()

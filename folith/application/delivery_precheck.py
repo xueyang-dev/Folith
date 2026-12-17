@@ -60,16 +60,6 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
         and review_ok
         and not review_needed["required"]
     )
-    try:
-        import core
-
-        status_label = core.task_status_label(state_dict, job_id)
-    except Exception:  # noqa: BLE001 - labels are presentation, never gate truth
-        status_label = ""
-    if validation.get("blocking") and status_label == "可以冻结交付":
-        status_label = "暂不满足交付条件"
-    elif review_needed["required"] and status_label == "可以冻结交付":
-        status_label = "待审校"
     can_deliver = (
         bool(state_dict.get("p2_done"))
         and not validation.get("blocking")
@@ -78,6 +68,60 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
         and not review_needed["required"]
         and (not review.get("required") or bool(review.get("ready")))
     )
+    try:
+        import core
+
+        status_label = core.task_status_label(state_dict, job_id)
+    except Exception:  # noqa: BLE001 - labels are presentation, never gate truth
+        status_label = ""
+    if can_deliver:
+        if status_label in {"待审校", "暂不满足交付条件"}:
+            status_label = "可以冻结交付"
+    elif status_label == "可以冻结交付":
+        if validation.get("blocking"):
+            status_label = "暂不满足交付条件"
+        elif review_needed.get("required") or (
+                review.get("required") and not review.get("ready")):
+            status_label = "待审校"
+        else:
+            status_label = "暂不满足交付条件"
+    reason_codes: List[str] = []
+
+    def add_reason(value: Any) -> None:
+        code = str(value or "").strip()
+        if code and code not in reason_codes:
+            reason_codes.append(code)
+
+    if not can_deliver:
+        if not state_dict.get("p2_done"):
+            add_reason("translation_incomplete")
+        for item in validation.get("issues") or []:
+            if isinstance(item, Mapping):
+                add_reason(item.get("code") or item.get("invariant_code"))
+        for finding in validation.get("blocking_findings") or []:
+            if isinstance(finding, Mapping):
+                add_reason(finding.get("invariant_code") or finding.get("code"))
+        if validation.get("blocking"):
+            add_reason("validation_blocked")
+        if str(validation.get("status") or "") == "review_required":
+            add_reason("validation_review_required")
+        if legacy_blocking:
+            add_reason("unresolved_blocking_findings")
+        if review_needed.get("required"):
+            for code in review_needed.get("reasons") or []:
+                add_reason(code)
+            add_reason("review_required")
+        if review.get("required") and not review.get("ready"):
+            status = str(review.get("status") or "")
+            add_reason({"missing": "review_gate_missing",
+                        "stale": "review_gate_stale",
+                        "failed": "review_gate_failed"}.get(
+                            status, "review_gate_not_ready"))
+            add_reason("review_required")
+        if snapshot.get("current"):
+            add_reason("snapshot_current")
+        if not reason_codes:
+            add_reason("delivery_not_ready")
     issue_specs: List[dict[str, Any]] = []
     for item in validation.get("issues") or []:
         message = (str(item.get("message") or item)
@@ -131,7 +175,7 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
     latest = snapshot.get("latest") if isinstance(snapshot, Mapping) else None
     latest = latest if isinstance(latest, Mapping) else {}
     delivery = {
-        "status_label": "",
+        "status_label": status_label,
         "delivery_status": str(state_dict.get("delivery_status") or "draft"),
         "blocking_count": blocking_count,
         "can_deliver": bool(can_deliver),
@@ -140,6 +184,7 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
         "review_gate_required": bool(review.get("required")),
         "review_gate_ready": bool(review.get("ready")),
         "issues": [],
+        "reason_codes": reason_codes,
         "snapshot": {
             "latest_version": latest.get("snapshot_version"),
             "current": bool(snapshot.get("current")),
@@ -170,19 +215,31 @@ def delivery_precheck(job_id: str, state: Mapping[str, Any], *,
         "issue_specs": issue_specs,
     }
     # ``show``/``status`` historically expose the short delivery-fact issue
-    # list (no legacy/entity summaries); keep that shape while the full
+    # list (no legacy summary); keep that shape while the full
     # ``issue_messages`` drives the GUI preview and ``validate`` parity.
     quick: List[str] = []
-    for spec in issue_specs:
-        kind = str(spec.get("kind") or "")
-        if kind == "raw":
-            quick.append(str(spec.get("text") or ""))
-        elif kind == "review_incomplete":
-            if review.get("blocking_finding_ids"):
-                quick.append(
-                    f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
-            else:
-                quick.append("审校尚未完成")
+    for item in validation.get("issues") or []:
+        message = (str(item.get("message") or item)
+                   if isinstance(item, Mapping) else str(item))
+        if message:
+            quick.append(message)
+    try:
+        for message in _delivery.blocking_finding_messages(validation):
+            quick.append(str(message))
+    except Exception:  # noqa: BLE001
+        pass
+    if review_needed.get("required"):
+        conflicts = int(review_needed.get("entity_conflict_count") or 0)
+        if conflicts:
+            quick.append(f"实体冲突 {conflicts} 组未解决，需人工确认译名")
+        else:
+            quick.append("交付校验要求人工复核，请先处理标记的问题")
+    if review.get("required") and not review.get("ready"):
+        if review.get("blocking_finding_ids"):
+            quick.append(
+                f"阻断项 {len(review['blocking_finding_ids'])} 个待人工决定")
+        else:
+            quick.append("审校尚未完成")
     delivery["issues"] = quick
     return result
 

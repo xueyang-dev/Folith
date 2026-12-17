@@ -177,6 +177,33 @@ def _progress_view(done: Optional[int], total: Optional[int]) -> Dict[str, Any]:
     return {"done": int(done), "total": int(total), "percent": percent}
 
 
+def _runtime_progress(runtime, summary) -> Dict[str, Any]:
+    """Overall progress when the engine tracks it, else the current stage's units (#1016)."""
+    count = int(getattr(summary, "segment_count", 0) or 0)
+    if runtime.status == "completed" and count:
+        return _progress_view(count, count)
+    if runtime.progress_done is not None and runtime.progress_total is not None:
+        return _progress_view(runtime.progress_done, runtime.progress_total)
+    stage = (runtime.payload or {}).get("stage_progress")
+    total = stage.get("total") if isinstance(stage, Mapping) else None
+    if isinstance(total, int) and total > 0:
+        return _progress_view(int(stage.get("completed") or 0), total)
+    return _progress_view(None, None)
+
+
+def _last_model_error(runtime) -> Optional[str]:
+    """The provider diagnostic of the latest failed model request, cleared by the next success."""
+    raw = (runtime.payload or {}).get("runtime")
+    text = str(raw.get("last_model_error") or "").strip() if isinstance(raw, Mapping) else ""
+    return text or None
+
+
+def _active_connection(runtime) -> Optional[str]:
+    """The connection the job last ran on (its own pipeline_config), not today's default."""
+    view = (runtime.payload or {}).get("active_connection")
+    return str(view.get("label") or "") or None if isinstance(view, Mapping) else None
+
+
 def _url_credential_values(value: Any) -> set[str]:
     """Extract userinfo passwords and credential query values from one URL."""
     text = str(value or "").strip()
@@ -476,6 +503,26 @@ def _degraded_runtime_payload() -> Dict[str, Any]:
     }
 
 
+def _degraded_delivery(summary: Any) -> Dict[str, Any]:
+    label = str(summary.status_label or "")
+    if label == "可以冻结交付":
+        label = "暂不满足交付条件"
+    return {
+        "status_label": label,
+        "delivery_status": "draft",
+        "blocking_count": 0,
+        "can_deliver": False,
+        "validation_status": "",
+        "review_required": False,
+        "review_gate_required": False,
+        "review_gate_ready": False,
+        "issues": [],
+        "reason_codes": ["state_unavailable"],
+        "snapshot": {"latest_version": None, "current": False,
+                     "diverged": False, "integrity": False},
+    }
+
+
 def _secrets_for(state: Mapping[str, Any], profile: Mapping[str, Any]) -> set[str]:
     return _collect_secret_values(profile, _raw_provider_config(), state or {})
 
@@ -517,16 +564,19 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "error": summary.error,
+            "last_model_error": None,
             "usage": _usage_payload({}),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "summary": _summary_payload(summary),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
     delivery = _delivery_facts(job_id, state)
-    progress = _progress_view(runtime.progress_done, runtime.progress_total)
+    progress = _runtime_progress(runtime, summary)
     payload = {
         "job_id": job_id,
         "status": runtime.status,
@@ -536,11 +586,14 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
+        "reason_codes": list(delivery["delivery"].get("reason_codes") or []),
         "next_action": _next_action(job_id, runtime.status, delivery["delivery"],
                                     state=state),
         "error": runtime.error or summary.error,
+        "last_model_error": _last_model_error(runtime),
         "usage": _usage_payload(state.get("llm_usage")),
         "runtime": _runtime_payload(runtime),
+        "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
     }
     return _scrub(payload, _secrets_for(state, _provider_profile()))
@@ -564,42 +617,33 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "active": bool(summary.active),
             "blocking_count": 0,
             "can_deliver": False,
+            "reason_codes": ["state_unavailable"],
             "next_action": f"gui:{job_id}/workbench",
             "summary": _summary_payload(summary),
             "runtime": _degraded_runtime_payload(),
+            "delivery": _degraded_delivery(summary),
             "blockers": [],
-            "delivery": {
-                "status_label": summary.status_label,
-                "delivery_status": "draft",
-                "blocking_count": 0,
-                "can_deliver": False,
-                "validation_status": "",
-                "review_required": False,
-                "review_gate_required": False,
-                "review_gate_ready": False,
-                "issues": [],
-                "snapshot": {"latest_version": None, "current": False,
-                             "diverged": False, "integrity": False},
-            },
             "available_actions": list(summary.available_actions),
             "effective_settings": _effective_settings({}),
             "usage": _usage_payload({}),
             "error": summary.error,
+            "last_model_error": None,
+            "active_connection": None,
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
     delivery = _delivery_facts(job_id, state)
     delivery_payload = dict(delivery["delivery"])
-    delivery_payload["status_label"] = summary.status_label
     payload = {
         "job_id": job_id,
         "status": runtime.status,
         "status_label": runtime.status_label or summary.status_label,
         "stage": runtime.stage or summary.stage,
-        "progress": _progress_view(runtime.progress_done, runtime.progress_total),
+        "progress": _runtime_progress(runtime, summary),
         "active": bool(runtime.active),
         "blocking_count": delivery["blocking_count"],
         "can_deliver": delivery["can_deliver"],
+        "reason_codes": list(delivery_payload.get("reason_codes") or []),
         "next_action": _next_action(job_id, runtime.status, delivery_payload,
                                     state=state),
         "summary": _summary_payload(summary),
@@ -610,6 +654,8 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "effective_settings": _effective_settings(state),
         "usage": _usage_payload(state.get("llm_usage")),
         "error": runtime.error or summary.error,
+        "last_model_error": _last_model_error(runtime),
+        "active_connection": _active_connection(runtime),
     }
     return _scrub(payload, _secrets_for(state, _provider_profile()))
 
