@@ -6372,6 +6372,8 @@ def delivery_output_choices() -> dict:
 
 def setup_choices() -> dict:
     """译前准备面板需要的目录（预设 / 交付项 / OCR / 项目 / 目标语言）。"""
+    from folith.application import mode_bench
+
     return {
         "strategy_presets": [
             {"key": key,
@@ -6400,6 +6402,7 @@ def setup_choices() -> dict:
         "source_languages": [value for value, _english, _code in
                              _source_languages.SOURCE_LANGUAGES],
         "projects": project_options(),
+        "mode_bench": mode_bench.bench_report(),
     }
 
 
