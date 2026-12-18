@@ -430,13 +430,17 @@ def test_copy_evidence_writes_the_full_report_into_the_artifact_dir(
     assert json.loads(target.read_text(encoding="utf-8"))["g3"]["ok"] is False
 
 
-def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
-    """#899: S5 must close the same panel it opened and collect >= 20 samples."""
+def _s5_stub_driver(*, clock, seconds=45.0):
+    """Minimal S5 window/workbench that records panel open/close pairs.
+
+    The stub implements the real ``isVisible``/``followup_drawer_open`` checks
+    so the driver's panel validation runs, not just an unverified no-op.
+    """
     from types import SimpleNamespace
 
     mod = _module()
-    now = [0.0]
     panel_events: list[tuple[str, bool]] = []
+    drawer_open = {"value": False}
 
     class _Bar:
         def __init__(self):
@@ -451,16 +455,28 @@ def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
         def setValue(self, v):
             self._v = v
 
+    class _Popover:
+        def __init__(self, kind: str):
+            self.kind = kind
+
+        def close(self):
+            if self.kind == "activity_popover":
+                panel_events.append((self.kind, False))
+
+        def isVisible(self):
+            return self.kind == "activity_popover" or drawer_open["value"]
+
     class _Workbench:
+        _projections_loading = False
+
         def __init__(self):
             self._bar = _Bar()
             self.segment_list = SimpleNamespace(
                 verticalScrollBar=lambda: self._bar,
                 model=lambda: SimpleNamespace(rowCount=lambda: 10),
             )
-            self.activity_popover = SimpleNamespace(
-                close=lambda: panel_events.append(("activity_popover", False))
-            )
+            self.activity_popover = _Popover("activity_popover")
+            self.followup_popover = _Popover("followup_drawer")
 
         def visible_segment_count(self):
             return 10
@@ -481,32 +497,43 @@ def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
             panel_events.append(("activity_popover", True))
 
         def set_followup_drawer_open(self, open_):
+            drawer_open["value"] = bool(open_)
             panel_events.append(("followup_drawer", bool(open_)))
 
-    wb = _Workbench()
+        def followup_drawer_open(self):
+            return drawer_open["value"]
+
     window = SimpleNamespace(
-        workbench=wb,
+        workbench=_Workbench(),
         submit_edit=lambda _i: None,
         open_job=lambda _jid: None,
         _opening_job_id="",
         _current_job_id="job-1",
+        _open_request=None,
     )
-    app = SimpleNamespace(quit=lambda: None)
     operations = mod.OperationRecorder()
     result = {"steps": [], "failures": []}
     driver = mod._InteractionDriver(
         preset_job="job-1",
-        app=app,
+        app=SimpleNamespace(quit=lambda: None),
         window=window,
         adapter=SimpleNamespace(),
         jank=None,
         fixture=Path("dummy.epub"),
-        seconds=45.0,
+        seconds=seconds,
         settle_timeout=30.0,
         result=result,
         operations=operations,
-        clock=lambda: now[0],
+        clock=clock,
     )
+    return mod, driver, result, operations, panel_events
+
+
+def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
+    """#899: S5 must close the same panel it opened and collect >= 20 samples."""
+    now = [0.0]
+    mod, driver, result, operations, panel_events = _s5_stub_driver(
+        clock=lambda: now[0])
     driver.begin()
     driver.tick()  # _tick_open -> interact
     step = 0.25
@@ -527,6 +554,39 @@ def test_s5_driver_pairs_panel_open_close_and_samples_above_p95_max_floor():
     assert g3["ok"] is True
     for name in G3_OPERATIONS:
         assert g3["operations"][name]["count"] >= 20, (name, g3["operations"][name])
+
+
+def test_s5_sampling_survives_a_slow_event_loop():
+    """#899: half-second CI scheduler stalls must not starve open_panel samples.
+
+    With the short round's 45 s window and a tick delayed to 0.6 s, the old
+    1.0 s panel cadence rounded to one toggle every 1.2 s: only 19 open_panel
+    samples, below the 20-sample floor -> ``fail:insufficient_samples`` even
+    though every operation returned in milliseconds.  Densified cadences keep
+    a comfortable margin and p95 tolerance without changing budgets.
+    """
+    now = [0.0]
+    mod, driver, result, operations, panel_events = _s5_stub_driver(
+        clock=lambda: now[0])
+    driver.begin()
+    driver.tick()
+    while not driver.finished and now[0] < 60.0:
+        now[0] += 0.6
+        driver.tick()
+
+    assert result["failures"] == []
+    g3 = mod.g3_report(operations, segments=80, failures=result["failures"])
+    assert g3["ok"] is True, (g3["verdict"], g3["operations"])
+    assert g3["insufficient_samples"] == []
+    for name in G3_OPERATIONS:
+        assert g3["operations"][name]["count"] >= 20, (
+            name, g3["operations"][name])
+    assert len(panel_events) >= 40
+    for idx in range(0, len(panel_events) - 1, 2):
+        open_kind, is_open = panel_events[idx]
+        close_kind, is_close = panel_events[idx + 1]
+        assert is_open is True and is_close is False
+        assert open_kind == close_kind
 
 
 def test_s5_waits_for_projections_before_interacting_and_refuses_fake_open():

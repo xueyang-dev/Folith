@@ -108,8 +108,20 @@ def build_parser() -> argparse.ArgumentParser:
             source_group = child.add_mutually_exclusive_group(required=True)
             source_group.add_argument("--working", action="store_true", help="导出当前工作稿（未冻结）")
             source_group.add_argument("--snapshot", type=int, default=None, help="导出一个已冻结快照版本")
+            child.add_argument("--format", action="append", default=None,
+                               help="按格式导出（可重复或逗号分隔）：docx / bilingual-docx / "
+                                    "pdf / original-pdf / original-docx / epub / "
+                                    "bilingual-epub / terms-xlsx / evidence / tbx / tmx / "
+                                    "jsonl / annotated-docx / review-report / report / "
+                                    "cases / academic-workspace")
             child.add_argument("--output", required=True, help="输出目录")
             child.add_argument("--dry-run", action="store_true", help="只列计划文件，不写入")
+        elif name == "snapshots":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("version", metavar="VERSION", nargs="?", type=int,
+                               default=None, help="可选：只查看该版本的详情")
+            child.add_argument("--version", dest="version_option", type=int,
+                               default=None, help="只查看该版本的详情")
         elif name == "wait":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--until", choices=("done", "human", "any"), default="any",
@@ -821,6 +833,8 @@ def _render_export(result: Dict[str, Any]) -> str:
     lines = [f"任务：{result.get('job_id')}",
              f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
              f"输出目录：{result.get('output_dir')}"]
+    if result.get("formats"):
+        lines.append("格式：" + ", ".join(str(item) for item in result["formats"]))
     scope_line = _render_scope_line(result)
     if scope_line:
         lines.append(scope_line)
@@ -829,6 +843,41 @@ def _render_export(result: Dict[str, Any]) -> str:
             lines.append(f"  {item.get('name')}  （预演，未生成）")
         else:
             lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+    return "\n".join(lines)
+
+
+def _render_snapshots(result: Dict[str, Any]) -> str:
+    entry = result.get("snapshot")
+    if isinstance(entry, dict):
+        lines = [
+            f"任务：{result.get('job_id')}",
+            f"冻结版本：v{entry.get('snapshot_version')}（创建于 {entry.get('created_at') or '-'}）",
+            f"完整性：{'完整' if entry.get('integrity') else '不完整'}"
+            f"；与当前稿：{'一致' if entry.get('matches_current') else '已偏离'}"
+            f"；交付状态：{entry.get('delivery_status') or '-'}",
+        ]
+        for item in entry.get("files") or []:
+            lines.append(
+                f"  {item.get('name')}  {item.get('size')} bytes  "
+                f"{'完整' if item.get('intact') else '缺失或校验失败'}")
+        return "\n".join(lines)
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"冻结版本数：{result.get('count', 0)}"
+        + (f"（最新 v{result.get('latest_version')}）"
+           if result.get("latest_version") is not None else ""),
+    ]
+    for row in result.get("snapshots") or []:
+        files = row.get("files") or []
+        lines.append(
+            f"- v{row.get('snapshot_version')}  {row.get('created_at') or '-'}  "
+            f"文件 {len(files)} 个  {'完整' if row.get('integrity') else '不完整'}  "
+            f"{'当前稿已偏离' if row.get('diverged') else '与当前稿一致'}"
+            + ("  [最新]" if row.get("latest") else ""))
+        for item in files:
+            lines.append(
+                f"    {item.get('name')}  {item.get('size')} bytes  "
+                f"{'完整' if item.get('intact') else '缺失或校验失败'}")
     return "\n".join(lines)
 
 
@@ -925,6 +974,8 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_status(result))
     elif command == "export":
         _write_text(_render_export(result))
+    elif command == "snapshots":
+        _write_text(_render_snapshots(result))
     elif command == "bench":
         _write_text(_render_bench(result))
     elif command == "doctor":
@@ -1066,7 +1117,12 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
-    from folith.application import cli_projects, cli_propose, cli_review  # noqa: PLC0415
+    from folith.application import (  # noqa: PLC0415
+        cli_projects,
+        cli_propose,
+        cli_review,
+        cli_snapshots,
+    )
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -1203,7 +1259,24 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                                  working=bool(getattr(ns, "working", False)),
                                  snapshot=getattr(ns, "snapshot", None),
                                  output_dir=str(getattr(ns, "output", "") or ""),
-                                 dry_run=bool(getattr(ns, "dry_run", False))),
+                                 dry_run=bool(getattr(ns, "dry_run", False)),
+                                 formats=getattr(ns, "format", None)),
+                }
+            elif command == "snapshots":
+                positional = getattr(ns, "version", None)
+                option = getattr(ns, "version_option", None)
+                if positional is not None and option is not None and positional != option:
+                    raise CliCommandError(
+                        "invalid_arguments",
+                        "VERSION 与 --version 指定了不同版本。",
+                        hint="只传其中一个：folith snapshots <job> [VERSION] --json",
+                        next_command=f"folith snapshots {ns.job} --json")
+                version = positional if positional is not None else option
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "snapshots",
+                    "data_dir": data_dir_text,
+                    **cli_snapshots.snapshots_view(ns.job, data_dir, version=version),
                 }
             elif command == "wait":
                 result = {
