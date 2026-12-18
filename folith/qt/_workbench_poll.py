@@ -5,6 +5,7 @@ Behaviour is unchanged: these are the same methods, on a mixin base of
 """
 from __future__ import annotations
 
+import copy
 import time
 
 
@@ -241,7 +242,7 @@ class _WorkbenchPollMixin:
         """Compute whole-document review/delivery off-thread for one saved edit."""
         self._save_projection_token += 1
         self._save_projection_pending = (
-            self._save_projection_token, job_id, state)
+            self._save_projection_token, job_id, dict(state))
         self._kick_save_projection()
 
     def _kick_save_projection(self) -> None:
@@ -268,17 +269,21 @@ class _WorkbenchPollMixin:
         count_occurrences = self.workbench.terms_open()
 
         def read():
+            # Work on a private snapshot: the GUI's _cached_state starts as the
+            # same dict object, and whole-document projections must never race
+            # with a later edit or mutation of the cached state.
+            snapshot = copy.deepcopy(state)
             models = adapter.workbench_models(
-                job_id, state, count_occurrences=count_occurrences)
+                job_id, snapshot, count_occurrences=count_occurrences)
             models["delivery"] = adapter.delivery_preview(
-                job_id, self.config, state=state)
+                job_id, self.config, state=snapshot)
             delta_payload = None
             if adapter.delta_enabled():
                 try:
-                    delta_payload = self._prepare_delta_open(job_id, state)
+                    delta_payload = self._prepare_delta_open(job_id, snapshot)
                 except Exception:  # noqa: BLE001 - delta is an optimization only
                     delta_payload = None
-            return (state, models, adapter.state_signature(job_id), delta_payload)
+            return (snapshot, models, adapter.state_signature(job_id), delta_payload)
 
         def done(payload) -> None:
             self._save_projection_in_flight = False

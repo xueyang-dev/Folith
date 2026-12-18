@@ -48,3 +48,17 @@ python eval/metrics/review_evidence.py --no-write # print only
 ```
 
 Never add real user corpora, API keys, or raw model payloads here.
+
+## Review routing measurement (#475)
+
+`eval/metrics/review_routing.py` measures the shipped three-queue routing
+(`must_review` / `spot_check` / `low_risk`) on this same 18-segment annotated
+sample: queue-level HIR proxy, miss rate on annotated serious errors, and a
+threshold/spot-rate calibration sweep. It writes
+`docs/evidence/review-routing-calibration-fixture-v1.{json,md}`.
+
+The output is **fixture-only**: the sample is synthetic and agent-authored,
+has no human MQM major-or-worse labels, and the repository has no full labeled
+Bench or executable 0.8.x HIR baseline. The report therefore sets
+`acceptance_claimed=false` and records the #475 acceptance gap; it is not a
+claim that zero MQM misses or a 30% HIR reduction were achieved.

@@ -157,6 +157,11 @@ def shared_text_reader(path, encoding: str = "utf-8"):
     return _shared_reader(path, "r", encoding)
 
 
+def shared_binary_reader(path):
+    """Binary counterpart to :func:`shared_text_reader` for append-only logs."""
+    return _shared_reader(path, "rb")
+
+
 # ``ReplaceFileW`` is not atomic for a reader that opens the destination while
 # the swap is in progress: the open fails with a sharing violation, or with
 # "file not found" for a moment.  Treating that as "no state" made a running

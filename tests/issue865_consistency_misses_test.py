@@ -165,3 +165,91 @@ def test_parenthetical_not_after_chinese_still_counts_source_form():
     findings = consistency.findings(registry.to_list(), pairs)
 
     assert [finding["source"] for finding in findings] == ["Amy"]
+
+
+def test_known_proper_name_kept_source_when_translation_exists_elsewhere_is_actionable():
+    registry = EntityRegistry()
+    registry.observe("Amy", "艾米", segment_id=None, entity_type="person")
+    pairs = [
+        {"source": "Amy came home.", "target": "Amy came home."},
+        {"source": "Amy left.", "target": "Amy left."},
+    ]
+
+    findings = consistency.findings(registry.to_list(), pairs)
+
+    assert [(f["source"], f["severity"]) for f in findings] == [
+        ("Amy", "actionable")]
+    finding = findings[0]
+    assert finding["type"] == "entity_conflict"
+    assert finding["segment_indexes"] == [0, 1]
+    assert all(any(value.casefold() == "amy" for value in row["variants"])
+               for row in finding["occurrences"])
+
+
+def test_human_accepted_lowercase_concept_with_one_divergent_variant_is_actionable():
+    registry = EntityRegistry()
+    registry.observe("whiteness", "白性", segment_id=0)
+    registry.observe("whiteness", "白色性", segment_id=1)
+    registry.accept("whiteness", "白性")
+    pairs = [
+        {"source": "Whiteness filled the room.", "target": "白色性充满了房间。"},
+    ]
+
+    findings = consistency.findings(registry.to_list(), pairs)
+
+    assert [(f["source"], f["severity"]) for f in findings] == [
+        ("whiteness", "actionable")]
+    assert findings[0]["observed_targets"] == ["白色性"]
+
+
+def test_human_accepted_concept_accepting_all_variants_is_not_reported():
+    registry = EntityRegistry()
+    registry.observe("whiteness", "白性", segment_id=0)
+    registry.observe("whiteness", "白色性", segment_id=1)
+    record = registry.accept("whiteness", "白性")
+    record["accepted_variants"] = ["白性", "白色性"]
+    pairs = [
+        {"source": "Whiteness filled the room.", "target": "白色性充满了房间。"},
+        {"source": "Whiteness returned.", "target": "白性再次出现。"},
+    ]
+
+    assert consistency.findings(registry.to_list(), pairs) == []
+
+
+def test_ordinary_lowercase_noun_kept_source_is_still_not_reported():
+    registry = EntityRegistry()
+    registry.observe("the bear", "熊", segment_id=0)
+    pairs = [
+        {"source": "The bear slept.", "target": "the bear slept."},
+    ]
+
+    assert consistency.findings(registry.to_list(), pairs) == []
+
+
+def test_preserve_behavior_keeps_source_without_conflict():
+    registry = EntityRegistry()
+    registry.observe("Amy", "艾米", segment_id=None, entity_type="person",
+                     behavior="preserve")
+    pairs = [{"source": "Amy came home.", "target": "Amy came home."}]
+
+    assert consistency.findings(registry.to_list(), pairs) == []
+
+
+def test_proper_name_kept_source_without_any_known_translation_is_not_reported():
+    registry = EntityRegistry()
+    registry.observe("Amy", "Amy", segment_id=None, entity_type="person")
+    pairs = [{"source": "Amy came home.", "target": "Amy came home."}]
+
+    assert consistency.findings(registry.to_list(), pairs) == []
+
+
+def test_human_accepted_lowercase_concept_keeping_source_is_actionable():
+    registry = EntityRegistry()
+    registry.accept("whiteness", "白性")
+    pairs = [{"source": "Whiteness filled the room.",
+              "target": "Whiteness filled the room."}]
+
+    findings = consistency.findings(registry.to_list(), pairs)
+
+    assert [(f["source"], f["severity"]) for f in findings] == [
+        ("whiteness", "actionable")]

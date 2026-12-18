@@ -218,6 +218,37 @@ def test_background_review_and_delivery_match_full_recompute_with_findings(clien
     assert workbench.deliver_button.isEnabled() is bool(full_delivery["can_deliver"])
 
 
+def test_background_projection_reads_a_private_state_copy(client, monkeypatch):  # noqa: F811
+    adapter, app = client["adapter"], client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。"])
+    workbench = _open(client, job_id)
+    window = client["window"]
+    gui = threading.get_ident()
+    entered, release = threading.Event(), threading.Event()
+    real_models = adapter.workbench_models
+    captured = {}
+
+    def spy_models(job, state, **kwargs):
+        if threading.get_ident() != gui and job == job_id and not captured:
+            captured["state"] = state
+            captured["cached"] = window._cached_state
+            entered.set()
+            assert release.wait(15)
+        return real_models(job, state, **kwargs)
+
+    monkeypatch.setattr(adapter, "workbench_models", spy_models)
+    workbench.select_segment(0)
+    workbench.set_editor_text_for_test("甲的新译文。")
+    window.submit_edit(0)
+    window.flush_edits_now()
+    assert _pump(app, 20, entered.is_set)
+    assert captured["state"] is not captured["cached"]
+    assert captured["state"] is not window._cached_state
+    assert captured["state"]["pairs"][0] is not captured["cached"]["pairs"][0]
+    release.set()
+    _settle_save(window, app)
+
+
 def test_switching_job_drops_an_old_saved_projection(client, monkeypatch):  # noqa: F811
     adapter, app = client["adapter"], client["app"]
     job_a = _seed_job(client, ["A 一。", "A 二。"])

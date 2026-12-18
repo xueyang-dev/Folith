@@ -3332,7 +3332,8 @@ class ModeCard(OptionCard):
 
     def __init__(self, key: str, title: str, description: str = "", icon_name: str = "",
                  parent: QWidget | None = None, *,
-                 steps: tuple[tuple[str, str, bool], ...] = ()) -> None:
+                 steps: tuple[tuple[str, str, bool], ...] = (),
+                 bench_note: str = "") -> None:
         super().__init__(key, title, "", icon_name, parent)
         #: 工作流步骤（键是**已翻译**的步骤名）：悬停提示与面板的一句话说明都读它，
         #: 卡片上不画小图标——模式的差别用细节行说，不用图标表。
@@ -3349,10 +3350,13 @@ class ModeCard(OptionCard):
         self._description.setObjectName("presetDesc")
         self._description.hide()
         self._estimate_text = ""
+        self._bench_note = str(bench_note or "")
         included = [label for label, on in self.steps.items() if on]
         tip = [title]
         if description:
             tip.append(description)
+        if self._bench_note:
+            tip.append(self._bench_note)
         if included:
             tip.append(" · ".join(included))
         self._base_tooltip = "\n".join(tip)
@@ -3374,6 +3378,10 @@ class ModeCard(OptionCard):
     def estimate(self) -> str:
         """完整的预估文字（窄处可能被省略显示，悬停提示里有全文）。"""
         return self._estimate_text
+
+    def bench_note(self) -> str:
+        """This mode's cited offline Bench cost note (empty when unavailable)."""
+        return self._bench_note
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         """按**当前宽度**算高度。
@@ -3425,7 +3433,8 @@ class ModeCards(QWidget):
                 continue
             button = ModeCard(
                 key, str(item.get("label") or key), str(item.get("description") or ""),
-                str(item.get("icon") or ""), steps=tuple(item.get("steps") or ()))
+                str(item.get("icon") or ""), steps=tuple(item.get("steps") or ()),
+                bench_note=str(item.get("bench_note") or ""))
             button.clicked.connect(lambda _checked=False, k=key: self._pick(k))
             self._group.addButton(button)
             self._row.addWidget(button, 1)
