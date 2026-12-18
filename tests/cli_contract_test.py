@@ -327,6 +327,7 @@ raise SystemExit(code)
         ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["snapshots", "job-001", "--json", "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -349,7 +350,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
-                     "run", "resume", "export", "bench", "connections",
+                     "run", "resume", "export", "snapshots", "bench", "connections",
                      "wait", "doctor", "segments", "findings", "names",
                      "validate", "propose", "candidates",
                      "pause", "cancel", "retry", "watch", "logs"]
@@ -404,6 +405,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "export": _run_cli(["export", "job-001", "--working", "--dry-run", "--json",
                             "--output", str(dry_output), "--data-dir", str(data_dir)],
                            data_dir=data_dir),
+        "snapshots": _run_cli(["snapshots", "job-001", "--json",
+                               "--data-dir", str(data_dir)], data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}
@@ -904,10 +907,12 @@ def test_read_only_commands_leave_data_dir_files_and_hashes_unchanged(tmp_path):
         ["findings", "job-001", "--jsonl", "--data-dir", str(data_dir)],
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["snapshots", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["snapshots", "job-001", "--version", "99", "--json", "--data-dir", str(data_dir)],
     ]
     for args in commands:
         result = _run_cli(args, data_dir=data_dir)
-        assert result.returncode in (0, 2), (args, result.stdout, result.stderr)
+        assert result.returncode in (0, 2, 5), (args, result.stdout, result.stderr)
     assert _tree_snapshot(data_dir) == before
 
 
@@ -939,6 +944,7 @@ def test_human_and_error_output_are_key_free(tmp_path):
         ["findings", "job-001", "--data-dir", str(data_dir)],
         ["names", "job-001", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--data-dir", str(data_dir)],
+        ["snapshots", "job-001", "--data-dir", str(data_dir)],
         ["status", "missing", "--data-dir", str(data_dir)],
     ):
         result = _run_cli(args, data_dir=data_dir)
