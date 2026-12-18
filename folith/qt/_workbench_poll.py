@@ -231,6 +231,110 @@ class _WorkbenchPollMixin:
         return (job_id, signature, runtime_signature, _window_module().adapter.drafts_signature(job_id),
                 _window_module().adapter.activity_signature(job_id), self.workbench.terms_open())
 
+    # ================= saved-edit background projections =================
+    def _cancel_save_projection(self) -> None:
+        """Invalidate any in-flight/newer saved-edit projection."""
+        self._save_projection_token += 1
+        self._save_projection_pending = None
+
+    def _request_save_projection(self, job_id: str, state: dict) -> None:
+        """Compute whole-document review/delivery off-thread for one saved edit."""
+        self._save_projection_token += 1
+        self._save_projection_pending = (
+            self._save_projection_token, job_id, dict(state))
+        self._kick_save_projection()
+
+    def _kick_save_projection(self) -> None:
+        if self._save_projection_in_flight or not self._save_projection_pending:
+            return
+        if self._state_load_in_flight:
+            if not getattr(self, "_save_projection_kick_pending", False):
+                self._save_projection_kick_pending = True
+
+                def retry() -> None:
+                    self._save_projection_kick_pending = False
+                    self._kick_save_projection()
+
+                self._later(20, retry)
+            return
+        token, job_id, state = self._save_projection_pending
+        self._save_projection_pending = None
+        if (job_id != self._current_job_id or self._open_request is not None
+                or self._closing_accepted):
+            return
+        adapter = _window_module().adapter
+        self._save_projection_in_flight = True
+        self._state_load_in_flight = True
+        count_occurrences = self.workbench.terms_open()
+
+        def read():
+            # Shallow copy only (taken at enqueue): a deepcopy would hold the
+            # GIL; the GUI thread must not mutate _cached_state's nested
+            # objects in place.
+            snapshot = state
+            models = adapter.workbench_models(
+                job_id, snapshot, count_occurrences=count_occurrences)
+            models["delivery"] = adapter.delivery_preview(
+                job_id, self.config, state=snapshot)
+            delta_payload = None
+            if adapter.delta_enabled():
+                try:
+                    delta_payload = self._prepare_delta_open(job_id, snapshot)
+                except Exception:  # noqa: BLE001 - delta is an optimization only
+                    delta_payload = None
+            return (snapshot, models, adapter.state_signature(job_id), delta_payload)
+
+        def done(payload) -> None:
+            self._save_projection_in_flight = False
+            self._state_load_in_flight = False
+            if (token != self._save_projection_token
+                    or job_id != self._current_job_id
+                    or self._open_request is not None
+                    or self._closing_accepted
+                    or payload is None):
+                self._kick_save_projection()
+                self._flush_pending_poll()
+                return
+            resolved, models, signature, delta_payload = payload
+            if signature != self._cached_signature:
+                # The disk moved while the worker was computing; never paint
+                # a newer save over an older snapshot.
+                self._kick_save_projection()
+                self._flush_pending_poll()
+                return
+            self._cached_state = resolved
+            self._cached_signature = signature
+            self._cached_models = (resolved, models)
+            self._cached_models_key = self._workbench_models_key(job_id, signature)
+            self._delivery_cache.prime(job_id, models["delivery"])
+            runtime_view = (models.get("runtime")
+                            or adapter.runtime_view(job_id, resolved))
+            snapshots = models.get("snapshots") or []
+            self._last_runtime_status = str(runtime_view.get("status") or "")
+            if delta_payload is not None:
+                self._install_delta_open(job_id, delta_payload)
+            self.workbench.apply_projection(
+                job_id, resolved, runtime_view, snapshots,
+                models=models, refresh_delivery=True)
+            self._sync_menu_state()
+            self._sync_minimum_size()
+            self._delta_projection_at = time.monotonic()
+            self._kick_save_projection()
+            self._flush_pending_poll()
+
+        def failed(message: str, _detail: str) -> None:
+            self._save_projection_in_flight = False
+            self._state_load_in_flight = False
+            try:
+                self._log(f"save projections failed: {message}")
+            except Exception:  # noqa: BLE001 - diagnostics must not break the UI
+                pass
+            self._kick_save_projection()
+            self._flush_pending_poll()
+
+        self.runner.submit(read, on_done=done, on_error=failed,
+                           label="save-projections")
+
     # ================= workbench polling: incremental vs whole-state =================
     def _poll_workbench(self) -> None:
         """Timer path: apply only the batches committed since the last poll.
@@ -509,6 +613,7 @@ class _WorkbenchPollMixin:
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
         refresh_delivery = terminal_change
+        save_token = self._save_projection_token
 
         def read():
             state = _window_module().adapter.load_workbench_state(job_id)
@@ -525,8 +630,13 @@ class _WorkbenchPollMixin:
         def done(payload) -> None:
             self._delta_projection_in_flight = False
             self._state_load_in_flight = False
+            if save_token != self._save_projection_token:
+                self._kick_save_projection()
+                self._flush_pending_poll()
+                return
             if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted or payload is None):
+                self._kick_save_projection()
                 return
             state, models, signature = payload
             self._cached_state = state
@@ -550,11 +660,13 @@ class _WorkbenchPollMixin:
             self._sync_menu_state()
             self._delta_projection_at = time.monotonic()
             self._repoll_if_changed(job_id, signature)
+            self._kick_save_projection()
             self._flush_pending_poll()
 
         def failed(_message: str, _detail: str) -> None:
             self._delta_projection_in_flight = False
             self._state_load_in_flight = False
+            self._kick_save_projection()
             # A poll that arrived while this projection was in flight must still
             # run: the other two read paths (poll-state, poll-delta) re-issue it
             # here as well.  Without it a failed projection swallowed that tick
@@ -667,4 +779,3 @@ class _WorkbenchPollMixin:
         self._drop_delta_state()
         self._force_full_poll = True
         self._poll_workbench()
-

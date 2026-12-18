@@ -4107,6 +4107,9 @@ class WorkbenchView(QWidget):
         self._last_runtime = runtime or {}
         self._snapshots = snapshots or []
         self._models = dict(models or {})
+        if "blocking_items" in self._models and isinstance(self._models["blocking_items"], list):
+            self._blocking_items_cached = list(self._models["blocking_items"])
+            self._blocking_cached = len(self._blocking_items_cached)
         # True when the derived projections come from the worker thread: the
         # view then never computes an expensive projection itself.
         self._delivery_owned_by_background = models is not None
@@ -4203,6 +4206,7 @@ class WorkbenchView(QWidget):
         if counters or positions or (set(domains or ()) & {"review", "followup", "delivery", "rows"}):
             self._blocking_cached = None
             self._blocking_items_cached = None
+            self._models.pop("blocking_items", None)
         if positions:
             if self._filters_active():
                 # A user filter is on: keeping the visible subset correct is a
@@ -4287,6 +4291,9 @@ class WorkbenchView(QWidget):
         self._last_runtime = runtime or {}
         self._snapshots = snapshots or []
         self._models = dict(models or {})
+        if "blocking_items" in self._models and isinstance(self._models["blocking_items"], list):
+            self._blocking_items_cached = list(self._models["blocking_items"])
+            self._blocking_cached = len(self._blocking_items_cached)
         self._delivery_owned_by_background = models is not None
         opening = self._projections_loading
         self._projections_loading = False
@@ -7301,6 +7308,7 @@ class WorkbenchView(QWidget):
             self.segment_status.set_status(i18n.tr('草稿保存失败：{v0}', v0=exc), "error")
             return False
         self._dirty = False
+        self._autosave.stop()
         marker = i18n.tr(" · 已保存草稿")
         self.segment_status.setText(
             self.segment_status.text().split(marker)[0] + marker)
@@ -7335,6 +7343,79 @@ class WorkbenchView(QWidget):
             self._rows[position] = overlaid
             self._segment_model.update_rows(self._rows, [position])
             self._schedule_row_heights(positions=[position])
+
+    def apply_saved_edit(self, index: int, state: dict) -> None:
+        """Adopt one persisted edit in the grid without rebuilding the document.
+
+        The save worker returns the authoritative state; only this row and the
+        delivery gate's validity change immediately.  The whole-document review
+        and delivery projections are refreshed by the background projection
+        worker and applied through :meth:`apply_projection`.
+        """
+        pairs = state.get("pairs") or []
+        if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
+            return
+        pair = pairs[index]
+        row = self._rows_by_index.get(index)
+        if row is not None:
+            updated = dataclasses.replace(
+                row,
+                target=str(pair.get("target") or ""),
+                status=adapter._pair_status(pair),
+                reviewed=bool(pair.get("reviewed")),
+                human_edited=bool(pair.get("human_edited")),
+                has_draft=False,
+                draft_text="",
+                stale_draft=False,
+            )
+            if index in self._pending_saved:
+                updated = self._with_pending_save(updated)
+            position = self._pos_by_index.get(index)
+            if self._filters_active():
+                for offset, current in enumerate(self._all_rows):
+                    if current.index == index:
+                        self._all_rows[offset] = updated
+                        break
+                self._rows_by_index[index] = updated
+                self._rows_by_uid[updated.segment_uid] = updated
+                self._render_segments()
+            elif position is not None and self._apply_row_delta([updated], [position]):
+                self._segment_model.update_rows(self._rows, [position])
+                self._schedule_row_heights(positions=[position])
+                self._sync_drafts_banner()
+                self._sync_selection_count()
+                if self._current_index == index and not self.has_unsaved_editor_text():
+                    self._render_segment_detail()
+        self._mark_delivery_stale()
+
+    def _mark_delivery_stale(self) -> None:
+        """Invalidate the visible delivery verdict until the worker recomputes it."""
+        self._blocking_cached = None
+        self._blocking_items_cached = None
+        self._delivery_preview = {
+            "status_label": i18n.tr("正在检查…"),
+            "delivery_status": str(self._state.get("delivery_status") or "draft"),
+            "blocking_count": 0,
+            "can_deliver": False,
+            "can_accept_risk": False,
+            "validation_status": "",
+            "review_required": False,
+            "review_gate_required": False,
+            "review_gate_ready": False,
+            "issues": [],
+            "snapshot": {"latest_version": None, "current": False,
+                         "diverged": False, "integrity": False},
+        }
+        self._delivery_rendered = False
+        self._delivery_key = ()
+        self._delivery_state = None
+        self._delivery_preview_at = time.monotonic()
+        self._delivery_owned_by_background = True
+        self._stage_action = None
+        self.stage_action_button.setVisible(False)
+        self.deliver_button.setEnabled(False)
+        self.risk_button.setEnabled(False)
+        self.delivery_label.set_status(i18n.tr("正在检查…"), "idle", "")
 
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""

@@ -2822,6 +2822,7 @@ def workbench_models(job_id: str, state: dict, *,
             ("word_count", lambda: _word_count.document_count(rows)),
             ("runtime", lambda: runtime_view(job_id, state)),
             ("snapshots", lambda: delivery_snapshots(job_id)),
+            ("blocking_items", lambda: unresolved_blocking(job_id, state)),
             ("followup", lambda: followup_view(job_id, state)),
             ("review", lambda: review_queue(job_id, state)),
             ("terms", lambda: glossary_view(

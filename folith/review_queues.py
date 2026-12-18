@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 from math import ceil
 from random import Random
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from . import segment_risk
 
@@ -273,6 +273,12 @@ def classify(state: Mapping[str, Any],
     sample_pool: Dict[int, Mapping[str, Any]] = {}
     for index in sorted(expected):
         pair = pairs[index] if isinstance(pairs[index], Mapping) else {}
+        explicit = difficulty
+        if isinstance(difficulty, Mapping):
+            explicit = difficulty.get(index)
+        elif isinstance(difficulty, Sequence) and not isinstance(
+                difficulty, (str, bytes)):
+            explicit = difficulty[index] if index < len(difficulty) else None
         reasons: list[str] = []
         if index in failed:
             reasons.append("review_failed")
@@ -295,7 +301,7 @@ def classify(state: Mapping[str, Any],
                         own.append(finding)
             risk = segment_risk.assess_segment(
                 pair, index=index, findings=own, glossary=glossary,
-                glossary_index=term_index, difficulty=difficulty,
+                glossary_index=term_index, difficulty=explicit,
                 threshold=risk_threshold)
         low = not risk.flagged and not risk.skipped
         if not low and not reasons:
