@@ -27,6 +27,7 @@
     "serious_error": "annotated serious error in eval/review_evidence/samples.jsonl; synthetic, not human MQM major-or-worse labels",
     "miss_rate": "annotated serious errors on segments routed to low_risk / all annotated serious errors",
     "hir_proxy": "must_review + spot_check segments / total segments; a queue-level proxy because the offline fixture has no human click/decision log",
+    "spot_sampling": "every final low_risk segment is in the spot-sample pool (#1017); ceil(10% of pool), at least one, seeded by job id",
     "zero_miss_objective": "serious_missed == 0 (surrogate for zero misses of MQM major-or-worse errors; MQM labels are not available)"
   },
   "arms": {
@@ -58,8 +59,8 @@
       "spot_rate": 0.1,
       "counts": {
         "must_review": 9,
-        "spot_check": 0,
-        "low_risk": 9,
+        "spot_check": 1,
+        "low_risk": 8,
         "all": 18
       },
       "segments": 18,
@@ -71,11 +72,11 @@
         "mistranslation": 1,
         "omission": 2
       },
-      "human_review_segments": 9,
-      "human_review_rate": 0.5,
-      "human_reviews_per_1000_segments": 500.0,
+      "human_review_segments": 10,
+      "human_review_rate": 0.5556,
+      "human_reviews_per_1000_segments": 555.5556,
       "clean_segments": 6,
-      "clean_segments_human_reviewed": 0,
+      "clean_segments_human_reviewed": 1,
       "hir_proxy_definition": "one human review per must_review/spot_check segment; offline fixture has no real click/decision log, so this is a queue-level proxy, not the #290 human_actions HIR",
       "missed_details": [
         {
@@ -525,12 +526,10 @@
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 2,
-          "serious_miss_rate": 0.1667,
-          "zero_serious_misses": false,
-          "missed_by_category": {
-            "omission": 2
-          },
+          "serious_missed": 0,
+          "serious_miss_rate": 0.0,
+          "zero_serious_misses": true,
+          "missed_by_category": {},
           "human_review_segments": 14,
           "human_review_rate": 0.7778,
           "human_reviews_per_1000_segments": 777.7778
@@ -590,12 +589,10 @@
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 2,
-          "serious_miss_rate": 0.1667,
-          "zero_serious_misses": false,
-          "missed_by_category": {
-            "omission": 2
-          },
+          "serious_missed": 0,
+          "serious_miss_rate": 0.0,
+          "zero_serious_misses": true,
+          "missed_by_category": {},
           "human_review_segments": 14,
           "human_review_rate": 0.7778,
           "human_reviews_per_1000_segments": 777.7778
@@ -655,12 +652,10 @@
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 2,
-          "serious_miss_rate": 0.1667,
-          "zero_serious_misses": false,
-          "missed_by_category": {
-            "omission": 2
-          },
+          "serious_missed": 0,
+          "serious_miss_rate": 0.0,
+          "zero_serious_misses": true,
+          "missed_by_category": {},
           "human_review_segments": 14,
           "human_review_rate": 0.7778,
           "human_reviews_per_1000_segments": 777.7778
@@ -720,18 +715,16 @@
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 2,
-          "serious_miss_rate": 0.1667,
-          "zero_serious_misses": false,
-          "missed_by_category": {
-            "omission": 2
-          },
+          "serious_missed": 0,
+          "serious_miss_rate": 0.0,
+          "zero_serious_misses": true,
+          "missed_by_category": {},
           "human_review_segments": 14,
           "human_review_rate": 0.7778,
           "human_reviews_per_1000_segments": 777.7778
         }
       ],
-      "zero_miss_configs": 18,
+      "zero_miss_configs": 22,
       "best_zero_miss": {
         "threshold": 0.32,
         "spot_rate": 0.1,
@@ -776,8 +769,8 @@
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -789,17 +782,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.0,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -811,39 +804,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.0,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.1,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -855,17 +847,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.1,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -877,39 +869,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.1,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.2,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -921,17 +912,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.2,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -943,39 +934,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.2,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.25,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -987,17 +977,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.25,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1009,39 +999,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.25,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.28,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1053,17 +1042,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.28,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1075,39 +1064,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.28,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.32,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1119,17 +1107,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.32,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1141,39 +1129,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.32,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.33,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1185,17 +1172,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.33,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1207,39 +1194,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.33,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.36,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1251,17 +1237,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.36,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1273,39 +1259,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.36,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.48,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1317,17 +1302,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.48,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1339,39 +1324,38 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.48,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         },
         {
           "threshold": 0.5,
           "spot_rate": 0.1,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 1,
+            "low_risk": 8,
             "all": 18
           },
           "segments": 18,
@@ -1383,17 +1367,17 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 10,
+          "human_review_rate": 0.5556,
+          "human_reviews_per_1000_segments": 555.5556
         },
         {
           "threshold": 0.5,
           "spot_rate": 0.2,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 2,
+            "low_risk": 7,
             "all": 18
           },
           "segments": 18,
@@ -1405,31 +1389,30 @@
             "mistranslation": 1,
             "omission": 2
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 11,
+          "human_review_rate": 0.6111,
+          "human_reviews_per_1000_segments": 611.1111
         },
         {
           "threshold": 0.5,
           "spot_rate": 0.5,
           "counts": {
             "must_review": 9,
-            "spot_check": 0,
-            "low_risk": 9,
+            "spot_check": 5,
+            "low_risk": 4,
             "all": 18
           },
           "segments": 18,
           "serious_total": 12,
-          "serious_missed": 3,
-          "serious_miss_rate": 0.25,
+          "serious_missed": 1,
+          "serious_miss_rate": 0.0833,
           "zero_serious_misses": false,
           "missed_by_category": {
-            "mistranslation": 1,
-            "omission": 2
+            "omission": 1
           },
-          "human_review_segments": 9,
-          "human_review_rate": 0.5,
-          "human_reviews_per_1000_segments": 500.0
+          "human_review_segments": 14,
+          "human_review_rate": 0.7778,
+          "human_reviews_per_1000_segments": 777.7778
         }
       ],
       "zero_miss_configs": 0,
@@ -1450,7 +1433,7 @@
       "serious_missed": 3,
       "serious_total": 12,
       "serious_miss_rate": 0.25,
-      "hir_proxy_rate": 0.5
+      "hir_proxy_rate": 0.5556
     },
     "current_always": {
       "serious_missed": 0,

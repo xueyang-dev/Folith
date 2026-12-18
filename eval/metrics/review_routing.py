@@ -199,6 +199,9 @@ def build_report(*,
                 "must_review + spot_check segments / total segments; a "
                 "queue-level proxy because the offline fixture has no human "
                 "click/decision log"),
+            "spot_sampling": (
+                "every final low_risk segment is in the spot-sample pool "
+                "(#1017); ceil(10% of pool), at least one, seeded by job id"),
             "zero_miss_objective": (
                 "serious_missed == 0 (surrogate for zero misses of "
                 "MQM major-or-worse errors; MQM labels are not available)"),
@@ -208,15 +211,16 @@ def build_report(*,
     }
     for mode in ARMS:
         state = _arm_state(samples, glossary, mode)
+        job_id = f"review-routing-{mode}"
         current = summarize_routing(
             state, samples, threshold=None, spot_rate=None,
-            job_id=f"review-routing-measure-{mode}")
+            job_id=job_id)
         rows = []
         for threshold in thresholds:
             for spot_rate in spot_rates:
                 row = summarize_routing(
                     state, samples, threshold=threshold, spot_rate=spot_rate,
-                    job_id=f"review-routing-grid-{mode}",
+                    job_id=job_id,
                     include_details=False)
                 rows.append(_compact_row(row))
         feasible = [row for row in rows if row["zero_serious_misses"]]
