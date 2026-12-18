@@ -198,6 +198,58 @@ DELIVERY_SCHEMA = {
     },
 }
 
+WORKING_EXPORT_SCHEMA = {
+    "type": "object",
+    "required": ["exportable", "reason_codes", "blockers", "validation_status"],
+    "properties": {
+        "exportable": _BOOL,
+        "reason_codes": {"type": "array", "items": _STR},
+        "blockers": {"type": "array", "items": {"type": "object"}},
+        "validation_status": _STR,
+    },
+}
+
+_STATUS_BOOLEAN_FIELDS = (
+    "translated", "reviewed", "deliverable", "working_exportable", "can_freeze",
+    "review_required", "review_ready", "snapshot_current", "snapshot_diverged",
+)
+_STATUS_OBJECT_SCHEMAS = {
+    "execution": {
+        "type": "object",
+        "required": ["status", "active", "terminal", "failed", "human_required"],
+        "properties": {"status": _STR, "active": _BOOL, "terminal": _BOOL,
+                       "failed": _BOOL, "human_required": _BOOL},
+    },
+    "translation": {
+        "type": "object", "required": ["complete", "status"],
+        "properties": {"complete": _BOOL, "status": _STR},
+    },
+    "review": {
+        "type": "object",
+        "required": ["required", "ready", "status", "complete"],
+        "properties": {"required": _BOOL, "ready": _BOOL, "status": _STR,
+                       "complete": _BOOL},
+    },
+    "working_export": WORKING_EXPORT_SCHEMA,
+    "deliverable_status": {
+        "type": "object",
+        "required": ["ready", "can_freeze", "snapshot_current",
+                     "snapshot_diverged", "reason_codes", "blockers"],
+        "properties": {
+            "ready": _BOOL, "can_freeze": _BOOL,
+            "snapshot_current": _BOOL, "snapshot_diverged": _BOOL,
+            "reason_codes": {"type": "array", "items": _STR},
+            "blockers": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+}
+_STATUS_BUSINESS_PROPS = {
+    **{name: _BOOL for name in _STATUS_BOOLEAN_FIELDS},
+    "review_status": _STR,
+    **{name: schema for name, schema in _STATUS_OBJECT_SCHEMAS.items()},
+}
+
+
 EFFECTIVE_SETTINGS_SCHEMA = {
     "type": "object",
     "additionalProperties": {
@@ -286,6 +338,7 @@ STATUS_RESULT_SCHEMA = {
         "status_label", "stage", "progress", "active", "blocking_count",
         "can_deliver", "reason_codes", "next_action", "error", "usage",
         "runtime", "summary", "delivery",
+        *_STATUS_BOOLEAN_FIELDS, "review_status", *_STATUS_OBJECT_SCHEMAS,
     ],
     "properties": {
         **_COMMON_RESULT_PROPS,
@@ -306,6 +359,7 @@ STATUS_RESULT_SCHEMA = {
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
         "delivery": DELIVERY_SCHEMA,
+        **_STATUS_BUSINESS_PROPS,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -321,6 +375,7 @@ SHOW_RESULT_SCHEMA = {
         "status_label", "stage", "progress", "active", "blocking_count",
         "can_deliver", "reason_codes", "next_action", "summary", "runtime", "blockers",
         "delivery", "available_actions", "effective_settings", "usage", "error",
+        *_STATUS_BOOLEAN_FIELDS, "review_status", *_STATUS_OBJECT_SCHEMAS,
     ],
     "properties": {
         **_COMMON_RESULT_PROPS,
@@ -339,6 +394,7 @@ SHOW_RESULT_SCHEMA = {
         "runtime": RUNTIME_SCHEMA,
         "blockers": {"type": "array", "items": BLOCKER_SCHEMA},
         "delivery": DELIVERY_SCHEMA,
+        **_STATUS_BUSINESS_PROPS,
         "available_actions": {"type": "array", "items": _STR},
         "effective_settings": EFFECTIVE_SETTINGS_SCHEMA,
         "usage": USAGE_SCHEMA,
@@ -498,9 +554,23 @@ EXPORT_RESULT_SCHEMA = {
         "snapshot_version": _INT_NULL, "output_dir": _STR,
         "files": {"type": "array", "items": {"type": "object", "required": [
             "name", "path", "size", "sha256"],
-            "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
+            "properties": {"raw_name": _STR, "name": _STR, "path": _STR,
+                           "size": _INT_NULL, "sha256": _STR, "status": _STR,
+                           "reason": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
         "formats": {"type": ["array", "null"], "items": _STR},
+        "exportable": _BOOL,
+        "validation_status": _STR,
+        "blockers": {"type": "array", "items": {"type": "object"}},
+        "reason_codes": {"type": "array", "items": _STR},
+        "definite_files": {"type": "array", "items": _STR},
+        "conditional_files": {"type": "array", "items": _STR},
+        "impossible_files": {"type": "array", "items": _STR},
+        "conditional_reasons": {"type": "object"},
+        "impossible_reasons": {"type": "object"},
+        "file_plan": {"type": "array", "items": {"type": "object"}},
+        "skipped_files": {"type": "array", "items": {"type": "object"}},
+        "skipped_assets": {"type": "object"},
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -599,8 +669,10 @@ WAIT_RESULT_SCHEMA = {
     "properties": {
         **STATUS_RESULT_SCHEMA["properties"],
         "command": {"type": "string", "const": "wait"},
-        "until": {"type": "string", "enum": ["done", "human", "any"]},
-        "reached": {"type": "string", "enum": ["done", "human"]},
+        "until": {"type": "string",
+                  "enum": ["done", "human", "any", "translated", "reviewed", "deliverable"]},
+        "reached": {"type": "string",
+                    "enum": ["done", "human", "translated", "reviewed", "deliverable"]},
     },
 }
 
@@ -1354,7 +1426,8 @@ COMMANDS.update({
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--until", "type": "string", "required": False,
-             "description": "等待目标：done / human / any（默认 any）"},
+             "enum": ["done", "human", "any", "translated", "reviewed", "deliverable"],
+             "description": "等待目标：done / human / any / translated / reviewed / deliverable（默认 any）"},
             {"name": "--timeout", "type": "number", "required": False,
              "description": "超时秒数（默认一直等待；超时退出码 4）"},
             *_COMMON_ARGS,

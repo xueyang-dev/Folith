@@ -385,6 +385,81 @@ def _delivery_facts(job_id: str, state: Mapping[str, Any]) -> Dict[str, Any]:
         "blocking_count": precheck["blocking_count"],
         "can_deliver": precheck["can_deliver"],
         "delivery": precheck["delivery"],
+        "precheck": precheck,
+    }
+
+
+def _business_fields(job_id: str, state: Mapping[str, Any],
+                     precheck: Mapping[str, Any], *, status: str,
+                     active: bool, blocking_count: int) -> Dict[str, Any]:
+    """Execution + translation + review + export/freeze business goals (#1054)."""
+    from folith.application.working_export import business_status
+
+    business = business_status(job_id, state, precheck=precheck)
+    if status in {"failed", "cancelled", "interrupted", "stalled"}:
+        # A failed/stopped run cannot be reported as deliverable even if its
+        # last persisted state happened to pass validation before the failure.
+        business["deliverable"] = False
+        business["can_freeze"] = False
+        prior_codes = list((business.get("deliverable_status") or {}).get(
+            "reason_codes") or [])
+        prior_codes.append(
+            "execution_failed" if status == "failed" else "execution_stopped")
+        business["deliverable_status"] = {
+            **dict(business.get("deliverable_status") or {}),
+            "ready": False, "can_freeze": False,
+            "reason_codes": list(dict.fromkeys(prior_codes)),
+        }
+    terminal = status in {"completed", "failed", "cancelled", "interrupted", "stalled"}
+    human = status in {"paused", "waiting_manual", "idle_incomplete"} or (
+        status == "completed" and int(blocking_count or 0) > 0)
+    execution = {
+        "status": str(status or ""),
+        "active": bool(active),
+        "terminal": bool(terminal),
+        "failed": status == "failed",
+        "human_required": bool(human),
+    }
+    return {
+        "translated": bool(business.get("translated")),
+        "reviewed": bool(business.get("reviewed")),
+        "deliverable": bool(business.get("deliverable")),
+        "working_exportable": bool(business.get("working_exportable")),
+        "can_freeze": bool(business.get("can_freeze")),
+        "review_status": str(business.get("review_status") or ""),
+        "review_required": bool(business.get("review_required")),
+        "review_ready": bool(business.get("review_ready")),
+        "snapshot_current": bool(business.get("snapshot_current")),
+        "snapshot_diverged": bool(business.get("snapshot_diverged")),
+        "execution": execution,
+        "translation": dict(business.get("translation") or {}),
+        "review": dict(business.get("review") or {}),
+        "working_export": dict(business.get("working_export") or {}),
+        "deliverable_status": dict(business.get("deliverable_status") or {}),
+    }
+
+
+def _degraded_business(status: str, active: bool, blocking_count: int) -> Dict[str, Any]:
+    return {
+        "translated": False, "reviewed": False, "deliverable": False,
+        "working_exportable": False, "can_freeze": False,
+        "review_status": "unavailable", "review_required": False,
+        "review_ready": False, "snapshot_current": False,
+        "snapshot_diverged": False,
+        "execution": {"status": str(status or ""), "active": bool(active),
+                      "terminal": False, "failed": status == "failed",
+                      "human_required": False},
+        "translation": {"complete": False, "status": "unavailable"},
+        "review": {"required": False, "ready": False, "status": "unavailable",
+                   "complete": False},
+        "working_export": {"exportable": False,
+                           "blockers": [], "reason_codes": ["state_unavailable"],
+                           "validation_status": ""},
+        "deliverable_status": {
+            "ready": False, "can_freeze": False, "snapshot_current": False,
+            "snapshot_diverged": False, "reason_codes": ["state_unavailable"],
+            "blockers": [],
+        },
     }
 
 
@@ -729,6 +804,8 @@ def _lightweight_status_payload(job_id: str, resolved: Path, summary: Any,
         "runtime": _runtime_payload(runtime),
         "delivery": delivery,
         "summary": _summary_payload(summary),
+        **_degraded_business(
+            str(runtime.status or summary.status), bool(runtime.active), 0),
     }
     scope = _summary_page_scope(job_id, resolved)
     if scope:
@@ -767,6 +844,8 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
             "runtime": _degraded_runtime_payload(),
             "delivery": _degraded_delivery(summary),
             "summary": _summary_payload(summary),
+            **_degraded_business(summary.status, bool(summary.active),
+                                 int(getattr(summary, "blocking_count", 0) or 0)),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
@@ -790,6 +869,9 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
         "runtime": _runtime_payload(runtime),
         "delivery": delivery["delivery"],
         "summary": _summary_payload(summary),
+        **_business_fields(job_id, state, delivery.get("precheck") or {},
+                           status=runtime.status, active=bool(runtime.active),
+                           blocking_count=delivery["blocking_count"]),
     }
     add_scope_fields(payload, page_scope_for_state(state))
     scrubbed = _scrub(payload, _secrets_for(state, _provider_profile()))
@@ -852,6 +934,8 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
             "error": summary.error,
             "last_model_error": None,
             "active_connection": None,
+            **_degraded_business(summary.status, bool(summary.active),
+                                 int(getattr(summary, "blocking_count", 0) or 0)),
         }
         return _scrub(payload, _secrets_for({}, _provider_profile()))
     runtime = get_job_runtime(job_id, state)
@@ -879,6 +963,9 @@ def job_show_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "error": runtime.error or summary.error,
         "last_model_error": _last_model_error(runtime),
         "active_connection": _active_connection(runtime),
+        **_business_fields(job_id, state, delivery.get("precheck") or {},
+                           status=runtime.status, active=bool(runtime.active),
+                           blocking_count=delivery["blocking_count"]),
     }
     scope = page_scope_for_state(state)
     if scope:

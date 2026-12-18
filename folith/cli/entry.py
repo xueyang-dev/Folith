@@ -176,8 +176,11 @@ def build_parser() -> argparse.ArgumentParser:
                                default=None, help="只查看该版本的详情")
         elif name == "wait":
             child.add_argument("job", metavar="JOB", help="任务 ID")
-            child.add_argument("--until", choices=("done", "human", "any"), default="any",
-                               help="等待目标：done / human / any（默认 any）")
+            child.add_argument("--until",
+                               choices=("done", "human", "any", "translated",
+                                        "reviewed", "deliverable"),
+                               default="any",
+                               help="等待目标：done / human / any / translated / reviewed / deliverable（默认 any）")
             child.add_argument("--timeout", type=float, default=None,
                                help="超时秒数（默认一直等待；超时退出码 4）")
         elif name == "bench":
@@ -352,6 +355,7 @@ def _emit_error(
     exit_code: Optional[int] = None,
     hint: Optional[str] = None,
     next_command: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
 ) -> int:
     meta = ERRORS.get(code, {})
     code_exit = meta.get("exit_code", 2) if exit_code is None else exit_code
@@ -366,6 +370,11 @@ def _emit_error(
     }
     if command:
         payload["command"] = command
+    if details:
+        payload["error"]["details"] = dict(details)
+        for key, value in dict(details).items():
+            if key != "error" and key not in payload:
+                payload[key] = value
     if json_mode:
         _write_json(payload)
     else:
@@ -706,6 +715,24 @@ def _render_status(result: Dict[str, Any]) -> str:
         f"可交付：{'是' if result.get('can_deliver') else '否'}",
         f"下一步：{result.get('next_action')}",
     ]
+    if "translated" in result:
+        working = result.get("working_export") or {}
+        deliverable = result.get("deliverable_status") or {}
+        lines.extend([
+            f"翻译完成：{'是' if result.get('translated') else '否'}；"
+            f"审校完成：{'是' if result.get('reviewed') else '否'}"
+            f"（{result.get('review_status') or '-'}）",
+            f"工作稿可导出：{'是' if result.get('working_exportable') else '否'}"
+            + (f"（{'、'.join(working.get('reason_codes') or [])}）"
+               if not result.get('working_exportable') and working.get('reason_codes') else ""),
+            f"可冻结：{'是' if result.get('can_freeze') else '否'}；"
+            f"可交付状态：{'是' if result.get('deliverable') else '否'}"
+            f"（快照当前：{'是' if result.get('snapshot_current') else '否'}，"
+            f"已分叉：{'是' if result.get('snapshot_diverged') else '否'}）",
+        ])
+        codes = deliverable.get("reason_codes") or []
+        if not result.get("deliverable") and codes:
+            lines.append("不可交付原因码：" + "、".join(str(code) for code in codes))
     if not result.get("can_deliver"):
         lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
@@ -977,11 +1004,21 @@ def _render_export(result: Dict[str, Any]) -> str:
     scope_line = _render_scope_line(result)
     if scope_line:
         lines.append(scope_line)
+    labels = {"definite": "确定", "conditional": "条件", "impossible": "不可生成"}
     for item in result.get("files") or []:
         if result.get("dry_run"):
-            lines.append(f"  {item.get('name')}  （预演，未生成）")
+            status = labels.get(str(item.get("status") or ""), "")
+            reason = str(item.get("reason") or "")
+            suffix = (f" · {status}" if status else "") + (f"：{reason}" if reason else "")
+            lines.append(f"  {item.get('name')}  （预演，未生成）{suffix}")
         else:
             lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+    if result.get("conflicts"):
+        prefix = "冲突（预演，未写入）" if result.get("dry_run") else "冲突"
+        lines.append(f"{prefix}：" + "、".join(str(name) for name in result.get("conflicts") or []))
+    for item in result.get("skipped_files") or []:
+        if isinstance(item, dict):
+            lines.append(f"条件文件未生成：{item.get('name')} — {item.get('reason')}")
     return "\n".join(lines)
 
 
@@ -1599,7 +1636,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             exit_code=exc.exit_code,
             hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数或任务状态，详见 folith schema --json。"),
             next_command=(exc.next_command
-                          or _default_next_command(exc.code, command, ns, data_dir_text)))
+                          or _default_next_command(exc.code, command, ns, data_dir_text)),
+            details=getattr(exc, "details", None))
     except JobNotFoundError as exc:
         if emitter is not None:
             emitter.error_code = "job_not_found"

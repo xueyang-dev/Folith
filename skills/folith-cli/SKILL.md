@@ -84,6 +84,12 @@ folith resume JOB --connection "译者" --json
 folith wait JOB --until any --timeout 600 --json
 ```
 
+需要按业务目标等待时使用 `--until translated`（翻译完成）、`--until reviewed`（审校完成或未启用审校）或 `--until deliverable`（已可冻结或已有当前冻结快照）。无法在无人处理的情况下达成目标时以退出码 3 返回 `reached=human`，读取 `reason_codes`、`deliverable_status` 和 `next_action` 并交给用户处理；不要代为接受风险或冻结交付：
+
+```sh
+folith wait JOB --until deliverable --timeout 600 --json
+```
+
 开始长任务前可检查数据目录、已保存连接、隐私模式和本地/线上 OCR 资源（不输出密钥、不联网）：
 
 ```sh
@@ -96,14 +102,14 @@ folith doctor --json
 
 ## 按用户指定的版本导出
 
-先预览文件清单，检查 `conflicts`。遇到同名文件时保留原文件，改用新的输出目录。仅执行用户选择的那一组。
-
-工作稿可能含未确认译文，交付时明确标注为草稿。
+先预览文件清单，检查 `conflicts`、`blockers`、`conditional_files`、`impossible_files` 及 `file_plan`/原因映射。遇到同名文件时保留原文件，改用新的输出目录。仅执行用户选择的那一组。工作稿预演在同一次校验下明确不可导出时退出 5，预演不会创建输出目录或改写任务/快照：
 
 ```sh
 folith export JOB --working --output "./draft" --dry-run --json
 folith export JOB --working --output "./draft" --json
 ```
+
+工作稿可能含未确认译文，交付时明确标注为草稿。
 
 冻结稿必须使用用户指定的已有快照版本，以下以第 2 版为例。版本缺失或退出码为 5 时说明原因，不能用工作稿替代。
 
