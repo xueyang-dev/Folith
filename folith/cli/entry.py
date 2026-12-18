@@ -19,6 +19,7 @@ import re
 import sys
 from typing import Any, Dict, Optional, Sequence
 
+from folith.cli.project_query_schema import PROJECT_QUERY_COMMAND_NAMES
 from folith.cli.schema import (
     COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
 )
@@ -207,6 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只报告将创建的候选，不写入任务状态")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name in PROJECT_QUERY_COMMAND_NAMES:
+            from folith.cli import project_queries  # noqa: PLC0415
+            project_queries.add_arguments(name, child)
     return parser
 
 
@@ -381,7 +385,8 @@ _HINTS = {
     "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
     "project_not_found": "用 folith projects list --json 查看真实项目 ID；项目可能已在另一会话删除。",
     "data_dir_unusable": (
-        "请手动创建或修复该数据目录，或用 --data-dir 指定已有且可读写的目录；"
+        "可运行 folith init 创建默认数据目录（或 folith init --data-dir <目录> 创建指定目录）；"
+        "若路径被同名文件占用或不可写，请手动修复，或用 --data-dir 指定已有且可读写的目录；"
         "CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
@@ -1070,6 +1075,9 @@ def _render_doctor(result: Dict[str, Any]) -> str:
     for item in ocr.get("backends") or []:
         lines.append(f"  {item.get('backend')}：{'可用' if item.get('available') else '不可用'}"
                      + (f"（{item.get('reason')}）" if item.get("reason") else ""))
+    if not data.get("ok"):
+        lines.append("下一步：数据目录不可用时可运行 folith init 创建默认数据目录；"
+                     "doctor 只读，不会创建目录。")
     return "\n".join(lines)
 
 
@@ -1150,6 +1158,9 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_propose(result))
     elif command == "candidates":
         _write_text(_render_candidates(result))
+    elif command in PROJECT_QUERY_COMMAND_NAMES:
+        from folith.cli import project_queries  # noqa: PLC0415
+        _write_text(project_queries.render(command, result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
@@ -1260,6 +1271,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
         return _dispatch_bench(ns, json_mode, emitter)
+    if command == "init":
+        from folith.cli import init_command  # noqa: PLC0415
+        return init_command.dispatch(ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -1288,16 +1302,32 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     try:
         data_dir = resolve_data_dir(ns.data_dir)
     except DataDirUnusableError as exc:
+        create_exc = exc
         if command == "doctor" and ns.data_dir is None and exc.reason == "目录不存在":
             # A fresh CLI-only install has no default data directory yet.
             # doctor is read-only: report it as unavailable without creating it
             # or silently switching to another directory.
             data_dir = exc.data_dir
-        else:
+            create_exc = None
+        elif (command == "connections" and ns.data_dir is None
+              and getattr(ns, "action", None) == "add"
+              and exc.reason == "目录不存在"):
+            # First `connections add` may initialize only the default data
+            # directory; an explicit --data-dir keeps strict existing semantics
+            # and never falls back or creates silently.
+            from folith.application.init_data import initialize_data_dir  # noqa: PLC0415
+            try:
+                from pathlib import Path  # noqa: PLC0415
+                data_dir = Path(initialize_data_dir(None)["data_dir"])
+            except DataDirUnusableError as init_exc:
+                create_exc = init_exc
+            else:
+                create_exc = None
+        if create_exc is not None:
             if emitter is not None:
                 emitter.error_code = "data_dir_unusable"
             return _emit_error(
-                "data_dir_unusable", str(exc), json_mode=json_mode,
+                "data_dir_unusable", str(create_exc), json_mode=json_mode,
                 command=command, hint=_HINTS["data_dir_unusable"],
                 next_command=schema_command(command if command in COMMANDS else None))
     data_dir_text = str(data_dir)
@@ -1328,7 +1358,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         # Anything a core library prints must not pollute the single JSON
         # object on stdout: logs and diagnostics go to stderr.
         with contextlib.redirect_stdout(io.StringIO() if emitter is not None else sys.stderr):
-            if command == "jobs":
+            if command in PROJECT_QUERY_COMMAND_NAMES:
+                from folith.application import cli_project_queries  # noqa: PLC0415
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": command,
+                    "data_dir": data_dir_text,
+                    **cli_project_queries.query_view(command, data_dir, ns),
+                }
+            elif command == "jobs":
                 rows = list_jobs_view(
                     data_dir, status=getattr(ns, "status", None),
                     project=getattr(ns, "project", None))

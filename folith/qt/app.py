@@ -73,8 +73,12 @@ class ExternalFileQueue:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from folith.cli import IMPLEMENTED_COMMANDS
+
     parser = argparse.ArgumentParser(
-        prog="folith-qt", description="Folith desktop client (Qt Widgets)")
+        prog="folith-qt", description="Folith desktop client (Qt Widgets)",
+        epilog=("CLI 子命令（folith <command>）：" + " / ".join(IMPLEMENTED_COMMANDS)
+                + "；用 folith <command> --help 查看子命令参数。"))
     parser.add_argument("--data-dir", default=None,
                         help="覆盖用户数据目录（默认 ~/Library/Application Support/Folith/data）")
     parser.add_argument("--log-dir", default=None, help="覆盖日志目录")

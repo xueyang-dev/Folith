@@ -8,6 +8,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from folith.cli.project_query_schema import (
+    PROJECT_QUERY_COMMANDS,
+    PROJECT_QUERY_ERRORS,
+)
+
 SCHEMA_VERSION = 1
 
 EVENT_TYPES = (
@@ -1158,7 +1163,22 @@ PROJECTS_RESULT_SCHEMA = {
     },
 }
 
+INIT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "created"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "init"},
+        "created": _BOOL,
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
+    "init": {
+        "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": INIT_RESULT_SCHEMA,
+    },
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
         "arguments": [
@@ -1422,7 +1442,7 @@ ERRORS: Dict[str, Dict[str, Any]] = {
     "data_dir_unusable": {
         "exit_code": 2,
         "meaning": "指定的数据目录不可用（不会悄悄换目录）",
-        "next_command": "folith jobs --json",
+        "next_command": "folith init --json",
     },
     "command_not_available": {
         "exit_code": 2,
@@ -1469,6 +1489,10 @@ ERRORS["unknown_suite"] = {
     "meaning": "未知的 Bench suite（当前只支持 smoke）",
     "next_command": "folith bench --suite smoke --json",
 }
+
+COMMANDS.update(PROJECT_QUERY_COMMANDS)
+ERRORS.update(PROJECT_QUERY_ERRORS)
+
 
 def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:
     names = [selected] if selected else list(COMMANDS)
