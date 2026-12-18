@@ -62,3 +62,7 @@ has no human MQM major-or-worse labels, and the repository has no full labeled
 Bench or executable 0.8.x HIR baseline. The report therefore sets
 `acceptance_claimed=false` and records the #475 acceptance gap; it is not a
 claim that zero MQM misses or a 30% HIR reduction were achieved.
+
+Spot sampling follows the #1017 rule from `folith/review_queues.py`: every
+segment that finally lands in `low_risk` is eligible for the seeded 10% sample
+(at least one), including segments whose batch skipped independent review.
