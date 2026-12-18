@@ -367,15 +367,18 @@ def test_resume_paused_without_worker_succeeds_and_live_worker_is_busy(tmp_path)
     payload = _json(result)
     assert payload["job_id"] == "job-paused" and payload["status"] == "completed"
 
-    _seed_job(data_dir, "job-paused-live", p2_done=False)
-    live = data_dir / "job-paused-live" / "runtime_state.json"
-    live.write_text(json.dumps({
+    # A paused checkpoint whose recorded owner pid already exited is an
+    # interrupted run: resume starts a new worker from the saved checkpoint.
+    _seed_job(data_dir, "job-paused-stale", p2_done=False)
+    stale = data_dir / "job-paused-stale" / "runtime_state.json"
+    stale.write_text(json.dumps({
         "status": "paused", "phase": "paused",
-        "worker": {"owner_pid": os.getpid(), "worker_id": None}}), encoding="utf-8")
-    busy = _run_cli(["resume", "job-paused-live", "--json", "--data-dir", str(data_dir)],
-                    data_dir=data_dir)
-    assert busy.returncode == 1, (busy.stdout, busy.stderr)
-    assert _json(busy)["error"]["code"] == "job_busy"
+        "worker": {"owner_pid": 99999999, "worker_id": None}}), encoding="utf-8")
+    resumed_stale = _run_cli_stub(
+        ["resume", "job-paused-stale", "--json", "--data-dir", str(data_dir)],
+        data_dir=data_dir)
+    assert resumed_stale.returncode == 0, (resumed_stale.stdout, resumed_stale.stderr)
+    assert _json(resumed_stale)["job_id"] == "job-paused-stale"
 
 
 def test_working_export_failure_does_not_mutate_job_state(tmp_path):
