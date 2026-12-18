@@ -92,6 +92,14 @@ def build_parser() -> argparse.ArgumentParser:
                                help="保存 API Key 的环境变量名（add 用；不传密钥值）")
             child.add_argument("--base-url", dest="base_url", default=None,
                                help="API 地址（自定义中转站 / Local Gateway 必填）")
+            child.add_argument("--may-forward", dest="may_forward", action="store_true",
+                               help="将本机网关连接标记为可能转发到云端（隐私模式会拦截）")
+        elif name == "projects":
+            child.add_argument("action", metavar="ACTION", nargs="?",
+                               choices=("list", "show"), default="list",
+                               help="可选操作：list 列出项目（默认），show 查看单个项目")
+            child.add_argument("project", metavar="PROJECT", nargs="?", default=None,
+                               help="项目 ID（show 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -100,8 +108,20 @@ def build_parser() -> argparse.ArgumentParser:
             source_group = child.add_mutually_exclusive_group(required=True)
             source_group.add_argument("--working", action="store_true", help="导出当前工作稿（未冻结）")
             source_group.add_argument("--snapshot", type=int, default=None, help="导出一个已冻结快照版本")
+            child.add_argument("--format", action="append", default=None,
+                               help="按格式导出（可重复或逗号分隔）：docx / bilingual-docx / "
+                                    "pdf / original-pdf / original-docx / epub / "
+                                    "bilingual-epub / terms-xlsx / evidence / tbx / tmx / "
+                                    "jsonl / annotated-docx / review-report / report / "
+                                    "cases / academic-workspace")
             child.add_argument("--output", required=True, help="输出目录")
             child.add_argument("--dry-run", action="store_true", help="只列计划文件，不写入")
+        elif name == "snapshots":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("version", metavar="VERSION", nargs="?", type=int,
+                               default=None, help="可选：只查看该版本的详情")
+            child.add_argument("--version", dest="version_option", type=int,
+                               default=None, help="只查看该版本的详情")
         elif name == "wait":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--until", choices=("done", "human", "any"), default="any",
@@ -304,6 +324,7 @@ def _emit_error(
 
 _HINTS = {
     "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
+    "project_not_found": "用 folith projects list --json 查看真实项目 ID；项目可能已在另一会话删除。",
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
@@ -778,8 +799,20 @@ def _render_run(result: Dict[str, Any]) -> str:
         plan_scope_line = _render_scope_line(plan)
         if plan_scope_line:
             lines.append(plan_scope_line)
+        egress_labels = {
+            "external": "外部地址（会外发）",
+            "local_declared_forwarding": "本机网关（已标记转发到云端，隐私模式会拦截）",
+            "local_endpoint_unconfirmed": "本机端点（无法确认是否转发到外部服务，不能当作不会外发）",
+            "unknown": "地址未知（无法确认是否外发）",
+        }
+        egress_label = egress_labels.get(
+            str(plan.get("egress") or ""), str(plan.get("egress") or "未知"))
+        egress_line = f"外发判断：{egress_label}"
+        if plan.get("egress_note"):
+            egress_line += f" · {plan.get('egress_note')}"
         lines.extend([
-            f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
+            egress_line,
+            f"可能外发（兼容字段 online）：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
@@ -800,6 +833,8 @@ def _render_export(result: Dict[str, Any]) -> str:
     lines = [f"任务：{result.get('job_id')}",
              f"来源：{result.get('source')}（{'已冻结' if result.get('frozen') else '工作稿，未冻结'}）",
              f"输出目录：{result.get('output_dir')}"]
+    if result.get("formats"):
+        lines.append("格式：" + ", ".join(str(item) for item in result["formats"]))
     scope_line = _render_scope_line(result)
     if scope_line:
         lines.append(scope_line)
@@ -808,6 +843,41 @@ def _render_export(result: Dict[str, Any]) -> str:
             lines.append(f"  {item.get('name')}  （预演，未生成）")
         else:
             lines.append(f"  {item.get('name')}  {item.get('size')} bytes")
+    return "\n".join(lines)
+
+
+def _render_snapshots(result: Dict[str, Any]) -> str:
+    entry = result.get("snapshot")
+    if isinstance(entry, dict):
+        lines = [
+            f"任务：{result.get('job_id')}",
+            f"冻结版本：v{entry.get('snapshot_version')}（创建于 {entry.get('created_at') or '-'}）",
+            f"完整性：{'完整' if entry.get('integrity') else '不完整'}"
+            f"；与当前稿：{'一致' if entry.get('matches_current') else '已偏离'}"
+            f"；交付状态：{entry.get('delivery_status') or '-'}",
+        ]
+        for item in entry.get("files") or []:
+            lines.append(
+                f"  {item.get('name')}  {item.get('size')} bytes  "
+                f"{'完整' if item.get('intact') else '缺失或校验失败'}")
+        return "\n".join(lines)
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"冻结版本数：{result.get('count', 0)}"
+        + (f"（最新 v{result.get('latest_version')}）"
+           if result.get("latest_version") is not None else ""),
+    ]
+    for row in result.get("snapshots") or []:
+        files = row.get("files") or []
+        lines.append(
+            f"- v{row.get('snapshot_version')}  {row.get('created_at') or '-'}  "
+            f"文件 {len(files)} 个  {'完整' if row.get('integrity') else '不完整'}  "
+            f"{'当前稿已偏离' if row.get('diverged') else '与当前稿一致'}"
+            + ("  [最新]" if row.get("latest") else ""))
+        for item in files:
+            lines.append(
+                f"    {item.get('name')}  {item.get('size')} bytes  "
+                f"{'完整' if item.get('intact') else '缺失或校验失败'}")
     return "\n".join(lines)
 
 
@@ -836,7 +906,8 @@ def _render_doctor(result: Dict[str, Any]) -> str:
            if default else "")
         + (f" · {connection.get('problem')}" if connection.get("problem") else ""),
         f"隐私模式：{'开启' if privacy.get('enabled') else '关闭'}"
-        f"，需要联网：{'是' if privacy.get('online_required') else '否'}"
+        f"，可能外发：{'是' if privacy.get('online_required') else '否'}"
+        f"，外发判断：{privacy.get('egress') or '未知'}"
         f"，被阻止：{'是' if privacy.get('blocked') else '否'}"
         + (f" · {privacy.get('reason')}" if privacy.get("reason") else ""),
         f"已保存连接数：{connection.get('saved_count', 0)}",
@@ -849,17 +920,47 @@ def _render_doctor(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_projects(result: Dict[str, Any]) -> str:
+    if result.get("action") == "show":
+        project = result.get("project") or {}
+        state = "系统工作区" if project.get("is_system") else (
+            "已归档" if project.get("archived") else "活动")
+        lines = [
+            f"项目：{project.get('project_id')}",
+            f"名称：{project.get('name')}（{state}）",
+            f"任务数：{project.get('job_count', 0)}",
+            f"记忆：术语 {project.get('glossary_count', 0)} 条，"
+            f"风格规则 {project.get('style_rule_count', 0)} 条，"
+            f"翻译记忆 {project.get('translation_memory_count', 0)} 条",
+        ]
+        for job in project.get("jobs") or []:
+            lines.append(f"  {job.get('job_id')}  {job.get('filename')}  "
+                         f"{job.get('status_label')}")
+        return "\n".join(lines)
+    lines = [f"项目数：{result.get('count', 0)}"]
+    for project in result.get("projects") or []:
+        state = "系统工作区" if project.get("is_system") else (
+            "已归档" if project.get("archived") else "活动")
+        lines.append(f"{project.get('project_id')}  {project.get('name')}  "
+                     f"[{state}]  任务数：{project.get('job_count', 0)}")
+    return "\n".join(lines)
+
+
 def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> None:
     if json_mode:
         _write_json(result)
         return
     if command == "jobs":
         _write_text(_render_jobs(result))
+    elif command == "projects":
+        _write_text(_render_projects(result))
     elif command == "connections":
         lines = [f"已保存连接数：{result['count']}"]
         for row in result["connections"]:
             lines.append(f"{row['id']}  {row['name']}  {row['model']}  "
-                         f"推理档位：{row['reasoning_effort'] or '服务默认'}")
+                         f"推理档位：{row['reasoning_effort'] or '服务默认'}"
+                         + ("  · 本机网关 · 转发到云端"
+                            if row.get("may_forward") else ""))
         _write_text("\n".join(lines))
     elif command == "status":
         _write_text(_render_status(result))
@@ -873,6 +974,8 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_status(result))
     elif command == "export":
         _write_text(_render_export(result))
+    elif command == "snapshots":
+        _write_text(_render_snapshots(result))
     elif command == "bench":
         _write_text(_render_bench(result))
     elif command == "doctor":
@@ -1014,7 +1117,12 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
-    from folith.application import cli_propose, cli_review  # noqa: PLC0415
+    from folith.application import (  # noqa: PLC0415
+        cli_projects,
+        cli_propose,
+        cli_review,
+        cli_snapshots,
+    )
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -1069,6 +1177,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "count": len(rows),
                     "jobs": rows,
                 }
+            elif command == "projects":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "projects",
+                    "data_dir": data_dir_text,
+                    **cli_projects.projects_view(
+                        str(getattr(ns, "action", "list") or "list"),
+                        getattr(ns, "project", None), data_dir),
+                }
             elif command == "connections":
                 if getattr(ns, "action", None) == "add":
                     add_connection(
@@ -1078,6 +1195,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         model=getattr(ns, "model", None),
                         api_key_env=getattr(ns, "api_key_env", None),
                         base_url=getattr(ns, "base_url", None),
+                        may_forward=bool(getattr(ns, "may_forward", False)),
                     )
                 connections = list_connections(data_dir)
                 result = {
@@ -1141,7 +1259,24 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                                  working=bool(getattr(ns, "working", False)),
                                  snapshot=getattr(ns, "snapshot", None),
                                  output_dir=str(getattr(ns, "output", "") or ""),
-                                 dry_run=bool(getattr(ns, "dry_run", False))),
+                                 dry_run=bool(getattr(ns, "dry_run", False)),
+                                 formats=getattr(ns, "format", None)),
+                }
+            elif command == "snapshots":
+                positional = getattr(ns, "version", None)
+                option = getattr(ns, "version_option", None)
+                if positional is not None and option is not None and positional != option:
+                    raise CliCommandError(
+                        "invalid_arguments",
+                        "VERSION 与 --version 指定了不同版本。",
+                        hint="只传其中一个：folith snapshots <job> [VERSION] --json",
+                        next_command=f"folith snapshots {ns.job} --json")
+                version = positional if positional is not None else option
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "snapshots",
+                    "data_dir": data_dir_text,
+                    **cli_snapshots.snapshots_view(ns.job, data_dir, version=version),
                 }
             elif command == "wait":
                 result = {

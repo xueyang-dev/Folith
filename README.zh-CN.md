@@ -94,6 +94,31 @@ PyPI 上有发行包 `foliothread`（代码模块名为 `folith`），但它**�
 
 ---
 
+## 🤖 命令行与 AI Agent
+
+Folith 提供命令行（`folith`），AI Agent 或脚本可以直接替你启动和跟进翻译任务。命令行与桌面端共用同一个数据目录和已保存连接；遇到需要人来决定的事，会停下并说明原因。
+
+**交给 AI Agent。** 让 Agent 读取 [`skills/folith-cli/SKILL.md`](skills/folith-cli/SKILL.md)，然后用一句话交代任务，例如「用 Folith 把 book.epub 翻译成简体中文，跑完告诉我进度和用量」。Agent 会先预演检查，再启动任务、汇报进度与用量，并把需要你处理的事项交回给你。
+
+**常用命令**（完整列表见 `folith --help` 或 `folith schema --json`）：
+
+```sh
+folith connections --json                       # saved connections (no keys printed)
+folith run book.epub --target 简体中文 --connection "<name>" --dry-run --json
+folith run book.epub --target 简体中文 --connection "<name>" --json
+folith status <job_id> --json                   # progress, blockers, delivery pre-check
+folith wait <job_id> --timeout 600 --json       # wait for a task running elsewhere
+folith usage <job_id> --json                    # provider-reported usage vs. estimate
+folith export <job_id> --working --output ./draft
+folith doctor --json                            # data folder, connections, privacy, OCR
+```
+
+- 退出码：`0` 完成 · `3` 需要人工决定，或被隐私模式拦截 · `4` 被中断或等待超时（任务保留，可用 `folith resume` 继续）· `5` 尚不能导出。
+- 确认译文、接受风险、冻结交付仍在桌面端完成；命令行只给出要打开的 `gui:` 链接。
+- 目前需[从源码安装](#从源码运行开发者)后使用命令行。会把请求转发到云端模型的本机网关（例如 `127.0.0.1` 上的中转）不算“不联网”，请在连接设置中标记为“转发到云端”。
+
+---
+
 ## 📸 界面预览
 
 ### 任务库

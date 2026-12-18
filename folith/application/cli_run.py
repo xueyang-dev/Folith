@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import hashlib, json, math, os, re, time, uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
+from folith.application.cli_export_formats import (
+    finalize_selected_bundle, format_selection, parse_formats,
+    snapshot_format_selection,
+)
 from folith.application.commands import (
     ApplicationError, build_working_delivery_bundle, import_document,
     resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
-from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
+from folith.application.inspection import (_usage_payload, job_status_view,
+                                          pin_data_dir, wait_poll_context)
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
@@ -127,16 +132,22 @@ def list_connections(data_dir: Path) -> list[dict[str, str]]:
     """Expose only saved selectors and the model settings used by --connection."""
     pin_data_dir(data_dir)
     profile = _core().load_provider_config() or {}
-    return [
-        {
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
+
+    rows = []
+    for row in profile.get("connections") or []:
+        if not isinstance(row, Mapping):
+            continue
+        item = {
             "id": str(row.get("id") or ""),
             "name": str(row.get("name") or ""),
             "model": str(row.get("model") or ""),
             "reasoning_effort": str(row.get("reasoning_effort") or profile.get("reasoning_effort") or ""),
         }
-        for row in profile.get("connections") or []
-        if isinstance(row, Mapping)
-    ]
+        if connection_may_forward(row):
+            item["may_forward"] = True
+        rows.append(item)
+    return rows
 
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -197,7 +208,8 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
 def add_connection(data_dir: Path, *, name: Optional[str] = None,
                    provider: Optional[str] = None, model: Optional[str] = None,
                    api_key_env: Optional[str] = None,
-                   base_url: Optional[str] = None) -> dict[str, str]:
+                   base_url: Optional[str] = None,
+                   may_forward: bool = False) -> dict[str, str]:
     """Create a saved model connection without accepting a key on argv.
 
     The API key is read from the environment variable named by
@@ -285,6 +297,7 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
         "protocol": str(provider_entry.get("kind") or "openai_compat"),
         "model_modalities": {},
         "reasoning_effort": "",
+        "may_forward": bool(may_forward),
     }
     connections.append(profile)
     legacy_default = bool(raw is not None and any(
@@ -349,7 +362,9 @@ def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
     values = {"provider": provider, "model": model, "api_key": key,
               "translator_base_url": selected.get("base_url") or None,
               "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
-    return {"values": values, "label": label, "provider": provider, "model": model}
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
+    return {"values": values, "label": label, "provider": provider, "model": model,
+            "may_forward": connection_may_forward(selected)}
 
 
 def _public_url(value: Any) -> str:
@@ -364,18 +379,27 @@ def _contract(sources: SettingsSources) -> JobConfig:
         raise _fail("config_conflict", str(exc), hint="检查预设、目标语言与连接配置。") from exc
 
 
-def _privacy(contract: JobConfig) -> tuple[bool, str, bool]:
+def _privacy_detail(contract: JobConfig, *, may_forward: bool = False) -> Dict[str, Any]:
     from folith import privacy_mode  # noqa: PLC0415
-    try:
-        url = _core().resolve_openai_base_url(
-            contract.provider, contract.translator_base_url or
-            ("" if contract.provider == "Local Gateway" else None))
-    except ValueError:
-        url = ""
-    online = not (contract.provider == "Local Gateway" or privacy_mode.is_loopback_url(url))
+    assessment = privacy_mode.egress_assessment(
+        contract.provider, contract.translator_base_url or "",
+        may_forward=bool(may_forward))
     reason = privacy_mode.privacy_mode_blocks(
-        "translation", provider=contract.provider, base_url=contract.translator_base_url or "")
-    return online, reason, bool(privacy_mode.is_enabled())
+        "translation", provider=contract.provider,
+        base_url=contract.translator_base_url or "",
+        may_forward=bool(may_forward))
+    return {
+        **assessment,
+        "privacy_reason": reason,
+        "privacy_mode": bool(privacy_mode.is_enabled()),
+        "privacy_blocked": bool(reason),
+    }
+
+
+def _privacy(contract: JobConfig, *, may_forward: bool = False) -> tuple[bool, str, bool]:
+    detail = _privacy_detail(contract, may_forward=may_forward)
+    return (bool(detail["online"]), str(detail["privacy_reason"]),
+            bool(detail["privacy_mode"]))
 
 
 def _conflict_fields(existing: Mapping[str, Any], requested: JobConfig) -> list[str]:
@@ -403,8 +427,15 @@ def _busy(job_id: str, resolved: Path) -> bool:
 
 
 def _complete(job_id: str, resolved: Path) -> bool:
-    return (str(job_status_view(job_id, resolved).get("status") or "") == "completed"
+    with wait_poll_context("run"):
+        payload = job_status_view(job_id, resolved)
+    return (str(payload.get("status") or "") == "completed"
             and not job_has_live_worker(job_id))
+
+
+def _wait_status_view(job_id: str, resolved: Path) -> Dict[str, Any]:
+    with wait_poll_context("run"):
+        return job_status_view(job_id, resolved)
 
 
 def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
@@ -434,6 +465,7 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
           conflict: list[str], figures: Optional[Mapping[str, Any]] = None,
+          egress: Optional[Mapping[str, Any]] = None,
           *, source_lang: str = "", style: str = "",
           page_range: Optional[str] = None,
           page_scope: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
@@ -443,6 +475,11 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
+            "endpoint_local": bool((egress or {}).get("endpoint_local")),
+            "may_forward": bool((egress or {}).get("may_forward")),
+            "forwards_to_cloud": bool((egress or {}).get("forwards_to_cloud")),
+            "egress": str((egress or {}).get("egress") or ""),
+            "egress_note": str((egress or {}).get("egress_note") or ""),
             "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
             "segment_count": figures.get("segment_count"),
             "estimated_calls": figures.get("estimated_calls"),
@@ -608,7 +645,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
     last_seen = None
     try:
         while True:
-            payload = job_status_view(job_id, resolved)
+            payload = _wait_status_view(job_id, resolved)
             if on_progress is not None and payload != last_seen:
                 on_progress(payload)
                 last_seen = payload
@@ -627,7 +664,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
                     hint="用 folith resume 继续该任务。",
                     next_command=f"folith resume {job_id} --json") from None
-    payload = job_status_view(job_id, resolved)
+    payload = _wait_status_view(job_id, resolved)
     status = str(payload.get("status") or "")
     detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
     if status == "failed":
@@ -648,6 +685,30 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
     return _job_result(job_id, payload, reused=reused)
 
 
+def _run_project_id(core, project_id: Optional[str]) -> Optional[str]:
+    """Validate an explicit project selector before any source/state/model work.
+
+    Omitted values and the system workspace keep their historical "unclassified"
+    representation (``None``).  A non-empty project that no longer has a record
+    is a hard error instead of silently clearing the task's ownership.
+    """
+    from folith import project as project_model  # noqa: PLC0415
+
+    raw = str(project_id or "").strip()
+    if not raw or project_model.is_system_project_id(raw):
+        return None
+    project = core.load_project(raw)
+    if project is None:
+        raise _fail(
+            "project_not_found",
+            f"项目不存在或已删除：{raw}",
+            hint="用 folith projects list --json 查看真实项目 ID；省略 --project 表示未分类。",
+            next_command="folith projects list --json",
+            exit_code=2,
+        )
+    return str(project["project_id"])
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -656,6 +717,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
+    proj = _run_project_id(core, project_id)
     path, data = _read_source(source)
     data, page_scope = _select_pdf_pages(path, data, pages)
     page_range = str(page_scope["page_range"]) if page_scope else None
@@ -676,8 +738,11 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    online, reason, privacy_on = _privacy(contract)
-    proj, _stale = core.task_project_id_for_new_job(project_id)
+    privacy_detail = _privacy_detail(
+        contract, may_forward=bool(conn.get("may_forward")))
+    online = bool(privacy_detail["online"])
+    reason = str(privacy_detail["privacy_reason"])
+    privacy_on = bool(privacy_detail["privacy_mode"])
     job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
     existing = core.load_job_state(job_id)
     conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
@@ -691,6 +756,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
                                          online, bool(reason), privacy_on, conflict,
                                          figures=figures,
+                                         egress=privacy_detail,
                                          source_lang=effective_source, style=style_id,
                                          page_range=page_range, page_scope=page_scope),
                            bool(summary))
@@ -705,7 +771,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     reused = summary is not None
     file_bytes = None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=project_id, source_path=str(path))
+        imported = import_document(path.name, data, sources, project_id=proj, source_path=str(path))
         job_id, reused = imported.job_id, not imported.created
         file_bytes = data if imported.created else None
         if _busy(job_id, resolved):
@@ -719,7 +785,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return _job_result(job_id, job_status_view(job_id, resolved), reused=True)
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
-                  project_id=project_id, target_lang=target)
+                  project_id=proj, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc
@@ -748,7 +814,8 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    _online, reason, _on = _privacy(contract)
+    _online, reason, _on = _privacy(
+        contract, may_forward=bool(conn.get("may_forward")))
     if not state.get("p2_done") and reason:
         raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
                     next_command=f"folith resume {job_id} --json")
@@ -771,7 +838,8 @@ def _filename(source_name: str, asset_name: str) -> str:
 
 
 def _export_locked(core, job_id: str, destination: Path, *, working: bool,
-                   snapshot: Optional[int], dry_run: bool) -> Dict[str, Any]:
+                   snapshot: Optional[int], dry_run: bool,
+                   formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     state = core.load_job_state(job_id)
     if not isinstance(state, Mapping):
         raise _fail("export_not_ready", f"任务 {job_id} 的状态不可读，不能导出。")
@@ -780,15 +848,21 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         if not state.get("p2_done"):
             raise _fail("export_not_ready", "这个任务还没有可导出的译文。", hint="先完成翻译再导出工作稿。")
         source, frozen, version = "working", False, None
+        selection = (format_selection(state, job_id, formats)
+                     if formats is not None else None)
         if dry_run:
-            cfg = core.normalize_delivery_config(
-                state.get("delivery_config"), enable_report=state.get("report_enabled", False),
-                enable_annotate=state.get("enable_annotate", False))
-            names = [n for k, n in _ASSETS if cfg.get(k)]
-            if cfg.get("enable_annotate"):
-                names.append("annotated_bilingual.docx")
-            names.append("delivery_manifest.json")
-            planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
+            if selection is not None:
+                planned = sorted((_filename(source_name, n), None)
+                                 for n in selection["expected_names"])
+            else:
+                cfg = core.normalize_delivery_config(
+                    state.get("delivery_config"), enable_report=state.get("report_enabled", False),
+                    enable_annotate=state.get("enable_annotate", False))
+                names = [n for k, n in _ASSETS if cfg.get(k)]
+                if cfg.get("enable_annotate"):
+                    names.append("annotated_bilingual.docx")
+                names.append("delivery_manifest.json")
+                planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
         else:
             from folith.engine import delivery_state  # noqa: PLC0415
             validation = delivery_state.validate_delivery_translation_state(dict(state))
@@ -799,10 +873,15 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 bundle = build_working_delivery_bundle(
                     job_id, state,
                     target_lang=str(state.get("target_lang") or ""),
-                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
+                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""),
+                    delivery_config=(selection["delivery_config"]
+                                     if selection is not None else None))
             except RuntimeError as exc:
                 raise _fail("export_not_ready", f"导出条件未满足：{exc}",
                             hint="处理阻塞项或检查任务配置后重试。") from exc
+            if selection is not None:
+                bundle, _missing = finalize_selected_bundle(
+                    bundle, selection["expected_names"], source_name)
             missing = sorted(_filename(source_name, n) for n, d in bundle.items() if d is None)
             if missing:
                 raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
@@ -819,6 +898,11 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         if manifest is None:
             raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
                         hint="先用桌面端冻结交付版本，再导出。")
+        selection = (snapshot_format_selection(
+            state, job_id, wanted, formats, manifest.get("assets") or [])
+            if formats is not None else None)
+        allowed = (set(selection["allowed_names"])
+                   if selection is not None else None)
         assets = core.delivery_snapshot_assets(job_id, wanted)
         missing, corrupt, built = [], [], {}
         for item in manifest.get("assets") or []:
@@ -830,7 +914,7 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 missing.append(name)
             elif str(item.get("sha256") or "") != hashlib.sha256(data).hexdigest():
                 corrupt.append(name)
-            else:
+            elif allowed is None or name in allowed:
                 built[_filename(source_name, name)] = data
         if missing or corrupt:
             raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
@@ -853,7 +937,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})
     result = {"job_id": job_id, "source": source, "frozen": frozen,
               "snapshot_version": version, "output_dir": str(destination),
-              "files": files, "conflicts": conflicts, "dry_run": bool(dry_run)}
+              "files": files, "conflicts": conflicts, "dry_run": bool(dry_run),
+              "formats": list(formats) if formats is not None else None}
     scope = page_scope_for_state(state)
     if scope:
         add_scope_fields(result, scope)
@@ -862,7 +947,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
 
 def export_job(job_id: str, data_dir: Path, *, working: bool = False,
                snapshot: Optional[int] = None, output_dir: str,
-               dry_run: bool = False) -> Dict[str, Any]:
+               dry_run: bool = False,
+               formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
     job_id = str(job_id or "").strip()
@@ -870,6 +956,7 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
         raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。")
     if not str(output_dir or "").strip():
         raise _fail("invalid_arguments", "缺少输出目录（--output）。")
+    parsed_formats = parse_formats(formats)
     destination = Path(str(output_dir)).expanduser().resolve()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
@@ -880,7 +967,8 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     try:
         with core.job_state_mutation_lock(job_id, timeout=0):
             return _export_locked(core, job_id, destination, working=working,
-                                  snapshot=snapshot, dry_run=dry_run)
+                                  snapshot=snapshot, dry_run=dry_run,
+                                  formats=parsed_formats)
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc

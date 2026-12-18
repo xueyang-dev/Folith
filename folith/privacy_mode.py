@@ -273,12 +273,74 @@ def _configured_url_for_purpose(purpose: str) -> str:
                                  str(saved.get("base_url") or ""))
 
 
+def _configured_may_forward_for_purpose(purpose: str) -> bool:
+    """Read the explicit forwarding marker of the connection used by *purpose*."""
+    import core
+    from folith.model_connections import connection_may_forward
+
+    key = str(purpose or "").strip().lower()
+    if key in {"vision", "ocr_online"}:
+        return connection_may_forward(core.load_ocr_online_config() or {})
+    saved = core.load_provider_config() or {}
+    if key == "review":
+        return connection_may_forward(saved.get("reviewer") or {})
+    profiles = saved.get("connections") or []
+    roles = saved.get("connection_roles") or {}
+    role = "auxiliary" if key == "auxiliary" else "translation"
+    selected = str(roles.get(role) or "")
+    profile = next((item for item in profiles
+                    if isinstance(item, dict) and item.get("id") == selected), None)
+    if profile is not None:
+        return connection_may_forward(profile)
+    return connection_may_forward(saved)
+
+
+def egress_assessment(provider: str = "", base_url: str = "", *,
+                      may_forward: bool = False) -> dict:
+    """Expose strict endpoint locality and explicit cloud-forwarding risk.
+
+    ``endpoint_local`` is true only for a literal loopback URL (``localhost``,
+    ``127.0.0.0/8``, ``::1``); provider names never make an address local and
+    hostnames are never DNS-resolved.  ``online`` is conservative: a loopback
+    endpoint may still be a forwarding gateway, so it is not a promise that
+    data cannot leave the machine.  ``forwards_to_cloud`` records the explicit
+    connection marker that makes Privacy Mode block even a loopback URL.
+    """
+    url = str(_resolve_provider_url(provider, base_url) or "").strip()
+    endpoint_local = bool(url) and is_loopback_url(url)
+    marked = bool(may_forward)
+    if marked and endpoint_local:
+        egress = "local_declared_forwarding"
+        note = ("本机端点已标记为转发到云端：请求可能经本机网关发往外部模型，"
+                "隐私模式会拦截。")
+    elif endpoint_local:
+        egress = "local_endpoint_unconfirmed"
+        note = ("本机端点（回环地址）：Folith 无法确认它是否会把内容转发到外部服务，"
+                "online 为真仅表示可能存在外发，不能声称「不会外发」；如确认转发请标记该连接。")
+    elif url:
+        egress = "external"
+        note = "外部地址：请求会发往本机之外的服务。"
+    else:
+        egress = "unknown"
+        note = "连接地址未知：无法确认请求是否会离开本机。"
+    online = bool(marked or url or str(provider or "").strip())
+    return {
+        "online": online,
+        "endpoint_local": endpoint_local,
+        "may_forward": bool(marked or endpoint_local),
+        "forwards_to_cloud": marked,
+        "egress": egress,
+        "egress_note": note,
+    }
+
+
 def privacy_mode_blocks(
     purpose: str = "network",
     *,
     url: str = "",
     provider: str = "",
     base_url: str = "",
+    may_forward: bool = False,
 ) -> str:
     """Return a 1-line block reason if Privacy Mode blocks *purpose*, else ``""``.
 
@@ -289,14 +351,20 @@ def privacy_mode_blocks(
         return ""
     key = str(purpose or "network").strip().lower()
     target = str(url or "").strip() or _resolve_provider_url(provider, base_url)
+    marked = bool(may_forward)
+    if not marked:
+        marked = _configured_may_forward_for_purpose(key)
     if key in ALWAYS_EXTERNAL_PURPOSES:
-        if target and is_loopback_url(target):
+        if target and is_loopback_url(target) and not marked:
             return ""
         return block_reason(key, target)
     if not target and not (provider or base_url):
         target = _configured_url_for_purpose(key)
-    if target and is_loopback_url(target):
+    if target and is_loopback_url(target) and not marked:
         return ""
+    if marked and target and is_loopback_url(target):
+        return ("隐私模式已开启，已拦截经本机网关转发的模型请求：该连接已标记为转发到云端；"
+                "请改用纯本机连接或关闭隐私模式。")
     return block_reason(key, target)
 
 

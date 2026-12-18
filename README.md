@@ -92,6 +92,31 @@ The package `foliothread` exists on PyPI (the code module is `folith`), but it i
 
 ---
 
+## 🤖 Command line and AI agents
+
+Folith ships a command line (`folith`) so an AI agent, or a script, can run translation tasks for you. It uses the same data folder and saved connections as the desktop client, and stops whenever a decision needs a person.
+
+**With an AI agent.** Give the agent [`skills/folith-cli/SKILL.md`](skills/folith-cli/SKILL.md), then ask in one sentence, e.g. "Translate book.epub into Simplified Chinese with Folith and tell me the progress and usage." The agent previews the plan, starts the task, reports progress and usage, and hands back anything that needs you.
+
+**Common commands** (run `folith --help` or `folith schema --json` for the full list):
+
+```sh
+folith connections --json                       # saved connections (no keys printed)
+folith run book.epub --target 简体中文 --connection "<name>" --dry-run --json
+folith run book.epub --target 简体中文 --connection "<name>" --json
+folith status <job_id> --json                   # progress, blockers, delivery pre-check
+folith wait <job_id> --timeout 600 --json       # wait for a task running elsewhere
+folith usage <job_id> --json                    # provider-reported usage vs. estimate
+folith export <job_id> --working --output ./draft
+folith doctor --json                            # data folder, connections, privacy, OCR
+```
+
+- Exit codes: `0` done · `3` stopped for a human decision or blocked by Privacy Mode · `4` interrupted or timed out (the task is kept and can be resumed with `folith resume`) · `5` export not ready.
+- Approving translations, accepting risks and freezing a delivery stay in the desktop client; the CLI only reports the `gui:` link to open.
+- The CLI needs a [source install](#run-from-source-developers) for now. A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.
+
+---
+
 ## 📸 Screenshots
 
 ### Task library
