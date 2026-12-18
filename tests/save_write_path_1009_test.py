@@ -307,6 +307,78 @@ def test_saved_state_signature_survives_done_race_and_cannot_resurrect(isolated)
     assert not core.job_dir(job).exists()
 
 
+def test_external_write_between_save_and_remember_forces_authoritative_reload(
+        isolated, monkeypatch):
+    job = "lost-update"
+    core.save_job_state(job, _state())
+    hint = core.load_job_state(job)
+    signature = adapter.state_signature(job)
+    real_atomic = repo.save_job_state_atomic
+    injected = []
+
+    def atomic_then_external_writer(job_id, state, output_dir=None):
+        result = real_atomic(job_id, state, output_dir=output_dir)
+        if not injected:
+            injected.append(True)
+            # Another writer lands after our atomic save but before
+            # save_translation_edit remembers its state hint.
+            current = core.load_job_state(job_id)
+            current["pairs"][1]["target"] = "external-1"
+            real_atomic(job_id, current, output_dir=output_dir)
+        return result
+
+    monkeypatch.setattr(repo, "save_job_state_atomic", atomic_then_external_writer)
+    saved = adapter.submit_edit(
+        job, 0, "edit-0", state=hint, state_signature=signature)
+    assert injected == [True]
+    saved_signature = adapter.saved_state_signature(job, saved)
+    # The hint remains bound to the revision we wrote, not the later writer's.
+    assert saved_signature != adapter.state_signature(job)
+    next_saved = adapter.submit_edit(
+        job, 0, "edit-0b", state=saved, state_signature=saved_signature)
+    assert next_saved["pairs"][0]["target"] == "edit-0b"
+    assert next_saved["pairs"][1]["target"] == "external-1"
+    raw = json.loads(core.job_state_path(job).read_text(encoding="utf-8"))
+    assert [p["target"] for p in raw["pairs"]] == ["edit-0b", "external-1"]
+
+
+def test_external_journal_write_before_remember_forces_authoritative_reload(
+        isolated, monkeypatch):
+    job = "lost-update-journal"
+    core.save_job_state(job, _state())
+    hint = core.load_job_state(job)
+    signature = adapter.state_signature(job)
+    real_remember = core._state_hint.remember
+    injected = []
+
+    def remember_after_external_journal(state, job_id, saved_signature):
+        if not injected:
+            injected.append(True)
+            state_journal.append_mutation(job_id, {
+                "schema": state_journal.JOURNAL_SCHEMA_VERSION,
+                "mutation": state_journal.MUTATION_TRANSLATION_BATCH,
+                "seq": 1,
+                "offset": 1,
+                "pairs": [{"segment_uid": "s1", "source": "source-1",
+                           "target": "external-1"}],
+                "segment_ids": ["s1"],
+            })
+        return real_remember(state, job_id, saved_signature)
+
+    monkeypatch.setattr(core._state_hint, "remember", remember_after_external_journal)
+    saved = adapter.submit_edit(
+        job, 0, "edit-0", state=hint, state_signature=signature)
+    assert injected == [True]
+    saved_signature = adapter.saved_state_signature(job, saved)
+    assert saved_signature != adapter.state_signature(job)
+    next_saved = adapter.submit_edit(
+        job, 0, "edit-0b", state=saved, state_signature=saved_signature)
+    assert next_saved["pairs"][0]["target"] == "edit-0b"
+    assert next_saved["pairs"][1]["target"] == "external-1"
+    raw = json.loads(core.job_state_path(job).read_text(encoding="utf-8"))
+    assert [p["target"] for p in raw["pairs"]] == ["edit-0b", "external-1"]
+
+
 def test_foreign_job_hint_is_rejected_and_cannot_overwrite_target(isolated):
     core.save_job_state("foreign-a", _state("a-0", "a-1"))
     core.save_job_state("foreign-b", _state("b-0", "b-1"))

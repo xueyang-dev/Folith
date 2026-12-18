@@ -1,12 +1,13 @@
 """#1009 / OC-222: window save-done race after deletion cannot resurrect a job."""
 from __future__ import annotations
 
+import json
 import time
 
 import core
 from folith.qt import adapter
 from qt_client_window_test import _pump, client, qt_app  # noqa: F401
-from qt_save_edit_background_1009_test import _open, _seed_job
+from qt_save_edit_background_1009_test import _open, _seed_job, _settle_save
 
 
 def test_window_save_done_after_delete_keeps_saved_signature_and_no_resurrect(
@@ -54,3 +55,30 @@ def test_window_save_done_after_delete_keeps_saved_signature_and_no_resurrect(
         time.sleep(0.01)
     assert not core.job_dir(job_id).exists()
     assert window.failures
+
+
+def test_window_cached_state_hint_is_not_mutated_in_place(client):  # noqa: F811
+    app = client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。"])
+    workbench = _open(client, job_id)
+    window = client["window"]
+    workbench.select_segment(0)
+    workbench.set_editor_text_for_test("甲第一次修改。")
+    window.submit_edit(0)
+    window.flush_edits_now()
+    _settle_save(window, app)
+    cached = window._cached_state
+    before = json.loads(json.dumps(cached, ensure_ascii=False, sort_keys=True))
+
+    workbench.select_segment(1)
+    workbench.set_editor_text_for_test("乙第一次修改。")
+    window.submit_edit(1)
+    window.flush_edits_now()
+    _settle_save(window, app)
+
+    # The state object handed to adapter.submit_edit as the bound hint was
+    # never edited in place; the save produced a new cached snapshot instead.
+    assert json.loads(json.dumps(cached, ensure_ascii=False, sort_keys=True)) == before
+    assert [pair["target"] for pair in cached["pairs"]] == ["甲第一次修改。", "译文1"]
+    assert [pair["target"] for pair in window._cached_state["pairs"]] == [
+        "甲第一次修改。", "乙第一次修改。"]

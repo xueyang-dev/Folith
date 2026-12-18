@@ -10965,7 +10965,7 @@ def bind_state_hint(job_id, state, signature):
 
 
 def saved_state_signature(job_id, state):
-    """Signature captured inside the save transaction for *state*, if bound."""
+    """Signature returned by the atomic write that produced *state*, if bound."""
     return _state_hint.signature_for(state, job_id)
 
 
@@ -11023,6 +11023,7 @@ def save_job_state(job_id, state):
     # External saves share the worker lifetime lock: a worker cannot start
     # between the ownership check and the atomic snapshot replacement.
     execution_lock = None
+    saved_signature = None
     if _runtime_job_id() != job_id:
         runtime = load_runtime_state(job_id)
         if runtime.get("segment_operation") and runtime.get("status") in RUNTIME_ACTIVE_STATUSES:
@@ -11037,7 +11038,7 @@ def save_job_state(job_id, state):
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
-            durable = _job_repo.save_job_state_atomic(job_id, state)
+            save_result = _job_repo.save_job_state_atomic(job_id, state)
         except BaseException as exc:
             if had_revision:
                 state["snapshot_revision"] = revision
@@ -11046,6 +11047,13 @@ def save_job_state(job_id, state):
             if isinstance(exc, OSError):
                 _workflow_errors.raise_if_fatal(exc, job_id)
             raise
+        if isinstance(save_result, tuple) and len(save_result) == 2:
+            durable, saved_signature = save_result
+        else:
+            # Compatibility with old/monkeypatched bool-returning writers:
+            # without an atomic written signature we deliberately do not bind a
+            # save hint and let the next edit reload authoritative state.
+            durable, saved_signature = save_result, None
         if durable is not False:
             try:
                 _state_journal.rotate_if_applied(job_id, state)
@@ -11054,6 +11062,7 @@ def save_job_state(job_id, state):
     finally:
         if execution_lock is not None:
             execution_lock.close()
+    return saved_signature
 
 
 
@@ -11170,13 +11179,18 @@ def save_translation_edit(job_id, index, target, actor="user", *,
     _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
-    save_job_state(job_id, state)
+    saved_signature = save_job_state(job_id, state)
     invalidate_tm_for_segments(
         state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建")
     _tm_promotion.promote_human_edit(state, job_id, index, actor=actor)
-    saved_signature = _job_repo.state_signature(job_id)
+    # Use the signature captured by the atomic write itself, never a fresh stat
+    # after the transaction: another writer landing in between must invalidate
+    # this hint (next edit reloads authoritative state) instead of having its
+    # update bound to our older state object and overwritten.
     if saved_signature is not None:
-        _state_hint.remember(state, job_id, _state_signature_text(saved_signature))
+        signature_text = (saved_signature if isinstance(saved_signature, str)
+                          else _state_signature_text(saved_signature))
+        _state_hint.remember(state, job_id, signature_text)
     return state
 
 
