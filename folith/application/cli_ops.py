@@ -14,7 +14,8 @@ from typing import Any, Callable, Dict, Mapping, Optional
 from folith.application.cli_run import (CliCommandError, _contract, _privacy,
                                         _resolve_connection, list_connections)
 from folith.application.inspection import (_collect_secret_values, _raw_provider_config,
-                                            _scrub, job_status_view, pin_data_dir)
+                                            _scrub, job_status_view, pin_data_dir,
+                                            wait_poll_context)
 from folith.application.read_models import job_has_live_worker
 from folith.application.settings import SettingsSources
 
@@ -66,7 +67,8 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
     last_seen = None
     try:
         while True:
-            payload = job_status_view(job_id, resolved)
+            with wait_poll_context(until):
+                payload = job_status_view(job_id, resolved)
             if on_progress is not None and payload != last_seen:
                 on_progress(payload)
                 last_seen = payload
