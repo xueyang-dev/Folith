@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import core  # noqa: E402
 from cli_contract_test import _assert_matches_schema  # noqa: E402
 from folith.cli.schema import COMMANDS  # noqa: E402
+from folith.command_line import status_command  # noqa: E402
 from folith.storage import job_repository  # noqa: E402
 
 SYNTHETIC_KEY = "SYNTHETIC-WAIT-DOCTOR-4d9a1c"
@@ -283,7 +284,7 @@ def test_wait_job_zero_timeout_raises_interrupted(monkeypatch, tmp_path):
     with pytest.raises(cli_ops.CliCommandError) as caught:
         cli_ops.wait_job("job-x", data_dir, until="any", timeout=0)
     assert caught.value.code == "interrupted" and caught.value.exit_code == 4
-    assert caught.value.next_command == "folith status job-x --json"
+    assert caught.value.next_command == status_command("job-x", data_dir)
 
 
 # ---------------------------------------------------------------------------

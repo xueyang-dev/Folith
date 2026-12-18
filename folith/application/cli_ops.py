@@ -17,6 +17,7 @@ from folith.application.inspection import (_collect_secret_values, _raw_provider
                                             _scrub, job_status_view, pin_data_dir)
 from folith.application.read_models import job_has_live_worker
 from folith.application.settings import SettingsSources
+from folith.command_line import schema_command, status_command
 
 _HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _DONE_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted", "stalled"})
@@ -44,10 +45,11 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
              timeout: Optional[float] = None,
              on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """Wait read-only until ``done`` / ``human`` / ``any``; timeout is exit 4."""
+    schema_recovery = schema_command("wait", Path(data_dir).expanduser())
     if until not in _WAIT_UNTIL:
         raise CliCommandError(
             "invalid_arguments", f"未知的 --until：{until!r}（可选 done / human / any）。",
-            hint="例如 --until any。", next_command="folith schema wait --json", exit_code=2)
+            hint="例如 --until any。", next_command=schema_recovery, exit_code=2)
     if timeout is not None:
         try:
             timeout_value = float(timeout)
@@ -57,7 +59,7 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
             raise CliCommandError(
                 "invalid_arguments", "--timeout 必须是非负的有限秒数。",
                 hint="例如 --timeout 30；省略则一直等待。",
-                next_command="folith schema wait --json", exit_code=2)
+                next_command=schema_recovery, exit_code=2)
     else:
         timeout_value = None
     resolved = pin_data_dir(data_dir)
@@ -80,7 +82,7 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
                 raise CliCommandError(
                     "interrupted", f"等待任务 {job_id} 超时（当前状态：{status}）。",
                     hint="任务仍在运行或等待处理；可继续查询状态或重新 wait。",
-                    next_command=f"folith status {job_id} --json", exit_code=4)
+                    next_command=status_command(job_id, resolved), exit_code=4)
             delay = _WAIT_POLL_SECONDS
             if deadline is not None:
                 delay = max(0.0, min(delay, deadline - now))
@@ -89,7 +91,7 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
         raise CliCommandError(
             "interrupted", f"等待任务 {job_id} 已中断（任务未被停止）。",
             hint="用 folith status 查看任务；继续等待请重新运行 wait。",
-            next_command=f"folith status {job_id} --json", exit_code=4) from None
+            next_command=status_command(job_id, resolved), exit_code=4) from None
 
 
 def _doctor_connections(resolved: Path) -> tuple[Dict[str, Any], Any]:

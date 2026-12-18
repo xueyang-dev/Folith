@@ -30,6 +30,7 @@ from folith.application.cli_run import CliCommandError
 from folith.application.commands import JobNotFoundError
 from folith.application.inspection import pin_data_dir
 from folith.application import operations as _operations
+from folith.command_line import propose_command, schema_command, status_command
 
 CHANGESET_SOURCE = "changeset"
 GUI_TARGET_SUFFIX = "workbench"
@@ -80,21 +81,24 @@ def _change_hash(change: Mapping[str, str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def parse_changes_file(path_value: str) -> List[Dict[str, Any]]:
+def parse_changes_file(path_value: str,
+                       data_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Parse JSON Lines changes without touching task state."""
+    recovery = (schema_command("propose", data_dir) if data_dir is not None
+                else "folith schema propose --json")
     raw_path = str(path_value or "").strip()
     if not raw_path:
         raise _fail(
             "invalid_arguments", "缺少 --changes 变更集文件。",
             hint="用 --changes changes.jsonl 指定每行一个 JSON 变更的文件。",
-            next_command="folith schema propose --json")
+            next_command=recovery)
     path = Path(raw_path).expanduser()
     try:
         if not path.is_file():
             raise _fail(
                 "invalid_arguments", f"找不到变更集文件：{path}",
                 hint="检查路径；每行一个 JSON 对象。",
-                next_command="folith schema propose --json")
+                next_command=recovery)
         text = path.read_text(encoding="utf-8-sig")
     except CliCommandError:
         raise
@@ -102,7 +106,7 @@ def parse_changes_file(path_value: str) -> List[Dict[str, Any]]:
         raise _fail(
             "invalid_arguments", f"无法读取变更集文件：{path}（{type(exc).__name__}）",
             hint="确认文件是 UTF-8 JSON Lines 且可读。",
-            next_command="folith schema propose --json") from exc
+            next_command=recovery) from exc
     entries: List[Dict[str, Any]] = []
     for line_number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
@@ -126,7 +130,7 @@ def parse_changes_file(path_value: str) -> List[Dict[str, Any]]:
         raise _fail(
             "invalid_arguments", "变更集文件为空。",
             hint="每行写一个 {segment_id, base_hash, target, rationale, author} 对象。",
-            next_command="folith schema propose --json")
+            next_command=recovery)
     return entries
 
 
@@ -477,7 +481,7 @@ def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
                     dry_run: bool = False) -> Dict[str, Any]:
     """Validate a changeset and import valid changes as pending candidates."""
     resolved = pin_data_dir(data_dir)
-    entries = parse_changes_file(changes_path)
+    entries = parse_changes_file(changes_path, resolved)
     job_id, state = _state_or_raise(job_id, resolved)
     processed = _process_entries(job_id, state, entries, build_drafts=True)
     if dry_run:
@@ -516,15 +520,17 @@ def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
     except StoreLockTimeout as exc:
         raise _fail(
             "lock_timeout", str(exc),
-            hint="任务正被其他操作占用，请稍后重试。",
-            next_command=f"folith status {job_id} --json") from exc
+            hint="任务正被其他操作占用，请稍后重试同一变更集命令。",
+            next_command=propose_command(
+                job_id, resolved, Path(changes_path).expanduser().resolve(),
+                dry_run=dry_run)) from exc
     except RuntimeError as exc:
         message = str(exc)
         if "后台处理" in message or "正在运行" in message:
             raise _fail(
                 "job_busy", message,
                 hint="等待当前运行结束后再提交变更集。",
-                next_command=f"folith status {job_id} --json") from exc
+                next_command=status_command(job_id, resolved)) from exc
         raise
     return _result(job_id, resolved, processed, dry_run=False)
 

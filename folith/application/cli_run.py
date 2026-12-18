@@ -22,6 +22,10 @@ from folith.application.settings import (
     DEFAULT_STYLE_RULES, SettingsSources, resolve_effective_settings,
 )
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
+from folith.command_line import (
+    connections_command, doctor_command, export_command, jobs_command,
+    resume_command, schema_command, show_command, status_command,
+)
 
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "paused",
@@ -63,24 +67,28 @@ def _fail(code: str, message: str, **kw: Any) -> CliCommandError:
     return CliCommandError(code, message, **kw)
 
 
-def _read_source(source: str) -> tuple[Path, bytes]:
+def _read_source(source: str, data_dir: Optional[Path] = None) -> tuple[Path, bytes]:
+    recovery = schema_command("run", data_dir)
     text = str(source or "").strip()
     if not text:
-        raise _fail("invalid_source", "缺少源文件路径。")
+        raise _fail("invalid_source", "缺少源文件路径。", next_command=recovery)
     path = Path(text).expanduser().resolve()
     try:
         if not path.is_file():
-            raise _fail("invalid_source", f"找不到源文件：{path}")
+            raise _fail("invalid_source", f"找不到源文件：{path}", next_command=recovery)
         problem = source_suffix_problem(path.name)
         if problem:
-            raise _fail("invalid_source", problem)
+            raise _fail("invalid_source", problem, next_command=recovery)
         data = path.read_bytes()
     except OSError as exc:
-        raise _fail("invalid_source", f"无法读取源文件：{path}（{type(exc).__name__}）") from exc
+        raise _fail("invalid_source", f"无法读取源文件：{path}（{type(exc).__name__}）",
+                    next_command=recovery) from exc
     if not data:
-        raise _fail("invalid_source", f"{path.name} 是空文件，没有可翻译的内容。")
+        raise _fail("invalid_source", f"{path.name} 是空文件，没有可翻译的内容。",
+                    next_command=recovery)
     if len(data) > MAX_SOURCE_BYTES:
-        raise _fail("invalid_source", f"{path.name} 超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MB，请拆分后再导入。")
+        raise _fail("invalid_source", f"{path.name} 超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MB，请拆分后再导入。",
+                    next_command=recovery)
     return path, data
 
 
@@ -147,7 +155,7 @@ _PROVIDER_CONFIG_KEYS = frozenset({
 })
 
 
-def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path]:
+def _read_provider_config_raw(core: Any, data_dir: Optional[Path] = None) -> tuple[Optional[dict[str, Any]], Path]:
     """Read the existing config preserving unknown fields; refuse corrupt input.
 
     ``core.load_provider_config`` normalizes and drops unknown keys (and
@@ -157,6 +165,8 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
     byte-for-byte untouched.
     """
     path = Path(core.provider_config_path())
+    recovery = (connections_command(data_dir) if data_dir is not None
+                else "folith connections --json")
     if not path.exists():
         return None, path
     try:
@@ -166,13 +176,13 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
             "invalid_arguments",
             "已有模型连接配置无法解析，未改动 provider_config.json；请先备份并修复后再试。",
             hint="恢复或备份 provider_config.json 后重试；本命令不会覆盖损坏配置。",
-            next_command="folith connections --json") from exc
+            next_command=recovery) from exc
     if not isinstance(raw, dict) or not any(key in raw for key in _PROVIDER_CONFIG_KEYS):
         raise _fail(
             "invalid_arguments",
             "已有 provider_config.json 不是可识别的模型连接配置，未改动该文件。",
             hint="请先备份并恢复 provider_config.json 后再重试。",
-            next_command="folith connections --json")
+            next_command=recovery)
     connections = raw.get("connections")
     if connections is not None and (
             not isinstance(connections, list)
@@ -181,7 +191,7 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
             "invalid_arguments",
             "已有 provider_config.json 的 connections 列表格式损坏，未改动该文件。",
             hint="请先备份并修复 provider_config.json 后再重试。",
-            next_command="folith connections --json")
+            next_command=recovery)
     for key in ("connection_roles", "connection_models", "connection_levels",
                 "reviewer"):
         value = raw.get(key)
@@ -190,7 +200,7 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
                 "invalid_arguments",
                 f"已有 provider_config.json 的 {key} 格式损坏，未改动该文件。",
                 hint="请先备份并修复 provider_config.json 后再重试。",
-                next_command="folith connections --json")
+                next_command=recovery)
     return raw, path
 
 
@@ -207,6 +217,8 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
     unrecognized files are refused without writing.
     """
     resolved, core = pin_data_dir(data_dir), _core()
+    _conn = connections_command(resolved)
+    _schema_conn = schema_command("connections", resolved)
     clean_name = str(name or "").strip()
     clean_provider = str(provider or "").strip()
     clean_model = str(model or "").strip()
@@ -214,28 +226,28 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
     clean_base = str(base_url or "").strip()
     if not clean_name:
         raise _fail("invalid_arguments", "缺少连接名称 --name。",
-                    hint="例如 --name 译者。", next_command="folith schema connections --json")
+                    hint="例如 --name 译者。", next_command=_schema_conn)
     if not clean_provider:
         raise _fail("invalid_arguments", "缺少提供商 --provider。",
-                    hint="例如 --provider OpenAI。", next_command="folith schema connections --json")
+                    hint="例如 --provider OpenAI。", next_command=_schema_conn)
     if not clean_model:
         raise _fail("invalid_arguments", "缺少模型 --model。",
-                    hint="例如 --model gpt-5。", next_command="folith schema connections --json")
+                    hint="例如 --model gpt-5。", next_command=_schema_conn)
     providers = getattr(core, "PROVIDERS", {})
     provider_entry = providers.get(clean_provider) if isinstance(providers, Mapping) else None
     if not isinstance(provider_entry, Mapping):
         raise _fail("invalid_arguments", f"未知的提供商：{clean_provider}。",
                     hint="请用 folith schema connections --json 查看受支持的连接参数。",
-                    next_command="folith schema connections --json")
+                    next_command=_schema_conn)
     if api_key_env is not None and not env_name:
         raise _fail("invalid_arguments", "--api-key-env 不能为空。",
                     hint="请传入环境变量名，例如 --api-key-env OPENAI_API_KEY；密钥值不要放进命令行。",
-                    next_command="folith schema connections --json")
+                    next_command=_schema_conn)
     if env_name and not _ENV_NAME_RE.match(env_name):
         raise _fail("invalid_arguments",
                     "API Key 环境变量名格式无效（只会是字母、数字、下划线，且不以数字开头）。",
                     hint="例如 --api-key-env OPENAI_API_KEY；不要把密钥值放进命令行。",
-                    next_command="folith schema connections --json")
+                    next_command=_schema_conn)
     key = ""
     if env_name:
         key = str(os.environ.get(env_name) or "").strip()
@@ -243,12 +255,12 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
             raise _fail("connection_missing",
                         "指定的 API Key 环境变量未设置或为空，未保存连接。",
                         hint="先设置该环境变量后重试（环境变量名和值不会回显）。",
-                        next_command="folith schema connections --json")
+                        next_command=_schema_conn)
     if clean_provider != "Local Gateway" and not key:
         raise _fail("invalid_arguments",
                     "缺少 API 密钥来源：请用 --api-key-env 指定保存密钥的环境变量名。",
                     hint="例如 --api-key-env OPENAI_API_KEY；不要把密钥值直接放进命令行。",
-                    next_command="folith schema connections --json")
+                    next_command=_schema_conn)
     if clean_base:
         try:
             clean_base = core.normalize_openai_base_url(clean_base)
@@ -256,12 +268,12 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
         except Exception as exc:  # noqa: BLE001 - never echo a URL that may carry credentials
             raise _fail("invalid_arguments", "API 地址无效或格式不受支持。",
                         hint="请检查 --base-url。",
-                        next_command="folith schema connections --json") from exc
+                        next_command=_schema_conn) from exc
     elif provider_entry.get("custom_base_url"):
         raise _fail("invalid_arguments", f"提供商 {clean_provider} 需要 --base-url。",
                     hint="请填写 OpenAI 兼容的 API 地址。",
-                    next_command="folith schema connections --json")
-    raw, path = _read_provider_config_raw(core)
+                    next_command=_schema_conn)
+    raw, path = _read_provider_config_raw(core, resolved)
     fresh = raw is None
     payload = dict(raw) if raw is not None else {}
     connections = [dict(row) for row in (payload.get("connections") or [])]         if not fresh else []
@@ -313,24 +325,28 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
     except Exception as exc:  # noqa: BLE001 - only the type, never a credential-bearing message
         raise _fail("internal_error", f"无法保存连接配置（{type(exc).__name__}）。",
                     hint="请检查数据目录权限后重试。",
-                    next_command="folith connections --json", exit_code=1) from exc
+                    next_command=_conn, exit_code=1) from exc
     rows = list_connections(resolved)
     return next((row for row in rows if row["id"] == conn_id),
                 {"id": conn_id, "name": clean_name, "model": clean_model,
                  "reasoning_effort": ""})
 
-def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
+def _resolve_connection(connection: Optional[str], *,
+                        data_dir: Optional[Path] = None) -> Dict[str, Any]:
     profile = _core().load_provider_config() or {}
     profile = profile if isinstance(profile, Mapping) else {}
     conns, roles = profile.get("connections") or [], profile.get("connection_roles") or {}
     roles = roles if isinstance(roles, Mapping) else {}
+    recovery = (connections_command(data_dir) if data_dir is not None
+                else "folith connections --json")
     def pick(needle: str) -> Optional[Mapping[str, Any]]:
         return next((c for c in conns if isinstance(c, Mapping) and (
             str(c.get("id") or "") == needle or str(c.get("name") or "") == needle)), None)
     selected = pick(str(connection)) if connection else None
     if connection and selected is None:
         raise _fail("connection_missing", f"找不到已保存连接：{connection}（按名称或 ID）。",
-                    hint="在桌面端保存连接后重试，或检查 --connection。")
+                    hint="用 folith connections --json 查看已保存连接后重试，或检查 --connection。",
+                    next_command=recovery)
     if not connection:
         role_id = str(roles.get("translation") or "")
         selected = pick(role_id) if role_id else None
@@ -338,18 +354,23 @@ def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
             selected = profile
     if selected is None:
         raise _fail("connection_missing", "尚未配置模型连接；请用 --connection 指定已保存连接，或在桌面端保存连接。",
-                    hint="CLI 不会自行决定匿名/公共网络连接。")
+                    hint="CLI 不会自行决定匿名/公共网络连接；用 folith connections --json 查看已保存连接。",
+                    next_command=recovery)
     provider, model = str(selected.get("provider") or "").strip(), str(selected.get("model") or "").strip()
     label = str(selected.get("name") or selected.get("id") or f"{provider} · {model}")
     from folith.model_connections import environment_key  # noqa: PLC0415
     key = str(selected.get("api_key") or "").strip() or (environment_key(provider) if provider else "")
     if not provider or not model or (provider != "Local Gateway" and not key):
         raise _fail("connection_missing", f"已保存连接 {label} 不完整：缺少提供商、模型或 API Key。",
-                    hint="在桌面端补全该连接的密钥后重试。")
+                    hint="在桌面端补全该连接的密钥后重试。",
+                    next_command=recovery)
     values = {"provider": provider, "model": model, "api_key": key,
               "translator_base_url": selected.get("base_url") or None,
               "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
-    return {"values": values, "label": label, "provider": provider, "model": model}
+    return {"values": values, "label": label, "provider": provider, "model": model,
+            "id": str(selected.get("id") or ""),
+            "name": str(selected.get("name") or ""),
+            "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
 
 
 def _public_url(value: Any) -> str:
@@ -463,23 +484,24 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
 _PAGE_RANGE_RE = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
 
 
-def _parse_page_range(spec: Optional[str]) -> tuple[int, int, str]:
+def _parse_page_range(spec: Optional[str], data_dir: Optional[Path] = None) -> tuple[int, int, str]:
+    recovery = schema_command("run", data_dir)
     text = str(spec or "").strip()
     match = _PAGE_RANGE_RE.match(text) if text else None
     if not match:
         raise _fail("invalid_arguments", "--pages 需要页码范围，例如 69-163。",
                     hint="仅 PDF 支持 --pages；单页可写 N，范围写 N-M（含首尾）。",
-                    next_command="folith schema run --json")
+                    next_command=recovery)
     start = int(match.group(1))
     end = int(match.group(2) or start)
     if start < 1 or end < start:
         raise _fail("invalid_arguments", f"页码范围无效：{text}（需要 1 <= 起始 <= 结束）。",
-                    hint="例如 --pages 69-163。", next_command="folith schema run --json")
+                    hint="例如 --pages 69-163。", next_command=recovery)
     return start, end, f"{start}-{end}"
 
 
 def _select_pdf_pages(path: Path, data: bytes,
-                      pages: Optional[str]) -> tuple[bytes, Optional[dict[str, Any]]]:
+                      pages: Optional[str], data_dir: Optional[Path] = None) -> tuple[bytes, Optional[dict[str, Any]]]:
     """Crop a PDF to the inclusive page range before it enters import.
 
     Applying the range before task identity/import means only those pages are
@@ -489,11 +511,12 @@ def _select_pdf_pages(path: Path, data: bytes,
     """
     if pages is None:
         return data, None
-    start, end, normalized = _parse_page_range(pages)
+    start, end, normalized = _parse_page_range(pages, data_dir)
+    recovery = schema_command("run", data_dir)
     if path.suffix.lower() != ".pdf":
         raise _fail("invalid_arguments", "--pages 仅支持 PDF 源文件。",
                     hint="DOCX/TXT/EPUB 等格式不支持按页选择。",
-                    next_command="folith schema run --json")
+                    next_command=recovery)
     try:
         try:
             import pymupdf as fitz  # noqa: PLC0415 - PyMuPDF >=1.24 public import name
@@ -502,7 +525,7 @@ def _select_pdf_pages(path: Path, data: bytes,
     except Exception as exc:  # noqa: BLE001
         raise _fail("internal_error", "无法加载 PDF 页码支持。",
                     hint="请确认 PyMuPDF 已安装。",
-                    next_command="folith schema run --json", exit_code=1) from exc
+                    next_command=recovery, exit_code=1) from exc
     from folith.page_scope import build_page_scope  # noqa: PLC0415
 
     try:
@@ -515,7 +538,7 @@ def _select_pdf_pages(path: Path, data: bytes,
                 raise _fail("invalid_arguments",
                             f"页码范围 {normalized} 超出 PDF 总页数 {count}。",
                             hint=f"请使用 1 到 {count} 之间的页码。",
-                            next_command="folith schema run --json")
+                            next_command=recovery)
             out = fitz.open()
             try:
                 out.insert_pdf(source, from_page=start - 1, to_page=end - 1)
@@ -602,7 +625,8 @@ def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any
 
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
-          reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+          reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+          *, connection: Optional[str] = None) -> Dict[str, Any]:
     if on_started is not None:
         on_started(job_id, reused)
     last_seen = None
@@ -626,21 +650,23 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
             time.sleep(0.05)
         raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
                     hint="用 folith resume 继续该任务。",
-                    next_command=f"folith resume {job_id} --json") from None
+                    next_command=resume_command(job_id, resolved,
+                                                connection=connection)) from None
     payload = job_status_view(job_id, resolved)
     status = str(payload.get("status") or "")
     detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
     if status == "failed":
         raise _fail("execution_failed", f"任务执行失败：{detail or status}",
                     hint="用 folith status 查看任务，或在桌面端打开任务处理。",
-                    next_command=f"folith status {job_id} --json")
+                    next_command=status_command(job_id, resolved))
     if status in {"interrupted", "cancelled", "stalled"}:
         raise _fail("interrupted", f"任务未完成（{status}），进度已保存。",
-                    hint="用 folith resume 继续该任务。", next_command=f"folith resume {job_id} --json")
+                    hint="用 folith resume 继续该任务。",
+                    next_command=resume_command(job_id, resolved, connection=connection))
     if status == "paused" and ("隐私" in detail or "Privacy" in detail):
         raise _fail("privacy_blocked", detail or "隐私模式阻止了非本机请求，任务已暂停。",
-                    hint="改用本机连接或关闭隐私模式后再恢复。",
-                    next_command=f"folith resume {job_id} --json")
+                    hint="改用本机连接或关闭隐私模式后再恢复；先用 doctor 查看隐私与连接状态。",
+                    next_command=doctor_command(resolved))
     if status in {"paused", "waiting_manual", "idle_incomplete"}:
         raise _fail("needs_human", detail or "任务已保存进度并等待人工确认或继续。",
                     hint="在桌面端确认，或用 folith resume 继续。",
@@ -656,10 +682,10 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
-    path, data = _read_source(source)
-    data, page_scope = _select_pdf_pages(path, data, pages)
+    path, data = _read_source(source, resolved)
+    data, page_scope = _select_pdf_pages(path, data, pages, resolved)
     page_range = str(page_scope["page_range"]) if page_scope else None
-    conn = _resolve_connection(connection)
+    conn = _resolve_connection(connection, data_dir=resolved)
     target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
     source_value = _source_language(source_lang)
     from folith import source_languages  # noqa: PLC0415
@@ -675,7 +701,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     contract = _contract(sources)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
-                    hint="在桌面端补全连接后重试。")
+                    hint="在桌面端补全连接后重试。",
+                    next_command=connections_command(resolved))
     online, reason, privacy_on = _privacy(contract)
     proj, _stale = core.task_project_id_for_new_job(project_id)
     job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
@@ -685,7 +712,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     if summary is not None and _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
-                    next_command=f"folith status {job_id} --json")
+                    next_command=status_command(job_id, resolved))
     if dry_run:
         figures = _plan_figures(path, data, contract)
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
@@ -696,12 +723,13 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                            bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
-                    hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
+                    hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
+                    next_command=doctor_command(resolved))
     if conflict:
         raise _fail("config_conflict",
                     f"同一内容/项目/目标语言的任务 {job_id} 已存在，配置不同：{', '.join(conflict)}。",
                     hint="不要覆盖已有任务；请换项目或目标语言，或在桌面端打开原任务。",
-                    next_command=f"folith show {job_id} --json")
+                    next_command=show_command(job_id, resolved))
     reused = summary is not None
     file_bytes = None
     if not reused:
@@ -710,7 +738,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         file_bytes = data if imported.created else None
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
-                        hint="等待当前运行结束。", next_command=f"folith status {job_id} --json")
+                        hint="等待当前运行结束。", next_command=status_command(job_id, resolved))
     if page_scope:
         _record_page_range(core, job_id, page_scope)
     if reused and summary is not None and _complete(job_id, resolved):
@@ -722,8 +750,9 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                   project_id=project_id, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
-                    next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused, on_progress=on_progress)
+                    next_command=status_command(job_id, resolved)) from exc
+    return _wait(job_id, resolved, on_started, reused,
+                 on_progress=on_progress, connection=connection)
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
@@ -734,24 +763,27 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     summary, state = get_job(job_id, output_dir=resolved), (core.load_job_state(job_id) if job_id else None)
     if summary is None or not isinstance(state, Mapping):
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
-                    next_command="folith jobs --json", exit_code=2)
+                    next_command=jobs_command(resolved), exit_code=2)
     if "xliff" in state:
         raise _fail("invalid_source", "双语文件任务暂不支持启动或续跑整篇翻译。",
-                    hint="双语文件请在桌面端按双语工作流处理。")
+                    hint="双语文件请在桌面端按双语工作流处理。",
+                    next_command=schema_command("resume", resolved))
     if _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
-                    next_command=f"folith status {job_id} --json")
-    conn = _resolve_connection(connection)
+                    next_command=status_command(job_id, resolved))
+    conn = _resolve_connection(connection, data_dir=resolved)
     sources = SettingsSources(explicit={}, provider_profile=dict(conn["values"]), job_state=dict(state))
     contract = _contract(sources)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
-                    hint="在桌面端补全连接后重试。")
+                    hint="在桌面端补全连接后重试。",
+                    next_command=connections_command(resolved))
     _online, reason, _on = _privacy(contract)
     if not state.get("p2_done") and reason:
-        raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
-                    next_command=f"folith resume {job_id} --json")
+        raise _fail("privacy_blocked", reason,
+                    hint="关闭隐私模式，或改用本机连接后再恢复；先用 doctor 查看隐私与连接状态。",
+                    next_command=doctor_command(resolved))
     if _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
@@ -760,8 +792,9 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
         resume_job_command(job_id, sources)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
-                    next_command=f"folith status {job_id} --json") from exc
-    return _wait(job_id, resolved, on_started, reused=True, on_progress=on_progress)
+                    next_command=status_command(job_id, resolved)) from exc
+    return _wait(job_id, resolved, on_started, reused=True,
+                 on_progress=on_progress, connection=connection)
 
 
 def _filename(source_name: str, asset_name: str) -> str:
@@ -866,24 +899,41 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     resolved, core = pin_data_dir(data_dir), _core()
     from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
     job_id = str(job_id or "").strip()
+    schema_recovery = schema_command("export", resolved)
     if bool(working) == (snapshot is not None):
-        raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。")
+        raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。",
+                    hint="例如 folith export JOB --working --output 目录 --json。",
+                    next_command=schema_recovery)
     if not str(output_dir or "").strip():
-        raise _fail("invalid_arguments", "缺少输出目录（--output）。")
+        raise _fail("invalid_arguments", "缺少输出目录（--output）。",
+                    hint="例如 --output ./delivery。", next_command=schema_recovery)
     destination = Path(str(output_dir)).expanduser().resolve()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
-                    next_command="folith jobs --json", exit_code=2)
+                    next_command=jobs_command(resolved), exit_code=2)
+    status_recovery = status_command(job_id, resolved)
     if destination.exists() and not destination.is_dir():
         raise _fail("export_not_ready", f"输出位置不是文件夹：{destination}。",
-                    hint="请指定一个目录作为 --output。")
+                    hint="请指定一个目录作为 --output。",
+                    next_command=status_recovery)
     try:
         with core.job_state_mutation_lock(job_id, timeout=0):
-            return _export_locked(core, job_id, destination, working=working,
-                                  snapshot=snapshot, dry_run=dry_run)
+            try:
+                return _export_locked(core, job_id, destination, working=working,
+                                      snapshot=snapshot, dry_run=dry_run)
+            except CliCommandError as exc:
+                if not exc.next_command:
+                    exc.next_command = (schema_recovery
+                                        if exc.code == "invalid_arguments"
+                                        else status_recovery)
+                raise
     except StoreLockTimeout as exc:
-        raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
-                    hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc
+        raise _fail(
+            "lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
+            hint="稍后重试同一导出命令；不会重新翻译任务。",
+            next_command=export_command(
+                job_id, resolved, working=working, snapshot=snapshot,
+                output_dir=destination, dry_run=dry_run)) from exc
 def bench_job(suite: str = "smoke", repeat_runs: int = 1) -> Dict[str, Any]:
     """Run one isolated offline Bench suite and return its report + actual dirs.
 
