@@ -197,6 +197,21 @@ def test_export_plan_separates_definite_conditional_and_impossible(tmp_path):
     assert "不可生成" in human.stdout and "PDF source" in human.stdout
     assert "条件" in human.stdout and "doc_translation.epub" in human.stdout
 
+    actual_out = tmp_path / "docx-actual"
+    actual = _run_cli(["export", "job-docx", "--working", "--json",
+                       "--output", str(actual_out), "--data-dir", str(data_dir)],
+                      data_dir=data_dir)
+    assert actual.returncode == 0, (actual.stdout, actual.stderr)
+    actual_payload = _json(actual)
+    _assert_schema("export", actual_payload)
+    written = {path.name for path in actual_out.iterdir()}
+    assert written == {item["name"] for item in actual_payload["files"]}
+    assert set(payload["definite_files"]) <= written
+    assert "doc_original_layout.pdf" not in written
+    by_actual = {item["name"]: item for item in actual_payload["files"]}
+    assert by_actual["doc_translation.epub"]["status"] == "conditional"
+    assert actual_payload["impossible_files"] == ["doc_original_layout.pdf"]
+
     import pymupdf
     pdf = pymupdf.open()
     page = pdf.new_page(width=300, height=300)
@@ -279,7 +294,14 @@ def test_wait_business_targets_pass_on_a_clean_completed_task(tmp_path):
         assert payload["working_exportable"] is True
         assert payload["can_freeze"] is True
         assert payload["execution"]["terminal"] is True
+        assert payload["review_status"] == "not_required"
         assert payload["next_action"] == "gui:wait-ok/delivery"
+    validated = _run_cli(["validate", "wait-ok", "--json",
+                          "--data-dir", str(data_dir)], data_dir=data_dir)
+    assert validated.returncode == 0, (validated.stdout, validated.stderr)
+    vp = _json(validated)
+    assert vp["status"] == "pass" and vp["can_deliver"] is True
+    assert vp["next_action"] == payload["next_action"]
     assert _tree_without_locks(data_dir) == before
 
 
@@ -349,6 +371,14 @@ def test_wait_deliverable_reports_human_reasons_for_review_and_hard_blockers(tmp
     assert {"pair_count_mismatch", "validation_blocked"} <= set(dp["reason_codes"])
     assert dp["working_export"]["blockers"]
     assert dp["next_action"].startswith("gui:job-mismatch/")
+    mismatch_validate = _run_cli(["validate", "job-mismatch", "--json",
+                                  "--data-dir", str(mismatch_dir)],
+                                 data_dir=mismatch_dir)
+    assert mismatch_validate.returncode == 0
+    mv = _json(mismatch_validate)
+    assert mv["can_deliver"] is False
+    assert dp["can_freeze"] == mv["can_deliver"]
+    assert "pair_count_mismatch" in mv["delivery"]["reason_codes"]
 
 
 def test_wait_deliverable_snapshot_states_and_failed_tasks(tmp_path):

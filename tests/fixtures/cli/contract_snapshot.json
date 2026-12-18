@@ -3951,6 +3951,9 @@
                   "path": {
                     "type": "string"
                   },
+                  "raw_name": {
+                    "type": "string"
+                  },
                   "reason": {
                     "type": "string"
                   },

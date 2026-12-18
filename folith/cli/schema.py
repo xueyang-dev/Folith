@@ -500,8 +500,9 @@ EXPORT_RESULT_SCHEMA = {
         "snapshot_version": _INT_NULL, "output_dir": _STR,
         "files": {"type": "array", "items": {"type": "object", "required": [
             "name", "path", "size", "sha256"],
-            "properties": {"name": _STR, "path": _STR, "size": _INT_NULL,
-                           "sha256": _STR, "status": _STR, "reason": _STR}}},
+            "properties": {"raw_name": _STR, "name": _STR, "path": _STR,
+                           "size": _INT_NULL, "sha256": _STR, "status": _STR,
+                           "reason": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
         "exportable": _BOOL,
         "validation_status": _STR,
