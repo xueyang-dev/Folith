@@ -371,6 +371,18 @@ def test_two_projects_same_source_run_separately_with_consistent_views(tmp_path)
         assert view["job_ids"] == [job_id]
         assert view["jobs"][0]["project_id"] == project_id
 
+    from folith.qt import adapter
+    with _core_root(data_dir):
+        gui_rows = {row.job_id: row for row in adapter.list_jobs()}
+        for project_id, job_id in jobs.items():
+            assert gui_rows[job_id].project_id == project_id
+        gui_counts = {
+            row["project_id"]: row["job_count"] for row in adapter.project_rows()
+        }
+        assert gui_counts[id1] == 1 and gui_counts[id2] == 1
+        overview = adapter.projects_overview()
+        assert {row["project_id"] for row in overview["projects"]} == {id1, id2}
+
     # Running project one again reuses only its own completed task.
     again = _run_cli_stub(
         ["run", str(book), "--target", "English", "--project", id1, "--json"],
