@@ -6,10 +6,13 @@ an unflagged, unprotected segment can enter the spot-check / low-risk queues.
 Review coverage (missing/stale/failed) and malformed/protocol-failure rows stay
 must-review as well; they are coverage facts, not a second risk score.
 
-Spot checking is a reproducible sample of the current clean low-risk set:
-``ceil(10% of n)``, at least one when ``n > 0``, seeded from ``job id + rule
-version``.  The sample set is sorted by a stable segment key before drawing, so
-the same task and rule version reproduce the same sample.
+Spot checking is a reproducible sample of **every** segment that lands in the
+low-risk queue (including gate-skipped low-risk batches and tasks where review
+is not required): ``ceil(10% of n)``, at least one when ``n > 0``, seeded from
+``job id + rule version``.  Must-review segments (risk-flagged, uncovered,
+malformed, failed, excluded) never enter the sample pool.  The sample set is
+sorted by a stable segment key before drawing, so the same task and rule
+version reproduce the same sample.
 """
 from __future__ import annotations
 
@@ -312,8 +315,7 @@ def classify(state: Mapping[str, Any],
             queue = MUST_REVIEW
         else:
             queue = LOW_RISK
-            if index in current:
-                sample_pool[index] = pair
+            sample_pool[index] = pair
         segments[str(index)] = {
             "segment_index": index,
             "queue": queue,

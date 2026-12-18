@@ -731,15 +731,32 @@ class FilterChipButton(QPushButton):
         row.addWidget(self._count, 0)
         self.set_data(label, count)
 
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
+        """Natural width: full label + count stay visible when space allows."""
+        row = self.layout()
+        margins = row.contentsMargins() if row is not None else None
+        padding = (margins.left() + margins.right()) if margins is not None else 16
+        spacing = row.spacing() if row is not None else 4
+        width = (padding + spacing + 2
+                 + self._label.fontMetrics().horizontalAdvance(self._label.fullText())
+                 + self._count.fontMetrics().horizontalAdvance(self._count.text()))
+        hint = super().sizeHint()
+        hint.setWidth(max(52, width))
+        return hint
+
     def set_data(self, label: str, count: int) -> None:
         self._label.setText(str(label))
         self._count.setText(str(int(count)))
         full = f"{label} {int(count)}"
         self.setToolTip(full)
         self.setAccessibleName(full)
+        self.updateGeometry()
 
     def count(self) -> int:
         return int(self._count.text() or 0)
+
+    def full_text(self) -> str:
+        return f"{self._label.fullText()} {self.count()}"
 
     def text(self) -> str:  # noqa: D401 - Qt naming, tests/accessibility read it
         return f"{self._label.text()} {self._count.text()}"

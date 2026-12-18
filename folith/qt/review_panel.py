@@ -109,6 +109,18 @@ _SEVERITY_TONE = {"blocking": "danger", "actionable": "warn",
 #: 队列项里「需要重新审校」的几种合成项。
 _REVIEW_TASK_KINDS = {"failed", "stale", "missing", "skipped"}
 
+#: Core ``finding_groups`` labels are Chinese view constants (not model text):
+#: map the stable group type to an i18n source key before rendering, so audit
+#: cards and evidence do not leak Chinese into the other six UI languages.
+_FINDING_GROUP_LABELS = {
+    "number": "数字",
+    "unit": "单位",
+    "tag": "标记",
+    "placeholder": "占位符",
+    "structural": "结构项",
+}
+_FINDING_GROUP_LABEL_TEXTS = frozenset(_FINDING_GROUP_LABELS.values())
+
 #: 术语卡详情里最多并排列出的段落数；再多就只报数。
 TERM_ROWS_SHOWN = 40
 
@@ -478,6 +490,9 @@ class ReviewPanel(QWidget):
             lambda checked: self.triageToggleRequested.emit(bool(checked)))
         self.batch_unify_button = button(i18n.tr('批量统一译名（{v0}）', v0=0), "check-circle")
         self.batch_unify_button.clicked.connect(self.batchUnifyRequested.emit)
+        batch_guidance = i18n.tr('一次预览并统一多条相同专名的译法；确认前不会改写译文。')
+        self.batch_unify_button.setToolTip(batch_guidance)
+        self.batch_unify_button.setAccessibleDescription(batch_guidance)
         self.batch_unify_button.setVisible(False)
         # 窄窗（<1000px）下证据检查器单独做成可切换面板，避免三栏把窗口撑出横向溢出。
         self.evidence_toggle = button(i18n.tr('证据'), "info")
@@ -576,7 +591,7 @@ class ReviewPanel(QWidget):
                                QSizePolicy.Policy.Fixed)
             chip.clicked.connect(
                 lambda checked=False, name=key: self._filter_clicked(name, checked))
-            chip_row.addWidget(chip, 1)
+            chip_row.addWidget(chip, 0)
             self._filter_chips[key] = chip
         self._queue_filter = "all"
         self.queue_filter = components.FilterChips([
@@ -608,12 +623,18 @@ class ReviewPanel(QWidget):
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
-        self.queue_area.setMaximumWidth(320)
+        self.queue_area.setMaximumWidth(600)
 
         # ---- 右：详情 + 动作 -------------------------------------------------
         self.item_title = QLabel("")
         self.item_title.setObjectName("reviewItemTitle")
         self.item_title.setWordWrap(True)
+        # Long unbroken titles (identifiers, URLs, long source tokens) must not
+        # become the page's minimum width: label layouts ignore a QLabel's
+        # unbreakable line when its horizontal policy is Ignored. Full text stays
+        # in the tooltip and accessible name.
+        self.item_title.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                      QSizePolicy.Policy.Preferred)
         self.item_chip = style_module.Chip("", "info")
         self.item_body = ReadingTextBrowser()
         self.item_body.setObjectName("reviewDetail")
@@ -1510,7 +1531,13 @@ class ReviewPanel(QWidget):
 
     def _configure_group_header(self, button: QPushButton, key: str, count: int) -> None:
         expanded = self._expanded[key]
-        button.setText(f"{i18n.tr(GROUP_LABELS[key])} · {count}")
+        label = i18n.tr(GROUP_LABELS[key])
+        text = f"{label} · {count}"
+        button.setText(text)
+        button.setAccessibleName(text)
+        button.setAccessibleDescription(
+            i18n.tr("已展开，按空格或回车收起") if expanded
+            else i18n.tr("已收起，按空格或回车展开"))
         button.setChecked(expanded)
         button.setIcon(icons.icon("chevron-down" if expanded else "chevron-right",
                                   13, "text-muted"))
@@ -1534,7 +1561,9 @@ class ReviewPanel(QWidget):
         button.setCheckable(True)
         button.setIconSize(QSize(13, 13))
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Group headers are disclosure controls, not decoration: keyboard users
+        # must be able to collapse/expand them with Space/Enter (#102).
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         button.clicked.connect(lambda _checked=False, name=key: self._toggle_group(name))
         self._configure_group_header(button, key, count)
         if row is None:
@@ -1618,8 +1647,14 @@ class ReviewPanel(QWidget):
         token = str(item.get("finding_group_token") or group.get("token") or "")
         if not token:
             return ""
-        kind_label = i18n.tr_dynamic(str(item.get("finding_group_label")
-                                         or group.get("label") or ""))
+        group_type = str(item.get("finding_group_type")
+                         or group.get("group_type") or "")
+        raw_label = str(item.get("finding_group_label")
+                        or group.get("label") or "")
+        label_key = _FINDING_GROUP_LABELS.get(group_type)
+        if not label_key and raw_label in _FINDING_GROUP_LABEL_TEXTS:
+            label_key = raw_label
+        kind_label = i18n.tr(label_key) if label_key else i18n.tr_dynamic(raw_label)
         return i18n.tr('{v0}组 {v1} · 出现 {v2} 次 · 影响 {v3} 段',
                        v0=kind_label, v1=token,
                        v2=int(group.get("occurrence_count") or 0),
@@ -1910,7 +1945,7 @@ class ReviewPanel(QWidget):
             chip.setChecked(active)
             if active:
                 hint = i18n.tr("再次点击清除筛选，显示全部分组")
-                chip.setToolTip(f"{chip.text()} · {hint}")
+                chip.setToolTip(f"{chip.full_text()} · {hint}")
                 chip.setAccessibleDescription(hint)
             else:
                 chip.setAccessibleDescription("")
@@ -2102,6 +2137,13 @@ class ReviewPanel(QWidget):
                 f"margin-bottom:2px\">{_escape(i18n.tr(label))}</p>"
                 f"<p{attr} style=\"margin-top:0\">{_escape(value)}</p>")
 
+    def _set_item_title(self, text: str) -> None:
+        """Set the detail title without letting an unbroken token widen the page."""
+        title = str(text or "")
+        self.item_title.setText(title)
+        self.item_title.setToolTip(title)
+        self.item_title.setAccessibleName(title)
+
     def _render_audit(self) -> None:
         """审计检查器：选中一条自动处理记录，填充译文工作区与证据检查器。
 
@@ -2116,7 +2158,7 @@ class ReviewPanel(QWidget):
         self._selected_id = ""
         self.evidence_area.setMinimumWidth(280)
         self.evidence_area.setMaximumWidth(320)
-        self.item_title.setText(self._item_title(item) or i18n.tr('自动处理'))
+        self._set_item_title(self._item_title(item) or i18n.tr('自动处理'))
         disposition_name = i18n.tr_dynamic(str(_DISPOSITION_LABELS.get(
             str(item.get("triage_disposition") or ""),
             str(item.get("triage_disposition") or ""))))
@@ -2209,7 +2251,7 @@ class ReviewPanel(QWidget):
         self.triageRevokeRequested.emit(self._selected_audit_key)
 
     def _render_detail_empty(self) -> None:
-        self.item_title.setText("")
+        self._set_item_title("")
         self.item_body.setHtml("")
         self._set_evidence("")
         self.audit_hint.setText("")
@@ -2234,7 +2276,7 @@ class ReviewPanel(QWidget):
                        self.evidence_body):
             widget.setVisible(has)
         if not has:
-            self.item_title.setText("")
+            self._set_item_title("")
             self.item_body.setHtml("")
             self._set_evidence("")
             self.audit_hint.setText("")
@@ -2244,7 +2286,7 @@ class ReviewPanel(QWidget):
             self.conflict.setVisible(False)
             self._sync_source()
             return
-        self.item_title.setText(self._item_title(item))
+        self._set_item_title(self._item_title(item))
         chip_text = self._item_status(item)
         self.item_chip.setText(chip_text)
         tone = _SEVERITY_TONE.get(str(item.get("severity")), "info")
