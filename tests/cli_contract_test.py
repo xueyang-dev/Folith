@@ -351,8 +351,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     names = [entry["name"] for entry in schema_payload["commands"]]
     assert names == ["jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "snapshots", "bench", "connections",
-                     "wait", "doctor", "segments", "findings", "names",
-                     "validate", "propose", "candidates"]
+                     "projects", "wait", "doctor", "segments", "findings",
+                     "names", "validate", "propose", "candidates"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -385,6 +385,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "status": _run_cli(["status", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "usage": _run_cli(["usage", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "connections": _run_cli(["connections", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "projects": _run_cli(["projects", "list", "--json", "--data-dir", str(data_dir)],
+                             data_dir=data_dir),
         "schema": root_schema_result,
         "wait": _run_cli(["wait", "wait-job", "--json", "--data-dir", str(wait_data)],
                          data_dir=wait_data),
@@ -428,6 +430,17 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         if command == "candidates":
             for row in normalized.get("candidates") or []:
                 row["generated_at"] = "<TIMESTAMP>"
+        if command == "projects":
+            rows = list(normalized.get("projects") or [])
+            if isinstance(normalized.get("project"), dict):
+                rows.append(normalized["project"])
+            for row in rows:
+                for key in ("created_at", "updated_at", "archived_at"):
+                    if row.get(key):
+                        row[key] = "<TIMESTAMP>"
+            for key in ("created_at", "updated_at", "archived_at"):
+                if normalized.get(key):
+                    normalized[key] = "<TIMESTAMP>"
         if command == "doctor":
             normalized["checks"]["data_dir"]["path"] = "<DATA_DIR>"
             # OCR availability depends on the host (installed Tesseract/Paddle);

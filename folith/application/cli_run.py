@@ -685,6 +685,30 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
     return _job_result(job_id, payload, reused=reused)
 
 
+def _run_project_id(core, project_id: Optional[str]) -> Optional[str]:
+    """Validate an explicit project selector before any source/state/model work.
+
+    Omitted values and the system workspace keep their historical "unclassified"
+    representation (``None``).  A non-empty project that no longer has a record
+    is a hard error instead of silently clearing the task's ownership.
+    """
+    from folith import project as project_model  # noqa: PLC0415
+
+    raw = str(project_id or "").strip()
+    if not raw or project_model.is_system_project_id(raw):
+        return None
+    project = core.load_project(raw)
+    if project is None:
+        raise _fail(
+            "project_not_found",
+            f"项目不存在或已删除：{raw}",
+            hint="用 folith projects list --json 查看真实项目 ID；省略 --project 表示未分类。",
+            next_command="folith projects list --json",
+            exit_code=2,
+        )
+    return str(project["project_id"])
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -693,6 +717,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
+    proj = _run_project_id(core, project_id)
     path, data = _read_source(source)
     data, page_scope = _select_pdf_pages(path, data, pages)
     page_range = str(page_scope["page_range"]) if page_scope else None
@@ -718,7 +743,6 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     online = bool(privacy_detail["online"])
     reason = str(privacy_detail["privacy_reason"])
     privacy_on = bool(privacy_detail["privacy_mode"])
-    proj, _stale = core.task_project_id_for_new_job(project_id)
     job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
     existing = core.load_job_state(job_id)
     conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
@@ -747,7 +771,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     reused = summary is not None
     file_bytes = None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=project_id, source_path=str(path))
+        imported = import_document(path.name, data, sources, project_id=proj, source_path=str(path))
         job_id, reused = imported.job_id, not imported.created
         file_bytes = data if imported.created else None
         if _busy(job_id, resolved):
@@ -761,7 +785,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return _job_result(job_id, job_status_view(job_id, resolved), reused=True)
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
-                  project_id=project_id, target_lang=target)
+                  project_id=proj, target_lang=target)
     except ApplicationError as exc:
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=f"folith status {job_id} --json") from exc

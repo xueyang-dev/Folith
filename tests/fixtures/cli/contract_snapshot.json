@@ -274,6 +274,37 @@
     "schema_version": 1,
     "unresolved_count": 0
   },
+  "projects": {
+    "action": "list",
+    "command": "projects",
+    "count": 1,
+    "data_dir": "<DATA_DIR>",
+    "projects": [
+      {
+        "archived": false,
+        "archived_at": "",
+        "created_at": "<TIMESTAMP>",
+        "description": "",
+        "glossary_count": 0,
+        "glossary_hash": "",
+        "glossary_version": null,
+        "human_decision_count": 0,
+        "is_system": true,
+        "job_count": 0,
+        "job_ids": [],
+        "jobs": [],
+        "name": "未分类",
+        "pending_conflict_count": 0,
+        "project_id": "71011d57-f167-5b46-809b-8458f3235a6a",
+        "promotion_count": 0,
+        "status": "active",
+        "style_rule_count": 0,
+        "translation_memory_count": 0,
+        "updated_at": "<TIMESTAMP>"
+      }
+    ],
+    "schema_version": 1
+  },
   "propose": {
     "accepted": [
       {
@@ -4201,6 +4232,648 @@
       {
         "arguments": [
           {
+            "description": "list（默认）或 show",
+            "name": "ACTION",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID（show 必填）",
+            "name": "PROJECT",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "projects",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "archived_at": {
+              "type": "string"
+            },
+            "command": {
+              "const": "projects",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": "string"
+            },
+            "direction_inferred": {
+              "type": "boolean"
+            },
+            "glossary_count": {
+              "type": "integer"
+            },
+            "glossary_hash": {
+              "type": "string"
+            },
+            "glossary_version": {},
+            "human_decision_count": {
+              "type": "integer"
+            },
+            "is_system": {
+              "type": "boolean"
+            },
+            "job_count": {
+              "type": "integer"
+            },
+            "job_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "jobs": {
+              "items": {
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "attention_count": {
+                    "type": "integer"
+                  },
+                  "attention_tone": {
+                    "type": "string"
+                  },
+                  "available_actions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "diverged": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "type": "string"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "job_id": {
+                    "type": "string"
+                  },
+                  "primary_action": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "progress_label": {
+                    "type": "string"
+                  },
+                  "progress_percent": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "segment_count": {
+                    "type": "integer"
+                  },
+                  "snapshot_version": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target_lang": {
+                    "type": "string"
+                  },
+                  "unreadable": {
+                    "type": "boolean"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "job_id",
+                  "filename",
+                  "project_id",
+                  "target_lang",
+                  "status",
+                  "status_label",
+                  "progress_label",
+                  "stage",
+                  "segment_count",
+                  "updated_at",
+                  "active",
+                  "available_actions",
+                  "primary_action",
+                  "snapshot_version",
+                  "diverged",
+                  "unreadable",
+                  "error",
+                  "progress_percent",
+                  "attention_count",
+                  "attention_tone"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "pending_conflict_count": {
+              "type": "integer"
+            },
+            "project": {
+              "properties": {
+                "archived": {
+                  "type": "boolean"
+                },
+                "archived_at": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "direction_inferred": {
+                  "type": "boolean"
+                },
+                "glossary_count": {
+                  "type": "integer"
+                },
+                "glossary_hash": {
+                  "type": "string"
+                },
+                "glossary_version": {},
+                "human_decision_count": {
+                  "type": "integer"
+                },
+                "is_system": {
+                  "type": "boolean"
+                },
+                "job_count": {
+                  "type": "integer"
+                },
+                "job_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "jobs": {
+                  "items": {
+                    "properties": {
+                      "active": {
+                        "type": "boolean"
+                      },
+                      "attention_count": {
+                        "type": "integer"
+                      },
+                      "attention_tone": {
+                        "type": "string"
+                      },
+                      "available_actions": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "diverged": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "type": "string"
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "job_id": {
+                        "type": "string"
+                      },
+                      "primary_action": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "progress_label": {
+                        "type": "string"
+                      },
+                      "progress_percent": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "project_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "segment_count": {
+                        "type": "integer"
+                      },
+                      "snapshot_version": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "stage": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "status_label": {
+                        "type": "string"
+                      },
+                      "target_lang": {
+                        "type": "string"
+                      },
+                      "unreadable": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "job_id",
+                      "filename",
+                      "project_id",
+                      "target_lang",
+                      "status",
+                      "status_label",
+                      "progress_label",
+                      "stage",
+                      "segment_count",
+                      "updated_at",
+                      "active",
+                      "available_actions",
+                      "primary_action",
+                      "snapshot_version",
+                      "diverged",
+                      "unreadable",
+                      "error",
+                      "progress_percent",
+                      "attention_count",
+                      "attention_tone"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pending_conflict_count": {
+                  "type": "integer"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "promotion_count": {
+                  "type": "integer"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "style_rule_count": {
+                  "type": "integer"
+                },
+                "target_lang": {
+                  "type": "string"
+                },
+                "translation_memory_count": {
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "name",
+                "description",
+                "is_system",
+                "status",
+                "archived",
+                "archived_at",
+                "created_at",
+                "updated_at",
+                "glossary_count",
+                "glossary_version",
+                "glossary_hash",
+                "style_rule_count",
+                "translation_memory_count",
+                "human_decision_count",
+                "promotion_count",
+                "pending_conflict_count",
+                "job_count",
+                "job_ids",
+                "jobs"
+              ],
+              "type": "object"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "projects": {
+              "items": {
+                "properties": {
+                  "archived": {
+                    "type": "boolean"
+                  },
+                  "archived_at": {
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "direction_inferred": {
+                    "type": "boolean"
+                  },
+                  "glossary_count": {
+                    "type": "integer"
+                  },
+                  "glossary_hash": {
+                    "type": "string"
+                  },
+                  "glossary_version": {},
+                  "human_decision_count": {
+                    "type": "integer"
+                  },
+                  "is_system": {
+                    "type": "boolean"
+                  },
+                  "job_count": {
+                    "type": "integer"
+                  },
+                  "job_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "jobs": {
+                    "items": {
+                      "properties": {
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "attention_count": {
+                          "type": "integer"
+                        },
+                        "attention_tone": {
+                          "type": "string"
+                        },
+                        "available_actions": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "diverged": {
+                          "type": "boolean"
+                        },
+                        "error": {
+                          "type": "string"
+                        },
+                        "filename": {
+                          "type": "string"
+                        },
+                        "job_id": {
+                          "type": "string"
+                        },
+                        "primary_action": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "progress_label": {
+                          "type": "string"
+                        },
+                        "progress_percent": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "project_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "segment_count": {
+                          "type": "integer"
+                        },
+                        "snapshot_version": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "stage": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "status_label": {
+                          "type": "string"
+                        },
+                        "target_lang": {
+                          "type": "string"
+                        },
+                        "unreadable": {
+                          "type": "boolean"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "job_id",
+                        "filename",
+                        "project_id",
+                        "target_lang",
+                        "status",
+                        "status_label",
+                        "progress_label",
+                        "stage",
+                        "segment_count",
+                        "updated_at",
+                        "active",
+                        "available_actions",
+                        "primary_action",
+                        "snapshot_version",
+                        "diverged",
+                        "unreadable",
+                        "error",
+                        "progress_percent",
+                        "attention_count",
+                        "attention_tone"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "pending_conflict_count": {
+                    "type": "integer"
+                  },
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "promotion_count": {
+                    "type": "integer"
+                  },
+                  "source_lang": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "style_rule_count": {
+                    "type": "integer"
+                  },
+                  "target_lang": {
+                    "type": "string"
+                  },
+                  "translation_memory_count": {
+                    "type": "integer"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "name",
+                  "description",
+                  "is_system",
+                  "status",
+                  "archived",
+                  "archived_at",
+                  "created_at",
+                  "updated_at",
+                  "glossary_count",
+                  "glossary_version",
+                  "glossary_hash",
+                  "style_rule_count",
+                  "translation_memory_count",
+                  "human_decision_count",
+                  "promotion_count",
+                  "pending_conflict_count",
+                  "job_count",
+                  "job_ids",
+                  "jobs"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "promotion_count": {
+              "type": "integer"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "style_rule_count": {
+              "type": "integer"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "translation_memory_count": {
+              "type": "integer"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "count",
+            "projects"
+          ],
+          "type": "object"
+        },
+        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目"
+      },
+      {
+        "arguments": [
+          {
             "description": "任务 ID",
             "name": "JOB",
             "required": true,
@@ -7374,6 +8047,11 @@
         "exit_code": 3,
         "meaning": "隐私模式阻止非本机网络请求",
         "next_command": "folith resume <job> --json"
+      },
+      "project_not_found": {
+        "exit_code": 2,
+        "meaning": "项目 ID 不存在或已删除",
+        "next_command": "folith projects list --json"
       },
       "unknown_suite": {
         "exit_code": 2,

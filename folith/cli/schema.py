@@ -1045,6 +1045,62 @@ CANDIDATES_RESULT_SCHEMA = {
     },
 }
 
+_PROJECT_ROW_PROPS = {
+    "project_id": _STR,
+    "name": _STR,
+    "description": _STR,
+    "is_system": _BOOL,
+    "status": _STR,
+    "archived": _BOOL,
+    "archived_at": _STR,
+    "created_at": _STR,
+    "updated_at": _STR,
+    "glossary_count": _INT,
+    "glossary_version": _ANY,
+    "glossary_hash": _STR,
+    "style_rule_count": _INT,
+    "translation_memory_count": _INT,
+    "human_decision_count": _INT,
+    "promotion_count": _INT,
+    "pending_conflict_count": _INT,
+    "source_lang": _STR,
+    "target_lang": _STR,
+    "direction_inferred": _BOOL,
+    "job_count": _INT,
+    "job_ids": {"type": "array", "items": _STR},
+    "jobs": {"type": "array", "items": JOB_SUMMARY_SCHEMA},
+}
+
+PROJECT_ROW_SCHEMA = {
+    "type": "object",
+    "required": [
+        "project_id", "name", "description", "is_system", "status",
+        "archived", "archived_at", "created_at", "updated_at",
+        "glossary_count", "glossary_version", "glossary_hash",
+        "style_rule_count", "translation_memory_count",
+        "human_decision_count", "promotion_count",
+        "pending_conflict_count", "job_count", "job_ids", "jobs",
+    ],
+    "properties": _PROJECT_ROW_PROPS,
+}
+
+PROJECTS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "action", "count",
+        "projects",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"const": "projects", "type": "string"},
+        "action": _STR,
+        "count": _INT,
+        "projects": {"type": "array", "items": PROJECT_ROW_SCHEMA},
+        "project": PROJECT_ROW_SCHEMA,
+        **_PROJECT_ROW_PROPS,
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -1185,6 +1241,17 @@ COMMANDS.update({
         ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
     },
+    "projects": {
+        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "list（默认）或 show"},
+            {"name": "PROJECT", "type": "string", "required": False,
+             "description": "项目 ID（show 必填）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PROJECTS_RESULT_SCHEMA,
+    },
     "wait": {
         "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态",
         "arguments": [
@@ -1314,6 +1381,8 @@ ERRORS.update({
                        "next_command": "folith schema --json"},
     "invalid_arguments": {"exit_code": 2, "meaning": "命令行参数组合无效",
                           "next_command": "folith schema --json"},
+    "project_not_found": {"exit_code": 2, "meaning": "项目 ID 不存在或已删除",
+                          "next_command": "folith projects list --json"},
     "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
                          "next_command": "folith status <job> --json"},
 })
