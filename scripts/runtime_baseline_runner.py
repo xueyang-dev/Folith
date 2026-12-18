@@ -2623,14 +2623,17 @@ class _InteractionDriver(_ScenarioDriver):
     belongs to the "complete" phase -- a reader of a 10,000-segment task.
     """
 
-    # #899: at S1's 4 s / 6 s cadence a 45-second S5 round only took ~11
-    # page_switch and ~4 open_panel samples, making nearest-rank p95 equal to
-    # max (dominated by cold first-open or a single CI VM scheduling hiccup).
-    # Sample densely enough that every core operation gets >= 20 samples in a
-    # 45 s round so p95 is a genuine percentile, with budgets unchanged.
+    # #899: sample densely enough that the short 45-second S5 round keeps a
+    # real percentile and margin above the 20-sample floor even when a loaded
+    # CI event loop delivers a tick only every ~0.6 s.  At the earlier 1.0 s
+    # panel cadence, 0.6 s ticks rounded open_panel up to one toggle per 1.2 s
+    # and yielded 19 samples -> fail:insufficient_samples despite fast
+    # operations.  Now a normal round takes ~29/44/43 edit/page/open_panel
+    # samples (p95 is not the maximum), and 0.6 s ticks still give >= 24/37/37.
+    # Budgets unchanged.
     _edit_interval_s = 1.5
-    _page_interval_s = 1.5
-    _panel_interval_s = 1.0
+    _page_interval_s = 1.0
+    _panel_interval_s = 0.5
 
     def __init__(self, *, preset_job: str, **kwargs) -> None:
         super().__init__(**kwargs)
