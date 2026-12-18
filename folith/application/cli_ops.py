@@ -20,8 +20,10 @@ from folith.application.settings import SettingsSources
 
 _HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _DONE_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted", "stalled"})
-_WAIT_UNTIL = frozenset({"done", "human", "any"})
+_WAIT_UNTIL = frozenset({"done", "human", "any", "translated", "reviewed",
+                         "deliverable"})
 _WAIT_POLL_SECONDS = 0.05
+_FAILED_OR_STOPPED = frozenset({"failed", "cancelled", "interrupted", "stalled"})
 
 
 def _wait_match(payload: Mapping[str, Any], until: str) -> str:
@@ -29,6 +31,20 @@ def _wait_match(payload: Mapping[str, Any], until: str) -> str:
     human = status in _HUMAN_STATUSES or (
         status == "completed" and int(payload.get("blocking_count") or 0) > 0)
     done = status in _DONE_STATUSES
+    if until in {"translated", "reviewed", "deliverable"}:
+        # Business-goal waits: running tasks keep waiting; terminal failures
+        # stop with the existing failure exit (not a timeout); a completed task
+        # that cannot satisfy the goal returns ``human`` with the shared
+        # reason codes and GUI next_action instead of pretending success.
+        if status in _HUMAN_STATUSES:
+            return "human"
+        if status in _FAILED_OR_STOPPED:
+            return "done" if done else ""
+        if status != "completed":
+            return ""
+        if bool(payload.get(until)):
+            return until
+        return "human"
     if until == "human":
         return "human" if human else ""
     if until == "done":
@@ -43,11 +59,13 @@ def _wait_match(payload: Mapping[str, Any], until: str) -> str:
 def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
              timeout: Optional[float] = None,
              on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
-    """Wait read-only until ``done`` / ``human`` / ``any``; timeout is exit 4."""
+    """Wait read-only until done / human / any or a business goal; timeout is exit 4."""
     if until not in _WAIT_UNTIL:
         raise CliCommandError(
-            "invalid_arguments", f"未知的 --until：{until!r}（可选 done / human / any）。",
-            hint="例如 --until any。", next_command="folith schema wait --json", exit_code=2)
+            "invalid_arguments",
+            f"未知的 --until：{until!r}（可选 done / human / any / translated / reviewed / deliverable）。",
+            hint="例如 --until deliverable。", next_command="folith schema wait --json",
+            exit_code=2)
     if timeout is not None:
         try:
             timeout_value = float(timeout)

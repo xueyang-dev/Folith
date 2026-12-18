@@ -133,48 +133,166 @@
     "schema_version": 1
   },
   "export": {
+    "blockers": [],
     "command": "export",
+    "conditional_files": [],
+    "conditional_reasons": {},
     "conflicts": [],
     "data_dir": "<DATA_DIR>",
+    "definite_files": [
+      "样书 第一章_bilingual.jsonl",
+      "样书 第一章_delivery_manifest.json",
+      "样书 第一章_memory.tmx",
+      "样书 第一章_review_report.md",
+      "样书 第一章_segment_evidence.jsonl",
+      "样书 第一章_stage1_cleaned.docx",
+      "样书 第一章_stage2_bilingual.docx",
+      "样书 第一章_terms.tbx"
+    ],
     "dry_run": true,
-    "files": [
+    "exportable": true,
+    "file_plan": [
       {
-        "name": "样书 第一章_translation.docx",
-        "path": "<OUTPUT_DIR>/样书 第一章_translation.docx",
-        "sha256": "",
-        "size": null
+        "name": "样书 第一章_delivery_manifest.json",
+        "path": "<OUTPUT_DIR>/样书 第一章_delivery_manifest.json",
+        "raw_name": "delivery_manifest.json",
+        "reason": "",
+        "status": "definite"
       },
       {
-        "name": "样书 第一章_bilingual.docx",
-        "path": "<OUTPUT_DIR>/样书 第一章_bilingual.docx",
-        "sha256": "",
-        "size": null
+        "name": "样书 第一章_stage1_cleaned.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_stage1_cleaned.docx",
+        "raw_name": "stage1_cleaned.docx",
+        "reason": "",
+        "status": "definite"
       },
       {
-        "name": "样书 第一章_terms.xlsx",
-        "path": "<OUTPUT_DIR>/样书 第一章_terms.xlsx",
-        "sha256": "",
-        "size": null
+        "name": "样书 第一章_stage2_bilingual.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_stage2_bilingual.docx",
+        "raw_name": "stage2_bilingual.docx",
+        "reason": "",
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_terms.tbx",
+        "path": "<OUTPUT_DIR>/样书 第一章_terms.tbx",
+        "raw_name": "terms.tbx",
+        "reason": "",
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_memory.tmx",
+        "path": "<OUTPUT_DIR>/样书 第一章_memory.tmx",
+        "raw_name": "memory.tmx",
+        "reason": "",
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_bilingual.jsonl",
+        "path": "<OUTPUT_DIR>/样书 第一章_bilingual.jsonl",
+        "raw_name": "bilingual.jsonl",
+        "reason": "",
+        "status": "definite"
       },
       {
         "name": "样书 第一章_segment_evidence.jsonl",
         "path": "<OUTPUT_DIR>/样书 第一章_segment_evidence.jsonl",
-        "sha256": "",
-        "size": null
+        "raw_name": "segment_evidence.jsonl",
+        "reason": "",
+        "status": "definite"
       },
+      {
+        "name": "样书 第一章_review_report.md",
+        "path": "<OUTPUT_DIR>/样书 第一章_review_report.md",
+        "raw_name": "review_report.md",
+        "reason": "",
+        "status": "definite"
+      }
+    ],
+    "files": [
       {
         "name": "样书 第一章_delivery_manifest.json",
         "path": "<OUTPUT_DIR>/样书 第一章_delivery_manifest.json",
+        "raw_name": "delivery_manifest.json",
+        "reason": "",
         "sha256": "",
-        "size": null
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_stage1_cleaned.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_stage1_cleaned.docx",
+        "raw_name": "stage1_cleaned.docx",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_stage2_bilingual.docx",
+        "path": "<OUTPUT_DIR>/样书 第一章_stage2_bilingual.docx",
+        "raw_name": "stage2_bilingual.docx",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_terms.tbx",
+        "path": "<OUTPUT_DIR>/样书 第一章_terms.tbx",
+        "raw_name": "terms.tbx",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_memory.tmx",
+        "path": "<OUTPUT_DIR>/样书 第一章_memory.tmx",
+        "raw_name": "memory.tmx",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_bilingual.jsonl",
+        "path": "<OUTPUT_DIR>/样书 第一章_bilingual.jsonl",
+        "raw_name": "bilingual.jsonl",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_segment_evidence.jsonl",
+        "path": "<OUTPUT_DIR>/样书 第一章_segment_evidence.jsonl",
+        "raw_name": "segment_evidence.jsonl",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
+      },
+      {
+        "name": "样书 第一章_review_report.md",
+        "path": "<OUTPUT_DIR>/样书 第一章_review_report.md",
+        "raw_name": "review_report.md",
+        "reason": "",
+        "sha256": "",
+        "size": null,
+        "status": "definite"
       }
     ],
     "frozen": false,
+    "impossible_files": [],
+    "impossible_reasons": {},
     "job_id": "job-001",
     "output_dir": "<OUTPUT_DIR>",
+    "reason_codes": [],
     "schema_version": 1,
     "snapshot_version": null,
-    "source": "working"
+    "source": "working",
+    "validation_status": "pass"
   },
   "findings": {
     "command": "findings",
@@ -854,6 +972,9 @@
             "can_deliver": {
               "type": "boolean"
             },
+            "can_freeze": {
+              "type": "boolean"
+            },
             "command": {
               "const": "show",
               "type": "string"
@@ -863,6 +984,46 @@
                 "string",
                 "null"
               ]
+            },
+            "deliverable": {
+              "type": "boolean"
+            },
+            "deliverable_status": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "can_freeze": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "snapshot_current": {
+                  "type": "boolean"
+                },
+                "snapshot_diverged": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ready",
+                "can_freeze",
+                "snapshot_current",
+                "snapshot_diverged",
+                "reason_codes",
+                "blockers"
+              ],
+              "type": "object"
             },
             "delivery": {
               "properties": {
@@ -1028,6 +1189,33 @@
             "error": {
               "type": "string"
             },
+            "execution": {
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "failed": {
+                  "type": "boolean"
+                },
+                "human_required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "terminal": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "status",
+                "active",
+                "terminal",
+                "failed",
+                "human_required"
+              ],
+              "type": "object"
+            },
             "job_id": {
               "type": "string"
             },
@@ -1127,6 +1315,41 @@
               },
               "type": "array"
             },
+            "review": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "required",
+                "ready",
+                "status",
+                "complete"
+              ],
+              "type": "object"
+            },
+            "review_ready": {
+              "type": "boolean"
+            },
+            "review_required": {
+              "type": "boolean"
+            },
+            "review_status": {
+              "type": "string"
+            },
+            "reviewed": {
+              "type": "boolean"
+            },
             "runtime": {
               "properties": {
                 "available_actions": {
@@ -1200,6 +1423,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "snapshot_current": {
+              "type": "boolean"
+            },
+            "snapshot_diverged": {
+              "type": "boolean"
             },
             "source_total_pages": {
               "type": [
@@ -1315,6 +1544,24 @@
                 "progress_percent",
                 "attention_count",
                 "attention_tone"
+              ],
+              "type": "object"
+            },
+            "translated": {
+              "type": "boolean"
+            },
+            "translation": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "complete",
+                "status"
               ],
               "type": "object"
             },
@@ -1434,6 +1681,38 @@
                 "models"
               ],
               "type": "object"
+            },
+            "working_export": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "exportable": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "exportable",
+                "reason_codes",
+                "blockers",
+                "validation_status"
+              ],
+              "type": "object"
+            },
+            "working_exportable": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -1457,7 +1736,22 @@
             "available_actions",
             "effective_settings",
             "usage",
-            "error"
+            "error",
+            "translated",
+            "reviewed",
+            "deliverable",
+            "working_exportable",
+            "can_freeze",
+            "review_required",
+            "review_ready",
+            "snapshot_current",
+            "snapshot_diverged",
+            "review_status",
+            "execution",
+            "translation",
+            "review",
+            "working_export",
+            "deliverable_status"
           ],
           "type": "object"
         },
@@ -1502,6 +1796,9 @@
             "can_deliver": {
               "type": "boolean"
             },
+            "can_freeze": {
+              "type": "boolean"
+            },
             "command": {
               "const": "status",
               "type": "string"
@@ -1511,6 +1808,46 @@
                 "string",
                 "null"
               ]
+            },
+            "deliverable": {
+              "type": "boolean"
+            },
+            "deliverable_status": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "can_freeze": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "snapshot_current": {
+                  "type": "boolean"
+                },
+                "snapshot_diverged": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ready",
+                "can_freeze",
+                "snapshot_current",
+                "snapshot_diverged",
+                "reason_codes",
+                "blockers"
+              ],
+              "type": "object"
             },
             "delivery": {
               "properties": {
@@ -1660,6 +1997,33 @@
             "error": {
               "type": "string"
             },
+            "execution": {
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "failed": {
+                  "type": "boolean"
+                },
+                "human_required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "terminal": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "status",
+                "active",
+                "terminal",
+                "failed",
+                "human_required"
+              ],
+              "type": "object"
+            },
             "job_id": {
               "type": "string"
             },
@@ -1759,6 +2123,41 @@
               },
               "type": "array"
             },
+            "review": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "required",
+                "ready",
+                "status",
+                "complete"
+              ],
+              "type": "object"
+            },
+            "review_ready": {
+              "type": "boolean"
+            },
+            "review_required": {
+              "type": "boolean"
+            },
+            "review_status": {
+              "type": "string"
+            },
+            "reviewed": {
+              "type": "boolean"
+            },
             "runtime": {
               "properties": {
                 "available_actions": {
@@ -1832,6 +2231,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "snapshot_current": {
+              "type": "boolean"
+            },
+            "snapshot_diverged": {
+              "type": "boolean"
             },
             "source_total_pages": {
               "type": [
@@ -1947,6 +2352,24 @@
                 "progress_percent",
                 "attention_count",
                 "attention_tone"
+              ],
+              "type": "object"
+            },
+            "translated": {
+              "type": "boolean"
+            },
+            "translation": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "complete",
+                "status"
               ],
               "type": "object"
             },
@@ -2066,6 +2489,38 @@
                 "models"
               ],
               "type": "object"
+            },
+            "working_export": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "exportable": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "exportable",
+                "reason_codes",
+                "blockers",
+                "validation_status"
+              ],
+              "type": "object"
+            },
+            "working_exportable": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -2086,7 +2541,22 @@
             "usage",
             "runtime",
             "summary",
-            "delivery"
+            "delivery",
+            "translated",
+            "reviewed",
+            "deliverable",
+            "working_exportable",
+            "can_freeze",
+            "review_required",
+            "review_ready",
+            "snapshot_current",
+            "snapshot_diverged",
+            "review_status",
+            "execution",
+            "translation",
+            "review",
+            "working_export",
+            "deliverable_status"
           ],
           "type": "object"
         },
@@ -3361,9 +3831,24 @@
         "name": "export",
         "result_schema": {
           "properties": {
+            "blockers": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "command": {
               "const": "export",
               "type": "string"
+            },
+            "conditional_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "conditional_reasons": {
+              "type": "object"
             },
             "conflicts": {
               "items": {
@@ -3377,8 +3862,23 @@
                 "null"
               ]
             },
+            "definite_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "dry_run": {
               "type": "boolean"
+            },
+            "exportable": {
+              "type": "boolean"
+            },
+            "file_plan": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "files": {
               "items": {
@@ -3389,6 +3889,9 @@
                   "path": {
                     "type": "string"
                   },
+                  "reason": {
+                    "type": "string"
+                  },
                   "sha256": {
                     "type": "string"
                   },
@@ -3397,6 +3900,9 @@
                       "integer",
                       "null"
                     ]
+                  },
+                  "status": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -3411,6 +3917,15 @@
             },
             "frozen": {
               "type": "boolean"
+            },
+            "impossible_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "impossible_reasons": {
+              "type": "object"
             },
             "job_id": {
               "type": "string"
@@ -3471,9 +3986,24 @@
             "partial_page_range": {
               "type": "boolean"
             },
+            "reason_codes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "skipped_assets": {
+              "type": "object"
+            },
+            "skipped_files": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "snapshot_version": {
               "type": [
@@ -3489,6 +4019,9 @@
                 "integer",
                 "null"
               ]
+            },
+            "validation_status": {
+              "type": "string"
             }
           },
           "required": [
@@ -3729,7 +4262,15 @@
             "type": "string"
           },
           {
-            "description": "等待目标：done / human / any（默认 any）",
+            "description": "等待目标：done / human / any / translated / reviewed / deliverable（默认 any）",
+            "enum": [
+              "done",
+              "human",
+              "any",
+              "translated",
+              "reviewed",
+              "deliverable"
+            ],
             "name": "--until",
             "required": false,
             "type": "string"
@@ -3771,6 +4312,9 @@
             "can_deliver": {
               "type": "boolean"
             },
+            "can_freeze": {
+              "type": "boolean"
+            },
             "command": {
               "const": "wait",
               "type": "string"
@@ -3780,6 +4324,46 @@
                 "string",
                 "null"
               ]
+            },
+            "deliverable": {
+              "type": "boolean"
+            },
+            "deliverable_status": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "can_freeze": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "snapshot_current": {
+                  "type": "boolean"
+                },
+                "snapshot_diverged": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ready",
+                "can_freeze",
+                "snapshot_current",
+                "snapshot_diverged",
+                "reason_codes",
+                "blockers"
+              ],
+              "type": "object"
             },
             "delivery": {
               "properties": {
@@ -3929,6 +4513,33 @@
             "error": {
               "type": "string"
             },
+            "execution": {
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "failed": {
+                  "type": "boolean"
+                },
+                "human_required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "terminal": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "status",
+                "active",
+                "terminal",
+                "failed",
+                "human_required"
+              ],
+              "type": "object"
+            },
             "job_id": {
               "type": "string"
             },
@@ -4025,7 +4636,10 @@
             "reached": {
               "enum": [
                 "done",
-                "human"
+                "human",
+                "translated",
+                "reviewed",
+                "deliverable"
               ],
               "type": "string"
             },
@@ -4034,6 +4648,41 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "review": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "required",
+                "ready",
+                "status",
+                "complete"
+              ],
+              "type": "object"
+            },
+            "review_ready": {
+              "type": "boolean"
+            },
+            "review_required": {
+              "type": "boolean"
+            },
+            "review_status": {
+              "type": "string"
+            },
+            "reviewed": {
+              "type": "boolean"
             },
             "runtime": {
               "properties": {
@@ -4108,6 +4757,12 @@
             "schema_version": {
               "const": 1,
               "type": "integer"
+            },
+            "snapshot_current": {
+              "type": "boolean"
+            },
+            "snapshot_diverged": {
+              "type": "boolean"
             },
             "source_total_pages": {
               "type": [
@@ -4226,11 +4881,32 @@
               ],
               "type": "object"
             },
+            "translated": {
+              "type": "boolean"
+            },
+            "translation": {
+              "properties": {
+                "complete": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "complete",
+                "status"
+              ],
+              "type": "object"
+            },
             "until": {
               "enum": [
                 "done",
                 "human",
-                "any"
+                "any",
+                "translated",
+                "reviewed",
+                "deliverable"
               ],
               "type": "string"
             },
@@ -4350,6 +5026,38 @@
                 "models"
               ],
               "type": "object"
+            },
+            "working_export": {
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "exportable": {
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validation_status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "exportable",
+                "reason_codes",
+                "blockers",
+                "validation_status"
+              ],
+              "type": "object"
+            },
+            "working_exportable": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -4371,6 +5079,21 @@
             "runtime",
             "summary",
             "delivery",
+            "translated",
+            "reviewed",
+            "deliverable",
+            "working_exportable",
+            "can_freeze",
+            "review_required",
+            "review_ready",
+            "snapshot_current",
+            "snapshot_diverged",
+            "review_status",
+            "execution",
+            "translation",
+            "review",
+            "working_export",
+            "deliverable_status",
             "until",
             "reached"
           ],
@@ -6954,8 +7677,29 @@
     ],
     "blocking_count": 1,
     "can_deliver": false,
+    "can_freeze": false,
     "command": "show",
     "data_dir": "<DATA_DIR>",
+    "deliverable": false,
+    "deliverable_status": {
+      "blockers": [
+        {
+          "id": "f-6bebff975de5",
+          "message": "第二段需要人工确认",
+          "segment_index": 1,
+          "severity": "blocking",
+          "source": "finding",
+          "type": "check"
+        }
+      ],
+      "can_freeze": false,
+      "ready": false,
+      "reason_codes": [
+        "unresolved_blocking_findings"
+      ],
+      "snapshot_current": false,
+      "snapshot_diverged": false
+    },
     "delivery": {
       "blocking_count": 1,
       "can_deliver": false,
@@ -7151,6 +7895,13 @@
       }
     },
     "error": "",
+    "execution": {
+      "active": false,
+      "failed": false,
+      "human_required": true,
+      "status": "completed",
+      "terminal": true
+    },
     "job_id": "job-001",
     "last_model_error": null,
     "next_action": "gui:job-001/review",
@@ -7162,6 +7913,16 @@
     "reason_codes": [
       "unresolved_blocking_findings"
     ],
+    "review": {
+      "complete": true,
+      "ready": true,
+      "required": false,
+      "status": "not_required"
+    },
+    "review_ready": true,
+    "review_required": false,
+    "review_status": "not_required",
+    "reviewed": true,
     "runtime": {
       "available_actions": [
         "view"
@@ -7179,6 +7940,8 @@
       "updated_at": null
     },
     "schema_version": 1,
+    "snapshot_current": false,
+    "snapshot_diverged": false,
     "stage": "任务处理",
     "status": "completed",
     "status_label": "已完成",
@@ -7203,6 +7966,11 @@
       "target_lang": "English",
       "unreadable": false,
       "updated_at": "2026-12-15T00:00:00+00:00"
+    },
+    "translated": true,
+    "translation": {
+      "complete": true,
+      "status": "complete"
     },
     "usage": {
       "available": true,
@@ -7246,14 +8014,43 @@
           "tokens": 12
         }
       ]
-    }
+    },
+    "working_export": {
+      "blockers": [],
+      "blocking": false,
+      "exportable": true,
+      "reason_codes": [],
+      "validation_status": "pass"
+    },
+    "working_exportable": true
   },
   "status": {
     "active": false,
     "blocking_count": 1,
     "can_deliver": false,
+    "can_freeze": false,
     "command": "status",
     "data_dir": "<DATA_DIR>",
+    "deliverable": false,
+    "deliverable_status": {
+      "blockers": [
+        {
+          "id": "f-6bebff975de5",
+          "message": "第二段需要人工确认",
+          "segment_index": 1,
+          "severity": "blocking",
+          "source": "finding",
+          "type": "check"
+        }
+      ],
+      "can_freeze": false,
+      "ready": false,
+      "reason_codes": [
+        "unresolved_blocking_findings"
+      ],
+      "snapshot_current": false,
+      "snapshot_diverged": false
+    },
     "delivery": {
       "blocking_count": 1,
       "can_deliver": false,
@@ -7275,6 +8072,13 @@
       "validation_status": "pass"
     },
     "error": "",
+    "execution": {
+      "active": false,
+      "failed": false,
+      "human_required": true,
+      "status": "completed",
+      "terminal": true
+    },
     "job_id": "job-001",
     "last_model_error": null,
     "next_action": "gui:job-001/review",
@@ -7286,6 +8090,16 @@
     "reason_codes": [
       "unresolved_blocking_findings"
     ],
+    "review": {
+      "complete": true,
+      "ready": true,
+      "required": false,
+      "status": "not_required"
+    },
+    "review_ready": true,
+    "review_required": false,
+    "review_status": "not_required",
+    "reviewed": true,
     "runtime": {
       "available_actions": [
         "view"
@@ -7303,6 +8117,8 @@
       "updated_at": null
     },
     "schema_version": 1,
+    "snapshot_current": false,
+    "snapshot_diverged": false,
     "stage": "任务处理",
     "status": "completed",
     "status_label": "已完成",
@@ -7327,6 +8143,11 @@
       "target_lang": "English",
       "unreadable": false,
       "updated_at": "2026-12-15T00:00:00+00:00"
+    },
+    "translated": true,
+    "translation": {
+      "complete": true,
+      "status": "complete"
     },
     "usage": {
       "available": true,
@@ -7370,7 +8191,15 @@
           "tokens": 12
         }
       ]
-    }
+    },
+    "working_export": {
+      "blockers": [],
+      "blocking": false,
+      "exportable": true,
+      "reason_codes": [],
+      "validation_status": "pass"
+    },
+    "working_exportable": true
   },
   "usage": {
     "available": true,
@@ -7491,8 +8320,18 @@
     "active": false,
     "blocking_count": 0,
     "can_deliver": true,
+    "can_freeze": true,
     "command": "wait",
     "data_dir": "<DATA_DIR>",
+    "deliverable": true,
+    "deliverable_status": {
+      "blockers": [],
+      "can_freeze": true,
+      "ready": true,
+      "reason_codes": [],
+      "snapshot_current": false,
+      "snapshot_diverged": false
+    },
     "delivery": {
       "blocking_count": 0,
       "can_deliver": true,
@@ -7512,6 +8351,13 @@
       "validation_status": "pass"
     },
     "error": "",
+    "execution": {
+      "active": false,
+      "failed": false,
+      "human_required": false,
+      "status": "completed",
+      "terminal": true
+    },
     "job_id": "wait-job",
     "last_model_error": null,
     "next_action": "gui:wait-job/delivery",
@@ -7522,6 +8368,16 @@
     },
     "reached": "done",
     "reason_codes": [],
+    "review": {
+      "complete": true,
+      "ready": true,
+      "required": false,
+      "status": "not_required"
+    },
+    "review_ready": true,
+    "review_required": false,
+    "review_status": "not_required",
+    "reviewed": true,
     "runtime": {
       "available_actions": [
         "view"
@@ -7539,6 +8395,8 @@
       "updated_at": null
     },
     "schema_version": 1,
+    "snapshot_current": false,
+    "snapshot_diverged": false,
     "stage": "任务处理",
     "status": "completed",
     "status_label": "已完成",
@@ -7564,6 +8422,11 @@
       "unreadable": false,
       "updated_at": "2026-12-15T00:00:00+00:00"
     },
+    "translated": true,
+    "translation": {
+      "complete": true,
+      "status": "complete"
+    },
     "until": "any",
     "usage": {
       "available": false,
@@ -7586,6 +8449,14 @@
         "total_tokens": null
       },
       "roles": []
-    }
+    },
+    "working_export": {
+      "blockers": [],
+      "blocking": false,
+      "exportable": true,
+      "reason_codes": [],
+      "validation_status": "pass"
+    },
+    "working_exportable": true
   }
 }

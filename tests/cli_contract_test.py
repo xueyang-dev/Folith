@@ -440,6 +440,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
             normalized["output_dir"] = "<OUTPUT_DIR>"
             for item in normalized["files"]:
                 item["path"] = f"<OUTPUT_DIR>/{item['name']}"
+            for item in normalized.get("file_plan") or []:
+                item["path"] = f"<OUTPUT_DIR>/{item['name']}"
         actual[command] = normalized
 
     assert SNAPSHOT_PATH.is_file(), (

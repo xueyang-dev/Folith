@@ -22,6 +22,7 @@ from folith.application.settings import (
     DEFAULT_STYLE_RULES, SettingsSources, resolve_effective_settings,
 )
 from folith.application.task_setup import STRATEGY_PRESETS, batch_params
+from folith.application.working_export import working_export_plan
 
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "paused",
@@ -48,10 +49,12 @@ from folith.page_scope import add_scope_fields, page_scope_for_state
 
 class CliCommandError(ApplicationError):
     def __init__(self, code: str, message: str, *, hint: str = "",
-                 next_command: str = "", exit_code: Optional[int] = None) -> None:
+                 next_command: str = "", exit_code: Optional[int] = None,
+                 details: Optional[Mapping[str, Any]] = None) -> None:
         super().__init__(message)
         self.code, self.hint = str(code), str(hint)
         self.next_command, self.exit_code = str(next_command), exit_code
+        self.details = dict(details or {})
 
 
 def _core():
@@ -770,72 +773,226 @@ def _filename(source_name: str, asset_name: str) -> str:
     return f"{stem}_{asset}" if stem and asset else asset
 
 
+def _mapped_export_plan(plan: Mapping[str, Any], destination: Path,
+                        source_name: str) -> Dict[str, Any]:
+    """Attach final filenames/target paths to a pure working-export plan."""
+    entries = []
+    for entry in plan.get("files") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        raw = str(entry.get("name") or "")
+        final = _filename(source_name, raw)
+        entries.append({
+            "raw_name": raw,
+            "name": final,
+            "path": str((destination / final).resolve()),
+            "status": str(entry.get("status") or "definite"),
+            "reason": str(entry.get("reason") or ""),
+        })
+    potential = [item for item in entries if item["status"] != "impossible"]
+    definite = [item["name"] for item in entries if item["status"] == "definite"]
+    conditional = [item["name"] for item in entries if item["status"] == "conditional"]
+    impossible = [item["name"] for item in entries if item["status"] == "impossible"]
+    return {
+        "entries": entries,
+        "potential": potential,
+        "definite_files": sorted(definite),
+        "conditional_files": sorted(conditional),
+        "impossible_files": sorted(impossible),
+        "conditional_reasons": {item["name"]: item["reason"] for item in entries
+                                if item["status"] == "conditional"},
+        "impossible_reasons": {item["name"]: item["reason"] for item in entries
+                               if item["status"] == "impossible"},
+    }
+
+
+def _export_plan_details(plan: Mapping[str, Any], mapped: Mapping[str, Any],
+                         *, dry_run: bool, conflicts: list[str],
+                         extra: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    details = {
+        "dry_run": bool(dry_run),
+        "exportable": bool(plan.get("exportable")),
+        "validation_status": str(plan.get("validation_status") or ""),
+        "blockers": list(plan.get("blockers") or []),
+        "reason_codes": list(plan.get("reason_codes") or []),
+        "conflicts": list(conflicts),
+        "definite_files": list(mapped["definite_files"]),
+        "conditional_files": list(mapped["conditional_files"]),
+        "impossible_files": list(mapped["impossible_files"]),
+        "conditional_reasons": dict(mapped["conditional_reasons"]),
+        "impossible_reasons": dict(mapped["impossible_reasons"]),
+        "file_plan": [dict(item) for item in mapped["entries"]],
+        "files": [{**item, "size": None, "sha256": ""}
+                  for item in mapped["potential"]],
+    }
+    if extra:
+        details.update(dict(extra))
+    return details
+
+
 def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                    snapshot: Optional[int], dry_run: bool) -> Dict[str, Any]:
     state = core.load_job_state(job_id)
     if not isinstance(state, Mapping):
         raise _fail("export_not_ready", f"任务 {job_id} 的状态不可读，不能导出。")
     source_name = str(state.get("filename") or "")
+    plan = None
+    mapped = None
     if working:
-        if not state.get("p2_done"):
-            raise _fail("export_not_ready", "这个任务还没有可导出的译文。", hint="先完成翻译再导出工作稿。")
         source, frozen, version = "working", False, None
-        if dry_run:
-            cfg = core.normalize_delivery_config(
-                state.get("delivery_config"), enable_report=state.get("report_enabled", False),
-                enable_annotate=state.get("enable_annotate", False))
-            names = [n for k, n in _ASSETS if cfg.get(k)]
-            if cfg.get("enable_annotate"):
-                names.append("annotated_bilingual.docx")
-            names.append("delivery_manifest.json")
-            planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
-        else:
-            from folith.engine import delivery_state  # noqa: PLC0415
-            validation = delivery_state.validate_delivery_translation_state(dict(state))
-            if validation.get("blocking"):
-                raise _fail("export_not_ready", "导出条件未满足：译文未通过交付检查。",
-                            hint="处理阻塞项或检查任务配置后重试。")
-            try:
-                bundle = build_working_delivery_bundle(
-                    job_id, state,
-                    target_lang=str(state.get("target_lang") or ""),
-                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
-            except RuntimeError as exc:
-                raise _fail("export_not_ready", f"导出条件未满足：{exc}",
-                            hint="处理阻塞项或检查任务配置后重试。") from exc
-            missing = sorted(_filename(source_name, n) for n, d in bundle.items() if d is None)
-            if missing:
-                raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
-                            hint="检查任务配置后重试。")
-            planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
-    else:
-        try:
-            wanted = int(snapshot)  # type: ignore[arg-type]
-        except (TypeError, ValueError) as exc:
-            raise _fail("invalid_arguments", f"快照版本必须是整数：{snapshot!r}。") from exc
-        source, frozen, version = "snapshot", True, wanted
-        manifest = next((m for m in core.list_delivery_snapshots(job_id)
-                         if int(m.get("snapshot_version") or 0) == wanted), None)
-        if manifest is None:
-            raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
-                        hint="先用桌面端冻结交付版本，再导出。")
-        assets = core.delivery_snapshot_assets(job_id, wanted)
-        missing, corrupt, built = [], [], {}
-        for item in manifest.get("assets") or []:
-            name = str(item.get("name") or "")
-            if not name:
-                continue
-            data = assets.get(name)
-            if data is None:
-                missing.append(name)
-            elif str(item.get("sha256") or "") != hashlib.sha256(data).hexdigest():
-                corrupt.append(name)
+        plan = working_export_plan(job_id, dict(state))
+        mapped = _mapped_export_plan(plan, destination, source_name)
+        conflicts = sorted(item["name"] for item in mapped["potential"]
+                           if (destination / item["name"]).exists())
+        if not plan.get("exportable"):
+            if not state.get("p2_done"):
+                message = "这个任务还没有可导出的译文。"
+                hint = "先完成翻译再导出工作稿。"
             else:
-                built[_filename(source_name, name)] = data
-        if missing or corrupt:
-            raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
-                        hint="重新冻结交付后再导出。")
-        planned = sorted(built.items())
+                messages = [str(item.get("message") or "")
+                            for item in plan.get("blockers") or []
+                            if isinstance(item, Mapping)
+                            and str(item.get("message") or "").strip()]
+                message = ("导出条件未满足：译文未通过交付检查"
+                           + ("：" + "；".join(messages) if messages else "。"))
+                hint = "处理阻塞项或检查任务配置后重试。"
+            raise _fail(
+                "export_not_ready", message, hint=hint,
+                details=_export_plan_details(plan, mapped, dry_run=dry_run,
+                                             conflicts=conflicts))
+        if dry_run:
+            files = [{**item, "size": None, "sha256": ""}
+                     for item in mapped["entries"]]
+            result = {
+                "job_id": job_id, "source": source, "frozen": frozen,
+                "snapshot_version": version, "output_dir": str(destination),
+                "files": files, "conflicts": conflicts, "dry_run": True,
+                "exportable": True,
+                "validation_status": str(plan.get("validation_status") or ""),
+                "blockers": [], "reason_codes": [],
+                "definite_files": list(mapped["definite_files"]),
+                "conditional_files": list(mapped["conditional_files"]),
+                "impossible_files": list(mapped["impossible_files"]),
+                "conditional_reasons": dict(mapped["conditional_reasons"]),
+                "impossible_reasons": dict(mapped["impossible_reasons"]),
+                "file_plan": [dict(item) for item in mapped["entries"]],
+            }
+            scope = page_scope_for_state(state)
+            if scope:
+                add_scope_fields(result, scope)
+            return result
+        try:
+            bundle = build_working_delivery_bundle(
+                job_id, state,
+                target_lang=str(state.get("target_lang") or ""),
+                provider=str(state.get("provider") or ""),
+                model=str(state.get("model") or ""))
+        except RuntimeError as exc:
+            details = _export_plan_details(
+                plan, mapped, dry_run=False, conflicts=conflicts,
+                extra={"build_error": f"{type(exc).__name__}: {exc}"})
+            raise _fail("export_not_ready", f"导出条件未满足：{exc}",
+                        hint="处理阻塞项或检查任务配置后重试。",
+                        details=details) from exc
+        missing = sorted(_filename(source_name, n) for n, d in bundle.items() if d is None)
+        if missing:
+            details = _export_plan_details(
+                plan, mapped, dry_run=False, conflicts=conflicts,
+                extra={"missing_files": missing})
+            raise _fail("export_not_ready",
+                        "以下文件没有生成，未导出任何内容：" + "、".join(missing),
+                        hint="检查任务配置后重试。", details=details)
+        entry_by_raw = {item["raw_name"]: item for item in mapped["entries"]}
+        planned = sorted((_filename(source_name, n), d) for n, d in bundle.items())
+        conflicts = sorted(n for n, _data in planned if (destination / n).exists())
+        if conflicts:
+            raise _fail(
+                "export_not_ready",
+                "目标文件夹已有同名文件，未覆盖：" + "、".join(conflicts),
+                hint="换一个空文件夹，或先在桌面端确认覆盖。",
+                details=_export_plan_details(plan, mapped, dry_run=False,
+                                             conflicts=conflicts))
+        actual_files = []
+        for name, data in planned:
+            # The final name is prefixed; match the raw plan entry by suffix.
+            entry = next((value for key, value in entry_by_raw.items()
+                          if _filename(source_name, key) == name), None)
+            status = str((entry or {}).get("status") or "definite")
+            reason = str((entry or {}).get("reason") or "")
+            actual_files.append({
+                "name": name, "path": str((destination / name).resolve()),
+                "size": len(data or b""), "sha256": hashlib.sha256(data or b"").hexdigest(),
+                "status": status, "reason": reason,
+            })
+        skipped_assets: Dict[str, str] = {}
+        try:
+            manifest_data = bundle.get("delivery_manifest.json")
+            if manifest_data:
+                manifest = json.loads(bytes(manifest_data).decode("utf-8"))
+                if isinstance(manifest, Mapping):
+                    skipped_assets = {
+                        str(key): str(value)
+                        for key, value in (manifest.get("skipped_assets") or {}).items()
+                    }
+        except (UnicodeDecodeError, ValueError, TypeError):
+            skipped_assets = {}
+        skipped_files = [
+            {"name": _filename(source_name, key), "reason": value,
+             "status": "conditional"}
+            for key, value in sorted(skipped_assets.items())
+        ]
+        result = {
+            "job_id": job_id, "source": source, "frozen": frozen,
+            "snapshot_version": version, "output_dir": str(destination),
+            "files": actual_files, "conflicts": [], "dry_run": False,
+            "exportable": True,
+            "validation_status": str(plan.get("validation_status") or ""),
+            "blockers": [], "reason_codes": [],
+            "definite_files": list(mapped["definite_files"]),
+            "conditional_files": list(mapped["conditional_files"]),
+            "impossible_files": list(mapped["impossible_files"]),
+            "conditional_reasons": dict(mapped["conditional_reasons"]),
+            "impossible_reasons": dict(mapped["impossible_reasons"]),
+            "file_plan": [dict(item) for item in mapped["entries"]],
+            "skipped_files": skipped_files,
+            "skipped_assets": skipped_assets,
+        }
+        destination.mkdir(parents=True, exist_ok=True)
+        for item in actual_files:
+            (destination / item["name"]).write_bytes(
+                dict(planned)[item["name"]] or b"")
+        scope = page_scope_for_state(state)
+        if scope:
+            add_scope_fields(result, scope)
+        return result
+
+    try:
+        wanted = int(snapshot)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise _fail("invalid_arguments", f"快照版本必须是整数：{snapshot!r}。") from exc
+    source, frozen, version = "snapshot", True, wanted
+    manifest = next((m for m in core.list_delivery_snapshots(job_id)
+                     if int(m.get("snapshot_version") or 0) == wanted), None)
+    if manifest is None:
+        raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
+                    hint="先用桌面端冻结交付版本，再导出。")
+    assets = core.delivery_snapshot_assets(job_id, wanted)
+    missing, corrupt, built = [], [], {}
+    for item in manifest.get("assets") or []:
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        data = assets.get(name)
+        if data is None:
+            missing.append(name)
+        elif str(item.get("sha256") or "") != hashlib.sha256(data).hexdigest():
+            corrupt.append(name)
+        else:
+            built[_filename(source_name, name)] = data
+    if missing or corrupt:
+        raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
+                    hint="重新冻结交付后再导出。")
+    planned = sorted(built.items())
     conflicts = sorted(n for n, _ in planned if (destination / n).exists())
     if conflicts and not dry_run:
         raise _fail("export_not_ready", "目标文件夹已有同名文件，未覆盖：" + "、".join(conflicts),
@@ -858,7 +1015,6 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
     if scope:
         add_scope_fields(result, scope)
     return result
-
 
 def export_job(job_id: str, data_dir: Path, *, working: bool = False,
                snapshot: Optional[int] = None, output_dir: str,
