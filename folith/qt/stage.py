@@ -361,4 +361,6 @@ def _role_status_label(status: str | None) -> str:
 def _role_artifact_path(artifact: Mapping | None) -> str:
     if not isinstance(artifact, Mapping):
         return ""
-    return str(artifact.get("path") or artifact.get("ref") or "")
+    # Only a real, existing file is an artifact entry; a logical ref such as
+    # ``v1`` or ``state_journal.jsonl#seq=2`` must not become a fake path.
+    return str(artifact.get("path") or "")

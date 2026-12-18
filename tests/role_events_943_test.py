@@ -306,6 +306,102 @@ def test_large_snapshot_projection_is_bounded_and_does_not_walk_pairs(tmp_path):
     assert elapsed < 1.0
 
 
+def test_ten_thousand_segment_history_projects_within_half_a_second(tmp_path):
+    records = []
+    start = 0
+    base, extra = divmod(10_000, 128)
+    for batch in range(128):
+        end = start + base + (1 if batch < extra else 0)
+        ids = list(range(start, end))
+        start = end
+        records.append({
+            "schema": 2, "mutation": "translation_batch_committed",
+            "seq": batch + 1,
+            "ts": f"2026-12-16T07:{batch // 60:02d}:{batch % 60:02d}+00:00",
+            "batch": batch, "offset": ids[0] if ids else 0,
+            "segment_ids": ids, "attempt": 1,
+        })
+    _materialize(tmp_path, job_id="job-10k-history",
+                 state={"p2_done": False}, journal=records,
+                 runtime_state={"status": "idle"})
+    started = time.perf_counter()
+    events = role_events.load_role_events(
+        "job-10k-history", output_dir=tmp_path)
+    elapsed = time.perf_counter() - started
+    assert len(events) == 128
+    assert events[-1].batch == 127
+    assert events[-1].segment_ids[-1] == 9999
+    assert elapsed < 0.5
+
+
+def test_pipeline_and_agent_audit_rows_are_not_mislabeled_as_human(tmp_path):
+    state = {"human_actions": [
+        {"finding_id": "segment-mutation:0,1", "action": "translation_batch",
+         "note": "pipeline wrote translation", "actor": "pipeline",
+         "timestamp": "2026-12-16T08:00:00+00:00"},
+        {"finding_id": "candidate:cand-1", "action": "candidate_proposed",
+         "note": "agent proposal", "actor": "agent:claude-code",
+         "timestamp": "2026-12-16T08:00:01+00:00"},
+        {"finding_id": "f-002", "action": "finding_resolved",
+         "note": "人工确认合成术语", "actor": "user",
+         "timestamp": "2026-12-16T08:00:02+00:00"},
+    ]}
+    events = role_events.recover_role_events(
+        "job-audit", state=state, journal_records=[], runtime_state={},
+        runtime_events=[], job_dir=tmp_path)
+    assert [event.operation for event in events] == ["finding_resolved"]
+    assert events[0].role == "human" and events[0].stage == "review"
+
+
+def test_runtime_event_ids_stay_stable_when_the_log_tail_rotates(tmp_path):
+    events = [
+        {"event": "job_failed", "timestamp": f"2026-12-16T08:00:0{i}+00:00",
+         "metadata": {"attempt": i + 1, "reason": f"failure {i}"}}
+        for i in range(5)
+    ]
+    _materialize(tmp_path, job_id="job-rotate", state={}, runtime_events=events)
+    before = role_events.load_role_events(
+        "job-rotate", output_dir=tmp_path, max_runtime_events=10)
+    last_id = next(event.event_id for event in before
+                   if event.timestamp == "2026-12-16T08:00:04+00:00")
+    _materialize(tmp_path, job_id="job-rotate", state={},
+                 runtime_events=events[-2:])
+    after = role_events.load_role_events(
+        "job-rotate", output_dir=tmp_path, max_runtime_events=10)
+    rotated = next(event for event in after
+                   if event.timestamp == "2026-12-16T08:00:04+00:00")
+    assert rotated.event_id == last_id
+
+
+def test_role_event_reads_use_the_shared_storage_helpers(tmp_path, monkeypatch):
+    from folith.storage import atomic_file
+
+    _fixture_job(tmp_path)
+    calls = {"read": 0, "tail": 0, "stat": 0}
+    original_read = atomic_file.read_shared_bytes
+    original_tail = atomic_file.shared_binary_reader
+    original_stat = atomic_file.stat_shared
+
+    def read_bytes(path):
+        calls["read"] += 1
+        return original_read(path)
+
+    def binary_reader(path):
+        calls["tail"] += 1
+        return original_tail(path)
+
+    def stat(path):
+        calls["stat"] += 1
+        return original_stat(path)
+
+    monkeypatch.setattr(atomic_file, "read_shared_bytes", read_bytes)
+    monkeypatch.setattr(atomic_file, "shared_binary_reader", binary_reader)
+    monkeypatch.setattr(atomic_file, "stat_shared", stat)
+    role_events.load_role_events("synthetic-role-task-001", output_dir=tmp_path)
+    role_events.activity_signature("synthetic-role-task-001", output_dir=tmp_path)
+    assert calls["read"] >= 2 and calls["tail"] >= 2 and calls["stat"] >= 4
+
+
 @pytest.fixture(scope="module")
 def qapp():
     from PySide6.QtWidgets import QApplication
@@ -437,6 +533,68 @@ def test_two_views_are_consistent_for_the_synthetic_sample(tmp_path, qapp):
     assert bar.steps["translate"].role_active() is True
     assert bar.steps["review"].role_active() is False
     bar.deleteLater()
+
+
+def test_missing_artifacts_do_not_become_fake_stage_or_panel_entries(tmp_path, qapp):
+    from folith.qt import stage
+    from folith.qt.stagebar import StageBar
+
+    job_dir = tmp_path / "missing-job"
+    events = role_events.recover_role_events(
+        "missing-job",
+        state={"human_actions": [{
+            "action": "finding_resolved", "finding_id": "f-1", "actor": "user",
+            "timestamp": "2026-12-16T08:00:00+00:00"}]},
+        journal_records=[{
+            "schema": 2, "mutation": "translation_batch_committed", "seq": 1,
+            "ts": "2026-12-16T08:00:01+00:00", "batch": 0,
+            "segment_ids": [0]}],
+        runtime_state={"status": "idle"}, runtime_events=[],
+        job_dir=job_dir)
+    assert all("path" not in artifact
+               for event in events for artifact in event.artifacts)
+    view = stage.stage_view(
+        started=True, runtime={"status": "idle"}, state={"p2_done": True},
+        review={}, delivery={}, role_events=events)
+    assert all(not info["artifact_path"]
+               for info in view["role_steps"].values())
+    bar = StageBar()
+    bar.set_stages(view)
+    assert bar.steps["translate"].artifact() == ""
+    bar.deleteLater()
+
+
+def test_mid_run_single_batch_retry_keeps_active_role_and_real_artifact(tmp_path):
+    job = _materialize(
+        tmp_path, job_id="job-retry-active",
+        state={"p2_done": False},
+        journal=[{
+            "schema": 2, "mutation": "translation_batch_committed", "seq": 1,
+            "ts": "2026-12-16T08:00:00+00:00", "batch": 0,
+            "segment_ids": [0, 1], "attempt": 1}],
+        runtime_state={
+            "status": "running", "operation_id": "translation_retry",
+            "phase": "retry", "attempt": 2,
+            "updated_at": "2026-12-16T08:00:05+00:00",
+            "stage_progress": {"segment_ids": [0, 1]}},
+        runtime_events=[{
+            "event": "translation_retry",
+            "timestamp": "2026-12-16T08:00:05+00:00",
+            "stage": "translation", "operation": "translation_retry",
+            "message": "翻译请求未完成，正在重试（第 2/3 次尝试）",
+            "metadata": {"attempt": 2}, "visibility": "user",
+            "category": "external_wait"}],
+    )
+    events = role_events.load_role_events("job-retry-active", output_dir=tmp_path)
+    summary = role_events.stage_role_summary(
+        events, runtime={
+            "status": "running", "operation_id": "translation_retry",
+            "phase": "retry", "attempt": 2},
+        state={"p2_done": False})
+    assert [item["role"] for item in summary["active_roles"]] == ["translator"]
+    translate = summary["steps"]["translate"]
+    assert translate["active"] is True and translate["attempt"] == 2
+    assert translate["artifact"]["path"] == str(job / "state_journal.jsonl")
 
 
 def test_structured_error_dict_reason_is_recovered_for_failure_and_privacy_pause(tmp_path):

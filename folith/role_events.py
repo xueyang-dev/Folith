@@ -135,6 +135,16 @@ _BARE_LIFECYCLE_EVENTS = frozenset({
     "continue_requested", "job_stopped_for_exit", "pause_requested",
 })
 
+#: Internal writers that append audit rows to ``state["human_actions"]`` but are
+#: not human decisions.  They must not be relabelled as a human role event.
+_NON_HUMAN_ACTORS = frozenset({
+    "pipeline", "source_update", "system", "worker", "auto", "auto_repair",
+    "deterministic", "scheduler",
+})
+_NON_HUMAN_ACTION_NAMES = frozenset({
+    "translation_batch", "translation_checkpoint_truncate",
+})
+
 _OVERLAY_STATUS = {
     "accepted": STATUS_COMPLETED,
     "needs_review": STATUS_NEEDS_REVIEW,
@@ -513,15 +523,19 @@ def recover_role_events(job_id: str, *,
         for position, action in enumerate(
                 item for item in _sequence(extend.get("human_actions"))
                 if isinstance(item, Mapping)):
-            events.append(_human_action_event(
-                job_id, action, job_root, state_path, order=position))
+            event = _human_action_event(
+                job_id, action, job_root, state_path, order=position)
+            if event is not None:
+                events.append(event)
 
     # --- snapshot human actions and frozen delivery snapshots --------------
     for position, action in enumerate(
             item for item in _sequence(state.get("human_actions"))
             if isinstance(item, Mapping)):
-        events.append(_human_action_event(
-            job_id, action, job_root, state_path, order=position))
+        event = _human_action_event(
+            job_id, action, job_root, state_path, order=position)
+        if event is not None:
+            events.append(event)
     for position, snapshot in enumerate(
             item for item in _sequence(state.get("delivery_snapshots"))
             if isinstance(item, Mapping)):
@@ -637,9 +651,23 @@ def recover_role_events(job_id: str, *,
     return tuple(event for _order, event in ordered)
 
 
+def _human_action_is_human(action: Mapping[str, Any]) -> bool:
+    actor = (_first_text(action.get("actor")) or "").casefold()
+    actor_type = (_first_text(action.get("actor_type")) or "").casefold()
+    if actor_type and actor_type not in {"human", "user"}:
+        return False
+    if actor in _NON_HUMAN_ACTORS or actor.startswith(
+            ("agent:", "model:", "mcp:", "worker:")):
+        return False
+    name = (_first_text(action.get("action"), action.get("kind")) or "").casefold()
+    return name not in _NON_HUMAN_ACTION_NAMES
+
+
 def _human_action_event(job_id: str, action: Mapping[str, Any],
                         job_root: Optional[Path], state_path: Optional[Path],
-                        *, order: int) -> RoleEvent:
+                        *, order: int) -> Optional[RoleEvent]:
+    if not _human_action_is_human(action):
+        return None
     name = _first_text(action.get("action"), action.get("kind")) or "human_action"
     timestamp = _first_text(action.get("timestamp"), action.get("at"))
     finding = _first_text(action.get("finding_id"))
@@ -745,7 +773,7 @@ def _runtime_event_to_role_event(job_id: str, raw: Mapping[str, Any],
         return None, False
     event = RoleEvent(
         event_id=_event_id(
-            "runtime-event", job_id, index, name, timestamp or "", attempt),
+            "runtime-event", job_id, name, timestamp or "", attempt, raw),
         job_id=job_id,
         attempt=attempt,
         operation=operation,
@@ -791,8 +819,10 @@ def _job_root(job_id: str, output_dir: Optional[Path] = None) -> Path:
 
 def _read_json(path: Path, default: Any) -> Any:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, TypeError, ValueError):
+        from folith.storage.atomic_file import read_shared_bytes  # noqa: PLC0415
+
+        value = json.loads(read_shared_bytes(path).decode("utf-8"))
+    except (OSError, TypeError, ValueError, UnicodeDecodeError):
         return default
     return value if isinstance(value, type(default)) else default
 
@@ -802,7 +832,9 @@ def _read_jsonl_tail(path: Path, limit: int) -> List[Dict[str, Any]]:
     if limit <= 0:
         return []
     try:
-        with path.open("rb") as stream:
+        from folith.storage.atomic_file import shared_binary_reader  # noqa: PLC0415
+
+        with shared_binary_reader(path) as stream:
             stream.seek(0, 2)
             position = stream.tell()
             data = b""
@@ -1146,12 +1178,14 @@ def merge_activity_rows(base_rows: Iterable[Mapping[str, Any]],
 
 def activity_signature(job_id: str, *, output_dir: Optional[Path] = None) -> str:
     """Cheap change signature over the read-only role-event inputs."""
+    from folith.storage.atomic_file import stat_shared  # noqa: PLC0415
+
     root = _job_root(job_id, output_dir)
     parts: List[str] = []
     for name in ("runtime_events.jsonl", "state_journal.jsonl",
                  "runtime_state.json", "state.json"):
         try:
-            stat = (root / name).stat()
+            stat = stat_shared(root / name)
         except OSError:
             continue
         if name != "state.json" or parts:
