@@ -228,6 +228,12 @@
     "schema_version": 1,
     "severity": null
   },
+  "init": {
+    "command": "init",
+    "created": false,
+    "data_dir": "<DATA_DIR>",
+    "schema_version": 1
+  },
   "jobs": {
     "command": "jobs",
     "count": 1,
@@ -596,6 +602,58 @@
     "cli_version": 1,
     "command": "schema",
     "commands": [
+      {
+        "arguments": [
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "init",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "init",
+              "type": "string"
+            },
+            "created": {
+              "type": "boolean"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "created"
+          ],
+          "type": "object"
+        },
+        "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件"
+      },
       {
         "arguments": [
           {
@@ -6810,7 +6868,7 @@
       "data_dir_unusable": {
         "exit_code": 2,
         "meaning": "指定的数据目录不可用（不会悄悄换目录）",
-        "next_command": "folith jobs --json"
+        "next_command": "folith init --json"
       },
       "execution_failed": {
         "exit_code": 1,

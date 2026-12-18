@@ -348,7 +348,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     schema_payload = _json_stdout(root_schema_result)
     assert schema_payload["data_dir"] is None
     names = [entry["name"] for entry in schema_payload["commands"]]
-    assert names == ["jobs", "show", "status", "usage", "schema",
+    assert names == ["init", "jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "bench", "connections",
                      "wait", "doctor", "segments", "findings", "names",
                      "validate", "propose", "candidates"]
@@ -379,6 +379,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     dry_book.write_text("Hello world.\nThis is the second sentence.\n", encoding="utf-8")
     dry_output = tmp_path / "dry export"
     result_by_command = {
+        "init": _run_cli(["init", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "jobs": _run_cli(["jobs", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "show": _run_cli(["show", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "status": _run_cli(["status", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),

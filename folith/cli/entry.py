@@ -305,7 +305,9 @@ def _emit_error(
 _HINTS = {
     "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
     "data_dir_unusable": (
-        "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
+        "可运行 folith init 创建默认数据目录（或 folith init --data-dir <目录> 创建指定目录）；"
+        "若路径被同名文件占用或不可写，请修复后重试。"
+        "CLI 不会悄悄改用其他目录。"),
     "command_not_available": (
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
 }
@@ -846,6 +848,9 @@ def _render_doctor(result: Dict[str, Any]) -> str:
     for item in ocr.get("backends") or []:
         lines.append(f"  {item.get('backend')}：{'可用' if item.get('available') else '不可用'}"
                      + (f"（{item.get('reason')}）" if item.get("reason") else ""))
+    if not data.get("ok"):
+        lines.append("下一步：数据目录不可用时可运行 folith init 创建默认数据目录；"
+                     "doctor 只读，不会创建目录。")
     return "\n".join(lines)
 
 
@@ -996,6 +1001,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         return _handle_schema(ns, json_mode, emitter)
     if command == "bench":
         return _dispatch_bench(ns, json_mode, emitter)
+    if command == "init":
+        from folith.cli import init_command  # noqa: PLC0415
+        return init_command.dispatch(ns, json_mode, emitter)
     from folith.application import (  # noqa: PLC0415
         DataDirUnusableError,
         JobNotFoundError,
@@ -1019,16 +1027,32 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     try:
         data_dir = resolve_data_dir(ns.data_dir)
     except DataDirUnusableError as exc:
+        create_exc = exc
         if command == "doctor" and ns.data_dir is None and exc.reason == "目录不存在":
             # A fresh CLI-only install has no default data directory yet.
             # doctor is read-only: report it as unavailable without creating it
             # or silently switching to another directory.
             data_dir = exc.data_dir
-        else:
+            create_exc = None
+        elif (command == "connections" and ns.data_dir is None
+              and getattr(ns, "action", None) == "add"
+              and exc.reason == "目录不存在"):
+            # First `connections add` may initialize only the default data
+            # directory; an explicit --data-dir keeps strict existing semantics
+            # and never falls back or creates silently.
+            from folith.application.init_data import initialize_data_dir  # noqa: PLC0415
+            try:
+                from pathlib import Path  # noqa: PLC0415
+                data_dir = Path(initialize_data_dir(None)["data_dir"])
+            except DataDirUnusableError as init_exc:
+                create_exc = init_exc
+            else:
+                create_exc = None
+        if create_exc is not None:
             if emitter is not None:
                 emitter.error_code = "data_dir_unusable"
             return _emit_error(
-                "data_dir_unusable", str(exc), json_mode=json_mode,
+                "data_dir_unusable", str(create_exc), json_mode=json_mode,
                 command=command, hint=_HINTS["data_dir_unusable"])
     data_dir_text = str(data_dir)
 
