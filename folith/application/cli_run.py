@@ -9,15 +9,16 @@ import hashlib, json, math, os, re, time, uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from folith.application.cli_state import worker_alive
 from folith.application.commands import (
-    ApplicationError, build_working_delivery_bundle, import_document,
-    resume_job as resume_job_command, start_job, stop_job_for_exit,
+    ApplicationError, build_working_delivery_bundle, continue_job as continue_job_command,
+    import_document, resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
 from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
-from folith.application.read_models import get_job, job_has_live_worker
+from folith.application.read_models import get_job, get_job_runtime, job_has_live_worker
 from folith.application.settings import (
     DEFAULT_STYLE_RULES, SettingsSources, resolve_effective_settings,
 )
@@ -48,10 +49,12 @@ from folith.page_scope import add_scope_fields, page_scope_for_state
 
 class CliCommandError(ApplicationError):
     def __init__(self, code: str, message: str, *, hint: str = "",
-                 next_command: str = "", exit_code: Optional[int] = None) -> None:
+                 next_command: str = "", exit_code: Optional[int] = None,
+                 extra: Optional[Mapping[str, Any]] = None) -> None:
         super().__init__(message)
         self.code, self.hint = str(code), str(hint)
         self.next_command, self.exit_code = str(next_command), exit_code
+        self.extra: Dict[str, Any] = dict(extra) if isinstance(extra, Mapping) else {}
 
 
 def _core():
@@ -738,7 +741,14 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     if "xliff" in state:
         raise _fail("invalid_source", "双语文件任务暂不支持启动或续跑整篇翻译。",
                     hint="双语文件请在桌面端按双语工作流处理。")
-    if _busy(job_id, resolved):
+    runtime = get_job_runtime(job_id, state)
+    live = worker_alive(job_id)
+    paused_live = live and runtime.status in {"paused", "pausing"}
+    if live and not paused_live:
+        raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
+                    hint="等待当前运行结束，或用 folith status 查看进度。",
+                    next_command=f"folith status {job_id} --json")
+    if not paused_live and _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
@@ -752,6 +762,17 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     if not state.get("p2_done") and reason:
         raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
                     next_command=f"folith resume {job_id} --json")
+    if paused_live:
+        try:
+            continued = continue_job_command(job_id, sources)
+        except ApplicationError as exc:
+            raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
+                        next_command=f"folith status {job_id} --json") from exc
+        if not continued:
+            raise _fail("job_busy", f"任务 {job_id} 的暂停 worker 未能继续。",
+                        hint="用 folith status 查看任务后重试。",
+                        next_command=f"folith status {job_id} --json")
+        return _wait(job_id, resolved, on_started, reused=True, on_progress=on_progress)
     if _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)

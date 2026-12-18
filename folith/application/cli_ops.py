@@ -71,7 +71,10 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
                 on_progress(payload)
                 last_seen = payload
             live = job_has_live_worker(job_id)
-            reached = "" if live else _wait_match(payload, until)
+            reached = _wait_match(payload, until)
+            if reached and live and not (
+                    reached == "human" and str(payload.get("status") or "") == "paused"):
+                reached = ""
             if reached:
                 return {**payload, "until": until, "reached": reached}
             now = time.monotonic()

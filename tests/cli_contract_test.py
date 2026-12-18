@@ -351,7 +351,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert names == ["jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "bench", "connections",
                      "wait", "doctor", "segments", "findings", "names",
-                     "validate", "propose", "candidates"]
+                     "validate", "propose", "candidates",
+                     "pause", "cancel", "retry", "watch", "logs"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]

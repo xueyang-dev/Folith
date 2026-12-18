@@ -62,6 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "jobs":
             child.add_argument("--status", default=None, help="按任务状态过滤")
             child.add_argument("--project", default=None, help="按项目 ID 过滤")
+            child.add_argument("--search", "--query", "-q", dest="search", default=None,
+                               help="按文件名或任务 ID 搜索（不区分大小写）")
+            child.add_argument("--sort", default="updated",
+                               help="排序字段：updated（默认）/ filename / job_id / status / project")
+            child.add_argument("--order", default=None, help="排序方向：asc / desc")
+            child.add_argument("--limit", type=int, default=None,
+                               help="最多返回的任务数（非负整数）")
         elif name in ("show", "status", "usage"):
             child.add_argument("job", metavar="JOB", help="任务 ID")
         elif name == "schema":
@@ -82,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+            child.add_argument("--detach", action="store_true",
+                               help="后台运行：先返回可查任务 ID，关闭终端后任务继续")
         elif name == "connections":
             child.add_argument("action", metavar="ACTION", nargs="?", choices=("add",),
                                default=None, help="可选操作：add 新建连接（省略则列出连接）")
@@ -136,6 +145,25 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只报告将创建的候选，不写入任务状态")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name in ("pause", "cancel"):
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "retry":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+        elif name == "watch":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--until", choices=("done", "human", "any"), default="any",
+                               help="观察目标：done / human / any（默认 any）")
+            child.add_argument("--interval", type=float, default=0.5,
+                               help="轮询间隔秒数（默认 0.5）")
+            child.add_argument("--timeout", type=float, default=None,
+                               help="超时秒数（默认一直观察；超时退出码 4，不停止任务）")
+            child.add_argument("--jsonl", action="store_true",
+                               help="每次状态变化输出一行 JSON（stdout）")
+        elif name == "logs":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--tail", type=int, default=50,
+                               help="只显示最后 N 行（默认 50）")
     return parser
 
 
@@ -277,17 +305,21 @@ def _emit_error(
     exit_code: Optional[int] = None,
     hint: Optional[str] = None,
     next_command: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> int:
     meta = ERRORS.get(code, {})
     code_exit = meta.get("exit_code", 2) if exit_code is None else exit_code
+    error_obj: Dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "hint": hint or "",
+        "next_command": next_command or meta.get("next_command") or "",
+    }
+    if extra:
+        error_obj.update(extra)
     payload: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "error": {
-            "code": code,
-            "message": message,
-            "hint": hint or "",
-            "next_command": next_command or meta.get("next_command") or "",
-        },
+        "error": error_obj,
     }
     if command:
         payload["command"] = command
@@ -310,7 +342,7 @@ _HINTS = {
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
 }
 
-_EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
+_EVENT_JOB_COMMANDS = frozenset({"run", "resume", "retry", "status", "show", "usage", "wait", "watch", "export", "pause", "cancel"})
 _EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
 _EVENT_PATH_RE = re.compile(
     r"(?<![\w.@/\\-])(?:"
@@ -518,6 +550,53 @@ def _render_jobs(result: Dict[str, Any]) -> str:
         lines.append(
             f"{row.get('job_id')}  {row.get('status')}  {row.get('status_label')}  "
             f"{row.get('filename')}  更新于 {row.get('updated_at') or '-'}")
+    return "\n".join(lines)
+
+
+def _render_control(result: Dict[str, Any]) -> str:
+    progress = result.get("progress") or {}
+    percent = progress.get("percent")
+    pct = f"{percent}%" if percent is not None else "未知"
+    lines = [
+        f"任务：{result.get('job_id')}",
+        f"状态：{result.get('status')}（{result.get('status_label')}）",
+        f"阶段：{result.get('stage') or '-'}",
+        (f"进度：{progress.get('done')}/{progress.get('total')}（{pct}）"
+         if progress.get("total") is not None else "进度：未知"),
+        f"工作进程：{'存活' if result.get('worker_alive') else '已退出'}",
+        f"下一步：{result.get('next_action')}",
+    ]
+    actions = result.get("available_actions") or []
+    lines.append(f"可执行操作：{', '.join(actions) or '-'}")
+    if result.get("message"):
+        lines.append(str(result["message"]))
+    if result.get("error"):
+        lines.append(f"错误：{result['error']}")
+    return "\n".join(lines)
+
+
+def _render_watch_line(row: Dict[str, Any]) -> str:
+    progress = row.get("progress") or {}
+    percent = progress.get("percent")
+    pct = f"{percent}%" if percent is not None else "未知"
+    line = (f"状态：{row.get('status')}（{row.get('status_label')}）"
+            f" 阶段：{row.get('stage') or '-'}"
+            f" 进度：{progress.get('done')}/{progress.get('total')}（{pct}）")
+    if row.get("error"):
+        line += f" 错误：{row.get('error')}"
+    return line
+
+
+def _render_logs(result: Dict[str, Any]) -> str:
+    lines = [f"任务：{result.get('job_id')}"]
+    if not result.get("available"):
+        lines.append(str(result.get("message") or "没有运行日志。"))
+        return "\n".join(lines)
+    lines.append(
+        f"运行日志：显示 {result.get('count', 0)} / {result.get('total', 0)} 行"
+        f"（--tail {result.get('tail', 0)}）")
+    for entry in result.get("entries") or []:
+        lines.append(f"{entry.get('line')}: {entry.get('text')}")
     return "\n".join(lines)
 
 
@@ -891,6 +970,12 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_propose(result))
     elif command == "candidates":
         _write_text(_render_candidates(result))
+    elif command in ("pause", "cancel"):
+        _write_text(_render_control(result))
+    elif command == "logs":
+        _write_text(_render_logs(result))
+    elif command == "watch":
+        _write_text(_render_status(result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
@@ -979,7 +1064,7 @@ def _dispatch(ns: argparse.Namespace) -> int:
                  or jsonl_mode)
     emitter = (_JsonlEvents(command, job_id=str(getattr(ns, "job", "") or ""))
                if events_enabled else None)
-    if emitter is not None and command not in ("run", "resume"):
+    if emitter is not None and command not in ("run", "resume", "retry"):
         emitter.emit_started()
     code = _dispatch_impl(ns, command, json_mode, emitter)
     if emitter is not None:
@@ -1002,7 +1087,6 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         job_show_view,
         job_status_view,
         job_usage_view,
-        list_jobs_view,
         resolve_data_dir,
     )
     from folith.application.cli_run import (  # noqa: PLC0415
@@ -1014,7 +1098,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
-    from folith.application import cli_propose, cli_review  # noqa: PLC0415
+    from folith.application import cli_background, cli_propose, cli_query, cli_review  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -1033,6 +1117,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     data_dir_text = str(data_dir)
 
     real_stdout = sys.stdout
+    streamed_output = False
 
     def _on_started(job_id: str, reused: bool) -> None:
         if emitter is not None:
@@ -1059,15 +1144,18 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         # object on stdout: logs and diagnostics go to stderr.
         with contextlib.redirect_stdout(io.StringIO() if emitter is not None else sys.stderr):
             if command == "jobs":
-                rows = list_jobs_view(
+                listed = cli_query.list_jobs_query(
                     data_dir, status=getattr(ns, "status", None),
-                    project=getattr(ns, "project", None))
+                    project=getattr(ns, "project", None),
+                    search=getattr(ns, "search", None),
+                    sort=getattr(ns, "sort", "updated"),
+                    order=getattr(ns, "order", None),
+                    limit=getattr(ns, "limit", None))
                 result: Dict[str, Any] = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "jobs",
                     "data_dir": data_dir_text,
-                    "count": len(rows),
-                    "jobs": rows,
+                    **listed,
                 }
             elif command == "connections":
                 if getattr(ns, "action", None) == "add":
@@ -1109,19 +1197,32 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **job_usage_view(ns.job, data_dir),
                 }
             elif command == "run":
+                if getattr(ns, "detach", False) and not getattr(ns, "dry_run", False):
+                    run_payload = cli_background.detached_run_job(
+                        ns.source, data_dir, target_lang=getattr(ns, "target", None),
+                        preset=getattr(ns, "preset", "standard"),
+                        source_lang=getattr(ns, "source_lang", None),
+                        style=getattr(ns, "style", None),
+                        project_id=getattr(ns, "project", None),
+                        connection=getattr(ns, "connection", None),
+                        pages=getattr(ns, "pages", None),
+                        on_started=_on_started)
+                else:
+                    run_payload = run_job(
+                        ns.source, data_dir, target_lang=getattr(ns, "target", None),
+                        preset=getattr(ns, "preset", "standard"),
+                        source_lang=getattr(ns, "source_lang", None),
+                        style=getattr(ns, "style", None),
+                        project_id=getattr(ns, "project", None),
+                        connection=getattr(ns, "connection", None),
+                        dry_run=bool(getattr(ns, "dry_run", False)),
+                        pages=getattr(ns, "pages", None),
+                        on_started=_on_started, **_progress_kw)
                 result = {
                     "schema_version": SCHEMA_VERSION,
                     "command": "run",
                     "data_dir": data_dir_text,
-                    **run_job(ns.source, data_dir, target_lang=getattr(ns, "target", None),
-                              preset=getattr(ns, "preset", "standard"),
-                              source_lang=getattr(ns, "source_lang", None),
-                              style=getattr(ns, "style", None),
-                              project_id=getattr(ns, "project", None),
-                              connection=getattr(ns, "connection", None),
-                              dry_run=bool(getattr(ns, "dry_run", False)),
-                              pages=getattr(ns, "pages", None),
-                              on_started=_on_started, **_progress_kw),
+                    **run_payload,
                 }
             elif command == "resume":
                 result = {
@@ -1208,6 +1309,61 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **cli_propose.candidates_view(ns.job, data_dir),
                 }
+            elif command in ("pause", "cancel"):
+                handler = (cli_background.pause_job_command
+                           if command == "pause" else cli_background.cancel_job_command)
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": command,
+                    "data_dir": data_dir_text,
+                    **handler(ns.job, data_dir),
+                }
+            elif command == "retry":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "retry",
+                    "data_dir": data_dir_text,
+                    **cli_background.retry_job_command(
+                        ns.job, data_dir,
+                        connection=getattr(ns, "connection", None),
+                        on_started=_on_started, **_progress_kw),
+                }
+            elif command == "logs":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "logs",
+                    "data_dir": data_dir_text,
+                    **cli_query.logs_view(
+                        ns.job, data_dir, tail=getattr(ns, "tail", 50)),
+                }
+            elif command == "watch":
+                jsonl_watch = bool(getattr(ns, "jsonl", False))
+
+                def _on_watch_change(row: Dict[str, Any]) -> None:
+                    if emitter is not None:
+                        emitter.emit_result_snapshot(row, command="watch")
+                    if json_mode and not jsonl_watch:
+                        return
+                    if jsonl_watch:
+                        real_stdout.write(_json_text(
+                            row, stream=real_stdout, sort_keys=True,
+                            separators=(",", ":")) + "\n")
+                    else:
+                        real_stdout.write(_render_watch_line(row) + "\n")
+                    real_stdout.flush()
+
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "watch",
+                    "data_dir": data_dir_text,
+                    **cli_query.watch_job(
+                        ns.job, data_dir,
+                        until=str(getattr(ns, "until", "any") or "any"),
+                        interval=getattr(ns, "interval", 0.5),
+                        timeout=getattr(ns, "timeout", None),
+                        on_change=_on_watch_change),
+                }
+                streamed_output = bool(jsonl_watch or not json_mode)
             else:  # pragma: no cover - parser restricts the commands
                 if emitter is not None:
                     emitter.error_code = "command_not_available"
@@ -1223,7 +1379,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             exit_code=exc.exit_code,
             hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数或任务状态，详见 folith schema --json。"),
             next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
-                          or "folith schema --json"))
+                          or "folith schema --json"),
+            extra=getattr(exc, "extra", None))
     except JobNotFoundError as exc:
         if emitter is not None:
             emitter.error_code = "job_not_found"
@@ -1244,7 +1401,13 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             command=command, exit_code=1,
             hint="读取失败；请检查任务目录是否完整。",
             next_command="folith jobs --json")
-    if command == "wait":
+    if command in {"status", "show", "wait", "run", "resume", "retry"}:
+        jid = str(result.get("job_id") or getattr(ns, "job", "") or "")
+        try:
+            result["worker_alive"] = cli_background.worker_alive(jid)
+        except Exception:  # noqa: BLE001 - liveness never breaks result output
+            result["worker_alive"] = False
+    if command in ("wait", "watch"):
         status = str(result.get("status") or "")
         if result.get("reached") == "human" or status in {"paused", "waiting_manual", "idle_incomplete"}:
             result_exit = 3
@@ -1252,7 +1415,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             result_exit = 1
         elif status in {"interrupted", "cancelled", "stalled"}:
             result_exit = 4
-    if command in ("run", "resume") and not result.get("dry_run"):
+    if command in ("run", "resume", "retry") and not result.get("dry_run"):
         status = str(result.get("status") or "")
         if status == "completed" and int(result.get("blocking_count") or 0) > 0:
             result_exit = 3
@@ -1264,8 +1427,11 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         emitter.emit_result_snapshot(result, command=command, final=True,
                                      exit_code=result_exit)
     if bool(getattr(ns, "jsonl", False)):
-        for row in result.get(command) or []:
-            _write_json({"schema_version": SCHEMA_VERSION, **dict(row)})
+        if command != "watch":
+            for row in result.get(command) or []:
+                _write_json({"schema_version": SCHEMA_VERSION, **dict(row)})
+        return result_exit
+    if streamed_output:
         return result_exit
     _emit_result(command, result, json_mode=json_mode)
     return result_exit
@@ -1274,6 +1440,13 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the CLI for one command invocation and return its exit code."""
     _configure_cli_streams()
+    if os.environ.get("FOLITH_CLI_BACKGROUND") == "1":
+        try:
+            from folith.application.cli_background import background_worker_main  # noqa: PLC0415
+
+            return background_worker_main()
+        except Exception:  # noqa: BLE001 - detached child reports via ready file
+            return 1
     args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
     if not args:
         build_parser().print_help(sys.stderr)

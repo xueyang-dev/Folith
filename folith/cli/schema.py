@@ -222,11 +222,12 @@ _COMMON_RESULT_PROPS = {
 
 JOBS_RESULT_SCHEMA = {
     "type": "object",
-    "required": ["schema_version", "command", "data_dir", "count", "jobs"],
+    "required": ["schema_version", "command", "data_dir", "count", "total", "jobs"],
     "properties": {
         **_COMMON_RESULT_PROPS,
         "command": {"type": "string", "const": "jobs"},
         "count": _INT,
+        "total": _INT,
         "jobs": {"type": "array", "items": JOB_SUMMARY_SCHEMA},
     },
 }
@@ -277,6 +278,7 @@ STATUS_RESULT_SCHEMA = {
         "runtime": RUNTIME_SCHEMA,
         "summary": JOB_SUMMARY_SCHEMA,
         "delivery": DELIVERY_SCHEMA,
+        "worker_alive": _BOOL,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -316,6 +318,7 @@ SHOW_RESULT_SCHEMA = {
         "error": _STR,
         "last_model_error": _STR_NULL,
         "active_connection": _STR_NULL,
+        "worker_alive": _BOOL,
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -394,7 +397,8 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
     props = {**_COMMON_RESULT_PROPS, "command": {"type": "string", "const": command},
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
              "last_model_error": _STR_NULL,
-             "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA}
+             "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
+             "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
     for name in ("page_range", "source_total_pages", "omitted_page_ranges",
                  "partial_page_range", "page_scope"):
         props[name] = STATUS_RESULT_SCHEMA["properties"][name]
@@ -406,6 +410,7 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
 
 RUN_RESULT_SCHEMA = _job_run_schema("run")
 RESUME_RESULT_SCHEMA = _job_run_schema("resume")
+RETRY_RESULT_SCHEMA = _job_run_schema("retry")
 EXPORT_RESULT_SCHEMA = {
     "type": "object",
     "required": ["schema_version", "command", "data_dir", "job_id", "source",
@@ -452,6 +457,79 @@ WAIT_RESULT_SCHEMA = {
         "command": {"type": "string", "const": "wait"},
         "until": {"type": "string", "enum": ["done", "human", "any"]},
         "reached": {"type": "string", "enum": ["done", "human"]},
+    },
+}
+
+WATCH_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [*STATUS_RESULT_SCHEMA["required"], "until", "reached",
+                 "interval", "worker_alive"],
+    "properties": {
+        **STATUS_RESULT_SCHEMA["properties"],
+        "command": {"type": "string", "const": "watch"},
+        "until": {"type": "string", "enum": ["done", "human", "any"]},
+        "reached": {"type": "string", "enum": ["done", "human", ""]},
+        "interval": _NUM,
+        "worker_alive": _BOOL,
+    },
+}
+
+
+def _control_result_schema(command: str) -> Dict[str, Any]:
+    return {
+        "type": "object",
+        "required": [
+            "schema_version", "command", "data_dir", "job_id", "status",
+            "status_label", "stage", "progress", "active", "worker_alive",
+            "available_actions", "next_action", "error", "requested", "message",
+        ],
+        "properties": {
+            **_COMMON_RESULT_PROPS,
+            "command": {"type": "string", "const": command},
+            "job_id": _STR,
+            "status": _STR,
+            "status_label": _STR,
+            "stage": _STR,
+            "progress": PROGRESS_SCHEMA,
+            "active": _BOOL,
+            "worker_alive": _BOOL,
+            "available_actions": {"type": "array", "items": _STR},
+            "next_action": _STR,
+            "error": _STR,
+            "requested": _BOOL,
+            "message": _STR,
+        },
+    }
+
+
+PAUSE_RESULT_SCHEMA = _control_result_schema("pause")
+CANCEL_RESULT_SCHEMA = _control_result_schema("cancel")
+
+LOGS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "job_id", "available", "path",
+        "message", "tail", "total", "truncated", "count", "entries",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "logs"},
+        "job_id": _STR,
+        "available": _BOOL,
+        "path": _STR,
+        "message": _STR,
+        "tail": _INT,
+        "total": _INT,
+        "truncated": _BOOL,
+        "count": _INT,
+        "entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["line", "text"],
+                "properties": {"line": _INT, "text": _STR},
+            },
+        },
     },
 }
 
@@ -926,12 +1004,20 @@ CANDIDATES_RESULT_SCHEMA = {
 
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
-        "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
+        "summary": "列出任务（状态/项目/文件名或任务 ID 搜索、稳定排序、数量限制），找回任务 ID",
         "arguments": [
             {"name": "--status", "type": "string", "required": False,
              "description": "只列出运行/任务状态等于该值的任务"},
             {"name": "--project", "type": "string", "required": False,
              "description": "只列出属于该项目 ID 的任务"},
+            {"name": "--search", "type": "string", "required": False,
+             "description": "按文件名或任务 ID 不区分大小写搜索（可与筛选组合）"},
+            {"name": "--sort", "type": "string", "required": False,
+             "description": "排序字段：updated（默认）/ filename / job_id / status / project"},
+            {"name": "--order", "type": "string", "required": False,
+             "description": "排序方向：asc / desc（默认 updated 为 desc，其余 asc；同值按 job_id 稳定排序）"},
+            {"name": "--limit", "type": "integer", "required": False,
+             "description": "最多返回的任务数（非负整数；空结果返回 jobs: []）"},
             *_COMMON_ARGS,
         ],
         "result_schema": JOBS_RESULT_SCHEMA,
@@ -990,6 +1076,8 @@ COMMANDS.update({
             {"name": "--pages", "type": "string", "required": False,
              "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
+            {"name": "--detach", "type": "boolean", "required": False,
+             "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制"},
             *_COMMON_ARGS,
         ],
         "result_schema": RUN_RESULT_SCHEMA,
@@ -1130,6 +1218,57 @@ COMMANDS.update({
         ],
         "result_schema": CANDIDATES_RESULT_SCHEMA,
     },
+    "pause": {
+        "summary": "请求暂停正在运行的任务（当前请求结束后在批次边界暂停；无效状态返回 invalid_operation）",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PAUSE_RESULT_SCHEMA,
+    },
+    "cancel": {
+        "summary": "请求取消运行中或已暂停的任务，保留已完成进度（无效状态返回 invalid_operation）",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": CANCEL_RESULT_SCHEMA,
+    },
+    "retry": {
+        "summary": "只重试失败步骤并前台继续运行，不重复已完成段（无效状态返回 invalid_operation）",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--connection", "type": "string", "required": False, "description": "已保存连接的名称或 ID"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": RETRY_RESULT_SCHEMA,
+    },
+    "watch": {
+        "summary": "观察任务的阶段、进度与终态；状态未变化不重复输出，退出观察不停止翻译",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--until", "type": "string", "required": False,
+             "description": "观察目标：done / human / any（默认 any）"},
+            {"name": "--interval", "type": "number", "required": False,
+             "description": "轮询间隔秒数（默认 0.5）"},
+            {"name": "--timeout", "type": "number", "required": False,
+             "description": "超时秒数（默认一直观察；超时退出码 4，不停止任务）"},
+            {"name": "--jsonl", "type": "boolean", "required": False,
+             "description": "每次变化输出一行 JSON（stdout）；--json 输出最终单个 JSON"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": WATCH_RESULT_SCHEMA,
+    },
+    "logs": {
+        "summary": "读取任务的运行技术日志尾部（与 #487 操作审计分开），默认脱敏密钥、原文与译文",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--tail", "type": "integer", "required": False,
+             "description": "只显示最后 N 行（非负整数，默认 50；缺失日志给出明确说明）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": LOGS_RESULT_SCHEMA,
+    },
 })
 
 ERRORS: Dict[str, Dict[str, Any]] = {
@@ -1180,6 +1319,12 @@ ERRORS.update({
     "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
                          "next_command": "folith status <job> --json"},
 })
+
+ERRORS["invalid_operation"] = {
+    "exit_code": 2,
+    "meaning": "当前任务状态不允许该操作（错误里附带当前状态与可执行操作）",
+    "next_command": "folith status <job> --json",
+}
 
 ERRORS["unknown_suite"] = {
     "exit_code": 2,
