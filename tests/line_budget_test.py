@@ -30,8 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 #: 只降不升。抬这些数字要么被拦下，要么在 PR 里给出「为什么不能放新模块」的理由。
 LINE_BUDGETS = {
     "core.py": 15_395,
-    # #1009 raised; split pending (#1045)
-    "folith/qt/views.py": 7_914,
+    "folith/qt/views.py": 7_873,
     "folith/qt/adapter.py": 6_916,
     # #1009 save hint signature wiring (OC-220); +2 lines, new logic stays in storage
     "folith/qt/window.py": 4_854,
