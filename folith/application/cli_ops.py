@@ -11,10 +11,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
-from folith.application.cli_run import (CliCommandError, _contract, _privacy,
+from folith.application.cli_run import (CliCommandError, _contract,
                                         _resolve_connection, list_connections)
 from folith.application.inspection import (_collect_secret_values, _raw_provider_config,
-                                            _scrub, job_status_view, pin_data_dir)
+                                            _scrub, job_status_view, pin_data_dir,
+                                            wait_poll_context)
 from folith.application.read_models import job_has_live_worker
 from folith.application.settings import SettingsSources
 
@@ -66,7 +67,8 @@ def wait_job(job_id: str, data_dir: Path, *, until: str = "any",
     last_seen = None
     try:
         while True:
-            payload = job_status_view(job_id, resolved)
+            with wait_poll_context(until):
+                payload = job_status_view(job_id, resolved)
             if on_progress is not None and payload != last_seen:
                 on_progress(payload)
                 last_seen = payload
@@ -132,21 +134,43 @@ def _doctor_connections(resolved: Path) -> tuple[Dict[str, Any], Any]:
 
 def _doctor_privacy(contract: Any, raw_profile: Mapping[str, Any]) -> Dict[str, Any]:
     from folith import privacy_mode  # noqa: PLC0415
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
 
     if contract is not None:
-        online, reason, enabled = _privacy(contract)
+        try:
+            selected = _resolve_connection(None)
+            marked = bool(selected.get("may_forward"))
+        except Exception:  # noqa: BLE001 - diagnostics keep going on malformed saved config
+            marked = False
+        detail = privacy_mode.egress_assessment(
+            contract.provider, contract.translator_base_url or "",
+            may_forward=marked)
+        reason = privacy_mode.privacy_mode_blocks(
+            "translation", provider=contract.provider,
+            base_url=contract.translator_base_url or "", may_forward=marked)
+        enabled = bool(privacy_mode.is_enabled())
     else:
         enabled = bool(privacy_mode.is_enabled())
         provider = str(raw_profile.get("provider") or "")
         base_url = str(raw_profile.get("base_url") or "")
-        online = bool(provider) and not (
-            provider == "Local Gateway" or privacy_mode.is_loopback_url(base_url))
+        marked = connection_may_forward(raw_profile)
+        detail = privacy_mode.egress_assessment(
+            provider, base_url, may_forward=marked)
         reason = (privacy_mode.privacy_mode_blocks(
-            "translation", provider=provider, base_url=base_url)
+            "translation", provider=provider, base_url=base_url,
+            may_forward=marked)
             if (provider or base_url) else "")
     blocked = bool(reason)
-    return {"ok": not blocked, "enabled": bool(enabled), "online_required": bool(online),
-            "blocked": blocked, "reason": str(reason or "")}
+    return {
+        "ok": not blocked, "enabled": bool(enabled),
+        "online_required": bool(detail["online"]),
+        "blocked": blocked, "reason": str(reason or ""),
+        "endpoint_local": bool(detail["endpoint_local"]),
+        "may_forward": bool(detail["may_forward"]),
+        "forwards_to_cloud": bool(detail["forwards_to_cloud"]),
+        "egress": str(detail["egress"]),
+        "egress_note": str(detail["egress_note"]),
+    }
 
 
 def _doctor_ocr() -> Dict[str, Any]:

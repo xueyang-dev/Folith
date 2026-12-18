@@ -249,7 +249,12 @@ CONNECTIONS_RESULT_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["id", "name", "model", "reasoning_effort"],
-                "properties": {"id": _STR, "name": _STR, "model": _STR, "reasoning_effort": _STR},
+                "properties": {"id": _STR, "name": _STR, "model": _STR,
+                               "reasoning_effort": _STR,
+                               "may_forward": {
+                                   **_BOOL,
+                                   "description": "连接显式标记为可能经本机网关转发到云端；隐私模式会拦截",
+                               }},
             },
         },
     },
@@ -384,6 +389,28 @@ _PLAN_SCHEMA = {
         "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
+        "endpoint_local": {
+            **_BOOL,
+            "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
+        },
+        "may_forward": {
+            **_BOOL,
+            "description": "请求是否可能经本机端点转发到外部（本机端点未确认时也为真；不再用 online:false 表示不会外发）",
+        },
+        "forwards_to_cloud": {
+            **_BOOL,
+            "description": "连接是否被显式标记为转发到云端；为真时即使地址是回环也按联网处理并由隐私模式拦截",
+        },
+        "egress": {
+            **_STR,
+            "enum": ["external", "local_declared_forwarding",
+                     "local_endpoint_unconfirmed", "unknown"],
+            "description": "外发判断：external 外部地址 / local_declared_forwarding 已标记转发的本机网关 / local_endpoint_unconfirmed 本机端点但无法确认是否转发 / unknown 地址未知",
+        },
+        "egress_note": {
+            **_STR,
+            "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
+        },
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
         "effective_config": {"type": "object"}, "page_range": _STR_NULL,
@@ -424,11 +451,79 @@ EXPORT_RESULT_SCHEMA = {
             "name", "path", "size", "sha256"],
             "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "formats": {"type": ["array", "null"], "items": _STR},
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+    },
+}
+
+SNAPSHOT_FILE_SCHEMA = {
+    "type": "object",
+    "required": ["name", "path", "size", "sha256", "exists", "intact"],
+    "properties": {
+        "name": _STR, "path": _STR,
+        "size": _INT_NULL, "actual_size": _INT_NULL,
+        "sha256": _STR, "exists": _BOOL, "intact": _BOOL,
+    },
+}
+
+SNAPSHOT_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["snapshot_version", "created_at", "delivery_status", "files",
+                 "integrity", "matches_current", "current", "diverged", "latest"],
+    "properties": {
+        "snapshot_version": _INT,
+        "created_at": _STR,
+        "delivery_status": _STR,
+        "files": {"type": "array", "items": SNAPSHOT_FILE_SCHEMA},
+        "integrity": _BOOL,
+        "matches_current": _BOOL,
+        "current": _BOOL,
+        "diverged": _BOOL,
+        "latest": _BOOL,
+        "approval": {"type": "object"},
+        "source_identity": {"type": "object"},
+        "skipped_assets": {"type": "object"},
+        "renderer_notes": {"type": "array"},
+        "privacy_mode": _STR,
+        "active_terminology_version": {"type": "object"},
+        "translation_state_identity": _STR,
+        "translation_truth_hash": _STR,
+    },
+}
+
+SNAPSHOTS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id", "count",
+                 "latest_version", "snapshots"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "snapshots"},
+        "job_id": _STR,
+        "count": _INT,
+        "latest_version": _INT_NULL,
+        "snapshots": {"type": "array", "items": SNAPSHOT_ROW_SCHEMA},
+        "snapshot": SNAPSHOT_ROW_SCHEMA,
+        "snapshot_version": _INT,
+        "created_at": _STR,
+        "delivery_status": _STR,
+        "files": {"type": "array", "items": SNAPSHOT_FILE_SCHEMA},
+        "integrity": _BOOL,
+        "matches_current": _BOOL,
+        "current": _BOOL,
+        "diverged": _BOOL,
+        "latest": _BOOL,
+        "approval": {"type": "object"},
+        "source_identity": {"type": "object"},
+        "skipped_assets": {"type": "object"},
+        "renderer_notes": {"type": "array"},
+        "privacy_mode": _STR,
+        "active_terminology_version": {"type": "object"},
+        "translation_state_identity": _STR,
+        "translation_truth_hash": _STR,
     },
 }
 
@@ -512,6 +607,10 @@ DOCTOR_RESULT_SCHEMA = {
                             "properties": {
                                 "id": _STR, "name": _STR, "model": _STR,
                                 "reasoning_effort": _STR,
+                                "may_forward": {
+                                    **_BOOL,
+                                    "description": "该连接显式标记为可能经本机网关转发到云端",
+                                },
                             },
                         }},
                         "problem": _STR,
@@ -525,6 +624,28 @@ DOCTOR_RESULT_SCHEMA = {
                     "properties": {
                         "ok": _BOOL, "enabled": _BOOL, "online_required": _BOOL,
                         "blocked": _BOOL, "reason": _STR,
+                        "endpoint_local": {
+                            **_BOOL,
+                            "description": "当前连接地址是否为严格字面回环（不做 DNS 解析）",
+                        },
+                        "may_forward": {
+                            **_BOOL,
+                            "description": "请求是否可能经本机端点转发到外部；不能据此宣称不会外发",
+                        },
+                        "forwards_to_cloud": {
+                            **_BOOL,
+                            "description": "当前连接是否被显式标记为转发到云端；为真时隐私模式拦截",
+                        },
+                        "egress": {
+                            **_STR,
+                            "enum": ["external", "local_declared_forwarding",
+                                     "local_endpoint_unconfirmed", "unknown"],
+                            "description": "外发判断（同 run --dry-run 的 plan.egress；本机端点不再等于不会外发）",
+                        },
+                        "egress_note": {
+                            **_STR,
+                            "description": "面向人与 Agent 的外发说明",
+                        },
                     },
                 },
                 "ocr": {
@@ -1014,11 +1135,25 @@ COMMANDS.update({
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--working", "type": "boolean", "required": False, "description": "导出当前工作稿（未冻结）"},
             {"name": "--snapshot", "type": "integer", "required": False, "description": "导出一个已冻结快照版本"},
+            {"name": "--format", "type": "string", "required": False,
+             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
             {"name": "--output", "type": "string", "required": True, "description": "输出目录（绝对路径返回）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只列计划文件，不写入"},
             *_COMMON_ARGS,
         ],
         "result_schema": EXPORT_RESULT_SCHEMA,
+    },
+    "snapshots": {
+        "summary": "只读列出冻结交付快照的版本、时间、文件、完整性与当前稿差异；可查看指定版本详情",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "VERSION", "type": "integer", "required": False,
+             "description": "可选：只查看该版本的详情"},
+            {"name": "--version", "type": "integer", "required": False,
+             "description": "只查看该版本的详情（与位置参数 VERSION 二选一）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": SNAPSHOTS_RESULT_SCHEMA,
     },
 })
 
@@ -1049,6 +1184,8 @@ COMMANDS.update({
              "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
             {"name": "--base-url", "type": "string", "required": False,
              "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            {"name": "--may-forward", "type": "boolean", "required": False,
+             "description": "本机网关连接标记为可能转发到云端；按联网处理，隐私模式会拦截"},
             *_COMMON_ARGS,
         ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,

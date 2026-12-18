@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import uuid
 from PySide6.QtCore import QRect, QSize, Qt, QTimer
-from PySide6.QtWidgets import (QHBoxLayout, QLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMenu, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
                                QSizePolicy, QStyle, QStyleOptionComboBox,
                                QToolButton, QVBoxLayout, QWidget)
 from . import adapter, components, connection_status, i18n, icons, style
@@ -243,12 +243,16 @@ class ConnectionLibrary(QWidget):
         dialog.base_edit.setMinimumWidth(240)
         dialog.base_edit.setPlaceholderText("http(s)://…/v1")
         self.address_row = _setting_row(i18n.tr('API 地址'), dialog.base_edit)
+        self.may_forward = QCheckBox(i18n.tr('本机网关 · 转发到云端'))
+        self.may_forward.setToolTip(i18n.tr(
+            '本机网关可能把请求转发到云端模型；标记后按联网处理，隐私模式会拦截。'))
+        self.may_forward_row = _setting_row(i18n.tr('联网标记'), self.may_forward)
         self.protocol = style.ComboBox()
         self.protocol.addItem("OpenAI Chat Completions", "openai_compat")
         self.protocol_row = _setting_row(i18n.tr('API 协议'), self.protocol)
         for row in (self.provider_row, self.id_row, _setting_row(i18n.tr('名称'), self.name),
                     _setting_row(i18n.tr('API 密钥'), dialog.key_field),
-                    self.address_row, self.protocol_row):
+                    self.address_row, self.may_forward_row, self.protocol_row):
             fields.add_row(row)
         body.addWidget(fields)
         self.custom_settings = QPushButton(i18n.tr('使用其他 API 地址'))
@@ -544,6 +548,7 @@ class ConnectionLibrary(QWidget):
         self.models.clear()
         self.dialog.key_edit.clear()
         self.dialog.base_edit.clear()
+        self.may_forward.setChecked(False)
         self.kind.set_value("catalog")
         self.custom_settings.setChecked(False)
         self.change_kind("catalog")
@@ -650,7 +655,11 @@ class ConnectionLibrary(QWidget):
         name.setMaximumWidth(172)
         style.set_text_role(name, "name")
         row.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
-        if p.get("custom"):
+        from folith.model_connections import connection_may_forward
+        if connection_may_forward(p):
+            row.addWidget(style.Chip(i18n.tr('本机网关 · 转发到云端'), "attention"), 0,
+                          Qt.AlignmentFlag.AlignVCenter)
+        elif p.get("custom"):
             row.addWidget(style.Chip(i18n.tr('自定义'), "muted"), 0,
                           Qt.AlignmentFlag.AlignVCenter)
         else:
@@ -961,6 +970,8 @@ class ConnectionLibrary(QWidget):
         # 刷新发生在密钥还是空的时候会把「实测过」错画成「未知」。
         self.dialog.key_edit.setText(p.get("api_key", ""))
         self.dialog.base_edit.setText(p.get("base_url", ""))
+        from folith.model_connections import connection_may_forward
+        self.may_forward.setChecked(connection_may_forward(p))
         self.dialog.model_box.addItems([m for m in p.get("models", [])
                                        if self.dialog.model_box.findText(m) < 0])
         self.dialog.model_box.setCurrentText(p["model"])
@@ -999,6 +1010,7 @@ class ConnectionLibrary(QWidget):
              "model": self.dialog.model_box.currentText().strip(),
              "api_key": self.dialog.key_edit.text().strip(),
              "base_url": self.dialog.base_edit.text().strip(),
+             "may_forward": bool(self.may_forward.isChecked()),
              "protocol": "openai_compat" if custom else adapter.core.PROVIDERS[
                  self.dialog.provider_box.currentText()]["kind"]}
         box = self.dialog.model_box

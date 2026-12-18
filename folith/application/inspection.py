@@ -15,6 +15,9 @@ library.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import copy
 import os
 import sys
 from pathlib import Path
@@ -39,6 +42,7 @@ __all__ = [
     "list_jobs_view",
     "pin_data_dir",
     "resolve_data_dir",
+    "wait_poll_context",
 ]
 
 #: Runtime statuses that mean an engine is currently working on the task.
@@ -48,6 +52,27 @@ _ACTIVE_STATUSES = frozenset({
 })
 
 _SECRET_KEY_MARKERS = ("api_key", "apikey", "token", "secret")
+
+#: Wait/run polling context: while set, a running job answers from the
+#: lightweight runtime view and only a completed job runs the delivery gate.
+_POLL_TARGET: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "folith_wait_poll_target", default=None)
+
+#: Bounded read cache for terminal delivery-gate views, keyed by job root and
+#: invalidated whenever any file (state/journal/runtime/snapshot/config)
+#: changes.  It is process memory only: read paths never write cache files.
+_FULL_STATUS_CACHE: Dict[tuple, tuple] = {}
+_FULL_STATUS_CACHE_LIMIT = 32
+
+
+@contextlib.contextmanager
+def wait_poll_context(target: str = "any"):
+    """Mark calls made by ``wait``/``run`` polling loops."""
+    token = _POLL_TARGET.set(str(target or "any"))
+    try:
+        yield
+    finally:
+        _POLL_TARGET.reset(token)
 
 
 class DataDirUnusableError(ApplicationError):
@@ -547,13 +572,182 @@ def list_jobs_view(
     return _scrub([_summary_payload(row) for row in rows], secrets)
 
 
-def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
-    """Compact job status: runtime view, delivery pre-check and usage."""
-    resolved = pin_data_dir(data_dir)
-    job_id = str(job_id or "").strip()
-    summary = get_job(job_id, output_dir=resolved)
-    if summary is None:
-        raise JobNotFoundError(f"任务 {job_id} 不存在。")
+def _status_inputs_signature(job_id: str, resolved: Path) -> tuple:
+    """Cheap file-state stamp for the terminal delivery-gate cache."""
+    root = resolved / job_id
+    parts: List[Any] = []
+    try:
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            try:
+                stat = path.stat()
+            except OSError:
+                parts.append((rel, "stat_error"))
+                continue
+            if not path.is_file():
+                parts.append((rel, "dir"))
+                continue
+            parts.append((rel, stat.st_size, stat.st_mtime_ns,
+                          stat.st_ctime_ns, getattr(stat, "st_ino", 0)))
+    except OSError:
+        parts.append(("unreadable",))
+    try:
+        config_path = Path(_core().provider_config_path())
+        stat = config_path.stat()
+        parts.append(("provider_config", stat.st_size, stat.st_mtime_ns,
+                      stat.st_ctime_ns))
+    except Exception:  # noqa: BLE001 - config absence just changes nothing
+        parts.append(("provider_config", "missing"))
+    parts.append(("ui_language", os.environ.get("FOLITH_UI_LANGUAGE", "")))
+    return tuple(parts)
+
+
+def _cached_full_status(job_id: str, resolved: Path) -> Optional[Dict[str, Any]]:
+    key = (str(resolved), job_id)
+    entry = _FULL_STATUS_CACHE.get(key)
+    if entry is None:
+        return None
+    signature, payload = entry
+    if signature != _status_inputs_signature(job_id, resolved):
+        _FULL_STATUS_CACHE.pop(key, None)
+        return None
+    return copy.deepcopy(payload)
+
+
+def _remember_full_status(job_id: str, resolved: Path,
+                          payload: Dict[str, Any]) -> None:
+    key = (str(resolved), job_id)
+    if key not in _FULL_STATUS_CACHE \
+            and len(_FULL_STATUS_CACHE) >= _FULL_STATUS_CACHE_LIMIT:
+        _FULL_STATUS_CACHE.pop(next(iter(_FULL_STATUS_CACHE)), None)
+    _FULL_STATUS_CACHE[key] = (
+        _status_inputs_signature(job_id, resolved), copy.deepcopy(payload))
+
+
+def _idle_incomplete_ready(job_id: str, resolved: Path) -> bool:
+    """True when the summary's incomplete verdict is still current."""
+    from folith.storage import job_repository, state_journal  # noqa: PLC0415
+
+    root = resolved / job_id
+    try:
+        state = (root / "state.json").stat()
+        summary = (root / "summary.json").stat()
+        if summary.st_mtime_ns < state.st_mtime_ns:
+            return False
+        journal = state_journal.journal_path(job_id, output_dir=resolved)
+        if journal.is_file() and journal.stat().st_size > 0:
+            return False
+    except OSError:
+        return False
+    return job_repository.state_signature(job_id, output_dir=resolved) is not None
+
+
+def _lightweight_runtime(job_id: str, summary: Any,
+                         resolved: Path) -> Optional[Any]:
+    """Runtime view when a lightweight answer is safe; ``None`` means full read.
+
+    An idle/absent runtime file cannot distinguish ``completed`` from
+    ``idle_incomplete`` without the document state, so unless a fresh summary
+    proves a non-completed terminal result it falls through to full read.
+    Active statuses, and in wait/run polling every non-completed status, need
+    no whole-book delivery validation.
+    """
+    try:
+        raw = _core().load_runtime_state(job_id) or {}
+    except Exception:  # noqa: BLE001 - corrupt runtime -> full path decides
+        return None
+    raw_status = str(raw.get("status") or "")
+    if not raw_status or raw_status == "idle":
+        if (_POLL_TARGET.get() is None
+                or str(getattr(summary, "status", "") or "") != "idle_incomplete"
+                or str(getattr(summary, "status_label", "") or "") == "待术语确认"):
+            return None
+        if not _idle_incomplete_ready(job_id, resolved):
+            return None
+        runtime = get_job_runtime(job_id, {})
+        if str(runtime.status or "") != "idle_incomplete":
+            return None
+        return runtime
+    runtime = get_job_runtime(job_id, {})
+    status = str(runtime.status or raw_status)
+    if status == "completed":
+        return None
+    if raw_status in _ACTIVE_STATUSES or status in _ACTIVE_STATUSES:
+        return runtime
+    if _POLL_TARGET.get() is not None:
+        return runtime
+    return None
+
+
+def _summary_page_scope(job_id: str, resolved: Path) -> Optional[Dict[str, Any]]:
+    from folith.storage import job_repository  # noqa: PLC0415
+
+    raw = job_repository.load_job_summary(job_id, output_dir=resolved)
+    scope = raw.get("page_scope") if isinstance(raw, Mapping) else None
+    return dict(scope) if isinstance(scope, Mapping) else None
+
+
+def _lightweight_status_payload(job_id: str, resolved: Path, summary: Any,
+                                runtime: Any) -> Dict[str, Any]:
+    """Schema-complete active/intermediate status without state validation."""
+    delivery_label = str(summary.status_label or "")
+    if delivery_label == "可以冻结交付":
+        delivery_label = "暂不满足交付条件"
+    delivery = {
+        "status_label": delivery_label,
+        "delivery_status": "draft",
+        "blocking_count": 0,
+        "can_deliver": False,
+        "validation_status": "",
+        "review_required": False,
+        "review_gate_required": False,
+        "review_gate_ready": False,
+        "issues": [],
+        "reason_codes": [],
+        "snapshot": {
+            "latest_version": summary.snapshot_version,
+            "current": False,
+            "diverged": bool(summary.diverged),
+            "integrity": False,
+        },
+    }
+    payload = {
+        "job_id": job_id,
+        "status": str(runtime.status or summary.status),
+        "status_label": runtime.status_label or summary.status_label,
+        "stage": runtime.stage or summary.stage,
+        "progress": _runtime_progress(runtime, summary),
+        "active": bool(runtime.active),
+        "blocking_count": 0,
+        "can_deliver": False,
+        "reason_codes": [],
+        "next_action": _next_action(
+            job_id, str(runtime.status or summary.status), delivery),
+        "error": runtime.error or summary.error,
+        "last_model_error": _last_model_error(runtime),
+        "usage": _usage_payload({}),
+        "runtime": _runtime_payload(runtime),
+        "delivery": delivery,
+        "summary": _summary_payload(summary),
+    }
+    scope = _summary_page_scope(job_id, resolved)
+    if scope:
+        add_scope_fields(payload, scope)
+        delivery.update({
+            "page_range": str(scope.get("page_range") or ""),
+            "source_total_pages": scope.get("source_total_pages"),
+            "omitted_page_ranges": list(scope.get("omitted_page_ranges") or []),
+            "partial_page_range": bool(scope.get("partial")),
+            "page_scope": dict(scope),
+            **({"warnings": [scope["note"]]} if scope.get("partial") else {}),
+        })
+    return _scrub(payload, _secrets_for({}, _provider_profile()))
+
+
+def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str, Any]:
+    cached = _cached_full_status(job_id, resolved)
+    if cached is not None:
+        return cached
     state = _load_state(job_id, resolved)
     if state is None:
         payload = {
@@ -598,7 +792,28 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
         "summary": _summary_payload(summary),
     }
     add_scope_fields(payload, page_scope_for_state(state))
-    return _scrub(payload, _secrets_for(state, _provider_profile()))
+    scrubbed = _scrub(payload, _secrets_for(state, _provider_profile()))
+    _remember_full_status(job_id, resolved, scrubbed)
+    return scrubbed
+
+
+def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Compact job status: runtime view, delivery pre-check and usage.
+
+    Active/intermediate polling uses the lightweight runtime view without a
+    whole-book validation.  Completed delivery judgments stay authoritative
+    and are cached until any task/input file changes.
+    """
+    resolved = pin_data_dir(data_dir)
+    job_id = str(job_id or "").strip()
+    summary = get_job(job_id, output_dir=resolved)
+    if summary is None:
+        raise JobNotFoundError(f"任务 {job_id} 不存在。")
+    if (resolved / job_id / "state.json").is_file():
+        runtime = _lightweight_runtime(job_id, summary, resolved)
+        if runtime is not None:
+            return _lightweight_status_payload(job_id, resolved, summary, runtime)
+    return _full_job_status_view(job_id, resolved, summary)
 
 
 def _page_range_value(state: Any) -> str:
