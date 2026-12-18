@@ -8559,7 +8559,8 @@ def provider_config_path():
 
 def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
                          reasoning_effort=None, connections=None, connection_roles=None,
-                         connection_models=None, connection_levels=None):
+                         connection_models=None, connection_levels=None,
+                         may_forward=None):
     """把 AI 引擎配置落盘（本地单机工具，0600 权限），重启后自动加载。"""
     _ensure_output_dir()
     normalized_base = normalize_openai_base_url(base_url) if base_url else ""
@@ -8581,6 +8582,10 @@ def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
             "base_url": normalize_openai_base_url(reviewer.get("base_url"))
             if reviewer.get("base_url") else "",
         }
+        if reviewer.get("may_forward"):
+            cfg["reviewer"]["may_forward"] = True
+    if may_forward:
+        cfg["may_forward"] = True
     previous = load_provider_config() or {}
     cfg["connections"] = connections if connections is not None else previous.get("connections", [])
     cfg["connection_roles"] = (connection_roles if connection_roles is not None
@@ -8613,6 +8618,8 @@ def load_provider_config():
             "reasoning_effort": str(data.get("reasoning_effort", "") or "")
             .strip().lower(),
         }
+        if data.get("may_forward"):
+            result["may_forward"] = True
         if result["reasoning_effort"] not in _REASONING_EFFORT_VALUES:
             result["reasoning_effort"] = ""
         reviewer = data.get("reviewer")
@@ -8624,6 +8631,8 @@ def load_provider_config():
                 "base_url": normalize_openai_base_url(reviewer.get("base_url"))
                 if reviewer.get("base_url") else "",
             }
+            if reviewer.get("may_forward"):
+                result["reviewer"]["may_forward"] = True
         result["connections"] = data.get("connections", [])
         result["connection_roles"] = data.get("connection_roles", {})
         result["connection_models"] = data.get("connection_models", {})
@@ -14611,13 +14620,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         state["auto_terms"] = {
             e["source"]: e["target"] for e in entries
             if str(e.get("target") or "").strip()}
-        if entries:
-            if on_caption:
-                on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
-        else:
-            msg = "术语抽取失败（限流或返回格式异常），已跳过该步骤；可稍后点击“继续处理”重试。"
-            if msg not in warnings and msg not in extract_warnings:
-                warnings.append(msg)
+        if entries and on_caption:
+            on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
         for w in extract_warnings:
             if w not in warnings:
                 warnings.append(w)

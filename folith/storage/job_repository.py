@@ -621,6 +621,7 @@ def build_job_summary(job_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
         runtime_status = "idle" if core._runtime_business_complete(state) else "idle_incomplete"
 
     from folith.application.task_attention import summary as attention_summary
+    from folith.page_scope import page_scope_for_state
 
     return {
         **attention_summary(job_id, state),
@@ -642,6 +643,7 @@ def build_job_summary(job_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
         "review_count": len(findings),
         "translation_state_identity": state.get("translation_state_identity"),
         "delivery_status": state.get("delivery_status"),
+        "page_scope": page_scope_for_state(state),
     }
 
 

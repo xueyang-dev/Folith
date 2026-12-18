@@ -251,13 +251,16 @@ class ExplanationCache:
 def explain(packet: dict[str, Any], *, call: Callable[..., str],
             cache: ExplanationCache | None = None,
             provider: str = "", api_key: str = "", model: str = "",
-            base_url: str = "", key: str = "") -> dict[str, Any]:
+            base_url: str = "", key: str = "",
+            may_forward: bool = False) -> dict[str, Any]:
     """Run exactly one model call for a new fingerprint; return a result dict.
 
     ``call`` has the same signature as ``core.call_llm``.  Any exception is
     returned as an error result — the UI must show failure, never a decision.
     """
-    blocked = privacy_mode_blocks("ai_explain", provider=provider, base_url=base_url)
+    blocked = privacy_mode_blocks(
+        "ai_explain", provider=provider, base_url=base_url,
+        may_forward=bool(may_forward))
     if blocked:
         return {"ok": False, "error": blocked, "blocked_by_privacy_mode": True,
                 "cached": False, "calls": 0}

@@ -101,6 +101,20 @@ def locked_glossary(fixtures: dict) -> list[dict]:
     return raw
 
 
+class _DenseTerminologyProvider(OfflineProvider):
+    """额外抽出一条未在锁定术语表中的候选，供严格治理门禁确认。
+
+    #795 起自动术语抽取会过滤已导入的锁定术语（锁定术语优先），因此术语密集
+    场景不能再靠提供方重复返回锁定词来制造待确认候选；这里返回文档正文里
+    实际出现、但不在配套术语表中的词组。
+    """
+
+    def _terms(self, user_prompt: str) -> str:
+        return json.dumps([
+            {"Source": "regional mean", "Target": "区域均值", "domain": "生态学"},
+        ], ensure_ascii=False)
+
+
 def blocking_findings(state: dict) -> list[dict]:
     return [item for item in (state.get("findings") or [])
             if item.get("severity") == "blocking"]
@@ -352,7 +366,7 @@ def test_scenario_terminology_dense_confirmation_and_tm_reuse(fixtures):
     glossary = locked_glossary(fixtures)
     assert len(glossary) == 6
 
-    provider = OfflineProvider(glossary=glossary)
+    provider = _DenseTerminologyProvider(glossary=glossary)
     job_id = "scenarioterms"
     with offline_job(provider):
         # --- Prepare：术语提取 -> 严格治理下等待人工确认（翻译不得开始）---
@@ -360,6 +374,9 @@ def test_scenario_terminology_dense_confirmation_and_tm_reuse(fixtures):
                                 auto_term=True, strict=True)
         assert prepared["p2_done"] is False and prepared["pairs"] == []
         assert prepared["glossary_frozen"] in ({}, None)
+        assert any(entry["source"] == "regional mean"
+                   and entry["status"] == "candidate"
+                   for entry in prepared["glossary"])
 
         # --- Memory gate：人工确认并冻结术语，形成带 hash 的冻结版本 ---
         frozen_state = core.freeze_glossary(job_id, prepared["glossary"],
@@ -400,6 +417,20 @@ def test_scenario_terminology_dense_confirmation_and_tm_reuse(fixtures):
         state2 = run_pipeline(second, path, provider=provider, glossary=glossary)
         assert state2["tm_used_count"] > 0, "重复文档必须复用已审校译文"
         assert state2["pairs"][0].get("from_tm") is True
+
+
+def test_strict_governance_with_only_locked_terms_translates_without_false_warning(fixtures):
+    """只提供已锁定术语时严格治理直接翻译，且不把“没有新候选”报成抽取失败。"""
+    path = fixtures["dir"] / "scenario-terms.docx"
+    glossary = locked_glossary(fixtures)
+    provider = OfflineProvider(glossary=glossary)
+    with offline_job(provider):
+        state = run_pipeline("scenariotermslocked", path, provider=provider,
+                             glossary=glossary, auto_term=True, strict=True)
+        assert state["p2_done"] is True
+        assert_all_segments_translated(state)
+        assert not any("术语抽取失败" in warning for warning in state["warnings"])
+        assert all(entry["status"] == "locked" for entry in state["glossary"])
 
 
 def test_findings_alias_survives_per_batch_checkpoint():
