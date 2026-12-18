@@ -830,7 +830,7 @@ def test_resume_translation():
                     raise RuntimeError("模拟网络中断")
                 return json.dumps([f"译文：{s}" for _, s in _numbered_sources(user_prompt)])
             if "长文翻译的术语编辑" in system_prompt:
-                return '[]'  # 空术语表
+                return "无法输出 JSON。"  # 术语抽取失败（格式异常）
             if "翻译审校专家" in system_prompt:
                 return '[]'
             return "报告章节内容。"
