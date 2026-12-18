@@ -82,3 +82,27 @@ def test_details_are_not_rebuilt_while_the_page_is_closed(bench, monkeypatch):  
     assert calls == [1]
     assert reads == []          # 用的是工作台手里那份状态
     assert any(text.startswith("文件：") for text in view.details_panel.texts())
+
+
+def test_task_details_card_titles_follow_the_ui_language(bench):  # noqa: F811
+    view, app = bench
+    from folith.qt import i18n, style
+    from folith.qt.task_details_panel import TaskDetailsPanel
+
+    previous = i18n.language()
+    try:
+        for lang in ("zh-CN", "en", "de", "ar"):
+            i18n.set_language(lang)
+            panel = TaskDetailsPanel()
+            try:
+                titles = {label.text() for label in panel.findChildren(style.SectionLabel)}
+                expected = {i18n.tr("全文摘要"), i18n.tr("文档画像"), i18n.tr("用量")}
+                assert titles == expected, (lang, titles, expected)
+                if lang != "zh-CN":
+                    assert "用量" not in titles and "全文摘要" not in titles
+                    assert all(not any("\u4e00" <= char <= "\u9fff" for char in title)
+                               for title in titles), (lang, titles)
+            finally:
+                panel.deleteLater()
+    finally:
+        i18n.set_language(previous)
