@@ -79,15 +79,17 @@ def test_routing_measurement_reports_real_fixture_numbers_and_does_not_claim_acc
     selective = report["arms"]["risk_selective"]
     assert selective["counts"] == {
         review_queues.MUST_REVIEW: 9,
-        review_queues.SPOT_CHECK: 0,
-        review_queues.LOW_RISK: 9,
+        review_queues.SPOT_CHECK: 1,
+        review_queues.LOW_RISK: 8,
         "all": 18,
     }
     assert selective["serious_missed"] == 3
     assert selective["serious_miss_rate"] == 0.25
     assert selective["missed_by_category"] == {"mistranslation": 1, "omission": 2}
-    assert selective["human_review_segments"] == 9
-    assert selective["human_review_rate"] == 0.5
+    assert selective["human_review_segments"] == 10
+    assert selective["human_review_rate"] == 0.5556
+    assert selective["human_reviews_per_1000_segments"] == 555.5556
+    assert selective["clean_segments_human_reviewed"] == 1
 
     assert report["acceptance"]["acceptance_claimed"] is False
     assert report["acceptance"]["zero_misses_of_mqm_major_or_worse"]["status"] == \
@@ -106,6 +108,12 @@ def test_routing_measurement_reports_real_fixture_numbers_and_does_not_claim_acc
     assert always_cal["best_zero_miss"]["human_review_segments"] == 13
     assert selective_cal["zero_miss_configs"] == 0
     assert selective_cal["best_zero_miss"] is None
+    current_row = next(row for row in selective_cal["grid"]
+                       if row["threshold"] == 0.25 and row["spot_rate"] == 0.10)
+    assert current_row["counts"] == selective["counts"]
+    assert current_row["serious_missed"] == selective["serious_missed"]
+    assert current_row["human_review_segments"] == \
+        selective["human_review_segments"]
     # Raising the threshold above the reviewer-finding weight loses 3 serious
     # errors even after full review; the fixture sweep records it rather than
     # recommending a lower HIR by hiding errors.
@@ -117,8 +125,8 @@ def test_routing_measurement_reports_real_fixture_numbers_and_does_not_claim_acc
     markdown = routing.render_markdown(report)
     assert "Fixture-only measurement" in markdown
     assert "not_measurable" in markdown
-    assert "13/18" in markdown and "9/18" in markdown
-    assert "0.7222" in markdown and "0.5" in markdown
+    assert "13/18" in markdown and "10/18" in markdown
+    assert "0.7222" in markdown and "0.5556" in markdown
 
 
 def test_measurement_is_deterministic_and_matches_committed_fixture_report():

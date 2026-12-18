@@ -623,6 +623,30 @@ def _truncate_confirmed(rules: str, limit: int) -> str:
     return body[:limit]
 
 
+def effective_style_rules(state: Any, fallback: str = "", *,
+                          explicit: str = "") -> str:
+    """Resolve one prompt-visible style rule set for a task state.
+
+    The task's persisted ``style_rules`` is authoritative (the translation
+    pipeline already merged confirmed rules and the project guide into it).
+    Older/imported tasks may only carry the project guide snapshot under
+    ``project_memory.style_guide``; that guide is appended with the same
+    bounded budget instead of being silently dropped.  An explicit override
+    wins as the base but still receives a missing project guide.
+    """
+    state_map = state if isinstance(state, Mapping) else {}
+    base = str(explicit or "").strip()
+    if not base:
+        base = str(state_map.get("style_rules") or "").strip()
+    if not base:
+        base = str(fallback or "").strip()
+    memory = state_map.get("project_memory")
+    guide = memory.get("style_guide") if isinstance(memory, Mapping) else None
+    if guide and prompt_block(guide) and "【项目风格指南】" not in base:
+        base = bounded_style_rules(base, guide)
+    return base
+
+
 def bounded_style_rules(
     confirmed_rules: str, guide: Any, *, max_chars: int = MAX_PROMPT_CHARS,
 ) -> str:
