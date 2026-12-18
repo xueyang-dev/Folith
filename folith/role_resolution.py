@@ -97,8 +97,9 @@ def _target_from_profile(profile: Mapping[str, Any], role: str, *,
         "configured": True,
         "may_forward": connection_may_forward(profile),
         "reasoning_effort": _text(
-            (top_profile or {}).get("reasoning_effort")
-            if role == "translation" else profile.get("reasoning_effort")),
+            profile.get("reasoning_effort")
+            or ((top_profile or {}).get("reasoning_effort")
+                if role == "translation" else "")),
     }
 
 

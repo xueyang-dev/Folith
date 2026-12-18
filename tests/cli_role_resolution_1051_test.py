@@ -128,6 +128,19 @@ def test_role_resolution_honors_role_model_overrides_and_reports_all_roles():
     assert standard["blocked_roles"] == []
 
 
+def test_translation_connection_override_keeps_connection_reasoning_effort():
+    profile = _profile()
+    profile["reasoning_effort"] = "low"
+    profile["connections"][0]["reasoning_effort"] = "high"
+    targets = role_resolution.resolve_targets(
+        profile, overrides={"translation": "main"})
+    assert targets["translation"]["reasoning_effort"] == "high"
+    profile["connections"][0].pop("reasoning_effort")
+    targets = role_resolution.resolve_targets(
+        profile, overrides={"translation": "main"})
+    assert targets["translation"]["reasoning_effort"] == "low"
+
+
 def test_url_credentials_are_redacted_from_public_role_report():
     profile = _profile(remote_aux=True)
     profile["connections"][1]["base_url"] = (
