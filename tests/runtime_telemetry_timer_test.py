@@ -75,6 +75,7 @@ def test_drained_timer_does_not_publish_another_response(timer_env):
 def test_completed_worker_stays_completed_when_drained_timer_fires(timer_env):
     core, telemetry, timers = timer_env
     job_id = "completed-timer"
+    core.save_job_state(job_id, core.new_job_state("fixture.docx"))
     coalescer = telemetry._RuntimeTelemetryCoalescer(job_id)
     _finish_two_requests(coalescer, timers)
     core.update_runtime_state(

@@ -505,15 +505,24 @@ def save_job_state_atomic(
     job_id: str,
     state: Dict[str, Any],
     output_dir: Optional[Path] = None,
-) -> bool:
+) -> tuple[bool, Optional[Tuple[str, int, int, int, int]]]:
     """Atomically save state.json and update the derived summary.json.
 
     ``state.json`` stays the single authoritative complete task snapshot; this
     function only decides *how* that snapshot reaches the disk.  The work is
     split into named sub-phases (see ``folith.persistence_profiler``) so
-    the cost of a save can be attributed instead of guessed. A False result
-    means the snapshot was replaced but its directory could not be synced;
-    the caller must keep the journal.
+    the cost of a save can be attributed instead of guessed.
+
+    Returns ``(durable, written_signature)``.  ``durable=False`` means the
+    snapshot was replaced but its directory could not be synced; the caller
+    must keep the journal.  ``written_signature`` is captured from the file we
+    just wrote (never from a later stat of ``state.json`` / journal), so it
+    still names *our* revision even if another writer lands immediately after
+    this function returns.  Its journal part is ``(0, 0)`` because rotation
+    runs in the caller after this low-level write; it matches the on-disk
+    ``state_signature`` only when the journal is absent after the save.  Any
+    retained/newer journal or newer state writer makes hint validation fall
+    back to the authoritative load instead of overwriting it.
     """
     import core
     from folith import delivery as _delivery
@@ -533,7 +542,20 @@ def save_job_state_atomic(
         # #514: persist the approved-state identity once, so the home list can
         # compare it with the snapshot manifest without re-reading a 30 MB state.
         from folith import snapshots as _snapshots
-        state["translation_state_identity"] = _snapshots.state_identity(state)
+        # Canonical hashing walks the complete state (tens of MB).  Only a
+        # task with a frozen delivery snapshot ever compares this value; for
+        # ordinary draft saves computing it was pure repeated work on the save
+        # path.  A final claim still computes it so a snapshot-less/manual
+        # final state keeps the old contract.
+        if (state.get("delivery_status") == "final"
+                or _snapshots.snapshot_root(d).is_dir()
+                or not isinstance(state.get("translation_state_identity"), str)
+                or not state.get("translation_state_identity")):
+            # Preserve the legacy field contract (always a non-empty string),
+            # computing it once for a fresh task; ordinary subsequent draft
+            # saves keep their previous value until a snapshot/final save needs
+            # the canonical hash again.
+            state["translation_state_identity"] = _snapshots.state_identity(state)
 
     with _pprof.phase("review_truth_reconcile") as sink:
         _translation_evidence.reconcile_runtime_review_truth(state)
@@ -601,7 +623,9 @@ def save_job_state_atomic(
         save_job_summary(job_id, state, output_dir=output_dir)
     except Exception:
         pass
-    return durable
+    written_state_signature = (
+        str(job_id), written_signature[2], written_signature[3], 0, 0)
+    return durable, written_state_signature
 
 
 def build_job_summary(job_id: str, state: Dict[str, Any]) -> Dict[str, Any]:

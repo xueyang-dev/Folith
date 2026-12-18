@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import copy_through as _copy_through
@@ -63,8 +64,7 @@ def finding_fingerprint(f: Dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
-    """Stable action/render ID: semantic identity plus event/evidence instance."""
+def _uncached_finding_id(f: Dict[str, Any]) -> str:
     existing = str(f.get("finding_id") or f.get("id") or "")
     event_id = f.get("review_event_id") or f.get("finding_instance_id")
     evidence = sorted(set(_values(f.get("evidence_refs"))
@@ -86,6 +86,99 @@ def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
         "legacy_id": existing,
     }, ensure_ascii=False, sort_keys=True)
     return "f-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _typed_cache_value(value):
+    """Type-tagged cache token for JSON-ambiguous numbers/bools.
+
+    ``None`` and ``str`` are left as-is: Python equality never conflates them
+    with ints/floats/bools, so only numeric values pay for a type tag.  True/1/
+    1.0 and -0.0/0.0 stay distinct instead of colliding in the LRU key.
+    """
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return ("bool", bool(value))
+    if isinstance(value, int):
+        return ("int", int(value))
+    if isinstance(value, float):
+        return ("float", repr(value))
+    raise TypeError("uncacheable finding field")
+
+
+def _untyped_cache_value(token):
+    if isinstance(token, tuple):
+        tag, value = token
+        return float(value) if tag == "float" else value
+    return token
+
+
+@lru_cache(maxsize=32768)
+def _cached_finding_id(existing_t, event_id_t, finding_type_t, entry_id_t,
+                       segment_index_t, reason_t, evidence, detected_text,
+                       suggested_target, review_detail) -> str:
+    existing = _untyped_cache_value(existing_t)
+    event_id = _untyped_cache_value(event_id_t)
+    finding_type = _untyped_cache_value(finding_type_t)
+    entry_id = _untyped_cache_value(entry_id_t)
+    segment_index = _untyped_cache_value(segment_index_t)
+    reason = _untyped_cache_value(reason_t)
+    anonymous_instance = {
+        "evidence": list(evidence),
+        "detected_text": detected_text,
+        "suggested_target": suggested_target,
+        "review_detail": review_detail,
+    }
+    has_anonymous_instance = any(anonymous_instance.values())
+    if existing and not event_id and not has_anonymous_instance:
+        return existing
+    identity = event_id or (json.dumps(anonymous_instance, ensure_ascii=False,
+                                       sort_keys=True) if has_anonymous_instance else "")
+    fingerprint_payload = json.dumps({
+        "type": finding_type,
+        "entry_id": entry_id,
+        "segment_index": segment_index,
+        "reason": reason,
+    }, ensure_ascii=False, sort_keys=True)
+    fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()[:12]
+    payload = json.dumps({
+        "fingerprint": fingerprint,
+        "identity": identity,
+        "legacy_id": existing,
+    }, ensure_ascii=False, sort_keys=True)
+    return "f-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
+    """Stable action/render ID: semantic identity plus event/evidence instance.
+
+    The same findings are walked repeatedly during one save (normalisation,
+    delivery preview, blocking scans, summary).  Memoising by the exact input
+    fields avoids recomputing two JSON payloads and SHA-256 twice per row on
+    every pass while keeping the ID a pure function of its content.
+    """
+    existing = str(f.get("finding_id") or f.get("id") or "")
+    event_id = f.get("review_event_id") or f.get("finding_instance_id")
+    refs, ids = f.get("evidence_refs"), f.get("evidence_ids")
+    if refs is not None or ids is not None:
+        evidence = tuple(sorted(set(_values(refs) + _values(ids))))
+    else:
+        evidence = ()
+    segment_index = f.get("segment_index")
+    if segment_index is None:
+        segment_index = f.get("segment_id")
+    detected = str(f.get("detected_text") or "")
+    suggested = str(f.get("suggested_target") or "")
+    detail = str(f.get("review_detail") or "")
+    try:
+        return _cached_finding_id(
+            _typed_cache_value(existing), _typed_cache_value(event_id),
+            _typed_cache_value(f.get("type")), _typed_cache_value(f.get("entry_id")),
+            _typed_cache_value(segment_index), _typed_cache_value(f.get("reason")),
+            evidence, detected, suggested, detail)
+    except TypeError:
+        # Unhashable/non-scalar legacy fields: keep the original slow path exact.
+        return _uncached_finding_id(f)
 
 
 def severity_label(severity: str) -> str:
@@ -331,6 +424,38 @@ def normalize_state_findings(state: Dict[str, Any]) -> Dict[str, Any]:
     raw = state.get("findings") or []
     if not isinstance(raw, list):
         return state
+    # Already-canonical, unique active findings are common after the first
+    # load/save.  Returning that untouched list is provably identical to the
+    # copy-and-normalise loop below (no merge, no duplicate_count type change,
+    # no aliased object to self-merge); any duplicate/alias/odd count falls
+    # through to the full copy path and keeps byte-for-byte legacy semantics.
+    seen_active = set()
+    canonical = True
+    for source in raw:
+        if not isinstance(source, dict) or source.get("resolved") \
+                or source.get("severity") not in SEVERITY_LABELS:
+            continue
+        if id(source) in seen_active:
+            canonical = False
+            break
+        seen_active.add(id(source))
+        count = source.get("duplicate_count")
+        if type(count) is not int or count != int(count or 1):
+            canonical = False
+            break
+    if canonical:
+        seen_findings = set()
+        for source in raw:
+            if not isinstance(source, dict) or source.get("resolved") \
+                    or source.get("severity") not in SEVERITY_LABELS:
+                continue
+            fid = finding_id(source)
+            if fid in seen_findings:
+                canonical = False
+                break
+            seen_findings.add(fid)
+        if canonical:
+            return state
     merged: List[Dict[str, Any]] = []
     positions: Dict[str, int] = {}
     for source in raw:

@@ -32,9 +32,13 @@ class JobLockTimeout(RuntimeError):
     """
 
 
-def acquire(path, *, blocking=True):
+def acquire(path, *, blocking=True, create_parent=True):
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # `.runtime-write.lock` lives inside the task directory: acquiring it
+        # must never recreate a deleted task folder/lock file.  Other lock
+        # paths keep the historical parent-creation behavior.
+        if create_parent and path.name != ".runtime-write.lock":
+            path.parent.mkdir(parents=True, exist_ok=True)
         stream = path.open('a+b')
     except OSError as error:
         raise_if_fatal(error, path.parent.name)
@@ -61,17 +65,19 @@ def acquire(path, *, blocking=True):
     return stream
 
 
-def acquire_bounded(path, *, timeout=DEFAULT_TIMEOUT_SECONDS):
+def acquire_bounded(path, *, timeout=DEFAULT_TIMEOUT_SECONDS, create_parent=True):
     """Acquire ``path`` with a non-blocking poll and an explicit deadline.
 
     Same shape as ``store_lock._acquire_or_timeout``: the OS primitive is only
     ever asked *non-blocking*, so the caller can never be parked for the whole
     second retry loop of ``msvcrt.locking(LK_LOCK)``.  Raises
     :class:`JobLockTimeout` when the deadline expires; never returns ``None``.
+    ``create_parent=False`` keeps a missing parent directory missing (the lock
+    open then raises instead of recreating a deleted task folder).
     """
     deadline = time.monotonic() + max(0.0, float(timeout))
     while True:
-        stream = acquire(path, blocking=False)
+        stream = acquire(path, blocking=False, create_parent=create_parent)
         if stream is not None:
             return stream
         remaining = deadline - time.monotonic()
@@ -83,7 +89,7 @@ def acquire_bounded(path, *, timeout=DEFAULT_TIMEOUT_SECONDS):
 
 
 @contextmanager
-def exclusive(path, *, timeout=None):
+def exclusive(path, *, timeout=None, create_parent=True):
     """Hold the lock at ``path`` for the duration of the ``with`` block.
 
     ``timeout=None`` keeps the historical blocking acquire.  Passing a number
@@ -91,8 +97,8 @@ def exclusive(path, *, timeout=None):
     what a caller whose wait someone else can feel (``update_runtime_state``)
     must use.
     """
-    stream = acquire(path) if timeout is None else acquire_bounded(
-        path, timeout=timeout)
+    stream = acquire(path, create_parent=create_parent) if timeout is None else acquire_bounded(
+        path, timeout=timeout, create_parent=create_parent)
     try:
         yield
     finally:

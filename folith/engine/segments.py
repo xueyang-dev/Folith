@@ -97,7 +97,10 @@ def save_translation_drafts(job_id, drafts):
     """原子写入草稿文件。没有草稿时**删除文件**，不留空壳。"""
     with job_state_mutation_lock(job_id):
         d = _c.job_dir(job_id)
-        d.mkdir(parents=True, exist_ok=True)
+        # A late draft autosave must never recreate a deleted task directory
+        # (not even for an empty drafts dict, and without mkdir under the lock).
+        if not d.is_dir():
+            return
         path = d / _c.TRANSLATION_DRAFTS_FILE
         items = []
         for segment_id, record in (drafts or {}).items():
