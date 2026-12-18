@@ -36,6 +36,7 @@ from folith.desktop import exit_flow
 from folith.desktop import file_actions
 from folith.desktop import legacy_import
 from folith.desktop import paths as desktop_paths
+from folith import project_style as _project_style
 from folith import review_queues as _review_queues, role_events as _role_events
 from folith import snapshots as _snapshots
 from folith import segment_locks as _segment_locks
@@ -701,7 +702,8 @@ def translate_source_update(job_id: str, config: EngineConfig) -> dict:
     state, _ = core.retranslate_segments(
         job_id, indexes, config.provider, config.api_key, config.model,
         str(state.get("target_lang") or config.target_lang),
-        style_rules=config.style_rules or DEFAULT_STYLE_RULES,
+        style_rules=_project_style.effective_style_rules(
+            state, config.style_rules or DEFAULT_STYLE_RULES),
         glossary=state.get("glossary") or [], translator_base_url=config.translator_base_url())
     from folith.translation_candidates import CANDIDATES_KEY
     candidates = [str(item.get("candidate_id")) for item in state.get(CANDIDATES_KEY) or []
@@ -1438,7 +1440,9 @@ def retranslate_segment(job_id: str, index: int, config: EngineConfig,
         new_state, created = core.retranslate_segments(
             job_id, [int(index)], config.provider, config.api_key, config.model,
             target_lang,
-            style_rules=style_rules or config.style_rules or DEFAULT_STYLE_RULES,
+            style_rules=_project_style.effective_style_rules(
+                state, config.style_rules or DEFAULT_STYLE_RULES,
+                explicit=style_rules),
             glossary=state.get("glossary") or [],
             actor="user",
             # 自定义中转站地址必须显式传下去：定点重译不在管线 worker 里跑，
@@ -1570,15 +1574,17 @@ def review_segments(job_id: str, indexes: Sequence[int], config: EngineConfig,
     problem = config.connection_problem()
     if problem:
         raise AdapterError(problem)
-    pairs = (core.load_job_state(job_id) or {}).get("pairs") or []
+    job = core.load_job_state(job_id) or {}
+    pairs = job.get("pairs") or []
     valid = [int(i) for i in indexes if 0 <= int(i) < len(pairs)]
     if not valid:
         raise AdapterError("请先选择至少一个段落。")
     provider, key, model, base = review_role.manual_review_runtime(config, core)
     state, result = core.review_translation_segments(
         job_id, valid, provider, key, model,
-        str((core.load_job_state(job_id) or {}).get("target_lang") or config.target_lang),
-        style_rules=config.style_rules or DEFAULT_STYLE_RULES,
+        str(job.get("target_lang") or config.target_lang),
+        style_rules=_project_style.effective_style_rules(
+            job, config.style_rules or DEFAULT_STYLE_RULES),
         base_url=base, review_focus=focus, on_progress=on_progress)
     return {"state": state, "result": result}
 
@@ -1894,7 +1900,8 @@ def suggest_translation(job_id: str, index: int, instruction: str,
     # 那时这个候选就是迟到的结果，只能标记过期而不能覆盖新稿。
     baseline = _candidates.pair_signature(pair)
     glossary = core.normalize_glossary(state.get("glossary") or [])
-    base_rules = str(state.get("style_rules") or config.style_rules or DEFAULT_STYLE_RULES)
+    base_rules = _project_style.effective_style_rules(
+        state, config.style_rules or DEFAULT_STYLE_RULES)
     rules = (f"{base_rules}\n\n本次重译的额外要求（优先于上面的一般风格，但不得违反术语表）："
              f"{instruction}\n当前译文供参考：{pair.get('target') or ''}")
     target_lang = str(state.get("target_lang") or config.target_lang)
