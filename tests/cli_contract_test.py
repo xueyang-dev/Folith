@@ -47,6 +47,7 @@ URL_QUERY_AUTH = "QUERYAUTH123456"
 STATE_URL_PASSWORD = "STATEURLPW777"
 STATE_URL_QUERY = "STATEQUERY888"
 FIXED_STAMP = "2026-12-15T00:00:00+00:00"
+CONTRACT_PROJECT_ID = "00000000-0000-4000-8000-000000000486"
 
 
 @pytest.fixture(autouse=True)
@@ -175,6 +176,33 @@ def _build_contract_fixture(root: Path) -> Path:
                 "reviewer_api_key": SYNTHETIC_KEY + "-reviewer",
             },
         })
+    from folith import project as project_mod  # noqa: PLC0415
+    from folith import project_style  # noqa: PLC0415
+    from folith.translation_memory import tm_scope_key  # noqa: PLC0415
+
+    record = project_mod.empty_project(CONTRACT_PROJECT_ID, "契约项目")
+    record["source_lang"] = "English"
+    record["target_lang"] = "简体中文"
+    record["glossary"] = [
+        {"source": "quantum", "preferred": "量子", "status": "locked",
+         "domain": "物理"},
+        {"source": "flux", "preferred": "通量", "status": "provisional"},
+    ]
+    record["term_origins"] = {
+        "quantum": {"how": "manual", "job_id": "job-001",
+                    "job_name": "样书 第一章.docx", "at": FIXED_STAMP},
+    }
+    record["style_guide"] = project_style.normalize_style_guide({
+        "register": "正式", "banned_words": ["进行"],
+    })
+    record["style_rules"] = [{"rule": "保持短句", "status": "confirmed"}]
+    project_mod.save_project(data_dir, record)
+    core.save_tm({
+        tm_scope_key("简体中文", "Quantum flux is observed."): {
+            "target": "观测到量子通量。", "reviewed": True,
+            "target_lang": "简体中文", "updated_at": FIXED_STAMP,
+        },
+    }, CONTRACT_PROJECT_ID)
     return data_dir
 
 
@@ -328,6 +356,12 @@ raise SystemExit(code)
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
         ["snapshots", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["glossary", "list", "--project", CONTRACT_PROJECT_ID, "--json",
+         "--data-dir", str(data_dir)],
+        ["tm", "search", "--project", CONTRACT_PROJECT_ID, "--query", "quantum",
+         "--json", "--data-dir", str(data_dir)],
+        ["style", "show", "--project", CONTRACT_PROJECT_ID, "--json",
+         "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -352,7 +386,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert names == ["init", "jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "snapshots", "bench", "connections",
                      "projects", "wait", "doctor", "segments", "findings",
-                     "names", "validate", "propose", "candidates"]
+                     "names", "validate", "propose", "candidates",
+                     "glossary", "tm", "style"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -409,6 +444,15 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                            data_dir=data_dir),
         "snapshots": _run_cli(["snapshots", "job-001", "--json",
                                "--data-dir", str(data_dir)], data_dir=data_dir),
+        "glossary": _run_cli(
+            ["glossary", "list", "--project", CONTRACT_PROJECT_ID, "--json",
+             "--data-dir", str(data_dir)], data_dir=data_dir),
+        "tm": _run_cli(
+            ["tm", "search", "--project", CONTRACT_PROJECT_ID, "--query", "quantum",
+             "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "style": _run_cli(
+            ["style", "show", "--project", CONTRACT_PROJECT_ID, "--json",
+             "--data-dir", str(data_dir)], data_dir=data_dir),
     }
     actual: dict[str, dict] = {}
     schemas = {entry["name"]: entry["result_schema"] for entry in schema_payload["commands"]}

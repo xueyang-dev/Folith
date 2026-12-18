@@ -19,6 +19,7 @@ import re
 import sys
 from typing import Any, Dict, Optional, Sequence
 
+from folith.cli.project_query_schema import PROJECT_QUERY_COMMAND_NAMES
 from folith.cli.schema import (
     COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
 )
@@ -207,6 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只报告将创建的候选，不写入任务状态")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name in PROJECT_QUERY_COMMAND_NAMES:
+            from folith.cli import project_queries  # noqa: PLC0415
+            project_queries.add_arguments(name, child)
     return parser
 
 
@@ -1150,6 +1154,9 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_propose(result))
     elif command == "candidates":
         _write_text(_render_candidates(result))
+    elif command in PROJECT_QUERY_COMMAND_NAMES:
+        from folith.cli import project_queries  # noqa: PLC0415
+        _write_text(project_queries.render(command, result))
     else:  # pragma: no cover - parser restricts the commands
         _write_text(_json_text(result, stream=sys.stdout, indent=2))
 
@@ -1347,7 +1354,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         # Anything a core library prints must not pollute the single JSON
         # object on stdout: logs and diagnostics go to stderr.
         with contextlib.redirect_stdout(io.StringIO() if emitter is not None else sys.stderr):
-            if command == "jobs":
+            if command in PROJECT_QUERY_COMMAND_NAMES:
+                from folith.application import cli_project_queries  # noqa: PLC0415
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": command,
+                    "data_dir": data_dir_text,
+                    **cli_project_queries.query_view(command, data_dir, ns),
+                }
+            elif command == "jobs":
                 rows = list_jobs_view(
                     data_dir, status=getattr(ns, "status", None),
                     project=getattr(ns, "project", None))
