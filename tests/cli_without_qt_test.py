@@ -121,6 +121,8 @@ def test_help_still_works_without_pyside6(tmp_path):
     result = _run_app(["--help"], tmp_path, script=_HELP_WITHOUT_PYSIDE)
     assert result.returncode == 0, result.stderr
     assert "usage: folith-qt" in result.stdout
+    assert "init" in result.stdout
+    assert "folith <command> --help" in result.stdout
 
 
 def test_core_wheel_ships_the_offline_bench_modules_and_sample():
