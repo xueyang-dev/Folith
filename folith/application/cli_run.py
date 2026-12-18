@@ -13,7 +13,8 @@ from folith.application.commands import (
     ApplicationError, build_working_delivery_bundle, import_document,
     resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
-from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
+from folith.application.inspection import (_usage_payload, job_status_view,
+                                          pin_data_dir, wait_poll_context)
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
@@ -444,8 +445,15 @@ def _busy(job_id: str, resolved: Path) -> bool:
 
 
 def _complete(job_id: str, resolved: Path) -> bool:
-    return (str(job_status_view(job_id, resolved).get("status") or "") == "completed"
+    with wait_poll_context("run"):
+        payload = job_status_view(job_id, resolved)
+    return (str(payload.get("status") or "") == "completed"
             and not job_has_live_worker(job_id))
+
+
+def _wait_status_view(job_id: str, resolved: Path) -> Dict[str, Any]:
+    with wait_poll_context("run"):
+        return job_status_view(job_id, resolved)
 
 
 def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
@@ -664,7 +672,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
     last_seen = None
     try:
         while True:
-            payload = job_status_view(job_id, resolved)
+            payload = _wait_status_view(job_id, resolved)
             if on_progress is not None and payload != last_seen:
                 on_progress(payload)
                 last_seen = payload
@@ -683,7 +691,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
                     hint="用 folith resume 继续该任务。",
                     next_command=f"folith resume {job_id} --json") from None
-    payload = job_status_view(job_id, resolved)
+    payload = _wait_status_view(job_id, resolved)
     status = str(payload.get("status") or "")
     detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
     if status == "failed":
