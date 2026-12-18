@@ -1011,10 +1011,19 @@ def review_workbench_view(state: Mapping[str, Any], *,
         exceptions=_finding_groups.normalize_exceptions(
             state.get(_finding_groups.EXCEPTIONS_KEY)))
         if _finding_groups.enabled(state) else [])
+    # Bind the risk cache to the same canonical inputs review_queues.classify
+    # uses (#996): normalized active findings, frozen glossary and difficulty.
+    from . import review_queues as _review_queues
+
+    risk_pairs = state.get("pairs") or []
+    risk_findings = _review_queues._risk_findings(state, risk_pairs)
+    risk_glossary = _review_queues._glossary(state)
+    risk_difficulty = state.get("editorial_difficulty")
     risk_report = _segment_risk.assess_segments(
-        state.get("pairs") or [],
-        findings=state.get("findings") or [],
-        glossary=state.get("glossary") or (),
+        risk_pairs,
+        findings=risk_findings,
+        glossary=risk_glossary,
+        difficulty=risk_difficulty,
     )
     if risk_report_out is not None:
         risk_report_out.append(risk_report)

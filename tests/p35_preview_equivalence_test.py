@@ -9,6 +9,7 @@ Two independent optimizations are pinned here:
 """
 from __future__ import annotations
 
+import copy
 import random
 import re
 
@@ -203,6 +204,11 @@ def _reference_classify(state, *, job_id):
     sample_pool = {}
     for index in sorted(expected):
         pair = pairs[index] if isinstance(pairs[index], dict) else {}
+        explicit = difficulty
+        if isinstance(difficulty, dict):
+            explicit = difficulty.get(index)
+        elif isinstance(difficulty, (list, tuple)):
+            explicit = difficulty[index] if index < len(difficulty) else None
         reasons = []
         if index in failed:
             reasons.append("review_failed")
@@ -215,11 +221,11 @@ def _reference_classify(state, *, job_id):
         if index in failed_segments:
             reasons.append("protocol_failure")
         low = segment_risk.segment_is_low_risk(
-            pair, findings, index=index, glossary=glossary, difficulty=difficulty)
+            pair, findings, index=index, glossary=glossary, difficulty=explicit)
         if not low and not reasons:
             risk = segment_risk.assess_segment(
                 pair, index=index, findings=findings, glossary=glossary,
-                difficulty=difficulty)
+                difficulty=explicit)
             if risk.flagged:
                 reasons.extend(signal.code for signal in risk.reasons)
             elif risk.skipped:
@@ -418,6 +424,62 @@ def test_report_dict_shape_remains_stable_with_all_risks_retained():
     assert set(report.to_dict()) == {
         "threshold", "flagged_count", "scored_count", "skipped_count", "flagged"}
 
+
+
+def test_risk_cache_hits_with_canonical_inputs_on_rich_state(monkeypatch):
+    state = _rich_state()
+    expected = _reference_classify(state, job_id="job-cache-rich")
+    view = _review_view.review_workbench_view(state, "job-cache-rich")
+    report = view["_risk_report"]
+    assert report is not None and report.input_signature
+    calls = []
+
+    def boom(*args, **kwargs):
+        calls.append(("assess", args, kwargs))
+        raise AssertionError("cache hit must not re-score segments")
+
+    monkeypatch.setattr(segment_risk, "assess_segment", boom)
+    monkeypatch.setattr(segment_risk, "assess_segments", boom)
+    assert review_queues.classify(
+        state, job_id="job-cache-rich", risk_report=report) == expected
+    assert calls == [], "canonical risk report must be reused without rescoring"
+    assert report.input_signature == segment_risk.risk_input_signature(
+        state["pairs"], review_queues._risk_findings(state, state["pairs"]),
+        review_queues._glossary(state),
+        difficulty=state.get("editorial_difficulty"))
+
+
+@pytest.mark.parametrize("mutation", ["content", "glossary", "difficulty"])
+def test_risk_cache_invalidates_when_content_glossary_or_difficulty_changes(mutation):
+    state = _rich_state()
+    report = _review_view.review_workbench_view(
+        state, "job-cache-mutate")["_risk_report"]
+    mutated = copy.deepcopy(state)
+    if mutation == "content":
+        mutated["pairs"][0]["target"] = "另一个完全不同的译文。"
+    elif mutation == "glossary":
+        mutated["glossary_frozen"]["entries"][0]["target"] = "另一个锁定译名"
+    else:
+        mutated["editorial_difficulty"][0] = 0.95
+    mutated_signature = segment_risk.risk_input_signature(
+        mutated["pairs"], review_queues._risk_findings(mutated, mutated["pairs"]),
+        review_queues._glossary(mutated),
+        difficulty=mutated.get("editorial_difficulty"))
+    assert mutated_signature != report.input_signature
+    expected = review_queues.classify(mutated, job_id="job-cache-mutate")
+    calls = []
+    original = segment_risk.assess_segment
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(segment_risk, "assess_segment", counting)
+        got = review_queues.classify(
+            mutated, job_id="job-cache-mutate", risk_report=report)
+    assert calls, "changed inputs must invalidate the cached risk report"
+    assert got == expected
 
 def _randomized_state(seed: int) -> dict:
     rng = random.Random(seed)
