@@ -228,6 +228,139 @@
     "schema_version": 1,
     "severity": null
   },
+  "glossary": {
+    "action": "list",
+    "command": "glossary",
+    "count": 2,
+    "data_dir": "<DATA_DIR>",
+    "direction": {
+      "inferred": false,
+      "source_lang": "English",
+      "target_lang": "简体中文"
+    },
+    "entries": [
+      {
+        "approved": false,
+        "behavior": "translate",
+        "behavior_label": "翻译",
+        "confidence": 0.5,
+        "domain": "",
+        "evidence": [],
+        "forbidden": [],
+        "id": "t-595ecaf6b640",
+        "locked": false,
+        "note": "",
+        "occurrences": [],
+        "origin": {
+          "at": "",
+          "how": "",
+          "job_id": "",
+          "job_name": ""
+        },
+        "preferred": "通量",
+        "proposed_target": "通量",
+        "scope": "",
+        "source": "flux",
+        "source_aliases": [],
+        "status": "provisional",
+        "status_label": "暂定",
+        "target": "通量"
+      },
+      {
+        "approved": true,
+        "behavior": "translate",
+        "behavior_label": "翻译",
+        "confidence": 0.5,
+        "domain": "物理",
+        "evidence": [],
+        "forbidden": [],
+        "id": "t-e57dcfb274af",
+        "locked": true,
+        "note": "",
+        "occurrences": [],
+        "origin": {
+          "at": "2026-12-15T00:00:00+00:00",
+          "how": "manual",
+          "job_id": "job-001",
+          "job_name": "样书 第一章.docx"
+        },
+        "preferred": "量子",
+        "proposed_target": "量子",
+        "scope": "",
+        "source": "quantum",
+        "source_aliases": [],
+        "status": "locked",
+        "status_label": "已锁定",
+        "target": "量子"
+      }
+    ],
+    "is_system": false,
+    "limit": 100,
+    "project_id": "00000000-0000-4000-8000-000000000486",
+    "project_name": "契约项目",
+    "query": "",
+    "schema_version": 1,
+    "source_lang": "",
+    "target_lang": "",
+    "terms": [
+      {
+        "approved": false,
+        "behavior": "translate",
+        "behavior_label": "翻译",
+        "confidence": 0.5,
+        "domain": "",
+        "evidence": [],
+        "forbidden": [],
+        "id": "t-595ecaf6b640",
+        "locked": false,
+        "note": "",
+        "occurrences": [],
+        "origin": {
+          "at": "",
+          "how": "",
+          "job_id": "",
+          "job_name": ""
+        },
+        "preferred": "通量",
+        "proposed_target": "通量",
+        "scope": "",
+        "source": "flux",
+        "source_aliases": [],
+        "status": "provisional",
+        "status_label": "暂定",
+        "target": "通量"
+      },
+      {
+        "approved": true,
+        "behavior": "translate",
+        "behavior_label": "翻译",
+        "confidence": 0.5,
+        "domain": "物理",
+        "evidence": [],
+        "forbidden": [],
+        "id": "t-e57dcfb274af",
+        "locked": true,
+        "note": "",
+        "occurrences": [],
+        "origin": {
+          "at": "2026-12-15T00:00:00+00:00",
+          "how": "manual",
+          "job_id": "job-001",
+          "job_name": "样书 第一章.docx"
+        },
+        "preferred": "量子",
+        "proposed_target": "量子",
+        "scope": "",
+        "source": "quantum",
+        "source_aliases": [],
+        "status": "locked",
+        "status_label": "已锁定",
+        "target": "量子"
+      }
+    ],
+    "total": 2,
+    "truncated": false
+  },
   "jobs": {
     "command": "jobs",
     "count": 1,
@@ -6788,6 +6921,990 @@
           "type": "object"
         },
         "summary": "只读列出一个任务的候选译文、作者/来源/理由、状态与采用保护信息"
+      },
+      {
+        "arguments": [
+          {
+            "description": "可选动作：list（默认）",
+            "name": "ACTION",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "name": "--project",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "关键词过滤",
+            "name": "--query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "原文语言方向过滤（如 English）",
+            "name": "--source-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "目标语言方向过滤（如 简体中文）",
+            "name": "--target-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "最多返回条数",
+            "name": "--limit",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "glossary",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "const": "list",
+              "type": "string"
+            },
+            "command": {
+              "const": "glossary",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "direction": {
+              "properties": {
+                "inferred": {
+                  "type": "boolean"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "target_lang": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_lang",
+                "target_lang",
+                "inferred"
+              ],
+              "type": "object"
+            },
+            "entries": {
+              "items": {
+                "properties": {
+                  "approved": {
+                    "type": "boolean"
+                  },
+                  "behavior": {
+                    "type": "string"
+                  },
+                  "behavior_label": {
+                    "type": "string"
+                  },
+                  "confidence": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "forbidden": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "occurrences": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "origin": {
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "how": {
+                        "type": "string"
+                      },
+                      "job_id": {
+                        "type": "string"
+                      },
+                      "job_name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "how",
+                      "job_id",
+                      "job_name",
+                      "at"
+                    ],
+                    "type": "object"
+                  },
+                  "preferred": {
+                    "type": "string"
+                  },
+                  "proposed_target": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_aliases": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "source",
+                  "source_aliases",
+                  "target",
+                  "preferred",
+                  "proposed_target",
+                  "forbidden",
+                  "behavior",
+                  "behavior_label",
+                  "status",
+                  "status_label",
+                  "approved",
+                  "locked",
+                  "domain",
+                  "scope",
+                  "note",
+                  "confidence",
+                  "occurrences",
+                  "evidence",
+                  "origin"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "is_system": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "project_name": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "terms": {
+              "items": {
+                "properties": {
+                  "approved": {
+                    "type": "boolean"
+                  },
+                  "behavior": {
+                    "type": "string"
+                  },
+                  "behavior_label": {
+                    "type": "string"
+                  },
+                  "confidence": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "forbidden": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "occurrences": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "origin": {
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "how": {
+                        "type": "string"
+                      },
+                      "job_id": {
+                        "type": "string"
+                      },
+                      "job_name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "how",
+                      "job_id",
+                      "job_name",
+                      "at"
+                    ],
+                    "type": "object"
+                  },
+                  "preferred": {
+                    "type": "string"
+                  },
+                  "proposed_target": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_aliases": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "status_label": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "source",
+                  "source_aliases",
+                  "target",
+                  "preferred",
+                  "proposed_target",
+                  "forbidden",
+                  "behavior",
+                  "behavior_label",
+                  "status",
+                  "status_label",
+                  "approved",
+                  "locked",
+                  "domain",
+                  "scope",
+                  "note",
+                  "confidence",
+                  "occurrences",
+                  "evidence",
+                  "origin"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "project_id",
+            "project_name",
+            "is_system",
+            "direction",
+            "query",
+            "source_lang",
+            "target_lang",
+            "limit",
+            "total",
+            "count",
+            "truncated",
+            "entries",
+            "terms"
+          ],
+          "type": "object"
+        },
+        "summary": "只读列出项目的术语库（可按关键词、语言方向过滤），返回批准与锁定状态"
+      },
+      {
+        "arguments": [
+          {
+            "description": "可选动作：search（默认）",
+            "name": "ACTION",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "name": "--project",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "关键词过滤",
+            "name": "--query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "原文语言方向过滤（如 English）",
+            "name": "--source-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "目标语言方向过滤（如 简体中文）",
+            "name": "--target-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "最多返回条数",
+            "name": "--limit",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "检索原文/译文/两者：source / target / both（默认 source）",
+            "name": "--direction",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "排序方式：relevance / time（默认 relevance）",
+            "name": "--sort",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "tm",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "const": "search",
+              "type": "string"
+            },
+            "command": {
+              "const": "tm",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "direction": {
+              "enum": [
+                "source",
+                "target",
+                "both"
+              ],
+              "type": "string"
+            },
+            "is_system": {
+              "type": "boolean"
+            },
+            "items": {
+              "items": {
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "job_id": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_type": {
+                    "type": "string"
+                  },
+                  "review_status": {
+                    "type": "string"
+                  },
+                  "reviewed": {
+                    "type": "boolean"
+                  },
+                  "score": {
+                    "type": "number"
+                  },
+                  "segment_index": {
+                    "type": "integer"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_highlights": {
+                    "items": {
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_highlights": {
+                    "items": {
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  "task_name": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "target",
+                  "source_highlights",
+                  "target_highlights",
+                  "origin",
+                  "origin_type",
+                  "reviewed",
+                  "review_status",
+                  "updated_at",
+                  "job_id",
+                  "segment_index",
+                  "task_name",
+                  "direction",
+                  "score"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": "integer"
+            },
+            "project_direction": {
+              "properties": {
+                "inferred": {
+                  "type": "boolean"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "target_lang": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_lang",
+                "target_lang",
+                "inferred"
+              ],
+              "type": "object"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "project_name": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "results": {
+              "items": {
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "job_id": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "origin_type": {
+                    "type": "string"
+                  },
+                  "review_status": {
+                    "type": "string"
+                  },
+                  "reviewed": {
+                    "type": "boolean"
+                  },
+                  "score": {
+                    "type": "number"
+                  },
+                  "segment_index": {
+                    "type": "integer"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "source_highlights": {
+                    "items": {
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_highlights": {
+                    "items": {
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  "task_name": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "target",
+                  "source_highlights",
+                  "target_highlights",
+                  "origin",
+                  "origin_type",
+                  "reviewed",
+                  "review_status",
+                  "updated_at",
+                  "job_id",
+                  "segment_index",
+                  "task_name",
+                  "direction",
+                  "score"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "sort": {
+              "enum": [
+                "relevance",
+                "time"
+              ],
+              "type": "string"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "project_id",
+            "project_name",
+            "is_system",
+            "direction",
+            "query",
+            "sort",
+            "source_lang",
+            "target_lang",
+            "limit",
+            "total",
+            "count",
+            "truncated",
+            "results",
+            "items",
+            "warnings",
+            "project_direction"
+          ],
+          "type": "object"
+        },
+        "summary": "只读检索项目翻译记忆（与桌面语料检索同一引擎），返回来源与匹配位置"
+      },
+      {
+        "arguments": [
+          {
+            "description": "可选动作：show（默认）",
+            "name": "ACTION",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "name": "--project",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "关键词过滤",
+            "name": "--query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "原文语言方向过滤（如 English）",
+            "name": "--source-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "目标语言方向过滤（如 简体中文）",
+            "name": "--target-lang",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "最多返回条数",
+            "name": "--limit",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "style",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "const": "show",
+              "type": "string"
+            },
+            "applicable": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "style",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "direction": {
+              "properties": {
+                "inferred": {
+                  "type": "boolean"
+                },
+                "source_lang": {
+                  "type": "string"
+                },
+                "target_lang": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_lang",
+                "target_lang",
+                "inferred"
+              ],
+              "type": "object"
+            },
+            "effective_rules": {
+              "type": "string"
+            },
+            "guide": {
+              "properties": {
+                "banned_words": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "citation": {
+                  "type": "string"
+                },
+                "free_notes": {
+                  "type": "string"
+                },
+                "numbers_units": {
+                  "type": "string"
+                },
+                "person": {
+                  "type": "string"
+                },
+                "punctuation": {
+                  "type": "string"
+                },
+                "register": {
+                  "type": "string"
+                },
+                "schema_version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schema_version",
+                "register",
+                "person",
+                "punctuation",
+                "numbers_units",
+                "citation",
+                "banned_words",
+                "free_notes"
+              ],
+              "type": "object"
+            },
+            "is_system": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "project_name": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "rules": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "source_lang": {
+              "type": "string"
+            },
+            "style_guide": {
+              "properties": {
+                "banned_words": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "citation": {
+                  "type": "string"
+                },
+                "free_notes": {
+                  "type": "string"
+                },
+                "numbers_units": {
+                  "type": "string"
+                },
+                "person": {
+                  "type": "string"
+                },
+                "punctuation": {
+                  "type": "string"
+                },
+                "register": {
+                  "type": "string"
+                },
+                "schema_version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schema_version",
+                "register",
+                "person",
+                "punctuation",
+                "numbers_units",
+                "citation",
+                "banned_words",
+                "free_notes"
+              ],
+              "type": "object"
+            },
+            "style_rule_count": {
+              "type": "integer"
+            },
+            "style_rules": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "target_lang": {
+              "type": "string"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "project_id",
+            "project_name",
+            "is_system",
+            "direction",
+            "applicable",
+            "query",
+            "source_lang",
+            "target_lang",
+            "limit",
+            "total",
+            "count",
+            "truncated",
+            "style_guide",
+            "guide",
+            "style_rules",
+            "rules",
+            "style_rule_count",
+            "effective_rules"
+          ],
+          "type": "object"
+        },
+        "summary": "只读读取项目风格指南与已确认风格规则"
       }
     ],
     "data_dir": null,
@@ -6866,6 +7983,11 @@
         "exit_code": 3,
         "meaning": "隐私模式阻止非本机网络请求",
         "next_command": "folith resume <job> --json"
+      },
+      "project_not_found": {
+        "exit_code": 2,
+        "meaning": "项目 ID 不存在（与项目存在但查询结果为空不同）",
+        "next_command": "folith projects list --json"
       },
       "unknown_suite": {
         "exit_code": 2,
@@ -7371,6 +8493,136 @@
         }
       ]
     }
+  },
+  "style": {
+    "action": "show",
+    "applicable": true,
+    "command": "style",
+    "count": 1,
+    "data_dir": "<DATA_DIR>",
+    "direction": {
+      "inferred": false,
+      "source_lang": "English",
+      "target_lang": "简体中文"
+    },
+    "effective_rules": "保持短句\n【项目风格指南】\n禁用词：进行\n语域：正式",
+    "guide": {
+      "banned_words": [
+        "进行"
+      ],
+      "citation": "",
+      "free_notes": "",
+      "numbers_units": "",
+      "person": "",
+      "punctuation": "",
+      "register": "正式",
+      "schema_version": "folith-project-style-v1"
+    },
+    "is_system": false,
+    "limit": 100,
+    "project_id": "00000000-0000-4000-8000-000000000486",
+    "project_name": "契约项目",
+    "query": "",
+    "rules": [
+      {
+        "rule": "保持短句",
+        "status": "confirmed"
+      }
+    ],
+    "schema_version": 1,
+    "source_lang": "",
+    "style_guide": {
+      "banned_words": [
+        "进行"
+      ],
+      "citation": "",
+      "free_notes": "",
+      "numbers_units": "",
+      "person": "",
+      "punctuation": "",
+      "register": "正式",
+      "schema_version": "folith-project-style-v1"
+    },
+    "style_rule_count": 1,
+    "style_rules": [
+      {
+        "rule": "保持短句",
+        "status": "confirmed"
+      }
+    ],
+    "target_lang": "",
+    "total": 1,
+    "truncated": false
+  },
+  "tm": {
+    "action": "search",
+    "command": "tm",
+    "count": 1,
+    "data_dir": "<DATA_DIR>",
+    "direction": "source",
+    "is_system": false,
+    "items": [
+      {
+        "direction": "source",
+        "job_id": "",
+        "origin": "项目 TM (审校入库)",
+        "origin_type": "tm_reviewed",
+        "review_status": "reviewed",
+        "reviewed": true,
+        "score": 92.8,
+        "segment_index": -1,
+        "source": "Quantum flux is observed.",
+        "source_highlights": [
+          [
+            0,
+            7
+          ]
+        ],
+        "target": "观测到量子通量。",
+        "target_highlights": [],
+        "task_name": "",
+        "updated_at": "2026-12-15T00:00:00+00:00"
+      }
+    ],
+    "limit": 500,
+    "project_direction": {
+      "inferred": false,
+      "source_lang": "English",
+      "target_lang": "简体中文"
+    },
+    "project_id": "00000000-0000-4000-8000-000000000486",
+    "project_name": "契约项目",
+    "query": "quantum",
+    "results": [
+      {
+        "direction": "source",
+        "job_id": "",
+        "origin": "项目 TM (审校入库)",
+        "origin_type": "tm_reviewed",
+        "review_status": "reviewed",
+        "reviewed": true,
+        "score": 92.8,
+        "segment_index": -1,
+        "source": "Quantum flux is observed.",
+        "source_highlights": [
+          [
+            0,
+            7
+          ]
+        ],
+        "target": "观测到量子通量。",
+        "target_highlights": [],
+        "task_name": "",
+        "updated_at": "2026-12-15T00:00:00+00:00"
+      }
+    ],
+    "schema_version": 1,
+    "sort": "relevance",
+    "source_lang": "",
+    "target_lang": "",
+    "total": 1,
+    "truncated": false,
+    "warnings": []
   },
   "usage": {
     "available": true,

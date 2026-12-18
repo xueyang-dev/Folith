@@ -8,6 +8,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from folith.cli.project_query_schema import (
+    PROJECT_QUERY_COMMANDS,
+    PROJECT_QUERY_ERRORS,
+)
+
 SCHEMA_VERSION = 1
 
 EVENT_TYPES = (
@@ -1186,6 +1191,10 @@ ERRORS["unknown_suite"] = {
     "meaning": "未知的 Bench suite（当前只支持 smoke）",
     "next_command": "folith bench --suite smoke --json",
 }
+
+COMMANDS.update(PROJECT_QUERY_COMMANDS)
+ERRORS.update(PROJECT_QUERY_ERRORS)
+
 
 def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:
     names = [selected] if selected else list(COMMANDS)
