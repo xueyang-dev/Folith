@@ -103,6 +103,46 @@ def test_reviewer_chooses_a_saved_connection(app):
         dialog.close()
 
 
+def test_connection_forwarding_markers_round_trip_through_the_dialog(app):
+    """#1066/#1068: the dialog-owned forwarding marker follows the connection checkbox."""
+    profile = {
+        "id": "gw", "name": "magpie", "provider": "Local Gateway",
+        "model": "gateway-model", "api_key": "",
+        "base_url": "http://127.0.0.1:3425/v1", "may_forward": True,
+    }
+    reviewer = {
+        "id": "rv", "name": "reviewer-gw", "provider": "Local Gateway",
+        "model": "review-model", "api_key": "",
+        "base_url": "http://127.0.0.1:3425/v1", "may_forward": True,
+    }
+    dialog = _dialog(
+        app, provider="Local Gateway", model="gateway-model",
+        base_url="http://127.0.0.1:3425/v1",
+        connections=[profile, reviewer],
+        connection_roles={"translation": "gw", "reviewer": "rv"},
+        connection_models={"translation": "gateway-model", "reviewer": "review-model"},
+        reviewer_mode="separate", reviewer_provider="Local Gateway",
+        reviewer_model="review-model", reviewer_base_url="http://127.0.0.1:3425/v1",
+    )
+    try:
+        collected = dialog._collect()
+        assert collected.may_forward is True
+        assert collected.reviewer_may_forward is True
+
+        library = dialog.connection_library
+        library.edit("gw")
+        assert library.may_forward.isChecked() is True
+        library.may_forward.setChecked(False)
+        assert dialog._collect().may_forward is False
+
+        library.edit("rv")
+        assert library.may_forward.isChecked() is True
+        library.may_forward.setChecked(False)
+        assert dialog._collect().reviewer_may_forward is False
+    finally:
+        dialog.close()
+
+
 def test_appearance_and_accent_are_independent(app):
     dialog = _dialog(app)
     try:

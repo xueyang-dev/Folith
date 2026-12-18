@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="保存 API Key 的环境变量名（add 用；不传密钥值）")
             child.add_argument("--base-url", dest="base_url", default=None,
                                help="API 地址（自定义中转站 / Local Gateway 必填）")
+            child.add_argument("--may-forward", dest="may_forward", action="store_true",
+                               help="将本机网关连接标记为可能转发到云端（隐私模式会拦截）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -805,8 +807,20 @@ def _render_run(result: Dict[str, Any]) -> str:
         plan_scope_line = _render_scope_line(plan)
         if plan_scope_line:
             lines.append(plan_scope_line)
+        egress_labels = {
+            "external": "外部地址（会外发）",
+            "local_declared_forwarding": "本机网关（已标记转发到云端，隐私模式会拦截）",
+            "local_endpoint_unconfirmed": "本机端点（无法确认是否转发到外部服务，不能当作不会外发）",
+            "unknown": "地址未知（无法确认是否外发）",
+        }
+        egress_label = egress_labels.get(
+            str(plan.get("egress") or ""), str(plan.get("egress") or "未知"))
+        egress_line = f"外发判断：{egress_label}"
+        if plan.get("egress_note"):
+            egress_line += f" · {plan.get('egress_note')}"
         lines.extend([
-            f"联网：{'是' if plan.get('online') else '否'}，隐私模式："
+            egress_line,
+            f"可能外发（兼容字段 online）：{'是' if plan.get('online') else '否'}，隐私模式："
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
@@ -873,7 +887,8 @@ def _render_doctor(result: Dict[str, Any]) -> str:
            if default else "")
         + (f" · {connection.get('problem')}" if connection.get("problem") else ""),
         f"隐私模式：{'开启' if privacy.get('enabled') else '关闭'}"
-        f"，需要联网：{'是' if privacy.get('online_required') else '否'}"
+        f"，可能外发：{'是' if privacy.get('online_required') else '否'}"
+        f"，外发判断：{privacy.get('egress') or '未知'}"
         f"，被阻止：{'是' if privacy.get('blocked') else '否'}"
         + (f" · {privacy.get('reason')}" if privacy.get("reason") else ""),
         f"已保存连接数：{connection.get('saved_count', 0)}",
@@ -896,7 +911,9 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         lines = [f"已保存连接数：{result['count']}"]
         for row in result["connections"]:
             lines.append(f"{row['id']}  {row['name']}  {row['model']}  "
-                         f"推理档位：{row['reasoning_effort'] or '服务默认'}")
+                         f"推理档位：{row['reasoning_effort'] or '服务默认'}"
+                         + ("  · 本机网关 · 转发到云端"
+                            if row.get("may_forward") else ""))
         _write_text("\n".join(lines))
     elif command == "status":
         _write_text(_render_status(result))
@@ -1115,6 +1132,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         model=getattr(ns, "model", None),
                         api_key_env=getattr(ns, "api_key_env", None),
                         base_url=getattr(ns, "base_url", None),
+                        may_forward=bool(getattr(ns, "may_forward", False)),
                     )
                 connections = list_connections(data_dir)
                 result = {

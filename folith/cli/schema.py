@@ -296,7 +296,12 @@ CONNECTIONS_RESULT_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["id", "name", "model", "reasoning_effort"],
-                "properties": {"id": _STR, "name": _STR, "model": _STR, "reasoning_effort": _STR},
+                "properties": {"id": _STR, "name": _STR, "model": _STR,
+                               "reasoning_effort": _STR,
+                               "may_forward": {
+                                   **_BOOL,
+                                   "description": "连接显式标记为可能经本机网关转发到云端；隐私模式会拦截",
+                               }},
             },
         },
     },
@@ -435,6 +440,28 @@ _PLAN_SCHEMA = {
         "source_lang": _STR, "style": _STR,
         "connection": _STR, "provider": _STR, "model": _STR, "base_url": _STR,
         "online": _BOOL, "privacy_mode": _BOOL, "privacy_blocked": _BOOL,
+        "endpoint_local": {
+            **_BOOL,
+            "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
+        },
+        "may_forward": {
+            **_BOOL,
+            "description": "请求是否可能经本机端点转发到外部（本机端点未确认时也为真；不再用 online:false 表示不会外发）",
+        },
+        "forwards_to_cloud": {
+            **_BOOL,
+            "description": "连接是否被显式标记为转发到云端；为真时即使地址是回环也按联网处理并由隐私模式拦截",
+        },
+        "egress": {
+            **_STR,
+            "enum": ["external", "local_declared_forwarding",
+                     "local_endpoint_unconfirmed", "unknown"],
+            "description": "外发判断：external 外部地址 / local_declared_forwarding 已标记转发的本机网关 / local_endpoint_unconfirmed 本机端点但无法确认是否转发 / unknown 地址未知",
+        },
+        "egress_note": {
+            **_STR,
+            "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
+        },
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
         "effective_config": {"type": "object"}, "page_range": _STR_NULL,
@@ -578,6 +605,10 @@ DOCTOR_RESULT_SCHEMA = {
                             "properties": {
                                 "id": _STR, "name": _STR, "model": _STR,
                                 "reasoning_effort": _STR,
+                                "may_forward": {
+                                    **_BOOL,
+                                    "description": "该连接显式标记为可能经本机网关转发到云端",
+                                },
                             },
                         }},
                         "problem": _STR,
@@ -591,6 +622,28 @@ DOCTOR_RESULT_SCHEMA = {
                     "properties": {
                         "ok": _BOOL, "enabled": _BOOL, "online_required": _BOOL,
                         "blocked": _BOOL, "reason": _STR,
+                        "endpoint_local": {
+                            **_BOOL,
+                            "description": "当前连接地址是否为严格字面回环（不做 DNS 解析）",
+                        },
+                        "may_forward": {
+                            **_BOOL,
+                            "description": "请求是否可能经本机端点转发到外部；不能据此宣称不会外发",
+                        },
+                        "forwards_to_cloud": {
+                            **_BOOL,
+                            "description": "当前连接是否被显式标记为转发到云端；为真时隐私模式拦截",
+                        },
+                        "egress": {
+                            **_STR,
+                            "enum": ["external", "local_declared_forwarding",
+                                     "local_endpoint_unconfirmed", "unknown"],
+                            "description": "外发判断（同 run --dry-run 的 plan.egress；本机端点不再等于不会外发）",
+                        },
+                        "egress_note": {
+                            **_STR,
+                            "description": "面向人与 Agent 的外发说明",
+                        },
                     },
                 },
                 "ocr": {
@@ -1115,6 +1168,8 @@ COMMANDS.update({
              "description": "保存 API Key 的环境变量名（add 用；只传变量名，不传密钥值）"},
             {"name": "--base-url", "type": "string", "required": False,
              "description": "API 地址（自定义中转站 / Local Gateway 必填）"},
+            {"name": "--may-forward", "type": "boolean", "required": False,
+             "description": "本机网关连接标记为可能转发到云端；按联网处理，隐私模式会拦截"},
             *_COMMON_ARGS,
         ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
