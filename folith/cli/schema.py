@@ -237,6 +237,7 @@ CONNECTIONS_RESULT_SCHEMA = {
     "properties": {
         **_COMMON_RESULT_PROPS,
         "command": {"type": "string", "const": "connections"},
+        "action": {"type": "string", "enum": ["test"]},
         "count": _INT,
         "connections": {
             "type": "array",
@@ -250,6 +251,24 @@ CONNECTIONS_RESULT_SCHEMA = {
                                    **_BOOL,
                                    "description": "连接显式标记为可能经本机网关转发到云端；隐私模式会拦截",
                                }},
+            },
+        },
+        "connection": {
+            "type": "object",
+            "required": ["id", "name", "provider", "model"],
+            "properties": {
+                "id": _STR, "name": _STR, "provider": _STR, "model": _STR,
+            },
+        },
+        "ok": _BOOL,
+        "status": _STR,
+        "message": _STR,
+        "latency_seconds": _NUM,
+        "error": {
+            "type": "object",
+            "required": ["code", "message", "hint", "next_command"],
+            "properties": {
+                "code": _STR, "message": _STR, "hint": _STR, "next_command": _STR,
             },
         },
     },
@@ -1273,12 +1292,18 @@ COMMANDS.update({
         "result_schema": BENCH_RESULT_SCHEMA,
     },
     "connections": {
-        "summary": "列出已保存连接；或 connections add 用 --api-key-env 新建连接（不接受明文密钥）",
+        "summary": "列出已保存连接、add 用 --api-key-env 新建连接、test 在线测试已保存连接（不传稿件、不输出密钥）",
         "arguments": [
             {"name": "ACTION", "type": "string", "required": False,
-             "description": "可选 add：新建连接；省略则列出已保存连接"},
+             "description": "可选 add（新建连接）或 test（在线测试已保存连接）；省略则列出连接"},
+            {"name": "CONNECTION", "type": "string", "required": False,
+             "description": "test 时可选：已保存连接名称或 ID（省略则测试当前默认翻译连接）"},
+            {"name": "--connection", "type": "string", "required": False,
+             "description": "test 时指定已保存连接名称或 ID"},
+            {"name": "--timeout", "type": "number", "required": False,
+             "description": "test 超时秒数（默认 10；必须大于 0）"},
             {"name": "--name", "type": "string", "required": False,
-             "description": "连接名称（add 必填）"},
+             "description": "连接名称（add 必填；test 时也可用作连接选择）"},
             {"name": "--provider", "type": "string", "required": False,
              "description": "提供商（add 必填，如 OpenAI / DeepSeek / Local Gateway）"},
             {"name": "--model", "type": "string", "required": False,
@@ -1414,21 +1439,21 @@ ERRORS: Dict[str, Dict[str, Any]] = {
 
 ERRORS.update({
     "config_conflict": {"exit_code": 2, "meaning": "同内容任务已存在且配置冲突",
-                        "next_command": "folith show <job> --json"},
+                        "next_command": "folith jobs --json"},
     "connection_missing": {"exit_code": 2, "meaning": "指定或已保存连接缺失/缺少密钥",
-                           "next_command": "folith schema --json"},
+                           "next_command": "folith connections --json"},
     "privacy_blocked": {"exit_code": 3, "meaning": "隐私模式阻止非本机网络请求",
-                        "next_command": "folith resume <job> --json"},
+                        "next_command": "folith doctor --json"},
     "needs_human": {"exit_code": 3, "meaning": "需要人工决定或确认",
-                    "next_command": "gui:<job>/workbench"},
+                    "next_command": ""},
     "job_busy": {"exit_code": 1, "meaning": "任务正由 GUI 或另一进程运行",
-                 "next_command": "folith status <job> --json"},
+                 "next_command": "folith jobs --json"},
     "lock_timeout": {"exit_code": 1, "meaning": "任务锁被占用，可重试",
-                     "next_command": "folith status <job> --json"},
+                     "next_command": "folith jobs --json"},
     "export_not_ready": {"exit_code": 5, "meaning": "不满足导出条件",
-                         "next_command": "folith status <job> --json"},
+                         "next_command": "folith jobs --json"},
     "interrupted": {"exit_code": 4, "meaning": "运行被中断或等待超时，进度已保存",
-                    "next_command": "folith resume <job> --json"},
+                    "next_command": "folith jobs --json"},
     "invalid_source": {"exit_code": 2, "meaning": "源文件缺失、格式不支持或无法读取",
                        "next_command": "folith schema --json"},
     "invalid_arguments": {"exit_code": 2, "meaning": "命令行参数组合无效",
@@ -1436,7 +1461,7 @@ ERRORS.update({
     "project_not_found": {"exit_code": 2, "meaning": "项目 ID 不存在或已删除",
                           "next_command": "folith projects list --json"},
     "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
-                         "next_command": "folith status <job> --json"},
+                         "next_command": "folith jobs --json"},
 })
 
 ERRORS["unknown_suite"] = {

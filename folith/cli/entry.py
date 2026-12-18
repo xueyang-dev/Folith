@@ -22,6 +22,11 @@ from typing import Any, Dict, Optional, Sequence
 from folith.cli.schema import (
     COMMANDS, ERRORS, EVENT_TYPES, SCHEMA_VERSION, command_entries,
 )
+from folith.command_line import (
+    connections_command, doctor_command, export_command, format_cli,
+    jobs_command, propose_command, resume_command, schema_command,
+    shell_token, status_command,
+)
 
 #: Implemented in this slice.
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
@@ -31,22 +36,45 @@ IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 RESERVED_COMMANDS: tuple[str, ...] = ("bible",)
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
+_ROOT_CLI_FLAGS = frozenset({"-h", "--help", "--version", "-V"})
 
 
 def is_cli_invocation(argv: Optional[Sequence[str]]) -> bool:
-    """True when ``argv`` starts with a CLI subcommand name."""
+    """True for a CLI subcommand or a root CLI flag (not desktop launch/args)."""
     args = list(sys.argv[1:] if argv is None else argv)
-    return bool(args) and str(args[0]) in CLI_COMMAND_NAMES
+    if not args:
+        return False
+    first = str(args[0])
+    return first in CLI_COMMAND_NAMES or first in _ROOT_CLI_FLAGS
+
+
+def _cli_version() -> str:
+    try:
+        from folith.desktop.paths import app_version  # noqa: PLC0415
+
+        return str(app_version() or "").strip()
+    except Exception:  # noqa: BLE001 - help must still work without package metadata
+        return ""
 
 
 def build_parser() -> argparse.ArgumentParser:
+    version = _cli_version() or "unknown"
     parser = argparse.ArgumentParser(
         prog="folith",
-        description=f"Folith CLI（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）",
-        epilog=("提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
+        description=(f"Folith CLI 版本 {version}（命令：{' / '.join(IMPLEMENTED_COMMANDS)}）"),
+        epilog=("快速上手：\n"
+                "  folith schema --json                     查看命令、参数与结果 schema\n"
+                "  folith connections --json                查看已保存连接\n"
+                "  folith connections test --connection 名称 --json  在线测试已保存连接\n"
+                "  folith doctor --json                     离线自检（不联网）\n"
+                "  folith run ./book.docx --target 中文 --connection 名称 --dry-run --json\n"
+                "提示：子命令名在参数解析时最先匹配；文件真叫 run、jobs 等名字时，"
                 "请写成 ./run、./jobs 让桌面端打开它。"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
+    parser.add_argument("--version", "-V", action="version",
+                        version=f"folith {version}", help="显示版本并退出")
     subparsers = parser.add_subparsers(dest="command")
     for name, meta in COMMANDS.items():
         child = subparsers.add_parser(name, help=meta["summary"],
@@ -91,9 +119,16 @@ def build_parser() -> argparse.ArgumentParser:
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
         elif name == "connections":
-            child.add_argument("action", metavar="ACTION", nargs="?", choices=("add",),
-                               default=None, help="可选操作：add 新建连接（省略则列出连接）")
-            child.add_argument("--name", default=None, help="连接名称（add 必填）")
+            child.add_argument("action", metavar="ACTION", nargs="?",
+                               choices=("add", "test"), default=None,
+                               help="可选操作：add 新建连接；test 在线测试已保存连接（省略则列出连接）")
+            child.add_argument("selector", metavar="CONNECTION", nargs="?", default=None,
+                               help="test 时可选：已保存连接名称或 ID（省略则测试当前默认翻译连接）")
+            child.add_argument("--connection", dest="connection", default=None,
+                               help="test 时指定已保存连接名称或 ID")
+            child.add_argument("--timeout", type=float, default=None,
+                               help="test 超时秒数（默认 10；必须大于 0）")
+            child.add_argument("--name", default=None, help="连接名称（add 必填；test 时可用作连接名称）")
             child.add_argument("--provider", default=None, help="提供商（add 必填）")
             child.add_argument("--model", default=None, help="默认模型（add 必填）")
             child.add_argument("--api-key-env", dest="api_key_env", default=None,
@@ -259,6 +294,10 @@ def _configure_cli_streams() -> None:
         if stream is None:
             setattr(sys, name, _NullStream())
             continue
+        if _stream_is_utf8(stream):
+            # Already Unicode-safe (including pytest's UTF-8 capture streams):
+            # leave the caller's stream object/policy untouched.
+            continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
         if encoding is not None:
@@ -342,10 +381,65 @@ _HINTS = {
     "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
     "project_not_found": "用 folith projects list --json 查看真实项目 ID；项目可能已在另一会话删除。",
     "data_dir_unusable": (
-        "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
+        "请手动创建或修复该数据目录，或用 --data-dir 指定已有且可读写的目录；"
+        "CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
+    "connection_missing": (
+        "先用 folith connections --json 查看已保存连接，或按帮助保存连接后重试。"),
 }
+
+
+def _argv_data_dir(args: Sequence[str]) -> Optional[str]:
+    for index, arg in enumerate(args):
+        if arg == "--data-dir" and index + 1 < len(args):
+            return str(args[index + 1])
+        if str(arg).startswith("--data-dir="):
+            return str(arg).split("=", 1)[1]
+    return None
+
+
+def _default_next_command(code: str, command: str, ns: argparse.Namespace,
+                          data_dir: Any) -> str:
+    job_id = str(getattr(ns, "job", "") or "").strip()
+    if code == "needs_human" and job_id:
+        return f"gui:{job_id}/workbench"
+    if code == "privacy_blocked":
+        return (doctor_command(data_dir) if data_dir
+                else format_cli("doctor", "--json"))
+    if job_id:
+        if code == "job_not_found":
+            return jobs_command(data_dir)
+        if code == "lock_timeout" and command == "export":
+            return export_command(
+                job_id, data_dir, working=bool(getattr(ns, "working", False)),
+                snapshot=getattr(ns, "snapshot", None),
+                output_dir=getattr(ns, "output", ""),
+                dry_run=bool(getattr(ns, "dry_run", False)))
+        if code == "lock_timeout" and command == "propose":
+            return propose_command(job_id, data_dir,
+                                   getattr(ns, "changes", ""),
+                                   dry_run=bool(getattr(ns, "dry_run", False)))
+        if code == "interrupted" and command in ("run", "resume"):
+            return resume_command(job_id, data_dir,
+                                  connection=getattr(ns, "connection", None))
+        if code == "connection_missing":
+            return (connections_command(data_dir) if data_dir
+                    else format_cli("connections", "--json"))
+        return status_command(job_id, data_dir)
+    if code == "data_dir_unusable":
+        return schema_command(command if command in COMMANDS else None)
+    if code == "connection_missing":
+        return (connections_command(data_dir) if data_dir
+                else format_cli("connections", "--json"))
+    if code == "invalid_source":
+        return schema_command("run", data_dir if data_dir else None)
+    if code == "invalid_arguments":
+        return schema_command(command if command in COMMANDS else None,
+                              data_dir if data_dir else None)
+    if command in COMMANDS:
+        return schema_command(command, data_dir if data_dir else None)
+    return schema_command(None, data_dir if data_dir else None)
 
 _EVENT_JOB_COMMANDS = frozenset({"run", "resume", "status", "show", "usage", "wait", "export"})
 _EVENT_HUMAN_STATUSES = frozenset({"paused", "waiting_manual", "idle_incomplete"})
@@ -543,8 +637,7 @@ def _emit_argparse_error(args: Sequence[str]) -> int:
         command=command or None,
         exit_code=2,
         hint="可用 folith schema --json 查看命令和参数说明。",
-        next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
-                      or "folith schema --json"),
+        next_command=schema_command(command or None, _argv_data_dir(args)),
     )
 
 
@@ -796,6 +889,20 @@ def _render_candidates(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_connection_test(result: Dict[str, Any]) -> str:
+    connection = result.get("connection") or {}
+    label = connection.get("name") or connection.get("id") or "-"
+    ok = bool(result.get("ok"))
+    lines = [
+        f"连接：{label}（{connection.get('provider') or '-'} · "
+        f"{connection.get('model') or '-'}）",
+        f"结果：{'正常' if ok else '失败'}（{result.get('status') or '-'}）",
+        f"说明：{result.get('message') or '-'}",
+        f"耗时：{float(result.get('latency_seconds') or 0.0):.2f}s",
+    ]
+    return "\n".join(lines)
+
+
 def _render_schema(result: Dict[str, Any]) -> str:
     lines = []
     for entry in result.get("commands") or []:
@@ -1001,13 +1108,16 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
     elif command == "projects":
         _write_text(_render_projects(result))
     elif command == "connections":
-        lines = [f"已保存连接数：{result['count']}"]
-        for row in result["connections"]:
-            lines.append(f"{row['id']}  {row['name']}  {row['model']}  "
-                         f"推理档位：{row['reasoning_effort'] or '服务默认'}"
-                         + ("  · 本机网关 · 转发到云端"
-                            if row.get("may_forward") else ""))
-        _write_text("\n".join(lines))
+        if result.get("action") == "test":
+            _write_text(_render_connection_test(result))
+        else:
+            lines = [f"已保存连接数：{result['count']}"]
+            for row in result["connections"]:
+                lines.append(f"{row['id']}  {row['name']}  {row['model']}  "
+                             f"推理档位：{row['reasoning_effort'] or '服务默认'}"
+                             + ("  · 本机网关 · 转发到云端"
+                                if row.get("may_forward") else ""))
+            _write_text("\n".join(lines))
     elif command == "status":
         _write_text(_render_status(result))
     elif command == "show":
@@ -1068,7 +1178,8 @@ def _handle_schema(ns: argparse.Namespace, json_mode: bool,
                 events.error_code = "data_dir_unusable"
             return _emit_error(
                 "data_dir_unusable", str(exc), json_mode=json_mode,
-                command="schema", hint=_HINTS["data_dir_unusable"])
+                command="schema", hint=_HINTS["data_dir_unusable"],
+                next_command=schema_command())
         data_dir_text = str(data_dir)
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -1094,7 +1205,8 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool,
             if events is not None:
                 events.error_code = "data_dir_unusable"
             return _emit_error("data_dir_unusable", str(exc), json_mode=json_mode,
-                               command="bench", hint=_HINTS["data_dir_unusable"])
+                               command="bench", hint=_HINTS["data_dir_unusable"],
+                               next_command=schema_command("bench"))
     try:
         with contextlib.redirect_stdout(io.StringIO() if events is not None else sys.stderr):
             payload = bench_job(getattr(ns, "suite", "smoke"),
@@ -1102,19 +1214,22 @@ def _dispatch_bench(ns: argparse.Namespace, json_mode: bool,
     except CliCommandError as exc:
         if events is not None:
             events.error_code = exc.code
+        next_command = (exc.next_command
+                        or schema_command("bench", getattr(ns, "data_dir", None)))
+        if getattr(ns, "data_dir", None) and "--data-dir" not in next_command:
+            next_command += f" --data-dir {shell_token(ns.data_dir)}"
         return _emit_error(
             exc.code, str(exc), json_mode=json_mode, command="bench",
             exit_code=exc.exit_code,
             hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数，详见 folith schema bench --json。"),
-            next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
-                          or "folith schema bench --json"))
+            next_command=next_command)
     except Exception as exc:  # noqa: BLE001
         if events is not None:
             events.error_code = "internal_error"
         return _emit_error("internal_error", type(exc).__name__, json_mode=json_mode,
                            command="bench", exit_code=1,
                            hint="Bench 执行失败；请检查临时目录与安装完整性。",
-                           next_command="folith bench --suite smoke --json")
+                           next_command=schema_command("bench"))
     result = {"schema_version": SCHEMA_VERSION, "command": "bench", **payload}
     _emit_result("bench", result, json_mode=json_mode)
     return 0
@@ -1183,7 +1298,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                 emitter.error_code = "data_dir_unusable"
             return _emit_error(
                 "data_dir_unusable", str(exc), json_mode=json_mode,
-                command=command, hint=_HINTS["data_dir_unusable"])
+                command=command, hint=_HINTS["data_dir_unusable"],
+                next_command=schema_command(command if command in COMMANDS else None))
     data_dir_text = str(data_dir)
 
     real_stdout = sys.stdout
@@ -1233,24 +1349,63 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         getattr(ns, "project", None), data_dir),
                 }
             elif command == "connections":
-                if getattr(ns, "action", None) == "add":
-                    add_connection(
+                action = getattr(ns, "action", None)
+                if action == "test":
+                    if any(getattr(ns, name, None) is not None
+                           for name in ("provider", "model", "api_key_env", "base_url")):
+                        raise CliCommandError(
+                            "invalid_arguments",
+                            "connections test 只测试已保存连接，不接受新建连接参数。",
+                            hint="先用 connections add 保存连接，再用 --connection 指定名称或 ID。",
+                            next_command=schema_command("connections", data_dir_text),
+                            exit_code=2)
+                    selectors = [str(value) for value in (
+                        getattr(ns, "connection", None),
+                        getattr(ns, "selector", None),
+                        getattr(ns, "name", None),
+                    ) if value is not None and str(value).strip()]
+                    if len(selectors) > 1:
+                        raise CliCommandError(
+                            "invalid_arguments",
+                            "connections test 只能指定一个连接名称或 ID。",
+                            hint="只传 --connection NAME，或只写位置参数 CONNECTION。",
+                            next_command=schema_command("connections", data_dir_text),
+                            exit_code=2)
+                    from folith.application.cli_connections import test_connection  # noqa: PLC0415
+
+                    result = test_connection(
                         data_dir,
-                        name=getattr(ns, "name", None),
-                        provider=getattr(ns, "provider", None),
-                        model=getattr(ns, "model", None),
-                        api_key_env=getattr(ns, "api_key_env", None),
-                        base_url=getattr(ns, "base_url", None),
-                        may_forward=bool(getattr(ns, "may_forward", False)),
-                    )
-                connections = list_connections(data_dir)
-                result = {
-                    "schema_version": SCHEMA_VERSION,
-                    "command": command,
-                    "data_dir": data_dir_text,
-                    "count": len(connections),
-                    "connections": connections,
-                }
+                        connection=selectors[0] if selectors else None,
+                        timeout=getattr(ns, "timeout", None))
+                else:
+                    if (getattr(ns, "selector", None) is not None
+                            or getattr(ns, "connection", None) is not None
+                            or getattr(ns, "timeout", None) is not None):
+                        raise CliCommandError(
+                            "invalid_arguments",
+                            "connections 只有 test 操作接受连接选择与 --timeout。",
+                            hint="列出连接：folith connections --json；新建：connections add；"
+                                 "测试：connections test --connection NAME --json。",
+                            next_command=schema_command("connections", data_dir_text),
+                            exit_code=2)
+                    if action == "add":
+                        add_connection(
+                            data_dir,
+                            name=getattr(ns, "name", None),
+                            provider=getattr(ns, "provider", None),
+                            model=getattr(ns, "model", None),
+                            api_key_env=getattr(ns, "api_key_env", None),
+                            base_url=getattr(ns, "base_url", None),
+                            may_forward=bool(getattr(ns, "may_forward", False)),
+                        )
+                    connections = list_connections(data_dir)
+                    result = {
+                        "schema_version": SCHEMA_VERSION,
+                        "command": command,
+                        "data_dir": data_dir_text,
+                        "count": len(connections),
+                        "connections": connections,
+                    }
             elif command == "status":
                 result = {
                     "schema_version": SCHEMA_VERSION,
@@ -1409,20 +1564,22 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             exc.code, str(exc), json_mode=json_mode, command=command,
             exit_code=exc.exit_code,
             hint=exc.hint or _HINTS.get(exc.code, "请检查命令参数或任务状态，详见 folith schema --json。"),
-            next_command=(exc.next_command or ERRORS.get(exc.code, {}).get("next_command")
-                          or "folith schema --json"))
+            next_command=(exc.next_command
+                          or _default_next_command(exc.code, command, ns, data_dir_text)))
     except JobNotFoundError as exc:
         if emitter is not None:
             emitter.error_code = "job_not_found"
         return _emit_error(
             "job_not_found", str(exc), json_mode=json_mode,
-            command=command, hint=_HINTS["job_not_found"])
+            command=command, hint=_HINTS["job_not_found"],
+            next_command=jobs_command(data_dir_text))
     except DataDirUnusableError as exc:
         if emitter is not None:
             emitter.error_code = "data_dir_unusable"
         return _emit_error(
             "data_dir_unusable", str(exc), json_mode=json_mode,
-            command=command, hint=_HINTS["data_dir_unusable"])
+            command=command, hint=_HINTS["data_dir_unusable"],
+            next_command=schema_command(command if command in COMMANDS else None))
     except Exception as exc:  # noqa: BLE001 - never leak a raw credential-bearing traceback
         if emitter is not None:
             emitter.error_code = "internal_error"
@@ -1430,7 +1587,11 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             "internal_error", type(exc).__name__, json_mode=json_mode,
             command=command, exit_code=1,
             hint="读取失败；请检查任务目录是否完整。",
-            next_command="folith jobs --json")
+            next_command=jobs_command(data_dir_text))
+    if command == "connections" and getattr(ns, "action", None) == "test":
+        test_status = str(result.get("status") or "")
+        result_exit = 0 if result.get("ok") else (
+            3 if test_status == "privacy_blocked" else 1)
     if command == "wait":
         status = str(result.get("status") or "")
         if result.get("reached") == "human" or status in {"paused", "waiting_manual", "idle_incomplete"}:
@@ -1472,6 +1633,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             json_mode="--json" in args,
             command=args[0],
             hint=_HINTS["command_not_available"],
+            next_command=schema_command(None, _argv_data_dir(args)),
         )
     parser = build_parser()
     parse_stderr = io.StringIO()
@@ -1489,16 +1651,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             command = args[0] if args and args[0] in COMMANDS else ""
             message = "命令行参数无效或缺失；请检查子命令、必填参数和选项值。"
             hint = "可用 folith schema --json 查看命令和参数说明。"
+            next_command = schema_command(command or None, _argv_data_dir(args))
             if "--json" in args or "--jsonl" in args:
                 return _emit_error(
                     "invalid_arguments", message, json_mode=True,
                     command=command or None, exit_code=2, hint=hint,
-                    next_command=(ERRORS.get("invalid_arguments", {}).get("next_command")
-                                  or "folith schema --json"))
+                    next_command=next_command)
             sys.stderr.write(
                 f"error[invalid_arguments]: {message}\n"
                 f"hint: {hint}\n"
-                f"next: folith schema --json\n")
+                f"next: {next_command}\n")
             sys.stderr.flush()
             return 2
         captured = parse_stderr.getvalue()
