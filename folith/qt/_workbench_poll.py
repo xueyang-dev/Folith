@@ -5,7 +5,6 @@ Behaviour is unchanged: these are the same methods, on a mixin base of
 """
 from __future__ import annotations
 
-import copy
 import time
 
 
@@ -269,10 +268,10 @@ class _WorkbenchPollMixin:
         count_occurrences = self.workbench.terms_open()
 
         def read():
-            # Work on a private snapshot: the GUI's _cached_state starts as the
-            # same dict object, and whole-document projections must never race
-            # with a later edit or mutation of the cached state.
-            snapshot = copy.deepcopy(state)
+            # Shallow copy only (taken at enqueue): a deepcopy would hold the
+            # GIL; the GUI thread must not mutate _cached_state's nested
+            # objects in place.
+            snapshot = state
             models = adapter.workbench_models(
                 job_id, snapshot, count_occurrences=count_occurrences)
             models["delivery"] = adapter.delivery_preview(

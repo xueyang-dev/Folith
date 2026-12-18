@@ -218,7 +218,7 @@ def test_background_review_and_delivery_match_full_recompute_with_findings(clien
     assert workbench.deliver_button.isEnabled() is bool(full_delivery["can_deliver"])
 
 
-def test_background_projection_reads_a_private_state_copy(client, monkeypatch):  # noqa: F811
+def test_background_projection_reads_a_shallow_state_copy(client, monkeypatch):  # noqa: F811
     adapter, app = client["adapter"], client["app"]
     job_id = _seed_job(client, ["甲。", "乙。"])
     workbench = _open(client, job_id)
@@ -244,7 +244,6 @@ def test_background_projection_reads_a_private_state_copy(client, monkeypatch): 
     assert _pump(app, 20, entered.is_set)
     assert captured["state"] is not captured["cached"]
     assert captured["state"] is not window._cached_state
-    assert captured["state"]["pairs"][0] is not captured["cached"]["pairs"][0]
     release.set()
     _settle_save(window, app)
 
