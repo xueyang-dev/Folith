@@ -124,6 +124,10 @@ jobs:
           folith schema --json
           folith doctor --json
           folith bench --suite smoke --json
+      - name: Run installed core CLI init-to-export smoke
+        run: |
+          "$RUNNER_TEMP/folith-core/bin/python" scripts/cli_post_install_smoke.py \
+            --folith "$RUNNER_TEMP/folith-core/bin/folith"
 
   linux:
     name: pytest (Linux, Python 3.11, PR tier)

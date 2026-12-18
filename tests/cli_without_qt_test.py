@@ -123,6 +123,7 @@ def test_help_still_works_without_pyside6(tmp_path):
     assert "usage: folith" in result.stdout
     assert "folith-qt" not in result.stdout
     assert "connections" in result.stdout and "schema" in result.stdout
+    assert "init" in result.stdout
     assert "--version" in result.stdout
     version = _run_app(["--version"], tmp_path, script=_HELP_WITHOUT_PYSIDE)
     assert version.returncode == 0, version.stderr

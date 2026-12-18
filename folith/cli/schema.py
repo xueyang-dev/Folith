@@ -1158,7 +1158,22 @@ PROJECTS_RESULT_SCHEMA = {
     },
 }
 
+INIT_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "created"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "init"},
+        "created": _BOOL,
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
+    "init": {
+        "summary": "初始化数据目录（默认目录或 --data-dir）；已存在时保留已有连接和任务，不覆盖文件",
+        "arguments": [*_COMMON_ARGS],
+        "result_schema": INIT_RESULT_SCHEMA,
+    },
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
         "arguments": [
@@ -1422,7 +1437,7 @@ ERRORS: Dict[str, Dict[str, Any]] = {
     "data_dir_unusable": {
         "exit_code": 2,
         "meaning": "指定的数据目录不可用（不会悄悄换目录）",
-        "next_command": "folith jobs --json",
+        "next_command": "folith init --json",
     },
     "command_not_available": {
         "exit_code": 2,

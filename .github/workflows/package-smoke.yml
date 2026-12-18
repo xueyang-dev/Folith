@@ -57,3 +57,7 @@ jobs:
           print("installed imports and resources: OK")
           PY
           "$RUNNER_TEMP/folith/bin/folith" --help
+      - name: Run installed CLI init-to-export smoke
+        run: |
+          "$RUNNER_TEMP/folith/bin/python" scripts/cli_post_install_smoke.py \
+            --folith "$RUNNER_TEMP/folith/bin/folith"
