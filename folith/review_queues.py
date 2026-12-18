@@ -178,12 +178,15 @@ def _stable_key(pair: Mapping[str, Any], index: int) -> tuple:
 
 
 def _sample_indexes(pairs: Mapping[int, Mapping[str, Any]], candidates,
-                    job_id: str) -> set[int]:
+                    job_id: str, *, spot_rate: float = SPOT_SAMPLE_RATE) -> set[int]:
     ordered = sorted(candidates, key=lambda index: _stable_key(pairs[index], index))
     total = len(ordered)
     if not total:
         return set()
-    count = max(1, ceil(total * SPOT_SAMPLE_RATE))
+    rate = max(0.0, min(1.0, float(spot_rate)))
+    if rate <= 0:
+        return set()
+    count = max(1, ceil(total * rate))
     seed = hashlib.sha256(f"{job_id}|{RULE_VERSION}".encode("utf-8")).digest()
     rng = Random(int.from_bytes(seed[:8], "big"))
     return set(rng.sample(ordered, count))
@@ -191,8 +194,15 @@ def _sample_indexes(pairs: Mapping[int, Mapping[str, Any]], candidates,
 
 def classify(state: Mapping[str, Any],
              readiness: Optional[Mapping[str, Any]] = None,
-             *, job_id: str = "", risk_report: Any = None) -> Dict[str, Any]:
-    """Return one routing row per reviewable segment."""
+             *, job_id: str = "", risk_report: Any = None,
+             threshold: Optional[float] = None,
+             spot_rate: Optional[float] = None) -> Dict[str, Any]:
+    """Return one routing row per reviewable segment.
+
+    ``threshold`` / ``spot_rate`` override the production constants only for
+    calibration and read-only measurement (#475); omitting them keeps the
+    shipped #471/#474 behaviour byte-for-byte.
+    """
     from . import translation_evidence
 
     state = state or {}
@@ -242,9 +252,14 @@ def classify(state: Mapping[str, Any],
         from .editorial_polish import TermHitsIndex
         term_index = TermHitsIndex(glossary)
     seed_job = str(job_id or state.get("job_id") or state.get("filename") or "")
+    risk_threshold = (segment_risk.RISK_THRESHOLD if threshold is None
+                      else float(threshold))
+    effective_spot_rate = (SPOT_SAMPLE_RATE if spot_rate is None
+                           else max(0.0, min(1.0, float(spot_rate))))
     keyed = segment_risk._findings_by_key(findings)
     signature = segment_risk.risk_input_signature(
-        pairs, findings, glossary, difficulty=difficulty)
+        pairs, findings, glossary, difficulty=difficulty,
+        threshold=risk_threshold)
     precomputed = None
     if (risk_report is not None and signature
             and getattr(risk_report, "input_signature", "") == signature
@@ -277,7 +292,8 @@ def classify(state: Mapping[str, Any],
                         own.append(finding)
             risk = segment_risk.assess_segment(
                 pair, index=index, findings=own, glossary=glossary,
-                glossary_index=term_index, difficulty=difficulty)
+                glossary_index=term_index, difficulty=difficulty,
+                threshold=risk_threshold)
         low = not risk.flagged and not risk.skipped
         if not low and not reasons:
             if risk.flagged:
@@ -300,7 +316,8 @@ def classify(state: Mapping[str, Any],
             "skipped": index in skipped,
         }
 
-    for index in _sample_indexes(pairs, sample_pool, seed_job):
+    for index in _sample_indexes(
+            pairs, sample_pool, seed_job, spot_rate=effective_spot_rate):
         row = segments[str(index)]
         row["queue"] = SPOT_CHECK
         row["reasons"] = ["spot_sample"]
@@ -325,24 +342,29 @@ def classify(state: Mapping[str, Any],
     assert counts["all"] == len(expected)
     assert counts["all"] == sum(counts[queue] for queue in QUEUE_ORDER)
     return {"counts": counts, "segments": segments, "rule_version": RULE_VERSION,
-            "spot_rate": SPOT_SAMPLE_RATE}
+            "spot_rate": effective_spot_rate}
 
 
 def summary(state: Mapping[str, Any],
             readiness: Optional[Mapping[str, Any]] = None,
-            *, job_id: str = "", risk_report: Any = None) -> Dict[str, Any]:
+            *, job_id: str = "", risk_report: Any = None,
+            threshold: Optional[float] = None,
+            spot_rate: Optional[float] = None) -> Dict[str, Any]:
     """The review workbench / delivery manifest view of the three queues."""
-    result = classify(state, readiness, job_id=job_id, risk_report=risk_report)
+    result = classify(state, readiness, job_id=job_id, risk_report=risk_report,
+                      threshold=threshold, spot_rate=spot_rate)
     result["by_segment"] = {int(key): row for key, row in result["segments"].items()}
     return result
 
 
 def attach(view: Dict[str, Any], state: Mapping[str, Any],
            readiness: Optional[Mapping[str, Any]] = None, *,
-           job_id: str = "") -> Dict[str, Any]:
+           job_id: str = "", threshold: Optional[float] = None,
+           spot_rate: Optional[float] = None) -> Dict[str, Any]:
     """Add the three-queue projection to an already-built review view."""
     routes = summary(state, readiness, job_id=job_id,
-                     risk_report=view.pop("_risk_report", None))
+                     risk_report=view.pop("_risk_report", None),
+                     threshold=threshold, spot_rate=spot_rate)
     for row in [*(view.get("queue_items") or []),
                 *(view.get("auto_handled_items") or [])]:
         row["review_queue"] = queue_for_item(row, routes["by_segment"])
