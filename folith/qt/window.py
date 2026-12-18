@@ -2631,7 +2631,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                     # whole-document projections.  The grid only changed one
                     # row; the delivery gate is closed until that result lands.
                     self._cached_state = new_state
-                    self._cached_signature = adapter.state_signature(job_id)
+                    self._cached_signature = adapter.saved_state_signature(job_id, new_state)
                     self._cached_models = None
                     self._cached_models_key = None
                     self._rows_cache = None
@@ -2662,9 +2662,13 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         # longer matches the state on disk; the worker reads the authoritative
         # state itself, and the core re-reads it again when it saves.
         hint = self._cached_state if job_id == self._current_job_id else None
+        hint_signature = self._cached_signature if hint is not None else None
         if hint is not None and adapter.state_signature(job_id) != self._cached_signature:
             hint = None
+            hint_signature = None
+        extra = {"state_signature": hint_signature} if hint_signature is not None else {}
         self.runner.submit(adapter.submit_edit, job_id, index, text, state=hint,
+                           **extra,
                            on_done=done, on_error=failed, label="submit-edit")
 
     def _offer_repetitions(self, job_id: str, index: int, *,

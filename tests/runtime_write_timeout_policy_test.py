@@ -42,14 +42,14 @@ class LockTimeouts:
         self.calls = []
         original = job_lock.exclusive
 
-        def flaky(path, *, timeout=None):
+        def flaky(path, *, timeout=None, **kwargs):
             self.calls.append(path)
             if self.remaining > 0:
                 self.remaining -= 1
                 raise job_lock.JobLockTimeout(
                     f"另一个 Folith 进程持有 {path.name} 超过 {timeout:g} 秒；"
                     "本次更新未写入，请稍后重试。")
-            return original(path, timeout=timeout)
+            return original(path, timeout=timeout, **kwargs)
 
         monkeypatch.setattr(job_lock, "exclusive", flaky)
 

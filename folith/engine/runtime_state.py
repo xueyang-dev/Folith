@@ -137,6 +137,10 @@ def _append_runtime_event(job_id, event, *, stage=None, operation=None, metadata
     if metadata:
         record["metadata"] = metadata
     path = core.runtime_events_path(job_id)
+    # A diagnostic notice must never resurrect a task directory that another
+    # operation (or the user) already deleted.
+    if not path.parent.is_dir():
+        return record
     path.parent.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     try:

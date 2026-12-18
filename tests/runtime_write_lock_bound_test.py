@@ -120,6 +120,7 @@ def runtime_job(tmp_path, monkeypatch):
     """An isolated output dir with one task that already has a runtime state."""
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job_id = "boundedlock0001"
+    core.save_job_state(job_id, core.new_job_state("fixture.pdf"))
     core.update_runtime_state(
         job_id, status="running", phase="translating", phase_label="正在翻译",
         event="已处理 1 页", event_visibility="user", event_category="progress")
@@ -229,3 +230,33 @@ def test_bounded_primitive_measured_wait_on_this_platform(tmp_path):
         f"(declared bound {bound:g} s)", stacklevel=1)
     assert bound - 0.1 <= elapsed <= bound + SLACK_SECONDS, (
         f"a {bound:g} s bounded acquire took {elapsed:.3f} s")
+
+
+def test_missing_parent_with_create_parent_false_raises_without_polling(tmp_path):
+    """A deleted/missing task directory is not "lock busy".
+
+    ``FileNotFoundError`` from opening the lock must surface at once instead
+    of being swallowed by the bounded retry loop until the deadline; otherwise
+    every deleted-task update would burn the full lock timeout.
+    """
+    path = tmp_path / "deleted-task" / ".runtime-write.lock"
+    bound = job_lock.DEFAULT_TIMEOUT_SECONDS
+    started = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        job_lock.acquire_bounded(path, timeout=bound, create_parent=False)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.5, (
+        f"a missing parent made acquire_bounded poll for {elapsed:.3f} s "
+        f"(declared timeout {bound:g} s)")
+    assert not path.parent.exists(), "create_parent=False must not create the directory"
+
+
+def test_exclusive_with_missing_parent_raises_without_creating_it(tmp_path):
+    path = tmp_path / "deleted-task" / ".runtime-write.lock"
+    started = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        with job_lock.exclusive(path, timeout=job_lock.DEFAULT_TIMEOUT_SECONDS,
+                                create_parent=False):
+            pytest.fail("a missing lock file must never be acquired")
+    assert time.monotonic() - started < 0.5
+    assert not path.parent.exists()

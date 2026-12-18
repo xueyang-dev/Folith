@@ -147,6 +147,31 @@ def _legacy_always_review_mode(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _save_cycles_gc_restored():
+    """Every test must leave the process-wide save-GC gate open.
+
+    ``save_gc.pause_cycles`` disables cyclic collection process-wide and counts
+    nested/other-thread entries in ``_DEPTH``.  A save that raises before the
+    counter is restored, or a lingering worker thread still inside the gate,
+    would keep GC off for the rest of the pytest process: memory grows and
+    every later test in that file slows down.  Assert the gate is balanced and
+    GC is enabled at each test end instead of letting the leak silently
+    spread across the file.
+    """
+    yield
+    import gc
+
+    from folith.storage import save_gc
+
+    assert save_gc._DEPTH == 0, (
+        f"save_gc.pause_cycles left depth={save_gc._DEPTH} after the test "
+        "(a save or background thread did not restore the GC gate)")
+    assert gc.isenabled(), (
+        "cyclic GC is still disabled after the test; save_gc.pause_cycles did "
+        "not restore the process-wide gate")
+
+
+@pytest.fixture(autouse=True)
 def _discard_test_top_level_widgets():
     """Drop widgets created by a test before the next test applies a theme.
 

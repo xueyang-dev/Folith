@@ -105,6 +105,8 @@ from folith import translation_protocol as _translation_protocol
 from folith import persistence_profiler as _persistence_profiler
 from folith import critical_path as _critical_path
 from folith.storage import job_repository as _job_repo
+from folith.storage import state_hint as _state_hint
+from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
 from folith.storage import json_codec as _storage_json
@@ -9178,16 +9180,23 @@ def _runtime_write_timeout_policy(writer):
                 f"expected one of {RUNTIME_WRITE_TIMEOUT_POLICIES}")
         job_id = args[0] if args else kwargs.get("job_id")
         if policy == "raise":
-            return writer(*args, **kwargs)
+            try:
+                return writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
         if policy == "skip":
             try:
                 return writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
             except _job_lock.JobLockTimeout as error:
                 return _skip_runtime_write(job_id, error)
         last_error = None
         for attempt in range(1, RUNTIME_WRITE_RETRY_ATTEMPTS + 1):
             try:
                 state = writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
             except _job_lock.JobLockTimeout as error:
                 last_error = error
                 if attempt < RUNTIME_WRITE_RETRY_ATTEMPTS:
@@ -9282,6 +9291,10 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
     """
     if not job_id:
         return _runtime_defaults()
+    target_dir = job_dir(job_id)
+    if not target_dir.is_dir():
+        # Deleted task: reject/no-op without creating the job folder or lock.
+        return _runtime_defaults()
     now = _utc_now_iso()
     # Bounded acquire (E-6t). On Windows the blocking primitive is
     # ``msvcrt.locking(LK_LOCK)``: it retries in whole seconds and gives up only
@@ -9292,8 +9305,10 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
     # The ``on_timeout`` wrapper above decides whether that timeout raises
     # (GUI action), is retried (terminal state) or is skipped (progress tick).
     with _RUNTIME_LOCK, _job_lock.exclusive(
-            job_dir(job_id) / ".runtime-write.lock",
+            target_dir / ".runtime-write.lock",
             timeout=_job_lock.DEFAULT_TIMEOUT_SECONDS):
+        if not target_dir.is_dir():
+            return _runtime_defaults()
         current = load_runtime_state(job_id)
         if expect_launch_token is not None:
             recorded = ((current.get("launch") or {}).get("token") or "")
@@ -9363,6 +9378,9 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                         current["events"] = current["events"][-24:]
                 else:
                     current["last_technical_event"] = message
+                directory = job_dir(job_id)
+                if not directory.is_dir():
+                    return _runtime_defaults()
                 if not duplicate and not event_logged:
                     _append_runtime_event(
                         job_id,
@@ -9372,7 +9390,8 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                         operation=current.get("operation_id") or current.get("operation"),
                         metadata=event_metadata, visibility=visibility, category=category)
         directory = job_dir(job_id)
-        directory.mkdir(parents=True, exist_ok=True)
+        if not directory.is_dir():
+            return _runtime_defaults()
         tmp = directory / f"{RUNTIME_STATE_FILE}.{uuid.uuid4().hex}.tmp"
         started = time.perf_counter()
         try:
@@ -9912,7 +9931,8 @@ def _append_runtime_technical_log(job_id, text):
     """
     try:
         path = runtime_technical_log_path(job_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.parent.is_dir():
+            return
         with path.open("a", encoding="utf-8") as stream:
             stream.write(f"[{_utc_now_iso()}] {text}\n")
             stream.flush()
@@ -9922,8 +9942,13 @@ def _append_runtime_technical_log(job_id, text):
 
 def _write_runtime_technical_log(job_id, exc, known_secrets=()):
     path = runtime_technical_log_path(job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
+    if not path.parent.is_dir():
+        return
+    try:
+        stream = path.open("a", encoding="utf-8")
+    except OSError:
+        return
+    with stream:
         # CX-06 §3：异常字符串与 traceback 末行都带原始消息（可能含回显的
         # 密钥与本机路径），整段先脱敏；源码位置的相对信息保留给排障。
         # CX-15：调用方手里的短凭据没有 sk- 形状，必须一并传进来。
@@ -10937,9 +10962,29 @@ def _retry_error_kind(error):
     return "other"
 
 
+def _state_signature_text(signature):
+    """Stable text key for a repository signature (includes the job id)."""
+    return ":".join(str(value) for value in signature) if signature is not None else "missing"
+
+
+def bind_state_hint(job_id, state, signature):
+    """Bind a freshly loaded/adopted state dict to its observed disk signature."""
+    _state_hint.remember(state, job_id, _state_signature_text(signature)
+                         if not isinstance(signature, str) else signature)
+
+
+def saved_state_signature(job_id, state):
+    """Signature returned by the atomic write that produced *state*, if bound."""
+    return _state_hint.signature_for(state, job_id)
+
+
 def load_job_state(job_id):
     """加载任务状态。使用文件签名缓存（mtime/size）消除重复反序列化，并返回安全深拷贝。"""
-    return _job_repo.load_job_state_cached(job_id)
+    before = _job_repo.state_signature(job_id)
+    state = _job_repo.load_job_state_cached(job_id)
+    if isinstance(state, dict) and before is not None             and before == _job_repo.state_signature(job_id):
+        _state_hint.remember(state, job_id, _state_signature_text(before))
+    return state
 
 
 def _check_snapshot_revision(job_id, state):
@@ -10987,6 +11032,7 @@ def save_job_state(job_id, state):
     # External saves share the worker lifetime lock: a worker cannot start
     # between the ownership check and the atomic snapshot replacement.
     execution_lock = None
+    saved_signature = None
     if _runtime_job_id() != job_id:
         runtime = load_runtime_state(job_id)
         if runtime.get("segment_operation") and runtime.get("status") in RUNTIME_ACTIVE_STATUSES:
@@ -11001,7 +11047,7 @@ def save_job_state(job_id, state):
         had_revision = "snapshot_revision" in state
         state["snapshot_revision"] = revision + 1
         try:
-            durable = _job_repo.save_job_state_atomic(job_id, state)
+            save_result = _job_repo.save_job_state_atomic(job_id, state)
         except BaseException as exc:
             if had_revision:
                 state["snapshot_revision"] = revision
@@ -11010,6 +11056,13 @@ def save_job_state(job_id, state):
             if isinstance(exc, OSError):
                 _workflow_errors.raise_if_fatal(exc, job_id)
             raise
+        if isinstance(save_result, tuple) and len(save_result) == 2:
+            durable, saved_signature = save_result
+        else:
+            # Compatibility with old/monkeypatched bool-returning writers:
+            # without an atomic written signature we deliberately do not bind a
+            # save hint and let the next edit reload authoritative state.
+            durable, saved_signature = save_result, None
         if durable is not False:
             try:
                 _state_journal.rotate_if_applied(job_id, state)
@@ -11018,6 +11071,7 @@ def save_job_state(job_id, state):
     finally:
         if execution_lock is not None:
             execution_lock.close()
+    return saved_signature
 
 
 
@@ -11054,16 +11108,35 @@ SEGMENT_STRUCTURE_OPERATION_LABELS = {
 
 
 @_serialized_job_mutation
-def save_translation_edit(job_id, index, target, actor="user"):
+@_suspend_save_cycles
+def save_translation_edit(job_id, index, target, actor="user", *,
+                          state_hint=None, state_signature=None):
     """Save one human translation edit through the state/business layer.
 
     A manual edit is a new working translation: it preserves the paragraph
     identity, clears segment review, removes TM reuse provenance, and invalidates
     mutable final approval while leaving historical frozen snapshots untouched.
+
+    ``state_hint`` is only an optimisation: it must be an unmodified state bound
+    to this job + current on-disk signature (see ``bind_state_hint``/save
+    returns).  Any mismatch/deleted task falls back to the authoritative load;
+    a deleted task can never be recreated from a stale hint.
     """
     from folith import delivery as _delivery
 
-    state = load_job_state(job_id)
+    state = None
+    if isinstance(state_hint, dict) and state_signature:
+        current = _job_repo.state_signature(job_id)
+        # Only a live, registry-bound state matching the current on-disk
+        # signature may be reused; a deleted job (current is None) can never be
+        # resurrected from a stale hint or a "missing" signature.
+        if current is not None:
+            current_signature = _state_signature_text(current)
+            if (current_signature == str(state_signature)
+                    and _state_hint.matches(state_hint, job_id, current_signature)):
+                state = _job_repo._isolated_copy(state_hint)
+    if state is None:
+        state = load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务 {job_id}")
     pairs = state.get("pairs") or []
@@ -11072,6 +11145,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
     pair = pairs[index]
     if is_excluded(pair):
         raise ValueError("该段落已被排除，不会进入翻译与交付；请先恢复本段再编辑译文。")
+    if pair.get("readonly"):
+        raise ValueError("此段已锁定，不能修改或重新生成。")
     if pair.get("locked"):
         raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)
@@ -11113,10 +11188,18 @@ def save_translation_edit(job_id, index, target, actor="user"):
     _recheck_delivery_invariants_for_segments(state, [index], actor=actor, job_id=job_id)
     from folith.engine.glossary_ops import _refresh_segment_term_conflicts
     _refresh_segment_term_conflicts(state, indexes=[index])
-    save_job_state(job_id, state)
+    saved_signature = save_job_state(job_id, state)
     invalidate_tm_for_segments(
         state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建")
     _tm_promotion.promote_human_edit(state, job_id, index, actor=actor)
+    # Use the signature captured by the atomic write itself, never a fresh stat
+    # after the transaction: another writer landing in between must invalidate
+    # this hint (next edit reloads authoritative state) instead of having its
+    # update bound to our older state object and overwritten.
+    if saved_signature is not None:
+        signature_text = (saved_signature if isinstance(saved_signature, str)
+                          else _state_signature_text(saved_signature))
+        _state_hint.remember(state, job_id, signature_text)
     return state
 
 
