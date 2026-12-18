@@ -452,7 +452,8 @@ def test_retry_only_reruns_failed_step_and_keeps_locked_segments(tmp_path):
             "discusses ecological restoration and monitoring in detail. " * 8)
         for i in range(8)
     ]
-    state = {"translations": 0, "fail": True}
+    state: dict[str, object] = {"translations": 0, "fail": True,
+                                "requested": set()}
     original_build = d0_fake_llm_server.build_content
     original_send = d0_fake_llm_server.Handler._send
 
@@ -464,11 +465,23 @@ def test_retry_only_reruns_failed_step_and_keeps_locked_segments(tmp_path):
                          if m.get("role") == "user")
         return "专业翻译人员" in system and "以下译文未通过检查" not in user
 
+    def current_indices(body: dict) -> set[int]:
+        messages = body.get("messages") or []
+        user = "\n".join(str(m.get("content") or "") for m in messages
+                         if m.get("role") == "user")
+        part = user[user.rfind("【待翻译段落"):]
+        return {int(match.group(1)) for match in re.finditer(
+            r"(?m)^\s*\d+[.)、]\s*Unique sentence number (\d+)", part)}
+
     def build(body: dict):
         if is_translation(body):
-            state["translations"] += 1
-            if state["fail"] and state["translations"] >= 2:
+            state["translations"] = int(state["translations"]) + 1
+            indices = current_indices(body)
+            if state["fail"] and any(index >= 4 for index in indices):
                 raise RuntimeError("simulated translation failure")
+            requested = state["requested"]
+            assert isinstance(requested, set)
+            requested.update(indices)
         return original_build(body)
 
     def send(handler, status: int, payload: dict):
@@ -489,22 +502,30 @@ def test_retry_only_reruns_failed_step_and_keeps_locked_segments(tmp_path):
         assert _json(failed)["error"]["code"] == "execution_failed"
         assert _runtime(data_dir, "retry-job").get("status") == "failed"
         first_pairs = (core.load_job_state("retry-job") or {}).get("pairs") or []
-        assert len(first_pairs) == 4
+        assert 0 < len(first_pairs) < len(paragraphs)
+        completed_indices = {
+            int(re.search(r"number (\d+)", str(pair.get("source") or "")).group(1))
+            for pair in first_pairs
+        }
         core.OUTPUT_DIR = data_dir
         locked_target = str(first_pairs[0].get("target") or "")
         segment_locks.lock_segment("retry-job", 0)
-        calls_before = state["translations"]
 
         state["fail"] = False
+        requested_before_retry = set(state["requested"])  # type: ignore[arg-type]
+        state["requested"] = set()
         retried = _run_cli([
             "retry", "retry-job", "--json", "--data-dir", str(data_dir)],
             data_dir)
         assert retried.returncode == 0, (retried.stdout, retried.stderr)
         payload = _json(retried)
         assert payload["status"] == "completed"
-        assert state["translations"] == calls_before + 1
+        requested_after_retry = set(state["requested"])  # type: ignore[arg-type]
+        assert requested_after_retry, "retry issued no translation request"
+        assert requested_after_retry.isdisjoint(completed_indices), (
+            requested_after_retry, completed_indices, requested_before_retry)
         final_pairs = (core.load_job_state("retry-job") or {}).get("pairs") or []
-        assert len(final_pairs) == 8
+        assert len(final_pairs) == len(paragraphs)
         assert segment_locks.is_locked(final_pairs[0])
         assert str(final_pairs[0].get("target") or "") == locked_target
 
