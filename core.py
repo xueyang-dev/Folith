@@ -14611,13 +14611,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         state["auto_terms"] = {
             e["source"]: e["target"] for e in entries
             if str(e.get("target") or "").strip()}
-        if entries:
-            if on_caption:
-                on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
-        else:
-            msg = "术语抽取失败（限流或返回格式异常），已跳过该步骤；可稍后点击“继续处理”重试。"
-            if msg not in warnings and msg not in extract_warnings:
-                warnings.append(msg)
+        if entries and on_caption:
+            on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
         for w in extract_warnings:
             if w not in warnings:
                 warnings.append(w)
