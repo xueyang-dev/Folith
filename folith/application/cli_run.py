@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import hashlib, json, math, os, re, time, uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
+from folith.application.cli_export_formats import (
+    finalize_selected_bundle, format_selection, parse_formats,
+    snapshot_format_selection,
+)
 from folith.application.commands import (
     ApplicationError, build_working_delivery_bundle, import_document,
     resume_job as resume_job_command, start_job, stop_job_for_exit,
@@ -810,7 +814,8 @@ def _filename(source_name: str, asset_name: str) -> str:
 
 
 def _export_locked(core, job_id: str, destination: Path, *, working: bool,
-                   snapshot: Optional[int], dry_run: bool) -> Dict[str, Any]:
+                   snapshot: Optional[int], dry_run: bool,
+                   formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     state = core.load_job_state(job_id)
     if not isinstance(state, Mapping):
         raise _fail("export_not_ready", f"任务 {job_id} 的状态不可读，不能导出。")
@@ -819,15 +824,21 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         if not state.get("p2_done"):
             raise _fail("export_not_ready", "这个任务还没有可导出的译文。", hint="先完成翻译再导出工作稿。")
         source, frozen, version = "working", False, None
+        selection = (format_selection(state, job_id, formats)
+                     if formats is not None else None)
         if dry_run:
-            cfg = core.normalize_delivery_config(
-                state.get("delivery_config"), enable_report=state.get("report_enabled", False),
-                enable_annotate=state.get("enable_annotate", False))
-            names = [n for k, n in _ASSETS if cfg.get(k)]
-            if cfg.get("enable_annotate"):
-                names.append("annotated_bilingual.docx")
-            names.append("delivery_manifest.json")
-            planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
+            if selection is not None:
+                planned = sorted((_filename(source_name, n), None)
+                                 for n in selection["expected_names"])
+            else:
+                cfg = core.normalize_delivery_config(
+                    state.get("delivery_config"), enable_report=state.get("report_enabled", False),
+                    enable_annotate=state.get("enable_annotate", False))
+                names = [n for k, n in _ASSETS if cfg.get(k)]
+                if cfg.get("enable_annotate"):
+                    names.append("annotated_bilingual.docx")
+                names.append("delivery_manifest.json")
+                planned = [(_filename(source_name, n), None) for n in dict.fromkeys(names)]
         else:
             from folith.engine import delivery_state  # noqa: PLC0415
             validation = delivery_state.validate_delivery_translation_state(dict(state))
@@ -838,10 +849,15 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 bundle = build_working_delivery_bundle(
                     job_id, state,
                     target_lang=str(state.get("target_lang") or ""),
-                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""))
+                    provider=str(state.get("provider") or ""), model=str(state.get("model") or ""),
+                    delivery_config=(selection["delivery_config"]
+                                     if selection is not None else None))
             except RuntimeError as exc:
                 raise _fail("export_not_ready", f"导出条件未满足：{exc}",
                             hint="处理阻塞项或检查任务配置后重试。") from exc
+            if selection is not None:
+                bundle, _missing = finalize_selected_bundle(
+                    bundle, selection["expected_names"], source_name)
             missing = sorted(_filename(source_name, n) for n, d in bundle.items() if d is None)
             if missing:
                 raise _fail("export_not_ready", "以下文件没有生成，未导出任何内容：" + "、".join(missing),
@@ -858,6 +874,11 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
         if manifest is None:
             raise _fail("export_not_ready", f"找不到 v{wanted} 的冻结交付快照。",
                         hint="先用桌面端冻结交付版本，再导出。")
+        selection = (snapshot_format_selection(
+            state, job_id, wanted, formats, manifest.get("assets") or [])
+            if formats is not None else None)
+        allowed = (set(selection["allowed_names"])
+                   if selection is not None else None)
         assets = core.delivery_snapshot_assets(job_id, wanted)
         missing, corrupt, built = [], [], {}
         for item in manifest.get("assets") or []:
@@ -869,7 +890,7 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                 missing.append(name)
             elif str(item.get("sha256") or "") != hashlib.sha256(data).hexdigest():
                 corrupt.append(name)
-            else:
+            elif allowed is None or name in allowed:
                 built[_filename(source_name, name)] = data
         if missing or corrupt:
             raise _fail("export_not_ready", f"交付快照{'缺少文件' if missing else '校验失败'}：" + "、".join(missing or corrupt),
@@ -892,7 +913,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
                       "sha256": hashlib.sha256(data).hexdigest() if not dry_run else ""})
     result = {"job_id": job_id, "source": source, "frozen": frozen,
               "snapshot_version": version, "output_dir": str(destination),
-              "files": files, "conflicts": conflicts, "dry_run": bool(dry_run)}
+              "files": files, "conflicts": conflicts, "dry_run": bool(dry_run),
+              "formats": list(formats) if formats is not None else None}
     scope = page_scope_for_state(state)
     if scope:
         add_scope_fields(result, scope)
@@ -901,7 +923,8 @@ def _export_locked(core, job_id: str, destination: Path, *, working: bool,
 
 def export_job(job_id: str, data_dir: Path, *, working: bool = False,
                snapshot: Optional[int] = None, output_dir: str,
-               dry_run: bool = False) -> Dict[str, Any]:
+               dry_run: bool = False,
+               formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
     job_id = str(job_id or "").strip()
@@ -909,6 +932,7 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
         raise _fail("invalid_arguments", "必须且只能指定 --working 或 --snapshot N。")
     if not str(output_dir or "").strip():
         raise _fail("invalid_arguments", "缺少输出目录（--output）。")
+    parsed_formats = parse_formats(formats)
     destination = Path(str(output_dir)).expanduser().resolve()
     if get_job(job_id, output_dir=resolved) is None:
         raise _fail("job_not_found", f"任务 {job_id} 不存在。", hint="用 folith jobs --json 找回任务 ID。",
@@ -919,7 +943,8 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
     try:
         with core.job_state_mutation_lock(job_id, timeout=0):
             return _export_locked(core, job_id, destination, working=working,
-                                  snapshot=snapshot, dry_run=dry_run)
+                                  snapshot=snapshot, dry_run=dry_run,
+                                  formats=parsed_formats)
     except StoreLockTimeout as exc:
         raise _fail("lock_timeout", "任务状态被另一个进程占用，未读取半写入状态。",
                     hint="稍后重试导出。", next_command=f"folith export {job_id} --json") from exc

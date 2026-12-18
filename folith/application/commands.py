@@ -62,23 +62,31 @@ class ImportedDocument:
 def build_working_delivery_bundle(
     job_id: str, state: Optional[Mapping[str, Any]] = None, *,
     target_lang: str = "", provider: str = "", model: str = "",
+    delivery_config: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, bytes]:
-    """Build delivery assets for a working-copy export (#486/#1004).
+    """Build delivery assets for a working-copy export (#486/#1004/#1061).
 
     The bundle is built with ``delivery_status="draft"`` and its manifest is
     stamped ``export_kind="working"`` / ``frozen=False``.  The caller's state
     and any frozen snapshots are never modified.  When ``state`` is omitted the
     authoritative state is read inside the task's state transaction lock.
+    ``delivery_config`` (used by ``export --working --format``) overrides the
+    selected products for this build only and is never persisted.
     """
     core = _core()
     with core.job_state_mutation_lock(job_id):
         source_state = (dict(state) if state is not None
                         else (core.load_job_state(job_id) or {}))
         working_state = dict(source_state, delivery_status="draft")
+        if delivery_config is not None:
+            config = dict(delivery_config)
+            working_state["delivery_config"] = config
+            working_state["report_enabled"] = bool(config.get("enable_report", False))
+            working_state["enable_annotate"] = bool(config.get("enable_annotate", False))
         if core.validate_delivery_translation_state(dict(source_state)).get("blocking"):
             # Preserve the existing blocked-export failure path (core persists
-            # validation findings) without ever persisting the draft override
-            # into the task's own state.
+            # validation findings) without ever persisting the draft/format
+            # override into the task's own state.
             working_state = dict(source_state)
         bundle = core.build_delivery_assets(
             job_id, state=working_state, target_lang=str(target_lang or ""),

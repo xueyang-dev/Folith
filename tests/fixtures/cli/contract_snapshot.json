@@ -174,6 +174,7 @@
         "size": null
       }
     ],
+    "formats": null,
     "frozen": false,
     "job_id": "job-001",
     "output_dir": "<OUTPUT_DIR>",
@@ -3390,6 +3391,12 @@
             "type": "integer"
           },
           {
+            "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
+          },
+          {
             "description": "输出目录（绝对路径返回）",
             "name": "--output",
             "required": true,
@@ -3470,6 +3477,15 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "formats": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "frozen": {
               "type": "boolean"
@@ -3569,6 +3585,396 @@
           "type": "object"
         },
         "summary": "导出工作稿（--working）或冻结交付快照（--snapshot N），不冻结新版本"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "可选：只查看该版本的详情",
+            "name": "VERSION",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "只查看该版本的详情（与位置参数 VERSION 二选一）",
+            "name": "--version",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "snapshots",
+        "result_schema": {
+          "properties": {
+            "active_terminology_version": {
+              "type": "object"
+            },
+            "approval": {
+              "type": "object"
+            },
+            "command": {
+              "const": "snapshots",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "current": {
+              "type": "boolean"
+            },
+            "data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "delivery_status": {
+              "type": "string"
+            },
+            "diverged": {
+              "type": "boolean"
+            },
+            "files": {
+              "items": {
+                "properties": {
+                  "actual_size": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "exists": {
+                    "type": "boolean"
+                  },
+                  "intact": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "path",
+                  "size",
+                  "sha256",
+                  "exists",
+                  "intact"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "integrity": {
+              "type": "boolean"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "boolean"
+            },
+            "latest_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "matches_current": {
+              "type": "boolean"
+            },
+            "privacy_mode": {
+              "type": "string"
+            },
+            "renderer_notes": {
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "skipped_assets": {
+              "type": "object"
+            },
+            "snapshot": {
+              "properties": {
+                "active_terminology_version": {
+                  "type": "object"
+                },
+                "approval": {
+                  "type": "object"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "current": {
+                  "type": "boolean"
+                },
+                "delivery_status": {
+                  "type": "string"
+                },
+                "diverged": {
+                  "type": "boolean"
+                },
+                "files": {
+                  "items": {
+                    "properties": {
+                      "actual_size": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "exists": {
+                        "type": "boolean"
+                      },
+                      "intact": {
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "path",
+                      "size",
+                      "sha256",
+                      "exists",
+                      "intact"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "integrity": {
+                  "type": "boolean"
+                },
+                "latest": {
+                  "type": "boolean"
+                },
+                "matches_current": {
+                  "type": "boolean"
+                },
+                "privacy_mode": {
+                  "type": "string"
+                },
+                "renderer_notes": {
+                  "type": "array"
+                },
+                "skipped_assets": {
+                  "type": "object"
+                },
+                "snapshot_version": {
+                  "type": "integer"
+                },
+                "source_identity": {
+                  "type": "object"
+                },
+                "translation_state_identity": {
+                  "type": "string"
+                },
+                "translation_truth_hash": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "snapshot_version",
+                "created_at",
+                "delivery_status",
+                "files",
+                "integrity",
+                "matches_current",
+                "current",
+                "diverged",
+                "latest"
+              ],
+              "type": "object"
+            },
+            "snapshot_version": {
+              "type": "integer"
+            },
+            "snapshots": {
+              "items": {
+                "properties": {
+                  "active_terminology_version": {
+                    "type": "object"
+                  },
+                  "approval": {
+                    "type": "object"
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "current": {
+                    "type": "boolean"
+                  },
+                  "delivery_status": {
+                    "type": "string"
+                  },
+                  "diverged": {
+                    "type": "boolean"
+                  },
+                  "files": {
+                    "items": {
+                      "properties": {
+                        "actual_size": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "intact": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        },
+                        "size": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "path",
+                        "size",
+                        "sha256",
+                        "exists",
+                        "intact"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "integrity": {
+                    "type": "boolean"
+                  },
+                  "latest": {
+                    "type": "boolean"
+                  },
+                  "matches_current": {
+                    "type": "boolean"
+                  },
+                  "privacy_mode": {
+                    "type": "string"
+                  },
+                  "renderer_notes": {
+                    "type": "array"
+                  },
+                  "skipped_assets": {
+                    "type": "object"
+                  },
+                  "snapshot_version": {
+                    "type": "integer"
+                  },
+                  "source_identity": {
+                    "type": "object"
+                  },
+                  "translation_state_identity": {
+                    "type": "string"
+                  },
+                  "translation_truth_hash": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "snapshot_version",
+                  "created_at",
+                  "delivery_status",
+                  "files",
+                  "integrity",
+                  "matches_current",
+                  "current",
+                  "diverged",
+                  "latest"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "source_identity": {
+              "type": "object"
+            },
+            "translation_state_identity": {
+              "type": "string"
+            },
+            "translation_truth_hash": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "count",
+            "latest_version",
+            "snapshots"
+          ],
+          "type": "object"
+        },
+        "summary": "只读列出冻结交付快照的版本、时间、文件、完整性与当前稿差异；可查看指定版本详情"
       },
       {
         "arguments": [
@@ -7349,6 +7755,15 @@
         }
       ]
     }
+  },
+  "snapshots": {
+    "command": "snapshots",
+    "count": 0,
+    "data_dir": "<DATA_DIR>",
+    "job_id": "job-001",
+    "latest_version": null,
+    "schema_version": 1,
+    "snapshots": []
   },
   "status": {
     "active": false,
