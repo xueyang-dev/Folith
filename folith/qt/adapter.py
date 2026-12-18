@@ -523,8 +523,15 @@ def start_job(
         raise AdapterError(problem)
     if not state.get("p2_done"):
         if blocked := privacy_mode.privacy_mode_blocks(
-                "translation", provider=config.provider, base_url=config.base_url):
+                "translation", provider=config.provider, base_url=config.base_url,
+                may_forward=bool(config.may_forward)):
             raise AdapterError(i18n.tr_dynamic(blocked))
+        if config.reviewer_mode == "separate" and config.reviewer_provider:
+            if blocked := privacy_mode.privacy_mode_blocks(
+                    "review", provider=config.reviewer_provider,
+                    base_url=config.reviewer_base_url,
+                    may_forward=bool(config.reviewer_may_forward)):
+                raise AdapterError(i18n.tr_dynamic(blocked))
     saved_pipeline = state.get("pipeline_config") or {}
     requested = (state.get("ocr_backend_requested") or saved_pipeline.get("ocr_backend")
                  or state.get("ocr_backend") or config.ocr_backend)
@@ -1638,7 +1645,11 @@ def explain_review_item(job_id: str, item: dict, config: EngineConfig, *,
         cache._entries.pop(identity, None)  # noqa: SLF001 - same cache contract
     return ai_explain.explain(packet, call=core.call_llm, cache=cache, key=identity,
                               provider=provider, api_key=key, model=model,
-                              base_url=base or "")
+                              base_url=base or "",
+                              may_forward=bool(
+                                  config.reviewer_may_forward
+                                  if config.reviewer_mode == "separate"
+                                  else config.may_forward))
 
 
 def _rough_tokens(text: str) -> int:

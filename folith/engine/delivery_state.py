@@ -960,16 +960,43 @@ def delivery_snapshot_archive(job_id, version):
     return _snapshots.archive(_c.job_dir(job_id), version)
 
 
+def _academic_progress_active(state, academic) -> bool:
+    """Whether persisted academic status may describe this task's progress.
+
+    Translation mutations can leave an old persisted academic_state marked
+    stale while the academic pipeline never started (current_stage is
+    "not_started" and there are no artifacts/versions).  A task that did not
+    enable the academic report must never show an academic label either.
+    Once any academic stage/artifact/version exists (or the pipeline started/
+    failed), the existing labels stay unchanged (#1050).
+    """
+    if not isinstance(academic, dict) or not academic:
+        return False
+    if not state.get("report_enabled", True):
+        return False
+    stage = str(academic.get("current_stage") or "").strip()
+    if stage and stage != "not_started":
+        return True
+    if academic.get("artifacts") or academic.get("artifact_status") \
+            or academic.get("versions"):
+        return True
+    if academic.get("status") in ("in_progress", "failed") \
+            or academic.get("quality_status"):
+        return True
+    return bool(state.get("p3_done") or state.get("p3_md") or state.get("p3_sections"))
+
+
 def progress_label(state):
     academic = state.get("academic_state") or {}
-    if academic.get("status") == "failed":
-        return "翻译完成 · 学术写作失败"
-    if academic.get("status") in ("in_progress", "stale"):
-        return "翻译完成 · 学术写作中"
-    if academic.get("quality_status") == "review_required":
-        return "翻译完成 · 报告待学术复核"
-    if academic.get("quality_status") == "fail":
-        return "翻译完成 · 报告验证失败"
+    if _academic_progress_active(state, academic):
+        if academic.get("status") == "failed":
+            return "翻译完成 · 学术写作失败"
+        if academic.get("status") in ("in_progress", "stale"):
+            return "翻译完成 · 学术写作中"
+        if academic.get("quality_status") == "review_required":
+            return "翻译完成 · 报告待学术复核"
+        if academic.get("quality_status") == "fail":
+            return "翻译完成 · 报告验证失败"
     if state.get("p1_done") and state.get("p2_done") and \
             (state.get("p3_done") or not state.get("report_enabled", True)):
         return "已完成"

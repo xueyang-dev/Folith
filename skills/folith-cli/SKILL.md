@@ -17,8 +17,11 @@ folith init --json
 
 密钥只从环境变量读取；不要把密钥值写进命令参数，也不要打印或粘贴到对话里。`--api-key-env` 只接受环境变量名。自定义中转站或 Local Gateway 还需要 `--base-url`。
 
+如果 Local Gateway / 本机代理会转发到云端模型（例如本机回环地址上的 magpie），创建连接时加 `--may-forward` 标记为「本机网关 · 转发到云端」。未加标记的本机回环端点也**不能**推断为不会外发：`online: false` 不再代表「书稿没有离开本机」；兼容字段 `online` 对可能外发的连接为真，但仍应结合 `egress` / `egress_note` 判断。
+
 ```sh
 folith connections add --name "译者" --provider "OpenAI" --model "gpt-5" --api-key-env OPENAI_API_KEY --json
+folith connections add --name "本机网关" --provider "Local Gateway" --model "gateway-model" --base-url "http://127.0.0.1:3425/v1" --may-forward --json
 folith connections --json
 ```
 
@@ -34,7 +37,12 @@ PDF 可用 `--pages` 只导入指定页码范围（含首尾，例如 69-163）�
 folith run "./book.pdf" --pages 69-163 --target "中文" --connection "译者" --dry-run --json
 ```
 
-检查 `plan` 中的目标语言、连接、联网要求和配置冲突。若 `privacy_blocked` 为真或 `conflict_fields` 非空，停下并向用户说明原因。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
+检查 `plan` 中的目标语言、连接、外发判断和配置冲突：
+
+- `endpoint_local` 只表示地址是字面回环（`127.0.0.0/8`、`::1`、`localhost`）；主机名不会做 DNS 解析来放行，`Local Gateway` 名称本身也不使外部地址变成本机。
+- `may_forward` 为真表示请求可能经本机端点转发到外部；`forwards_to_cloud` 表示连接已明确标记转发到云端。
+- `egress` / `egress_note` 给出外发结论：`external`（外部地址）、`local_declared_forwarding`（已标记转发的本机网关）、`local_endpoint_unconfirmed`（本机端点但无法确认是否转发）、`unknown`。看到 `local_endpoint_unconfirmed` 或 `local_declared_forwarding` 时，**不要**向用户报告「书稿没有发到外部服务」或「不会外发」；只能说明这是本机端点、是否转发未确认/已标记转发。`online: false` 不能作为不会外发的证据，兼容字段 `online` 对可能外发的连接为真。
+- 若 `privacy_blocked` 为真或 `conflict_fields` 非空，停下并向用户说明原因。若需要把书稿发往未经授权的服务，先停下说明。确认符合用户授权后再运行。
 
 ```sh
 folith run "./book.txt" --target "中文" --connection "译者" --json
@@ -78,6 +86,8 @@ folith wait JOB --until any --timeout 600 --json
 ```sh
 folith doctor --json
 ```
+
+隐私模式对本机网关也按连接标记处理：带 `--may-forward` / `may_forward: true` 的本机回环连接按联网处理并被隐私模式拦截；未标记的本机回环端点虽仍可用于本地模型，但 `egress` 会报告为 `local_endpoint_unconfirmed`，不能宣称不会外发。桌面端与 CLI 使用同一套严格回环 + 显式转发标记规则。
 
 ## 按用户指定的版本导出
 

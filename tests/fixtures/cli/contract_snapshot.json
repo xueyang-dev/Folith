@@ -121,7 +121,12 @@
       },
       "privacy": {
         "blocked": false,
+        "egress": "external",
+        "egress_note": "外部地址：请求会发往本机之外的服务。",
         "enabled": false,
+        "endpoint_local": false,
+        "forwards_to_cloud": false,
+        "may_forward": false,
         "ok": true,
         "online_required": true,
         "reason": ""
@@ -550,8 +555,13 @@
         "translation_concurrency": 4,
         "use_tm": true
       },
+      "egress": "external",
+      "egress_note": "外部地址：请求会发往本机之外的服务。",
+      "endpoint_local": false,
       "estimated_calls": 5,
       "estimated_tokens": 2424,
+      "forwards_to_cloud": false,
+      "may_forward": false,
       "model": "gpt-5",
       "online": true,
       "preset": "standard",
@@ -2596,6 +2606,24 @@
                 "effective_config": {
                   "type": "object"
                 },
+                "egress": {
+                  "description": "外发判断：external 外部地址 / local_declared_forwarding 已标记转发的本机网关 / local_endpoint_unconfirmed 本机端点但无法确认是否转发 / unknown 地址未知",
+                  "enum": [
+                    "external",
+                    "local_declared_forwarding",
+                    "local_endpoint_unconfirmed",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "egress_note": {
+                  "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
+                  "type": "string"
+                },
+                "endpoint_local": {
+                  "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
+                  "type": "boolean"
+                },
                 "estimated_calls": {
                   "type": [
                     "integer",
@@ -2607,6 +2635,14 @@
                     "integer",
                     "null"
                   ]
+                },
+                "forwards_to_cloud": {
+                  "description": "连接是否被显式标记为转发到云端；为真时即使地址是回环也按联网处理并由隐私模式拦截",
+                  "type": "boolean"
+                },
+                "may_forward": {
+                  "description": "请求是否可能经本机端点转发到外部（本机端点未确认时也为真；不再用 online:false 表示不会外发）",
+                  "type": "boolean"
                 },
                 "model": {
                   "type": "string"
@@ -3052,6 +3088,24 @@
                 "effective_config": {
                   "type": "object"
                 },
+                "egress": {
+                  "description": "外发判断：external 外部地址 / local_declared_forwarding 已标记转发的本机网关 / local_endpoint_unconfirmed 本机端点但无法确认是否转发 / unknown 地址未知",
+                  "enum": [
+                    "external",
+                    "local_declared_forwarding",
+                    "local_endpoint_unconfirmed",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "egress_note": {
+                  "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
+                  "type": "string"
+                },
+                "endpoint_local": {
+                  "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
+                  "type": "boolean"
+                },
                 "estimated_calls": {
                   "type": [
                     "integer",
@@ -3063,6 +3117,14 @@
                     "integer",
                     "null"
                   ]
+                },
+                "forwards_to_cloud": {
+                  "description": "连接是否被显式标记为转发到云端；为真时即使地址是回环也按联网处理并由隐私模式拦截",
+                  "type": "boolean"
+                },
+                "may_forward": {
+                  "description": "请求是否可能经本机端点转发到外部（本机端点未确认时也为真；不再用 online:false 表示不会外发）",
+                  "type": "boolean"
                 },
                 "model": {
                   "type": "string"
@@ -3701,6 +3763,12 @@
             "type": "string"
           },
           {
+            "description": "本机网关连接标记为可能转发到云端；按联网处理，隐私模式会拦截",
+            "name": "--may-forward",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -3732,6 +3800,10 @@
                 "properties": {
                   "id": {
                     "type": "string"
+                  },
+                  "may_forward": {
+                    "description": "连接显式标记为可能经本机网关转发到云端；隐私模式会拦截",
+                    "type": "boolean"
                   },
                   "model": {
                     "type": "string"
@@ -4504,6 +4576,10 @@
                           "id": {
                             "type": "string"
                           },
+                          "may_forward": {
+                            "description": "该连接显式标记为可能经本机网关转发到云端",
+                            "type": "boolean"
+                          },
                           "model": {
                             "type": "string"
                           },
@@ -4620,7 +4696,33 @@
                     "blocked": {
                       "type": "boolean"
                     },
+                    "egress": {
+                      "description": "外发判断（同 run --dry-run 的 plan.egress；本机端点不再等于不会外发）",
+                      "enum": [
+                        "external",
+                        "local_declared_forwarding",
+                        "local_endpoint_unconfirmed",
+                        "unknown"
+                      ],
+                      "type": "string"
+                    },
+                    "egress_note": {
+                      "description": "面向人与 Agent 的外发说明",
+                      "type": "string"
+                    },
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "endpoint_local": {
+                      "description": "当前连接地址是否为严格字面回环（不做 DNS 解析）",
+                      "type": "boolean"
+                    },
+                    "forwards_to_cloud": {
+                      "description": "当前连接是否被显式标记为转发到云端；为真时隐私模式拦截",
+                      "type": "boolean"
+                    },
+                    "may_forward": {
+                      "description": "请求是否可能经本机端点转发到外部；不能据此宣称不会外发",
                       "type": "boolean"
                     },
                     "ok": {
