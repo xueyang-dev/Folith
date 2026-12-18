@@ -476,11 +476,79 @@ EXPORT_RESULT_SCHEMA = {
             "name", "path", "size", "sha256"],
             "properties": {"name": _STR, "path": _STR, "size": _INT_NULL, "sha256": _STR}}},
         "conflicts": {"type": "array", "items": _STR}, "dry_run": _BOOL,
+        "formats": {"type": ["array", "null"], "items": _STR},
         "page_range": _STR,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
         "partial_page_range": _BOOL,
         "page_scope": PAGE_SCOPE_SCHEMA,
+    },
+}
+
+SNAPSHOT_FILE_SCHEMA = {
+    "type": "object",
+    "required": ["name", "path", "size", "sha256", "exists", "intact"],
+    "properties": {
+        "name": _STR, "path": _STR,
+        "size": _INT_NULL, "actual_size": _INT_NULL,
+        "sha256": _STR, "exists": _BOOL, "intact": _BOOL,
+    },
+}
+
+SNAPSHOT_ROW_SCHEMA = {
+    "type": "object",
+    "required": ["snapshot_version", "created_at", "delivery_status", "files",
+                 "integrity", "matches_current", "current", "diverged", "latest"],
+    "properties": {
+        "snapshot_version": _INT,
+        "created_at": _STR,
+        "delivery_status": _STR,
+        "files": {"type": "array", "items": SNAPSHOT_FILE_SCHEMA},
+        "integrity": _BOOL,
+        "matches_current": _BOOL,
+        "current": _BOOL,
+        "diverged": _BOOL,
+        "latest": _BOOL,
+        "approval": {"type": "object"},
+        "source_identity": {"type": "object"},
+        "skipped_assets": {"type": "object"},
+        "renderer_notes": {"type": "array"},
+        "privacy_mode": _STR,
+        "active_terminology_version": {"type": "object"},
+        "translation_state_identity": _STR,
+        "translation_truth_hash": _STR,
+    },
+}
+
+SNAPSHOTS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id", "count",
+                 "latest_version", "snapshots"],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"type": "string", "const": "snapshots"},
+        "job_id": _STR,
+        "count": _INT,
+        "latest_version": _INT_NULL,
+        "snapshots": {"type": "array", "items": SNAPSHOT_ROW_SCHEMA},
+        "snapshot": SNAPSHOT_ROW_SCHEMA,
+        "snapshot_version": _INT,
+        "created_at": _STR,
+        "delivery_status": _STR,
+        "files": {"type": "array", "items": SNAPSHOT_FILE_SCHEMA},
+        "integrity": _BOOL,
+        "matches_current": _BOOL,
+        "current": _BOOL,
+        "diverged": _BOOL,
+        "latest": _BOOL,
+        "approval": {"type": "object"},
+        "source_identity": {"type": "object"},
+        "skipped_assets": {"type": "object"},
+        "renderer_notes": {"type": "array"},
+        "privacy_mode": _STR,
+        "active_terminology_version": {"type": "object"},
+        "translation_state_identity": _STR,
+        "translation_truth_hash": _STR,
     },
 }
 
@@ -1015,6 +1083,62 @@ CANDIDATES_RESULT_SCHEMA = {
     },
 }
 
+_PROJECT_ROW_PROPS = {
+    "project_id": _STR,
+    "name": _STR,
+    "description": _STR,
+    "is_system": _BOOL,
+    "status": _STR,
+    "archived": _BOOL,
+    "archived_at": _STR,
+    "created_at": _STR,
+    "updated_at": _STR,
+    "glossary_count": _INT,
+    "glossary_version": _ANY,
+    "glossary_hash": _STR,
+    "style_rule_count": _INT,
+    "translation_memory_count": _INT,
+    "human_decision_count": _INT,
+    "promotion_count": _INT,
+    "pending_conflict_count": _INT,
+    "source_lang": _STR,
+    "target_lang": _STR,
+    "direction_inferred": _BOOL,
+    "job_count": _INT,
+    "job_ids": {"type": "array", "items": _STR},
+    "jobs": {"type": "array", "items": JOB_SUMMARY_SCHEMA},
+}
+
+PROJECT_ROW_SCHEMA = {
+    "type": "object",
+    "required": [
+        "project_id", "name", "description", "is_system", "status",
+        "archived", "archived_at", "created_at", "updated_at",
+        "glossary_count", "glossary_version", "glossary_hash",
+        "style_rule_count", "translation_memory_count",
+        "human_decision_count", "promotion_count",
+        "pending_conflict_count", "job_count", "job_ids", "jobs",
+    ],
+    "properties": _PROJECT_ROW_PROPS,
+}
+
+PROJECTS_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "action", "count",
+        "projects",
+    ],
+    "properties": {
+        **_COMMON_RESULT_PROPS,
+        "command": {"const": "projects", "type": "string"},
+        "action": _STR,
+        "count": _INT,
+        "projects": {"type": "array", "items": PROJECT_ROW_SCHEMA},
+        "project": PROJECT_ROW_SCHEMA,
+        **_PROJECT_ROW_PROPS,
+    },
+}
+
 COMMANDS: Dict[str, Dict[str, Any]] = {
     "jobs": {
         "summary": "列出任务（可按状态、项目过滤），找回任务 ID",
@@ -1114,11 +1238,25 @@ COMMANDS.update({
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--working", "type": "boolean", "required": False, "description": "导出当前工作稿（未冻结）"},
             {"name": "--snapshot", "type": "integer", "required": False, "description": "导出一个已冻结快照版本"},
+            {"name": "--format", "type": "string", "required": False,
+             "description": "按格式导出：docx / bilingual-docx / pdf / original-pdf / original-docx / epub / bilingual-epub / terms-xlsx / evidence / tbx / tmx / jsonl / annotated-docx / review-report / report / cases / academic-workspace（可重复或逗号分隔）"},
             {"name": "--output", "type": "string", "required": True, "description": "输出目录（绝对路径返回）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只列计划文件，不写入"},
             *_COMMON_ARGS,
         ],
         "result_schema": EXPORT_RESULT_SCHEMA,
+    },
+    "snapshots": {
+        "summary": "只读列出冻结交付快照的版本、时间、文件、完整性与当前稿差异；可查看指定版本详情",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "VERSION", "type": "integer", "required": False,
+             "description": "可选：只查看该版本的详情"},
+            {"name": "--version", "type": "integer", "required": False,
+             "description": "只查看该版本的详情（与位置参数 VERSION 二选一）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": SNAPSHOTS_RESULT_SCHEMA,
     },
 })
 
@@ -1154,6 +1292,17 @@ COMMANDS.update({
             *_COMMON_ARGS,
         ],
         "result_schema": CONNECTIONS_RESULT_SCHEMA,
+    },
+    "projects": {
+        "summary": "只读列出真实项目 ID、名称与任务归属；或 projects show PROJECT 查看单个项目",
+        "arguments": [
+            {"name": "ACTION", "type": "string", "required": False,
+             "description": "list（默认）或 show"},
+            {"name": "PROJECT", "type": "string", "required": False,
+             "description": "项目 ID（show 必填）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": PROJECTS_RESULT_SCHEMA,
     },
     "wait": {
         "summary": "只读等待 GUI 或另一进程里的任务达到完成或需人工确认状态",
@@ -1284,6 +1433,8 @@ ERRORS.update({
                        "next_command": "folith schema --json"},
     "invalid_arguments": {"exit_code": 2, "meaning": "命令行参数组合无效",
                           "next_command": "folith schema --json"},
+    "project_not_found": {"exit_code": 2, "meaning": "项目 ID 不存在或已删除",
+                          "next_command": "folith projects list --json"},
     "execution_failed": {"exit_code": 1, "meaning": "任务启动或执行失败",
                          "next_command": "folith status <job> --json"},
 })

@@ -147,6 +147,31 @@ python -m folith.qt
 
 ---
 
+## 🤖 Командная строка и ИИ-агенты
+
+В Folith есть командная строка (`folith`), чтобы ИИ-агент или скрипт мог запускать и вести задачи перевода за вас. Она использует ту же папку данных и те же сохранённые подключения, что и клиент, и останавливается, когда решение должен принять человек.
+
+**С ИИ-агентом.** Передайте агенту [`skills/folith-cli/SKILL.md`](skills/folith-cli/SKILL.md) и попросите одной фразой, например: «Переведи book.epub на упрощённый китайский с помощью Folith и сообщи прогресс и расход». Агент проверит план, запустит задачу, сообщит о прогрессе и расходе и вернёт вам то, что требует вашего решения.
+
+**Основные команды** (полный список — `folith --help` или `folith schema --json`):
+
+```sh
+folith connections --json                       # saved connections (no keys printed)
+folith run book.epub --target 简体中文 --connection "<name>" --dry-run --json
+folith run book.epub --target 简体中文 --connection "<name>" --json
+folith status <job_id> --json                   # progress, blockers, delivery pre-check
+folith wait <job_id> --timeout 600 --json       # wait for a task running elsewhere
+folith usage <job_id> --json                    # provider-reported usage vs. estimate
+folith export <job_id> --working --output ./draft
+folith doctor --json                            # data folder, connections, privacy, OCR
+```
+
+- Коды выхода: `0` готово · `3` остановлено ради решения человека или заблокировано режимом приватности · `4` прервано или истёк таймаут (задача сохраняется, продолжить — `folith resume`) · `5` экспорт пока невозможен.
+- Утверждение переводов, принятие рисков и заморозка поставки выполняются в клиенте; CLI лишь сообщает ссылку `gui:`, которую нужно открыть.
+- Пока CLI требует установки из исходного кода. Локальный шлюз, пересылающий запросы облачной модели (например, ретранслятор на `127.0.0.1`), не считается «офлайн»: отметьте такое подключение как пересылающее в облако.
+
+---
+
 ## ✨ Возможности
 
 | Этап | Что происходит |
