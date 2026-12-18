@@ -92,6 +92,12 @@ def build_parser() -> argparse.ArgumentParser:
                                help="保存 API Key 的环境变量名（add 用；不传密钥值）")
             child.add_argument("--base-url", dest="base_url", default=None,
                                help="API 地址（自定义中转站 / Local Gateway 必填）")
+        elif name == "projects":
+            child.add_argument("action", metavar="ACTION", nargs="?",
+                               choices=("list", "show"), default="list",
+                               help="可选操作：list 列出项目（默认），show 查看单个项目")
+            child.add_argument("project", metavar="PROJECT", nargs="?", default=None,
+                               help="项目 ID（show 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
@@ -304,6 +310,7 @@ def _emit_error(
 
 _HINTS = {
     "job_not_found": "用 folith jobs --json 找回任务 ID；任务目录不存在或 ID 写错。",
+    "project_not_found": "用 folith projects list --json 查看真实项目 ID；项目可能已在另一会话删除。",
     "data_dir_unusable": (
         "请确认目录已存在且可读写；CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
@@ -849,12 +856,40 @@ def _render_doctor(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_projects(result: Dict[str, Any]) -> str:
+    if result.get("action") == "show":
+        project = result.get("project") or {}
+        state = "系统工作区" if project.get("is_system") else (
+            "已归档" if project.get("archived") else "活动")
+        lines = [
+            f"项目：{project.get('project_id')}",
+            f"名称：{project.get('name')}（{state}）",
+            f"任务数：{project.get('job_count', 0)}",
+            f"记忆：术语 {project.get('glossary_count', 0)} 条，"
+            f"风格规则 {project.get('style_rule_count', 0)} 条，"
+            f"翻译记忆 {project.get('translation_memory_count', 0)} 条",
+        ]
+        for job in project.get("jobs") or []:
+            lines.append(f"  {job.get('job_id')}  {job.get('filename')}  "
+                         f"{job.get('status_label')}")
+        return "\n".join(lines)
+    lines = [f"项目数：{result.get('count', 0)}"]
+    for project in result.get("projects") or []:
+        state = "系统工作区" if project.get("is_system") else (
+            "已归档" if project.get("archived") else "活动")
+        lines.append(f"{project.get('project_id')}  {project.get('name')}  "
+                     f"[{state}]  任务数：{project.get('job_count', 0)}")
+    return "\n".join(lines)
+
+
 def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> None:
     if json_mode:
         _write_json(result)
         return
     if command == "jobs":
         _write_text(_render_jobs(result))
+    elif command == "projects":
+        _write_text(_render_projects(result))
     elif command == "connections":
         lines = [f"已保存连接数：{result['count']}"]
         for row in result["connections"]:
@@ -1014,7 +1049,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
         run_job,
     )
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
-    from folith.application import cli_propose, cli_review  # noqa: PLC0415
+    from folith.application import cli_projects, cli_propose, cli_review  # noqa: PLC0415
 
     try:
         data_dir = resolve_data_dir(ns.data_dir)
@@ -1068,6 +1103,15 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     "count": len(rows),
                     "jobs": rows,
+                }
+            elif command == "projects":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "projects",
+                    "data_dir": data_dir_text,
+                    **cli_projects.projects_view(
+                        str(getattr(ns, "action", "list") or "list"),
+                        getattr(ns, "project", None), data_dir),
                 }
             elif command == "connections":
                 if getattr(ns, "action", None) == "add":
