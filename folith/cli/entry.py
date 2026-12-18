@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import signal
 import sys
 from typing import Any, Dict, Optional, Sequence
 
@@ -347,6 +348,18 @@ def _configure_cli_streams() -> None:
                 reconfigure(errors="backslashreplace")
             except (AttributeError, ValueError, OSError):
                 pass
+
+
+def _install_break_handler() -> None:
+    """Treat Windows Ctrl-Break like Ctrl-C so foreground runs save progress."""
+    sigbreak = getattr(signal, "SIGBREAK", None)
+    if sigbreak is None:
+        return
+    try:
+        if signal.getsignal(sigbreak) in (signal.SIG_DFL, None):
+            signal.signal(sigbreak, signal.default_int_handler)
+    except (ValueError, OSError, RuntimeError):
+        pass
 
 
 def _stream_is_utf8(stream: Any) -> bool:
@@ -1876,6 +1889,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return background_worker_main()
         except Exception:  # noqa: BLE001 - detached child reports via ready file
             return 1
+    _install_break_handler()
     args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
     if not args:
         build_parser().print_help(sys.stderr)
