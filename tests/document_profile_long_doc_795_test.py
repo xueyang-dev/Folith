@@ -550,3 +550,232 @@ def test_extract_auto_terms_v2_and_quick_profile_cover_mid_and_late_segments():
     assert rec["recommended_style"] == "literary"
     assert "【样本 8，" in seen_style_prompt["user"]
     assert "Undershaft" in seen_style_prompt["user"]
+
+
+# ---------------------------------------------------------------------------
+# #795 Slice 2: aggregate section_digests entities/terms + full-text proper
+# noun scan into whole-book candidates (no invented targets).
+# ---------------------------------------------------------------------------
+
+def test_document_term_candidates_cover_late_entities_and_scan_proper_nouns():
+    paragraphs, _ = _build_long_novel_2407()
+    digests = [
+        {"unit_id": "u0", "status": "model",
+         "key_entities": ["the Strip", "Undershaft"],
+         "key_terms": ["bad patch"]},
+        {"unit_id": "u1", "status": "model",
+         "key_entities": ["the Strip", "Undershaft"],
+         "key_terms": ["bad patch"]},
+        {"unit_id": "u2", "status": "model",
+         "key_entities": ["the Strip", "Undershaft"],
+         "key_terms": ["bad patch"]},
+        {"unit_id": "u3", "status": "model",
+         "key_entities": ["the Strip", "Undershaft"],
+         "key_terms": ["bad patch"]},
+        # Under the support threshold (<4): must not be promoted.
+        {"unit_id": "u4", "status": "model",
+         "key_entities": ["Tidelines"], "key_terms": []},
+    ]
+
+    candidates = terminology.build_document_term_candidates(paragraphs, digests)
+    by_source = {item["source"]: item for item in candidates}
+    assert {"the Strip", "Undershaft", "bad patch"} <= set(by_source)
+    assert "Tidelines" not in by_source
+    # Late entities really point at the late segments, not only the opening.
+    assert min(by_source["the Strip"]["occurrences"]) >= 1000
+    assert min(by_source["Undershaft"]["occurrences"]) >= 1500
+    assert min(by_source["bad patch"]["occurrences"]) >= 2000
+    assert by_source["the Strip"]["digest_support"] == 4
+    assert "proper_noun_scan" in by_source["the Strip"]["origins"]
+    # Full-text proper-noun scan finds repeated names not present in digests.
+    assert "Mara" in by_source and "Kestrel" in by_source
+    assert "proper_noun_scan" in by_source["Mara"]["origins"]
+    # Sorted by occurrence count, bounded to the top 30 for review.
+    assert len(candidates) <= terminology.DOCUMENT_CANDIDATE_LIMIT == 30
+    keys = [(-len(item["occurrences"]), -item["digest_support"],
+             item["source"].casefold(), item["source"]) for item in candidates]
+    assert keys == sorted(keys)
+
+
+def test_document_term_candidates_merge_full_name_and_cap_top_30():
+    paragraphs = [
+        "Mara Kestrel met Kestrel near Undershaft.",
+        "At dawn Kestrel left Undershaft with Mara Kestrel.",
+        "Kestrel returned to Undershaft; Mara Kestrel waited.",
+        "Chapter One was quiet. Then the rain came.",
+        "Chapter Two was quiet. Then the rain came.",
+    ]
+    digests = [
+        {"unit_id": f"u{i}", "status": "model",
+         "key_entities": ["Mara Kestrel", "Undershaft"], "key_terms": []}
+        for i in range(4)
+    ]
+    candidates = terminology.build_document_term_candidates(paragraphs, digests)
+    by_source = {item["source"]: item for item in candidates}
+    assert "Mara Kestrel" in by_source
+    assert "Kestrel" in by_source["Mara Kestrel"]["source_aliases"]
+    assert "Kestrel" not in by_source, "full name and surname must be one record"
+    assert "Undershaft" in by_source
+    assert "Chapter" not in by_source and "Then" not in by_source
+
+    names = [f"Name{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(35)]
+    many_paras = [", ".join(names) + "." for _ in range(4)]
+    many_digests = [
+        {"unit_id": f"u{i}", "status": "model",
+         "key_entities": names, "key_terms": []}
+        for i in range(4)
+    ]
+    capped = terminology.build_document_term_candidates(many_paras, many_digests)
+    assert len(capped) == terminology.DOCUMENT_CANDIDATE_LIMIT == 30
+    assert [len(item["occurrences"]) for item in capped] == sorted(
+        (len(item["occurrences"]) for item in capped), reverse=True)
+
+
+def test_extract_auto_terms_v2_merges_candidates_without_inventing_targets():
+    paragraphs = [
+        "Tidelines at dawn.",
+        "Mara Kestrel crossed the Strip before dawn.",
+        "At noon Mara Kestrel met Kestrel near Undershaft.",
+        "Mara Kestrel returned to the Strip at dusk.",
+        "Undershaft swallowed the bad patch.",
+    ]
+    digests = [
+        {"unit_id": f"u{i}", "status": "model",
+         "key_entities": ["Mara Kestrel", "the Strip", "Undershaft"],
+         "key_terms": ["bad patch"]}
+        for i in range(4)
+    ]
+
+    def llm(_provider, _key, _model, _system, _user, **_kwargs):
+        return json.dumps([
+            {"Source": "Tidelines", "Target": "潮线"},
+            # Human/locked term must win over a conflicting model candidate.
+            {"Source": "Undershaft", "Target": "错误译名"},
+        ], ensure_ascii=False)
+
+    entries, warnings = terminology.extract_auto_terms_v2(
+        paragraphs, "简体中文", "test", "k", "m",
+        section_digests=digests,
+        reserved_sources=["Undershaft"],
+        call_llm=llm,
+    )
+    assert warnings == []
+    by_source = {entry["source"]: entry for entry in entries}
+    assert by_source["Tidelines"]["target"] == "潮线"
+    assert "Undershaft" not in by_source, "human/locked sources must win"
+    for source in ("Mara Kestrel", "the Strip", "bad patch"):
+        entry = by_source[source]
+        assert entry["target"] == ""
+        assert entry["preferred"] == ""
+        assert entry["status"] == "candidate"
+        assert "待核实" in entry["note"]
+        assert entry["evidence"][0]["evidence_type"] == "model_knowledge"
+        assert entry["evidence"][0]["url"] == ""
+        assert len(entry["evidence"][0]["note"]) > 0
+    assert "Kestrel" in by_source["Mara Kestrel"]["source_aliases"]
+    assert by_source["Mara Kestrel"]["occurrences"] == [1, 2, 3]
+
+    # Fallback digests alone must not manufacture deterministic candidates.
+    fallback_digests = [{"unit_id": "u0", "status": "deterministic_fallback",
+                         "key_entities": [], "key_terms": []}]
+    entries_empty, _ = terminology.extract_auto_terms_v2(
+        paragraphs, "简体中文", "test", "k", "m",
+        section_digests=fallback_digests,
+        call_llm=lambda *_a, **_k: "[]",
+    )
+    assert entries_empty == []
+
+
+def test_pipeline_merges_whole_book_candidates_and_terms_xlsx(tmp_path, monkeypatch):
+    import io
+    import sys
+
+    from docx import Document
+    from openpyxl import load_workbook
+
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    from offline_provider import OfflineProvider
+
+    class _DigestProvider(OfflineProvider):
+        def _profile(self):
+            self.calls["profile"] += 1
+            return json.dumps({
+                "domain": "文学", "genre": "小说", "confidence": 0.9,
+                "sections": [
+                    {"section_id": "s1", "start_segment": 0, "end_segment": 0,
+                     "topic": "Tidelines", "domain": "文学"},
+                    {"section_id": "s2", "start_segment": 1, "end_segment": 1,
+                     "topic": "Strip", "domain": "文学"},
+                    {"section_id": "s3", "start_segment": 2, "end_segment": 2,
+                     "topic": "Undershaft", "domain": "文学"},
+                    {"section_id": "s4", "start_segment": 3, "end_segment": 3,
+                     "topic": "Bad Patch", "domain": "文学"},
+                ],
+            }, ensure_ascii=False)
+
+        def _digest(self, user_prompt):
+            self.calls["digest"] += 1
+            return json.dumps({
+                "summary": "章节摘要",
+                "key_entities": ["Mara Kestrel", "Undershaft"],
+                "key_terms": ["bad patch", "the Strip"],
+                "open_threads": [], "translation_notes": [],
+            }, ensure_ascii=False)
+
+        def _terms(self, user_prompt):
+            self.calls["terms"] += 1
+            return json.dumps([
+                {"Source": "Tidelines", "Target": "潮线"}], ensure_ascii=False)
+
+    texts = [
+        "Tidelines at dawn. Mara Kestrel crossed the Strip before dawn.",
+        "Mara Kestrel met Kestrel in Undershaft. The Strip was flooded.",
+        "Kestrel guided the crew into Undershaft. Mara Kestrel watched.",
+        "Beyond Undershaft lay a bad patch. Mara Kestrel returned to the Strip.",
+    ]
+    buffer = io.BytesIO()
+    document = Document()
+    for text in texts:
+        document.add_paragraph(text)
+    document.save(buffer)
+
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(core, "call_llm", _DigestProvider())
+    state = core.run_job_pipeline(
+        "termbible795", "book.docx", buffer.getvalue(),
+        provider="DeepSeek", api_key="k", model="m",
+        target_lang="简体中文", auto_term=True, enable_report=False,
+        enable_review=False, use_tm=False, mode="quick",
+        enable_understanding=True, translation_theory="",
+        user_glossary=[{
+            "source": "Undershaft", "target": "下井区",
+            "preferred": "下井区", "status": "locked",
+            "behavior": "translate",
+        }],
+    )
+    assert state["p2_done"] is True
+    by_source = {entry["source"]: entry for entry in state["auto_term_entries"]}
+    assert by_source["Tidelines"]["target"] == "潮线"
+    assert by_source["Mara Kestrel"]["target"] == ""
+    assert "待核实" in by_source["Mara Kestrel"]["note"]
+    assert "Undershaft" not in by_source
+    assert state["auto_terms"] == {"Tidelines": "潮线"}
+    glossary = {entry["source"]: entry for entry in state["glossary"]}
+    assert glossary["Undershaft"]["status"] == "locked"
+    assert glossary["Undershaft"]["target"] == "下井区"
+    assert glossary["Mara Kestrel"]["target"] == ""
+    for source in ("Mara Kestrel", "the Strip", "bad patch"):
+        assert source in glossary
+
+    workbook = load_workbook(io.BytesIO(core.glossary_to_excel(
+        state["glossary"], state["auto_terms"]).getvalue()))
+    rows = list(workbook.active.iter_rows(values_only=True))
+    header = rows[0]
+    source_col, target_col, note_col = (
+        header.index("Source"), header.index("Target"), header.index("Note"))
+    exported = {row[source_col]: row for row in rows[1:]}
+    assert "Mara Kestrel" in exported
+    assert not exported["Mara Kestrel"][target_col]
+    assert "待核实" in (exported["Mara Kestrel"][note_col] or "")
+    assert exported["Undershaft"][target_col] == "下井区"

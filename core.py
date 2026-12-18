@@ -13655,6 +13655,10 @@ def _extend_streaming_knowledge(job_id, state, start, end, *, auxiliary_config,
             window, target_lang, auxiliary_config["provider"],
             auxiliary_config["api_key"], auxiliary_config["model"],
             document_profile=state.get("document_profile"),
+            section_digests=state.get("section_digests") or [],
+            reserved_sources=[
+                str(item.get("source") or "") for item in glossary
+                if isinstance(item, dict) and str(item.get("source") or "").strip()],
             call_llm=auxiliary_call,
             cancel_check=lambda: _runtime_cancel_requested(job_id))
         known = {str(e.get("source") or "").casefold() for e in glossary}
@@ -13671,7 +13675,8 @@ def _extend_streaming_knowledge(job_id, state, start, end, *, auxiliary_config,
         state["glossary"] = glossary
         state["auto_term_entries"] = list(state.get("auto_term_entries") or []) + fresh
         state["auto_terms"] = {**(state.get("auto_terms") or {}),
-                               **{e["source"]: e["target"] for e in fresh}}
+                               **{e["source"]: e["target"] for e in fresh
+                                  if str(e.get("target") or "").strip()}}
         for warning in extract_warnings:
             if warning not in warnings:
                 warnings.append(warning)
@@ -14594,10 +14599,18 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
                 state["paras"], target_lang, auxiliary_config["provider"],
                 auxiliary_config["api_key"], auxiliary_config["model"],
                 document_profile=state.get("document_profile"),
+                section_digests=state.get("section_digests") or [],
+                reserved_sources=[
+                    str(item.get("source") or "") for item in
+                    [*(user_glossary or []), *(state.get("glossary") or [])]
+                    if isinstance(item, dict)
+                    and str(item.get("source") or "").strip()],
                 call_llm=auxiliary_call,
                 cancel_check=lambda: _runtime_cancel_requested(job_id))
         state["auto_term_entries"] = entries
-        state["auto_terms"] = {e["source"]: e["target"] for e in entries}
+        state["auto_terms"] = {
+            e["source"]: e["target"] for e in entries
+            if str(e.get("target") or "").strip()}
         if entries:
             if on_caption:
                 on_caption(f"成功提取 {len(entries)} 个候选术语（全部出现位置已记录）")
