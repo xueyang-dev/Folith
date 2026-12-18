@@ -14,7 +14,7 @@ never contain an API key or a credential-bearing URL.
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional
 
 from . import model_roles, privacy_mode
 from .model_connections import connection_may_forward, environment_key
@@ -76,7 +76,6 @@ def _resolved_url(provider: str, raw: str) -> str:
 
 def _target_from_profile(profile: Mapping[str, Any], role: str, *,
                          source: str, model_override: str = "",
-                         fallback_profile: Optional[Mapping[str, Any]] = None,
                          top_profile: Optional[Mapping[str, Any]] = None) -> dict:
     provider = _text(profile.get("provider"))
     model = _text(model_override) or _text(profile.get("model"))
@@ -396,7 +395,8 @@ def build_role_report(targets: Mapping[str, Mapping[str, Any]], *,
             reason = privacy_mode.privacy_mode_blocks(
                 ROLE_PURPOSES[role], provider=provider,
                 base_url=target.get("base_url") or "",
-                may_forward=bool(target.get("may_forward")))
+                may_forward=bool(target.get("may_forward")),
+                use_configured_marker=False)
         roles[role] = {
             "role": role,
             "label": ROLE_LABELS[role],

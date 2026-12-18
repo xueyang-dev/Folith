@@ -816,7 +816,7 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
-    from folith import privacy_mode, role_resolution  # noqa: PLC0415
+    from folith import role_resolution  # noqa: PLC0415
     targets = _resolve_role_targets(
         connection=connection, reviewer_connection=reviewer_connection,
         auxiliary_connection=auxiliary_connection,

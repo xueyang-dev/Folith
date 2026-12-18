@@ -567,9 +567,10 @@ def continue_job(
         return _continue_engine(job_id, "", None) if supervised \
             else bool(core.continue_job(job_id))
     state = core.load_job_state(job_id) or core.new_job_state("当前任务")
+    sources = as_settings_sources(values)
     try:
         contract = JobConfig.from_settings(
-            resolve_effective_settings(as_settings_sources(values).with_state(state)))
+            resolve_effective_settings(sources.with_state(state)))
     except Exception:  # noqa: BLE001 - a bad new selection must not block Continue
         return _continue_engine(job_id, "", None) if supervised \
             else bool(core.continue_job(job_id))
@@ -579,6 +580,10 @@ def continue_job(
         return _continue_engine(job_id, "", None) if supervised \
             else bool(core.continue_job(job_id))
     kwargs = contract.to_pipeline_kwargs()
+    from folith.role_resolution import auxiliary_kwargs_from_explicit
+    aux_kwargs = auxiliary_kwargs_from_explicit(sources.explicit)
+    if aux_kwargs:
+        kwargs.update(aux_kwargs)
     if supervised:
         # Out-of-process: the payload must reach the process that owns the
         # worker, so it goes over the child's stdin.  Writing it into this

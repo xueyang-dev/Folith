@@ -341,18 +341,21 @@ def privacy_mode_blocks(
     provider: str = "",
     base_url: str = "",
     may_forward: bool = False,
+    use_configured_marker: bool = True,
 ) -> str:
     """Return a 1-line block reason if Privacy Mode blocks *purpose*, else ``""``.
 
     Shared query interface (including #525 AI explain): callers can check
-    ``if reason := privacy_mode_blocks("ai_explain"): ...``.
+    ``if reason := privacy_mode_blocks("ai_explain"): ...``.  Callers that
+    already resolved an explicit role target pass ``use_configured_marker=False``
+    so a saved role marker cannot override the target's own marker.
     """
     if not is_enabled():
         return ""
     key = str(purpose or "network").strip().lower()
     target = str(url or "").strip() or _resolve_provider_url(provider, base_url)
     marked = bool(may_forward)
-    if not marked:
+    if not marked and use_configured_marker:
         marked = _configured_may_forward_for_purpose(key)
     if key in ALWAYS_EXTERNAL_PURPOSES:
         if target and is_loopback_url(target) and not marked:

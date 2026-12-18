@@ -2,16 +2,25 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
 import core
-from folith import privacy_mode, role_resolution
+from folith import llm_transport, privacy_mode, role_resolution
 from folith.application import cli_ops, cli_run
+from folith.application import commands as app_commands
 from folith.model_connections import effective_config
 from folith.qt import adapter
 from folith.qt.engine_config import EngineConfig
+from scripts.d0_fake_llm_server import build_content
+from scripts.local_http_server import LocalThreadingHTTPServer as ThreadingHTTPServer
 
 
 LOCAL_MAIN = "http://127.0.0.1:1111/v1"
@@ -431,3 +440,381 @@ def test_desktop_start_job_uses_shared_role_privacy_for_remote_aux(
     finally:
         privacy_mode.set_enabled(False)
         privacy_mode._CACHE["key"] = None
+
+
+def _start_mock_service(calls: list[dict]) -> tuple[ThreadingHTTPServer, str]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            content, kind = build_content(body)
+            messages = body.get("messages") or []
+            calls.append({
+                "model": body.get("model"),
+                "kind": kind,
+                "system": "\n".join(str(m.get("content") or "") for m in messages
+                                    if m.get("role") == "system"),
+                "auth": self.headers.get("Authorization"),
+            })
+            encoded = json.dumps({
+                "id": "role-mock",
+                "object": "chat.completion",
+                "model": body.get("model") or "role-mock",
+                "choices": [{
+                    "index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content},
+                }],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_GET(self):
+            encoded = b'{"object":"list","data":[]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.request_queue_size = 128
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}/v1"
+
+
+@pytest.fixture
+def mock_role_services():
+    calls = {"main": [], "aux": []}
+    main_server, main_url = _start_mock_service(calls["main"])
+    aux_server, aux_url = _start_mock_service(calls["aux"])
+    try:
+        yield {"calls": calls, "main_url": main_url, "aux_url": aux_url}
+    finally:
+        for server in (main_server, aux_server):
+            server.shutdown()
+            server.server_close()
+        llm_transport.close_all_clients()
+        privacy_mode.set_enabled(False)
+        privacy_mode._CACHE["key"] = None
+
+
+def _service_profile(main_url: str, aux_url: str) -> dict:
+    return {
+        "provider": "Local Gateway", "model": "main-base", "api_key": "",
+        "base_url": main_url,
+        "connections": [
+            {"id": "main", "name": "main", "provider": "Local Gateway",
+             "model": "main-base", "api_key": "", "base_url": main_url},
+            {"id": "aux", "name": "aux", "provider": "Local Gateway",
+             "model": "aux-base", "api_key": "", "base_url": aux_url},
+            {"id": "rev", "name": "rev", "provider": "Local Gateway",
+             "model": "rev-base", "api_key": "", "base_url": aux_url},
+            {"id": "vis", "name": "vis", "provider": "Local Gateway",
+             "model": "vis-base", "api_key": "", "base_url": aux_url},
+        ],
+        "connection_roles": {
+            "translation": "main", "auxiliary": "aux",
+            "reviewer": "rev", "vision": "vis",
+        },
+        "connection_models": {
+            "translation": "main-override", "auxiliary": "aux-override",
+            "reviewer": "rev-override", "vision": "vis-override",
+        },
+    }
+
+
+def _role_config(profile: dict, *, enable_review: bool) -> EngineConfig:
+    config = effective_config(
+        EngineConfig(enable_review=enable_review, target_lang="简体中文",
+                     auto_term=True, enable_understanding=True,
+                     enable_source_cleanup=False),
+        profile["connections"], profile["connection_roles"])
+    config.connection_models = dict(profile["connection_models"])
+    return effective_config(
+        config, profile["connections"], profile["connection_roles"])
+
+
+def _wait_for_job_done(job_id: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = core.load_job_state(job_id) or {}
+        if state.get("p2_done") and not core.is_job_worker_alive(job_id):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish")
+
+
+def _book(tmp_path: Path) -> Path:
+    book = tmp_path / "book.txt"
+    book.write_text(
+        "Ecological succession shapes the first paragraph.\n\n"
+        "The second paragraph cites the protocol [12] and keeps it readable.\n\n"
+        "The third paragraph discusses monitoring and repeats the term.\n",
+        encoding="utf-8")
+    return book
+
+
+def _run_cli(args: list[str], *, data_dir: Path) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    root = Path(__file__).resolve().parents[1]
+    env["PYTHONPATH"] = str(root) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["FOLITH_SKIP_ONBOARDING"] = "1"
+    env["FOLITH_DESKTOP_DATA_DIR"] = str(data_dir)
+    env["FOLITH_OUTPUT_DIR"] = str(data_dir)
+    return subprocess.run(
+        [sys.executable, "-m", "folith.cli", *args], cwd=str(root), env=env,
+        capture_output=True, text=True, encoding="utf-8", check=False)
+
+
+def test_actual_calls_honor_role_model_overrides_for_standard_and_precise(
+        tmp_path, monkeypatch, mock_role_services):
+    book = _book(tmp_path)
+    profile = _service_profile(
+        mock_role_services["main_url"], mock_role_services["aux_url"])
+    calls = mock_role_services["calls"]
+    for preset in ("standard", "precise"):
+        for bucket in calls.values():
+            bucket.clear()
+        data_dir = tmp_path / f"cli-{preset}"
+        _write_profile(data_dir, profile)
+        monkeypatch.setattr(core, "OUTPUT_DIR", data_dir)
+        privacy_mode.set_enabled(False)
+        privacy_mode._CACHE["key"] = None
+
+        # Dry-run discloses the exact resolved roles without touching the endpoints.
+        plan = cli_run.run_job(
+            str(book), data_dir, target_lang="简体中文", preset=preset,
+            dry_run=True)["plan"]
+        assert plan["roles"]["translation"]["model"] == "main-override"
+        assert plan["roles"]["auxiliary"]["model"] == "aux-override"
+        assert plan["roles"]["reviewer"]["model"] == "rev-override"
+        assert plan["roles"]["auxiliary"]["base_url"] == mock_role_services["aux_url"]
+        assert calls["main"] == [] and calls["aux"] == []
+
+        if preset == "precise":
+            monkeypatch.setattr(
+                core._review_gate, "should_run_independent_review",
+                lambda _signals: (True, "forced_test"))
+        result = cli_run.run_job(
+            str(book), data_dir, target_lang="简体中文", preset=preset,
+            dry_run=False)
+        assert result["status"] == "completed"
+        assert calls["main"], preset
+        assert {call["model"] for call in calls["main"]} == {"main-override"}
+        assert {call["model"] for call in calls["aux"]} >= {"aux-override"}
+        review_calls = [call for call in calls["aux"]
+                        if "独立的翻译审校专家" in call["system"]]
+        if preset == "precise":
+            assert review_calls and {call["model"] for call in review_calls} == {
+                "rev-override"}
+            assert any(call["model"] == "rev-override" for call in calls["aux"])
+        else:
+            assert not review_calls
+            assert all(call["model"] != "rev-override" for call in calls["aux"])
+
+        state = core.load_job_state(result["job_id"])
+        assert state["pipeline_config"]["translator"]["model"] == "main-override"
+        assert state["pipeline_config"]["reviewer"]["model"] == "rev-override"
+        assert state["reviewer_config"]["model"] == "rev-override"
+        assert state["auxiliary_config"]["model"] == "aux-override"
+        assert state["auxiliary_config"]["base_url"] == mock_role_services["aux_url"]
+
+
+def test_gui_start_uses_same_role_models_on_actual_calls_and_saved_state(
+        tmp_path, monkeypatch, mock_role_services):
+    book = _book(tmp_path)
+    profile = _service_profile(
+        mock_role_services["main_url"], mock_role_services["aux_url"])
+    calls = mock_role_services["calls"]
+    for preset, enable_review in (("standard", False), ("precise", True)):
+        for bucket in calls.values():
+            bucket.clear()
+        data_dir = tmp_path / f"gui-{preset}"
+        _write_profile(data_dir, profile)
+        monkeypatch.setattr(core, "OUTPUT_DIR", data_dir)
+        privacy_mode.set_enabled(False)
+        privacy_mode._CACHE["key"] = None
+        config = _role_config(profile, enable_review=enable_review)
+        imported = adapter.import_documents([str(book)], config)
+        job_id = imported[0].job_id
+        if enable_review:
+            monkeypatch.setattr(
+                core._review_gate, "should_run_independent_review",
+                lambda _signals: (True, "forced_test"))
+        assert adapter.start_job(job_id, book.name, book.read_bytes(), config)
+        _wait_for_job_done(job_id)
+        assert calls["main"] and {
+            call["model"] for call in calls["main"]} == {"main-override"}
+        review_calls = [call for call in calls["aux"]
+                        if "独立的翻译审校专家" in call["system"]]
+        if enable_review:
+            assert review_calls and {
+                call["model"] for call in review_calls} == {"rev-override"}
+        else:
+            assert not review_calls
+        state = core.load_job_state(job_id)
+        assert state["pipeline_config"]["translator"]["model"] == "main-override"
+        assert state["pipeline_config"]["reviewer"]["model"] == "rev-override"
+        assert state["auxiliary_config"]["model"] == "aux-override"
+        assert state["auxiliary_config"]["base_url"] == mock_role_services["aux_url"]
+
+
+def test_role_connection_overrides_do_not_inherit_saved_forwarding_marker(
+        tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    profile = _profile()
+    profile["connections"].extend([
+        {"id": "marked", "name": "marked", "provider": "Local Gateway",
+         "model": "marked-base", "api_key": "", "base_url": LOCAL_MAIN,
+         "may_forward": True},
+        {"id": "plain", "name": "plain", "provider": "Local Gateway",
+         "model": "plain-base", "api_key": "", "base_url": LOCAL_AUX},
+    ])
+    profile["connection_roles"] = {
+        "translation": "marked", "auxiliary": "marked",
+        "reviewer": "marked", "vision": "marked",
+    }
+    _write_profile(data_dir, profile)
+    _enable_privacy(data_dir, True)
+    book = tmp_path / "book.txt"
+    book.write_text("Hello world.\n", encoding="utf-8")
+    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir)
+    try:
+        overridden = cli_run.run_job(
+            str(book), data_dir, target_lang="简体中文", preset="precise",
+            connection="plain", reviewer_connection="plain",
+            auxiliary_connection="plain", vision_connection="plain",
+            dry_run=True)["plan"]
+        assert overridden["blocked_roles"] == []
+        assert overridden["roles"]["translation"]["privacy_blocked"] is False
+        assert overridden["roles"]["reviewer"]["privacy_blocked"] is False
+        assert overridden["roles"]["auxiliary"]["privacy_blocked"] is False
+
+        saved = cli_run.run_job(
+            str(book), data_dir, target_lang="简体中文", preset="precise",
+            dry_run=True)["plan"]
+        assert set(saved["blocked_roles"]) >= {
+            "translation", "reviewer", "auxiliary"}
+        assert saved["egress"] == "local_declared_forwarding"
+    finally:
+        privacy_mode.set_enabled(False)
+        privacy_mode._CACHE["key"] = None
+
+
+def test_desktop_continue_rechecks_role_privacy_before_worker(tmp_path, monkeypatch):
+    profile = _profile(remote_aux=True)
+    config = _role_config(profile, enable_review=False)
+    state = core.new_job_state("book.txt")
+    state.update(p1_done=True, p2_done=False, paras=["Hello"], pairs=[])
+    core.save_job_state("desktop-continue-check", state)
+    _enable_privacy(tmp_path, True)
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    started = []
+    monkeypatch.setattr(adapter._commands, "continue_job",
+                        lambda *a, **k: started.append(a) or True)
+    try:
+        with pytest.raises(adapter.AdapterError) as blocked:
+            adapter.continue_job("desktop-continue-check", config)
+        assert "辅助" in str(blocked.value)
+        assert started == []
+    finally:
+        privacy_mode.set_enabled(False)
+        privacy_mode._CACHE["key"] = None
+
+
+def test_application_continue_forwards_role_auxiliary_kwargs(monkeypatch):
+    state = core.new_job_state("book.txt")
+    monkeypatch.setattr(core, "load_job_state", lambda job: dict(state))
+    monkeypatch.setattr(core, "save_job_state", lambda *a, **k: None)
+    captured = {}
+
+    def fake_continue(job_id, *, restart_kwargs=None, base_url=None, filename=None):
+        captured.update(job_id=job_id, kwargs=restart_kwargs)
+        return True
+
+    monkeypatch.setattr(core, "continue_job", fake_continue)
+    ok = app_commands.continue_job("job", {
+        "provider": "Local Gateway", "model": "main", "api_key": "",
+        "translator_base_url": LOCAL_MAIN,
+        "auxiliary_provider": "Local Gateway", "auxiliary_model": "aux-override",
+        "auxiliary_api_key": "", "auxiliary_base_url": LOCAL_AUX,
+    })
+    assert ok is True
+    assert captured["kwargs"]["auxiliary_model"] == "aux-override"
+    assert captured["kwargs"]["auxiliary_base_url"] == LOCAL_AUX
+
+
+def test_cli_dry_run_doctor_and_errors_never_leak_keys_or_url_credentials(
+        tmp_path):
+    data_dir = tmp_path / "data"
+    key = SECRET + "-key"
+    url_user = "relayuser1051"
+    url_password = "URLPASSWORD1051"
+    url_query = "URLQUERY1051"
+    profile = _profile(remote_aux=True)
+    profile["connections"][1].update({
+        "api_key": key,
+        "base_url": (f"https://{url_user}:{url_password}@aux.example.invalid/v1"
+                     f"?api_key={url_query}"),
+    })
+    _write_profile(data_dir, profile)
+    book = tmp_path / "book.txt"
+    book.write_text(
+        "Private source sentence 1051.\n", encoding="utf-8")
+    tokens = (key, url_user, url_password, url_query)
+
+    dry_json = _run_cli([
+        "run", str(book), "--target", "简体中文", "--dry-run", "--json",
+        "--events", "jsonl", "--data-dir", str(data_dir),
+    ], data_dir=data_dir)
+    assert dry_json.returncode == 0, (dry_json.stdout, dry_json.stderr)
+    payload = json.loads(dry_json.stdout)
+    aux_role = payload["plan"]["roles"]["auxiliary"]
+    assert aux_role["base_url"] == "https://aux.example.invalid/v1"
+    assert aux_role["source"] == "saved:connection_roles.auxiliary"
+    for token in tokens:
+        assert token not in dry_json.stdout + dry_json.stderr
+
+    dry_text = _run_cli([
+        "run", str(book), "--target", "简体中文", "--dry-run",
+        "--data-dir", str(data_dir),
+    ], data_dir=data_dir)
+    assert dry_text.returncode == 0, (dry_text.stdout, dry_text.stderr)
+    assert "角色 辅助" in dry_text.stdout
+    for token in tokens:
+        assert token not in dry_text.stdout + dry_text.stderr
+
+    for args in (
+        ["doctor", "--json", "--data-dir", str(data_dir)],
+        ["doctor", "--data-dir", str(data_dir)],
+    ):
+        doctor = _run_cli(args, data_dir=data_dir)
+        assert doctor.returncode in (0, 1), (doctor.stdout, doctor.stderr)
+        assert "辅助" in doctor.stdout
+        for token in tokens:
+            assert token not in doctor.stdout + doctor.stderr
+
+    _enable_privacy(data_dir, True)
+    before = sorted(path.name for path in data_dir.iterdir())
+    blocked = _run_cli([
+        "run", str(book), "--target", "简体中文", "--json",
+        "--events", "jsonl", "--data-dir", str(data_dir),
+    ], data_dir=data_dir)
+    assert blocked.returncode == 3, (blocked.stdout, blocked.stderr)
+    error = json.loads(blocked.stdout)["error"]
+    assert error["code"] == "privacy_blocked" and "辅助" in error["message"]
+    for token in tokens:
+        assert token not in blocked.stdout + blocked.stderr
+    assert sorted(path.name for path in data_dir.iterdir()) == before
