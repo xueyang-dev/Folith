@@ -78,7 +78,15 @@ def build_parser() -> argparse.ArgumentParser:
                                help="预设风格：academic / technical / professional / "
                                     "literary / legal / publicity / general；省略用默认风格")
             child.add_argument("--project", default=None, help="项目 ID")
-            child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--connection", default=None,
+                               help="覆盖翻译角色的已保存连接（名称或 ID）；其他角色用各自的参数/桌面角色设置")
+            child.add_argument("--reviewer-connection", dest="reviewer_connection", default=None,
+                               help="覆盖审校角色的已保存连接（名称或 ID）")
+            child.add_argument("--auxiliary-connection", dest="auxiliary_connection", default=None,
+                               help="覆盖辅助角色的已保存连接（名称或 ID）")
+            child.add_argument("--vision-connection", "--ocr-connection",
+                               dest="vision_connection", default=None,
+                               help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
@@ -102,7 +110,15 @@ def build_parser() -> argparse.ArgumentParser:
                                help="项目 ID（show 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
-            child.add_argument("--connection", default=None, help="已保存连接的名称或 ID")
+            child.add_argument("--connection", default=None,
+                               help="覆盖翻译角色的已保存连接（名称或 ID）；其他角色用各自的参数/桌面角色设置")
+            child.add_argument("--reviewer-connection", dest="reviewer_connection", default=None,
+                               help="覆盖审校角色的已保存连接（名称或 ID）")
+            child.add_argument("--auxiliary-connection", dest="auxiliary_connection", default=None,
+                               help="覆盖辅助角色的已保存连接（名称或 ID）")
+            child.add_argument("--vision-connection", "--ocr-connection",
+                               dest="vision_connection", default=None,
+                               help="覆盖视觉/OCR 角色的已保存连接（名称或 ID）")
         elif name == "export":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             source_group = child.add_mutually_exclusive_group(required=True)
@@ -816,6 +832,21 @@ def _render_run(result: Dict[str, Any]) -> str:
             f"{'是' if plan.get('privacy_mode') else '否'}，被隐私模式阻止："
             f"{'是' if plan.get('privacy_blocked') else '否'}",
         ])
+        for role in ("translation", "reviewer", "auxiliary", "vision"):
+            info = (plan.get("roles") or {}).get(role) or {}
+            if not isinstance(info, dict) or not info:
+                continue
+            lines.append(
+                f"角色 {info.get('label') or role}："
+                f"{'启用' if info.get('enabled') else '未启用'}"
+                f"{'（受阻）' if info.get('privacy_blocked') else ''} · "
+                f"{info.get('provider') or '-'} · {info.get('model') or '-'} · "
+                f"目标 {info.get('base_url') or '-'} · 来源 {info.get('source') or '-'} · "
+                f"外发 {info.get('egress') or '-'} · 条件 {info.get('condition') or '-'}")
+        if plan.get("blocked_roles"):
+            lines.append("受阻角色：" + "、".join(
+                str((plan.get("roles") or {}).get(role, {}).get("label") or role)
+                for role in plan.get("blocked_roles") or []))
         segment_count = plan.get("segment_count")
         calls = plan.get("estimated_calls")
         tokens = plan.get("estimated_tokens")
@@ -914,6 +945,21 @@ def _render_doctor(result: Dict[str, Any]) -> str:
         f"OCR 本地可用：{', '.join(ocr.get('local_available') or []) or '无'}"
         f"；线上可用：{'是' if ocr.get('remote_available') else '否'}",
     ]
+    for role in ("translation", "reviewer", "auxiliary", "vision"):
+        info = (privacy.get("roles") or {}).get(role) or {}
+        if not isinstance(info, dict) or not info:
+            continue
+        lines.append(
+            f"角色 {info.get('label') or role}："
+            f"{'启用' if info.get('enabled') else '未启用'}"
+            f"{'（受阻）' if info.get('privacy_blocked') else ''} · "
+            f"{info.get('provider') or '-'} · {info.get('model') or '-'} · "
+            f"目标 {info.get('base_url') or '-'} · 来源 {info.get('source') or '-'} · "
+            f"外发 {info.get('egress') or '-'}")
+    if privacy.get("blocked_roles"):
+        lines.append("受阻角色：" + "、".join(
+            str((privacy.get("roles") or {}).get(role, {}).get("label") or role)
+            for role in privacy.get("blocked_roles") or []))
     for item in ocr.get("backends") or []:
         lines.append(f"  {item.get('backend')}：{'可用' if item.get('available') else '不可用'}"
                      + (f"（{item.get('reason')}）" if item.get("reason") else ""))
@@ -1237,6 +1283,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                               style=getattr(ns, "style", None),
                               project_id=getattr(ns, "project", None),
                               connection=getattr(ns, "connection", None),
+                              reviewer_connection=getattr(ns, "reviewer_connection", None),
+                              auxiliary_connection=getattr(ns, "auxiliary_connection", None),
+                              vision_connection=getattr(ns, "vision_connection", None),
                               dry_run=bool(getattr(ns, "dry_run", False)),
                               pages=getattr(ns, "pages", None),
                               on_started=_on_started, **_progress_kw),
@@ -1248,6 +1297,9 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **resume_job(ns.job, data_dir,
                                  connection=getattr(ns, "connection", None),
+                                 reviewer_connection=getattr(ns, "reviewer_connection", None),
+                                 auxiliary_connection=getattr(ns, "auxiliary_connection", None),
+                                 vision_connection=getattr(ns, "vision_connection", None),
                                  on_started=_on_started, **_progress_kw),
                 }
             elif command == "export":

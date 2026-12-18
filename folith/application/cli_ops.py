@@ -132,10 +132,29 @@ def _doctor_connections(resolved: Path) -> tuple[Dict[str, Any], Any]:
     return check, contract
 
 
-def _doctor_privacy(contract: Any, raw_profile: Mapping[str, Any]) -> Dict[str, Any]:
+def _doctor_privacy(contract: Any, raw_profile: Mapping[str, Any],
+                    role_report: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     from folith import privacy_mode  # noqa: PLC0415
     from folith.model_connections import connection_may_forward  # noqa: PLC0415
 
+    if role_report is not None:
+        blocked = bool(role_report.get("privacy_blocked"))
+        enabled = bool(privacy_mode.is_enabled())
+        return {
+            "ok": not blocked, "enabled": enabled,
+            "online_required": bool(role_report.get("online")),
+            "blocked": blocked,
+            "reason": str(role_report.get("privacy_reason") or ""),
+            "endpoint_local": bool(role_report.get("endpoint_local")),
+            "may_forward": bool(role_report.get("may_forward")),
+            "forwards_to_cloud": bool(role_report.get("forwards_to_cloud")),
+            "egress": str(role_report.get("egress") or "unknown"),
+            "egress_note": str(role_report.get("egress_note") or ""),
+            "roles": dict(role_report.get("roles") or {}),
+            "enabled_roles": list(role_report.get("enabled_roles") or []),
+            "blocked_roles": list(role_report.get("blocked_roles") or []),
+            "online_roles": list(role_report.get("online_roles") or []),
+        }
     if contract is not None:
         try:
             selected = _resolve_connection(None)
@@ -220,9 +239,32 @@ def doctor_report(data_dir: Path) -> Dict[str, Any]:
         "path": str(resolved), "readable": bool(readable), "writable": bool(writable),
     }
     connection_check, contract = _doctor_connections(resolved)
+    role_report = None
+    try:
+        from folith import role_resolution  # noqa: PLC0415
+
+        saved_profile = _core().load_provider_config() or raw_profile
+        ocr_profile = _core().load_ocr_online_config() or {}
+        targets = role_resolution.resolve_targets(
+            saved_profile, ocr_profile=ocr_profile)
+        role_report = role_resolution.build_role_report(
+            targets,
+            features={
+                "enable_review": False,
+                "auto_term": True,
+                "enable_understanding": True,
+                "knowledge_feedback": True,
+                "strict_terminology_governance": False,
+                "ocr_backend": "online",
+                "ocr_mode": "auto",
+            },
+        )
+    except Exception:  # noqa: BLE001 - diagnostics still report the basic check
+        role_report = None
     checks = {
         "data_dir": data_check, "connections": connection_check,
-        "privacy": _doctor_privacy(contract, raw_profile), "ocr": _doctor_ocr(),
+        "privacy": _doctor_privacy(contract, raw_profile, role_report),
+        "ocr": _doctor_ocr(),
     }
     checks = _scrub(checks, secrets)
     return {"ok": all(bool(item.get("ok")) for item in checks.values()), "checks": checks}

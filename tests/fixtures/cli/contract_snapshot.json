@@ -121,15 +121,118 @@
       },
       "privacy": {
         "blocked": false,
+        "blocked_roles": [],
         "egress": "external",
-        "egress_note": "外部地址：请求会发往本机之外的服务。",
+        "egress_note": "按角色披露外发目标：翻译（external）、辅助（external）。本机端点无法确认是否转发到外部，已标记转发的本机网关也不得解读为「不会外发」。",
         "enabled": false,
+        "enabled_roles": [
+          "translation",
+          "auxiliary"
+        ],
         "endpoint_local": false,
         "forwards_to_cloud": false,
         "may_forward": false,
         "ok": true,
         "online_required": true,
-        "reason": ""
+        "online_roles": [
+          "translation",
+          "auxiliary"
+        ],
+        "reason": "",
+        "roles": {
+          "auxiliary": {
+            "base_url": "https://relay.invalid/v1",
+            "condition": "auto_term、enable_understanding、knowledge_feedback 或严格术语治理任一启用时",
+            "configured": false,
+            "connection": "OpenAI · gpt-5",
+            "credential_configured": true,
+            "egress": "external",
+            "egress_note": "外部地址：请求会发往本机之外的服务。",
+            "enabled": true,
+            "endpoint_local": false,
+            "forwards_to_cloud": false,
+            "label": "辅助",
+            "may_forward": false,
+            "model": "gpt-5",
+            "network_required": true,
+            "online": true,
+            "privacy_blocked": false,
+            "privacy_reason": "",
+            "provider": "OpenAI",
+            "required": true,
+            "role": "auxiliary",
+            "source": "same_as_translation"
+          },
+          "reviewer": {
+            "base_url": "https://relay.invalid/v1",
+            "condition": "任务启用独立审校时（--preset precise / enable_review=true / 任务已要求审校）",
+            "configured": true,
+            "connection": "OpenAI · gpt-5-mini",
+            "credential_configured": true,
+            "egress": "external",
+            "egress_note": "外部地址：请求会发往本机之外的服务。",
+            "enabled": false,
+            "endpoint_local": false,
+            "forwards_to_cloud": false,
+            "label": "审校",
+            "may_forward": false,
+            "model": "gpt-5-mini",
+            "network_required": false,
+            "online": true,
+            "privacy_blocked": false,
+            "privacy_reason": "",
+            "provider": "OpenAI",
+            "required": false,
+            "role": "reviewer",
+            "source": "saved:legacy_reviewer"
+          },
+          "translation": {
+            "base_url": "https://relay.invalid/v1",
+            "condition": "总是启用（必需角色）",
+            "configured": true,
+            "connection": "OpenAI · gpt-5",
+            "credential_configured": true,
+            "egress": "external",
+            "egress_note": "外部地址：请求会发往本机之外的服务。",
+            "enabled": true,
+            "endpoint_local": false,
+            "forwards_to_cloud": false,
+            "label": "翻译",
+            "may_forward": false,
+            "model": "gpt-5",
+            "network_required": true,
+            "online": true,
+            "privacy_blocked": false,
+            "privacy_reason": "",
+            "provider": "OpenAI",
+            "required": true,
+            "role": "translation",
+            "source": "saved:legacy_profile"
+          },
+          "vision": {
+            "base_url": "https://relay.invalid/v1",
+            "condition": "仅 PDF 等可能扫描源且 OCR 后端为在线视觉理解时（条件性，未启用不拦截）",
+            "configured": false,
+            "connection": "OpenAI · gpt-5",
+            "credential_configured": true,
+            "egress": "external",
+            "egress_note": "外部地址：请求会发往本机之外的服务。",
+            "enabled": false,
+            "endpoint_local": false,
+            "forwards_to_cloud": false,
+            "label": "视觉/OCR",
+            "may_forward": false,
+            "model": "gpt-5",
+            "network_required": false,
+            "online": true,
+            "privacy_blocked": false,
+            "privacy_reason": "",
+            "provider": "OpenAI",
+            "required": false,
+            "role": "vision",
+            "source": "same_as_translation"
+          }
+        }
       }
     },
     "command": "doctor",
@@ -565,6 +668,7 @@
     "next_action": "gui:9df74025d258ac39/workbench",
     "plan": {
       "base_url": "https://relay.invalid/v1",
+      "blocked_roles": [],
       "conflict_fields": [],
       "connection": "OpenAI · gpt-5",
       "effective_config": {
@@ -582,7 +686,11 @@
         "use_tm": true
       },
       "egress": "external",
-      "egress_note": "外部地址：请求会发往本机之外的服务。",
+      "egress_note": "按角色披露外发目标：翻译（external）、辅助（external）。本机端点无法确认是否转发到外部，已标记转发的本机网关也不得解读为「不会外发」。",
+      "enabled_roles": [
+        "translation",
+        "auxiliary"
+      ],
       "endpoint_local": false,
       "estimated_calls": 5,
       "estimated_tokens": 2424,
@@ -590,11 +698,111 @@
       "may_forward": false,
       "model": "gpt-5",
       "online": true,
+      "online_roles": [
+        "translation",
+        "auxiliary"
+      ],
       "preset": "standard",
       "privacy_blocked": false,
+      "privacy_blocked_roles": [],
       "privacy_mode": false,
+      "privacy_reason": "",
       "project_id": null,
       "provider": "OpenAI",
+      "roles": {
+        "auxiliary": {
+          "base_url": "https://relay.invalid/v1",
+          "condition": "auto_term、enable_understanding、knowledge_feedback 或严格术语治理任一启用时",
+          "configured": false,
+          "connection": "OpenAI · gpt-5",
+          "credential_configured": true,
+          "egress": "external",
+          "egress_note": "外部地址：请求会发往本机之外的服务。",
+          "enabled": true,
+          "endpoint_local": false,
+          "forwards_to_cloud": false,
+          "label": "辅助",
+          "may_forward": false,
+          "model": "gpt-5",
+          "network_required": true,
+          "online": true,
+          "privacy_blocked": false,
+          "privacy_reason": "",
+          "provider": "OpenAI",
+          "required": true,
+          "role": "auxiliary",
+          "source": "same_as_translation"
+        },
+        "reviewer": {
+          "base_url": "https://relay.invalid/v1",
+          "condition": "任务启用独立审校时（--preset precise / enable_review=true / 任务已要求审校）",
+          "configured": true,
+          "connection": "OpenAI · gpt-5-mini",
+          "credential_configured": true,
+          "egress": "external",
+          "egress_note": "外部地址：请求会发往本机之外的服务。",
+          "enabled": false,
+          "endpoint_local": false,
+          "forwards_to_cloud": false,
+          "label": "审校",
+          "may_forward": false,
+          "model": "gpt-5-mini",
+          "network_required": false,
+          "online": true,
+          "privacy_blocked": false,
+          "privacy_reason": "",
+          "provider": "OpenAI",
+          "required": false,
+          "role": "reviewer",
+          "source": "saved:legacy_reviewer"
+        },
+        "translation": {
+          "base_url": "https://relay.invalid/v1",
+          "condition": "总是启用（必需角色）",
+          "configured": true,
+          "connection": "OpenAI · gpt-5",
+          "credential_configured": true,
+          "egress": "external",
+          "egress_note": "外部地址：请求会发往本机之外的服务。",
+          "enabled": true,
+          "endpoint_local": false,
+          "forwards_to_cloud": false,
+          "label": "翻译",
+          "may_forward": false,
+          "model": "gpt-5",
+          "network_required": true,
+          "online": true,
+          "privacy_blocked": false,
+          "privacy_reason": "",
+          "provider": "OpenAI",
+          "required": true,
+          "role": "translation",
+          "source": "saved:legacy_profile"
+        },
+        "vision": {
+          "base_url": "https://relay.invalid/v1",
+          "condition": "仅 PDF 等可能扫描源且 OCR 后端为在线视觉理解时（条件性，未启用不拦截）",
+          "configured": false,
+          "connection": "OpenAI · gpt-5",
+          "credential_configured": true,
+          "egress": "external",
+          "egress_note": "外部地址：请求会发往本机之外的服务。",
+          "enabled": false,
+          "endpoint_local": false,
+          "forwards_to_cloud": false,
+          "label": "视觉/OCR",
+          "may_forward": false,
+          "model": "gpt-5",
+          "network_required": false,
+          "online": true,
+          "privacy_blocked": false,
+          "privacy_reason": "",
+          "provider": "OpenAI",
+          "required": false,
+          "role": "vision",
+          "source": "same_as_translation"
+        }
+      },
       "segment_count": 2,
       "source": "<SOURCE>",
       "source_lang": "English",
@@ -2434,8 +2642,26 @@
             "type": "string"
           },
           {
-            "description": "已保存连接的名称或 ID",
+            "description": "覆盖翻译角色的已保存连接（名称或 ID）；不覆盖其他角色",
             "name": "--connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖审校角色的已保存连接（名称或 ID）",
+            "name": "--reviewer-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖辅助角色的已保存连接（名称或 ID）",
+            "name": "--auxiliary-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）",
+            "name": "--vision-connection",
             "required": false,
             "type": "string"
           },
@@ -2568,6 +2794,13 @@
                 "base_url": {
                   "type": "string"
                 },
+                "blocked_roles": {
+                  "description": "隐私模式下被阻止的必需启用角色（如 auxiliary / reviewer / vision）",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "conflict_fields": {
                   "items": {
                     "type": "string"
@@ -2593,6 +2826,12 @@
                 "egress_note": {
                   "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
                   "type": "string"
+                },
+                "enabled_roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "endpoint_local": {
                   "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
@@ -2629,6 +2868,13 @@
                 },
                 "online": {
                   "type": "boolean"
+                },
+                "online_roles": {
+                  "description": "当前任务实际启用且可能需要联网的角色",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "page_range": {
                   "type": [
@@ -2686,8 +2932,17 @@
                 "privacy_blocked": {
                   "type": "boolean"
                 },
+                "privacy_blocked_roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "privacy_mode": {
                   "type": "boolean"
+                },
+                "privacy_reason": {
+                  "type": "string"
                 },
                 "project_id": {
                   "type": [
@@ -2697,6 +2952,78 @@
                 },
                 "provider": {
                   "type": "string"
+                },
+                "roles": {
+                  "additionalProperties": {
+                    "properties": {
+                      "base_url": {
+                        "type": "string"
+                      },
+                      "condition": {
+                        "type": "string"
+                      },
+                      "configured": {
+                        "type": "boolean"
+                      },
+                      "connection": {
+                        "type": "string"
+                      },
+                      "credential_configured": {
+                        "type": "boolean"
+                      },
+                      "egress": {
+                        "type": "string"
+                      },
+                      "egress_note": {
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "endpoint_local": {
+                        "type": "boolean"
+                      },
+                      "forwards_to_cloud": {
+                        "type": "boolean"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "may_forward": {
+                        "type": "boolean"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "network_required": {
+                        "type": "boolean"
+                      },
+                      "online": {
+                        "type": "boolean"
+                      },
+                      "privacy_blocked": {
+                        "type": "boolean"
+                      },
+                      "privacy_reason": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "description": "按角色披露 translation/reviewer/auxiliary/vision 的启用条件、实际模型、脱敏目标、配置来源与联网/隐私状态（不含密钥或 URL 凭据）",
+                  "type": "object"
                 },
                 "segment_count": {
                   "type": [
@@ -2928,8 +3255,26 @@
             "type": "string"
           },
           {
-            "description": "已保存连接的名称或 ID",
+            "description": "覆盖翻译角色的已保存连接（名称或 ID）；不覆盖其他角色",
             "name": "--connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖审校角色的已保存连接（名称或 ID）；恢复任务同样核对",
+            "name": "--reviewer-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖辅助角色的已保存连接（名称或 ID）；恢复任务同样核对",
+            "name": "--auxiliary-connection",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "覆盖视觉/OCR 角色的已保存连接（名称或 ID；--ocr-connection 为别名）；恢复任务同样核对",
+            "name": "--vision-connection",
             "required": false,
             "type": "string"
           },
@@ -3050,6 +3395,13 @@
                 "base_url": {
                   "type": "string"
                 },
+                "blocked_roles": {
+                  "description": "隐私模式下被阻止的必需启用角色（如 auxiliary / reviewer / vision）",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "conflict_fields": {
                   "items": {
                     "type": "string"
@@ -3075,6 +3427,12 @@
                 "egress_note": {
                   "description": "面向人与 Agent 的外发说明；local_endpoint_unconfirmed/local_declared_forwarding 不得解读为不会外发",
                   "type": "string"
+                },
+                "enabled_roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "endpoint_local": {
                   "description": "解析后的地址是否为严格字面回环（127.0.0.0/8 / ::1 / localhost）；不做 DNS 解析，provider 名不使外部主机变成本机",
@@ -3111,6 +3469,13 @@
                 },
                 "online": {
                   "type": "boolean"
+                },
+                "online_roles": {
+                  "description": "当前任务实际启用且可能需要联网的角色",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "page_range": {
                   "type": [
@@ -3168,8 +3533,17 @@
                 "privacy_blocked": {
                   "type": "boolean"
                 },
+                "privacy_blocked_roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "privacy_mode": {
                   "type": "boolean"
+                },
+                "privacy_reason": {
+                  "type": "string"
                 },
                 "project_id": {
                   "type": [
@@ -3179,6 +3553,78 @@
                 },
                 "provider": {
                   "type": "string"
+                },
+                "roles": {
+                  "additionalProperties": {
+                    "properties": {
+                      "base_url": {
+                        "type": "string"
+                      },
+                      "condition": {
+                        "type": "string"
+                      },
+                      "configured": {
+                        "type": "boolean"
+                      },
+                      "connection": {
+                        "type": "string"
+                      },
+                      "credential_configured": {
+                        "type": "boolean"
+                      },
+                      "egress": {
+                        "type": "string"
+                      },
+                      "egress_note": {
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "endpoint_local": {
+                        "type": "boolean"
+                      },
+                      "forwards_to_cloud": {
+                        "type": "boolean"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "may_forward": {
+                        "type": "boolean"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "network_required": {
+                        "type": "boolean"
+                      },
+                      "online": {
+                        "type": "boolean"
+                      },
+                      "privacy_blocked": {
+                        "type": "boolean"
+                      },
+                      "privacy_reason": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "description": "按角色披露 translation/reviewer/auxiliary/vision 的启用条件、实际模型、脱敏目标、配置来源与联网/隐私状态（不含密钥或 URL 凭据）",
+                  "type": "object"
                 },
                 "segment_count": {
                   "type": [
@@ -5717,6 +6163,12 @@
                     "blocked": {
                       "type": "boolean"
                     },
+                    "blocked_roles": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "egress": {
                       "description": "外发判断（同 run --dry-run 的 plan.egress；本机端点不再等于不会外发）",
                       "enum": [
@@ -5733,6 +6185,12 @@
                     },
                     "enabled": {
                       "type": "boolean"
+                    },
+                    "enabled_roles": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "endpoint_local": {
                       "description": "当前连接地址是否为严格字面回环（不做 DNS 解析）",
@@ -5752,8 +6210,21 @@
                     "online_required": {
                       "type": "boolean"
                     },
+                    "online_roles": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "reason": {
                       "type": "string"
+                    },
+                    "roles": {
+                      "additionalProperties": {
+                        "type": "object"
+                      },
+                      "description": "按角色披露（同 run --dry-run 的 plan.roles）：启用条件、实际模型、脱敏目标、配置来源、联网与隐私状态",
+                      "type": "object"
                     }
                   },
                   "required": [

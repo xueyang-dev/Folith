@@ -332,39 +332,61 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
                 {"id": conn_id, "name": clean_name, "model": clean_model,
                  "reasoning_effort": ""})
 
-def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
+def _load_saved_profile() -> Dict[str, Any]:
     profile = _core().load_provider_config() or {}
-    profile = profile if isinstance(profile, Mapping) else {}
-    conns, roles = profile.get("connections") or [], profile.get("connection_roles") or {}
-    roles = roles if isinstance(roles, Mapping) else {}
-    def pick(needle: str) -> Optional[Mapping[str, Any]]:
-        return next((c for c in conns if isinstance(c, Mapping) and (
-            str(c.get("id") or "") == needle or str(c.get("name") or "") == needle)), None)
-    selected = pick(str(connection)) if connection else None
-    if connection and selected is None:
-        raise _fail("connection_missing", f"找不到已保存连接：{connection}（按名称或 ID）。",
-                    hint="在桌面端保存连接后重试，或检查 --connection。")
-    if not connection:
-        role_id = str(roles.get("translation") or "")
-        selected = pick(role_id) if role_id else None
-        if selected is None and profile.get("provider") and profile.get("model"):
-            selected = profile
-    if selected is None:
-        raise _fail("connection_missing", "尚未配置模型连接；请用 --connection 指定已保存连接，或在桌面端保存连接。",
-                    hint="CLI 不会自行决定匿名/公共网络连接。")
-    provider, model = str(selected.get("provider") or "").strip(), str(selected.get("model") or "").strip()
-    label = str(selected.get("name") or selected.get("id") or f"{provider} · {model}")
-    from folith.model_connections import environment_key  # noqa: PLC0415
-    key = str(selected.get("api_key") or "").strip() or (environment_key(provider) if provider else "")
-    if not provider or not model or (provider != "Local Gateway" and not key):
-        raise _fail("connection_missing", f"已保存连接 {label} 不完整：缺少提供商、模型或 API Key。",
-                    hint="在桌面端补全该连接的密钥后重试。")
-    values = {"provider": provider, "model": model, "api_key": key,
-              "translator_base_url": selected.get("base_url") or None,
-              "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
-    from folith.model_connections import connection_may_forward  # noqa: PLC0415
-    return {"values": values, "label": label, "provider": provider, "model": model,
-            "may_forward": connection_may_forward(selected)}
+    return dict(profile) if isinstance(profile, Mapping) else {}
+
+
+def _role_overrides(connection: Optional[str] = None,
+                    reviewer_connection: Optional[str] = None,
+                    auxiliary_connection: Optional[str] = None,
+                    vision_connection: Optional[str] = None) -> Dict[str, Optional[str]]:
+    return {
+        "translation": connection or None,
+        "reviewer": reviewer_connection or None,
+        "auxiliary": auxiliary_connection or None,
+        "vision": vision_connection or None,
+    }
+
+
+def _resolve_role_targets(*, connection: Optional[str] = None,
+                          reviewer_connection: Optional[str] = None,
+                          auxiliary_connection: Optional[str] = None,
+                          vision_connection: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    from folith import role_resolution  # noqa: PLC0415
+
+    profile = _load_saved_profile()
+    try:
+        ocr_profile = _core().load_ocr_online_config() or {}
+    except Exception:  # noqa: BLE001 - malformed OCR profile is "not configured"
+        ocr_profile = {}
+    try:
+        return role_resolution.resolve_targets(
+            profile,
+            overrides=_role_overrides(
+                connection, reviewer_connection,
+                auxiliary_connection, vision_connection),
+            ocr_profile=ocr_profile)
+    except role_resolution.RoleResolutionError as exc:
+        raise _fail(exc.code, str(exc), hint=exc.hint) from exc
+
+
+def _connection_view(targets: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    from folith import role_resolution  # noqa: PLC0415
+
+    translation = targets["translation"]
+    return {
+        "values": role_resolution.translation_provider_values(translation),
+        "label": translation.get("connection") or "",
+        "provider": translation.get("provider") or "",
+        "model": translation.get("model") or "",
+        "may_forward": bool(translation.get("may_forward")),
+        "targets": targets,
+    }
+
+
+def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
+    return _connection_view(_resolve_role_targets(connection=connection))
 
 
 def _public_url(value: Any) -> str:
@@ -480,6 +502,15 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "forwards_to_cloud": bool((egress or {}).get("forwards_to_cloud")),
             "egress": str((egress or {}).get("egress") or ""),
             "egress_note": str((egress or {}).get("egress_note") or ""),
+            "roles": {
+                str(role): dict(info)
+                for role, info in ((egress or {}).get("roles") or {}).items()
+                if isinstance(info, Mapping)},
+            "enabled_roles": list((egress or {}).get("enabled_roles") or []),
+            "blocked_roles": list((egress or {}).get("blocked_roles") or []),
+            "privacy_blocked_roles": list((egress or {}).get("blocked_roles") or []),
+            "online_roles": list((egress or {}).get("online_roles") or []),
+            "privacy_reason": str((egress or {}).get("privacy_reason") or ""),
             "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
             "segment_count": figures.get("segment_count"),
             "estimated_calls": figures.get("estimated_calls"),
@@ -712,6 +743,9 @@ def _run_project_id(core, project_id: Optional[str]) -> Optional[str]:
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
+            reviewer_connection: Optional[str] = None,
+            auxiliary_connection: Optional[str] = None,
+            vision_connection: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
             pages: Optional[str] = None,
             on_started: Optional[Callable[[str, bool], None]] = None,
@@ -721,7 +755,12 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     path, data = _read_source(source)
     data, page_scope = _select_pdf_pages(path, data, pages)
     page_range = str(page_scope["page_range"]) if page_scope else None
-    conn = _resolve_connection(connection)
+    from folith import privacy_mode, role_resolution  # noqa: PLC0415
+    targets = _resolve_role_targets(
+        connection=connection, reviewer_connection=reviewer_connection,
+        auxiliary_connection=auxiliary_connection,
+        vision_connection=vision_connection)
+    conn = _connection_view(targets)
     target = str(target_lang).strip() if str(target_lang or "").strip() else DEFAULT_TARGET_LANG
     source_value = _source_language(source_lang)
     from folith import source_languages  # noqa: PLC0415
@@ -729,7 +768,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         path.name, data)
     style_rules, style_id = _style_rules(style, target, effective_source)
     explicit = {**_preset_values(preset), "target_lang": target,
-                "style_rules": style_rules}
+                "style_rules": style_rules,
+                **role_resolution.contract_explicit_values(targets)}
     if source_value:
         explicit["source_lang"] = source_value
     sources = SettingsSources(explicit=explicit,
@@ -738,11 +778,11 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    privacy_detail = _privacy_detail(
-        contract, may_forward=bool(conn.get("may_forward")))
-    online = bool(privacy_detail["online"])
-    reason = str(privacy_detail["privacy_reason"])
-    privacy_on = bool(privacy_detail["privacy_mode"])
+    role_report = role_resolution.build_role_report(
+        targets, contract=contract, source_kind=path.name)
+    online = bool(role_report["online"])
+    reason = str(role_report["privacy_reason"]) if role_report["privacy_blocked"] else ""
+    privacy_on = bool(privacy_mode.is_enabled())
     job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
     existing = core.load_job_state(job_id)
     conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
@@ -756,13 +796,14 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
                                          online, bool(reason), privacy_on, conflict,
                                          figures=figures,
-                                         egress=privacy_detail,
+                                         egress=role_report,
                                          source_lang=effective_source, style=style_id,
                                          page_range=page_range, page_scope=page_scope),
                            bool(summary))
     if reason:
         raise _fail("privacy_blocked", reason,
-                    hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。")
+                    hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）。",
+                    exit_code=3)
     if conflict:
         raise _fail("config_conflict",
                     f"同一内容/项目/目标语言的任务 {job_id} 已存在，配置不同：{', '.join(conflict)}。",
@@ -793,6 +834,9 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
+               reviewer_connection: Optional[str] = None,
+               auxiliary_connection: Optional[str] = None,
+               vision_connection: Optional[str] = None,
                on_started: Optional[Callable[[str, bool], None]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
@@ -808,16 +852,29 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=f"folith status {job_id} --json")
-    conn = _resolve_connection(connection)
-    sources = SettingsSources(explicit={}, provider_profile=dict(conn["values"]), job_state=dict(state))
+    from folith import role_resolution  # noqa: PLC0415
+    targets = _resolve_role_targets(
+        connection=connection, reviewer_connection=reviewer_connection,
+        auxiliary_connection=auxiliary_connection,
+        vision_connection=vision_connection)
+    conn = _connection_view(targets)
+    explicit = role_resolution.contract_explicit_values(targets)
+    sources = SettingsSources(
+        explicit=explicit, provider_profile=dict(conn["values"]),
+        job_state=dict(state))
     contract = _contract(sources)
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    _online, reason, _on = _privacy(
-        contract, may_forward=bool(conn.get("may_forward")))
+    role_report = role_resolution.build_role_report(
+        targets, contract=contract, state=state,
+        source_kind=str(state.get("filename") or ""))
+    reason = (str(role_report["privacy_reason"])
+              if role_report["privacy_blocked"] else "")
     if not state.get("p2_done") and reason:
-        raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
+        raise _fail("privacy_blocked", reason,
+                    hint="关闭隐私模式，或改用本机连接后再恢复。",
+                    exit_code=3,
                     next_command=f"folith resume {job_id} --json")
     if _complete(job_id, resolved):
         if on_started is not None:
