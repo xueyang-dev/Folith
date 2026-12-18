@@ -147,6 +147,31 @@ El paquete `foliothread` existe en PyPI (el módulo del código se llama `folith
 
 ---
 
+## 🤖 Línea de comandos y agentes de IA
+
+Folith incluye una línea de comandos (`folith`) para que un agente de IA, o un script, gestione tareas de traducción por ti. Usa la misma carpeta de datos y las mismas conexiones guardadas que el cliente de escritorio, y se detiene cuando una decisión necesita a una persona.
+
+**Con un agente de IA.** Dale al agente [`skills/folith-cli/SKILL.md`](skills/folith-cli/SKILL.md) y pídeselo en una frase, por ejemplo: «Traduce book.epub al chino simplificado con Folith y dime el progreso y el consumo». El agente revisa el plan, inicia la tarea, informa del progreso y del consumo, y te devuelve lo que necesite tu decisión.
+
+**Comandos habituales** (lista completa con `folith --help` o `folith schema --json`):
+
+```sh
+folith connections --json                       # saved connections (no keys printed)
+folith run book.epub --target 简体中文 --connection "<name>" --dry-run --json
+folith run book.epub --target 简体中文 --connection "<name>" --json
+folith status <job_id> --json                   # progress, blockers, delivery pre-check
+folith wait <job_id> --timeout 600 --json       # wait for a task running elsewhere
+folith usage <job_id> --json                    # provider-reported usage vs. estimate
+folith export <job_id> --working --output ./draft
+folith doctor --json                            # data folder, connections, privacy, OCR
+```
+
+- Códigos de salida: `0` terminado · `3` detenido por una decisión humana o bloqueado por el modo privacidad · `4` interrumpido o tiempo agotado (la tarea se conserva y se reanuda con `folith resume`) · `5` aún no se puede exportar.
+- Aprobar traducciones, aceptar riesgos y congelar una entrega se hace en el cliente de escritorio; la CLI solo indica el enlace `gui:` que hay que abrir.
+- Por ahora la CLI requiere una instalación desde el código fuente. Una pasarela local que reenvía a un modelo en la nube (por ejemplo, un relé en `127.0.0.1`) no es «sin conexión»: marca esa conexión como reenvío a la nube.
+
+---
+
 ## ✨ Características
 
 | Etapa | Qué ocurre |
