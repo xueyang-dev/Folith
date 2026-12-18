@@ -66,6 +66,7 @@ from folith.application.settings import (
 
 import core
 
+from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from . import note_store as _note_store
 from . import review_role
 from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
@@ -811,7 +812,11 @@ def unlock_source_update_segment(job_id: str, index: int) -> None:
 
 def load_workbench_state(job_id: str) -> dict:
     """An isolated UI snapshot, leaving source layout on disk until needed."""
-    return core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+    before = core._job_repo.state_signature(job_id)
+    state = core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+    if state and before is not None and before == core._job_repo.state_signature(job_id):
+        core.bind_state_hint(job_id, state, before)
+    return state
 
 
 def migrate_layout_on_open(job_id: str) -> None:
@@ -821,8 +826,17 @@ def migrate_layout_on_open(job_id: str) -> None:
 
 def state_signature(job_id: str) -> str:
     """Cheap revision marker so the UI reloads only on real changes."""
-    signature = core._job_repo.state_signature(job_id)
-    return ":".join(str(value) for value in signature[1:]) if signature else "missing"
+    return core._state_signature_text(core._job_repo.state_signature(job_id))
+
+
+def saved_state_signature(job_id: str, state: dict) -> str:
+    """Signature captured inside the save transaction for *state* (or current)."""
+    signature = core.saved_state_signature(job_id, state)
+    return signature if signature is not None else state_signature(job_id)
+
+
+def bind_state_hint(job_id: str, state: dict, signature) -> None:
+    core.bind_state_hint(job_id, state, signature)
 
 
 def drafts_signature(job_id: str) -> str:
@@ -947,6 +961,10 @@ def segment_text(job_id: str, index: int, state: dict | None = None) -> tuple[st
 def save_draft(job_id: str, segment_uid: str, text: str, baseline: str = "", *,
                state: dict | None = None) -> None:
     """Persist a draft, reusing the workbench snapshot when one is available."""
+    # A late autosave after another surface deleted the task must not recreate
+    # the task directory just to store a draft.
+    if core._job_repo.state_signature(job_id) is None:
+        return
     state = state if state is not None else load_state(job_id)
     for index, pair in enumerate(state.get("pairs") or []):
         if isinstance(pair, dict) and (core.segment_uid(pair) or str(index)) == str(segment_uid):
@@ -1015,8 +1033,9 @@ def pending_draft_count(job_id: str) -> int:
     return len(core.load_translation_drafts(job_id))
 
 
+@_suspend_save_cycles
 def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
-                state: dict | None = None) -> dict:
+                state: dict | None = None, state_signature: str | None = None) -> dict:
     """提交一段人工修改（走核心，标记 ``human_edited`` 并触发下游失效）。
 
     三种拒绝都要说清楚**为什么**：
@@ -1026,12 +1045,19 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
       这里把它的原因原样传给界面，不再暴露异常类型名；
     * 索引确实越界——保留原来的提示。
 
-    ``state``：调用方手里已有的状态，只用于上面这些前置检查（只读）。核心保存时会
-    自己重新读取；这里再读一遍意味着在后台线程里多解析、多深拷贝一次整份状态
-    （一本书几十 MB），期间界面线程拿不到 GIL。
+    ``state``：调用方手里已有的只读快照，仅用于上面的快速前置检查以及（配合
+    ``state_signature`` 时）经核心校验后的同任务保存提示复用；未绑定或签名陈旧时
+    核心会自己回退权威磁盘状态，调用方不得修改该快照。
     """
     supplied_state = state is not None
-    state = state if supplied_state else core.load_job_state(job_id)
+    if not supplied_state:
+        # Capture the disk signature before loading so the core can verify the
+        # hint under its transaction lock and reuse it instead of parsing and
+        # copying the state a second time.
+        if state_signature is None:
+            state_signature = core._state_signature_text(
+                core._job_repo.state_signature(job_id))
+        state = core.load_job_state(job_id)
     if state is None:
         raise AdapterError(f"找不到任务 {job_id}")
     pairs = state.get("pairs") or []
@@ -1042,14 +1068,15 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
             "可以先继续翻译，或在运行结束后再修改。")
     if not (0 <= index < len(pairs)):
         raise AdapterError("段落索引超出范围，请刷新后重试。")
-    # The supplied state may be stale; check the latest lock before writing.
-    latest = (core.load_job_state(job_id) or {}) if supplied_state else state
-    if segment_is_readonly(latest, index) or segment_is_readonly(state, index):
-        raise _readonly_error()
     uid = core.segment_uid(pairs[index]) or str(index)
     try:
-        new_state = core.save_translation_edit(job_id, index, text, actor=actor)
+        new_state = core.save_translation_edit(
+            job_id, index, text, actor=actor,
+            state_hint=state if (not supplied_state or state_signature) else None,
+            state_signature=state_signature if (not supplied_state or state_signature) else None)
     except (RuntimeError, ValueError, IndexError) as exc:
+        if str(exc) == "此段已锁定，不能修改或重新生成。":
+            raise _readonly_error() from exc
         raise AdapterError(str(exc) or type(exc).__name__) from exc
     clear_draft(job_id, uid)
     # The core may assign the segment its uid while saving; a draft can be

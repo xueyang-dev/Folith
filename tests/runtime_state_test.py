@@ -279,6 +279,7 @@ def test_event_visibility_and_checkpoint_noise_are_normalized(tmp_path):
     core.OUTPUT_DIR = tmp_path
     try:
         job_id = "runtimeevents001"
+        core.save_job_state(job_id, core.new_job_state("fixture.docx"))
         core.update_runtime_state(
             job_id, event="已从断点恢复任务", event_name="resume_requested",
             event_visibility="user", event_category="lifecycle",

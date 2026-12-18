@@ -227,6 +227,7 @@ def test_the_technical_log_redacts_credential_shapes(tmp_path, monkeypatch):
     data.mkdir()
     monkeypatch.setattr(core, "OUTPUT_DIR", data)
     try:
+        core.job_dir("redact1").mkdir(parents=True, exist_ok=True)
         raise RuntimeError(
             f"provider said: api_key={FAKE_KEY} at {FAKE_PATH}")
     except RuntimeError as exc:

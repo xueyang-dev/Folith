@@ -8,6 +8,7 @@ def test_live_unregistered_worker_cannot_be_restarted(tmp_path, monkeypatch):
     monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
     entered, release = threading.Event(), threading.Event()
     job = 'unregistered-live'
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     thread = threading.Thread(name=f'folith-{job}', target=lambda: (entered.set(), release.wait(3)))
     thread.start()
     entered.wait(1)
@@ -33,6 +34,7 @@ def test_live_unregistered_worker_cannot_be_restarted(tmp_path, monkeypatch):
 def test_stalled_live_owner_keeps_ownership(tmp_path, monkeypatch):
     monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
     monkeypatch.setattr(core, '_runtime_pid_alive', lambda pid: pid == 12345)
+    core.job_dir('other-process').mkdir(parents=True, exist_ok=True)
     core.update_runtime_state('other-process', status='running', worker={
         'owner_pid': 12345, 'worker_id': 'old',
         'lease_expires_at': '2000-01-01T00:00:00+00:00'})
@@ -256,6 +258,7 @@ def test_process_owned_worker_lock_blocks_launch_and_releases_on_exit(tmp_path, 
     from folith import job_lock
     monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
     job = 'process-lock'
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.update_runtime_state(job, status='failed')
     lock_path = tmp_path / job / '.worker.lock'
     # Windows venv python.exe can be a redirector: terminating it leaves its
@@ -286,6 +289,7 @@ def test_runtime_updates_from_processes_preserve_both_writers(tmp_path, monkeypa
     import subprocess
     import sys
     monkeypatch.setattr(core, 'OUTPUT_DIR', tmp_path)
+    core.job_dir('writers').mkdir(parents=True, exist_ok=True)
     core.update_runtime_state('writers', status='idle')
     # The contention here is *constructed*: two processes each write the same
     # runtime state twelve times as fast as they can.  On Windows that can exhaust

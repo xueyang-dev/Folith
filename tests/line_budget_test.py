@@ -32,7 +32,8 @@ LINE_BUDGETS = {
     "core.py": 15_395,
     "folith/qt/views.py": 7_873,
     "folith/qt/adapter.py": 6_916,
-    "folith/qt/window.py": 4_852,
+    # #1009 save hint signature wiring (OC-220); +2 lines, new logic stays in storage
+    "folith/qt/window.py": 4_854,
 }
 
 #: 提示里统一指向的落点，避免每个 PR 各写一套说法。
