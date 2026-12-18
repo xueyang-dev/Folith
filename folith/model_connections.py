@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from folith.qt.adapter import EngineConfig
@@ -34,6 +35,26 @@ def environment_key(provider: str) -> str:
              "SiliconFlow": "SILICONFLOW_API_KEY", "Moonshot (Kimi)": "MOONSHOT_API_KEY",
              "Zhipu (GLM)": "ZHIPU_API_KEY", "Qwen (DashScope)": "DASHSCOPE_API_KEY"}
     return os.environ.get(names.get(provider, "OPENAI_API_KEY"), "")
+
+
+def connection_may_forward(profile: object) -> bool:
+    """Whether a saved connection is explicitly marked as forwarding to cloud.
+
+    The canonical key is ``may_forward``; legacy/hand-written profiles may use
+    ``forwards_to_cloud`` / ``forward_to_cloud``.  A missing key means "not
+    marked" (the endpoint may still forward, so callers must report that
+    uncertainty rather than claiming the request cannot leave the machine).
+    """
+    if not isinstance(profile, Mapping):
+        return False
+    for key in ("may_forward", "forwards_to_cloud", "forward_to_cloud"):
+        if key not in profile:
+            continue
+        value = profile.get(key)
+        if isinstance(value, str):
+            return value.strip().lower() not in {"", "0", "false", "no", "off"}
+        return bool(value)
+    return False
 
 
 def connection_base_url(provider: str, base_url: str = "") -> str:
@@ -70,6 +91,7 @@ def role_endpoint(
         "model": model,
         "api_key": api_key,
         "base_url": base_url,
+        "may_forward": connection_may_forward(profile),
     }
 
 
@@ -111,6 +133,9 @@ def effective_config(config: EngineConfig, profiles: list[dict], roles: dict) ->
         if profile:
             if role == "translation":
                 result.reasoning_effort = str(profile.get("reasoning_effort", config.reasoning_effort))
+                result.may_forward = connection_may_forward(profile)
+            elif role == "reviewer":
+                result.reviewer_may_forward = connection_may_forward(profile)
             prefix = "reviewer_" if role == "reviewer" else ""
             for key in ("provider", "model", "api_key", "base_url"):
                 value = profile.get(key, "")
@@ -125,4 +150,3 @@ def effective_config(config: EngineConfig, profiles: list[dict], roles: dict) ->
                         value = ""
                 setattr(result, prefix + key, value)
     return result
-

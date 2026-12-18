@@ -14,7 +14,8 @@ from folith.application.commands import (
     ApplicationError, build_working_delivery_bundle, continue_job as continue_job_command,
     import_document, resume_job as resume_job_command, start_job, stop_job_for_exit,
 )
-from folith.application.inspection import _usage_payload, job_status_view, pin_data_dir
+from folith.application.inspection import (_usage_payload, job_status_view,
+                                          pin_data_dir, wait_poll_context)
 from folith.application.job_config import (
     DEFAULT_TARGET_LANG, MAX_SOURCE_BYTES, JobConfig, JobConfigError, source_suffix_problem,
 )
@@ -130,16 +131,22 @@ def list_connections(data_dir: Path) -> list[dict[str, str]]:
     """Expose only saved selectors and the model settings used by --connection."""
     pin_data_dir(data_dir)
     profile = _core().load_provider_config() or {}
-    return [
-        {
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
+
+    rows = []
+    for row in profile.get("connections") or []:
+        if not isinstance(row, Mapping):
+            continue
+        item = {
             "id": str(row.get("id") or ""),
             "name": str(row.get("name") or ""),
             "model": str(row.get("model") or ""),
             "reasoning_effort": str(row.get("reasoning_effort") or profile.get("reasoning_effort") or ""),
         }
-        for row in profile.get("connections") or []
-        if isinstance(row, Mapping)
-    ]
+        if connection_may_forward(row):
+            item["may_forward"] = True
+        rows.append(item)
+    return rows
 
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -200,7 +207,8 @@ def _read_provider_config_raw(core: Any) -> tuple[Optional[dict[str, Any]], Path
 def add_connection(data_dir: Path, *, name: Optional[str] = None,
                    provider: Optional[str] = None, model: Optional[str] = None,
                    api_key_env: Optional[str] = None,
-                   base_url: Optional[str] = None) -> dict[str, str]:
+                   base_url: Optional[str] = None,
+                   may_forward: bool = False) -> dict[str, str]:
     """Create a saved model connection without accepting a key on argv.
 
     The API key is read from the environment variable named by
@@ -288,6 +296,7 @@ def add_connection(data_dir: Path, *, name: Optional[str] = None,
         "protocol": str(provider_entry.get("kind") or "openai_compat"),
         "model_modalities": {},
         "reasoning_effort": "",
+        "may_forward": bool(may_forward),
     }
     connections.append(profile)
     legacy_default = bool(raw is not None and any(
@@ -352,7 +361,9 @@ def _resolve_connection(connection: Optional[str]) -> Dict[str, Any]:
     values = {"provider": provider, "model": model, "api_key": key,
               "translator_base_url": selected.get("base_url") or None,
               "reasoning_effort": str(selected.get("reasoning_effort") or profile.get("reasoning_effort") or "")}
-    return {"values": values, "label": label, "provider": provider, "model": model}
+    from folith.model_connections import connection_may_forward  # noqa: PLC0415
+    return {"values": values, "label": label, "provider": provider, "model": model,
+            "may_forward": connection_may_forward(selected)}
 
 
 def _public_url(value: Any) -> str:
@@ -367,18 +378,27 @@ def _contract(sources: SettingsSources) -> JobConfig:
         raise _fail("config_conflict", str(exc), hint="检查预设、目标语言与连接配置。") from exc
 
 
-def _privacy(contract: JobConfig) -> tuple[bool, str, bool]:
+def _privacy_detail(contract: JobConfig, *, may_forward: bool = False) -> Dict[str, Any]:
     from folith import privacy_mode  # noqa: PLC0415
-    try:
-        url = _core().resolve_openai_base_url(
-            contract.provider, contract.translator_base_url or
-            ("" if contract.provider == "Local Gateway" else None))
-    except ValueError:
-        url = ""
-    online = not (contract.provider == "Local Gateway" or privacy_mode.is_loopback_url(url))
+    assessment = privacy_mode.egress_assessment(
+        contract.provider, contract.translator_base_url or "",
+        may_forward=bool(may_forward))
     reason = privacy_mode.privacy_mode_blocks(
-        "translation", provider=contract.provider, base_url=contract.translator_base_url or "")
-    return online, reason, bool(privacy_mode.is_enabled())
+        "translation", provider=contract.provider,
+        base_url=contract.translator_base_url or "",
+        may_forward=bool(may_forward))
+    return {
+        **assessment,
+        "privacy_reason": reason,
+        "privacy_mode": bool(privacy_mode.is_enabled()),
+        "privacy_blocked": bool(reason),
+    }
+
+
+def _privacy(contract: JobConfig, *, may_forward: bool = False) -> tuple[bool, str, bool]:
+    detail = _privacy_detail(contract, may_forward=may_forward)
+    return (bool(detail["online"]), str(detail["privacy_reason"]),
+            bool(detail["privacy_mode"]))
 
 
 def _conflict_fields(existing: Mapping[str, Any], requested: JobConfig) -> list[str]:
@@ -406,8 +426,15 @@ def _busy(job_id: str, resolved: Path) -> bool:
 
 
 def _complete(job_id: str, resolved: Path) -> bool:
-    return (str(job_status_view(job_id, resolved).get("status") or "") == "completed"
+    with wait_poll_context("run"):
+        payload = job_status_view(job_id, resolved)
+    return (str(payload.get("status") or "") == "completed"
             and not job_has_live_worker(job_id))
+
+
+def _wait_status_view(job_id: str, resolved: Path) -> Dict[str, Any]:
+    with wait_poll_context("run"):
+        return job_status_view(job_id, resolved)
 
 
 def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
@@ -437,6 +464,7 @@ def _dry_result(job_id: str, plan: Dict[str, Any], reused: bool) -> Dict[str, An
 def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           project_id: Optional[str], online: bool, blocked: bool, privacy_on: bool,
           conflict: list[str], figures: Optional[Mapping[str, Any]] = None,
+          egress: Optional[Mapping[str, Any]] = None,
           *, source_lang: str = "", style: str = "",
           page_range: Optional[str] = None,
           page_scope: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
@@ -446,6 +474,11 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "project_id": project_id, "connection": str(conn.get("label") or ""),
             "provider": str(contract.provider or ""), "model": str(contract.model or ""),
             "base_url": _public_url(contract.translator_base_url or ""), "online": bool(online),
+            "endpoint_local": bool((egress or {}).get("endpoint_local")),
+            "may_forward": bool((egress or {}).get("may_forward")),
+            "forwards_to_cloud": bool((egress or {}).get("forwards_to_cloud")),
+            "egress": str((egress or {}).get("egress") or ""),
+            "egress_note": str((egress or {}).get("egress_note") or ""),
             "privacy_mode": bool(privacy_on), "privacy_blocked": bool(blocked),
             "segment_count": figures.get("segment_count"),
             "estimated_calls": figures.get("estimated_calls"),
@@ -611,7 +644,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
     last_seen = None
     try:
         while True:
-            payload = job_status_view(job_id, resolved)
+            payload = _wait_status_view(job_id, resolved)
             if on_progress is not None and payload != last_seen:
                 on_progress(payload)
                 last_seen = payload
@@ -630,7 +663,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         raise _fail("interrupted", f"运行已中断，进度已保存（任务 {job_id}）。",
                     hint="用 folith resume 继续该任务。",
                     next_command=f"folith resume {job_id} --json") from None
-    payload = job_status_view(job_id, resolved)
+    payload = _wait_status_view(job_id, resolved)
     status = str(payload.get("status") or "")
     detail = str(payload.get("error") or (payload.get("runtime") or {}).get("detail") or "")
     if status == "failed":
@@ -679,7 +712,11 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    online, reason, privacy_on = _privacy(contract)
+    privacy_detail = _privacy_detail(
+        contract, may_forward=bool(conn.get("may_forward")))
+    online = bool(privacy_detail["online"])
+    reason = str(privacy_detail["privacy_reason"])
+    privacy_on = bool(privacy_detail["privacy_mode"])
     proj, _stale = core.task_project_id_for_new_job(project_id)
     job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
     existing = core.load_job_state(job_id)
@@ -694,6 +731,7 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         return _dry_result(job_id, _plan(path, contract, conn, preset, str(proj or "") or None,
                                          online, bool(reason), privacy_on, conflict,
                                          figures=figures,
+                                         egress=privacy_detail,
                                          source_lang=effective_source, style=style_id,
                                          page_range=page_range, page_scope=page_scope),
                            bool(summary))
@@ -758,7 +796,8 @@ def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,
     if contract.connection_problem():
         raise _fail("connection_missing", f"连接不可用：{contract.connection_problem()}",
                     hint="在桌面端补全连接后重试。")
-    _online, reason, _on = _privacy(contract)
+    _online, reason, _on = _privacy(
+        contract, may_forward=bool(conn.get("may_forward")))
     if not state.get("p2_done") and reason:
         raise _fail("privacy_blocked", reason, hint="关闭隐私模式，或改用本机连接后再恢复。",
                     next_command=f"folith resume {job_id} --json")
