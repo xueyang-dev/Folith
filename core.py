@@ -9171,16 +9171,23 @@ def _runtime_write_timeout_policy(writer):
                 f"expected one of {RUNTIME_WRITE_TIMEOUT_POLICIES}")
         job_id = args[0] if args else kwargs.get("job_id")
         if policy == "raise":
-            return writer(*args, **kwargs)
+            try:
+                return writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
         if policy == "skip":
             try:
                 return writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
             except _job_lock.JobLockTimeout as error:
                 return _skip_runtime_write(job_id, error)
         last_error = None
         for attempt in range(1, RUNTIME_WRITE_RETRY_ATTEMPTS + 1):
             try:
                 state = writer(*args, **kwargs)
+            except FileNotFoundError:
+                return _runtime_defaults()
             except _job_lock.JobLockTimeout as error:
                 last_error = error
                 if attempt < RUNTIME_WRITE_RETRY_ATTEMPTS:
@@ -9275,6 +9282,10 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
     """
     if not job_id:
         return _runtime_defaults()
+    target_dir = job_dir(job_id)
+    if not target_dir.is_dir():
+        # Deleted task: reject/no-op without creating the job folder or lock.
+        return _runtime_defaults()
     now = _utc_now_iso()
     # Bounded acquire (E-6t). On Windows the blocking primitive is
     # ``msvcrt.locking(LK_LOCK)``: it retries in whole seconds and gives up only
@@ -9285,8 +9296,10 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
     # The ``on_timeout`` wrapper above decides whether that timeout raises
     # (GUI action), is retried (terminal state) or is skipped (progress tick).
     with _RUNTIME_LOCK, _job_lock.exclusive(
-            job_dir(job_id) / ".runtime-write.lock",
+            target_dir / ".runtime-write.lock",
             timeout=_job_lock.DEFAULT_TIMEOUT_SECONDS):
+        if not target_dir.is_dir():
+            return _runtime_defaults()
         current = load_runtime_state(job_id)
         if expect_launch_token is not None:
             recorded = ((current.get("launch") or {}).get("token") or "")
@@ -9356,6 +9369,9 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                         current["events"] = current["events"][-24:]
                 else:
                     current["last_technical_event"] = message
+                directory = job_dir(job_id)
+                if not directory.is_dir():
+                    return _runtime_defaults()
                 if not duplicate and not event_logged:
                     _append_runtime_event(
                         job_id,
@@ -9365,7 +9381,8 @@ def update_runtime_state(job_id, *, event=None, progress=False, heartbeat=False,
                         operation=current.get("operation_id") or current.get("operation"),
                         metadata=event_metadata, visibility=visibility, category=category)
         directory = job_dir(job_id)
-        directory.mkdir(parents=True, exist_ok=True)
+        if not directory.is_dir():
+            return _runtime_defaults()
         tmp = directory / f"{RUNTIME_STATE_FILE}.{uuid.uuid4().hex}.tmp"
         started = time.perf_counter()
         try:
@@ -9905,7 +9922,8 @@ def _append_runtime_technical_log(job_id, text):
     """
     try:
         path = runtime_technical_log_path(job_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.parent.is_dir():
+            return
         with path.open("a", encoding="utf-8") as stream:
             stream.write(f"[{_utc_now_iso()}] {text}\n")
             stream.flush()
@@ -9915,8 +9933,13 @@ def _append_runtime_technical_log(job_id, text):
 
 def _write_runtime_technical_log(job_id, exc, known_secrets=()):
     path = runtime_technical_log_path(job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
+    if not path.parent.is_dir():
+        return
+    try:
+        stream = path.open("a", encoding="utf-8")
+    except OSError:
+        return
+    with stream:
         # CX-06 §3：异常字符串与 traceback 末行都带原始消息（可能含回显的
         # 密钥与本机路径），整段先脱敏；源码位置的相对信息保留给排障。
         # CX-15：调用方手里的短凭据没有 sk- 形状，必须一并传进来。

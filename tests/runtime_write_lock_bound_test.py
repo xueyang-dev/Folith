@@ -120,6 +120,7 @@ def runtime_job(tmp_path, monkeypatch):
     """An isolated output dir with one task that already has a runtime state."""
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job_id = "boundedlock0001"
+    core.save_job_state(job_id, core.new_job_state("fixture.pdf"))
     core.update_runtime_state(
         job_id, status="running", phase="translating", phase_label="正在翻译",
         event="已处理 1 页", event_visibility="user", event_category="progress")

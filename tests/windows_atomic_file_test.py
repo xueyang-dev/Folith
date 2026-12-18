@@ -36,6 +36,7 @@ def test_transient_windows_sharing_failure_retries_only_replace(tmp_path, monkey
 def test_draft_save_uses_the_retrying_replace(tmp_path, monkeypatch):
     import core
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    core.job_dir("draft-job").mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts("draft-job", {"s1": {"text": "old"}})
     writes = []
 
@@ -62,6 +63,7 @@ def test_draft_clear_retries_transient_sharing_failure(tmp_path, monkeypatch, ho
     import core
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job = "draft-clear-retry"
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts(job, {"s1": {"text": "draft"}})
     path = core.translation_drafts_path(job)
     assert path.is_file()
@@ -96,6 +98,7 @@ def test_draft_clear_permanent_sharing_failure_propagates_and_keeps_file(
     import json
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job = "draft-clear-fail"
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts(job, {"s1": {"text": "keep me", "baseline": "base"}})
     path = core.translation_drafts_path(job)
     before = path.read_bytes()
@@ -125,6 +128,7 @@ def test_draft_clear_non_retryable_error_raises_without_retry(tmp_path, monkeypa
     import core
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job = "draft-clear-enospc"
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts(job, {"s1": {"text": "keep me"}})
     path = core.translation_drafts_path(job)
     before = path.read_bytes()
@@ -320,6 +324,7 @@ def test_draft_load_uses_shared_reader_and_retries(
     import core
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job = "draft-read-retry"
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts(job, {"s1": {"text": "草稿"}})
     path = core.translation_drafts_path(job)
     payload = path.read_text(encoding="utf-8")
@@ -343,6 +348,7 @@ def test_deleted_draft_does_not_wait_for_a_previously_seen_file(
     import core
     monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
     job = "draft-gone"
+    core.job_dir(job).mkdir(parents=True, exist_ok=True)
     core.save_translation_drafts(job, {"s1": {"text": "草稿"}})
     path = core.translation_drafts_path(job)
     payload = path.read_text(encoding="utf-8")

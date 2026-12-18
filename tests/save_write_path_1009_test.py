@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import core
-from folith import delivery, snapshots
+from folith import delivery, job_lock, snapshots
 from folith.qt import adapter
 from folith.storage import cold_state, job_repository as repo, save_gc, state_journal
 
@@ -233,6 +233,57 @@ def test_deleted_job_is_not_resurrected_by_missing_or_stale_signature(isolated):
         assert not core.job_dir(job).exists()
     adapter.save_draft(job, "s0", "late draft")
     assert not core.job_dir(job).exists()
+
+
+def test_deleted_job_draft_save_does_not_create_directory_or_files(isolated):
+    job = "deleted-drafts"
+    core.save_job_state(job, _state())
+    core.delete_job(job)
+    assert not core.job_dir(job).exists()
+    for drafts in ({}, {"s0": {"text": "late"}}):
+        assert core.save_translation_drafts(job, drafts) is None
+        assert not core.job_dir(job).exists()
+        assert not core.translation_drafts_path(job).exists()
+    core.clear_translation_drafts(job)
+    assert not core.job_dir(job).exists()
+
+
+def test_deleted_job_update_runtime_state_does_not_create_directory_or_files(isolated):
+    job = "deleted-runtime"
+    core.save_job_state(job, _state())
+    core.delete_job(job)
+    target = core.job_dir(job)
+    assert not target.exists()
+    for policy in ("raise", "skip", "retry"):
+        core.update_runtime_state(
+            job, status="running", phase="translation", event="late",
+            on_timeout=policy)
+        assert not target.exists()
+        assert not (target / ".runtime-write.lock").exists()
+        assert not (target / "runtime_state.json").exists()
+        assert not (target / "runtime_events.jsonl").exists()
+    core._append_runtime_technical_log(job, "late technical log")
+    try:
+        raise RuntimeError("late diagnostic")
+    except RuntimeError as exc:
+        core._write_runtime_technical_log(job, exc)
+    core._submit_runtime_status(
+        job, status="running", phase="translation", event="late status",
+        event_name="translation_generation")
+    core.flush_runtime_status(job)
+    core.reset_runtime_status(job)
+    assert not target.exists()
+
+
+def test_lock_acquire_without_parent_creation_keeps_deleted_dir_missing(isolated):
+    missing = isolated / "gone" / ".runtime-write.lock"
+    with pytest.raises(FileNotFoundError):
+        job_lock.acquire(missing, blocking=False)
+    assert not missing.parent.exists()
+    explicit = isolated / "gone-explicit" / ".lock"
+    with pytest.raises(FileNotFoundError):
+        job_lock.acquire(explicit, blocking=False, create_parent=False)
+    assert not explicit.parent.exists()
 
 
 def test_saved_state_signature_survives_done_race_and_cannot_resurrect(isolated):
