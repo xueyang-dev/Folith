@@ -301,6 +301,10 @@ def _configure_cli_streams() -> None:
         if stream is None:
             setattr(sys, name, _NullStream())
             continue
+        if _stream_is_utf8(stream):
+            # Already Unicode-safe (including pytest's UTF-8 capture streams):
+            # leave the caller's stream object/policy untouched.
+            continue
         kwargs: Dict[str, Any] = {"errors": "backslashreplace"}
         encoding = _cli_stream_encoding(stream)
         if encoding is not None:

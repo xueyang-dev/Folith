@@ -188,6 +188,12 @@ def main(argv: list[str] | None = None) -> int:
         from folith.cli import is_cli_invocation, main as cli_main
 
         if is_cli_invocation(argv):
+            args = list(sys.argv[1:] if argv is None else argv)
+            if len(args) == 1 and str(args[0]) in ("-h", "--help"):
+                _configure_desktop_stdio()
+                sys.stdout.write(_root_help_text())
+                sys.stdout.flush()
+                raise SystemExit(0)
             exit_code = int(cli_main(argv))
             return exit_code
         result = _main(argv)
@@ -314,6 +320,24 @@ def _configure_desktop_stdio() -> None:
                 reconfigure(errors="backslashreplace")
             except (AttributeError, ValueError, OSError):
                 pass
+
+
+def _root_help_text() -> str:
+    """Root ``--help``: CLI commands plus the desktop-only entry options."""
+    from folith.cli import build_parser
+
+    parser = build_parser()
+    desktop = _parser()
+    formatter = desktop._get_formatter()
+    formatter.start_section("桌面端选项（不带子命令启动 Folith 时）")
+    formatter.add_arguments([
+        action for action in desktop._actions
+        if action.option_strings and action.help is not argparse.SUPPRESS
+        and action.dest != "help"
+    ])
+    formatter.end_section()
+    parser.epilog = (parser.epilog or "") + "\n" + formatter.format_help()
+    return parser.format_help()
 
 
 def _main(argv: list[str] | None = None) -> int:
