@@ -401,7 +401,14 @@ def test_doctor_privacy_blocked_and_loopback(tmp_path):
     local = _run_cli(["doctor", "--json", "--data-dir", str(local_dir)], data_dir=local_dir)
     assert local.returncode == 0
     privacy = _json(local)["checks"]["privacy"]
-    assert privacy["enabled"] is True and privacy["online_required"] is False
+    # A loopback endpoint is still a possible forwarding gateway (#1066): it
+    # must not be reported as "no external egress", but an unmarked local
+    # model remains usable while Privacy Mode is on.
+    assert privacy["enabled"] is True and privacy["online_required"] is True
+    assert privacy["endpoint_local"] is True
+    assert privacy["may_forward"] is True
+    assert privacy["forwards_to_cloud"] is False
+    assert privacy["egress"] == "local_endpoint_unconfirmed"
     assert privacy["blocked"] is False and privacy["ok"] is True
 
 
