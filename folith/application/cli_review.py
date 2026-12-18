@@ -14,6 +14,7 @@ from folith.application.cli_run import CliCommandError
 from folith.application.commands import JobNotFoundError
 from folith.application.inspection import _load_state, _next_action, pin_data_dir
 from folith.application.read_models import get_job, get_job_runtime
+from folith.command_line import findings_command, segments_command
 
 SEGMENT_FIELDS = (
     "segment_id", "segment_index", "segment_number", "source", "target",
@@ -96,14 +97,15 @@ def _segment_row(job_id: str, index: int, pair: Mapping[str, Any]) -> Dict[str, 
     }
 
 
-def _parse_range(value: Optional[str], total: int) -> Optional[tuple[int, int]]:
+def _parse_range(value: Optional[str], total: int, *,
+                 recovery: str = "folith schema segments --json") -> Optional[tuple[int, int]]:
     if value is None:
         return None
     text = str(value).strip()
     if text.count(":") != 1:
         raise _fail("invalid_arguments", f"--range 格式无效：{value!r}（需要 A:B）。",
                     hint="使用 0 起始的 A:B 半开区间，例如 --range 0:20。",
-                    next_command="folith segments <job> --json")
+                    next_command=recovery)
     raw_a, raw_b = (part.strip() for part in text.split(":", 1))
     try:
         start = int(raw_a) if raw_a else 0
@@ -111,28 +113,29 @@ def _parse_range(value: Optional[str], total: int) -> Optional[tuple[int, int]]:
     except ValueError as exc:
         raise _fail("invalid_arguments", f"--range 需要整数：{value!r}。",
                     hint="使用 0 起始的 A:B 半开区间，例如 --range 0:20。",
-                    next_command="folith segments <job> --json") from exc
+                    next_command=recovery) from exc
     if start < 0 or end < 0 or start > end:
         raise _fail("invalid_arguments", f"--range 无效：{value!r}（需要 0 <= A <= B）。",
                     hint="使用 0 起始的 A:B 半开区间，例如 --range 0:20。",
-                    next_command="folith segments <job> --json")
+                    next_command=recovery)
     return start, end
 
 
-def _parse_fields(value: Optional[str]) -> Optional[List[str]]:
+def _parse_fields(value: Optional[str], *,
+                  recovery: str = "folith schema segments --json") -> Optional[List[str]]:
     if value is None:
         return None
     raw = str(value).strip()
     if not raw:
         raise _fail("invalid_arguments", "--fields 不能为空。",
                     hint="用逗号列字段，例如 --fields segment_id,target_hash。",
-                    next_command="folith segments <job> --json")
+                    next_command=recovery)
     names = [part.strip() for part in raw.split(",") if part.strip()]
     unknown = [name for name in names if name not in SEGMENT_FIELDS]
     if not names or unknown:
         raise _fail("invalid_arguments", "未知 segment 字段：" + ("、".join(unknown) or "（空）"),
                     hint="可用字段：" + ", ".join(SEGMENT_FIELDS),
-                    next_command="folith segments <job> --json")
+                    next_command=recovery)
     return list(dict.fromkeys(names))
 
 
@@ -148,8 +151,9 @@ def segments_view(job_id: str, data_dir: Path, *, range_spec: Optional[str] = No
         pairs = [{"source": (item if isinstance(item, str) else str(
             (item.get("text") or item.get("source") or "") if isinstance(item, Mapping) else "")),
             "target": ""} for item in state.get("paras") or []]
-    fields_list = _parse_fields(fields)
-    selected = _parse_range(range_spec, len(pairs))
+    recovery = segments_command(job_id, resolved)
+    fields_list = _parse_fields(fields, recovery=recovery)
+    selected = _parse_range(range_spec, len(pairs), recovery=recovery)
     indexes = range(len(pairs))
     if selected is not None:
         start, end = selected
@@ -168,7 +172,8 @@ def segments_view(job_id: str, data_dir: Path, *, range_spec: Optional[str] = No
     }
 
 
-def _parse_severities(values: Optional[str | Sequence[str]]) -> Optional[List[str]]:
+def _parse_severities(values: Optional[str | Sequence[str]], *,
+                      recovery: str = "folith schema findings --json") -> Optional[List[str]]:
     if values is None:
         return None
     if isinstance(values, str):
@@ -182,12 +187,12 @@ def _parse_severities(values: Optional[str | Sequence[str]]) -> Optional[List[st
     if not wanted:
         raise _fail("invalid_arguments", "--severity 不能为空。",
                     hint="可用值：blocking, actionable, informational。",
-                    next_command="folith findings <job> --json")
+                    next_command=recovery)
     unknown = [part for part in wanted if part not in SEVERITIES]
     if unknown:
         raise _fail("invalid_arguments", "未知 severity：" + "、".join(unknown),
                     hint="可用值：blocking, actionable, informational。",
-                    next_command="folith findings <job> --json")
+                    next_command=recovery)
     return list(dict.fromkeys(wanted))
 
 
@@ -259,7 +264,7 @@ def findings_view(job_id: str, data_dir: Path, *,
     """Review findings with their source/review evidence."""
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)
-    wanted = _parse_severities(severities)
+    wanted = _parse_severities(severities, recovery=findings_command(job_id, resolved))
     findings = [item for item in state.get("findings") or []
                 if isinstance(item, Mapping)]
     if wanted is not None:

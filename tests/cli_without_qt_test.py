@@ -120,7 +120,14 @@ def test_desktop_without_pyside_prints_gui_extra_hint_without_traceback(tmp_path
 def test_help_still_works_without_pyside6(tmp_path):
     result = _run_app(["--help"], tmp_path, script=_HELP_WITHOUT_PYSIDE)
     assert result.returncode == 0, result.stderr
-    assert "usage: folith-qt" in result.stdout
+    assert "usage: folith" in result.stdout
+    assert "folith-qt" not in result.stdout
+    assert "connections" in result.stdout and "schema" in result.stdout
+    assert "--version" in result.stdout
+    version = _run_app(["--version"], tmp_path, script=_HELP_WITHOUT_PYSIDE)
+    assert version.returncode == 0, version.stderr
+    assert version.stdout.strip().startswith("folith ")
+    assert "PySide6" not in version.stderr
 
 
 def test_core_wheel_ships_the_offline_bench_modules_and_sample():
