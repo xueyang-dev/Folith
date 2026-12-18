@@ -98,11 +98,14 @@ def test_connection(data_dir: Path, *, connection: Optional[str] = None,
         "model": model,
         "reasoning_effort": str(conn.get("reasoning_effort") or ""),
     }
+    if conn.get("may_forward"):
+        public_row["may_forward"] = True
     try:
         from folith import privacy_mode  # noqa: PLC0415
 
         reason = str(privacy_mode.privacy_mode_blocks(
-            "translation", provider=provider, base_url=base_url) or "")
+            "translation", provider=provider, base_url=base_url,
+            may_forward=bool(conn.get("may_forward"))) or "")
     except Exception:  # noqa: BLE001 - privacy check failure must fail closed
         reason = "隐私模式状态不可用，已停止连接测试（未发送任何网络请求）。"
     started = time.monotonic()

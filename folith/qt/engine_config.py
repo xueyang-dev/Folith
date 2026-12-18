@@ -40,6 +40,9 @@ class EngineConfig:
     reviewer_api_key: str = ""
     reviewer_base_url: str = ""
     reviewer_mode: str = "same"  # "same" | "separate"
+    #: Connection-local gateway marker: it may forward requests to a cloud model.
+    may_forward: bool = False
+    reviewer_may_forward: bool = False
     # Delivery formats the user declares for a new task.  These are written into
     # the job's own `delivery_config` at creation time, so the core's delivery
     # gate and snapshot use exactly what the user asked for.
@@ -71,6 +74,7 @@ class EngineConfig:
             api_key=str(saved.get("api_key") or ""),
             base_url=str(saved.get("base_url") or ""),
             reasoning_effort=str(saved.get("reasoning_effort") or ""),
+            may_forward=bool(saved.get("may_forward")),
         )
         reviewer = saved.get("reviewer") or {}
         if isinstance(reviewer, dict) and reviewer.get("provider"):
@@ -79,6 +83,7 @@ class EngineConfig:
             cfg.reviewer_model = str(reviewer.get("model") or "")
             cfg.reviewer_api_key = str(reviewer.get("api_key") or "")
             cfg.reviewer_base_url = str(reviewer.get("base_url") or "")
+            cfg.reviewer_may_forward = bool(reviewer.get("may_forward"))
         from folith.engine import effort_settings
         return effort_settings.migrate_loaded(cfg, saved)
 
@@ -143,6 +148,7 @@ class EngineConfig:
             connections=self.connections, connection_roles=self.connection_roles,
             connection_models=self.connection_models,
             connection_levels=self.connection_levels,
+            may_forward=self.may_forward,
             reviewer=(
                 {"provider": self.reviewer_provider,
                  "model": self.reviewer_model,
@@ -212,5 +218,4 @@ class EngineConfig:
         except ValueError as exc:
             return str(exc)
         return ""
-
 
