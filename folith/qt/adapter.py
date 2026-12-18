@@ -66,6 +66,7 @@ from folith.application.settings import (
 
 import core
 
+from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from . import note_store as _note_store
 from . import review_role
 from .source_update_flow import prepare_source_update  # noqa: F401 - re-export
@@ -932,8 +933,9 @@ def pending_draft_count(job_id: str) -> int:
     return len(core.load_translation_drafts(job_id))
 
 
+@_suspend_save_cycles
 def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
-                state: dict | None = None) -> dict:
+                state: dict | None = None, state_signature: str | None = None) -> dict:
     """提交一段人工修改（走核心，标记 ``human_edited`` 并触发下游失效）。
 
     三种拒绝都要说清楚**为什么**：
@@ -948,7 +950,15 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
     （一本书几十 MB），期间界面线程拿不到 GIL。
     """
     supplied_state = state is not None
-    state = state if supplied_state else core.load_job_state(job_id)
+    if not supplied_state:
+        # Capture the disk signature before loading so the core can verify the
+        # hint under its transaction lock and reuse it instead of parsing and
+        # copying the state a second time.
+        if state_signature is None:
+            _sig = core._job_repo.state_signature(job_id)
+            state_signature = (":".join(str(value) for value in _sig[1:])
+                               if _sig is not None else "missing")
+        state = core.load_job_state(job_id)
     if state is None:
         raise AdapterError(f"找不到任务 {job_id}")
     pairs = state.get("pairs") or []
@@ -959,14 +969,15 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
             "可以先继续翻译，或在运行结束后再修改。")
     if not (0 <= index < len(pairs)):
         raise AdapterError("段落索引超出范围，请刷新后重试。")
-    # The supplied state may be stale; check the latest lock before writing.
-    latest = (core.load_job_state(job_id) or {}) if supplied_state else state
-    if segment_is_readonly(latest, index) or segment_is_readonly(state, index):
-        raise _readonly_error()
     uid = core.segment_uid(pairs[index]) or str(index)
     try:
-        new_state = core.save_translation_edit(job_id, index, text, actor=actor)
+        new_state = core.save_translation_edit(
+            job_id, index, text, actor=actor,
+            state_hint=state if (not supplied_state or state_signature) else None,
+            state_signature=state_signature if (not supplied_state or state_signature) else None)
     except (RuntimeError, ValueError, IndexError) as exc:
+        if str(exc) == "此段已锁定，不能修改或重新生成。":
+            raise _readonly_error() from exc
         raise AdapterError(str(exc) or type(exc).__name__) from exc
     clear_draft(job_id, uid)
     # The core may assign the segment its uid while saving; a draft can be

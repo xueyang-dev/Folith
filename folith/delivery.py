@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import copy_through as _copy_through
@@ -63,8 +64,7 @@ def finding_fingerprint(f: Dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
-    """Stable action/render ID: semantic identity plus event/evidence instance."""
+def _uncached_finding_id(f: Dict[str, Any]) -> str:
     existing = str(f.get("finding_id") or f.get("id") or "")
     event_id = f.get("review_event_id") or f.get("finding_instance_id")
     evidence = sorted(set(_values(f.get("evidence_refs"))
@@ -86,6 +86,67 @@ def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
         "legacy_id": existing,
     }, ensure_ascii=False, sort_keys=True)
     return "f-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+@lru_cache(maxsize=32768)
+def _cached_finding_id(existing, event_id, finding_type, entry_id, segment_index,
+                       reason, evidence, detected_text, suggested_target,
+                       review_detail) -> str:
+    anonymous_instance = {
+        "evidence": list(evidence),
+        "detected_text": detected_text,
+        "suggested_target": suggested_target,
+        "review_detail": review_detail,
+    }
+    has_anonymous_instance = any(anonymous_instance.values())
+    if existing and not event_id and not has_anonymous_instance:
+        return existing
+    identity = event_id or (json.dumps(anonymous_instance, ensure_ascii=False,
+                                       sort_keys=True) if has_anonymous_instance else "")
+    fingerprint_payload = json.dumps({
+        "type": finding_type,
+        "entry_id": entry_id,
+        "segment_index": segment_index,
+        "reason": reason,
+    }, ensure_ascii=False, sort_keys=True)
+    fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()[:12]
+    payload = json.dumps({
+        "fingerprint": fingerprint,
+        "identity": identity,
+        "legacy_id": existing,
+    }, ensure_ascii=False, sort_keys=True)
+    return "f-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
+    """Stable action/render ID: semantic identity plus event/evidence instance.
+
+    The same findings are walked repeatedly during one save (normalisation,
+    delivery preview, blocking scans, summary).  Memoising by the exact input
+    fields avoids recomputing two JSON payloads and SHA-256 twice per row on
+    every pass while keeping the ID a pure function of its content.
+    """
+    existing = str(f.get("finding_id") or f.get("id") or "")
+    event_id = f.get("review_event_id") or f.get("finding_instance_id")
+    refs, ids = f.get("evidence_refs"), f.get("evidence_ids")
+    if refs is not None or ids is not None:
+        evidence = tuple(sorted(set(_values(refs) + _values(ids))))
+    else:
+        evidence = ()
+    segment_index = f.get("segment_index")
+    if segment_index is None:
+        segment_index = f.get("segment_id")
+    detected = str(f.get("detected_text") or "")
+    suggested = str(f.get("suggested_target") or "")
+    detail = str(f.get("review_detail") or "")
+    try:
+        return _cached_finding_id(
+            existing, event_id, f.get("type"), f.get("entry_id"),
+            segment_index, f.get("reason"), evidence, detected,
+            suggested, detail)
+    except TypeError:
+        # Unhashable legacy fields: keep the original slow path exact.
+        return _uncached_finding_id(f)
 
 
 def severity_label(severity: str) -> str:
@@ -338,18 +399,22 @@ def normalize_state_findings(state: Dict[str, Any]) -> Dict[str, Any]:
                 or source.get("severity") not in SEVERITY_LABELS:
             merged.append(source)
             continue
-        finding = dict(source)
-        fid = finding_id(finding)
+        fid = finding_id(source)
         if fid not in positions:
             positions[fid] = len(merged)
-            finding["duplicate_count"] = int(finding.get("duplicate_count") or 1)
+            count = int(source.get("duplicate_count") or 1)
+            if source.get("duplicate_count") == count:
+                finding = source
+            else:
+                finding = dict(source)
+                finding["duplicate_count"] = count
             merged.append(finding)
             continue
         existing = merged[positions[fid]]
-        _merge_finding(existing, finding)
-        if SEVERITY_ORDER.get(finding.get("severity"), 99) < \
+        _merge_finding(existing, source)
+        if SEVERITY_ORDER.get(source.get("severity"), 99) < \
                 SEVERITY_ORDER.get(existing.get("severity"), 99):
-            existing["severity"] = finding["severity"]
+            existing["severity"] = source["severity"]
     # Update the list in place; never rebind it.  `translate_stage` holds
     # `findings_all = state.setdefault("findings", [])` as a document-lifetime
     # alias (core.py:1566), and this function runs from `save_job_state`, which

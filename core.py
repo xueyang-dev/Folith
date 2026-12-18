@@ -105,6 +105,7 @@ from folith import translation_protocol as _translation_protocol
 from folith import persistence_profiler as _persistence_profiler
 from folith import critical_path as _critical_path
 from folith.storage import job_repository as _job_repo
+from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
 from folith.storage import json_codec as _storage_json
@@ -11045,7 +11046,9 @@ SEGMENT_STRUCTURE_OPERATION_LABELS = {
 
 
 @_serialized_job_mutation
-def save_translation_edit(job_id, index, target, actor="user"):
+@_suspend_save_cycles
+def save_translation_edit(job_id, index, target, actor="user", *,
+                          state_hint=None, state_signature=None):
     """Save one human translation edit through the state/business layer.
 
     A manual edit is a new working translation: it preserves the paragraph
@@ -11054,7 +11057,15 @@ def save_translation_edit(job_id, index, target, actor="user"):
     """
     from folith import delivery as _delivery
 
-    state = load_job_state(job_id)
+    state = None
+    if isinstance(state_hint, dict) and state_signature:
+        current = _job_repo.state_signature(job_id)
+        current_signature = (":".join(str(value) for value in current[1:])
+                             if current is not None else "missing")
+        if current_signature == str(state_signature):
+            state = _job_repo._isolated_copy(state_hint)
+    if state is None:
+        state = load_job_state(job_id)
     if state is None:
         raise ValueError(f"找不到任务 {job_id}")
     pairs = state.get("pairs") or []
@@ -11063,6 +11074,8 @@ def save_translation_edit(job_id, index, target, actor="user"):
     pair = pairs[index]
     if is_excluded(pair):
         raise ValueError("该段落已被排除，不会进入翻译与交付；请先恢复本段再编辑译文。")
+    if pair.get("readonly"):
+        raise ValueError("此段已锁定，不能修改或重新生成。")
     if pair.get("locked"):
         raise ValueError("请先解锁段落再编辑译文。")
     assign_missing_segment_uids(state, job_id=job_id)

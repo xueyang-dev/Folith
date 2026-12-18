@@ -533,7 +533,15 @@ def save_job_state_atomic(
         # #514: persist the approved-state identity once, so the home list can
         # compare it with the snapshot manifest without re-reading a 30 MB state.
         from folith import snapshots as _snapshots
-        state["translation_state_identity"] = _snapshots.state_identity(state)
+        # Canonical hashing walks the complete state (tens of MB).  Only a
+        # task with a frozen delivery snapshot ever compares this value; for
+        # ordinary draft saves computing it was pure repeated work on the save
+        # path.  A final claim still computes it so a snapshot-less/manual
+        # final state keeps the old contract.
+        if state.get("delivery_status") == "final" or _snapshots.snapshot_root(d).is_dir():
+            state["translation_state_identity"] = _snapshots.state_identity(state)
+        else:
+            state.pop("translation_state_identity", None)
 
     with _pprof.phase("review_truth_reconcile") as sink:
         _translation_evidence.reconcile_runtime_review_truth(state)
