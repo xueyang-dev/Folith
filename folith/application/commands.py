@@ -443,7 +443,11 @@ def start_job(
         core.save_job_state(job_id, state)
         kwargs = contract.to_pipeline_kwargs()
         from folith.model_connections import auxiliary_pipeline_kwargs
-        aux_kwargs = auxiliary_pipeline_kwargs(core.load_provider_config())
+        from folith.role_resolution import auxiliary_kwargs_from_explicit
+        sources = as_settings_sources(values)
+        aux_kwargs = auxiliary_kwargs_from_explicit(sources.explicit)
+        if not aux_kwargs:
+            aux_kwargs = auxiliary_pipeline_kwargs(core.load_provider_config())
         if aux_kwargs:
             kwargs.update(aux_kwargs)
         resolved_name = str(state.get("filename") or name or "当前任务")

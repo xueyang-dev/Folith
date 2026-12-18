@@ -380,6 +380,35 @@ def settings_sources(config: EngineConfig, state: dict | None = None, *,
         "reviewer_base_url": reviewer.get("base_url") or "",
     }
     explicit = job_config_values(config, state)
+    from folith.model_connections import auxiliary_pipeline_kwargs
+    explicit.update(auxiliary_pipeline_kwargs(config))
+    try:
+        from folith import role_resolution
+        from folith.model_connections import connection_may_forward
+        profile = {
+            "provider": config.provider, "model": config.model,
+            "api_key": config.api_key,
+            "base_url": config.base_url,
+            "connections": list(config.connections or []),
+            "connection_roles": dict(config.connection_roles or {}),
+            "connection_models": dict(config.connection_models or {}),
+        }
+        if config.connections:
+            profile["connections"] = [
+                {**row, "may_forward": connection_may_forward(row)}
+                for row in config.connections if isinstance(row, dict)]
+        targets = role_resolution.resolve_targets(
+            profile, ocr_profile=core.load_ocr_online_config() or {})
+        vision = targets.get("vision") or {}
+        if vision.get("configured") and (
+                vision.get("resolved_base_url") or vision.get("base_url")):
+            explicit["ocr_online"] = {
+                "provider": vision["provider"],
+                "model": vision["model"],
+                "base_url": vision["resolved_base_url"] or vision["base_url"],
+            }
+    except Exception:  # noqa: BLE001 - an incomplete/new config still maps at import time
+        pass
     stored = {key: value for key, value in (user_defaults or {}).items()
               if value is not None}
     for key, value in stored.items():
@@ -522,16 +551,62 @@ def start_job(
     if problem := config.connection_problem():
         raise AdapterError(problem)
     if not state.get("p2_done"):
-        if blocked := privacy_mode.privacy_mode_blocks(
-                "translation", provider=config.provider, base_url=config.base_url,
-                may_forward=bool(config.may_forward)):
-            raise AdapterError(i18n.tr_dynamic(blocked))
-        if config.reviewer_mode == "separate" and config.reviewer_provider:
+        try:
+            from folith import role_resolution
+            from folith.model_connections import connection_may_forward
+
+            role_profile = {
+                "provider": config.provider, "model": config.model,
+                "api_key": config.api_key, "base_url": config.base_url,
+                "may_forward": bool(config.may_forward),
+                "connections": [
+                    {**row, "may_forward": connection_may_forward(row)}
+                    for row in (config.connections or []) if isinstance(row, dict)],
+                "connection_roles": dict(config.connection_roles or {}),
+                "connection_models": dict(config.connection_models or {}),
+            }
+            if (config.reviewer_mode == "separate"
+                    and config.reviewer_provider):
+                role_profile["reviewer"] = {
+                    "provider": config.reviewer_provider,
+                    "model": config.reviewer_model,
+                    "api_key": config.reviewer_api_key,
+                    "base_url": config.reviewer_base_url,
+                    "may_forward": bool(config.reviewer_may_forward),
+                }
+            targets = role_resolution.resolve_targets(
+                role_profile, ocr_profile=core.load_ocr_online_config() or {})
+            role_report = role_resolution.build_role_report(
+                targets, state=state,
+                features={
+                    "enable_review": bool(
+                        config.enable_review
+                        or state.get("translation_core_review_required")),
+                    "auto_term": bool(getattr(config, "auto_term", True)),
+                    "enable_understanding": bool(
+                        getattr(config, "enable_understanding", False)),
+                    "knowledge_feedback": bool(
+                        getattr(config, "knowledge_feedback", True)),
+                    "strict_terminology_governance": bool(
+                        getattr(config, "strict_terminology_governance", False)),
+                    "ocr_backend": str(config.ocr_backend or "online"),
+                    "ocr_mode": str(config.ocr_mode or "auto"),
+                })
+            if role_report["privacy_blocked"]:
+                reasons = [
+                    i18n.tr_dynamic(role_report["roles"][role]["privacy_reason"])
+                    for role in role_report["blocked_roles"]
+                    if role_report["roles"][role].get("privacy_reason")]
+                raise AdapterError("；".join(dict.fromkeys(reasons)))
+        except AdapterError:
+            raise
+        except Exception:  # noqa: BLE001 - incomplete/new config falls back to the
+            # translation-role preflight below; actual egress is still guarded.
             if blocked := privacy_mode.privacy_mode_blocks(
-                    "review", provider=config.reviewer_provider,
-                    base_url=config.reviewer_base_url,
-                    may_forward=bool(config.reviewer_may_forward)):
-                raise AdapterError(i18n.tr_dynamic(blocked))
+                    "translation", provider=config.provider,
+                    base_url=config.base_url,
+                    may_forward=bool(config.may_forward)):
+                raise AdapterError(i18n.tr_dynamic(blocked)) from None
     saved_pipeline = state.get("pipeline_config") or {}
     requested = (state.get("ocr_backend_requested") or saved_pipeline.get("ocr_backend")
                  or state.get("ocr_backend") or config.ocr_backend)
