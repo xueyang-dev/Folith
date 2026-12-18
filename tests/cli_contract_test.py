@@ -387,6 +387,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                      "run", "resume", "export", "snapshots", "bench", "connections",
                      "projects", "wait", "doctor", "segments", "findings",
                      "names", "validate", "propose", "candidates",
+                     "pause", "cancel", "retry", "watch", "logs",
                      "glossary", "tm", "style"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]

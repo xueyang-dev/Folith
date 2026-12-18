@@ -780,6 +780,11 @@ _RAW_CHILD_PROCESS_ALLOWED = {
     ("folith/desktop/relaunch.py", "Popen"):
         "detached replacement process (#547): it must outlive the exiting app "
         "and take the single-instance lock only after the old one is released",
+    ("folith/application/cli_background.py", "Popen"):
+        "detached background worker (#1058): it must outlive the CLI that "
+        "started it; readiness is polled with a bounded timeout and startup "
+        "failures terminate/kill the child, so run_bounded() (which waits for "
+        "exit) cannot be used",
     ("folith/desktop/engine_supervisor.py", "PIPE"):
         "the engine's stdout/stderr pipes are the protocol with a live child; the "
         "read is bounded by the supervisor's own timeout, not by run_bounded()",
