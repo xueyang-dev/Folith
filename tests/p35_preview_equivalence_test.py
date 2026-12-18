@@ -230,8 +230,7 @@ def _reference_classify(state, *, job_id):
             queue = review_queues.MUST_REVIEW
         else:
             queue = review_queues.LOW_RISK
-            if index in current:
-                sample_pool[index] = pair
+            sample_pool[index] = pair
         segments[str(index)] = {
             "segment_index": index,
             "queue": queue,

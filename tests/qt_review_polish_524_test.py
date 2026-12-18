@@ -184,6 +184,76 @@ def test_counts_survive_the_minimum_width_and_a_long_locale(app):
         i18n.set_language(previous)
 
 
+@pytest.mark.parametrize("lang", ["zh-CN", "en", "de"])
+def test_queue_summary_labels_are_complete_at_default_and_min_width(app, lang):
+    previous = i18n.language()
+    i18n.set_language(lang)
+    panel = ReviewPanel()
+    try:
+        panel.apply(_view(_item("must"), counts={"must": 3, "suggested": 44,
+                                                  "reference": 2, "auto": 0}))
+        panel.show()
+        app.processEvents()
+        for width in (1180, 980, 684):
+            panel.resize(width, 800)
+            app.processEvents()
+            chips = [chip for chip in panel._filter_chips.values()
+                     if chip.isVisibleTo(panel)]
+            assert len(chips) == 3
+            assert len({chip.geometry().top() for chip in chips}) == 1
+            for chip in chips:
+                label = chip._label
+                assert label.text() == label.fullText(), (lang, width, label.fullText())
+                assert label.fullText() in chip.toolTip()
+                assert "\n" not in chip.toolTip()
+                assert not label.wordWrap()
+                assert label.height() <= chip.height()
+                count = chip._count
+                assert count.isVisibleTo(chip)
+                assert count.width() >= count.sizeHint().width() > 0
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+        i18n.set_language(previous)
+
+
+def test_queue_summary_labels_elide_with_full_tooltip_when_narrow(app):
+    previous = i18n.language()
+    i18n.set_language("en")
+    panel = ReviewPanel()
+    try:
+        panel.apply(_view(_item("must"), counts={"must": 3, "suggested": 44,
+                                                  "reference": 2, "auto": 0}))
+        panel.show()
+        app.processEvents()
+        panel.queue_area.setMaximumWidth(320)
+        panel.queue_area.updateGeometry()
+        panel.layout().activate()
+        app.processEvents()
+        chips = [chip for chip in panel._filter_chips.values()
+                 if chip.isVisibleTo(panel)]
+        assert len(chips) == 3
+        assert len({chip.geometry().top() for chip in chips}) == 1
+        assert any(chip._label.text() != chip._label.fullText() for chip in chips)
+        panel._filter_key = "reference"
+        panel._sync_filter_chips(panel._group_counts())
+        app.processEvents()
+        for chip in chips:
+            label = chip._label
+            assert label.toolTip() == label.fullText()
+            assert label.fullText() in chip.toolTip()
+            assert "\n" not in chip.toolTip()
+            assert "\n" not in label.fullText()
+            assert chip._count.isVisibleTo(chip)
+            assert chip._count.width() >= chip._count.sizeHint().width() > 0
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+        i18n.set_language(previous)
+
+
 def _qss_rule(qss, selector):
     match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", qss)
     assert match, selector

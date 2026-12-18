@@ -576,7 +576,7 @@ class ReviewPanel(QWidget):
                                QSizePolicy.Policy.Fixed)
             chip.clicked.connect(
                 lambda checked=False, name=key: self._filter_clicked(name, checked))
-            chip_row.addWidget(chip, 1)
+            chip_row.addWidget(chip, 0)
             self._filter_chips[key] = chip
         self._queue_filter = "all"
         self.queue_filter = components.FilterChips([
@@ -608,7 +608,7 @@ class ReviewPanel(QWidget):
         queue_layout.addWidget(self.list, 1)
         queue_layout.addWidget(self.empty_label)
         self.queue_area.setMinimumWidth(250)
-        self.queue_area.setMaximumWidth(320)
+        self.queue_area.setMaximumWidth(600)
 
         # ---- 右：详情 + 动作 -------------------------------------------------
         self.item_title = QLabel("")
@@ -1910,7 +1910,7 @@ class ReviewPanel(QWidget):
             chip.setChecked(active)
             if active:
                 hint = i18n.tr("再次点击清除筛选，显示全部分组")
-                chip.setToolTip(f"{chip.text()} · {hint}")
+                chip.setToolTip(f"{chip.full_text()} · {hint}")
                 chip.setAccessibleDescription(hint)
             else:
                 chip.setAccessibleDescription("")

@@ -72,6 +72,38 @@ def test_spot_sample_is_ten_percent_at_least_one(count, expected_spot):
     assert routes["counts"][review_queues.LOW_RISK] == count - expected_spot
 
 
+def test_spot_sample_includes_low_risk_when_review_is_not_required():
+    routes = _queues(_state(6, required=False))
+    assert routes["counts"][review_queues.SPOT_CHECK] == 1
+    assert routes["counts"][review_queues.LOW_RISK] == 5
+    sampled = {row["segment_index"] for row in routes["segments"].values()
+               if row["queue"] == review_queues.SPOT_CHECK}
+    assert len(sampled) == 1
+    assert next(iter(sampled)) in range(6)
+    # Low-risk rows that are not independent-review current still say why
+    # they were not selected for the sample.
+    unchanged = [row for row in routes["segments"].values()
+                 if row["queue"] == review_queues.LOW_RISK]
+    assert len(unchanged) == 5
+    assert all(row["reasons"] == ["review_not_required"] for row in unchanged)
+
+
+def test_spot_sample_includes_gate_skipped_low_risk_segments():
+    state = _state(6)
+    state["review_evidence"] = [{
+        "phase": "formal_review", "review_event_id": f"skip-{index}",
+        "segment_ids": [index], "decision": "skipped_low_risk",
+        "completion_receipt": {"status": "skipped_low_risk"},
+    } for index in range(6)]
+    routes = _queues(state)
+    assert routes["counts"][review_queues.SPOT_CHECK] == 1
+    assert routes["counts"][review_queues.LOW_RISK] == 5
+    sampled = {row["segment_index"] for row in routes["segments"].values()
+               if row["queue"] == review_queues.SPOT_CHECK}
+    assert len(sampled) == 1
+    assert next(iter(sampled)) in range(6)
+
+
 def test_spot_sample_is_reproducible_and_order_independent():
     state = _state(100)
     first = _sources_by_queue(state, review_queues.SPOT_CHECK, job_id="job-a")
