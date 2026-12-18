@@ -1087,12 +1087,14 @@ def _invalidate_names(state: Dict[str, Any], names: Sequence[str], reason: Any) 
     academic = _state(state)
     statuses = academic.setdefault("artifact_status", {})
     normalized_reason = _normalize_stale_reason(reason)
+    touched = False
     for name in names:
         raw = academic["artifacts"].get(name)
         if not raw and name not in statuses:
             # No downstream artifact exists yet.  Do not manufacture a stale
             # record merely because an upstream input changed.
             continue
+        touched = True
         if not raw:
             # A status-only entry can be the compatibility marker left by a
             # legacy record that was removed from the active index above.
@@ -1122,6 +1124,12 @@ def _invalidate_names(state: Dict[str, Any], names: Sequence[str], reason: Any) 
                       updated_at=_now())
         academic["artifacts"][name] = record
         _write_status_mirror(academic, name, record)
+    if not touched:
+        # A never-started academic pipeline has no artifacts to invalidate.
+        # Do not stamp its default state stale or record a phantom reason;
+        # translation mutations used to do exactly that and mislabeled the
+        # task as "学术写作中" (#1050).
+        return
     reason_key = normalized_reason or {"code": "legacy_stale", "source_type": "system",
                                        "source_id": ""}
     if reason_key not in academic["stale_reasons"]:
