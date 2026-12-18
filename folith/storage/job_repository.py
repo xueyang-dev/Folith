@@ -538,10 +538,15 @@ def save_job_state_atomic(
         # ordinary draft saves computing it was pure repeated work on the save
         # path.  A final claim still computes it so a snapshot-less/manual
         # final state keeps the old contract.
-        if state.get("delivery_status") == "final" or _snapshots.snapshot_root(d).is_dir():
+        if (state.get("delivery_status") == "final"
+                or _snapshots.snapshot_root(d).is_dir()
+                or not isinstance(state.get("translation_state_identity"), str)
+                or not state.get("translation_state_identity")):
+            # Preserve the legacy field contract (always a non-empty string),
+            # computing it once for a fresh task; ordinary subsequent draft
+            # saves keep their previous value until a snapshot/final save needs
+            # the canonical hash again.
             state["translation_state_identity"] = _snapshots.state_identity(state)
-        else:
-            state.pop("translation_state_identity", None)
 
     with _pprof.phase("review_truth_reconcile") as sink:
         _translation_evidence.reconcile_runtime_review_truth(state)

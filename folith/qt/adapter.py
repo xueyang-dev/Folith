@@ -729,7 +729,11 @@ def unlock_source_update_segment(job_id: str, index: int) -> None:
 
 def load_workbench_state(job_id: str) -> dict:
     """An isolated UI snapshot, leaving source layout on disk until needed."""
-    return core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+    before = core._job_repo.state_signature(job_id)
+    state = core._job_repo.load_job_state_cached(job_id, include_layout=False) or {}
+    if state and before is not None and before == core._job_repo.state_signature(job_id):
+        core.bind_state_hint(job_id, state, before)
+    return state
 
 
 def migrate_layout_on_open(job_id: str) -> None:
@@ -739,8 +743,17 @@ def migrate_layout_on_open(job_id: str) -> None:
 
 def state_signature(job_id: str) -> str:
     """Cheap revision marker so the UI reloads only on real changes."""
-    signature = core._job_repo.state_signature(job_id)
-    return ":".join(str(value) for value in signature[1:]) if signature else "missing"
+    return core._state_signature_text(core._job_repo.state_signature(job_id))
+
+
+def saved_state_signature(job_id: str, state: dict) -> str:
+    """Signature captured inside the save transaction for *state* (or current)."""
+    signature = core.saved_state_signature(job_id, state)
+    return signature if signature is not None else state_signature(job_id)
+
+
+def bind_state_hint(job_id: str, state: dict, signature) -> None:
+    core.bind_state_hint(job_id, state, signature)
 
 
 def drafts_signature(job_id: str) -> str:
@@ -865,6 +878,10 @@ def segment_text(job_id: str, index: int, state: dict | None = None) -> tuple[st
 def save_draft(job_id: str, segment_uid: str, text: str, baseline: str = "", *,
                state: dict | None = None) -> None:
     """Persist a draft, reusing the workbench snapshot when one is available."""
+    # A late autosave after another surface deleted the task must not recreate
+    # the task directory just to store a draft.
+    if core._job_repo.state_signature(job_id) is None:
+        return
     state = state if state is not None else load_state(job_id)
     for index, pair in enumerate(state.get("pairs") or []):
         if isinstance(pair, dict) and (core.segment_uid(pair) or str(index)) == str(segment_uid):
@@ -945,9 +962,9 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
       这里把它的原因原样传给界面，不再暴露异常类型名；
     * 索引确实越界——保留原来的提示。
 
-    ``state``：调用方手里已有的状态，只用于上面这些前置检查（只读）。核心保存时会
-    自己重新读取；这里再读一遍意味着在后台线程里多解析、多深拷贝一次整份状态
-    （一本书几十 MB），期间界面线程拿不到 GIL。
+    ``state``：调用方手里已有的只读快照，仅用于上面的快速前置检查以及（配合
+    ``state_signature`` 时）经核心校验后的同任务保存提示复用；未绑定或签名陈旧时
+    核心会自己回退权威磁盘状态，调用方不得修改该快照。
     """
     supplied_state = state is not None
     if not supplied_state:
@@ -955,9 +972,8 @@ def submit_edit(job_id: str, index: int, text: str, *, actor: str = "user",
         # hint under its transaction lock and reuse it instead of parsing and
         # copying the state a second time.
         if state_signature is None:
-            _sig = core._job_repo.state_signature(job_id)
-            state_signature = (":".join(str(value) for value in _sig[1:])
-                               if _sig is not None else "missing")
+            state_signature = core._state_signature_text(
+                core._job_repo.state_signature(job_id))
         state = core.load_job_state(job_id)
     if state is None:
         raise AdapterError(f"找不到任务 {job_id}")

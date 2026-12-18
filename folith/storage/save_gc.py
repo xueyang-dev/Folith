@@ -10,6 +10,11 @@ reclaim the transient graphs, and performs one collection on the worker before
 returning.  The GC's previous enabled/disabled state is always restored (even
 on exceptions), and a process-wide, re-entrant depth counter makes nested
 adapter/core save wrappers collect only once at the outermost exit.
+
+注意：``gc.disable`` 是进程级的，只覆盖人工编辑保存事务——期间翻译线程也不会
+回收循环垃圾，但事务很短，可接受。 / Note: ``gc.disable`` is process-wide and
+covers only the short human-edit save transaction; translation threads also do
+not collect cyclic garbage during that brief window, which is acceptable.
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ def pause_cycles():
         if _DEPTH == 0:
             _WAS_ENABLED = gc.isenabled()
             if _WAS_ENABLED:
+                # Process-wide, human-edit save window only; short and bounded.
                 gc.disable()
         _DEPTH += 1
     try:

@@ -2631,7 +2631,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                     # whole-document projections.  The grid only changed one
                     # row; the delivery gate is closed until that result lands.
                     self._cached_state = new_state
-                    self._cached_signature = adapter.state_signature(job_id)
+                    self._cached_signature = adapter.saved_state_signature(job_id, new_state)
                     self._cached_models = None
                     self._cached_models_key = None
                     self._rows_cache = None

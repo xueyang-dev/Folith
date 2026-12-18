@@ -105,6 +105,7 @@ from folith import translation_protocol as _translation_protocol
 from folith import persistence_profiler as _persistence_profiler
 from folith import critical_path as _critical_path
 from folith.storage import job_repository as _job_repo
+from folith.storage import state_hint as _state_hint
 from folith.storage.save_gc import suspend_cycles as _suspend_save_cycles
 from folith.storage import state_journal as _state_journal
 from folith.storage import atomic_file as _atomic_file
@@ -10929,9 +10930,29 @@ def _retry_error_kind(error):
     return "other"
 
 
+def _state_signature_text(signature):
+    """Stable text key for a repository signature (includes the job id)."""
+    return ":".join(str(value) for value in signature) if signature is not None else "missing"
+
+
+def bind_state_hint(job_id, state, signature):
+    """Bind a freshly loaded/adopted state dict to its observed disk signature."""
+    _state_hint.remember(state, job_id, _state_signature_text(signature)
+                         if not isinstance(signature, str) else signature)
+
+
+def saved_state_signature(job_id, state):
+    """Signature captured inside the save transaction for *state*, if bound."""
+    return _state_hint.signature_for(state, job_id)
+
+
 def load_job_state(job_id):
     """加载任务状态。使用文件签名缓存（mtime/size）消除重复反序列化，并返回安全深拷贝。"""
-    return _job_repo.load_job_state_cached(job_id)
+    before = _job_repo.state_signature(job_id)
+    state = _job_repo.load_job_state_cached(job_id)
+    if isinstance(state, dict) and before is not None             and before == _job_repo.state_signature(job_id):
+        _state_hint.remember(state, job_id, _state_signature_text(before))
+    return state
 
 
 def _check_snapshot_revision(job_id, state):
@@ -11054,16 +11075,25 @@ def save_translation_edit(job_id, index, target, actor="user", *,
     A manual edit is a new working translation: it preserves the paragraph
     identity, clears segment review, removes TM reuse provenance, and invalidates
     mutable final approval while leaving historical frozen snapshots untouched.
+
+    ``state_hint`` is only an optimisation: it must be an unmodified state bound
+    to this job + current on-disk signature (see ``bind_state_hint``/save
+    returns).  Any mismatch/deleted task falls back to the authoritative load;
+    a deleted task can never be recreated from a stale hint.
     """
     from folith import delivery as _delivery
 
     state = None
     if isinstance(state_hint, dict) and state_signature:
         current = _job_repo.state_signature(job_id)
-        current_signature = (":".join(str(value) for value in current[1:])
-                             if current is not None else "missing")
-        if current_signature == str(state_signature):
-            state = _job_repo._isolated_copy(state_hint)
+        # Only a live, registry-bound state matching the current on-disk
+        # signature may be reused; a deleted job (current is None) can never be
+        # resurrected from a stale hint or a "missing" signature.
+        if current is not None:
+            current_signature = _state_signature_text(current)
+            if (current_signature == str(state_signature)
+                    and _state_hint.matches(state_hint, job_id, current_signature)):
+                state = _job_repo._isolated_copy(state_hint)
     if state is None:
         state = load_job_state(job_id)
     if state is None:
@@ -11121,6 +11151,9 @@ def save_translation_edit(job_id, index, target, actor="user", *,
     invalidate_tm_for_segments(
         state, [index], "人工修改 CURRENT_TRANSLATION；相关案例与学术下游需要重建")
     _tm_promotion.promote_human_edit(state, job_id, index, actor=actor)
+    saved_signature = _job_repo.state_signature(job_id)
+    if saved_signature is not None:
+        _state_hint.remember(state, job_id, _state_signature_text(saved_signature))
     return state
 
 

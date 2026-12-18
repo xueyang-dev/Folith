@@ -302,6 +302,7 @@ class _WorkbenchPollMixin:
                 self._kick_save_projection()
                 self._flush_pending_poll()
                 return
+            _window_module().adapter.bind_state_hint(job_id, resolved, signature)
             self._cached_state = resolved
             self._cached_signature = signature
             self._cached_models = (resolved, models)

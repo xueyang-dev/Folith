@@ -88,10 +88,41 @@ def _uncached_finding_id(f: Dict[str, Any]) -> str:
     return "f-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
+def _typed_cache_value(value):
+    """Type-tagged cache token for JSON-ambiguous numbers/bools.
+
+    ``None`` and ``str`` are left as-is: Python equality never conflates them
+    with ints/floats/bools, so only numeric values pay for a type tag.  True/1/
+    1.0 and -0.0/0.0 stay distinct instead of colliding in the LRU key.
+    """
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return ("bool", bool(value))
+    if isinstance(value, int):
+        return ("int", int(value))
+    if isinstance(value, float):
+        return ("float", repr(value))
+    raise TypeError("uncacheable finding field")
+
+
+def _untyped_cache_value(token):
+    if isinstance(token, tuple):
+        tag, value = token
+        return float(value) if tag == "float" else value
+    return token
+
+
 @lru_cache(maxsize=32768)
-def _cached_finding_id(existing, event_id, finding_type, entry_id, segment_index,
-                       reason, evidence, detected_text, suggested_target,
-                       review_detail) -> str:
+def _cached_finding_id(existing_t, event_id_t, finding_type_t, entry_id_t,
+                       segment_index_t, reason_t, evidence, detected_text,
+                       suggested_target, review_detail) -> str:
+    existing = _untyped_cache_value(existing_t)
+    event_id = _untyped_cache_value(event_id_t)
+    finding_type = _untyped_cache_value(finding_type_t)
+    entry_id = _untyped_cache_value(entry_id_t)
+    segment_index = _untyped_cache_value(segment_index_t)
+    reason = _untyped_cache_value(reason_t)
     anonymous_instance = {
         "evidence": list(evidence),
         "detected_text": detected_text,
@@ -141,11 +172,12 @@ def finding_id(f: Dict[str, Any], index: Optional[int] = None) -> str:
     detail = str(f.get("review_detail") or "")
     try:
         return _cached_finding_id(
-            existing, event_id, f.get("type"), f.get("entry_id"),
-            segment_index, f.get("reason"), evidence, detected,
-            suggested, detail)
+            _typed_cache_value(existing), _typed_cache_value(event_id),
+            _typed_cache_value(f.get("type")), _typed_cache_value(f.get("entry_id")),
+            _typed_cache_value(segment_index), _typed_cache_value(f.get("reason")),
+            evidence, detected, suggested, detail)
     except TypeError:
-        # Unhashable legacy fields: keep the original slow path exact.
+        # Unhashable/non-scalar legacy fields: keep the original slow path exact.
         return _uncached_finding_id(f)
 
 
@@ -392,6 +424,38 @@ def normalize_state_findings(state: Dict[str, Any]) -> Dict[str, Any]:
     raw = state.get("findings") or []
     if not isinstance(raw, list):
         return state
+    # Already-canonical, unique active findings are common after the first
+    # load/save.  Returning that untouched list is provably identical to the
+    # copy-and-normalise loop below (no merge, no duplicate_count type change,
+    # no aliased object to self-merge); any duplicate/alias/odd count falls
+    # through to the full copy path and keeps byte-for-byte legacy semantics.
+    seen_active = set()
+    canonical = True
+    for source in raw:
+        if not isinstance(source, dict) or source.get("resolved") \
+                or source.get("severity") not in SEVERITY_LABELS:
+            continue
+        if id(source) in seen_active:
+            canonical = False
+            break
+        seen_active.add(id(source))
+        count = source.get("duplicate_count")
+        if type(count) is not int or count != int(count or 1):
+            canonical = False
+            break
+    if canonical:
+        seen_findings = set()
+        for source in raw:
+            if not isinstance(source, dict) or source.get("resolved") \
+                    or source.get("severity") not in SEVERITY_LABELS:
+                continue
+            fid = finding_id(source)
+            if fid in seen_findings:
+                canonical = False
+                break
+            seen_findings.add(fid)
+        if canonical:
+            return state
     merged: List[Dict[str, Any]] = []
     positions: Dict[str, int] = {}
     for source in raw:
@@ -399,22 +463,18 @@ def normalize_state_findings(state: Dict[str, Any]) -> Dict[str, Any]:
                 or source.get("severity") not in SEVERITY_LABELS:
             merged.append(source)
             continue
-        fid = finding_id(source)
+        finding = dict(source)
+        fid = finding_id(finding)
         if fid not in positions:
             positions[fid] = len(merged)
-            count = int(source.get("duplicate_count") or 1)
-            if source.get("duplicate_count") == count:
-                finding = source
-            else:
-                finding = dict(source)
-                finding["duplicate_count"] = count
+            finding["duplicate_count"] = int(finding.get("duplicate_count") or 1)
             merged.append(finding)
             continue
         existing = merged[positions[fid]]
-        _merge_finding(existing, source)
-        if SEVERITY_ORDER.get(source.get("severity"), 99) < \
+        _merge_finding(existing, finding)
+        if SEVERITY_ORDER.get(finding.get("severity"), 99) < \
                 SEVERITY_ORDER.get(existing.get("severity"), 99):
-            existing["severity"] = source["severity"]
+            existing["severity"] = finding["severity"]
     # Update the list in place; never rebind it.  `translate_stage` holds
     # `findings_all = state.setdefault("findings", [])` as a document-lifetime
     # alias (core.py:1566), and this function runs from `save_job_state`, which
