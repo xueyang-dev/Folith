@@ -404,7 +404,9 @@ def _busy(job_id: str, resolved: Path) -> bool:
 
 
 def _complete(job_id: str, resolved: Path) -> bool:
-    return (str(job_status_view(job_id, resolved).get("status") or "") == "completed"
+    with wait_poll_context("run"):
+        payload = job_status_view(job_id, resolved)
+    return (str(payload.get("status") or "") == "completed"
             and not job_has_live_worker(job_id))
 
 

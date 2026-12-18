@@ -26,7 +26,8 @@ def _tree(root: Path) -> dict[str, str]:
 
 def _seed(data_dir: Path, job_id: str, *, segments: int,
           findings: list[dict] | None = None,
-          runtime_status: str = "running") -> Path:
+          runtime_status: str = "running",
+          extra: dict | None = None) -> Path:
     data_dir.mkdir(parents=True, exist_ok=True)
     core.OUTPUT_DIR = data_dir
     state = core.new_job_state(f"long-{segments}.docx")
@@ -46,6 +47,7 @@ def _seed(data_dir: Path, job_id: str, *, segments: int,
         "findings": list(findings or []),
         "review_stats": {},
     })
+    state.update(extra or {})
     job_repository.save_job_state_atomic(job_id, state, output_dir=data_dir)
     job_dir = data_dir / job_id
     if runtime_status:
@@ -261,3 +263,98 @@ def test_run_wait_polling_also_uses_lightweight_runtime(
     assert seen and seen[0]["status"] == "running"
     assert seen[0]["active"] is True
     assert validation_calls == []
+
+
+def test_lightweight_preserves_page_scope_and_delivery_shape(
+        tmp_path, validation_calls):
+    data_dir = tmp_path / "data"
+    _seed(
+        data_dir, "job-page-scope", segments=10_000,
+        extra={"page_range": "2-3", "source_total_pages": 4,
+               "omitted_page_ranges": ["1", "4"], "omitted_page_count": 2})
+    payload = inspection.job_status_view("job-page-scope", data_dir)
+    assert payload["status"] == "running"
+    assert payload["page_range"] == "2-3"
+    assert payload["source_total_pages"] == 4
+    assert payload["omitted_page_ranges"] == ["1", "4"]
+    assert payload["partial_page_range"] is True
+    assert payload["page_scope"]["omitted_pages"] == [1, 4]
+    delivery = payload["delivery"]
+    assert delivery["reason_codes"] == []
+    assert delivery["page_scope"]["partial"] is True
+    assert delivery["warnings"]
+    assert validation_calls == []
+
+
+def test_idle_incomplete_timeout_uses_clock_without_validation(
+        tmp_path, validation_calls, fake_wait_time):
+    data_dir = tmp_path / "data"
+    _seed(data_dir, "job-idle-incomplete", segments=10_000,
+          runtime_status="", extra={"p2_done": False})
+    with pytest.raises(CliCommandError) as caught:
+        cli_ops.wait_job(
+            "job-idle-incomplete", data_dir, until="done", timeout=0.1)
+    assert caught.value.code == "interrupted"
+    assert fake_wait_time.now == pytest.approx(0.1)
+    assert fake_wait_time.sleeps == [0.05, 0.05]
+    assert validation_calls == []
+
+
+@pytest.mark.parametrize("status,until", [
+    ("failed", "human"),
+    ("cancelled", "human"),
+    ("interrupted", "human"),
+    ("paused", "done"),
+    ("waiting_manual", "done"),
+    ("idle_incomplete", "done"),
+])
+def test_terminal_short_timeout_paths_use_clock_without_validation(
+        tmp_path, validation_calls, fake_wait_time, status, until):
+    data_dir = tmp_path / "data"
+    job_id = f"job-short-{status}"
+    _seed(data_dir, job_id, segments=10_000, runtime_status=status)
+    with pytest.raises(CliCommandError) as caught:
+        cli_ops.wait_job(job_id, data_dir, until=until, timeout=0.1)
+    assert caught.value.code == "interrupted"
+    assert fake_wait_time.now == pytest.approx(0.1)
+    assert fake_wait_time.sleeps == [0.05, 0.05]
+    assert validation_calls == []
+
+
+def test_cache_does_not_keep_stale_gate_across_run_and_completion(
+        tmp_path, validation_calls):
+    data_dir = tmp_path / "data"
+    job_id = "job-run-complete-cycle"
+    job_dir = _seed(
+        data_dir, job_id, segments=10_000, runtime_status="",
+        findings=[{"type": "check", "severity": "blocking",
+                   "segment_index": 0, "summary": "needs review",
+                   "resolved": False}])
+    blocked = cli_ops.wait_job(job_id, data_dir, until="human", timeout=1.0)
+    assert blocked["blocking_count"] >= 1 and blocked["can_deliver"] is False
+    assert len(validation_calls) == 1
+
+    now = datetime.now(timezone.utc)
+    (job_dir / "runtime_state.json").write_text(json.dumps({
+        "status": "running", "phase": "translation_generation",
+        "phase_label": "正在重新翻译", "operation_label": "翻译批次",
+        "completed_units": 1, "total_units": 10_000,
+        "last_progress_at": now.isoformat(),
+        "last_heartbeat_at": now.isoformat(),
+        "worker": {"owner_pid": os.getpid(), "worker_id": "test-worker",
+                   "lease_expires_at": (now + timedelta(seconds=60)).isoformat()},
+    }), encoding="utf-8")
+    with pytest.raises(CliCommandError) as caught:
+        cli_ops.wait_job(job_id, data_dir, until="human", timeout=0.1)
+    assert caught.value.code == "interrupted"
+    running_status = inspection.job_status_view(job_id, data_dir)
+    assert running_status["status"] == "running"
+    assert running_status["blocking_count"] == 0
+    assert running_status["can_deliver"] is False
+    assert len(validation_calls) == 1
+
+    (job_dir / "runtime_state.json").unlink()
+    completed = cli_ops.wait_job(job_id, data_dir, until="human", timeout=1.0)
+    assert completed["status"] == "completed"
+    assert completed["blocking_count"] == blocked["blocking_count"]
+    assert len(validation_calls) == 1

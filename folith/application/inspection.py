@@ -578,20 +578,24 @@ def _status_inputs_signature(job_id: str, resolved: Path) -> tuple:
     parts: List[Any] = []
     try:
         for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
+            rel = path.relative_to(root).as_posix()
             try:
                 stat = path.stat()
             except OSError:
+                parts.append((rel, "stat_error"))
                 continue
-            parts.append((path.relative_to(root).as_posix(),
-                          stat.st_size, stat.st_mtime_ns))
+            if not path.is_file():
+                parts.append((rel, "dir"))
+                continue
+            parts.append((rel, stat.st_size, stat.st_mtime_ns,
+                          stat.st_ctime_ns, getattr(stat, "st_ino", 0)))
     except OSError:
         parts.append(("unreadable",))
     try:
         config_path = Path(_core().provider_config_path())
         stat = config_path.stat()
-        parts.append(("provider_config", stat.st_size, stat.st_mtime_ns))
+        parts.append(("provider_config", stat.st_size, stat.st_mtime_ns,
+                      stat.st_ctime_ns))
     except Exception:  # noqa: BLE001 - config absence just changes nothing
         parts.append(("provider_config", "missing"))
     parts.append(("ui_language", os.environ.get("FOLITH_UI_LANGUAGE", "")))
@@ -620,13 +624,33 @@ def _remember_full_status(job_id: str, resolved: Path,
         _status_inputs_signature(job_id, resolved), copy.deepcopy(payload))
 
 
-def _lightweight_runtime(job_id: str) -> Optional[Any]:
+def _idle_incomplete_ready(job_id: str, resolved: Path) -> bool:
+    """True when the summary's incomplete verdict is still current."""
+    from folith.storage import job_repository, state_journal  # noqa: PLC0415
+
+    root = resolved / job_id
+    try:
+        state = (root / "state.json").stat()
+        summary = (root / "summary.json").stat()
+        if summary.st_mtime_ns < state.st_mtime_ns:
+            return False
+        journal = state_journal.journal_path(job_id, output_dir=resolved)
+        if journal.is_file() and journal.stat().st_size > 0:
+            return False
+    except OSError:
+        return False
+    return job_repository.state_signature(job_id, output_dir=resolved) is not None
+
+
+def _lightweight_runtime(job_id: str, summary: Any,
+                         resolved: Path) -> Optional[Any]:
     """Runtime view when a lightweight answer is safe; ``None`` means full read.
 
     An idle/absent runtime file cannot distinguish ``completed`` from
-    ``idle_incomplete`` without the document state, so it falls through to the
-    full (cached) path.  Active statuses, and in wait/run polling every
-    non-completed status, need no whole-book delivery validation.
+    ``idle_incomplete`` without the document state, so unless a fresh summary
+    proves a non-completed terminal result it falls through to full read.
+    Active statuses, and in wait/run polling every non-completed status, need
+    no whole-book delivery validation.
     """
     try:
         raw = _core().load_runtime_state(job_id) or {}
@@ -634,7 +658,16 @@ def _lightweight_runtime(job_id: str) -> Optional[Any]:
         return None
     raw_status = str(raw.get("status") or "")
     if not raw_status or raw_status == "idle":
-        return None
+        if (_POLL_TARGET.get() is None
+                or str(getattr(summary, "status", "") or "") != "idle_incomplete"
+                or str(getattr(summary, "status_label", "") or "") == "待术语确认"):
+            return None
+        if not _idle_incomplete_ready(job_id, resolved):
+            return None
+        runtime = get_job_runtime(job_id, {})
+        if str(runtime.status or "") != "idle_incomplete":
+            return None
+        return runtime
     runtime = get_job_runtime(job_id, {})
     status = str(runtime.status or raw_status)
     if status == "completed":
@@ -644,6 +677,14 @@ def _lightweight_runtime(job_id: str) -> Optional[Any]:
     if _POLL_TARGET.get() is not None:
         return runtime
     return None
+
+
+def _summary_page_scope(job_id: str, resolved: Path) -> Optional[Dict[str, Any]]:
+    from folith.storage import job_repository  # noqa: PLC0415
+
+    raw = job_repository.load_job_summary(job_id, output_dir=resolved)
+    scope = raw.get("page_scope") if isinstance(raw, Mapping) else None
+    return dict(scope) if isinstance(scope, Mapping) else None
 
 
 def _lightweight_status_payload(job_id: str, resolved: Path, summary: Any,
@@ -689,6 +730,17 @@ def _lightweight_status_payload(job_id: str, resolved: Path, summary: Any,
         "delivery": delivery,
         "summary": _summary_payload(summary),
     }
+    scope = _summary_page_scope(job_id, resolved)
+    if scope:
+        add_scope_fields(payload, scope)
+        delivery.update({
+            "page_range": str(scope.get("page_range") or ""),
+            "source_total_pages": scope.get("source_total_pages"),
+            "omitted_page_ranges": list(scope.get("omitted_page_ranges") or []),
+            "partial_page_range": bool(scope.get("partial")),
+            "page_scope": dict(scope),
+            **({"warnings": [scope["note"]]} if scope.get("partial") else {}),
+        })
     return _scrub(payload, _secrets_for({}, _provider_profile()))
 
 
@@ -758,7 +810,7 @@ def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     if summary is None:
         raise JobNotFoundError(f"任务 {job_id} 不存在。")
     if (resolved / job_id / "state.json").is_file():
-        runtime = _lightweight_runtime(job_id)
+        runtime = _lightweight_runtime(job_id, summary, resolved)
         if runtime is not None:
             return _lightweight_status_payload(job_id, resolved, summary, runtime)
     return _full_job_status_view(job_id, resolved, summary)
