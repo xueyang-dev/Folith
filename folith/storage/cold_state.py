@@ -32,6 +32,11 @@ def is_sidecar(name: str) -> bool:
     return _FILENAME.fullmatch(name) is not None
 
 
+def is_view_or_cold(state: dict) -> bool:
+    """True for a workbench view or raw cold snapshot: never save or reuse it as a full state."""
+    return any(key in state for key in (VIEW_KEY, VERSION_KEY, REFERENCE_KEY))
+
+
 def reference(state: dict) -> dict | None:
     """Validate the disk header without opening the sidecar."""
     if VERSION_KEY not in state and REFERENCE_KEY not in state:
