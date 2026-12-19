@@ -11133,7 +11133,8 @@ def save_translation_edit(job_id, index, target, actor="user", *,
         if current is not None:
             current_signature = _state_signature_text(current)
             if (current_signature == str(state_signature)
-                    and _state_hint.matches(state_hint, job_id, current_signature)):
+                    and _state_hint.matches(state_hint, job_id, current_signature)
+                    and not _job_repo.cold_state.is_view_or_cold(state_hint)):
                 state = _job_repo._isolated_copy(state_hint)
     if state is None:
         state = load_job_state(job_id)

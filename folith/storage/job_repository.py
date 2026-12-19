@@ -529,7 +529,7 @@ def save_job_state_atomic(
     from folith import persistence_profiler as _pprof
     from folith import translation_evidence as _translation_evidence
 
-    if any(key in state for key in (cold_state.VIEW_KEY, cold_state.VERSION_KEY, cold_state.REFERENCE_KEY)):
+    if cold_state.is_view_or_cold(state):
         raise cold_state.ColdStateError("不能保存省略布局数据的工作台视图或原始快照。")
 
     _pprof.count_save()
