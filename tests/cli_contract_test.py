@@ -26,6 +26,7 @@ import ast
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +89,51 @@ def _json_stdout(result: subprocess.CompletedProcess[str]) -> dict:
     payload = json.loads(result.stdout)
     assert isinstance(payload, dict)
     return payload
+
+
+def _split_platform_command(command: str, *, platform: str) -> list[str]:
+    if platform == "nt":
+        tokens = shlex.split(command, posix=False)
+        return [
+            token[1:-1]
+            if len(token) >= 2 and token[0] == token[-1] == '"'
+            else token
+            for token in tokens
+        ]
+    return shlex.split(command)
+
+
+def _normalize_run_command(command: str, *, platform: str,
+                           source: str, data_dir: str) -> str:
+    replacements = {source: "<SOURCE>", data_dir: "<DATA_DIR>"}
+    tokens = [
+        replacements.get(token, token)
+        for token in _split_platform_command(command, platform=platform)
+    ]
+    return " ".join(shlex.quote(token) for token in tokens)
+
+
+def _normalize_run_snapshot(payload: dict, *, platform: str,
+                            source: str, data_dir: str) -> dict:
+    normalized = dict(payload)
+    plan = dict(normalized.get("plan") or {})
+    if plan.get("source"):
+        plan["source"] = "<SOURCE>"
+    normalized["plan"] = plan
+    if normalized.get("data_dir"):
+        normalized["data_dir"] = "<DATA_DIR>"
+    if isinstance(normalized.get("next_command"), str) and normalized["next_command"]:
+        normalized["next_command"] = _normalize_run_command(
+            normalized["next_command"], platform=platform,
+            source=source, data_dir=data_dir)
+    error = normalized.get("error")
+    if isinstance(error, dict) and isinstance(error.get("next_command"), str):
+        error = dict(error)
+        error["next_command"] = _normalize_run_command(
+            error["next_command"], platform=platform,
+            source=source, data_dir=data_dir)
+        normalized["error"] = error
+    return normalized
 
 
 def _ledger_with_mixed_calls() -> dict:
@@ -411,9 +457,12 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "target": "Hello, snapshot.",
         "rationale": "snapshot proposal",
         "author": "agent:snapshot",
-    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    }, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     dry_book = tmp_path / "dry-run 样书.txt"
-    dry_book.write_text("Hello world.\nThis is the second sentence.\n", encoding="utf-8")
+    # 任务 id 由源文件字节哈希派生；Windows 的 write_text 默认把 LF
+    # 翻译成 CRLF，会让 run 快照里的 job_id 随平台变化。
+    dry_book.write_text("Hello world.\nThis is the second sentence.\n",
+                        encoding="utf-8", newline="\n")
     dry_output = tmp_path / "dry export"
     result_by_command = {
         "init": _run_cli(["init", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
@@ -497,7 +546,9 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                 "remote_available": "<HOST>", "backends": "<HOST>",
             }
         if command == "run":
-            normalized["plan"]["source"] = "<SOURCE>"
+            normalized = _normalize_run_snapshot(
+                normalized, platform=os.name,
+                source=str(dry_book), data_dir=str(data_dir))
         if command == "export":
             normalized["output_dir"] = "<OUTPUT_DIR>"
             for item in normalized["files"]:
@@ -510,6 +561,46 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "缺少 schema 快照 fixture：tests/fixtures/cli/contract_snapshot.json")
     expected = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     assert actual == expected
+
+
+def test_run_snapshot_normalizes_windows_paths_and_list2cmdline_quoting():
+    source_posix = "/tmp/数据 目录/dry-run 样书.txt"
+    data_posix = "/tmp/数据 目录/data dir 数据"
+    source_nt = r"C:\工作区\张三\dry-run 样书.txt"
+    data_nt = r"C:\工作区\张三\数据 目录"
+
+    def payload(source: str, data_dir: str, command: str) -> dict:
+        return {
+            "command": "run",
+            "data_dir": data_dir,
+            "job_id": "9df74025d258ac39",
+            "next_action": "gui:9df74025d258ac39/workbench",
+            "plan": {"source": source, "segment_count": 2},
+            "error": {"next_command": command},
+        }
+
+    posix_command = " ".join([
+        "folith", "run", shlex.quote(source_posix),
+        "--data-dir", shlex.quote(data_posix),
+    ])
+    nt_command = subprocess.list2cmdline([
+        "folith", "run", source_nt, "--data-dir", data_nt,
+    ])
+    assert '"' in nt_command and "\\" in nt_command
+
+    posix_norm = _normalize_run_snapshot(
+        payload(source_posix, data_posix, posix_command),
+        platform="posix", source=source_posix, data_dir=data_posix)
+    nt_norm = _normalize_run_snapshot(
+        payload(source_nt, data_nt, nt_command),
+        platform="nt", source=source_nt, data_dir=data_nt)
+    assert nt_norm == posix_norm
+    assert nt_norm["plan"]["source"] == "<SOURCE>"
+    assert nt_norm["data_dir"] == "<DATA_DIR>"
+    assert nt_norm["error"]["next_command"] == (
+        "folith run '<SOURCE>' --data-dir '<DATA_DIR>'")
+    assert nt_norm["job_id"] == "9df74025d258ac39"
+    assert nt_norm["next_action"] == "gui:9df74025d258ac39/workbench"
 
 
 # ---------------------------------------------------------------------------

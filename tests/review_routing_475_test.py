@@ -1,8 +1,12 @@
 """#475: offline HIR/miss-rate measurement and routing threshold calibration."""
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 import core
 from eval.metrics import review_routing as routing
@@ -11,6 +15,11 @@ from folith import review_queues
 ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_JSON = (ROOT / "docs" / "evidence"
                   / "review-routing-calibration-fixture-v1.json")
+EVIDENCE_DIR = ROOT / "eval" / "review_evidence"
+HASHED_FIXTURES = {
+    "samples.jsonl": "dataset_sha256",
+    "annotations.json": "annotation_sha256",
+}
 
 
 def _queue_state(count: int = 2) -> dict:
@@ -138,3 +147,42 @@ def test_measurement_is_deterministic_and_matches_committed_fixture_report():
     assert COMMITTED_JSON.is_file()
     committed = json.loads(COMMITTED_JSON.read_text(encoding="utf-8"))
     assert committed == first
+
+
+def _git_attr(attr: str, paths: list[str]) -> dict[str, str]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "check-attr", attr, "--", *paths],
+            capture_output=True, text=True, check=False)
+    except OSError:
+        return {}
+    if result.returncode != 0:
+        return {}
+    values: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        path, separator, value = line.rpartition(f": {attr}: ")
+        if separator:
+            values[path] = value
+    return values
+
+
+def test_review_evidence_fixtures_are_pinned_to_lf_checkout():
+    paths = [f"eval/review_evidence/{name}" for name in HASHED_FIXTURES]
+    values = _git_attr("eol", paths)
+    if not values:
+        pytest.skip("读不到 git 属性（不在 git 检出中）")
+    assert all(values.get(path) == "lf" for path in paths), values
+
+
+def test_review_evidence_hashes_match_lf_normalized_windows_checkout():
+    committed = json.loads(
+        COMMITTED_JSON.read_text(encoding="utf-8"))["fixture"]
+    for name, key in HASHED_FIXTURES.items():
+        raw = (EVIDENCE_DIR / name).read_bytes()
+        assert b"\r\n" not in raw, f"{name} 入库内容应为 LF"
+        # Windows 默认 core.autocrlf 会把 LF 检出成 CRLF，哈希就变了；
+        # .gitattributes 的 eol=lf 让检出保持 LF，这里模拟该归一化结果。
+        windows_checkout = raw.replace(b"\n", b"\r\n")
+        assert hashlib.sha256(windows_checkout).hexdigest() != committed[key]
+        normalized = windows_checkout.replace(b"\r\n", b"\n")
+        assert hashlib.sha256(normalized).hexdigest() == committed[key]
