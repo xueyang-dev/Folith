@@ -13,6 +13,7 @@ from folith.application.cli_export_formats import (
     finalize_selected_bundle, format_selection, parse_formats,
     snapshot_format_selection,
 )
+from folith.application import cli_reuse
 from folith.application.cli_state import worker_alive
 from folith.application.commands import (
     ApplicationError, build_working_delivery_bundle, continue_job as continue_job_command,
@@ -37,9 +38,6 @@ from folith.command_line import (
 PRESET_KEYS = {"fast": "快速", "standard": "标准", "precise": "学术增强"}
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "paused",
                        "waiting_manual", "stalled", "idle_incomplete"})
-_COMPARE = ("target_lang", "auto_term", "enable_review", "strict_terminology_governance",
-            "use_tm", "enable_understanding", "translation_concurrency", "batch_size",
-            "max_batch_chars", "segmentation_mode", "knowledge_feedback")
 _CFG_FIELDS = ("target_lang", "style_rules", "auto_term", "enable_review",
                "strict_terminology_governance",
                "enable_understanding", "use_tm", "translation_concurrency", "batch_size",
@@ -451,19 +449,6 @@ def _privacy(contract: JobConfig, *, may_forward: bool = False) -> tuple[bool, s
             bool(detail["privacy_mode"]))
 
 
-def _conflict_fields(existing: Mapping[str, Any], requested: JobConfig) -> list[str]:
-    saved = existing.get("pipeline_config")
-    if existing.get("p1_done") or existing.get("p2_done") or (isinstance(saved, Mapping) and saved):
-        sm = saved if isinstance(saved, Mapping) else {}
-        return [n for n in _COMPARE if n in sm and sm.get(n) != getattr(requested, n)]
-    pairs = (("auto_term", "auto_term"), ("use_tm", "use_tm"),
-             ("enable_understanding", "enable_understanding"),
-             ("enable_source_cleanup", "enable_source_cleanup"), ("style_rules", "style_rules"),
-             ("translation_theory", "translation_theory"), ("segmentation_mode", "segmentation_mode"))
-    return [field for key, field in pairs
-            if key in existing and existing.get(key) != getattr(requested, field)]
-
-
 def _busy(job_id: str, resolved: Path) -> bool:
     if get_job(job_id, output_dir=resolved) is None:
         return False
@@ -487,7 +472,8 @@ def _wait_status_view(job_id: str, resolved: Path) -> Dict[str, Any]:
         return job_status_view(job_id, resolved)
 
 
-def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, Any]:
+def _job_result(job_id: str, p: Mapping[str, Any], reused: bool,
+                resolution: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     result = {"job_id": job_id, "status": str(p.get("status") or ""),
               "status_label": str(p.get("status_label") or ""), "stage": str(p.get("stage") or ""),
               "progress": p.get("progress") or {"done": None, "total": None, "percent": None},
@@ -498,6 +484,8 @@ def _job_result(job_id: str, p: Mapping[str, Any], reused: bool) -> Dict[str, An
               "error": str(p.get("error") or ""), "usage": p.get("usage") or _usage_payload({}),
               "last_model_error": p.get("last_model_error"),
               "reused": bool(reused), "dry_run": False, "plan": None}
+    if resolution is not None:
+        result["resolution"] = dict(resolution)
     add_scope_fields(result, p.get("page_scope"))
     return result
 
@@ -517,7 +505,8 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
           egress: Optional[Mapping[str, Any]] = None,
           *, source_lang: str = "", style: str = "",
           page_range: Optional[str] = None,
-          page_scope: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+          page_scope: Optional[Mapping[str, Any]] = None,
+          resolution: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     figures = figures or {}
     plan = {"source": str(path), "preset": preset, "target_lang": contract.target_lang,
             "source_lang": source_lang, "style": style,
@@ -543,6 +532,7 @@ def _plan(path: Path, contract: JobConfig, conn: Mapping[str, Any], preset: str,
             "estimated_calls": figures.get("estimated_calls"),
             "estimated_tokens": figures.get("estimated_tokens"),
             "conflict_fields": list(conflict),
+            "resolution": dict(resolution) if resolution is not None else None,
             "effective_config": {n: getattr(contract, n) for n in _CFG_FIELDS}}
     scope = page_scope or page_range
     if scope:
@@ -700,7 +690,8 @@ def _plan_figures(path: Path, data: bytes, contract: JobConfig) -> Dict[str, Any
 
 def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool], None]],
           reused: bool, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
-          *, connection: Optional[str] = None) -> Dict[str, Any]:
+          *, connection: Optional[str] = None,
+          resolution: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     if on_started is not None:
         on_started(job_id, reused)
     last_seen = None
@@ -745,7 +736,7 @@ def _wait(job_id: str, resolved: Path, on_started: Optional[Callable[[str, bool]
         raise _fail("needs_human", detail or "任务已保存进度并等待人工确认或继续。",
                     hint="在桌面端确认，或用 folith resume 继续。",
                     next_command=f"gui:{job_id}/workbench")
-    return _job_result(job_id, payload, reused=reused)
+    return _job_result(job_id, payload, reused=reused, resolution=resolution)
 
 
 def _run_project_id(core, project_id: Optional[str]) -> Optional[str]:
@@ -772,6 +763,34 @@ def _run_project_id(core, project_id: Optional[str]) -> Optional[str]:
     return str(project["project_id"])
 
 
+def _conflict_error(resolution: Mapping[str, Any], resolved: Path) -> CliCommandError:
+    differences = list(resolution.get("differences") or [])
+    existing_id = str(resolution.get("existing_job_id") or "")
+    fields_text = "、".join(
+        str(item.get("label") or item.get("field") or "")
+        for item in differences if isinstance(item, Mapping)) \
+        or "、".join(str(name) for name in resolution.get("conflict_fields") or [])
+    message = (f"同一内容/项目/目标语言的任务 {existing_id or '（已有）'} 已存在，"
+               f"配置不同：{fields_text}。")
+    hint = ("不会静默覆盖或替换已有结果；复用旧结果请加 --reuse-existing（不调用模型），"
+            "另建任务用新配置请加 --new-task（保留旧任务），或在桌面端打开原任务。")
+    details = {
+        "existing_job": resolution.get("existing_task"),
+        "differences": differences,
+        "resolution": dict(resolution),
+    }
+    extra = {
+        "existing_job_id": existing_id or None,
+        "conflict_fields": list(resolution.get("conflict_fields") or []),
+        "differences": differences,
+        "choices": list(resolution.get("choices") or ["--reuse-existing", "--new-task"]),
+    }
+    next_command = (show_command(existing_id, resolved) if existing_id
+                    else schema_command("run", resolved))
+    return _fail("config_conflict", message, hint=hint, next_command=next_command,
+                 details=details, extra=extra)
+
+
 def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             preset: str = "standard", project_id: Optional[str] = None,
             connection: Optional[str] = None, source_lang: Optional[str] = None,
@@ -780,9 +799,14 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
             vision_connection: Optional[str] = None,
             style: Optional[str] = None, dry_run: bool = False,
             pages: Optional[str] = None,
+            reuse_existing: bool = False, new_task: bool = False,
             on_started: Optional[Callable[[str, bool], None]] = None,
             on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
+    if reuse_existing and new_task:
+        raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
+                    hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
+                    next_command=schema_command("run", resolved))
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
@@ -816,10 +840,15 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     online = bool(role_report["online"])
     reason = str(role_report["privacy_reason"]) if role_report["privacy_blocked"] else ""
     privacy_on = bool(privacy_mode.is_enabled())
-    job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
-    existing = core.load_job_state(job_id)
-    conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
-    summary = get_job(job_id, output_dir=resolved)
+    decision = cli_reuse.evaluate_run(
+        core=core, data=data, data_dir=resolved, project_id=proj,
+        target_lang=target, contract=contract, preset=preset, style_id=style_id,
+        role_report=role_report, reuse_existing=bool(reuse_existing),
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+    job_id = str(decision["target_job_id"])
+    resolution = dict(decision["resolution"])
+    conflict = list(resolution.get("conflict_fields") or [])
+    summary = decision["target_summary"]
     if summary is not None and _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
@@ -831,24 +860,25 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
                                          figures=figures,
                                          egress=role_report,
                                          source_lang=effective_source, style=style_id,
-                                         page_range=page_range, page_scope=page_scope),
-                           bool(summary))
+                                         page_range=page_range, page_scope=page_scope,
+                                         resolution=resolution),
+                           resolution.get("action") in {"reuse", "continue"})
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
                     exit_code=3,
                     next_command=doctor_command(resolved))
-    if conflict:
-        raise _fail("config_conflict",
-                    f"同一内容/项目/目标语言的任务 {job_id} 已存在，配置不同：{', '.join(conflict)}。",
-                    hint="不要覆盖已有任务；请换项目或目标语言，或在桌面端打开原任务。",
-                    next_command=show_command(job_id, resolved))
+    if resolution.get("action") == "conflict":
+        raise _conflict_error(resolution, resolved)
     reused = summary is not None
     file_bytes = None
     if not reused:
-        imported = import_document(path.name, data, sources, project_id=proj, source_path=str(path))
+        imported = import_document(path.name, data, sources, project_id=proj,
+                                   source_path=str(path), job_id=job_id)
         job_id, reused = imported.job_id, not imported.created
         file_bytes = data if imported.created else None
+        if job_id != resolution.get("target_job_id"):
+            resolution["target_job_id"] = job_id
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                         hint="等待当前运行结束。", next_command=status_command(job_id, resolved))
@@ -857,7 +887,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
-        return _job_result(job_id, job_status_view(job_id, resolved), reused=True)
+        return _job_result(job_id, job_status_view(job_id, resolved), reused=True,
+                           resolution=resolution)
     try:
         start_job(job_id, sources, filename=path.name, file_bytes=file_bytes,
                   project_id=proj, target_lang=target)
@@ -865,7 +896,8 @@ def run_job(source: str, data_dir: Path, *, target_lang: Optional[str] = None,
         raise _fail("execution_failed", str(exc), hint="查看任务状态或在桌面端打开任务。",
                     next_command=status_command(job_id, resolved)) from exc
     return _wait(job_id, resolved, on_started, reused,
-                 on_progress=on_progress, connection=connection)
+                 on_progress=on_progress, connection=connection,
+                 resolution=resolution)
 
 
 def resume_job(job_id: str, data_dir: Path, *, connection: Optional[str] = None,

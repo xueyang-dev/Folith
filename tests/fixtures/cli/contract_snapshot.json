@@ -992,6 +992,59 @@
       "privacy_reason": "",
       "project_id": null,
       "provider": "OpenAI",
+      "resolution": {
+        "action": "new",
+        "action_label": "新翻译",
+        "choices": [],
+        "conflict_fields": [],
+        "differences": [],
+        "existing_complete": false,
+        "existing_job_id": null,
+        "existing_task": null,
+        "preserved_job_id": null,
+        "requested": {
+          "auto_term": true,
+          "base_url": "https://relay.invalid/v1",
+          "batch_size": 4,
+          "batch_strategy": "paragraph",
+          "enable_review": false,
+          "enable_understanding": true,
+          "knowledge_feedback": true,
+          "max_batch_chars": 2400,
+          "model": "gpt-5",
+          "preset": "standard",
+          "provider": "OpenAI",
+          "reasoning_effort": "",
+          "roles": {
+            "auxiliary": {
+              "base_url": "https://relay.invalid/v1",
+              "model": "gpt-5",
+              "provider": "OpenAI"
+            },
+            "reviewer": {
+              "base_url": "https://relay.invalid/v1",
+              "model": "gpt-5-mini",
+              "provider": "OpenAI"
+            },
+            "translation": {
+              "base_url": "https://relay.invalid/v1",
+              "model": "gpt-5",
+              "provider": "OpenAI"
+            }
+          },
+          "segmentation_mode": "sentence",
+          "strict_terminology_governance": false,
+          "style": "",
+          "target_lang": "English",
+          "translation_concurrency": 4,
+          "translation_theory": "",
+          "use_tm": true
+        },
+        "requires_choice": false,
+        "source_job_id": null,
+        "target_job_id": "9df74025d258ac39",
+        "will_call_model": true
+      },
       "roles": {
         "auxiliary": {
           "base_url": "https://relay.invalid/v1",
@@ -3400,6 +3453,18 @@
             "type": "boolean"
           },
           {
+            "description": "显式复用同内容任务已有结果（配置不同也不重译、不调用模型；披露实际来源与差异）",
+            "name": "--reuse-existing",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "显式另建任务：保留旧任务及其人工译文、锁定、快照与项目归属，按当前请求配置运行",
+            "name": "--new-task",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制",
             "name": "--detach",
             "required": false,
@@ -3690,6 +3755,98 @@
                 "provider": {
                   "type": "string"
                 },
+                "resolution": {
+                  "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "new",
+                        "continue",
+                        "reuse",
+                        "conflict"
+                      ],
+                      "type": "string"
+                    },
+                    "action_label": {
+                      "type": "string"
+                    },
+                    "choices": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "conflict_fields": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "differences": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "label",
+                          "history",
+                          "requested"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "existing_complete": {
+                      "type": "boolean"
+                    },
+                    "existing_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "existing_task": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "preserved_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requested": {
+                      "type": "object"
+                    },
+                    "requires_choice": {
+                      "type": "boolean"
+                    },
+                    "source_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "target_job_id": {
+                      "type": "string"
+                    },
+                    "will_call_model": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "roles": {
                   "additionalProperties": {
                     "properties": {
@@ -3819,6 +3976,98 @@
                 "percent"
               ],
               "type": "object"
+            },
+            "resolution": {
+              "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "new",
+                    "continue",
+                    "reuse",
+                    "conflict"
+                  ],
+                  "type": "string"
+                },
+                "action_label": {
+                  "type": "string"
+                },
+                "choices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "conflict_fields": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "differences": {
+                  "items": {
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "label",
+                      "history",
+                      "requested"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "existing_complete": {
+                  "type": "boolean"
+                },
+                "existing_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "existing_task": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "preserved_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "requested": {
+                  "type": "object"
+                },
+                "requires_choice": {
+                  "type": "boolean"
+                },
+                "source_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target_job_id": {
+                  "type": "string"
+                },
+                "will_call_model": {
+                  "type": "boolean"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "reused": {
               "type": "boolean"
@@ -4303,6 +4552,98 @@
                 "provider": {
                   "type": "string"
                 },
+                "resolution": {
+                  "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "new",
+                        "continue",
+                        "reuse",
+                        "conflict"
+                      ],
+                      "type": "string"
+                    },
+                    "action_label": {
+                      "type": "string"
+                    },
+                    "choices": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "conflict_fields": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "differences": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "label",
+                          "history",
+                          "requested"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "existing_complete": {
+                      "type": "boolean"
+                    },
+                    "existing_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "existing_task": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "preserved_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requested": {
+                      "type": "object"
+                    },
+                    "requires_choice": {
+                      "type": "boolean"
+                    },
+                    "source_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "target_job_id": {
+                      "type": "string"
+                    },
+                    "will_call_model": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "roles": {
                   "additionalProperties": {
                     "properties": {
@@ -4432,6 +4773,98 @@
                 "percent"
               ],
               "type": "object"
+            },
+            "resolution": {
+              "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "new",
+                    "continue",
+                    "reuse",
+                    "conflict"
+                  ],
+                  "type": "string"
+                },
+                "action_label": {
+                  "type": "string"
+                },
+                "choices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "conflict_fields": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "differences": {
+                  "items": {
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "label",
+                      "history",
+                      "requested"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "existing_complete": {
+                  "type": "boolean"
+                },
+                "existing_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "existing_task": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "preserved_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "requested": {
+                  "type": "object"
+                },
+                "requires_choice": {
+                  "type": "boolean"
+                },
+                "source_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target_job_id": {
+                  "type": "string"
+                },
+                "will_call_model": {
+                  "type": "boolean"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "reused": {
               "type": "boolean"
@@ -10093,6 +10526,98 @@
                 "provider": {
                   "type": "string"
                 },
+                "resolution": {
+                  "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "new",
+                        "continue",
+                        "reuse",
+                        "conflict"
+                      ],
+                      "type": "string"
+                    },
+                    "action_label": {
+                      "type": "string"
+                    },
+                    "choices": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "conflict_fields": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "differences": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "label",
+                          "history",
+                          "requested"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "existing_complete": {
+                      "type": "boolean"
+                    },
+                    "existing_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "existing_task": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "preserved_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requested": {
+                      "type": "object"
+                    },
+                    "requires_choice": {
+                      "type": "boolean"
+                    },
+                    "source_job_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "target_job_id": {
+                      "type": "string"
+                    },
+                    "will_call_model": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "roles": {
                   "additionalProperties": {
                     "properties": {
@@ -10222,6 +10747,98 @@
                 "percent"
               ],
               "type": "object"
+            },
+            "resolution": {
+              "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "new",
+                    "continue",
+                    "reuse",
+                    "conflict"
+                  ],
+                  "type": "string"
+                },
+                "action_label": {
+                  "type": "string"
+                },
+                "choices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "conflict_fields": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "differences": {
+                  "items": {
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "label",
+                      "history",
+                      "requested"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "existing_complete": {
+                  "type": "boolean"
+                },
+                "existing_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "existing_task": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "preserved_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "requested": {
+                  "type": "object"
+                },
+                "requires_choice": {
+                  "type": "boolean"
+                },
+                "source_job_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target_job_id": {
+                  "type": "string"
+                },
+                "will_call_model": {
+                  "type": "boolean"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "reused": {
               "type": "boolean"
@@ -12349,7 +12966,7 @@
       },
       "config_conflict": {
         "exit_code": 2,
-        "meaning": "同内容任务已存在且配置冲突",
+        "meaning": "同内容任务已存在且配置冲突；需 --reuse-existing 或 --new-task 显式选择",
         "next_command": "folith jobs --json"
       },
       "connection_missing": {
