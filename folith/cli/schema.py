@@ -460,6 +460,31 @@ SCHEMA_RESULT_SCHEMA = {
 
 _RUN_FIELDS = ("job_id", "status", "status_label", "stage", "progress", "active",
                "blocking_count", "can_deliver", "next_action", "error", "usage")
+_DIFFERENCE_SCHEMA = {
+    "type": "object",
+    "required": ["field", "label", "history", "requested"],
+    "properties": {"field": _STR, "label": _STR},
+}
+_RESOLUTION_SCHEMA = {
+    "type": ["object", "null"],
+    "description": "复用/继续/新翻译/配置冲突判定；列出历史与请求的有效差异及本次是否调用模型",
+    "properties": {
+        "action": {**_STR, "enum": ["new", "continue", "reuse", "conflict"]},
+        "action_label": _STR,
+        "requires_choice": _BOOL,
+        "will_call_model": _BOOL,
+        "target_job_id": _STR,
+        "source_job_id": _STR_NULL,
+        "existing_job_id": _STR_NULL,
+        "preserved_job_id": _STR_NULL,
+        "existing_complete": _BOOL,
+        "existing_task": {"type": ["object", "null"]},
+        "requested": {"type": "object"},
+        "differences": {"type": "array", "items": _DIFFERENCE_SCHEMA},
+        "conflict_fields": {"type": "array", "items": _STR},
+        "choices": {"type": "array", "items": _STR},
+    },
+}
 _PLAN_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
@@ -521,6 +546,7 @@ _PLAN_SCHEMA = {
         "privacy_reason": _STR,
         "segment_count": _INT_NULL, "estimated_calls": _INT_NULL,
         "estimated_tokens": _INT_NULL, "conflict_fields": {"type": "array", "items": _STR},
+        "resolution": _RESOLUTION_SCHEMA,
         "effective_config": {"type": "object"}, "page_range": _STR_NULL,
         "source_total_pages": _INT_NULL,
         "omitted_page_ranges": {"type": "array", "items": _STR},
@@ -535,6 +561,7 @@ def _job_run_schema(command: str) -> Dict[str, Any]:
              **{name: STATUS_RESULT_SCHEMA["properties"][name] for name in _RUN_FIELDS},
              "last_model_error": _STR_NULL,
              "reused": _BOOL, "dry_run": _BOOL, "plan": _PLAN_SCHEMA,
+             "resolution": _RESOLUTION_SCHEMA,
              "worker_alive": _BOOL, "detached": _BOOL, "pid": _INT_NULL}
     for name in ("page_range", "source_total_pages", "omitted_page_ranges",
                  "partial_page_range", "page_scope"):
@@ -1409,6 +1436,10 @@ COMMANDS.update({
             {"name": "--pages", "type": "string", "required": False,
              "description": "仅 PDF：只导入指定页码范围（含首尾，如 69-163）"},
             {"name": "--dry-run", "type": "boolean", "required": False, "description": "只输出计划，不调模型、不写任务"},
+            {"name": "--reuse-existing", "type": "boolean", "required": False,
+             "description": "显式复用同内容任务已有结果（配置不同也不重译、不调用模型；披露实际来源与差异）"},
+            {"name": "--new-task", "type": "boolean", "required": False,
+             "description": "显式另建任务：保留旧任务及其人工译文、锁定、快照与项目归属，按当前请求配置运行"},
             {"name": "--detach", "type": "boolean", "required": False,
              "description": "后台运行：先返回可查任务 ID，关闭终端后任务继续；可用 wait/pause/resume/cancel 控制"},
             *_COMMON_ARGS,
@@ -1670,7 +1701,8 @@ ERRORS: Dict[str, Dict[str, Any]] = {
 
 
 ERRORS.update({
-    "config_conflict": {"exit_code": 2, "meaning": "同内容任务已存在且配置冲突",
+    "config_conflict": {"exit_code": 2,
+                        "meaning": "同内容任务已存在且配置冲突；需 --reuse-existing 或 --new-task 显式选择",
                         "next_command": "folith jobs --json"},
     "connection_missing": {"exit_code": 2, "meaning": "指定或已保存连接缺失/缺少密钥",
                            "next_command": "folith connections --json"},

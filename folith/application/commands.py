@@ -154,6 +154,7 @@ def import_document(
     *,
     project_id: Optional[str] = None,
     source_path: str = "",
+    job_id: Optional[str] = None,
 ) -> ImportedDocument:
     """Create or re-open the task for one document.
 
@@ -184,11 +185,12 @@ def import_document(
                       or (sources.user_defaults or {}).get("target_lang")
                       or core.DEFAULT_TARGET_LANG)
     resolved_project, stale = core.task_project_id_for_new_job(project_id)
-    job_id = core.resolve_task_id(
+    requested_job_id = str(job_id or "").strip()
+    selected_job_id = requested_job_id or core.resolve_task_id(
         data, project_id=resolved_project, target_lang=target_lang)
 
-    with core.job_state_mutation_lock(job_id):
-        existing = core.load_job_state(job_id)
+    with core.job_state_mutation_lock(selected_job_id):
+        existing = core.load_job_state(selected_job_id)
         state = existing or core.new_job_state(text)
         created = existing is None
         if created:
@@ -213,16 +215,16 @@ def import_document(
                 state["source_lang"] = (
                     _source_languages.match(explicit_source) or explicit_source)
                 state["source_lang_source"] = "explicit"
-        core.save_job_state(job_id, state)
+        core.save_job_state(selected_job_id, state)
         if not created:
             # A re-import may replace the source bytes; the persisted outline
             # belongs to the previous source (#186).
             from folith import outline_anchor
-            outline_anchor.delete_outline_sidecar(job_id)
-        core.save_source(job_id, data)
+            outline_anchor.delete_outline_sidecar(selected_job_id)
+        core.save_source(selected_job_id, data)
 
     return ImportedDocument(
-        job_id=job_id, filename=text, size=len(data), created=created,
+        job_id=selected_job_id, filename=text, size=len(data), created=created,
         path=str(source_path or ""))
 
 

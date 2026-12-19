@@ -18,7 +18,7 @@ import os
 import re
 import signal
 import sys
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from folith.cli.project_query_schema import PROJECT_QUERY_COMMAND_NAMES
 from folith.cli.schema import (
@@ -127,6 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--pages", default=None,
                                help="仅 PDF：只导入指定页码范围（含首尾，例如 69-163）")
             child.add_argument("--dry-run", action="store_true", help="只输出计划，不调模型、不写任务")
+            child.add_argument("--reuse-existing", action="store_true",
+                               help="显式复用同内容任务已有结果（配置不同也不重译、不调用模型）")
+            child.add_argument("--new-task", action="store_true",
+                               help="显式另建任务：保留旧任务，按当前请求配置运行")
             child.add_argument("--detach", action="store_true",
                                help="后台运行：先返回可查任务 ID，关闭终端后任务继续")
         elif name == "connections":
@@ -797,6 +801,82 @@ def _delivery_block_reason(result: Dict[str, Any]) -> str:
     return "暂不满足交付条件"
 
 
+def _render_resolution_value(field: str, value: Any) -> str:
+    from folith.application import cli_reuse  # noqa: PLC0415
+    return cli_reuse.format_value(field, value)
+
+
+def _render_resolution_lines(resolution: Any, *, planned: bool) -> list[str]:
+    if not isinstance(resolution, Mapping):
+        return []
+    action = str(resolution.get("action") or "")
+    label = str(resolution.get("action_label") or action)
+    target = str(resolution.get("target_job_id") or "")
+    source = str(resolution.get("source_job_id") or "")
+    existing_id = str(resolution.get("existing_job_id") or "")
+    preserved = str(resolution.get("preserved_job_id") or "")
+    prefix = "计划" if planned else "本次运行"
+    lines: list[str] = []
+    if action == "conflict":
+        lines.append(f"{prefix}：{label}；正式运行会以退出码 2 停止，不调用模型、不改写任务。")
+    elif action == "reuse":
+        lines.append(
+            f"{prefix}：{label}（来源任务 {source or existing_id or target}）；"
+            "本次不调用模型，请求的配置不会执行，已有结果不会被重译或替换。")
+    elif action == "continue":
+        lines.append(
+            f"{prefix}：{label}（任务 {source or target}）；本次会调用模型继续未完成部分。")
+    elif action == "new":
+        if preserved:
+            lines.append(
+                f"{prefix}：{label}（新任务 {target}）；本次会调用模型；"
+                f"旧任务 {preserved} 保持不变。")
+        else:
+            lines.append(f"{prefix}：{label}（任务 {target}）；本次会调用模型。")
+    else:
+        lines.append(f"{prefix}：{label}（任务 {target}）。")
+    lines.append(f"本次调用模型：{'是' if resolution.get('will_call_model') else '否'}")
+
+    existing = resolution.get("existing_task")
+    if isinstance(existing, Mapping):
+        def known(field: str) -> str:
+            if field not in existing:
+                return "（未记录）"
+            return _render_resolution_value(field, existing.get(field))
+        model = str(existing.get("model") or "（未记录）")
+        provider = str(existing.get("provider") or "（未记录）")
+        status = str(existing.get("status") or "unknown")
+        status_label = str(existing.get("status_label") or status)
+        lines.append(
+            f"历史任务：{existing.get('job_id') or existing_id}（{status} · {status_label}）；"
+            f"历史模型：{provider} · {model}；历史预设：{known('preset')}；"
+            f"历史风格：{known('style')}")
+        requested = resolution.get("requested")
+        if action == "reuse" and isinstance(requested, Mapping):
+            requested_model = str(requested.get("model") or "（未记录）")
+            if requested_model != model:
+                lines.append(
+                    f"结果来源：历史模型 {model} 的已有成果；"
+                    f"请求模型 {requested_model} 未执行重译（0 次模型调用）。")
+    diffs = resolution.get("differences") or []
+    if isinstance(diffs, list) and diffs:
+        lines.append("历史与请求的有效差异：")
+        for item in diffs:
+            if not isinstance(item, Mapping):
+                continue
+            field = str(item.get("field") or "")
+            name = str(item.get("label") or field)
+            old = _render_resolution_value(field, item.get("history"))
+            new = _render_resolution_value(field, item.get("requested"))
+            lines.append(f"  - {name}：历史 {old} → 请求 {new}")
+    if resolution.get("requires_choice"):
+        lines.append(
+            "可选操作：--reuse-existing（显式复用旧结果，不调用模型）或 "
+            "--new-task（保留旧任务，按请求另建任务）；未选择时正式运行返回 "
+            "config_conflict（退出码 2）。")
+    return lines
+
+
 def _render_status(result: Dict[str, Any]) -> str:
     progress = result.get("progress") or {}
     percent = progress.get("percent")
@@ -833,6 +913,8 @@ def _render_status(result: Dict[str, Any]) -> str:
         lines.append(f"不可交付原因：{_delivery_block_reason(result)}")
     if result.get("error"):
         lines.append(f"错误：{result['error']}")
+    if result.get("resolution") is not None:
+        lines.extend(_render_resolution_lines(result.get("resolution"), planned=False))
     scope_line = _render_scope_line(result)
     if scope_line:
         lines.append(scope_line)
@@ -1087,6 +1169,7 @@ def _render_run(result: Dict[str, Any]) -> str:
         lines.append(
             f"估算（非实际用量）：段数：{segment_text}；"
             f"预计调用次数：{calls_text}；预计输入 token：{tokens_text}")
+        lines.extend(_render_resolution_lines(plan.get("resolution"), planned=True))
         return "\n".join(lines)
     return _render_status(result)
 
@@ -1618,6 +1701,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         auxiliary_connection=getattr(ns, "auxiliary_connection", None),
                         vision_connection=getattr(ns, "vision_connection", None),
                         pages=getattr(ns, "pages", None),
+                        reuse_existing=bool(getattr(ns, "reuse_existing", False)),
+                        new_task=bool(getattr(ns, "new_task", False)),
                         on_started=_on_started)
                 else:
                     run_payload = run_job(
@@ -1632,6 +1717,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                         vision_connection=getattr(ns, "vision_connection", None),
                         dry_run=bool(getattr(ns, "dry_run", False)),
                         pages=getattr(ns, "pages", None),
+                        reuse_existing=bool(getattr(ns, "reuse_existing", False)),
+                        new_task=bool(getattr(ns, "new_task", False)),
                         on_started=_on_started, **_progress_kw)
                 result = {
                     "schema_version": SCHEMA_VERSION,

@@ -22,11 +22,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from folith.application import cli_reuse
 from folith.application.cli_run import (
     CliCommandError,
     _busy,
     _complete,
-    _conflict_fields,
+    _conflict_error,
     _connection_view,
     _contract,
     _core,
@@ -49,7 +50,7 @@ from folith.application.job_config import DEFAULT_TARGET_LANG
 from folith.application.read_models import get_job
 from folith.application.settings import SettingsSources
 from folith.command_line import (
-    connections_command, doctor_command, jobs_command, show_command, status_command,
+    connections_command, doctor_command, jobs_command, status_command,
 )
 
 READY_ENV = "FOLITH_CLI_BACKGROUND"
@@ -326,6 +327,8 @@ def detached_run_job(
     style: Optional[str] = None,
     dry_run: bool = False,
     pages: Optional[str] = None,
+    reuse_existing: bool = False,
+    new_task: bool = False,
     on_started: Optional[Callable[[str, bool], None]] = None,
 ) -> Dict[str, Any]:
     """Create/open the task, start a detached worker and return its status."""
@@ -339,8 +342,13 @@ def detached_run_job(
             auxiliary_connection=auxiliary_connection,
             vision_connection=vision_connection,
             source_lang=source_lang, style=style, dry_run=True, pages=pages,
+            reuse_existing=reuse_existing, new_task=new_task,
             on_started=on_started)
     resolved, core = pin_data_dir(data_dir), _core()
+    if reuse_existing and new_task:
+        raise _fail("invalid_arguments", "--reuse-existing 与 --new-task 不能同时使用。",
+                    hint="只选一个：复用已有结果不调用模型，或另建任务按请求配置运行。",
+                    next_command="folith schema run --json")
     proj = _run_project_id(core, project_id)
     path, data = _read_source(source, resolved)
     data, page_scope = _select_pdf_pages(path, data, pages, resolved)
@@ -371,38 +379,32 @@ def detached_run_job(
     role_report = role_resolution.build_role_report(
         targets, contract=contract, source_kind=path.name)
     reason = str(role_report["privacy_reason"]) if role_report["privacy_blocked"] else ""
-    job_id = core.resolve_task_id(data, project_id=proj, target_lang=target)
-    existing = core.load_job_state(job_id)
-    conflict = _conflict_fields(existing, contract) if isinstance(existing, Mapping) else []
-    summary = get_job(job_id, output_dir=resolved)
+    decision = cli_reuse.evaluate_run(
+        core=core, data=data, data_dir=resolved, project_id=proj,
+        target_lang=target, contract=contract, preset=preset, style_id=style_id,
+        role_report=role_report, reuse_existing=bool(reuse_existing),
+        new_task=bool(new_task), is_complete=lambda jid: _complete(jid, resolved))
+    job_id = str(decision["target_job_id"])
+    resolution = dict(decision["resolution"])
+    summary = decision["target_summary"]
     if summary is not None and _busy(job_id, resolved):
         raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                     hint="等待当前运行结束，或用 folith status 查看进度。",
                     next_command=status_command(job_id, resolved))
-    if dry_run:
-        return run_job_command(
-            source, data_dir, target_lang=target_lang, preset=preset,
-            project_id=project_id, connection=connection,
-            reviewer_connection=reviewer_connection,
-            auxiliary_connection=auxiliary_connection,
-            vision_connection=vision_connection,
-            source_lang=source_lang, style=style, dry_run=True, pages=pages,
-            on_started=on_started)
     if reason:
         raise _fail("privacy_blocked", reason,
                     hint="关闭隐私模式，或改用本机连接（127.0.0.1 / ::1 / localhost）后重试；先用 doctor 查看状态。",
                     exit_code=3,
                     next_command=doctor_command(resolved))
-    if conflict:
-        raise _fail("config_conflict",
-                    f"同一内容/项目/目标语言的任务 {job_id} 已存在，配置不同：{', '.join(conflict)}。",
-                    hint="不要覆盖已有任务；请换项目或目标语言，或在桌面端打开原任务。",
-                    next_command=show_command(job_id, resolved))
+    if resolution.get("action") == "conflict":
+        raise _conflict_error(resolution, resolved)
     reused = summary is not None
     if not reused:
         imported = import_document(path.name, data, sources, project_id=proj,
-                                   source_path=str(path))
+                                   source_path=str(path), job_id=job_id)
         job_id, reused = imported.job_id, not imported.created
+        if job_id != resolution.get("target_job_id"):
+            resolution["target_job_id"] = job_id
         if _busy(job_id, resolved):
             raise _fail("job_busy", f"任务 {job_id} 正在运行（由 GUI 或另一个进程占用）。",
                         hint="等待当前运行结束。",
@@ -412,7 +414,8 @@ def detached_run_job(
     if reused and summary is not None and _complete(job_id, resolved):
         if on_started is not None:
             on_started(job_id, True)
-        result = _job_result(job_id, job_status_view(job_id, resolved), reused=True)
+        result = _job_result(job_id, job_status_view(job_id, resolved), reused=True,
+                             resolution=resolution)
         result.update({"detached": False, "pid": None, "worker_alive": False})
         return result
     proc, _ready = _spawn_worker(
@@ -423,7 +426,7 @@ def detached_run_job(
     if on_started is not None:
         on_started(job_id, reused)
     payload = job_status_view(job_id, resolved)
-    result = _job_result(job_id, payload, reused=reused)
+    result = _job_result(job_id, payload, reused=reused, resolution=resolution)
     result.update({"detached": True, "pid": int(proc.pid),
                    "worker_alive": worker_alive(job_id)})
     return result
