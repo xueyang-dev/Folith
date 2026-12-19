@@ -481,8 +481,9 @@ def _review_task_item(
         "kind": kind,
         "filter_group": ("skipped" if kind == "skipped" else
                          "rereview" if kind in {"failed", "stale"} else "pending"),
-        # 审校覆盖类的一律是「必须处理」：没审过、审失败、译文变了都要先处理。
-        "list_group": "must",
+        # 没审过、审失败、译文变了都要先处理；按策略跳过不是待办问题，归入
+        # 仅供参考，不能把 risk_selective 跳过的段算成「必须处理」（#1093）。
+        "list_group": "reference" if kind == "skipped" else "must",
         "affected_segment_ids": [segment_id],
         "priority": priority,
         "segment_id": segment_id,
