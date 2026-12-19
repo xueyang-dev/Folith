@@ -179,8 +179,19 @@ def _seed_job(data_dir: Path, job_id: str, *, p2_done: bool = True) -> None:
         core.OUTPUT_DIR = old
 
 
+def _split_command(command: str) -> list[str]:
+    if os.name != "nt":
+        return shlex.split(command)
+    tokens = shlex.split(command, posix=False)
+    return [
+        token[1:-1] if len(token) >= 2 and token[0] == token[-1] == '"'
+        else token
+        for token in tokens
+    ]
+
+
 def _execute_recovery(command: str, data_dir: Path) -> subprocess.CompletedProcess[str]:
-    tokens = shlex.split(command)
+    tokens = _split_command(command)
     assert tokens and tokens[0] == "folith", command
     env = _env(data_dir)
     return subprocess.run(
@@ -351,7 +362,7 @@ def test_connections_test_privacy_blocks_before_network(tmp_path):
     assert payload["ok"] is False and payload["status"] == "privacy_blocked"
     assert payload["error"]["code"] == "privacy_blocked"
     assert "doctor" in payload["error"]["next_command"]
-    assert str(data_dir.resolve()) in shlex.split(payload["error"]["next_command"])
+    assert str(data_dir.resolve()) in _split_command(payload["error"]["next_command"])
     assert elapsed < 3.0
     assert KEY not in result.stdout + result.stderr
 
@@ -378,7 +389,7 @@ def test_connections_test_parameter_errors_json_returns_one_error_object(tmp_pat
     assert bad_timeout.returncode == 2
     payload = _json_stdout(bad_timeout)
     assert payload["error"]["code"] == "invalid_arguments"
-    assert str(data_dir.resolve()) in shlex.split(payload["error"]["next_command"])
+    assert str(data_dir.resolve()) in _split_command(payload["error"]["next_command"])
 
     missing = _run_cli(
         ["connections", "test", "--connection", "不存在", "--json",
@@ -435,7 +446,7 @@ def test_export_lock_timeout_recovery_replays_source_and_output_directly(
     assert payload["error"]["code"] == "lock_timeout"
     next_command = payload["error"]["next_command"]
     assert "<job>" not in next_command
-    tokens = shlex.split(next_command)
+    tokens = _split_command(next_command)
     assert tokens[0] == "folith"
     assert job_id in tokens
     assert "--working" in tokens
@@ -463,7 +474,7 @@ def test_export_not_ready_and_missing_job_recovery_are_direct_and_safe(tmp_path)
     error = _json_stdout(result)["error"]
     assert error["code"] == "export_not_ready"
     assert "<job>" not in error["next_command"]
-    tokens = shlex.split(error["next_command"])
+    tokens = _split_command(error["next_command"])
     assert job_id in tokens and "--data-dir" in tokens
     assert str(data_dir.resolve()) in tokens
     followed = _execute_recovery(error["next_command"], data_dir)
@@ -480,7 +491,7 @@ def test_export_not_ready_and_missing_job_recovery_are_direct_and_safe(tmp_path)
     assert "<job>" not in missing_error["next_command"]
     followed = _execute_recovery(missing_error["next_command"], data_dir)
     assert followed.returncode == 0, (followed.stdout, followed.stderr)
-    assert str(data_dir.resolve()) in shlex.split(missing_error["next_command"])
+    assert str(data_dir.resolve()) in _split_command(missing_error["next_command"])
 
 
 def test_run_privacy_block_recovery_points_to_offline_doctor_not_rerun(tmp_path):
@@ -499,7 +510,7 @@ def test_run_privacy_block_recovery_points_to_offline_doctor_not_rerun(tmp_path)
     error = _json_stdout(result)["error"]
     assert error["code"] == "privacy_blocked"
     assert "<job>" not in error["next_command"]
-    tokens = shlex.split(error["next_command"])
+    tokens = _split_command(error["next_command"])
     assert tokens[:2] == ["folith", "doctor"]
     assert "--data-dir" in tokens and str(data_dir.resolve()) in tokens
     followed = _execute_recovery(error["next_command"], data_dir)

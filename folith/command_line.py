@@ -13,22 +13,24 @@ import subprocess
 from typing import Any, Optional
 
 
-def shell_token(value: Any) -> str:
+def shell_token(value: Any, *, platform: Optional[str] = None) -> str:
     text = str(value)
-    if os.name == "nt":
+    active = os.name if platform is None else platform
+    if active == "nt":
         return subprocess.list2cmdline([text])
     return shlex.quote(text)
 
 
-def format_cli(*args: Any, data_dir: Any = None) -> str:
+def format_cli(*args: Any, data_dir: Any = None,
+               platform: Optional[str] = None) -> str:
     """Build a directly executable ``folith ...`` command string."""
     tokens = ["folith"]
     for arg in args:
         if arg is None:
             continue
-        tokens.append(shell_token(arg))
+        tokens.append(shell_token(arg, platform=platform))
     if data_dir is not None:
-        tokens.extend(["--data-dir", shell_token(data_dir)])
+        tokens.extend(["--data-dir", shell_token(data_dir, platform=platform)])
     return " ".join(tokens)
 
 
