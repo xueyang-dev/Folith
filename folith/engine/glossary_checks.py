@@ -1264,6 +1264,11 @@ def _quantity_pattern(units):
 
 _UNIT_TOKEN_RE = _quantity_pattern(_UNIT_EQUIVALENTS.keys() | {"℃", "％"})
 _TARGET_UNIT_TOKEN_RE = _quantity_pattern(_UNIT_CANONICAL)
+_LSD_CURRENCY_RE = re.compile(
+    r"£\s*\d[\d,]*(?:\.\d+)?"
+    r"(?:\s+\d+\s*[sd](?![A-Za-z])){1,2}",
+    re.IGNORECASE,
+)
 
 
 def _multiset(values):
@@ -1288,6 +1293,12 @@ def _strip_preserved(text):
     mask_positions = [match.start(2)
                       for idx, match in enumerate(matches)
                       if idx in counted_plurals]
+    for lsd in _LSD_CURRENCY_RE.finditer(cleaned):
+        mask_positions.extend(
+            lsd.start() + offset
+            for offset, char in enumerate(lsd.group(0))
+            if char in "sSdD"
+        )
     for position in mask_positions:
         cleaned = cleaned[:position] + " " + cleaned[position + 1:]
     return cleaned
