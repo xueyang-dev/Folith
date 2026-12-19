@@ -371,6 +371,13 @@ def register_runtime_review_event(
 def translation_review_readiness(state: Mapping[str, Any]) -> Dict[str, Any]:
     """Evaluate only current required review state; history remains audit-only."""
     required = bool(state.get("translation_core_review_required"))
+    if not required and state.get("p2_done"):
+        # Older/imported tasks can carry the saved review switch without the
+        # derived readiness flag. A task configured to review must not claim
+        # "not enabled" just because that field was never written.
+        saved = state.get("pipeline_config")
+        saved_enable = saved.get("enable_review") if isinstance(saved, Mapping) else False
+        required = bool(state.get("enable_review") or saved_enable)
     blocked_source_indexes = {
         item.get("segment_index")
         for item in (state.get("source_quality_gate") or {}).get("flags") or []

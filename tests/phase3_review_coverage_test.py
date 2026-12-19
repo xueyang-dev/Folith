@@ -110,6 +110,9 @@ def test_all_skipped_is_visible_coverage_not_completed_review():
     assert view["progress"]["current"] == 0
     assert view["progress"]["skipped"] == 10
     assert [item["kind"] for item in view["queue_items"]] == ["skipped"] * 10
+    assert {item["list_group"] for item in view["queue_items"]} == {"reference"}
+    assert view["group_counts"]["must"] == 0
+    assert view["group_counts"]["reference"] == 10
     assert view["filter_counts"]["skipped"] == 10
     assert view["delivery"]["tone"] == "warning"
     assert "已完成" not in view["delivery"]["title"]
@@ -217,6 +220,20 @@ def test_mixed_current_and_skipped_is_partial_and_names_both_reasons():
                         if stage["id"] == task_overview.STAGE_REVIEW)
     assert review_stage["state"] == task_overview.CURRENT
     assert "4 段未送审（只把有风险信号的批次送独立审校）" in review_stage["detail"]
+
+
+def test_saved_review_switch_keeps_review_required_without_derived_flag():
+    for extra in ({"enable_review": True},
+                  {"pipeline_config": {"enable_review": True}}):
+        state = _state(2)
+        state.pop("translation_core_review_required")
+        state.update(extra)
+
+        readiness = review_workbench_view(state)["readiness"]
+
+        assert readiness["required"] is True
+        assert readiness["status"] != "not_required"
+        assert readiness["ready"] is False
 
 
 def test_review_not_required_has_no_coverage_claim():

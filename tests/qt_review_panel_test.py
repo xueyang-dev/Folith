@@ -304,6 +304,35 @@ def test_panel_shows_skipped_coverage_as_reviewable_not_completed(panel):
     assert "跳过不等于审校通过" in panel.hint.text()
 
 
+def test_panel_counts_policy_skipped_items_as_reference_not_must(panel):
+    from folith.workbench_view import review_workbench_view
+    from folith.translation_core import fingerprint
+
+    def event(index):
+        return {
+            "phase": "formal_review", "review_scope": "current_translation",
+            "review_event_id": f"skip-{index}", "segment_ids": [index],
+            "decision": "skipped_low_risk", "skip_reason": "clean_deterministic",
+            "freshness_status": "current", "stale_segment_ids": [],
+            "completion_receipt": {"status": "skipped_low_risk",
+                                   "reviewed_segment_ids": []},
+            "translation_core": {"final_consumed_input_fingerprint": fingerprint(
+                {"segment": index, "version": "v1"})},
+        }
+
+    state = {
+        "translation_core_review_required": True, "p2_done": True,
+        "pairs": [{"source": f"Source {index}", "target": f"译文 {index}"}
+                  for index in range(3)],
+        "findings": [], "human_actions": [],
+        "review_evidence": [event(index) for index in range(3)],
+    }
+    panel.apply(review_workbench_view(state))
+    assert panel.overview.value("must") == "0"
+    assert panel.overview.value("reference") == "3"
+    assert all(panel._group_of(item) == "reference" for item in panel._items)
+
+
 def test_collapsing_a_group_hides_its_cards_and_shows_a_hint(panel):
     panel.apply(_view(_item()))
     assert len(panel._visible) == 1

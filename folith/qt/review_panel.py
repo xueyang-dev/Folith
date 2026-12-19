@@ -1312,6 +1312,8 @@ class ReviewPanel(QWidget):
             return group
         if item.get("handled"):
             return "reference"
+        if item.get("kind") == "skipped":
+            return "reference"
         if item.get("kind") in _REVIEW_TASK_KINDS:
             return "must"
         return {"pending": "must", "rereview": "must",

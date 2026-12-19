@@ -149,7 +149,7 @@ def test_skipped_segments_are_visible_without_blocking_delivery():
                             delivery={"can_deliver": True})
     steps = _steps(view)
     assert steps["review"]["state"] == stage.CURRENT
-    assert steps["review"]["hint"] == "4 段按策略跳过"
+    assert steps["review"]["hint"] == "4 段未送审（只把有风险信号的批次送独立审校）"
     assert steps["deliver"]["state"] == stage.CURRENT
     assert steps["deliver"]["hint"] == "可以交付"
 
@@ -187,6 +187,22 @@ def test_review_finding_action_is_localized(label, expected):
                            {}, stage.REVIEW)
     assert action["label"] == expected
     assert action["item_id"] == "f1"
+
+
+def test_review_enabled_task_is_not_described_as_disabled_without_the_flag():
+    """A task that saved review=on must not show "未启用" just because the
+    derived readiness flag was never written (#1093)."""
+    from folith.workbench_view import review_workbench_view
+
+    state = {"p2_done": True, "enable_review": True,
+             "pairs": [{"source": "s", "target": "t"}]}
+    review = review_workbench_view(state)
+    assert review["readiness"]["required"] is True
+    view = stage.stage_view(started=True, runtime={"status": "completed"},
+                            state=state, review=review, delivery={})
+    review_step = _steps(view)["review"]
+    assert review_step["state"] != stage.SKIPPED
+    assert review_step["hint"] != "未启用"
 
 
 def test_a_clean_review_hands_over_to_delivery():
