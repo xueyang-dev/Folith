@@ -18,3 +18,8 @@ tests/fixtures/** -text
 
 # Keep the sanitized report in source archives and omit its operational trace.
 /docs/ui-audit/32-qt-state-integrity/e2e-real-api.log export-ignore
+
+# #475 路由测量的数据集/标注哈希看门直接读检出后的字节；Windows 默认
+# core.autocrlf=true 会把 LF 换成 CRLF，报告里的 SHA-256 随之改变。
+eval/review_evidence/samples.jsonl text eol=lf
+eval/review_evidence/annotations.json text eol=lf
