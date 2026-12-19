@@ -62,6 +62,9 @@ REVIEWER_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_REVIEWER_CONNECTION"
 AUXILIARY_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_AUXILIARY_CONNECTION"
 VISION_CONNECTION_ENV = "FOLITH_CLI_BACKGROUND_VISION_CONNECTION"
 READY_TIMEOUT_SECONDS = 20.0
+WORKER_START_TIMEOUT_SECONDS = 5.0
+_BUILD_ID_FALLBACK = "cli-background"
+_STARTUP_STATUSES = frozenset({"", "idle", "queued", "starting", "resume_requested"})
 
 
 def _write_ready(path: Path, payload: Mapping[str, Any]) -> None:
@@ -82,6 +85,16 @@ def _read_ready(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def _source_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _working_directory() -> str:
+    if getattr(sys, "frozen", False):
+        return str(Path(sys.executable).resolve().parent)
+    return str(_source_root())
+
+
 def _child_command() -> list[str]:
     if getattr(sys, "frozen", False):
         # The frozen executable routes a leading CLI command name to the CLI.
@@ -89,14 +102,15 @@ def _child_command() -> list[str]:
     return [sys.executable, "-m", "folith.cli", "run"]
 
 
-def _popen_kwargs() -> Dict[str, Any]:
+def _popen_kwargs(windows: Optional[bool] = None) -> Dict[str, Any]:
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "cwd": _working_directory(),
     }
-    if os.name == "nt":
+    if (os.name == "nt") if windows is None else bool(windows):
         flags = 0
         for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
             flags |= int(getattr(subprocess, name, 0) or 0)
@@ -113,11 +127,14 @@ def _child_env(job_id: str, data_dir: Path, connection: Optional[str],
                auxiliary_connection: Optional[str] = None,
                vision_connection: Optional[str] = None) -> Dict[str, str]:
     env = dict(os.environ)
-    root = Path(__file__).resolve().parents[2]
     if not getattr(sys, "frozen", False):
         existing = env.get("PYTHONPATH", "")
-        parts = [str(root)] + ([existing] if existing else [])
+        parts = [str(_source_root())] + ([existing] if existing else [])
         env["PYTHONPATH"] = os.pathsep.join(parts)
+    # The detached child owns its worker in-process; an inherited engine-child
+    # switch would spawn a second interpreter that also reads the background
+    # handshake environment and never starts the pipeline.
+    env.pop("FOLITH_ENGINE_PROCESS", None)
     env[READY_ENV] = "1"
     env[READY_FILE_ENV] = str(ready_file)
     env[JOB_ENV] = job_id
@@ -210,6 +227,31 @@ def _spawn_worker(job_id: str, data_dir: Path,
         ready_file.unlink(missing_ok=True)
 
 
+def _pin_build_identity() -> None:
+    from folith.desktop import engine_host  # noqa: PLC0415
+
+    engine_host.pin_build_identity(fallback=_BUILD_ID_FALLBACK)
+
+
+def _wait_worker_started(job_id: str,
+                         timeout: float = WORKER_START_TIMEOUT_SECONDS) -> None:
+    """Wait until the queued worker has left its cold-start statuses."""
+    core = _core()
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            status = str((core.load_runtime_state(job_id) or {}).get("status") or "")
+        except Exception:  # noqa: BLE001 - an unreadable state is not "started"
+            status = ""
+        if status not in _STARTUP_STATUSES:
+            return
+        if not worker_alive(job_id):
+            return
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.02)
+
+
 def _start_detached_worker(job_id: str, data_dir: Path,
                            connection: Optional[str], *,
                            reviewer_connection: Optional[str] = None,
@@ -270,10 +312,12 @@ def _start_detached_worker(job_id: str, data_dir: Path,
         raise _fail("execution_failed", "任务未能启动（worker 未就绪或已有运行占用）。",
                     hint="用 folith status 检查任务状态。",
                     next_command=status_command(job_id, resolved))
+    _wait_worker_started(job_id)
 
 
 def background_worker_main() -> int:
     """Detached child entry (launched through ``FOLITH_CLI_BACKGROUND=1``)."""
+    _pin_build_identity()
     ready = Path(os.environ.get(READY_FILE_ENV) or "")
     job_id = os.environ.get(JOB_ENV, "")
     data_text = os.environ.get(DATA_ENV, "")
