@@ -3,8 +3,8 @@ name: Main Full Regression
 # Tier 2. Everything a merge to main must keep green, on every push to main, on
 # the nightly schedule and as part of Release Validation (workflow_call): the
 # complete regression on Python 3.10/3.11/3.12 (Linux, two exact shards and
-# per-file process isolation), the complete Windows regression (serial: Windows QSettings
-# live in the registry and cannot be isolated per process), the shared Qt checks
+# per-file process isolation), the complete Windows regression (serial, three shards:
+# Windows QSettings live in the registry and cannot be isolated per process), the shared Qt checks
 # on macOS and the package smoke.
 #
 # Concurrency: **a push supersedes the previous push** (same ref, same event →
@@ -125,14 +125,21 @@ jobs:
           if-no-files-found: ignore
 
   windows:
-    name: pytest (Windows, Python 3.11)
+    name: pytest (Windows, Python 3.11, shard ${{ matrix.shard }}/3)
     runs-on: windows-latest
     # 62 min on 5d4fcead became >90 min on 51bc8705 as the suite grew, so the
     # job was cancelled mid-run and the whole Release Validation went red for a
     # reason that has nothing to do with the code under test. Give it room, and
     # keep the per-file TSV even when the run is cancelled (see the upload step)
     # so the next growth spurt can be attributed instead of guessed.
+    # 2026-12-19 (#1081): even 150 min was not enough once the suite grew past
+    # 2h30m; split the serial run into three exact shards (same mechanism as
+    # the Linux job) so no single cell approaches the limit.
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
@@ -158,12 +165,12 @@ jobs:
           $env:QT_QPA_FONTDIR = $fontDir
           python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFontDatabase; app = QApplication([]); assert QFontDatabase.families(), 'Qt offscreen found no fonts'"
       - name: Run the complete Windows regression
-        run: python scripts/run_regression.py --deselect-from tests/flaky_watch.txt --tsv release-regression-windows.tsv
+        run: python scripts/run_regression.py --deselect-from tests/flaky_watch.txt --tsv release-regression-windows.tsv --shard ${{ matrix.shard }}/3
       - name: Upload regression diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: regression-windows
+          name: regression-windows-shard-${{ matrix.shard }}
           path: |
             .regression-logs/
             release-regression-windows.tsv
