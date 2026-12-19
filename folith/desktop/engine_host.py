@@ -120,7 +120,7 @@ def engine_process_enabled() -> bool:
     return value not in {"", "0", "false", "no", "off"}
 
 
-def pin_build_identity() -> str:
+def pin_build_identity(fallback: str = FALLBACK_BUILD_ID) -> str:
     """Pin this process's build identity so nothing probes the toolchain.
 
     ``folith.desktop.paths.build_id()`` resolves the id from an explicit
@@ -155,7 +155,7 @@ def pin_build_identity() -> str:
         return explicit
     recorded = desktop_paths.build_info().get("build_id")
     value = recorded.strip() if isinstance(recorded, str) else ""
-    value = value or FALLBACK_BUILD_ID
+    value = value or str(fallback or FALLBACK_BUILD_ID)
     os.environ[BUILD_ID_ENV] = value
     return value
 

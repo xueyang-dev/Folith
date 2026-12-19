@@ -95,12 +95,14 @@ def _write_provider(data_dir: Path, url: str) -> None:
 @contextmanager
 def _gateway(tmp_path: Path, *, delay: float = 0.4,
              content_hook: Callable[[dict], tuple[str, str]] | None = None,
-             send_hook: Callable[[Any, int, dict], None] | None = None):
+             send_hook: Callable[[Any, int, dict], None] | None = None,
+             on_request: Callable[[], None] | None = None):
     log_path = tmp_path / "gateway.jsonl"
     full_log_path = tmp_path / "gateway_full.jsonl"
     original_build = d0_fake_llm_server.build_content
     original_send = d0_fake_llm_server.Handler._send
     original_record = d0_fake_llm_server.Handler._record
+    original_post = d0_fake_llm_server.Handler.do_POST
 
     def record(handler, body, content, kind):
         original_record(handler, body, content, kind)
@@ -120,6 +122,12 @@ def _gateway(tmp_path: Path, *, delay: float = 0.4,
             pass
 
     d0_fake_llm_server.Handler._record = record
+    if on_request is not None:
+        def do_post(handler):
+            on_request()
+            return original_post(handler)
+
+        d0_fake_llm_server.Handler.do_POST = do_post
     if content_hook is not None:
         d0_fake_llm_server.build_content = content_hook
     if send_hook is not None:
@@ -136,6 +144,7 @@ def _gateway(tmp_path: Path, *, delay: float = 0.4,
         d0_fake_llm_server.build_content = original_build
         d0_fake_llm_server.Handler._send = original_send
         d0_fake_llm_server.Handler._record = original_record
+        d0_fake_llm_server.Handler.do_POST = original_post
 
 
 def _seed_job(data_dir: Path, job_id: str, paragraphs: list[str], *,
@@ -224,7 +233,9 @@ def test_detached_run_survives_and_another_process_can_wait_pause_resume(tmp_pat
     paragraphs = _paragraphs(40)
     book = tmp_path / "book.txt"
     book.write_text("\n\n".join(paragraphs) + "\n", encoding="utf-8")
-    with _gateway(tmp_path, delay=0.4) as (url, log_path):
+    request_seen = threading.Event()
+    with _gateway(tmp_path, delay=0.4,
+                  on_request=request_seen.set) as (url, log_path):
         _write_provider(data_dir, url)
         started = _run_cli([
             "run", str(book), "--target", "简体中文", "--preset", "fast",
@@ -239,6 +250,11 @@ def test_detached_run_survives_and_another_process_can_wait_pause_resume(tmp_pat
         # must still be alive and finish the task in another process.
         assert payload.get("worker_alive") is True
         assert payload["status"] not in {"completed", "failed", "cancelled"}
+        # On slow Windows runners the pause command can start before the first
+        # batch reaches the endpoint.  Wait for that first request (its response
+        # is delayed, so the job still has work left) instead of racing it.
+        assert request_seen.wait(timeout=30.0), \
+            "the job never issued a translation request"
 
         paused_request = _run_cli([
             "pause", job_id, "--json", "--data-dir", str(data_dir)], data_dir)
