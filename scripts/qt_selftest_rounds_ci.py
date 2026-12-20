@@ -24,6 +24,8 @@ files, killed process tree).  The round child writes its output straight to
 stdout.  Every CI call site passes ``--timeout-seconds``: the budget plus the
 120 s probe and the kill grace stays below that step's job timeout, so a hang
 is killed and split here rather than canceled by GitHub first (#900 B1/B2).
+The Windows candidate job also runs one frozen round through the same entry,
+so a ``--help`` regression fails before the nightly five-round job (#898).
 """
 from __future__ import annotations
 
@@ -83,6 +85,15 @@ def discover(frozen_app: str | None) -> tuple[list[str], str]:
     return [sys.executable, str(ROOT / "qt_client.py")], "source:qt_client.py"
 
 
+def _probe_tail(value: object, limit: int = 400) -> str:
+    """One readable line from probe output (the interesting part is the end)."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[-limit:]
+
+
 def probe_entry(prefix: list[str], *,
                 timeout: float = PROBE_TIMEOUT_S) -> tuple[bool, str | None]:
     """Return ``(exposed, note)`` for the entry's ``--help`` probe.
@@ -95,13 +106,26 @@ def probe_entry(prefix: list[str], *,
         completed = run_bounded(
             [*prefix, "--help"], cwd=str(ROOT), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"--help probe timed out after {timeout:g}s"
+    except subprocess.TimeoutExpired as exc:
+        note = f"--help probe timed out after {timeout:g}s"
+        tail = _probe_tail(exc.stderr) or _probe_tail(exc.output)
+        if tail:
+            note += f"; partial output: {tail}"
+        return False, note
     except OSError as exc:
         return False, f"--help probe failed: {type(exc).__name__}: {exc}"
     if "--selftest-rounds" in (completed.stdout or ""):
         return True, None
-    return False, "--help output did not show --selftest-rounds (windowed build?)"
+    detail = _probe_tail(completed.stderr) or _probe_tail(completed.stdout)
+    if completed.returncode:
+        note = f"--help probe exited with code {completed.returncode}"
+        if detail:
+            note += f": {detail}"
+        return False, note
+    note = "--help output did not show --selftest-rounds (windowed build?)"
+    if detail:
+        note += f"; output: {detail}"
+    return False, note
 
 
 def split_round_logs(text: str, out: Path, rounds: int,
