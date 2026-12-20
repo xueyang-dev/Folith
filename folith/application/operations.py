@@ -77,6 +77,9 @@ OPERATION_LOOKUP_TM = "lookup_tm"
 OPERATION_READ_SEGMENTS = "read_segments"
 OPERATION_READ_STATUS = "read_status"
 OPERATION_SUBMIT_CANDIDATES = "submit_candidates"
+OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS = "consistency_repair_suggestions"
+OPERATION_PREVIEW_CONSISTENCY_REPAIR = "preview_consistency_repair"
+OPERATION_APPLY_CONSISTENCY_REPAIR = "apply_consistency_repair"
 OPERATION_START_TASK = "start_task"
 OPERATION_PAUSE_TASK = "pause_task"
 OPERATION_EXPORT_DELIVERY = "export_delivery"
@@ -123,6 +126,16 @@ _OPERATION_SPECS: tuple[OperationSpec, ...] = (
     OperationSpec(
         OPERATION_SUBMIT_CANDIDATES, Permission.WRITE,
         "Submit proposed translations as protected pending candidates",
+        journaled=True),
+    OperationSpec(
+        OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS, Permission.READ_ONLY,
+        "Read targeted consistency repair suggestions for detected term/entity conflicts"),
+    OperationSpec(
+        OPERATION_PREVIEW_CONSISTENCY_REPAIR, Permission.READ_ONLY,
+        "Preview one consistency repair suggestion row by row without writing text"),
+    OperationSpec(
+        OPERATION_APPLY_CONSISTENCY_REPAIR, Permission.DANGEROUS,
+        "Apply only the human-selected rows of a reviewed consistency repair preview",
         journaled=True),
     OperationSpec(
         OPERATION_START_TASK, Permission.DANGEROUS,
@@ -312,6 +325,35 @@ def read_available_actions(job_id: str,
     return read_models.get_available_actions(job_id, state)
 
 
+def consistency_repair_suggestions(job_id: Any = "",
+                                    state: Optional[Mapping[str, Any]] = None, *,
+                                    source: str = SOURCE_GUI) -> List[Dict[str, Any]]:
+    """Read-only targeted consistency repair suggestions (#794)."""
+    authorize_operation(OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS, source=source)
+    current = state
+    if isinstance(job_id, Mapping) and current is None:
+        current = job_id
+        job_id = ""
+    if current is None and job_id:
+        current = _core().load_job_state(job_id)
+    return list(_core().consistency_repair_suggestions(current or {}))
+
+
+def preview_consistency_repair(job_id: Any, repair_id: str = "", *,
+                               state: Optional[Mapping[str, Any]] = None,
+                               source: str = SOURCE_GUI) -> Dict[str, Any]:
+    """Read-only live preview of one suggestion; stale ids raise ``ValueError``."""
+    authorize_operation(OPERATION_PREVIEW_CONSISTENCY_REPAIR, source=source)
+    current = state
+    if isinstance(job_id, Mapping) and current is None:
+        current = job_id
+    elif current is None:
+        current = _core().load_job_state(job_id)
+    if current is None:
+        raise ValueError("找不到任务")
+    return dict(_core().preview_consistency_repair(current, repair_id))
+
+
 # ---------------------------------------------------------------------------
 # write-candidate operation
 # ---------------------------------------------------------------------------
@@ -330,6 +372,36 @@ def propose_operation_metadata(*, rejected_count: int = 0,
         "duplicate_count": int(duplicate_count or 0),
         "segment_ids": dict(segment_ids or {}),
     }
+
+
+def record_candidate_operation(state: Dict[str, Any], *, job_id: str,
+                               operation: str, actor: str = "",
+                               source: str = SOURCE_GUI,
+                               created: Sequence[Mapping[str, Any]] = (),
+                               rejected_count: int = 0, duplicate_count: int = 0,
+                               origin: str = "",
+                               segment_ids: Optional[Mapping[str, str]] = None,
+                               permission: str = PERMISSION_WRITE_CANDIDATE,
+                               ) -> Dict[str, Any]:
+    """Append one journal entry using the existing ``operation_log`` shape.
+
+    The caller owns the state snapshot; this helper only writes the journal
+    entry so core paths that commit candidates in one transaction share the
+    exact same journal format as ``submit_candidates``.
+    """
+    return _journal.append_operation(
+        state,
+        operation=operation,
+        permission=permission,
+        source=source,
+        author=actor,
+        job_id=job_id,
+        created=created,
+        rejected_count=rejected_count,
+        duplicate_count=duplicate_count,
+        origin=origin,
+        segment_ids=segment_ids,
+    )
 
 
 def submit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
@@ -374,6 +446,33 @@ def submit_changeset(job_id: str, data_dir: Any, changes_path: str, *,
 
     return _propose._propose_changes_impl(
         job_id, data_dir, changes_path, dry_run=dry_run)
+
+
+def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
+                             selected: Optional[Sequence[int]] = None, *,
+                             actor: str = "user", confirmed: bool = False,
+                             source: str = SOURCE_GUI) -> Dict[str, Any]:
+    """Apply only confirmed rows of a reviewed consistency repair preview.
+
+    This rewrites working translations, so it is a dangerous operation: the
+    caller must carry explicit human confirmation.  The core re-derives and
+    compares the whole preview under the task lock before writing anything.
+    """
+    authorize_operation(OPERATION_APPLY_CONSISTENCY_REPAIR, source=source,
+                        confirmed=confirmed)
+    repair_id = str((preview or {}).get("repair_id") or "")
+    metadata = {
+        "operation": "consistency_repair",
+        "permission": Permission.DANGEROUS.value,
+        "source": str(source or SOURCE_GUI),
+        "author": str(actor or "user"),
+        "origin": repair_id,
+        "rejected_count": 0,
+        "duplicate_count": 0,
+        "segment_ids": {},
+    }
+    return _core().apply_consistency_repair(
+        job_id, preview, selected, actor=actor, operation=metadata)
 
 
 # ---------------------------------------------------------------------------
@@ -489,11 +588,14 @@ def operation_log_entries(state: Any, *, source: str = "",
 __all__ = [
     "ConfirmationRequiredError",
     "OPERATIONS",
+    "OPERATION_APPLY_CONSISTENCY_REPAIR",
+    "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
     "OPERATION_EXPORT_DELIVERY",
     "OPERATION_LOG_KEY",
     "OPERATION_LOOKUP_TM",
     "OPERATION_LOOKUP_TERMS",
     "OPERATION_PAUSE_TASK",
+    "OPERATION_PREVIEW_CONSISTENCY_REPAIR",
     "OPERATION_READ_SEGMENTS",
     "OPERATION_READ_STATUS",
     "OPERATION_START_TASK",
@@ -513,7 +615,9 @@ __all__ = [
     "SOURCE_MCP",
     "UnknownOperationError",
     "append_operation",
+    "apply_consistency_repair",
     "authorize_operation",
+    "consistency_repair_suggestions",
     "continue_task",
     "export_delivery",
     "export_working_assets",
@@ -524,6 +628,7 @@ __all__ = [
     "lookup_task_terms",
     "now_iso",
     "operation_entries",
+    "preview_consistency_repair",
     "operation_log_entries",
     "operation_spec",
     "operation_specs",
@@ -534,6 +639,7 @@ __all__ = [
     "read_segments",
     "read_status",
     "read_task_runtime",
+    "record_candidate_operation",
     "save_delivery_archive",
     "save_delivery_assets",
     "save_delivery_asset_copy",

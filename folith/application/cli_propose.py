@@ -543,6 +543,118 @@ def _propose_changes_impl(job_id: str, data_dir: Path, changes_path: str, *,
     return _result(job_id, resolved, processed, dry_run=False)
 
 
+def _parse_selected(raw: Any, preview: Mapping[str, Any]) -> Optional[List[int]]:
+    changes = {int(row.get("index")) for row in preview.get("changes") or []
+               if isinstance(row, Mapping) and isinstance(row.get("index"), int)}
+    indexes = sorted(changes)
+    if raw is None:
+        return indexes
+    values: List[Any]
+    if isinstance(raw, str):
+        values = [part.strip() for part in raw.split(",") if part.strip()]
+    else:
+        values = list(raw)
+    if not values:
+        raise _fail("invalid_arguments", "没有选择任何要回修的段落。",
+                    hint="省略 --segments 回修预览中的全部可修改段落，或用 0,2 指定段落下标。",
+                    next_command="folith findings")
+    wanted: List[int] = []
+    for value in values:
+        try:
+            index = int(value)
+        except (TypeError, ValueError) as exc:
+            raise _fail("invalid_arguments", f"段落下标无效：{value!r}",
+                        hint="--segments 接受 0 起始的逗号分隔整数。",
+                        next_command="folith findings") from exc
+        if index not in wanted:
+            wanted.append(index)
+    unknown = [index for index in wanted if index not in changes]
+    if unknown:
+        raise _fail("invalid_arguments",
+                    "所选段落不在可修改预览中：" + "、".join(str(item) for item in unknown),
+                    hint="重新用 findings 查看建议，只选择预览 changes 中的段落下标。",
+                    next_command="folith findings")
+    return sorted(wanted)
+
+
+def propose_repair(job_id: str, data_dir: Path, repair_id: str, *,
+                   selected: Any = None, dry_run: bool = False) -> Dict[str, Any]:
+    """Preview or apply one human-confirmed consistency repair suggestion."""
+    from folith import command_line as _command_line  # noqa: PLC0415
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    resolved = pin_data_dir(data_dir)
+    _job, state = _state_or_raise(job_id, resolved)
+    wanted_id = str(repair_id or "").strip()
+    if not wanted_id:
+        raise _fail("invalid_arguments", "缺少 --repair-id 一致性回修建议 ID。",
+                    hint="先用 folith findings JOB --json 查看 repair_suggestions 中的 repair_id。",
+                    next_command=_command_line.findings_command(job_id, resolved))
+    try:
+        preview = _operations.preview_consistency_repair(
+            job_id, wanted_id, state=state, source=_operations.SOURCE_CLI)
+        chosen = _parse_selected(selected, preview)
+    except ValueError as exc:
+        raise _fail(
+            "invalid_operation", str(exc),
+            hint="重新运行 findings 查看最新的回修建议。",
+            next_command=_command_line.findings_command(job_id, resolved)) from exc
+    row_by_index = {int(row["index"]): dict(row) for row in preview.get("changes") or []
+                    if isinstance(row, Mapping) and isinstance(row.get("index"), int)}
+    planned = [row_by_index[index] for index in chosen or []]
+    changed = 0
+    indexes: List[int] = []
+    skipped = 0
+    if not dry_run:
+        try:
+            result = _operations.apply_consistency_repair(
+                job_id, preview, chosen, actor="cli", confirmed=True,
+                source=_operations.SOURCE_CLI)
+        except (RuntimeError, ValueError) as exc:
+            raise _fail(
+                "invalid_operation", str(exc) or type(exc).__name__,
+                hint="译文或建议在预览后变化时不会覆盖；请重新查看回修建议。",
+                next_command=_command_line.findings_command(job_id, resolved)) from exc
+        changed = int(result.get("changed") or 0)
+        indexes = list(result.get("indexes") or [])
+        skipped = int(result.get("skipped") or 0)
+    validation = _validation_report(job_id, resolved)
+    target = f"gui:{job_id}/{GUI_TARGET_SUFFIX}"
+    return {
+        "job_id": job_id,
+        "dry_run": bool(dry_run),
+        "mode": "consistency_repair",
+        "repair_id": wanted_id,
+        "kind": str(preview.get("kind") or ""),
+        "source": str(preview.get("source") or ""),
+        "preferred_target": str(preview.get("preferred_target") or ""),
+        "preview": preview,
+        "selected": chosen,
+        "would_change": planned,
+        "changed": changed,
+        "indexes": indexes,
+        "skipped": skipped,
+        "needs_human": True,
+        "status": "dry_run" if dry_run else "needs_human",
+        "next_action": target,
+        "gui_target": target,
+        "created_count": 0,
+        "accepted_count": 0,
+        "rejected_count": 0,
+        "duplicate_count": 0,
+        "created": [],
+        "accepted": [],
+        "would_create": [],
+        "rejected": [],
+        "duplicates": [],
+        "validation": validation,
+        "validation_status": str(validation.get("status") or ""),
+        "blocking_count": int(validation.get("blocking_count") or 0),
+        "can_deliver": bool(validation.get("can_deliver")),
+        "issues": list(validation.get("issues") or []),
+    }
+
+
 def candidates_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Read-only projection of all candidate records for one task."""
     resolved = pin_data_dir(data_dir)

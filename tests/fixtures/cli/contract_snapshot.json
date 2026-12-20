@@ -452,8 +452,10 @@
       }
     ],
     "job_id": "job-001",
+    "repair_suggestions": [],
     "schema_version": 1,
-    "severity": null
+    "severity": null,
+    "suggestion_count": 0
   },
   "glossary": {
     "action": "list",
@@ -8243,6 +8245,167 @@
             "job_id": {
               "type": "string"
             },
+            "repair_suggestions": {
+              "items": {
+                "properties": {
+                  "changes": {
+                    "items": {
+                      "properties": {
+                        "after": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        },
+                        "index": {
+                          "type": "integer"
+                        },
+                        "observed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "readonly": {
+                          "type": "boolean"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "uid": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "uid",
+                        "source",
+                        "before",
+                        "after"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "entity_id": {
+                    "type": "string"
+                  },
+                  "entry_id": {
+                    "type": "string"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "manual": {
+                    "items": {
+                      "properties": {
+                        "before": {
+                          "type": "string"
+                        },
+                        "index": {
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "source",
+                        "before",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "manual_indexes": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "observed_targets": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "preferred_target": {
+                    "type": "string"
+                  },
+                  "protected": {
+                    "items": {
+                      "properties": {
+                        "before": {
+                          "type": "string"
+                        },
+                        "index": {
+                          "type": "integer"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "reason",
+                        "label",
+                        "before"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "repair_id": {
+                    "type": "string"
+                  },
+                  "segment_indexes": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "usage": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "repair_id",
+                  "kind",
+                  "source",
+                  "preferred_target",
+                  "observed_targets",
+                  "usage",
+                  "segment_indexes",
+                  "changes",
+                  "protected",
+                  "manual",
+                  "summary",
+                  "finding_ids"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "schema_version": {
               "type": "integer"
             },
@@ -8254,6 +8417,9 @@
                 "array",
                 "null"
               ]
+            },
+            "suggestion_count": {
+              "type": "integer"
             }
           },
           "required": [
@@ -8263,11 +8429,13 @@
             "job_id",
             "severity",
             "count",
-            "findings"
+            "findings",
+            "suggestion_count",
+            "repair_suggestions"
           ],
           "type": "object"
         },
-        "summary": "只读读取审校发现项及其证据（可按严重度过滤）"
+        "summary": "只读读取审校发现项、证据与定向一致性回修建议（可按严重度过滤）"
       },
       {
         "arguments": [
@@ -8759,11 +8927,23 @@
           {
             "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象",
             "name": "--changes",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
-            "description": "只报告将创建的候选，不写入任务状态",
+            "description": "一致性回修建议 ID（先用 findings JOB --json 查看 repair_suggestions）",
+            "name": "--repair-id",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）",
+            "name": "--segments",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "只预览/报告将创建的候选，不写入任务状态",
             "name": "--dry-run",
             "required": false,
             "type": "boolean"
@@ -8982,6 +9162,9 @@
             },
             "can_deliver": {
               "type": "boolean"
+            },
+            "changed": {
+              "type": "integer"
             },
             "command": {
               "const": "propose",
@@ -9219,6 +9402,12 @@
             "gui_target": {
               "type": "string"
             },
+            "indexes": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
             "issues": {
               "items": {
                 "type": "string"
@@ -9228,11 +9417,178 @@
             "job_id": {
               "type": "string"
             },
+            "kind": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
             "needs_human": {
               "type": "boolean"
             },
             "next_action": {
               "type": "string"
+            },
+            "preferred_target": {
+              "type": "string"
+            },
+            "preview": {
+              "properties": {
+                "changes": {
+                  "items": {
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "index": {
+                        "type": "integer"
+                      },
+                      "observed": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "readonly": {
+                        "type": "boolean"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "index",
+                      "uid",
+                      "source",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "entry_id": {
+                  "type": "string"
+                },
+                "finding_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "manual": {
+                  "items": {
+                    "properties": {
+                      "before": {
+                        "type": "string"
+                      },
+                      "index": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "index",
+                      "source",
+                      "before",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "manual_indexes": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "observed_targets": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "preferred_target": {
+                  "type": "string"
+                },
+                "protected": {
+                  "items": {
+                    "properties": {
+                      "before": {
+                        "type": "string"
+                      },
+                      "index": {
+                        "type": "integer"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "index",
+                      "reason",
+                      "label",
+                      "before"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "repair_id": {
+                  "type": "string"
+                },
+                "segment_indexes": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "usage": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repair_id",
+                "kind",
+                "source",
+                "preferred_target",
+                "observed_targets",
+                "usage",
+                "segment_indexes",
+                "changes",
+                "protected",
+                "manual",
+                "summary",
+                "finding_ids"
+              ],
+              "type": "object"
             },
             "rejected": {
               "items": {
@@ -9271,8 +9627,23 @@
             "rejected_count": {
               "type": "integer"
             },
+            "repair_id": {
+              "type": "string"
+            },
             "schema_version": {
               "type": "integer"
+            },
+            "selected": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "source": {
+              "type": "string"
             },
             "status": {
               "enum": [
@@ -9506,6 +9877,45 @@
             "validation_status": {
               "type": "string"
             },
+            "would_change": {
+              "items": {
+                "properties": {
+                  "after": {
+                    "type": "string"
+                  },
+                  "before": {
+                    "type": "string"
+                  },
+                  "index": {
+                    "type": "integer"
+                  },
+                  "observed": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "readonly": {
+                    "type": "boolean"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "uid",
+                  "source",
+                  "before",
+                  "after"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "would_create": {
               "items": {
                 "properties": {
@@ -9718,7 +10128,7 @@
           ],
           "type": "object"
         },
-        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁"
+        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一条一致性建议（不自动改译文）"
       },
       {
         "arguments": [

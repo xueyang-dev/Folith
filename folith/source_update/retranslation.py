@@ -56,7 +56,11 @@ def retranslate_incremental(
 
     committed_indexes = set()
     if drafts:
-        staged = core.commit_candidates(job_id, drafts, actor="source_update")
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        staged = _operations.submit_candidates(
+            job_id, drafts, actor="source_update", source=_operations.SOURCE_GUI,
+            operation="retranslate_incremental", origin="source_update")
         ids = [item["candidate_id"] for item in staged.get("created") or []]
         adopted = core.adopt_translation_candidates(job_id, ids, allow_protected=False)
         committed = set(adopted.get("committed") or [])

@@ -442,6 +442,17 @@ def apply_source_update_plan(
     if candidates_to_add:
         existing_cands = list(state.get(CANDIDATES_KEY) or [])
         state[CANDIDATES_KEY] = existing_cands + candidates_to_add
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        _operations.record_candidate_operation(
+            state,
+            job_id=job_id,
+            operation="source_update_inherited_candidates",
+            source=_operations.SOURCE_GUI,
+            actor=str(actor or "user"),
+            created=candidates_to_add,
+            origin="source_update",
+        )
 
     # Step 4: Update state structures & metrics
     state["paras"] = new_paras

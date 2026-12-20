@@ -203,12 +203,20 @@ def adopt_identical_source_transaction(
             for item in skipped
             if isinstance(item.get("segment_index"), int) and item["segment_index"] >= 0
         ]
+        from folith.application import operations as _operations  # noqa: PLC0415
         txn = _engine_candidates.commit_and_adopt_in_state(
             job_id, state, eligible_drafts,
             actor="user",
             allow_protected=allow_protected,
             preserve_uids=skipped_uids,
             preserve_indexes=skipped_indexes,
+            operation={
+                "operation": "propagate_translation",
+                "permission": _operations.Permission.WRITE.value,
+                "source": _operations.SOURCE_GUI,
+                "author": "user",
+                "origin": "propagation",
+            },
         )
         return {
             "staged": int(txn["staged"]),

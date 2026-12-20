@@ -13099,7 +13099,7 @@ def retranslate_segments(job_id, indexes, provider, api_key, model, target_lang,
                          on_caption=None, actor="user", reviewer_provider=None,
                          reviewer_api_key=None, reviewer_model=None,
                          reviewer_base_url=None, translator_base_url=None,
-                         instruction="", origin="", finding_ids=None):
+                         instruction="", origin="", finding_ids=None, source=""):
     """定点重译为**候选**（抽取自 scripts/fix_segments.py 的能力）。
 
     生成不再改写当前译文：模型产出落成候选，由人预览、采用或丢弃；只有
@@ -13122,7 +13122,7 @@ def retranslate_segments(job_id, indexes, provider, api_key, model, target_lang,
             job_id, indexes, provider, api_key, model, target_lang,
             style_rules, glossary, on_status, on_caption, actor,
             base_url=translator_base_url or "", instruction=instruction,
-            origin=origin, finding_ids=finding_ids)
+            origin=origin, finding_ids=finding_ids, source=source)
     finally:
         if translator_base_url is not None:
             set_llm_base_url(old_base_url)
@@ -15045,7 +15045,8 @@ def materialize_retrospective_suggestion(job_id, suggestion_id, *, actor="user")
         save_job_state(job_id, state)
         return {"suggestion": dict(record), "candidate": None, "changed": False,
                 "reason": "stale_or_protected"}
-    result = commit_candidates(job_id, [draft], actor=actor)
+    from folith.application import operations as _operations  # noqa: PLC0415
+    result = _operations.submit_candidates(job_id, [draft], actor=actor, source=_operations.SOURCE_GUI, operation="materialize_retrospective_suggestion", origin=str(draft.get("origin") or ""))
     created = list(result.get("created") or [])
     rejected = list(result.get("rejected") or [])
     state = load_job_state(job_id) or {}
@@ -15124,7 +15125,8 @@ def materialize_deterministic_group_fix(job_id, group_id, *, actor="user",
         return {"candidate": None, "rejected": [{"reason": "needs_human_judgement"}],
                 "preview": deterministic_finding_group_preview(
                     job_id, group_id, state=state)}
-    result = commit_candidates(job_id, [draft], actor=actor)
+    from folith.application import operations as _operations  # noqa: PLC0415
+    result = _operations.submit_candidates(job_id, [draft], actor=actor, source=_operations.SOURCE_GUI, operation="materialize_deterministic_group_fix", origin=str(draft.get("origin") or "deterministic_repair"))
     created = list(result.get("created") or [])
     return {
         "candidate": created[0] if created else None,

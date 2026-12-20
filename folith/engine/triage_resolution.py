@@ -433,7 +433,10 @@ def revert_auto_resolution(job_id: str, finding_id: str, *,
         "note": "撤回自动修复的候选；仍需人工采用，绝不直接覆盖正文",
         "finding_ids": [key],
     }
-    result = _candidates.commit_candidates(job_id, [draft], actor=actor)
+    from folith.application import operations as _operations  # noqa: PLC0415
+    result = _operations.submit_candidates(
+        job_id, [draft], actor=actor, source=_operations.SOURCE_GUI,
+        operation="revert_auto_resolution", origin="auto_revert")
     created = list(result.get("created") or [])
 
     # The disposition returns to human_required; the revert text waits for a human.

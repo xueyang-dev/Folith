@@ -1269,6 +1269,7 @@ def retranslate_segments(
     instruction: str = "",
     origin: str = "",
     finding_ids: Optional[List[str]] = None,
+    source: str = "",
 ) -> Tuple[Dict[str, Any], List[int]]:
     """Generate retranslation **candidates** for the given segments.
 
@@ -1357,7 +1358,13 @@ def retranslate_segments(
 
     created: List[int] = []
     if drafts:
-        committed = core.commit_candidates(job_id, drafts, actor=actor)
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        committed = _operations.submit_candidates(
+            job_id, drafts, actor=actor,
+            source=str(source or _operations.SOURCE_GUI),
+            operation="retranslate_segments",
+            origin=str(origin or _candidates.ORIGIN_TARGETED))
         for view in committed.get("created") or []:
             # A candidate that was already stale when it landed is reported, but
             # it is not "created for this segment" from the caller's point of view.
