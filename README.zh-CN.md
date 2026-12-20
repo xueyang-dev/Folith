@@ -113,6 +113,8 @@ folith export <job_id> --working --output ./draft
 folith doctor --json                            # data folder, connections, privacy, OCR
 ```
 
+0.8.9 起还支持：`init`（初始化数据目录）、`run --detach` 后台运行与 `pause` / `cancel` / `retry` / `watch` / `logs`、PDF 页码范围 `run --pages`、`export --format` 与 `snapshots`、`jobs` 搜索与 `projects`、只读的 `segments` / `findings` / `names` / `validate` / `glossary` / `tm` / `style`，以及用 `propose` / `candidates` 把修改提交为候选、交给人在桌面端采纳。
+
 - 退出码：`0` 完成 · `3` 需要人工决定，或被隐私模式拦截 · `4` 被中断或等待超时（任务保留，可用 `folith resume` 继续）· `5` 尚不能导出。
 - 确认译文、接受风险、冻结交付仍在桌面端完成；命令行只给出要打开的 `gui:` 链接。
 - 目前需[从源码安装](#从源码运行开发者)后使用命令行。会把请求转发到云端模型的本机网关（例如 `127.0.0.1` 上的中转）不算“不联网”，请在连接设置中标记为“转发到云端”。

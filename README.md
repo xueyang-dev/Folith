@@ -111,6 +111,8 @@ folith export <job_id> --working --output ./draft
 folith doctor --json                            # data folder, connections, privacy, OCR
 ```
 
+Since 0.8.9 the CLI also covers: `init` (set up the data folder), `run --detach` with `pause` / `cancel` / `retry` / `watch` / `logs`, `run --pages` for PDF page ranges, `export --format` and `snapshots`, `jobs` search and `projects`, read-only `segments` / `findings` / `names` / `validate` / `glossary` / `tm` / `style`, and `propose` / `candidates` to submit changes as candidates for a person to approve in the desktop client.
+
 - Exit codes: `0` done · `3` stopped for a human decision or blocked by Privacy Mode · `4` interrupted or timed out (the task is kept and can be resumed with `folith resume`) · `5` export not ready.
 - Approving translations, accepting risks and freezing a delivery stay in the desktop client; the CLI only reports the `gui:` link to open.
 - The CLI needs a [source install](#run-from-source-developers) for now. A local gateway that forwards to a cloud model (for example a relay on `127.0.0.1`) is not "offline": mark that connection as forwarding to the cloud.

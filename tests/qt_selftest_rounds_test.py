@@ -184,6 +184,28 @@ def test_rounds_refuse_real_file_inputs(bad, capsys):
     assert "synthetic fixtures only" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("argv", [
+    ["--selftest-rounds", "2", "--selftest"],
+    ["--selftest-rounds", "2", "a.pdf"],
+    ["--selftest-rounds", "2", "--selftest-source", "a.docx"],
+])
+def test_rejected_rounds_arguments_leave_the_update_check_env_untouched(
+        argv, monkeypatch, capsys):
+    """#951: a rejected in-process main() call must not leak the scripted marker.
+
+    ``--selftest`` forces FOLITH_DISABLE_UPDATE_CHECK=1 for the process; doing
+    that before validating the mutually exclusive rounds flags left the marker
+    behind in tests that call ``main()`` in-process, and later update_notice
+    tests saw a disabled launch/sync gate.
+    """
+    from folith.qt import update_check
+
+    monkeypatch.delenv(update_check.DISABLE_ENV, raising=False)
+    assert app_module.main(argv) == 2
+    assert update_check.DISABLE_ENV not in os.environ
+    capsys.readouterr()
+
+
 def test_main_refuses_rounds_with_single_selftest(capsys):
     assert app_module.main(["--selftest-rounds", "2", "--selftest"]) == 2
     assert "mutually exclusive" in capsys.readouterr().err

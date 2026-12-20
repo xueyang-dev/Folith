@@ -225,6 +225,28 @@ def test_freeze_emits_the_staged_rows(panel):
     assert seen and seen[0][0]["status"] == "locked"
 
 
+def test_lock_all_skips_blank_target_candidates(panel):
+    from folith.qt import terms_panel as _tp  # noqa: F401 - keep import explicit
+    panel.apply("j", _view([
+        _row(1, "Skopos", "目的论"),
+        {"id": "t2", "source": "Mara Kestrel", "preferred": "",
+         "status": "candidate", "domain": "", "note": "译名待核实",
+         "occurrences": 6},
+    ]))
+    panel.lock_all_button.click()
+    rows = {row["source"]: row for row in panel.rows()}
+    assert rows["Skopos"]["status"] == "locked"
+    assert rows["Mara Kestrel"]["status"] == "candidate", \
+        "a candidate without a translation must stay for manual review"
+    assert "译名" in panel.hint.text()
+
+    # Locking a selected blank candidate is refused the same way.
+    panel.table.selectRow(1)
+    panel.lock_selected_button.click()
+    rows = {row["source"]: row for row in panel.rows()}
+    assert rows["Mara Kestrel"]["status"] == "candidate"
+
+
 def test_adding_a_term_needs_source_and_preferred(panel):
     panel.apply("j", _view([]))
     panel.source_edit.setText("Skopos")

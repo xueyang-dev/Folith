@@ -1171,6 +1171,8 @@ def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any]
     scoped_glossary_text = glossary_block(selected, include_ids=False)
     previous_target = core._context.recent_target_context(
         state.get("pairs") or [], index, 2)
+    document_entities, character_relations = core._book_prompt_context(
+        state.get("paras") or [], section_digests)
     packet = core._context.compile_context_packet(
         document_profile=document_profile,
         document_synopsis=state.get("document_synopsis") or {},
@@ -1183,6 +1185,8 @@ def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any]
         style_rules=style_rules,
         entity_hints=entity_hints,
         instruction=instruction,
+        document_entities=document_entities,
+        character_relations=character_relations,
     )
     return section_profile, scoped_glossary_text, packet
 

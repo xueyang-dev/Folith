@@ -4064,6 +4064,37 @@ def _runtime_review_dependency_ids(state, offset, batch_len, previous_target=Non
     return sorted(ids)
 
 
+def _book_prompt_context(paras, section_digests=None):
+    """Build read-only whole-book prompt hints from existing state.
+
+    Returns ``(document_entities, character_relations)``.  No new persisted
+    fields: entities come from the existing ``section_digests`` aggregation +
+    deterministic proper-noun scan (#795 Slice 2), and relations only from
+    explicit source statements with an evidence segment.
+    """
+    paragraphs = [str(item or "") for item in (paras or [])]
+    relations = []
+    try:
+        from folith.character_relations import extract_character_relations
+        relations = extract_character_relations(paragraphs, max_relations=16)
+    except Exception:  # prompt enrichment must never break a job
+        relations = []
+    entities = []
+    if len(paragraphs) >= 120:
+        try:
+            from folith.terminology import build_document_term_candidates
+            candidates = build_document_term_candidates(
+                paragraphs, section_digests or [])
+            entities = [{
+                "source": candidate["source"],
+                "aliases": candidate.get("source_aliases") or [],
+                "occurrence_count": len(candidate.get("occurrences") or []),
+            } for candidate in candidates]
+        except Exception:  # prompt enrichment must never break a job
+            entities = []
+    return entities, relations
+
+
 def _batch_section_profile(document_profile, offset, batch_len):
     """按全局段区间匹配 section profile（用于相关术语的 section:<id> scope）。"""
     if not document_profile:
@@ -6567,6 +6598,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                      or sections)
     section_digests = state.get("section_digests") or []
     document_synopsis = state.get("document_synopsis") or {}
+    _document_entities, _character_relations = _book_prompt_context(
+        paras, section_digests)
 
     # #656: the commit path and the review-input builder used to re-derive the
     # same whole-document facts per batch.  Both indices are created here, after
@@ -6888,6 +6921,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         document_profile=document_profile,
                         document_synopsis=document_synopsis,
                         section_digest=section_digest,
+                        document_entities=_document_entities,
+                        character_relations=_character_relations,
                         section_profile=section_profile,
                         style_rules=style_rules,
                         entity_records=registry.to_list(),
@@ -6923,6 +6958,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                         glossary_entries=selected, tm=tm, tm_index=_tm_prompt_index,
                         tm_segment_indexes=[offset + i for i, _ in to_translate],
                         target_lang=_tm_lang, pipeline_config=state.get("pipeline_config"),
+                        document_entities=_document_entities,
+                        character_relations=_character_relations,
                     )
                     if segment_paragraph is not None:
                         # 按自然段组批：告诉模型哪些句子同属一段（渲染时分段显示）。

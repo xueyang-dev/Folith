@@ -343,9 +343,22 @@ def _root_help_text() -> str:
 def _main(argv: list[str] | None = None) -> int:
     _configure_desktop_stdio()
     args = _parser().parse_args(argv)
+    if args.selftest_rounds:
+        if args.selftest:
+            print("--selftest-rounds and --selftest are mutually exclusive",
+                  file=sys.stderr)
+            return 2
+        # Only synthetic fixtures: a filename on the command line could point
+        # at a real user document and would be opened by every round.
+        if args.files or args.selftest_source:
+            print("--selftest-rounds accepts synthetic fixtures only "
+                  "(--selftest-fixture); no files or --selftest-source",
+                  file=sys.stderr)
+            return 2
     # #518/CX-16 + CX-108: fired self-tests and smoke runs must not touch GitHub.
     # Forced markers (not setdefault): an inherited FOLITH_DISABLE_UPDATE_CHECK=0
-    # must not re-enable the launch check for a scripted entry.
+    # must not re-enable the launch check for a scripted entry.  Rejected
+    # argument combinations return above before this writes the marker.
     if args.selftest or args.smoke:
         from . import update_check
         update_check.scripted_entry("selftest" if args.selftest else "smoke")
@@ -378,17 +391,6 @@ def _main(argv: list[str] | None = None) -> int:
     # below, whether the rounds run in this process or in child processes.
     rounds_state: dict[str, Any] | None = None
     if args.selftest_rounds:
-        if args.selftest:
-            print("--selftest-rounds and --selftest are mutually exclusive",
-                  file=sys.stderr)
-            return 2
-        # Only synthetic fixtures: a filename on the command line could point
-        # at a real user document and would be opened by every round.
-        if args.files or args.selftest_source:
-            print("--selftest-rounds accepts synthetic fixtures only "
-                  "(--selftest-fixture); no files or --selftest-source",
-                  file=sys.stderr)
-            return 2
         from . import selftest_rounds
 
         result = (Path(args.result).expanduser().resolve()
