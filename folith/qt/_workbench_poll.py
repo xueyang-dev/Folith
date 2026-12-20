@@ -266,6 +266,12 @@ class _WorkbenchPollMixin:
         self._save_projection_in_flight = True
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
+        rebaseline_delta = bool(
+            adapter.delta_enabled()
+            and self._delta_feed is not None
+            and self._delta_model is not None
+            and self._delta_job_id == job_id)
+        delta_indexes = list(getattr(self.workbench, "_saved_delta_indexes", ()))
 
         def read():
             # Shallow copy only (taken at enqueue): a deepcopy would hold the
@@ -278,10 +284,20 @@ class _WorkbenchPollMixin:
                 job_id, self.config, state=snapshot)
             delta_payload = None
             if adapter.delta_enabled():
-                try:
-                    delta_payload = self._prepare_delta_open(job_id, snapshot)
-                except Exception:  # noqa: BLE001 - delta is an optimization only
-                    delta_payload = None
+                if rebaseline_delta and delta_indexes:
+                    # O(1) re-baseline: the edited row(s) plus the saved state
+                    # signature.  Rebuilding 10k rows on every save was a
+                    # measurable share of save→settled and GIL contention.
+                    try:
+                        drafts = adapter.load_drafts(job_id)
+                        delta_payload = ("rebaseline", delta_indexes, drafts)
+                    except Exception:  # noqa: BLE001 - fall back to a full model
+                        delta_payload = None
+                if delta_payload is None:
+                    try:
+                        delta_payload = self._prepare_delta_open(job_id, snapshot)
+                    except Exception:  # noqa: BLE001 - delta is an optimization only
+                        delta_payload = None
             return (snapshot, models, adapter.state_signature(job_id), delta_payload)
 
         def done(payload) -> None:
@@ -312,8 +328,30 @@ class _WorkbenchPollMixin:
                             or adapter.runtime_view(job_id, resolved))
             snapshots = models.get("snapshots") or []
             self._last_runtime_status = str(runtime_view.get("status") or "")
-            if delta_payload is not None:
+            if delta_payload is not None and isinstance(delta_payload, tuple) \
+                    and delta_payload and delta_payload[0] == "rebaseline":
+                _, indexes, drafts = delta_payload
+                model = self._delta_model
+                rebaselined = bool(
+                    model is not None and self._delta_feed is not None
+                    and all(model.replace_segment_from_state(
+                        resolved, index, drafts) for index in indexes))
+                if rebaselined:
+                    cursor = int(resolved.get("journal_cursor") or 0)
+                    self._delta_feed.start(cursor_seq=cursor)
+                    self._delta_applied_seq = cursor
+                    self._delta_first_poll = True
+                else:
+                    try:
+                        delta_payload = self._prepare_delta_open(job_id, resolved)
+                    except Exception:  # noqa: BLE001 - delta is an optimization only
+                        delta_payload = None
+                    if delta_payload is not None:
+                        self._install_delta_open(job_id, delta_payload)
+                self.workbench._saved_delta_indexes = []
+            elif delta_payload is not None:
                 self._install_delta_open(job_id, delta_payload)
+                self.workbench._saved_delta_indexes = []
             self.workbench.apply_projection(
                 job_id, resolved, runtime_view, snapshots,
                 models=models, refresh_delivery=True)
@@ -353,6 +391,16 @@ class _WorkbenchPollMixin:
             return
         if self._open_request is not None:
             return  # The open worker is already building these projections.
+        if not getattr(self, "_force_full_poll", False) and (
+                getattr(self, "_edit_in_flight", False)
+                or getattr(self, "_edit_queue", ())):
+            # A save worker is writing this edit.  The save completion path
+            # re-baselines the delta model and starts the projection, so a
+            # parallel poll would only see our own snapshot change and trigger
+            # a redundant whole-state resync (measured as 1.5 s spikes every
+            # few saves in the 10k probe).  An explicit forced refresh (failed
+            # save) still runs.
+            return
         if self._state_load_in_flight:
             # A read (feed suffix, whole state or slow projection) is running.
             # Remember the request so it is re-issued the moment that read
@@ -425,6 +473,7 @@ class _WorkbenchPollMixin:
         self._delta_applied_seq = 0
         self._delta_first_poll = False
         self._delta_projection_in_flight = False
+        self.workbench._saved_delta_indexes = []
 
     def _poll_workbench_delta(self, job_id: str) -> None:
         """Read the journal suffix on a worker, apply the delta on the GUI."""

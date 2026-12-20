@@ -38,6 +38,11 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
     pairs = state.get("pairs") or []
     if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
         return
+    pending = getattr(view, "_saved_delta_indexes", None)
+    if pending is None:
+        pending = view._saved_delta_indexes = []
+    if index not in pending:
+        pending.append(index)
     pair = pairs[index]
     row = view._rows_by_index.get(index)
     if row is not None:

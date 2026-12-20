@@ -287,3 +287,63 @@ def test_switching_job_drops_an_old_saved_projection(client, monkeypatch):  # no
     assert window._cached_state["pairs"][0]["target"] == "译文0"
     assert window._cached_state["pairs"][1]["target"] == "译文1"
     assert window.workbench._rows_by_index[0].target == "译文0"
+
+
+def test_saved_edit_rebaselines_the_delta_model_without_a_full_rebuild(
+        client, monkeypatch):  # noqa: F811
+    core, app = client["core"], client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。", "丙。"])
+    workbench = _open(client, job_id)
+    window = client["window"]
+    assert window._delta_model is not None and window._delta_feed is not None
+    rebuilds = []
+    real_prepare = window._prepare_delta_open
+
+    def counting(job, state):
+        rebuilds.append(job)
+        return real_prepare(job, state)
+
+    monkeypatch.setattr(window, "_prepare_delta_open", counting)
+
+    workbench.select_segment(0)
+    app.processEvents()
+    workbench.set_editor_text_for_test("甲的人工修改。")
+    app.processEvents()
+    window.submit_edit(0)
+    window.flush_edits_now()
+    workbench.select_segment(2)
+    app.processEvents()
+    workbench.set_editor_text_for_test("丙的连着修改。")
+    app.processEvents()
+    window.submit_edit(2)
+    window.flush_edits_now()
+    _settle_save(window, app)
+
+    assert rebuilds == [], "a one-segment save must not rebuild 10k delta rows"
+    state = core.load_job_state(job_id)
+    assert window._delta_model.previous_pair(0)["target"] == "甲的人工修改。"
+    assert window._delta_model.previous_pair(2)["target"] == "丙的连着修改。"
+    assert window._delta_model.rows[0].target == "甲的人工修改。"
+    assert window._delta_model.rows[2].target == "丙的连着修改。"
+    assert window._delta_model.rows[1].target == state["pairs"][1]["target"]
+    from folith import word_count
+
+    assert window._delta_model.counts.as_document_count(
+    ) == word_count.document_count(workbench._rows)
+
+
+def test_poll_during_an_inflight_save_does_not_trigger_a_second_projection():
+    from folith.qt._workbench_poll import _WorkbenchPollMixin
+
+    class _Fake:
+        _current_job_id = "job"
+        _open_request = None
+        _edit_in_flight = True
+        _edit_queue = []
+        _state_load_in_flight = False
+        _force_full_poll = False
+
+        def _poll_workbench_full(self, **_kwargs):
+            raise AssertionError("poll must wait for the save completion path")
+
+    _WorkbenchPollMixin._poll_workbench(_Fake())

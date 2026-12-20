@@ -32,8 +32,23 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+try:
+    from .editorial_polish import (
+        score_segment_difficulty as _DEFAULT_DIFFICULTY_SCORER,
+    )
+except ImportError:  # pragma: no cover - optional dependency at review time
+    _DEFAULT_DIFFICULTY_SCORER = None
+
+#: Per-source difficulty memo used by the saved-edit review projection.  The
+#: score only reads the segment's source text (no findings are passed from the
+#: risk scorer), so a one-segment save changes one entry instead of rescoring
+#: every paragraph in the book.  Bounded to keep memory flat on huge tasks.
+_DIFFICULTY_CACHE: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
+_DIFFICULTY_CACHE_LIMIT = 16384
 
 #: Flag a segment at this score.  Each individual signal is at least this
 #: heavy, so one real problem is enough; combining signals raises the score.
@@ -381,12 +396,30 @@ def _difficulty_value(
         key: value for key, value in pair.items()
         if key not in {"qe_score", "quality_score", "confidence"}
     }
+    cacheable = (not glossary
+                 and score_segment_difficulty is _DEFAULT_DIFFICULTY_SCORER)
+    key = None
+    if cacheable:
+        key = (str(text_pair.get("source") or ""),
+               repr(text_pair.get("source_quality_flag")))
+        cached = _DIFFICULTY_CACHE.get(key)
+        if cached is not None:
+            _DIFFICULTY_CACHE.move_to_end(key)
+            return cached
     try:
-        return score_segment_difficulty(
+        result = score_segment_difficulty(
             text_pair, index=index, glossary=glossary, findings=(),
             glossary_index=glossary_index)
     except Exception:  # noqa: BLE001 - optional dependency must never break QA
         return None
+    if key is not None:
+        value = {"score": getattr(result, "score", None),
+                 "reasons": tuple(getattr(result, "reasons", ()) or ())}
+        _DIFFICULTY_CACHE[key] = value
+        while len(_DIFFICULTY_CACHE) > _DIFFICULTY_CACHE_LIMIT:
+            _DIFFICULTY_CACHE.popitem(last=False)
+        return value
+    return result
 
 
 def _difficulty_signal(value: Any) -> Optional[RiskSignal]:
