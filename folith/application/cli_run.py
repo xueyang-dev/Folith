@@ -1261,6 +1261,19 @@ def export_job(job_id: str, data_dir: Path, *, working: bool = False,
                snapshot: Optional[int] = None, output_dir: str,
                dry_run: bool = False,
                formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """Export through the typed operation layer (#484)."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.export_delivery(
+        job_id, data_dir, working=working, snapshot=snapshot,
+        output_dir=output_dir, dry_run=dry_run, formats=formats,
+        confirmed=True, source=_operations.SOURCE_CLI)
+
+
+def _export_job_impl(job_id: str, data_dir: Path, *, working: bool = False,
+                     snapshot: Optional[int] = None, output_dir: str,
+                     dry_run: bool = False,
+                     formats: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     resolved, core = pin_data_dir(data_dir), _core()
     from folith.store_lock import StoreLockTimeout  # noqa: PLC0415
     job_id = str(job_id or "").strip()

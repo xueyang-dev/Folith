@@ -141,6 +141,17 @@ def _parse_fields(value: Optional[str], *,
 
 def segments_view(job_id: str, data_dir: Path, *, range_spec: Optional[str] = None,
                   fields: Optional[str] = None) -> Dict[str, Any]:
+    """Per-segment read projection, routed through the typed operation layer."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.read_segments(
+        job_id, data_dir, range_spec=range_spec, fields=fields,
+        source=_operations.SOURCE_CLI)
+
+
+def _segments_view_impl(job_id: str, data_dir: Path, *,
+                        range_spec: Optional[str] = None,
+                        fields: Optional[str] = None) -> Dict[str, Any]:
     """Per-segment source/target/status/lock/provenance read projection."""
     resolved = pin_data_dir(data_dir)
     job_id, state = _state_or_raise(job_id, resolved)

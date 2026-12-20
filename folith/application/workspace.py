@@ -38,6 +38,7 @@ from folith import retrospective as _retrospective
 from folith.application import ai_explain
 from folith.application import commands as _commands
 from folith.application import note_store as _note_store
+from folith.application import operations as _operations
 from folith.application import read_models as _read_models
 from folith.application import review_role
 from folith.application import task_setup as _task_setup
@@ -192,14 +193,16 @@ def job_is_alive(job_id: str) -> bool:
 
 
 def runtime_view(job_id: str, state: dict | None = None) -> dict:
-    """The canonical user-facing runtime view (progress, actions, events)."""
-    return dict(_read_models.get_job_runtime(job_id, state).payload)
+    """The canonical user-facing runtime view, through the operation layer."""
+    return _operations.read_task_runtime(job_id, state,
+                                         source=_operations.SOURCE_GUI)
 
 
 
 def available_actions(job_id: str, state: dict | None = None) -> tuple[str, ...]:
-    """The canonical set of actions a user may take on this task."""
-    return _read_models.get_available_actions(job_id, state)
+    """The canonical actions for this task, through the operation layer."""
+    return _operations.read_available_actions(job_id, state,
+                                              source=_operations.SOURCE_GUI)
 
 
 
@@ -386,6 +389,12 @@ def _para_text(item: Any) -> str:
 
 
 def segment_rows(job_id: str, state: dict | None = None) -> list[SegmentRow]:
+    """Rows for the workbench, routed through the typed operation layer (#484)."""
+    return _operations.read_segment_rows(job_id, state,
+                                         source=_operations.SOURCE_GUI)
+
+
+def _segment_rows_impl(job_id: str, state: dict | None = None) -> list[SegmentRow]:
     """Rows for the workbench: one per segment, from the canonical pair list."""
     state = state if state is not None else load_state(job_id)
     drafts = core.load_translation_drafts(job_id)
@@ -727,7 +736,9 @@ def stage_batch_replacement(job_id: str, query: str, replacement: str, *,
     if not drafts:
         return {"created": [], "rejected": [], "selected": 0}
     try:
-        result = core.commit_candidates(job_id, drafts, actor="user")
+        result = _operations.submit_candidates(
+            job_id, drafts, actor="user", source=_operations.SOURCE_GUI,
+            operation="stage_batch_replacement", origin=_cand.ORIGIN_BATCH)
     except ValueError as exc:
         raise AdapterError(str(exc) or type(exc).__name__) from exc
     created = list(result.get("created") or [])
@@ -1109,6 +1120,13 @@ def segment_candidates(job_id: str, index: int,
 
 def segment_tm_candidates(job_id: str, index: int,
                           state: dict | None = None) -> list[dict]:
+    """This segment's translation-memory suggestions, through the operation layer."""
+    return _operations.lookup_segment_tm(job_id, index, state,
+                                         source=_operations.SOURCE_GUI)
+
+
+def _segment_tm_candidates_impl(job_id: str, index: int,
+                                state: dict | None = None) -> list[dict]:
     """This segment's translation-memory suggestions, projected for the cards.
 
     Delegates to :func:`folith.engine.tm_store.tm_candidates`; the engine
@@ -1358,6 +1376,12 @@ def segment_glossary(state: dict):
 
 
 def segment_terms(state: dict, index: int, *, glossary=None) -> list[dict]:
+    """Read-only segment terms, routed through the typed operation layer (#484)."""
+    return _operations.lookup_segment_terms(
+        state, index, glossary=glossary, source=_operations.SOURCE_GUI)
+
+
+def _segment_terms_impl(state: dict, index: int, *, glossary=None) -> list[dict]:
     """本段相关的术语：附在这一段上的 + 原文里出现的（翻译之后新加的术语也算）。
 
     每条：``source`` / ``target``（首选译名）/ ``forbidden_hits``（译文里出现的
@@ -1577,18 +1601,21 @@ def suggest_translation(job_id: str, index: int, instruction: str,
     if not candidate:
         raise AdapterError("模型没有返回译文，请换个说法再试。")
     try:
-        committed = core.commit_candidates(job_id, [{
-            "segment_uid": core.segment_uid(pair),
-            "segment_index": int(index),
-            "source": source,
-            "baseline": baseline,
-            "candidate_target": candidate,
-            "origin": _candidates.ORIGIN_INSTRUCTED,
-            "instruction": instruction,
-            "provider": config.provider,
-            "model": config.model,
-            "usage": {"unknown": True},
-        }], actor="user")
+        committed = _operations.submit_candidates(
+            job_id, [{
+                "segment_uid": core.segment_uid(pair),
+                "segment_index": int(index),
+                "source": source,
+                "baseline": baseline,
+                "candidate_target": candidate,
+                "origin": _candidates.ORIGIN_INSTRUCTED,
+                "instruction": instruction,
+                "provider": config.provider,
+                "model": config.model,
+                "usage": {"unknown": True},
+            }], actor="user", source=_operations.SOURCE_GUI,
+            operation="suggest_translation",
+            origin=_candidates.ORIGIN_INSTRUCTED)
     except ValueError as exc:
         raise AdapterError(str(exc)) from exc
     created = [view for view in committed.get("created") or []
@@ -1931,7 +1958,9 @@ def apply_suggested_translation(job_id: str, item: dict, note: str = "") -> dict
         "usage": {"unknown": True},
     }
     try:
-        result = core.commit_candidates(job_id, [draft], actor="user")
+        result = _operations.submit_candidates(
+            job_id, [draft], actor="user", source=_operations.SOURCE_GUI,
+            operation="apply_suggested_translation", origin=_cand.ORIGIN_REVIEW)
     except ValueError as exc:
         raise AdapterError(str(exc) or type(exc).__name__) from exc
     created = list(result.get("created") or [])
@@ -4070,6 +4099,14 @@ _GLOSSARY_FIELDS = ("source", "preferred", "status", "domain", "note")
 
 def glossary_view(job_id: str, state: dict | None = None, *,
                   count_occurrences: bool = True) -> dict:
+    """Read-only task glossary view, through the typed operation layer (#484)."""
+    return _operations.lookup_task_terms(
+        job_id, state, count_occurrences=count_occurrences,
+        source=_operations.SOURCE_GUI)
+
+
+def _glossary_view_impl(job_id: str, state: dict | None = None, *,
+                        count_occurrences: bool = True) -> dict:
     """术语页的视图模型（命中次数、状态、冻结情况）。
 
     ``count_occurrences=False``：不统计每条术语在全文的出现次数（一本书上几百毫秒），
@@ -4592,6 +4629,15 @@ def delivery_save_plan(job_id: str, version: int,
 def copy_delivery_assets(job_id: str, version: int,
                          destination: str | os.PathLike[str], *,
                          overwrite: bool = False) -> list[Path]:
+    """Save frozen delivery files, through the typed operation layer (#484)."""
+    return _operations.save_delivery_assets(
+        job_id, version, destination, overwrite=overwrite, confirmed=True,
+        source=_operations.SOURCE_GUI)
+
+
+def _copy_delivery_assets_impl(job_id: str, version: int,
+                               destination: str | os.PathLike[str], *,
+                               overwrite: bool = False) -> list[Path]:
     """把冻结交付文件写到用户选定的位置。
 
     ``overwrite=False`` 时遇到同名文件直接拒绝（由界面先确认），
@@ -4642,6 +4688,15 @@ def export_plan(job_id: str, destination: str | os.PathLike[str],
 def export_current_assets(job_id: str, destination: str | os.PathLike[str],
                           config: Any | None = None, *,
                           overwrite: bool = False) -> list[Path]:
+    """Export working deliverables, through the typed operation layer (#484)."""
+    return _operations.export_working_assets(
+        job_id, destination, config, overwrite=overwrite, confirmed=True,
+        source=_operations.SOURCE_GUI)
+
+
+def _export_current_assets_impl(job_id: str, destination: str | os.PathLike[str],
+                                config: Any | None = None, *,
+                                overwrite: bool = False) -> list[Path]:
     """Build (without freezing) the configured assets and write them out.
 
     Used when the user wants a copy of the working translation before the
@@ -4802,6 +4857,14 @@ def delivery_archive_bytes(job_id: str, version: int) -> bytes:
 
 def save_delivery_archive(job_id: str, version: int,
                           destination: str | os.PathLike[str]) -> Path:
+    """Save a frozen delivery archive, through the typed operation layer (#484)."""
+    return _operations.save_delivery_archive(
+        job_id, version, destination, confirmed=True,
+        source=_operations.SOURCE_GUI)
+
+
+def _save_delivery_archive_impl(job_id: str, version: int,
+                                destination: str | os.PathLike[str]) -> Path:
     """把冻结交付 ZIP 写到保存面板给出的文件路径。
 
     先完整校验、再落盘：校验失败时目标位置不会出现任何文件。
@@ -4838,6 +4901,15 @@ def delivery_default_asset_name(job_id: str, version: int, name: str) -> str:
 def save_delivery_asset_copy(job_id: str, version: int, name: str,
                              destination: str | os.PathLike[str], *,
                              overwrite: bool = False) -> Path:
+    """Save-as one frozen delivery file, through the operation layer (#484)."""
+    return _operations.save_delivery_asset_copy(
+        job_id, version, name, destination, overwrite=overwrite,
+        confirmed=True, source=_operations.SOURCE_GUI)
+
+
+def _save_delivery_asset_copy_impl(job_id: str, version: int, name: str,
+                                   destination: str | os.PathLike[str], *,
+                                   overwrite: bool = False) -> Path:
     """把快照里的**一个**文件另存到保存面板给出的文件路径。
 
     写之前先按清单校验字节；默认不覆盖已有文件（``overwrite=True`` 才替换，

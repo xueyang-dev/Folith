@@ -430,15 +430,21 @@ def query_view(command: str, data_dir: Path, ns: Any) -> Dict[str, Any]:
     target_lang = getattr(ns, "target_lang", None)
     limit = getattr(ns, "limit", None)
     if command == "glossary":
-        return glossary_list_view(
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        return _operations.lookup_project_terms(
             data_dir, project=project, query=query,
-            source_lang=source_lang, target_lang=target_lang, limit=limit)
+            source_lang=source_lang, target_lang=target_lang, limit=limit,
+            source=_operations.SOURCE_CLI)
     if command == "tm":
-        return tm_search_view(
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        return _operations.lookup_project_tm(
             data_dir, project=project, query=query,
             direction=getattr(ns, "direction", "source"),
             sort=getattr(ns, "sort", "relevance"),
-            source_lang=source_lang, target_lang=target_lang, limit=limit)
+            source_lang=source_lang, target_lang=target_lang, limit=limit,
+            source=_operations.SOURCE_CLI)
     if command == "style":
         return style_show_view(
             data_dir, project=project, query=query,

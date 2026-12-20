@@ -7,6 +7,9 @@ Architecture phases build it up in layers:
 * **Phase 3** — one application-facing product interface: commands for the
   product actions, canonical job/runtime read models, and the runtime action
   policy.
+* **#484** — one typed, permission-tiered operation catalog
+  (:mod:`folith.application.operations`) used by CLI and Qt alike:
+  read-only, candidate-write (journaled) and dangerous (confirmation-gated).
 
 .. code-block:: text
 
@@ -80,6 +83,26 @@ from folith.application.read_models import (
     job_is_active,
     list_jobs,
 )
+from folith.application.operations import (
+    OPERATIONS,
+    OPERATION_EXPORT_DELIVERY,
+    OPERATION_LOOKUP_TM,
+    OPERATION_LOOKUP_TERMS,
+    OPERATION_PAUSE_TASK,
+    OPERATION_READ_SEGMENTS,
+    OPERATION_READ_STATUS,
+    OPERATION_START_TASK,
+    OPERATION_SUBMIT_CANDIDATES,
+    ConfirmationRequiredError,
+    OperationContext,
+    OperationError,
+    OperationSpec,
+    Permission,
+    UnknownOperationError,
+    authorize_operation,
+    operation_spec,
+    operation_specs,
+)
 from folith.application.settings import (
     ENVIRONMENT_FALLBACKS,
     LAYERS,
@@ -92,6 +115,21 @@ from folith.application.settings import (
 __all__ = [
     "ApplicationError",
     "CommandRejected",
+    "ConfirmationRequiredError",
+    "OPERATIONS",
+    "OPERATION_EXPORT_DELIVERY",
+    "OPERATION_LOOKUP_TM",
+    "OPERATION_LOOKUP_TERMS",
+    "OPERATION_PAUSE_TASK",
+    "OPERATION_READ_SEGMENTS",
+    "OPERATION_READ_STATUS",
+    "OPERATION_START_TASK",
+    "OPERATION_SUBMIT_CANDIDATES",
+    "OperationContext",
+    "OperationError",
+    "OperationSpec",
+    "Permission",
+    "UnknownOperationError",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MAX_BATCH_CHARS",
     "DEFAULT_OCR_BACKEND",
@@ -124,6 +162,7 @@ __all__ = [
     "UNREADABLE_STATUS",
     "actions_for_status",
     "apply_task_setup",
+    "authorize_operation",
     "cancel_job",
     "continue_job",
     "delete_job",
@@ -140,6 +179,8 @@ __all__ = [
     "list_jobs",
     "list_jobs_view",
     "normalize_source_suffix",
+    "operation_spec",
+    "operation_specs",
     "pause_job",
     "pin_data_dir",
     "resolve_data_dir",

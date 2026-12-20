@@ -1,19 +1,41 @@
-"""Minimal application-layer slice of the typed operation layer (#484/#941).
+"""Typed, permission-tiered application operation layer (#484).
 
-Only the propose write is wired here.  It labels the write with #484's
-``write_candidate`` permission and records the author, transport source and
-created candidates in the task operation log; read-only operations, explicit
-confirmation flows and the remaining permission tiers stay for #484.
+The catalog in this module is the single frontend-neutral declaration of what
+CLI, Qt and future MCP surfaces may ask the application to do.  Every operation
+carries one of the three permission tiers:
+
+* ``read_only`` (只读) — queries that never write task state, files or journal;
+* ``write_candidate`` (写) — writes that only create pending candidates through
+  ``core.commit_candidates`` (existing candidate protection) and append one
+  entry to the durable operation journal (``state["operation_log"]``) inside
+  the same snapshot;
+* ``needs_confirmation`` (危险) — worker control and delivery export that must
+  pass an explicit ``confirmed=True`` from the caller.
+
+The functions below are thin delegations: they authorize the operation and then
+call the existing application/core implementation.  CLI modules and the
+Qt-facing workspace functions both call through here, so the two frontends
+share one catalog, one permission rule and one journal path.  No persistence
+format is redefined: journal entries keep the existing ``operation_log`` schema
+and values.  The module imports without Qt or Streamlit.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+from dataclasses import dataclass
+from enum import Enum
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from folith import operation_log as _journal
+from folith.application.commands import ApplicationError
 
 PERMISSION_READ_ONLY = _journal.PERMISSION_READ_ONLY
 PERMISSION_WRITE_CANDIDATE = _journal.PERMISSION_WRITE_CANDIDATE
 PERMISSION_NEEDS_CONFIRMATION = _journal.PERMISSION_NEEDS_CONFIRMATION
+#: Issue wording aliases: read-only / write / dangerous.
+PERMISSION_WRITE = PERMISSION_WRITE_CANDIDATE
+PERMISSION_DANGEROUS = PERMISSION_NEEDS_CONFIRMATION
+
 SOURCE_GUI = _journal.SOURCE_GUI
 SOURCE_CLI = _journal.SOURCE_CLI
 SOURCE_MCP = _journal.SOURCE_MCP
@@ -23,15 +45,285 @@ now_iso = _journal.now_iso
 append_operation = _journal.append_operation
 operation_entries = _journal.operation_entries
 
+_PERMISSION_LABELS = {
+    PERMISSION_READ_ONLY: "只读",
+    PERMISSION_WRITE_CANDIDATE: "写",
+    PERMISSION_NEEDS_CONFIRMATION: "危险",
+}
+
+
+class Permission(str, Enum):
+    """The three operation permission tiers (#484)."""
+
+    READ_ONLY = PERMISSION_READ_ONLY
+    WRITE = PERMISSION_WRITE_CANDIDATE
+    DANGEROUS = PERMISSION_NEEDS_CONFIRMATION
+
+    def __str__(self) -> str:
+        return self.value
+
+    @property
+    def tier(self) -> str:
+        """Short tier name used by issue/ticket wording: read_only/write/dangerous."""
+        return self.name.lower()
+
+    @property
+    def label(self) -> str:
+        return _PERMISSION_LABELS[self.value]
+
+
+OPERATION_LOOKUP_TERMS = "lookup_terms"
+OPERATION_LOOKUP_TM = "lookup_tm"
+OPERATION_READ_SEGMENTS = "read_segments"
+OPERATION_READ_STATUS = "read_status"
+OPERATION_SUBMIT_CANDIDATES = "submit_candidates"
+OPERATION_START_TASK = "start_task"
+OPERATION_PAUSE_TASK = "pause_task"
+OPERATION_EXPORT_DELIVERY = "export_delivery"
+
+
+@dataclass(frozen=True)
+class OperationSpec:
+    """One typed operation and its permission classification."""
+
+    name: str
+    permission: Permission
+    summary: str
+    journaled: bool = False
+
+    @property
+    def requires_confirmation(self) -> bool:
+        return self.permission is Permission.DANGEROUS
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "permission": self.permission.value,
+            "tier": self.permission.tier,
+            "tier_label": self.permission.label,
+            "summary": self.summary,
+            "requires_confirmation": self.requires_confirmation,
+            "journaled": self.journaled,
+        }
+
+
+_OPERATION_SPECS: tuple[OperationSpec, ...] = (
+    OperationSpec(
+        OPERATION_LOOKUP_TERMS, Permission.READ_ONLY,
+        "Look up glossary terms (project glossary or task/segment terms)"),
+    OperationSpec(
+        OPERATION_LOOKUP_TM, Permission.READ_ONLY,
+        "Look up translation memory (project search or segment suggestions)"),
+    OperationSpec(
+        OPERATION_READ_SEGMENTS, Permission.READ_ONLY,
+        "Read segment rows, source/target text and segment status"),
+    OperationSpec(
+        OPERATION_READ_STATUS, Permission.READ_ONLY,
+        "Read task runtime status and available actions"),
+    OperationSpec(
+        OPERATION_SUBMIT_CANDIDATES, Permission.WRITE,
+        "Submit proposed translations as protected pending candidates",
+        journaled=True),
+    OperationSpec(
+        OPERATION_START_TASK, Permission.DANGEROUS,
+        "Start or resume a task (launches the worker and may spend model calls)"),
+    OperationSpec(
+        OPERATION_PAUSE_TASK, Permission.DANGEROUS,
+        "Pause a running task"),
+    OperationSpec(
+        OPERATION_EXPORT_DELIVERY, Permission.DANGEROUS,
+        "Write delivery or working-copy files into a destination folder"),
+)
+
+#: The catalog, keyed by operation name.
+OPERATIONS: Mapping[str, OperationSpec] = MappingProxyType(
+    {spec.name: spec for spec in _OPERATION_SPECS})
+
+
+class OperationError(ApplicationError):
+    """An operation request violates the typed operation contract."""
+
+
+class UnknownOperationError(OperationError):
+    """The requested name is not in the typed operation catalog."""
+
+
+class ConfirmationRequiredError(OperationError):
+    """A dangerous operation was invoked without explicit confirmation."""
+
+
+@dataclass(frozen=True)
+class OperationContext:
+    """Who asked for an operation and whether a human confirmed it."""
+
+    source: str = SOURCE_CLI
+    actor: str = ""
+    confirmed: bool = False
+
+
+def operation_specs() -> tuple[OperationSpec, ...]:
+    """Every declared operation, in catalog order."""
+    return _OPERATION_SPECS
+
+
+def operation_spec(name: str) -> OperationSpec:
+    """Look up one operation descriptor or raise :class:`UnknownOperationError`."""
+    spec = OPERATIONS.get(str(name or ""))
+    if spec is None:
+        raise UnknownOperationError(f"未知操作：{name}")
+    return spec
+
+
+def authorize_operation(name: str, *, source: str = SOURCE_CLI,
+                        actor: str = "", confirmed: bool = False,
+                        context: Optional[OperationContext] = None) -> OperationSpec:
+    """Resolve an operation and enforce its permission tier.
+
+    Read-only and candidate-write operations are allowed to any caller that can
+    reach the application layer; dangerous operations require
+    ``confirmed=True``, which the human-initiated CLI/GUI entry points pass
+    explicitly and an automated caller (future MCP/plugin) must not synthesize.
+    An :class:`OperationContext` can be supplied instead of the individual
+    keywords.
+    """
+    if context is not None:
+        confirmed = context.confirmed
+    spec = operation_spec(name)
+    if spec.requires_confirmation and not confirmed:
+        raise ConfirmationRequiredError(
+            f"操作 {spec.name}（{spec.permission.label}）需要人工确认后才能执行。")
+    return spec
+
+
+def _core():
+    import core  # noqa: PLC0415 - same lazy boundary as the rest of application
+
+    return core
+
+
+# ---------------------------------------------------------------------------
+# read-only operations
+# ---------------------------------------------------------------------------
+
+def lookup_project_terms(data_dir: Any, *, project: Any = None, query: Any = None,
+                         source_lang: Any = None, target_lang: Any = None,
+                         limit: Any = None,
+                         source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """Read-only project glossary lookup (CLI ``glossary list``)."""
+    authorize_operation(OPERATION_LOOKUP_TERMS, source=source)
+    from folith.application import cli_project_queries as _queries  # noqa: PLC0415
+
+    return _queries.glossary_list_view(
+        data_dir, project=project, query=query, source_lang=source_lang,
+        target_lang=target_lang, limit=limit)
+
+
+def lookup_task_terms(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
+                      count_occurrences: bool = True,
+                      source: str = SOURCE_GUI) -> Dict[str, Any]:
+    """Read-only task glossary view (Qt terms panel)."""
+    authorize_operation(OPERATION_LOOKUP_TERMS, source=source)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._glossary_view_impl(
+        job_id, state, count_occurrences=count_occurrences)
+
+
+def lookup_segment_terms(state: Mapping[str, Any], index: int, *,
+                         glossary: Any = None,
+                         source: str = SOURCE_GUI) -> List[Dict[str, Any]]:
+    """Read-only terms attached to / matching one segment."""
+    authorize_operation(OPERATION_LOOKUP_TERMS, source=source)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._segment_terms_impl(state, index, glossary=glossary)
+
+
+def lookup_project_tm(data_dir: Any, *, project: Any = None, query: Any = None,
+                      direction: Any = "source", sort: Any = "relevance",
+                      source_lang: Any = None, target_lang: Any = None,
+                      limit: Any = None,
+                      source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """Read-only project translation-memory search (CLI ``tm search``)."""
+    authorize_operation(OPERATION_LOOKUP_TM, source=source)
+    from folith.application import cli_project_queries as _queries  # noqa: PLC0415
+
+    return _queries.tm_search_view(
+        data_dir, project=project, query=query, direction=direction,
+        sort=sort, source_lang=source_lang, target_lang=target_lang,
+        limit=limit)
+
+
+def lookup_segment_tm(job_id: str, index: int,
+                      state: Optional[Mapping[str, Any]] = None, *,
+                      source: str = SOURCE_GUI) -> List[Dict[str, Any]]:
+    """Read-only translation-memory suggestions for one segment."""
+    authorize_operation(OPERATION_LOOKUP_TM, source=source)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._segment_tm_candidates_impl(job_id, index, state)
+
+
+def read_segments(job_id: str, data_dir: Any, *, range_spec: Optional[str] = None,
+                  fields: Optional[str] = None,
+                  source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """Read-only segment projection for the CLI (``folith segments``)."""
+    authorize_operation(OPERATION_READ_SEGMENTS, source=source)
+    from folith.application import cli_review  # noqa: PLC0415
+
+    return cli_review._segments_view_impl(
+        job_id, data_dir, range_spec=range_spec, fields=fields)
+
+
+def read_segment_rows(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
+                      source: str = SOURCE_GUI) -> List[Any]:
+    """Read-only workbench segment rows for Qt."""
+    authorize_operation(OPERATION_READ_SEGMENTS, source=source)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._segment_rows_impl(job_id, state)
+
+
+def read_status(job_id: str, data_dir: Any, *,
+                source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """Read-only compact task status projection for the CLI."""
+    authorize_operation(OPERATION_READ_STATUS, source=source)
+    from folith.application import inspection  # noqa: PLC0415
+
+    return inspection._job_status_view_impl(job_id, data_dir)
+
+
+def read_task_runtime(job_id: str, state: Optional[Mapping[str, Any]] = None, *,
+                      source: str = SOURCE_GUI) -> Dict[str, Any]:
+    """Read-only canonical runtime view for Qt."""
+    authorize_operation(OPERATION_READ_STATUS, source=source)
+    from folith.application import read_models  # noqa: PLC0415
+
+    return dict(read_models.get_job_runtime(job_id, state).payload)
+
+
+def read_available_actions(job_id: str,
+                           state: Optional[Mapping[str, Any]] = None, *,
+                           source: str = SOURCE_GUI) -> tuple[str, ...]:
+    """Read-only canonical action policy for one task."""
+    authorize_operation(OPERATION_READ_STATUS, source=source)
+    from folith.application import read_models  # noqa: PLC0415
+
+    return read_models.get_available_actions(job_id, state)
+
+
+# ---------------------------------------------------------------------------
+# write-candidate operation
+# ---------------------------------------------------------------------------
 
 def propose_operation_metadata(*, rejected_count: int = 0,
                                duplicate_count: int = 0,
                                segment_ids: Optional[Mapping[str, str]] = None,
                                source: str = SOURCE_CLI) -> Dict[str, Any]:
-    """Typed metadata for one CLI propose write."""
+    """Typed metadata for one changeset proposal write."""
     return {
         "operation": PROPOSE_OPERATION,
-        "permission": PERMISSION_WRITE_CANDIDATE,
+        "permission": Permission.WRITE.value,
         "source": str(source or SOURCE_CLI),
         "origin": "changeset_import",
         "rejected_count": int(rejected_count or 0),
@@ -40,7 +332,212 @@ def propose_operation_metadata(*, rejected_count: int = 0,
     }
 
 
+def submit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
+                      source: str = SOURCE_GUI, actor: str = "user",
+                      operation: str = "stage_candidates",
+                      origin: str = "", audit_candidates: bool = False,
+                      rejected_count: int = 0, duplicate_count: int = 0,
+                      segment_ids: Optional[Mapping[str, str]] = None,
+                      ) -> Dict[str, Any]:
+    """Submit generated/proposed texts as pending candidates.
+
+    Delegates to ``core.commit_candidates`` so candidate identity, baseline,
+    lock and human-edit protection all apply unchanged.  One
+    ``write_candidate`` journal entry is written in the same atomic snapshot
+    when at least one candidate was created; rejected-only or empty batches
+    leave the journal untouched.
+    """
+    authorize_operation(OPERATION_SUBMIT_CANDIDATES, source=source)
+    metadata = {
+        "operation": str(operation or "stage_candidates"),
+        "permission": Permission.WRITE.value,
+        "source": str(source or SOURCE_GUI),
+        "author": str(actor or ""),
+        "origin": str(origin or ""),
+        "rejected_count": int(rejected_count or 0),
+        "duplicate_count": int(duplicate_count or 0),
+        "segment_ids": dict(segment_ids or {}),
+    }
+    return _core().commit_candidates(
+        job_id, drafts, actor=actor,
+        audit_candidates=bool(audit_candidates),
+        audit_source=str(source or SOURCE_GUI) if audit_candidates else "",
+        operation=metadata)
+
+
+def submit_changeset(job_id: str, data_dir: Any, changes_path: str, *,
+                     dry_run: bool = False,
+                     source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """Validate and import one CLI changeset as pending candidates."""
+    authorize_operation(OPERATION_SUBMIT_CANDIDATES, source=source)
+    from folith.application import cli_propose as _propose  # noqa: PLC0415
+
+    return _propose._propose_changes_impl(
+        job_id, data_dir, changes_path, dry_run=dry_run)
+
+
+# ---------------------------------------------------------------------------
+# dangerous operations (needs explicit human confirmation)
+# ---------------------------------------------------------------------------
+
+def start_task(job_id: str, values: Any, *, filename: Optional[str] = None,
+               file_bytes: Optional[bytes] = None,
+               project_id: Optional[str] = None,
+               target_lang: Optional[str] = None,
+               confirmed: bool = False,
+               source: str = SOURCE_GUI) -> bool:
+    """Start a new task or resume one from its saved source."""
+    authorize_operation(OPERATION_START_TASK, source=source, confirmed=confirmed)
+    from folith.application import commands as _commands  # noqa: PLC0415
+
+    return _commands._start_job_impl(
+        job_id, values, filename=filename, file_bytes=file_bytes,
+        project_id=project_id, target_lang=target_lang)
+
+
+def continue_task(job_id: str, values: Any = None, *, confirmed: bool = False,
+                  source: str = SOURCE_GUI) -> bool:
+    """Continue a paused task (possibly restarting its worker connection)."""
+    authorize_operation(OPERATION_START_TASK, source=source, confirmed=confirmed)
+    from folith.application import commands as _commands  # noqa: PLC0415
+
+    return _commands._continue_job_impl(job_id, values)
+
+
+def pause_task(job_id: str, *, confirmed: bool = False,
+               source: str = SOURCE_GUI) -> bool:
+    """Ask a running task's worker to pause after the current operation."""
+    authorize_operation(OPERATION_PAUSE_TASK, source=source, confirmed=confirmed)
+    from folith.application import commands as _commands  # noqa: PLC0415
+
+    return _commands._pause_job_impl(job_id)
+
+
+def export_delivery(job_id: str, data_dir: Any, *, working: bool = False,
+                    snapshot: Optional[int] = None, output_dir: str = "",
+                    dry_run: bool = False, formats: Any = None,
+                    confirmed: bool = False,
+                    source: str = SOURCE_CLI) -> Dict[str, Any]:
+    """CLI export of a working copy or frozen delivery snapshot."""
+    authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
+                        confirmed=confirmed)
+    from folith.application import cli_run as _cli_run  # noqa: PLC0415
+
+    return _cli_run._export_job_impl(
+        job_id, data_dir, working=working, snapshot=snapshot,
+        output_dir=output_dir, dry_run=dry_run, formats=formats)
+
+
+def export_working_assets(job_id: str, destination: Any, config: Any = None, *,
+                          overwrite: bool = False, confirmed: bool = False,
+                          source: str = SOURCE_GUI) -> List[Any]:
+    """Qt export of the currently configured working deliverables."""
+    authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
+                        confirmed=confirmed)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._export_current_assets_impl(
+        job_id, destination, config, overwrite=overwrite)
+
+
+def save_delivery_assets(job_id: str, version: int, destination: Any, *,
+                         overwrite: bool = False, confirmed: bool = False,
+                         source: str = SOURCE_GUI) -> List[Any]:
+    """Qt save of all files in one frozen delivery snapshot."""
+    authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
+                        confirmed=confirmed)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._copy_delivery_assets_impl(
+        job_id, version, destination, overwrite=overwrite)
+
+
+def save_delivery_archive(job_id: str, version: int, destination: Any, *,
+                          confirmed: bool = False,
+                          source: str = SOURCE_GUI) -> Any:
+    """Qt save of one frozen delivery snapshot as a ZIP archive."""
+    authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
+                        confirmed=confirmed)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._save_delivery_archive_impl(job_id, version, destination)
+
+
+def save_delivery_asset_copy(job_id: str, version: int, name: str,
+                             destination: Any, *, overwrite: bool = False,
+                             confirmed: bool = False,
+                             source: str = SOURCE_GUI) -> Any:
+    """Qt save-as of one file from a frozen delivery snapshot."""
+    authorize_operation(OPERATION_EXPORT_DELIVERY, source=source,
+                        confirmed=confirmed)
+    from folith.application import workspace as _workspace  # noqa: PLC0415
+
+    return _workspace._save_delivery_asset_copy_impl(
+        job_id, version, name, destination, overwrite=overwrite)
+
+
+# ---------------------------------------------------------------------------
+# read-only journal projection
+# ---------------------------------------------------------------------------
+
 def operation_log_entries(state: Any, *, source: str = "",
                           operation: str = "") -> List[Dict[str, Any]]:
     """Read-only view of a task's operation log (future ``folith log`` base)."""
     return _journal.operation_entries(state, source=source, operation=operation)
+
+
+__all__ = [
+    "ConfirmationRequiredError",
+    "OPERATIONS",
+    "OPERATION_EXPORT_DELIVERY",
+    "OPERATION_LOG_KEY",
+    "OPERATION_LOOKUP_TM",
+    "OPERATION_LOOKUP_TERMS",
+    "OPERATION_PAUSE_TASK",
+    "OPERATION_READ_SEGMENTS",
+    "OPERATION_READ_STATUS",
+    "OPERATION_START_TASK",
+    "OPERATION_SUBMIT_CANDIDATES",
+    "OperationContext",
+    "OperationError",
+    "OperationSpec",
+    "PERMISSION_DANGEROUS",
+    "PERMISSION_NEEDS_CONFIRMATION",
+    "PERMISSION_READ_ONLY",
+    "PERMISSION_WRITE",
+    "PERMISSION_WRITE_CANDIDATE",
+    "PROPOSE_OPERATION",
+    "Permission",
+    "SOURCE_CLI",
+    "SOURCE_GUI",
+    "SOURCE_MCP",
+    "UnknownOperationError",
+    "append_operation",
+    "authorize_operation",
+    "continue_task",
+    "export_delivery",
+    "export_working_assets",
+    "lookup_project_tm",
+    "lookup_project_terms",
+    "lookup_segment_tm",
+    "lookup_segment_terms",
+    "lookup_task_terms",
+    "now_iso",
+    "operation_entries",
+    "operation_log_entries",
+    "operation_spec",
+    "operation_specs",
+    "pause_task",
+    "propose_operation_metadata",
+    "read_available_actions",
+    "read_segment_rows",
+    "read_segments",
+    "read_status",
+    "read_task_runtime",
+    "save_delivery_archive",
+    "save_delivery_assets",
+    "save_delivery_asset_copy",
+    "start_task",
+    "submit_candidates",
+    "submit_changeset",
+]
