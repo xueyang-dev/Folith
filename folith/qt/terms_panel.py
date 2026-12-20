@@ -785,11 +785,32 @@ class TermsPanel(QWidget):
         rows = sorted({item.row() for item in self.table.selectedItems()})
         return [int(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)) for row in rows]
 
+    @staticmethod
+    def _row_has_translation(row: dict) -> bool:
+        return bool(str(row.get("preferred") or row.get("target")
+                        or row.get("proposed_target") or "").strip())
+
+    def _report_missing_targets(self, skipped: int) -> None:
+        if skipped > 0:
+            self._message = i18n.tr(
+                '{v0} 条候选还没有译名，请先填写「首选译名」再锁定。',
+                v0=skipped)
+
     def _set_selected_status(self, status: str) -> None:
         """锁定 / 拒绝所选：开始前改暂存行，开始后一次生成一个新的术语版本。"""
         selected = self._selected()
         if not selected:
             return
+        if status == "locked":
+            allowed = [index for index in selected
+                       if self._row_has_translation(self._rows[index])]
+            skipped = len(selected) - len(allowed)
+            if skipped:
+                self._report_missing_targets(skipped)
+            if not allowed:
+                self._sync()
+                return
+            selected = allowed
         if self._staged():
             for index in selected:
                 self._rows[index]["status"] = status
@@ -932,9 +953,16 @@ class TermsPanel(QWidget):
             self.entryDeleteRequested.emit(str(self._rows[position].get("id")))
 
     def _lock_candidates(self) -> None:
+        skipped = 0
         for row in self._rows:
-            if row.get("status") in ("candidate", "provisional"):
-                row["status"] = "locked"
+            if row.get("status") not in ("candidate", "provisional"):
+                continue
+            if not self._row_has_translation(row):
+                skipped += 1
+                continue
+            row["status"] = "locked"
+        if skipped:
+            self._report_missing_targets(skipped)
         self._dirty = True
         self._fill_table()
         self._sync()

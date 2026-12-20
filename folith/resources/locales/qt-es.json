@@ -3059,6 +3059,7 @@
   "链接与反馈": "Enlaces y comentarios",
   "锁定": "Bloqueado",
   "锁定全部候选": "Bloquear todos los candidatos",
+  "{v0} 条候选还没有译名，请先填写「首选译名」再锁定。": "{v0} candidatos aún no tienen traducción; introduzca primero la traducción preferida antes de bloquearlos.",
   "锁定后本段只读，直到你再次解锁": "Mientras esté bloqueado, este segmento será de solo lectura hasta que lo desbloquees",
   "锁定并继续翻译": "Bloquear y seguir traduciendo",
   "锁定所选": "Bloquear seleccionados",

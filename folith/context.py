@@ -757,7 +757,8 @@ def generate_document_synopsis(
     fallback = _normalize_synopsis({
         "summary": "；".join(d.get("summary", "") for d in digests if d.get("summary"))[:2400],
         "translation_notes": [
-            note for d in digests for note in (d.get("translation_notes") or [])
+            note for d in digests
+            for note in filter_unit_translation_notes(d.get("translation_notes"))
         ],
     }, status="deterministic_fallback")
     fallback["warning"] = warning
@@ -1219,6 +1220,8 @@ def compile_context_packet(
     tm_segment_indexes: Optional[Sequence[int]] = None,
     target_lang: str = "",
     pipeline_config: Optional[Mapping[str, Any]] = None,
+    document_entities: Optional[Sequence[Mapping[str, Any]]] = None,
+    character_relations: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Compile a stable-order packet for generation/review prompts.
 
@@ -1275,6 +1278,10 @@ def compile_context_packet(
         "next_source_context": next_source,
         "current_batch": current,
         "entity_hints": [dict(item) for item in entity_hints or []],
+        "document_entities": [dict(item) for item in document_entities or []
+                              if isinstance(item, Mapping)],
+        "character_relations": [dict(item) for item in character_relations or []
+                                if isinstance(item, Mapping)],
         "context_budget_chars": budget,
         "context_dedupe_removed_count": max(
             0, raw_previous_source_count - len(previous_source)
@@ -1336,6 +1343,9 @@ def _compact_profile(profile: Dict[str, Any]) -> str:
 # bucket so a run can report *where* input tokens go instead of only a total.
 # The mapping is deliberately coarse: it exists to steer optimization, not to
 # bill anyone.
+WHOLE_BOOK_ENTITY_TITLE = "【全书实体与术语（原文；译名以术语表与人工锁定为准）】"
+CHARACTER_RELATIONS_TITLE = "【人物关系依据（仅据原文明确表述；未写明的不推断）】"
+
 PROMPT_COST_CATEGORIES = {
     "【文档画像】": "document_context",
     "【全文概要】": "document_context",
@@ -1348,6 +1358,8 @@ PROMPT_COST_CATEGORIES = {
     "【文体与翻译规则】": "style",
     "【锁定术语与范围规则（项目人工锁定优先）】": "glossary",
     "【专名/实体连续性提示（仅作建议；人工实体选择优先）】": "entities",
+    WHOLE_BOOK_ENTITY_TITLE: "entities",
+    CHARACTER_RELATIONS_TITLE: "document_context",
     "【前文原文上下文】": "neighbor_context",
     "【前文已接受译文连续性】": "neighbor_context",
     "【后文原文上下文】": "neighbor_context",
@@ -1394,6 +1406,176 @@ TRANSLATION_NOTES_MAX_CHARS = 400
 CURRENT_BATCH_TITLE = "【待翻译段落（按序号返回等长数组）】"
 GROUPED_BATCH_NOTE = ("同一【第 N 段】内的句子属于原文同一个自然段：请通读整段、按段连贯地翻译，"
                       "但仍按序号逐句返回等长数组，每个序号只放该句的译文。")
+
+
+_NAME_RETENTION_NOTE_PATTERNS = (
+    # Chinese notes: keeping/not translating person names in the original
+    # language, or dictating that names stay English/Chinese/source text.
+    re.compile(
+        r"(?:人名|姓名|人物名|人物姓名|专名).{0,16}"
+        r"(?:保留|保持|维持).{0,12}(?:原文|英文|中文|原样|不译|原语言)"
+        r"|(?:人名|姓名|人物名|人物姓名|专名).{0,12}"
+        r"(?:原样保留|照原文|保留原样|直接照搬)"
+        r"|(?:保留|保持|维持).{0,12}(?:人名|姓名|人物名|人物姓名|专名)"
+        r".{0,12}(?:原文|英文|中文|原样|不译)"
+        r"|(?:人名|姓名|人物名|人物姓名|专名).{0,12}"
+        r"(?:不翻译|不译|勿译|不要翻译|别翻译|不用翻译)"
+        r"|(?:不翻译|不要翻译|勿译|别翻译|不用翻译).{0,8}"
+        r"(?:人名|姓名|人物名|人物姓名|专名)",
+        re.IGNORECASE,
+    ),
+    # English notes telling the translator to leave names untranslated or in
+    # the original/English form.
+    re.compile(
+        r"\b(?:keep|retain|leave|preserve)\b.{0,24}"
+        r"\b(?:names?|personal names|proper names|characters'? names)\b"
+        r".{0,24}\b(?:english|original|source|untranslated|as[ -]is)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:names?|personal names|proper names|characters'? names)\b"
+        r".{0,24}\b(?:kept|retained|left|remain|stay)\b"
+        r".{0,24}\b(?:english|original|source|untranslated|as[ -]is)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:do not|don't|never)\s+translate\s+"
+        r"(?:names?|personal names|proper names|characters'? names)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:names?|personal names|proper names|characters'? names)\b"
+        r".{0,16}\b(?:should|must|are to|be)\s+(?:be\s+)?"
+        r"(?:kept|retained|left)\b.{0,20}\b(?:untranslated|original|english)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def is_name_retention_note(note: Any) -> bool:
+    """True when a unit-level note dictates whether person names stay original.
+
+    Such directives belong to the book-wide policy (style rules + locked
+    glossary), not to one semantic unit: a single chapter saying "keep names
+    in English" made 35/36 names stay English in the real #795 book.  We drop
+    these from per-unit prompt notes without touching the persisted digest.
+    """
+    text = re.sub(r"\s+", " ", str(note or "")).strip()
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _NAME_RETENTION_NOTE_PATTERNS)
+
+
+def filter_unit_translation_notes(notes: Any) -> List[str]:
+    """Return non-empty unit translation notes without name-retention rules."""
+    if isinstance(notes, str):
+        notes = [notes]
+    if not isinstance(notes, (list, tuple)):
+        return []
+    out: List[str] = []
+    for raw in notes:
+        text = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not text or is_name_retention_note(text):
+            continue
+        out.append(text)
+    return out
+
+
+def _render_document_entities(items: Any, *, limit: int = 30,
+                              max_chars: int = 1200) -> str:
+    if not isinstance(items, (list, tuple)):
+        return ""
+    lines: List[str] = []
+    used = 0
+    for raw in items:
+        if not isinstance(raw, Mapping):
+            continue
+        source = _clean(raw.get("source"), 100)
+        if not source:
+            continue
+        line = f"- {source}"
+        aliases = [
+            _clean(alias, 60) for alias in (raw.get("aliases")
+                                            or raw.get("source_aliases") or [])
+            if _clean(alias, 60) and _clean(alias, 60).casefold() != source.casefold()
+        ]
+        aliases = list(dict.fromkeys(aliases))
+        if aliases:
+            line += f"（别名：{'、'.join(aliases[:4])}）"
+        try:
+            count = int(raw.get("occurrence_count")
+                        or raw.get("occurrences") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count and count > 0:
+            line += f"（出现 {count} 段）"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        if len(lines) >= max(1, int(limit)):
+            break
+    return "\n".join(lines)
+
+
+def _render_character_relations(items: Any, *, limit: int = 16,
+                                max_chars: int = 1200) -> str:
+    if not isinstance(items, (list, tuple)):
+        return ""
+    lines: List[str] = []
+    used = 0
+    for raw in items:
+        if not isinstance(raw, Mapping):
+            continue
+        subject = _clean(raw.get("subject"), 80)
+        obj = _clean(raw.get("object"), 80)
+        relation = _clean(raw.get("relation"), 40)
+        if not subject or not obj or not relation:
+            continue
+        try:
+            segment = int(raw.get("segment"))
+        except (TypeError, ValueError):
+            segment = -1
+        quote = _clean(raw.get("quote"), 120)
+        line = f"- {subject}：{obj} 的{relation}"
+        if segment >= 0:
+            line += f"（依据：段 {segment}"
+            if quote:
+                line += f"「{quote}」"
+            line += "）"
+        elif quote:
+            line += f"（依据：「{quote}」）"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        if len(lines) >= max(1, int(limit)):
+            break
+    return "\n".join(lines)
+
+
+def _section_digest_summary_body(digest: Mapping[str, Any]) -> str:
+    parts: List[str] = []
+    summary = _clean(digest.get("summary"), 1600)
+    if summary:
+        parts.append(summary)
+    entities = [
+        _clean(item, 80) for item in digest.get("key_entities") or []
+        if _clean(item, 80)
+    ]
+    if entities:
+        parts.append("关键实体：" + "、".join(list(dict.fromkeys(entities))[:12]))
+    terms = [
+        _clean(item, 80) for item in digest.get("key_terms") or []
+        if _clean(item, 80)
+    ]
+    if terms:
+        parts.append("关键术语：" + "、".join(list(dict.fromkeys(terms))[:12]))
+    return "\n".join(parts)
+
+
+def _section_digest_notes(digest: Mapping[str, Any]) -> List[str]:
+    return filter_unit_translation_notes(digest.get("translation_notes"))
 
 
 def _render_grouped_batch(current: Sequence[str], paragraphs: Sequence[Any]) -> str:
@@ -1504,9 +1686,13 @@ def _render_context_packet(packet: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]
             synopsis.get("translation_notes"),
             limit=TRANSLATION_NOTES_LIMIT,
             max_chars=TRANSLATION_NOTES_MAX_CHARS)),
+        (WHOLE_BOOK_ENTITY_TITLE, _render_document_entities(
+            packet.get("document_entities"))),
+        (CHARACTER_RELATIONS_TITLE, _render_character_relations(
+            packet.get("character_relations"))),
         # -- section-level (identical inside one section) --------------------
-        ("【当前语义单元摘要】", _clean(digest.get("summary"), 1600)),
-        ("【当前单元翻译提示】", "、".join(digest.get("translation_notes") or [])),
+        ("【当前语义单元摘要】", _section_digest_summary_body(digest)),
+        ("【当前单元翻译提示】", "、".join(_section_digest_notes(digest))),
         # Persisted by the understanding pass, never rendered (#673).
         ("【当前单元叙事线索】", _render_bullets(
             digest.get("open_threads"),

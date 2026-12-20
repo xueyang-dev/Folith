@@ -3059,6 +3059,7 @@
   "链接与反馈": "Liens et retours",
   "锁定": "Verrouillé",
   "锁定全部候选": "Verrouiller tous les candidats",
+  "{v0} 条候选还没有译名，请先填写「首选译名」再锁定。": "{v0} candidat(s) n'ont pas encore de traduction ; saisissez d'abord la traduction préférée avant de les verrouiller.",
   "锁定后本段只读，直到你再次解锁": "Tant qu'il est verrouillé, ce segment reste en lecture seule jusqu'à son déverrouillage",
   "锁定并继续翻译": "Verrouiller et continuer la traduction",
   "锁定所选": "Verrouiller la sélection",

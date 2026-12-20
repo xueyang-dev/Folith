@@ -3059,6 +3059,7 @@
   "链接与反馈": "Links und Feedback",
   "锁定": "Gesperrt",
   "锁定全部候选": "Alle Kandidaten sperren",
+  "{v0} 条候选还没有译名，请先填写「首选译名」再锁定。": "{v0} Kandidaten haben noch keine Übersetzung; bitte zuerst die bevorzugte Übersetzung eintragen, bevor du sie sperrst.",
   "锁定后本段只读，直到你再次解锁": "Solange gesperrt, ist dieser Absatz schreibgeschützt, bis du ihn wieder entsperrst",
   "锁定并继续翻译": "Sperren und Übersetzung fortsetzen",
   "锁定所选": "Ausgewählte sperren",

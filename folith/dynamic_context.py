@@ -602,6 +602,8 @@ class RetrievalContext:
     document_profile: Dict[str, Any] = field(default_factory=dict)
     document_synopsis: Dict[str, Any] = field(default_factory=dict)
     section_digest: Dict[str, Any] = field(default_factory=dict)
+    document_entities: List[Dict[str, Any]] = field(default_factory=list)
+    character_relations: List[Dict[str, Any]] = field(default_factory=list)
     style_rules: str = ""
     distant_index: Optional[DistantIndex] = None
     pairs: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
@@ -866,14 +868,13 @@ def _summary_candidates(ctx: RetrievalContext) -> List[ContextCandidate]:
         ))
     digest = ctx.section_digest or {}
     if digest:
-        parts = []
-        if str(digest.get("summary") or "").strip():
-            parts.append(str(digest.get("summary")).strip())
-        notes = [str(item).strip() for item in digest.get("translation_notes") or []
-                 if str(item).strip()]
+        from . import context as _context
+        text = _context._section_digest_summary_body(digest)
+        notes = _context._section_digest_notes(digest)
         if notes:
-            parts.append("提示：" + "、".join(notes))
-        text = "\n".join(parts)
+            if text:
+                text += "\n"
+            text += "提示：" + "、".join(notes)
         if text:
             out.append(ContextCandidate(
                 candidate_id=f"summary:section:{digest.get('unit_id') or 'current'}",
@@ -1358,6 +1359,8 @@ def packet_from_selection(
         "next_source_context": next_source,
         "current_batch": [str(item or "") for item in ctx.current_batch],
         "entity_hints": entity_hints,
+        "document_entities": [dict(item) for item in ctx.document_entities or []],
+        "character_relations": [dict(item) for item in ctx.character_relations or []],
         # The renderer's hard bound is expressed in characters; the selector
         # budgets in tokens with the same 4-chars-per-token rule, plus a header
         # reserve, so a selected packet is never re-truncated by the renderer.
@@ -1414,6 +1417,8 @@ def build_dynamic_packet(
     document_profile: Optional[Mapping[str, Any]] = None,
     document_synopsis: Optional[Mapping[str, Any]] = None,
     section_digest: Optional[Mapping[str, Any]] = None,
+    document_entities: Optional[Sequence[Mapping[str, Any]]] = None,
+    character_relations: Optional[Sequence[Mapping[str, Any]]] = None,
     section_profile: Optional[Mapping[str, Any]] = None,
     style_rules: str = "",
     entity_records: Optional[Sequence[Mapping[str, Any]]] = None,
@@ -1464,6 +1469,10 @@ def build_dynamic_packet(
             document_profile=dict(document_profile or {}),
             document_synopsis=dict(document_synopsis or {}),
             section_digest=dict(section_digest or {}),
+            document_entities=[dict(item) for item in document_entities or []
+                               if isinstance(item, Mapping)],
+            character_relations=[dict(item) for item in character_relations or []
+                                 if isinstance(item, Mapping)],
             style_rules=str(style_rules or ""),
             distant_index=distant_index,
             pairs=tuple(pairs or ()),
@@ -1530,6 +1539,8 @@ def build_dynamic_packet(
                 document_profile=document_profile,
                 document_synopsis=document_synopsis,
                 section_digest=section_digest,
+                document_entities=document_entities,
+                character_relations=character_relations,
                 style_rules=style_rules,
                 token_budget=token_budget,
                 ablations=ablations,
@@ -1554,6 +1565,7 @@ def build_dynamic_packet(
 def _fallback_packet(*, current_batch, previous_source, next_source,
                      previous_target, glossary_entries, entity_hints,
                      document_profile, document_synopsis, section_digest,
+                     document_entities=(), character_relations=(),
                      style_rules, token_budget, ablations, offline,
                      experiment_id, reason) -> Dict[str, Any]:
     """Mandatory context + minimal local context, produced without retrieval."""
@@ -1579,6 +1591,8 @@ def _fallback_packet(*, current_batch, previous_source, next_source,
         current_batch=current_batch,
         style_rules=str(style_rules or ""),
         entity_hints=[],
+        document_entities=document_entities,
+        character_relations=character_relations,
         context_budget_chars=max(1200, int(token_budget or 0) * 4),
     )
     packet["context_mode"] = "dynamic_v2"
