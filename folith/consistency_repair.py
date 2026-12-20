@@ -1,0 +1,656 @@
+"""Targeted consistency repair suggestions for detected term/entity conflicts (#794).
+
+The existing detectors report *what* is inconsistent: Terminology QA reports
+locked/core-term violations and cross-segment drift, validation reports entity
+conflicts, and the entity registry records observed variants.  This module turns
+those detections into narrow, deterministic repair suggestions: exact per-segment
+``before``/``after`` rows, with a stable identity and the source phrase that
+anchors each row.
+
+Design contracts
+----------------
+* **Suggestion only.** Computing suggestions never mutates the task state and
+  never edits a translation.  Applying a suggestion is a separate, explicit step
+  that revalidates the complete preview under the task lock and writes only the
+  selected rows through the existing translation-truth path.
+* **No new persisted fields.** Suggestions are derived on demand from the
+  current state.  Applying uses the existing pair fields, findings refresh and
+  terminology replacement history shape; old tasks need no migration.
+* **Same source, different sense.** When a source form is both a work title and
+  a plain concept (issue #866), the two entries are repaired independently:
+  title repairs only touch title-usage source occurrences, concept repairs leave
+  title-marked target spans alone, and ordinary occurrences stay untouched.
+* **Human work and language evidence stay protected.** Excluded, read-only,
+  human-edited/accepted segments and quoted metalinguistic examples are never
+  put into the rewrite rows; they are reported separately as ``protected`` so
+  the operator can inspect them without a batch sweep.
+* **No guessing.** A missing preferred translation is only rewritten when a
+  concrete wrong form is known (a forbidden rendering, a leaked source form, a
+  recorded observed variant, or a finding's span).  Otherwise the segment is
+  listed under ``manual`` for a human decision.
+"""
+from __future__ import annotations
+
+import hashlib
+from typing import Any, Dict, Mapping, Optional, Sequence
+
+from . import concept_cards as _concept_cards
+from . import consistency
+from . import delivery as _delivery
+from . import metalinguistic as _meta
+from . import models
+from . import terminology as _terminology
+from . import terminology_variants as _tv
+from . import translation_candidates as _candidates
+from .entity_registry import EntityRegistry, record_usage
+
+__all__ = [
+    "suggestions",
+    "preview",
+    "find",
+    "REPAIR_PREFIX",
+]
+
+REPAIR_PREFIX = "cr-"
+
+KIND_ENTITY = "entity_conflict"
+KIND_GLOSSARY = "glossary_consistency"
+
+#: Placeholder text used by ``detect_glossary_conflicts`` when the concrete
+#: nonpreferred rendering is unknown.  It is not a translation to search for.
+_UNKNOWN_SPAN = "未使用首选译名"
+
+_CHINESE_PAREN_RE = consistency._CHINESE_PAREN_RE
+
+_PROTECT_HUMAN = "human_target"
+_PROTECT_READONLY = "readonly_segment"
+_PROTECT_EXCLUDED = "excluded_segment"
+_PROTECT_CONCEPT_EXCEPTION = "concept_exception"
+_PROTECT_METALINGUISTIC = "metalinguistic_evidence"
+
+_PROTECT_LABELS = {
+    _PROTECT_HUMAN: "人工改写或确认过的译文，批量回修不会覆盖",
+    _PROTECT_READONLY: "只读段落（导入文件），需要逐段处理",
+    _PROTECT_EXCLUDED: "已排除段落，不进入译文与交付",
+    _PROTECT_CONCEPT_EXCEPTION: "已批准的概念段落例外，保留该译法",
+    _PROTECT_METALINGUISTIC: "正文语言例证/被讨论词形，修改会破坏论证证据",
+}
+
+
+def _digest(*parts: Any) -> str:
+    payload = "\u241f".join(str(part or "") for part in parts)
+    return hashlib.blake2s(payload.encode("utf-8"), digest_size=12).hexdigest()
+
+
+def _repair_id(kind: str, identity: str, preferred: str,
+               observed: Sequence[str], usage: str = "") -> str:
+    return REPAIR_PREFIX + _digest(
+        kind, identity, preferred, "|".join(sorted(set(observed or ()))), usage)
+
+
+def _entries(state: Mapping[str, Any]) -> list:
+    raw = state.get("glossary") or (state.get("glossary_frozen") or {}).get("entries") or []
+    return models.normalize_glossary(raw)
+
+
+def _section_for(profile: Mapping[str, Any], index: int) -> Optional[str]:
+    for section in (profile or {}).get("sections") or []:
+        try:
+            start = int(section.get("start_segment"))
+            end = int(section.get("end_segment"))
+        except (TypeError, ValueError):
+            continue
+        if start <= index <= end:
+            return str(section.get("section_id") or section.get("id") or "")
+    return None
+
+
+def _scope_applies(entry: Mapping[str, Any], index: int,
+                   section_id: Optional[str]) -> bool:
+    scope = str(entry.get("scope") or "").strip()
+    if not scope or scope in ("global", "document"):
+        return True
+    if scope.startswith("section:"):
+        return section_id == scope[8:]
+    if scope.startswith("segment:"):
+        return str(index) == scope[8:]
+    return False
+
+
+def _entry_keys(entry: Mapping[str, Any]) -> list:
+    keys = []
+    for form in [entry.get("source"), *(entry.get("source_aliases") or [])]:
+        key = _tv.casefold_key(form)
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _entry_identity_forms(entry: Mapping[str, Any]) -> set:
+    return {form.casefold() for form in _terminology.matching_source_forms(entry)}
+
+
+def _is_book_title_concept(entry: Mapping[str, Any]) -> bool:
+    if not _terminology.is_core_concept_entry(entry):
+        return False
+    note = str(entry.get("note") or "")
+    origin = str(entry.get("origin") or "").strip()
+    return ("书名" in note or "副标题" in note
+            or origin in {"book_title", "book_title_core"})
+
+
+def _title_sense(entry: Mapping[str, Any]) -> bool:
+    preferred = str(entry.get("preferred") or entry.get("target") or "")
+    return _terminology.has_title_marks(preferred) or _is_book_title_concept(entry)
+
+
+def _sibling_entries(entry: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list:
+    keys = set(_entry_keys(entry))
+    if not keys:
+        return [entry]
+    return [other for other in entries
+            if other is entry or (set(_entry_keys(other)) & keys)]
+
+
+def _entry_usage(entry: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+    """Derive title-vs-plain usage from existing fields without a new schema.
+
+    Only a same-source group that actually contains both senses needs the
+    usage-aware matcher.  A lone work-title entry keeps the historical
+    ``entry_source_hit`` rules (#863/#866); a lone plain concept keeps the
+    case-insensitive semantics ordinary glossary terms always had.
+    """
+    siblings = _sibling_entries(entry, entries)
+    if len(siblings) < 2:
+        return ""
+    title_flags = {_title_sense(item) for item in siblings}
+    if len(title_flags) < 2:
+        return ""
+    return _terminology.USAGE_WORK_TITLE if _title_sense(entry) else _terminology.USAGE_PLAIN
+
+
+def _source_hit(entry: Mapping[str, Any], source: str, usage: str,
+                matcher: Optional[_terminology.CompiledGlossary] = None) -> bool:
+    if not source:
+        return False
+    if usage == _terminology.USAGE_WORK_TITLE:
+        return any(_terminology.term_matches(form, source, usage=usage)
+                   for form in _terminology.matching_source_forms(entry))
+    if usage == _terminology.USAGE_PLAIN:
+        return any(_terminology.term_matches(form, source, usage=usage)
+                   for form in _terminology.matching_source_forms(entry))
+    return _terminology.entry_source_hit(entry, source, matcher)
+
+
+def _decision_for(entry: Mapping[str, Any], state: Mapping[str, Any],
+                  usage: str) -> Optional[Dict[str, Any]]:
+    # A work-title sense is a different referent from the plain concept; do not
+    # let a concept decision for the same surface form suppress/redirect it.
+    if usage == _terminology.USAGE_WORK_TITLE or _title_sense(entry):
+        return None
+    return _concept_cards.decision_for_keys(
+        state.get("concept_decisions"), _entry_keys(entry))
+
+
+def _decision_exception(decision: Optional[Mapping[str, Any]], index: int,
+                        section_id: Optional[str]) -> Optional[str]:
+    for exception in (decision or {}).get("exceptions") or []:
+        scope = str(exception.get("scope") or "")
+        target = str(exception.get("target") or "").strip()
+        if not target:
+            continue
+        if scope == f"segment:{index}" or (
+                scope.startswith("section:") and section_id and scope[8:] == section_id):
+            return target
+    return None
+
+
+def _protected_segment(state: Mapping[str, Any], index: int,
+                       source: str, target: str) -> str:
+    """Return a protection token, or ``""`` when the segment may be repaired."""
+    pair = (state.get("pairs") or [])[index] if 0 <= index < len(state.get("pairs") or []) else {}
+    if _candidates.locked_protection(pair):
+        return _PROTECT_HUMAN
+    if pair.get("readonly"):
+        return _PROTECT_READONLY
+    profile = state.get("document_profile") or {}
+    candidates = _meta.candidates_from_profile(profile, segment_index=index)
+    if _meta.protection_enabled(profile):
+        candidates = list(candidates) + _meta.extract_candidates(source)
+    for candidate in candidates:
+        text = str((candidate or {}).get("text") or "")
+        if not text:
+            continue
+        if _meta.preserved_form_present(text, source) \
+                or _meta.preserved_form_present(text, target):
+            return _PROTECT_METALINGUISTIC
+    return ""
+
+
+def _protected_spans(text: str, known_forms: Sequence[str],
+                     wrong_forms: set) -> list:
+    spans = [(m.start(), m.end()) for m in _CHINESE_PAREN_RE.finditer(text)]
+    for form in known_forms or ():
+        spell = consistency.spelling(form)
+        if not spell or spell.casefold() in wrong_forms:
+            continue
+        for start, end in _terminology.term_spans(spell, text):
+            spans.append((start, end))
+    return spans
+
+
+def _inside(spans, start: int, end: int) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
+
+
+def _title_enclosed(text: str, start: int, end: int) -> bool:
+    return bool(_terminology.title_marked_span(text, start, end)
+                or consistency._enclosing_title_form(text, start, end))
+
+
+def _replacement_text(approved: str, in_title: bool) -> str:
+    approved = str(approved or "").strip()
+    if _terminology.has_title_marks(approved) and in_title:
+        return consistency.spelling(approved)
+    return approved
+
+
+def _rewrite_target(target: str, wrong_forms: Sequence[str],
+                    approved: str, *, usage: str,
+                    known_forms: Sequence[str]) -> tuple:
+    """Replace known wrong forms in *target* with *approved*.
+
+    Returns ``(after, matched_forms)``.  Only matches that are anchored to the
+    term (caller already verified the source phrase) and not inside protected
+    longer forms, title-marked spans of a plain sense, or parenthetical glosses
+    are rewritten.
+    """
+    wrong = []
+    seen = set()
+    for form in wrong_forms or ():
+        text = str(form or "").strip()
+        if not text or text == _UNKNOWN_SPAN:
+            continue
+        key = text.casefold()
+        if key in seen or key == str(approved or "").strip().casefold():
+            continue
+        seen.add(key)
+        wrong.append(text)
+    if not wrong:
+        return target, []
+    wrong.sort(key=len, reverse=True)
+    protected_spans = _protected_spans(
+        target, known_forms, {form.casefold() for form in wrong})
+    spans = []
+    matched = []
+    for form in wrong:
+        for start, end in _terminology.term_spans(form, target):
+            if _inside(protected_spans, start, end):
+                continue
+            in_title = _title_enclosed(target, start, end)
+            if usage == _terminology.USAGE_PLAIN and in_title:
+                continue
+            if any(a <= start and end <= b for a, b, _form in spans):
+                continue
+            spans.append((start, end, form, in_title))
+    if not spans:
+        return target, []
+    spans.sort()
+    pieces = []
+    cursor = 0
+    for start, end, form, in_title in spans:
+        if start < cursor:
+            continue
+        pieces.append(target[cursor:start])
+        pieces.append(_replacement_text(approved, in_title))
+        cursor = end
+        if form not in matched:
+            matched.append(form)
+    pieces.append(target[cursor:])
+    after = "".join(pieces)
+    return (after, matched) if after != target else (target, [])
+
+
+def _known_glossary_wrong_forms(entry: Mapping[str, Any], state: Mapping[str, Any],
+                                entries: Sequence[Mapping[str, Any]],
+                                usage: str) -> list:
+    preferred = str(entry.get("preferred") or entry.get("target") or "").strip()
+    preferred_cf = preferred.casefold()
+    forms = []
+    seen = set()
+
+    def add(value: Any) -> None:
+        text = str(value or "").strip()
+        if not text or text == _UNKNOWN_SPAN or text.casefold() == preferred_cf:
+            return
+        key = text.casefold()
+        if key not in seen:
+            seen.add(key)
+            forms.append(text)
+
+    for form in entry.get("forbidden") or []:
+        add(form)
+
+    # The source phrase kept untranslated (iGhetti / Gauf / the Strip) is a
+    # concrete wrong form unless the preferred translation intentionally keeps
+    # the source substring (BERT -> BERT模型).
+    if not _terminology.entry_source_hit(entry, preferred):
+        for form in sorted(_terminology.matching_source_forms(entry),
+                           key=len, reverse=True):
+            if form.casefold() not in preferred_cf:
+                add(form)
+
+    # Recorded observations for the same term (same referent sense when the
+    # source form is ambiguous) are known renderings, not guesses.
+    source_keys = _entry_identity_forms(entry)
+    for record in EntityRegistry(state.get("entity_registry") or []).records:
+        if record.get("status") == "rejected":
+            continue
+        record_forms = {
+            str(record.get("source_form") or "").strip().casefold(),
+            *(str(alias or "").strip().casefold() for alias in record.get("aliases") or []),
+        } - {""}
+        if not (record_forms & source_keys):
+            continue
+        if usage and record_usage(record) != usage:
+            continue
+        for observation in record.get("observations") or []:
+            if not isinstance(observation, Mapping):
+                continue
+            add(observation.get("target") or observation.get("observed_target"))
+
+    # Concrete spans kept on open findings (legacy/custom findings included).
+    entry_id = str(entry.get("id") or "")
+    for finding in state.get("findings") or []:
+        if not isinstance(finding, Mapping) or finding.get("resolved"):
+            continue
+        if str(finding.get("category") or "") != "terminology_consistency":
+            continue
+        if entry_id and str(finding.get("entry_id") or "") not in ("", entry_id):
+            continue
+        source = str(finding.get("source") or finding.get("source_span") or "").strip()
+        if source and source.casefold() not in source_keys \
+                and source.casefold() not in {f.casefold() for f in _terminology.source_forms(entry)}:
+            continue
+        if entry_id and not finding.get("entry_id") and source and source.casefold() not in source_keys:
+            continue
+        add(finding.get("target_span"))
+        add(finding.get("observed_target"))
+    return forms
+
+
+def _finding_ids_for_entry(entry: Mapping[str, Any], state: Mapping[str, Any]) -> list:
+    entry_id = str(entry.get("id") or "")
+    source_keys = _entry_identity_forms(entry) | {f.casefold() for f in _entry_keys(entry)}
+    ids = []
+    for position, finding in enumerate(state.get("findings") or []):
+        if not isinstance(finding, Mapping) or finding.get("resolved"):
+            continue
+        if str(finding.get("category") or "") != "terminology_consistency":
+            continue
+        fid = entry_id and str(finding.get("entry_id") or "") == entry_id
+        source_hit = str(finding.get("source") or finding.get("source_span") or "").strip().casefold() in source_keys
+        if not (fid or (not finding.get("entry_id") and source_hit)):
+            continue
+        found_id = str(finding.get("finding_id") or finding.get("id")
+                       or _delivery.finding_id(dict(finding)) or "")
+        if found_id:
+            ids.append(found_id)
+    return sorted(set(ids))
+
+
+def _glossary_suggestion(entry: Mapping[str, Any], state: Mapping[str, Any],
+                         entries: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if str(entry.get("behavior") or "translate") != "translate":
+        return None
+    if str(entry.get("status") or "") not in ("locked", "provisional"):
+        return None
+    preferred = str(entry.get("preferred") or entry.get("target") or "").strip()
+    source_term = str(entry.get("source") or "").strip()
+    if not preferred or not source_term:
+        return None
+    siblings = _sibling_entries(entry, entries)
+    # Two entries with the same source and scope but different approved targets
+    # are an unresolved glossary conflict: do not pick a winner in a repair.
+    same_scope_same_sense = [
+        other for other in siblings
+        if other is not entry
+        and str(other.get("behavior") or "translate") == "translate"
+        and str(other.get("status") or "") in ("locked", "provisional")
+        and _scope_key(other) == _scope_key(entry)
+        and _title_sense(other) == _title_sense(entry)
+        and str(other.get("preferred") or other.get("target") or "").strip().casefold()
+        != preferred.casefold()
+    ]
+    if same_scope_same_sense:
+        return None
+    usage = _entry_usage(entry, entries)
+    decision = _decision_for(entry, state, usage)
+    if decision and decision.get("keep_variants"):
+        return None
+    approved_document = preferred
+    if decision and decision.get("preferred_target") and not _title_sense(entry):
+        approved_document = str(decision["preferred_target"]).strip() or preferred
+    wrong_forms = _known_glossary_wrong_forms(entry, state, entries, usage)
+    pairs = state.get("pairs") or []
+    profile = state.get("document_profile") or {}
+    matcher = _terminology.compiled_glossary(entries)
+    known_forms = consistency.collect_known_forms(state)
+    rows = []
+    protected = []
+    manual = []
+    observed_used = set()
+    for index, pair in enumerate(pairs):
+        if not isinstance(pair, Mapping):
+            continue
+        if pair.get("excluded"):
+            continue
+        source = str(pair.get("source") or "")
+        target = str(pair.get("target") or "")
+        if not source or not target.strip():
+            continue
+        section_id = _section_for(profile, index)
+        if not _scope_applies(entry, index, section_id):
+            continue
+        if not _source_hit(entry, source, usage, matcher):
+            continue
+        approved = approved_document
+        exception = _decision_exception(decision, index, section_id)
+        if exception:
+            approved = exception
+        if _terminology.term_matches(approved, target):
+            continue
+        protection = _protected_segment(state, index, source, target)
+        if protection:
+            protected.append({"index": index, "reason": protection,
+                              "label": _PROTECT_LABELS.get(protection, protection),
+                              "before": target})
+            continue
+        after, matched = _rewrite_target(
+            target, wrong_forms, approved, usage=usage, known_forms=known_forms)
+        if matched and after != target:
+            rows.append({
+                "index": index,
+                "uid": str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""),
+                "source": source,
+                "before": target,
+                "after": after,
+                "observed": sorted(matched),
+            })
+            observed_used.update(matched)
+        else:
+            manual.append({"index": index, "source": source, "before": target,
+                           "reason": "missing_preferred"})
+    if not rows and not manual:
+        return None
+    observed_sorted = sorted(observed_used)
+    repair_id = _repair_id(KIND_GLOSSARY, str(entry.get("id") or source_term),
+                           approved_document, observed_sorted, usage)
+    return {
+        "repair_id": repair_id,
+        "kind": KIND_GLOSSARY,
+        "entry_id": str(entry.get("id") or ""),
+        "source": source_term,
+        "preferred_target": approved_document,
+        "observed_targets": observed_sorted,
+        "usage": usage,
+        "segment_indexes": [row["index"] for row in rows],
+        "manual_indexes": [row["index"] for row in manual],
+        "changes": rows,
+        "protected": protected,
+        "manual": manual,
+        "finding_ids": _finding_ids_for_entry(entry, state),
+        "summary": f"按已确认译名「{approved_document}」回修术语「{source_term}」",
+    }
+
+
+def _entity_source_keys(record: Mapping[str, Any]) -> set:
+    forms = [record.get("source_form"), *(record.get("aliases") or [])]
+    return {consistency.spelling(form).casefold() for form in forms
+            if consistency.spelling(form)}
+
+
+def _scope_key(entry: Mapping[str, Any]) -> str:
+    scope = str(entry.get("scope") or "").strip()
+    return "document" if scope in ("", "global", "document") else scope
+
+
+def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
+                       decisions: Any, known_forms: Sequence[str],
+                       records: Sequence[Mapping[str, Any]] = ()) -> Optional[Dict[str, Any]]:
+    from . import consistency as _consistency
+
+    pairs = state.get("pairs") or []
+    if record.get("status") == "rejected":
+        return None
+    keys = [_tv.casefold_key(record.get("source_form"))]
+    keys += [_tv.casefold_key(alias) for alias in record.get("aliases") or []]
+    decision = _concept_cards.decision_for_keys(decisions, keys)
+    usage = record_usage(record)
+    source_keys = _entity_source_keys(record)
+    ambiguous = any(
+        other is not record
+        and str(other.get("status") or "") != "rejected"
+        and record_usage(other) != usage
+        and (_entity_source_keys(other) & source_keys)
+        for other in records)
+    if decision and decision.get("keep_variants"):
+        return None
+    # Per-record live finding: same source title/concept records stay separate.
+    live = _consistency.findings(
+        [dict(record)], pairs, decisions, known_forms=list(known_forms),
+        usage=(usage if ambiguous else None))
+    if not live:
+        return None
+    finding = live[0]
+    preferred = str(record.get("preferred_target") or "").strip()
+    if decision and decision.get("preferred_target") and usage != _terminology.USAGE_WORK_TITLE:
+        preferred = str(decision["preferred_target"]).strip() or preferred
+    if not preferred:
+        return None
+    preview = _consistency.preview(
+        record, pairs, preferred, known_forms=known_forms, full_scan=True)
+    profile = state.get("document_profile") or {}
+    rows = []
+    protected = []
+    for change in preview:
+        index = change["index"]
+        if not 0 <= index < len(pairs):
+            continue
+        pair = pairs[index]
+        section_id = _section_for(profile, index)
+        exception = _decision_exception(decision, index, section_id)
+        before = str(pair.get("target") or "")
+        if exception and _terminology.term_matches(exception, before):
+            protected.append({"index": index, "reason": _PROTECT_CONCEPT_EXCEPTION,
+                              "label": _PROTECT_LABELS[_PROTECT_CONCEPT_EXCEPTION],
+                              "before": before})
+            continue
+        protection = _protected_segment(state, index,
+                                        str(pair.get("source") or ""), before)
+        if protection:
+            protected.append({"index": index, "reason": protection,
+                              "label": _PROTECT_LABELS.get(protection, protection),
+                              "before": before})
+            continue
+        rows.append({
+            "index": index,
+            "uid": str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""),
+            "source": str(change.get("source") or pair.get("source") or ""),
+            "before": str(change.get("before") or before),
+            "after": str(change.get("after") or ""),
+            "readonly": bool(change.get("readonly")),
+        })
+    if not rows:
+        return None
+    observed = sorted({str(value) for value in finding.get("observed_targets") or []
+                       if str(value or "").strip()})
+    repair_id = _repair_id(
+        KIND_ENTITY, str(record.get("id") or record.get("source_form") or ""),
+        preferred, observed, usage)
+    finding_ids = sorted({
+        str(item.get("finding_id") or item.get("id")
+            or _delivery.finding_id(dict(item)) or "")
+        for item in (state.get("findings") or [])
+        if isinstance(item, Mapping) and item.get("type") == "entity_conflict"
+        and not item.get("resolved")
+        and str(item.get("source") or "") == str(record.get("source_form") or "")
+    } - {""})
+    return {
+        "repair_id": repair_id,
+        "kind": KIND_ENTITY,
+        "entity_id": str(record.get("id") or ""),
+        "source": str(record.get("source_form") or ""),
+        "preferred_target": preferred,
+        "observed_targets": observed,
+        "usage": usage,
+        "segment_indexes": [row["index"] for row in rows],
+        "changes": rows,
+        "protected": protected,
+        "manual": [],
+        "finding_ids": finding_ids,
+        "summary": f"按已确认译名「{preferred}」回修实体「{record.get('source_form')}」",
+    }
+
+
+def suggestions(state: Optional[Mapping[str, Any]]) -> list:
+    """Return current, read-only targeted repair suggestions, stably ordered."""
+    state = state if isinstance(state, Mapping) else {}
+    pairs = state.get("pairs") or []
+    if not pairs:
+        return []
+    entries = _entries(state)
+    entries_by_key = entries
+    output = []
+    for entry in entries:
+        item = _glossary_suggestion(entry, state, entries_by_key)
+        if item is not None:
+            output.append(item)
+    known_forms = consistency.collect_known_forms(state)
+    decisions = state.get("concept_decisions")
+    registry_records = EntityRegistry(state.get("entity_registry") or []).records
+    for record in registry_records:
+        item = _entity_suggestion(record, state, decisions, known_forms,
+                                  registry_records)
+        if item is not None:
+            output.append(item)
+    output.sort(key=lambda item: (
+        str(item.get("source") or "").casefold(),
+        str(item.get("usage") or ""),
+        str(item.get("preferred_target") or "").casefold(),
+        str(item.get("repair_id") or ""),
+    ))
+    return output
+
+
+def find(state: Optional[Mapping[str, Any]], repair_id: str) -> Optional[Dict[str, Any]]:
+    wanted = str(repair_id or "")
+    return next((item for item in suggestions(state)
+                 if item.get("repair_id") == wanted), None)
+
+
+def preview(state: Optional[Mapping[str, Any]], repair_id: str) -> Dict[str, Any]:
+    item = find(state, repair_id)
+    if item is None:
+        raise ValueError("该一致性回修建议已变化，请重新检查冲突")
+    return item

@@ -20,6 +20,27 @@ def _is_work_title_record(record):
     return _record_usage(record) == terminology.USAGE_WORK_TITLE
 
 
+def _record_source_keys(record):
+    forms = [record.get("source_form"), *(record.get("aliases") or [])]
+    return {spelling(form).casefold() for form in forms if spelling(form)}
+
+
+def _sibling_usage(record, records):
+    """Title-vs-plain usage only when the same source form has both senses (#866)."""
+    keys = _record_source_keys(record)
+    if not keys:
+        return None
+    usages = {_record_usage(record)}
+    for other in records or ():
+        if other is record or other.get("status") == "rejected":
+            continue
+        if _record_source_keys(other) & keys:
+            usages.add(_record_usage(other))
+    if len(usages) < 2:
+        return None
+    return _record_usage(record)
+
+
 def _strip_outer_title_marks(value):
     text = str(value or '').strip()
     for left, right in (("《", "》"), ("〈", "〉"), ("『", "』")):
@@ -282,7 +303,7 @@ def _safe_replace_with_spans(text, variants_to_replace, replacement, protected_f
 
 
 def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(),
-                        full_scan=True):
+                        full_scan=True, usage=None):
     """Occurrences of known target spellings and the kept source form (#865).
 
     Translation variants come from observations, the preferred target, and the
@@ -319,12 +340,15 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         record, pairs=pairs, known_forms=known_forms)
         if include_exceptions else {})
     work_title = _is_work_title_record(record)
+    usage_kind = terminology._usage_kind(usage)
+    if usage_kind is None and work_title:
+        usage_kind = terminology.USAGE_WORK_TITLE
     for index in indexes:
         pair = pairs[index]
         source_text = pair.get('source') or ''
-        if work_title:
+        if usage_kind:
             source_hit = any(
-                term_matches(source, source_text, usage=terminology.USAGE_WORK_TITLE)
+                term_matches(source, source_text, usage=usage_kind)
                 for source in sources if source)
         else:
             source_hit = any(term_matches(source, source_text)
@@ -342,6 +366,10 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
             if any(start <= match.start() and match.end() <= end
                    for start, end in protected_spans):
                 continue
+            if usage_kind == terminology.USAGE_PLAIN and (
+                    terminology.title_marked_span(target, match.start(), match.end())
+                    or _enclosing_title_form(target, match.start(), match.end())):
+                continue
             if match.group() not in matched:
                 matched.append(match.group())
         if matched:
@@ -351,7 +379,7 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     return rows
 
 
-def findings(records, pairs, concept_decisions=None, known_forms=()):
+def findings(records, pairs, concept_decisions=None, known_forms=(), usage=None):
     """产出 entity_conflict。
 
     ``concept_decisions``（issue #96）可选：记录所属概念已有决策时（按
@@ -381,7 +409,9 @@ def findings(records, pairs, concept_decisions=None, known_forms=()):
         if record.get('status') == 'rejected':
             continue
         decision = concept_of(record) if concept_of else None
-        rows = current_occurrences(record, pairs, known_forms=known_forms)
+        record_usage = usage if usage is not None else _sibling_usage(record, records)
+        rows = current_occurrences(record, pairs, known_forms=known_forms,
+                                   usage=record_usage)
         variants = _distinct_variants(
             {spelling(value).casefold() for row in rows for value in row['variants']})
         source_forms = {
@@ -472,16 +502,23 @@ def _variants_to_replace(row, target_sp, replacement, work_title):
         if not work_title \
                 and not _variant_has_unmarked_occurrence(row['target'], variant):
             continue
+        if work_title:
+            # Replace the whole title-marked spelling (《诗篇》 → 《诗歌》) as
+            # well as any unmarked occurrence, instead of doubling or
+            # protecting the wrong work title.
+            marked = _marked_forms(row['target'], [variant])
+            if replacement_marked:
+                result.extend(sorted(marked, key=len, reverse=True))
+            if _variant_has_unmarked_occurrence(row['target'], variant):
+                result.append(variant)
+            continue
         if spelling(variant).casefold() != target_sp.casefold():
             result.append(variant)
             continue
-        if work_title and replacement_marked \
-                and not _all_variant_occurrences_title_marked(row['target'], variant):
-            result.append(variant)
     return result
 
 
-def preview(record, pairs, target, known_forms=()):
+def preview(record, pairs, target, known_forms=(), *, full_scan=None):
     """Preview entity-name repairs for *record* across *pairs*.
 
     *target* is the confirmed translation; *known_forms* is an optional sequence
@@ -495,24 +532,27 @@ def preview(record, pairs, target, known_forms=()):
     Returns ``[{'index', 'source', 'before', 'after'}, ...]``.  Count equals
     actual changes: a segment is included only when the replacement makes a
     visible difference (same logic as the replacement, so "改 N 段" is correct).
+    ``full_scan`` overrides the historical narrow scope for undecided records;
+    a read-only consistency pass uses the whole book.
     """
     target_sp = spelling(target)
     if not target_sp:
         raise ValueError('请填写确认后的实体译名')
     replacement = _title_replacement(record, target)
     work_title = _is_work_title_record(record)
+    scan_all = record.get('status') == 'locked' if full_scan is None else bool(full_scan)
     # Base protected set: target always protected + caller-supplied extras that
     # contain at least one variant as a proper substring.
     changes = []
     for row in current_occurrences(
-            record, pairs, known_forms=known_forms,
-            full_scan=record.get('status') == 'locked'):
+            record, pairs, known_forms=known_forms, full_scan=scan_all):
         variants_to_replace = _variants_to_replace(
             row, target_sp, replacement, work_title)
         if not variants_to_replace:
             continue
         variants_cf = {v.casefold() for v in variants_to_replace}
-        protected = {replacement} | _marked_forms(row['target'], row['variants'])
+        marked = set() if work_title else _marked_forms(row['target'], row['variants'])
+        protected = {replacement} | marked
         for form in (known_forms or ()):
             form_sp = spelling(form)
             if (form_sp
@@ -559,7 +599,8 @@ def change_snippets(record, pairs, target, known_forms=()):
         if not variants_to_replace:
             continue
         variants_cf2 = {v.casefold() for v in variants_to_replace}
-        protected = {replacement} | _marked_forms(row['target'], row['variants'])
+        marked = set() if work_title else _marked_forms(row['target'], row['variants'])
+        protected = {replacement} | marked
         for form in (known_forms or ()):
             form_sp = spelling(form)
             if (form_sp

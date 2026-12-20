@@ -1219,6 +1219,11 @@ from folith.engine.source_quality import (  # noqa: F401  (re-export: core keeps
     friendly_extraction_reason,
     segment_source_paragraphs,
 )
+from folith.engine.consistency_repair import (  # noqa: F401  (re-export: core keeps its public surface)
+    apply_consistency_repair,
+    consistency_repair_suggestions,
+    preview_consistency_repair,
+)
 from folith.engine.glossary_ops import (  # noqa: F401  (re-export: core keeps its public surface)
     _apply_glossary_staleness,
     _glossary_mutation_note,
@@ -15308,7 +15313,7 @@ def deliver_xliff(job_id, destination, *, write_targets=True):
     return export_xliff_task(job_id, destination, write_targets=write_targets)
 
 
-def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, *, actor="user"):
+def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, *, actor="user", usage=None):
     """Apply the confirmed full entity preview, skipping currently read-only rows.
 
     The complete preview is re-created and compared under the state transaction
@@ -15324,14 +15329,18 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
         state = load_job_state(job_id)
         if state is None:
             raise ValueError("找不到任务")
-        current = preview_entity_repair(state, source_form, target)
+        from folith import terminology
+        if usage is None and terminology.has_title_marks(target):
+            usage = terminology.USAGE_WORK_TITLE
+        current = preview_entity_repair(state, source_form, target, usage=usage)
         if current != preview:
             raise ValueError("译文已变化，请重新查看修改预览")
         registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
-        record = registry._find(source_form)
+        record = registry._find(source_form, usage=usage)
         reviewed = registry.reviewed_indexes(record, state.get("pairs") or [])
         record["accepted_variants"] = []
-        registry.lock(source_form, consistency.spelling(target), entity_type=record["entity_type"])
+        registry.lock(source_form, consistency.spelling(target),
+                      entity_type=record["entity_type"], usage=usage)
         state["entity_registry"] = registry.to_list()
         skipped_indexes = {change["index"] for change in current
                            if state["pairs"][change["index"]].get("readonly")}
@@ -15374,7 +15383,8 @@ def apply_entity_repair_skipping_readonly(job_id, source_form, target, preview, 
             _invalidate_final_delivery_state(state)
         _refresh_entity_consistency(state, actor=actor, unified=source_form,
                                     unified_reviewed=reviewed,
-                                    unified_skipped=skipped_indexes)
+                                    unified_skipped=skipped_indexes,
+                                    unified_usage=usage)
         _recheck_delivery_invariants_for_segments(state, indexes, actor=actor, job_id=job_id)
         save_job_state(job_id, state)
         return state, indexes, skipped
