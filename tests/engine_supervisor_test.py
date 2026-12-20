@@ -990,8 +990,66 @@ def test_shutdown_all_uses_one_shared_deadline(isolated, stub_child, monkeypatch
     elapsed = time.monotonic() - started_at
     assert report["count"] == 3, report
     assert sorted(report["abandoned"]) == sorted(jobs), report
-    assert elapsed < 2.0, f"three stuck engines cost {elapsed:.2f}s"
+    # Windows CI reached ~3.5 s when each abandoned child paid its own monitor
+    # settle wait (#899).  The shared deadline and the single shared monitor
+    # settle window keep the whole exit under budget + terminate grace + 1 s.
+    assert elapsed < 2.0, f"three stuck engines cost {elapsed:.2f}s: {report}"
     assert supervisor_module.active_jobs() == []
+
+
+def test_shutdown_all_shares_the_deadline_and_one_monitor_settle(monkeypatch):
+    """Deterministic timing contract: no real process or wall-clock race."""
+    from types import SimpleNamespace
+
+    now = [10.0]
+    events: list[tuple] = []
+
+    class FakeSupervisor:
+        def __init__(self, job_id: str):
+            self.job_id = job_id
+
+        def request_stop(self):
+            events.append(("stop", self.job_id))
+
+        def wait(self, timeout: float, *, settle=None):
+            events.append(("wait", self.job_id, round(timeout, 3), settle))
+            if timeout > 0:
+                now[0] += timeout
+            return False
+
+        def abandon(self, *, wait_for_monitor=True):
+            events.append(("abandon", self.job_id, wait_for_monitor))
+
+        def wait_finished(self, timeout: float):
+            events.append(("settle", self.job_id, round(timeout, 3)))
+            if timeout > 0:
+                now[0] += timeout
+            return True
+
+    supervisors = [FakeSupervisor(name) for name in ("a", "b", "c")]
+    monkeypatch.setattr(supervisor_module, "_SUPERVISORS",
+                        {sup.job_id: sup for sup in supervisors})
+    monkeypatch.setattr(supervisor_module, "time",
+                        SimpleNamespace(monotonic=lambda: now[0]))
+
+    report = supervisor_module.shutdown_all(budget=0.5)
+
+    assert report["count"] == 3, report
+    assert report["stopped"] == [] and report["abandoned"] == ["a", "b", "c"]
+    stops = [item for item in events if item[0] == "stop"]
+    assert [item[1] for item in stops] == ["a", "b", "c"]
+    waits = [item for item in events if item[0] == "wait"]
+    assert [item[1] for item in waits] == ["a", "b", "c"]
+    assert waits[0][2] == 0.5
+    assert waits[1][2] == 0.0 and waits[2][2] == 0.0
+    assert all(item[3] == 0.0 for item in waits)
+    abandons = [item for item in events if item[0] == "abandon"]
+    assert len(abandons) == 3 and all(item[2] is False for item in abandons)
+    settles = [item for item in events if item[0] == "settle"]
+    assert [item[1] for item in settles] == ["a", "b", "c"]
+    assert settles[0][2] > 0.0 and settles[1][2] == 0.0 and settles[2][2] == 0.0
+    assert max(i for i, item in enumerate(events) if item[0] == "stop") < \
+        min(i for i, item in enumerate(events) if item[0] == "wait")
 
 
 _ABANDON_PROBE = r'''
