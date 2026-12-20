@@ -324,8 +324,13 @@ def build_delivery_manifest(
     """生成交付清单（统计与任务状态一致）。"""
     from .translation_evidence import translation_review_readiness
     from . import verbatim_blocks as _verbatim
+    from .terminology import terminology_consistency_summary
 
     counts = _delivery.unresolved_counts(state)
+    term_consistency = terminology_consistency_summary(
+        state.get("pairs") or [],
+        state.get("glossary") or (state.get("glossary_frozen") or {}).get("entries") or [],
+        sections=(state.get("document_profile") or {}).get("sections") or None)
     readiness = translation_review_readiness(state)
     review_routes = review_queues.summary(state, readiness, job_id=job_id)
     delivery_review = _delivery.delivery_review_required(state)
@@ -396,6 +401,10 @@ def build_delivery_manifest(
             }
             for f in unresolved
         ],
+        "terminology_consistency": {
+            "inconsistent_segments": term_consistency["inconsistent_segments"],
+            "inconsistent_terms": term_consistency["inconsistent_terms"],
+        },
         "delivery_status": delivery_status,
         # #798: counts + reasons live in the manifest too, not only in the UI,
         # so a downstream reviewer can tell why the delivery is not final.

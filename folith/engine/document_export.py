@@ -127,6 +127,11 @@ def findings_report_md(state):
     stats = state.get("review_stats") or {}
     readiness = translation_review_readiness(state)
     skipped = int(readiness.get("skipped_count") or 0)
+    from folith.terminology import terminology_consistency_summary
+    term_summary = terminology_consistency_summary(
+        state.get("pairs") or [],
+        state.get("glossary") or (state.get("glossary_frozen") or {}).get("entries") or [],
+        sections=(state.get("document_profile") or {}).get("sections") or None)
     reason_labels = {
         "already_reviewed_tm": "复用已审校翻译记忆",
         "clean_deterministic": "无确定性风险信号",
@@ -145,6 +150,8 @@ def findings_report_md(state):
         f"- blocking：{stats.get('blocking', 0)}",
         f"- actionable：{stats.get('actionable', 0)}",
         f"- informational：{stats.get('informational', 0)}",
+        f"- 术语译法不一致：{term_summary['inconsistent_segments']} 段"
+        f"（{term_summary['inconsistent_terms']} 个术语）",
         "", "## 审校覆盖",
     ]
     if skipped:

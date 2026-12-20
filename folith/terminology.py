@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from . import models
-from .document_profile import distributed_sample
+from .document_profile import _is_title_like_phrase, distributed_sample
 from .request_control import get_request_controller as _get_request_controller
 
 
@@ -464,10 +464,14 @@ def _title_case_form_hit(form: str, text: str) -> bool:
 
 def entry_source_hit(entry: Mapping[str, Any], text: str,
                      matcher: Optional['CompiledGlossary'] = None) -> bool:
-    """术语原文是否命中文本；作品名级词条接受标题大小写变体，排除普通小写。"""
+    """术语原文是否命中文本；作品名级词条接受标题大小写变体，排除普通小写。
+
+    本书自身书名/副标题核心概念（#863）按概念词处理，大小写/单复数/冠词
+    变体统一归并匹配；引用作品名的普通书名号词条仍排除普通小写用法。
+    """
     if not text:
         return False
-    if is_work_title_entry(entry):
+    if is_work_title_entry(entry) and not is_core_concept_entry(entry):
         return any(_title_case_form_hit(form, text)
                    for form in matching_source_forms(entry))
     return entry_matches(entry, text, matcher)
@@ -818,7 +822,8 @@ def _extract_system_prompt(target_lang: str, n_windows: int) -> str:
     专名或固定概念；按文档类型选择，不要为了达到指定数量而补造条目，允许返回空数组。
 
     给每个 source 提供一个适合样本语境的首选译名。不要用斜杠罗列备选译法；
-    无法确定时省略该项。书名、人物、地点、组织和有名称的设定可作为候选，
+    无法确定时省略该项。书名、人物、地点、组织和有名称的设定可作为候选；
+    书名/副标题中的核心短语，以及全书反复出现的同一核心概念，必须优先列为候选，
     但不要把普通主题词或文学评论概念伪装成原文术语。
     译名使用{target_lang}，并按原文逐字核对 source。
 
@@ -962,6 +967,126 @@ def _merge_raw_candidate(target: Dict[str, Any], source: Dict[str, Any]) -> None
         if _candidate_key(alias) != _candidate_key(target["source"]) \
                 and alias not in target["source_aliases"]:
             target["source_aliases"].append(alias)
+
+
+# ---------------- 书名/副标题与核心概念候选（#863）----------------
+#
+# 书名及其副标题常是全书反复出现的核心概念。它们可能只出现一次（书名页），
+# 也可能贯穿正文且大小写/单复数/冠词变化。这里只做确定性识别并产出**待确认**
+# 候选（不编造译名）；是否锁定仍由人工确认或显式冻结决定。
+
+CORE_CONCEPT_NOTE_MARKER = "核心概念"
+CORE_CONCEPT_MIN_OCCURRENCES = 3
+_BOOK_TITLE_FRONT_LIMIT = 12
+_BOOK_TITLE_MAX_CHARS = 120
+_BOOK_TITLE_MAX_WORDS = 12
+_BOOK_TITLE_SPLIT_RE = re.compile(r"\s*[:：—–]\s*|\s+--\s+")
+_BOOK_TITLE_METADATA_RE = re.compile(
+    r"(?:copyright|isbn|all rights reserved|https?://|www\.|©)", re.IGNORECASE)
+_BOOK_TITLE_SENTENCE_END_RE = re.compile(r"[.!?。！？;；]\s*$")
+_BOOK_TITLE_BODY_PREFIX_RE = re.compile(
+    r"^(?:第\s*[0-9一二三四五六七八九十百千]+\s*[段章节部卷篇])")
+_BOOK_TITLE_CHAPTER_RE = re.compile(
+    r"^(?:chapter|part|section|prologue|epilogue|contents|acknowledg(?:e)?ments?)\b",
+    re.IGNORECASE)
+_BOOK_TITLE_EDGE_CHARS = " \t\r\n\"'“”‘’「」『』（）()[]【】《》"
+
+
+def _book_title_clean(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "").strip())
+    text = text.strip(_BOOK_TITLE_EDGE_CHARS)
+    return re.sub(r"\s*[—–-]+\s*$", "", text).strip()
+
+
+def _is_book_title_line(value: str) -> bool:
+    text = _book_title_clean(value)
+    if not text or len(text) > _BOOK_TITLE_MAX_CHARS:
+        return False
+    if _BOOK_TITLE_METADATA_RE.search(text):
+        return False
+    if _BOOK_TITLE_CHAPTER_RE.match(text) or _BOOK_TITLE_BODY_PREFIX_RE.match(text):
+        return False
+    if _BOOK_TITLE_SENTENCE_END_RE.search(text):
+        return False
+    words = [word for word in text.split() if word]
+    if not (1 <= len(words) <= _BOOK_TITLE_MAX_WORDS):
+        return False
+    if _is_morph_stopword_phrase(text):
+        return False
+    if _CJK_RE.search(text):
+        return not any(ch in text for ch in "。，；")
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters or not any(ch.isupper() for ch in letters):
+        return False
+    first_alpha = next((ch for ch in text if ch.isalpha()), "")
+    if first_alpha.islower():
+        return False
+    if not _is_title_like_phrase(text):
+        return False
+    return _candidate_is_usable(text)
+
+
+def book_title_phrases(paragraphs: Sequence[str]) -> List[str]:
+    """Recognise the book title/subtitle phrases from front matter.
+
+    Deterministic and model-free.  Only the leading paragraphs before the first
+    narrative body block are considered, so chapter headings and ordinary
+    sentences later in the book are never promoted to the book title.
+    """
+    phrases: List[str] = []
+    seen: set = set()
+
+    def add(value: str) -> None:
+        text = _book_title_clean(value)
+        key = text.casefold()
+        if not text or key in seen or not _is_book_title_line(text):
+            return
+        if not _candidate_is_usable(text):
+            return
+        seen.add(key)
+        phrases.append(text)
+
+    for raw in list(paragraphs or [])[:_BOOK_TITLE_FRONT_LIMIT]:
+        text = re.sub(r"\s+", " ", str(raw or "").strip())
+        if not text:
+            continue
+        if _BOOK_TITLE_METADATA_RE.search(text):
+            continue
+        if _BOOK_TITLE_BODY_PREFIX_RE.match(text):
+            break
+        if not _is_book_title_line(text):
+            if phrases:
+                break
+            if _BOOK_TITLE_SENTENCE_END_RE.search(text) or len(text) > _BOOK_TITLE_MAX_CHARS:
+                break
+            continue
+        parts = [_book_title_clean(part)
+                 for part in _BOOK_TITLE_SPLIT_RE.split(text)]
+        parts = [part for part in parts if part and _is_book_title_line(part)]
+        if len(parts) > 1:
+            for part in parts:
+                add(part)
+        else:
+            add(text)
+        if len(phrases) >= 2:
+            break
+    if len(phrases) == 1 and not any(
+            "a" <= ch.lower() <= "z" for ch in phrases[0]):
+        # 单行纯 CJK 标题与普通短标题/章节名无法可靠区分；留待人工术语。
+        return []
+    return phrases[:2]
+
+
+def _book_title_candidate_records(
+    paragraphs: Sequence[str],
+) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    for phrase in book_title_phrases(paragraphs):
+        occurrences = find_occurrences(phrase, list(paragraphs or []))
+        record = _raw_candidate(phrase, origin="book_title")
+        record["occurrences"].update(occurrences)
+        records.append(record)
+    return records
 
 
 def _section_digest_candidates(
@@ -1114,18 +1239,21 @@ def build_document_term_candidates(
     min_digest_support: int = SECTION_DIGEST_MIN_SUPPORT,
     min_proper_noun_segments: int = PROPER_NOUN_MIN_SEGMENTS,
     limit: int = DOCUMENT_CANDIDATE_LIMIT,
+    include_proper_nouns: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Aggregate digest entities/terms + full-text proper nouns into candidates.
+    """Aggregate title, digest entities/terms and full-text proper nouns.
 
     The result is deterministic, sorted by occurrence count, capped to
     ``limit`` (default 30), and carries no invented translation.  Candidate
     fields: ``source``, ``source_aliases``, ``occurrences``,
     ``digest_support``, ``origins``.
     """
-    raw = _section_digest_candidates(
-        section_digests or [], paragraphs, min_support=min_digest_support)
-    raw.extend(_scan_proper_noun_records(
-        paragraphs, min_segments=min_proper_noun_segments))
+    raw = _book_title_candidate_records(paragraphs)
+    raw.extend(_section_digest_candidates(
+        section_digests or [], paragraphs, min_support=min_digest_support))
+    if include_proper_nouns:
+        raw.extend(_scan_proper_noun_records(
+            paragraphs, min_segments=min_proper_noun_segments))
     merged: Dict[str, Dict[str, Any]] = {}
     for candidate in raw:
         key = _candidate_key(candidate["source"])
@@ -1337,13 +1465,15 @@ def extract_auto_terms_v2(
         and str(item.get("status") or "") != "deterministic_fallback"
         and (item.get("key_entities") or item.get("key_terms"))
         for item in section_digests or [])
-    if digest_has_content:
+    title_phrases = book_title_phrases(paragraphs)
+    if digest_has_content or title_phrases:
         existing = {str(entry.get("source") or "").casefold() for entry in entries}
         for candidate in build_document_term_candidates(
                 paragraphs, section_digests,
                 min_digest_support=min_digest_support,
                 min_proper_noun_segments=min_proper_noun_segments,
-                limit=candidate_limit):
+                limit=candidate_limit,
+                include_proper_nouns=digest_has_content):
             key = str(candidate["source"] or "").casefold()
             keys = {key} | {
                 str(alias or "").casefold()
@@ -1351,11 +1481,17 @@ def extract_auto_terms_v2(
             if not key or key in existing or keys & reserved:
                 continue
             origins = candidate.get("origins") or []
-            source_kind = "章节摘要" if any(
-                str(origin).startswith("section_") for origin in origins) else "全文专名扫描"
-            note = (
-                "译名待核实：来自" + source_kind
-                + "，未编造译名；请人工填写译名后锁定。")
+            if "book_title" in origins:
+                source_kind = "书名/副标题核心概念"
+                note = (
+                    "译名待核实：核心概念（书名/副标题），"
+                    "未编造译名；请人工填写译名后锁定。")
+            else:
+                source_kind = "章节摘要" if any(
+                    str(origin).startswith("section_") for origin in origins) else "全文专名扫描"
+                note = (
+                    "译名待核实：来自" + source_kind
+                    + "，未编造译名；请人工填写译名后锁定。")
             entry = models.normalize_glossary_entry({
                 "source": candidate["source"],
                 "source_aliases": candidate.get("source_aliases") or [],
@@ -1391,6 +1527,21 @@ def extract_auto_terms_v2(
             e["scope"] = _assign_scope(e, sections)
         if not str(e.get("note") or "").startswith("译名待核实"):
             e["confidence"] = 0.5
+    title_keys = {_candidate_key(phrase) for phrase in title_phrases}
+    for e in entries:
+        if e.get("behavior") != "translate" or e.get("status") == "rejected":
+            continue
+        source_key = _candidate_key(e.get("source"))
+        aliases = {_candidate_key(alias) for alias in e.get("source_aliases") or []}
+        is_title = bool(({source_key} | aliases) & title_keys)
+        high_frequency = len(e.get("occurrences") or []) >= CORE_CONCEPT_MIN_OCCURRENCES
+        if not (is_title or high_frequency):
+            continue
+        kind = "书名/副标题核心概念" if is_title else "高频核心概念"
+        note = str(e.get("note") or "")
+        if CORE_CONCEPT_NOTE_MARKER not in note:
+            prefix = f"{CORE_CONCEPT_NOTE_MARKER}（{kind}）：请确认译名后锁定"
+            e["note"] = prefix + (f"；{note}" if note else "")
     return entries, warnings
 
 
@@ -2058,7 +2209,7 @@ def _find_leaked_source_form(
         return None
     if entry_source_hit(entry, preferred, matcher):
         return None
-    title_case = is_work_title_entry(entry)
+    title_case = is_work_title_entry(entry) and not is_core_concept_entry(entry)
     forms = sorted(matching_source_forms(entry), key=len, reverse=True)
     for form in forms:
         found = _search_form(form, tgt, matcher, title_case=title_case)
@@ -2181,69 +2332,159 @@ def check_glossary_compliance(
     return findings
 
 
+def is_core_concept_entry(entry: Mapping[str, Any]) -> bool:
+    """Whether an entry was classified as a book-title / high-frequency core concept."""
+    origin = str(entry.get("origin") or "").strip()
+    if origin in {"auto_frozen", "book_title_core", "core_concept", "book_title"}:
+        return True
+    return CORE_CONCEPT_NOTE_MARKER in str(entry.get("note") or "")
+
+
+def _entry_scope_allows(entry: Mapping[str, Any], index: int,
+                        sections: Optional[Sequence[Mapping[str, Any]]]) -> bool:
+    scope = (entry.get("scope") or "").strip()
+    if not scope.startswith("section:"):
+        return True
+    want_section = scope[8:]
+    for sec in sections or []:
+        start, end = sec.get("start_segment"), sec.get("end_segment")
+        if start is not None and end is not None and start <= index <= end:
+            return sec.get("section_id") == want_section
+    return False
+
+
 def detect_glossary_conflicts(
     pairs: List[Dict[str, str]],
     glossary: List[models.GlossaryEntry],
     sections: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """跨段扫描：同一 locked 术语在同一范围内出现多种译法时报告冲突。
+    """跨段扫描：同一术语在同一范围内出现多种译法时报告冲突。
 
+    覆盖 locked 术语与（已注入但未被采用的）核心概念 provisional 条目；
     按术语在每段译文中的实际用法分组（首选 / 禁止译名 / 其他），
-    同一术语出现 ≥2 种用法即报告 actionable 冲突（带 entry_id / segment_id）。
+    出现多种用法（或核心概念 provisional 未采用首选译名）即报告 actionable。
     """
     findings: List[Dict[str, Any]] = []
     normalized = models.normalize_glossary(glossary)
     matcher = compiled_glossary(normalized)
     for e in normalized:
-        if e["status"] != "locked" or e["behavior"] != "translate":
+        status = e["status"]
+        if e["behavior"] != "translate" or status not in ("locked", "provisional"):
             continue
         scope = (e.get("scope") or "").strip()
         if scope.startswith("segment:"):
             continue  # 单段条目不可能自身冲突
-        want_section = scope[8:] if scope.startswith("section:") else None
         preferred = e.get("preferred") or e.get("target")
         if not preferred:
             continue
         usages: Dict[str, List[int]] = {}
+        matched = 0
+        nonpreferred = 0
         for i, p in enumerate(pairs):
-            src, tgt = (p.get("source") or ""), (p.get("target") or "")
+            if not isinstance(p, Mapping):
+                continue
+            src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
             if not entry_source_hit(e, src, matcher):
                 continue
-            if want_section is not None:
-                sec_id = None
-                for sec in sections or []:
-                    s, en = sec.get("start_segment"), sec.get("end_segment")
-                    if s is not None and en is not None and s <= i <= en:
-                        sec_id = sec.get("section_id")
-                        break
-                if sec_id != want_section:
-                    continue
+            if not tgt.strip():
+                continue
+            if not _entry_scope_allows(e, i, sections):
+                continue
+            matched += 1
             if matcher.matches(preferred, tgt):
                 key = f"preferred:{preferred}"
             else:
+                nonpreferred += 1
                 fb_hit = next((fb for fb in e.get("forbidden") or []
                                if fb and matcher.matches(fb, tgt)),
                               None)
                 key = f"forbidden:{fb_hit}" if fb_hit else "other:未使用首选译名"
             usages.setdefault(key, []).append(i)
-        if len(usages) > 1:
-            for key, segs in sorted(usages.items()):
-                kind = "首选" if key.startswith("preferred:") else (
-                    "禁止" if key.startswith("forbidden:") else "其他")
-                label = key.split(":", 1)[1] if ":" in key else key
-                for i in segs:
-                    findings.append({
-                        "type": "glossary", "severity": "actionable",
-                        "entry_id": e["id"], "segment_id": i, "conflict": True,
-                        "category": "terminology_consistency",
-                        "summary": f"术语「{e['source']}」在同一范围内出现多种译法",
-                        "source_span": e["source"], "target_span": label,
-                        "preferred_target": preferred,
-                        "explanation": f"同一范围内的术语「{e['source']}」出现了不同译法，可能破坏项目术语的一致性。",
-                        "recommendation": "检查这些译法是否由语境差异造成；若无明确理由，请统一为项目术语表中的译法。",
-                        "confidence": None, "detector": "Terminology QA",
-                        "diagnostic_version": 1,
-                        "reason": f"锁定术语「{e['source']}」在同一范围内出现多种译法"
-                                  f"（段 {i} 为{kind}译法「{label}」），需人工统一",
-                    })
+        if not usages:
+            continue
+        if status != "locked" and not is_core_concept_entry(e) \
+                and matched < CORE_CONCEPT_MIN_OCCURRENCES:
+            continue
+        conflict = bool(
+            len(usages) > 1
+            or (nonpreferred and (matched >= 2 or status != "locked")))
+        if not conflict:
+            continue
+        source_label = "锁定术语" if status == "locked" else "核心概念术语"
+        for key, segs in sorted(usages.items()):
+            kind = "首选" if key.startswith("preferred:") else (
+                "禁止" if key.startswith("forbidden:") else "其他")
+            label = key.split(":", 1)[1] if ":" in key else key
+            for i in segs:
+                findings.append({
+                    "type": "glossary", "severity": "actionable",
+                    "entry_id": e["id"], "segment_id": i, "conflict": True,
+                    "category": "terminology_consistency",
+                    "summary": f"术语「{e['source']}」在同一范围内出现多种译法",
+                    "source_span": e["source"], "target_span": label,
+                    "preferred_target": preferred,
+                    "explanation": f"同一范围内的术语「{e['source']}」出现了不同译法，可能破坏项目术语的一致性。",
+                    "recommendation": "检查这些译法是否由语境差异造成；若无明确理由，请统一为项目术语表中的译法。",
+                    "confidence": None, "detector": "Terminology QA",
+                    "diagnostic_version": 1,
+                    "reason": f"{source_label}「{e['source']}」在同一范围内出现多种译法"
+                              f"（段 {i} 为{kind}译法「{label}」），需人工统一",
+                })
     return findings
+
+
+def terminology_consistency_summary(
+    pairs: Sequence[Mapping[str, Any]],
+    glossary: Sequence[Mapping[str, Any]],
+    sections: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Read-only count of locked/core terms whose preferred translation is missing.
+
+    Used by QA delivery summaries.  Empty targets are not counted as
+    inconsistent (they are completeness findings), matching ``term_impact``.
+    """
+    normalized = models.normalize_glossary(glossary)
+    matcher = compiled_glossary(normalized)
+    inconsistent_segments: set = set()
+    terms: List[Dict[str, Any]] = []
+    for e in normalized:
+        status = e["status"]
+        if e["behavior"] != "translate" or status not in ("locked", "provisional"):
+            continue
+        preferred = e.get("preferred") or e.get("target")
+        if not preferred:
+            continue
+        scope = (e.get("scope") or "").strip()
+        if scope.startswith("segment:"):
+            continue
+        hits = 0
+        missing: List[int] = []
+        for i, p in enumerate(pairs):
+            if not isinstance(p, Mapping):
+                continue
+            src, tgt = str(p.get("source") or ""), str(p.get("target") or "")
+            if not entry_source_hit(e, src, matcher):
+                continue
+            if not _entry_scope_allows(e, int(i), sections):
+                continue
+            hits += 1
+            if tgt.strip() and not matcher.matches(preferred, tgt):
+                missing.append(int(i))
+        if status != "locked" and not is_core_concept_entry(e) \
+                and hits < CORE_CONCEPT_MIN_OCCURRENCES:
+            continue
+        if not missing:
+            continue
+        inconsistent_segments.update(missing)
+        terms.append({
+            "entry_id": e.get("id"),
+            "source": e.get("source"),
+            "preferred": preferred,
+            "status": status,
+            "segments": missing,
+        })
+    return {
+        "inconsistent_segments": len(inconsistent_segments),
+        "inconsistent_terms": len(terms),
+        "terms": terms,
+    }

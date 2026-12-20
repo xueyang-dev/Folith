@@ -684,6 +684,9 @@ def auto_freeze_core_glossary(
        正文中没有小写/非原样大小写的同名用法（专名与普通词同形时留给人工）、
        译名不带书名号（作品名级术语不自动冻结），
        且按词形变体在 ``paras`` 中命中段数 ``>= min_occurrences``（默认 3）。
+       例外：#863 识别为本书书名/副标题的多词核心概念，即使带书名号译名或缺少
+       专名大小写证据也可自动预冻结（它属于本书自身概念，不是引用作品名）；
+       单字/单词的小写普通名词护栏与正文普通小写同形护栏仍生效。
     """
     from folith import terminology as _terminology
 
@@ -710,6 +713,10 @@ def auto_freeze_core_glossary(
     matcher = _terminology.segment_matcher(entries)
     seg_hits = [matcher.matching_terms(str(p or "")) for p in paras]
     threshold = max(1, int(min_occurrences))
+    title_keys = set()
+    for phrase in _terminology.book_title_phrases(paras):
+        for form in _terminology.morphological_source_forms(phrase):
+            title_keys.add(form.casefold())
     promoted = False
     for e in entries:
         if e.get("status") != "provisional" or e.get("behavior") != "translate":
@@ -721,9 +728,21 @@ def auto_freeze_core_glossary(
         preferred = str(e.get("preferred") or e.get("target") or "").strip()
         if not source or not preferred:
             continue
+        forms = set(_terminology.matching_source_forms(e))
+        is_book_title = any(form.casefold() in title_keys for form in forms)
+        words = [word for word in source.split() if word]
+        multiword_title = is_book_title and len(words) >= 2
+        # 多词且含大写的核心短语（例如书名概念 The Long Now）即使缺少
+        # 「非冠词开头」的专名证据，也按概念词处理；单字小写普通名词护栏
+        # （city / poetry / the city）不受影响。
+        core_phrase = multiword_title or (
+            len(words) >= 2 and any(ch.isupper() for ch in source)
+            and not _terminology.is_function_word_expression(source))
+        work_title = _terminology.is_work_title_entry(e)
         # 作品名级译名（书名号包裹）不自动冻结：刊物名/书名与普通词同形时，
-        # 冻结会把作品名译法强加给普通用法（PR #851 返修回归）。
-        if _terminology.is_work_title_entry(e):
+        # 冻结会把作品名译法强加给普通用法（PR #851 返修回归）。本书自身
+        # 书名/副标题或高频多词核心概念除外（#863）。
+        if work_title and not (is_book_title or core_phrase):
             continue
         if "/" in preferred or "／" in preferred:
             continue
@@ -732,15 +751,17 @@ def auto_freeze_core_glossary(
         if source.casefold() in ambiguous_sources:
             continue
         # 专名证据：小写普通名词（city/poetry 之类）不自动冻结，留给人工确认。
-        if not _terminology.has_proper_noun_evidence(e):
+        # 书名/副标题或高频多词核心概念不依赖大小写证据。
+        if not _terminology.has_proper_noun_evidence(e) and not core_phrase:
             continue
-        forms = set(_terminology.matching_source_forms(e))
         occ = [idx for idx, hits in enumerate(seg_hits) if hits & forms]
         if len(occ) < threshold:
             continue
         # 专名与普通词同形：正文出现非原样大小写用法时不自动冻结。
-        # 只需检查已命中段（大小写不敏感的命中是必要条件）。
-        if _terminology.has_ordinary_case_usage(e, [paras[i] for i in occ]):
+        # 只需检查已命中段（大小写不敏感的命中是必要条件）。多词核心短语
+        # 按概念词处理，允许正文大小写变化。
+        if _terminology.has_ordinary_case_usage(e, [paras[i] for i in occ]) \
+                and not core_phrase:
             continue
         e["status"] = "locked"
         e["preferred"] = preferred
@@ -1301,7 +1322,8 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
     findings = state.setdefault('findings', [])
     detected = {}
     selected = None if indexes is None else set(indexes)
-    for index, pair in enumerate(state.get('pairs') or []):
+    pairs = list(state.get('pairs') or [])
+    for index, pair in enumerate(pairs):
         if selected is not None and index not in selected:
             continue
         target = str(pair.get('target') or '')
@@ -1315,22 +1337,50 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
                 target_lang=state_target_lang(state)):
             item['segment_index'] = index
             detected[delivery.finding_id(item)] = item
+    # #863：同一源术语多种译法也要在人工修订/重验后同步（不只在翻译阶段扫描）。
+    safe_pairs = [
+        {"source": "", "target": ""} if _c.is_excluded(pair)
+        else {"source": str(pair.get('source') or ''),
+              "target": str(pair.get('target') or '')}
+        for pair in pairs
+    ]
+    conflict_entries = entries
+    if selected is not None:
+        selected_sources = [
+            str(pairs[index].get('source') or '') for index in selected
+            if 0 <= index < len(pairs)]
+        conflict_entries = [
+            entry for entry in entries
+            if any(terminology.entry_source_hit(entry, source, matcher)
+                   for source in selected_sources)]
+    conflict_ids = {entry['id'] for entry in conflict_entries}
+    sections = profile.get('sections') or []
+    for item in terminology.detect_glossary_conflicts(
+            safe_pairs, conflict_entries, sections=sections or None):
+        index = item.get('segment_id')
+        item['segment_index'] = index
+        detected[delivery.finding_id(item)] = item
     existing = {}
+    existing_conflicts = {}
     for item in findings:
         if (isinstance(item, dict) and item.get('type') == 'glossary'
-                and item.get('detector') == 'Terminology QA' and not item.get('conflict')
-                and not item.get('review_event_id') and not item.get('input_fingerprint')
-                and (selected is None or item.get('segment_index', item.get('segment_id')) in selected)):
-            existing[delivery.finding_id(item)] = item
+                and item.get('detector') == 'Terminology QA'
+                and not item.get('review_event_id') and not item.get('input_fingerprint')):
+            if item.get('conflict'):
+                if selected is None or item.get('entry_id') in conflict_ids:
+                    existing_conflicts[delivery.finding_id(item)] = item
+            elif (selected is None
+                  or item.get('segment_index', item.get('segment_id')) in selected):
+                existing[delivery.finding_id(item)] = item
     changed = False
-    for fid, old in existing.items():
+    for fid, old in {**existing, **existing_conflicts}.items():
         if fid not in detected and not old.get('resolved'):
             old['resolved'] = True
             old['resolution'] = {'action': 'terminology_revalidated', 'actor': 'system',
                                  'note': '当前译文不再触发该术语规则', 'timestamp': _finalization.now_iso()}
             changed = True
     for fid, item in detected.items():
-        old = existing.get(fid)
+        old = existing.get(fid) or existing_conflicts.get(fid)
         if old is None:
             findings.append(item)
             changed = True
