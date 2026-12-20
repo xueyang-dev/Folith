@@ -373,9 +373,13 @@ def _write_cache(state: Dict[str, Any], cache: Dict[str, Any],
         except Exception:  # noqa: BLE001 - no job dir => no sidecar
             _drop_cache(state, None)
             return False
+        if not path.parent.is_dir():
+            # Preview on a deleted/never-persisted task is read-only: never
+            # recreate its directory just to spill a derived cache.
+            _drop_cache(state, None)
+            return False
         tmp = None
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(
                 prefix=CACHE_FILENAME + ".", suffix=".tmp", dir=str(path.parent))
             with os.fdopen(fd, "wb") as handle:
@@ -639,7 +643,13 @@ def validate_delivery_translation_state_incremental(
         "entity_context": entity_context,
         "entity_findings": entity_findings,
     }
-    if _write_cache(state, updated, job_id):
+    ref = state.get(CACHE_KEY)
+    unchanged = (not changed and not source_quality_recomputed
+                 and not entity_recomputed and isinstance(ref, dict)
+                 and ref.get("fingerprint") == current_fingerprint
+                 and ref.get("version") == CACHE_VERSION)
+    wrote = True if unchanged else _write_cache(state, updated, job_id)
+    if wrote:
         _LAST_RUN = {
             "cache_hit": True,
             "full_fallback": False,

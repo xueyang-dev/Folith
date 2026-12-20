@@ -254,6 +254,35 @@ class WorkbenchReadModel:
         for name in DOMAINS:
             self.domains[name] += 1
 
+    def replace_segment_from_state(self, state: Mapping[str, Any], index: int,
+                                   drafts: Mapping[str, Any] | None = None) -> bool:
+        """Refresh one saved segment without rebuilding the whole read model.
+
+        A human edit rewrites at most one pair in ``state``.  The saved-edit
+        background projection used to rebuild all rows/counters just to
+        re-baseline this model; updating the edited row keeps that O(1) while
+        preserving the same ``WorkbenchRow`` and counter invariants.
+        Returns ``False`` when the model shape no longer matches the state (the
+        caller then falls back to a full rebuild).
+        """
+        pairs = state.get("pairs") or []
+        if len(pairs) != len(self.rows) or len(self._pairs) != len(self.rows):
+            return False
+        if not 0 <= int(index) < len(pairs):
+            return False
+        pair = pairs[index] if isinstance(pairs[index], Mapping) else {}
+        if drafts is not None:
+            self._drafts = drafts
+        draft = _draft_for(index, str(pair.get("segment_uid") or ""), self._drafts)
+        row = row_from_pair(index, pair, draft, status_of=self._status_of)
+        self._pairs[index] = pair
+        if row != self.rows[index]:
+            self.rows[index] = row
+            self.counts.update(index, row)
+        for name in DOMAINS:
+            self.domains[name] += 1
+        return True
+
     def previous_pair(self, index: int) -> Mapping[str, Any] | None:
         """The pair this model held at ``index`` (used to diff delta fields)."""
         if 0 <= index < len(self._pairs):

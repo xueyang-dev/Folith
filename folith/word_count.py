@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Sequence
+from functools import lru_cache
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 #: 按字计数的文字：CJK 统一表意文字（含扩展 A、兼容）、平假名、片假名、半角片假名。
 _CHAR_COUNTED = re.compile(
@@ -24,15 +25,20 @@ _CHAR_COUNTED = re.compile(
 _WORD = re.compile(r"[^\W_]+(?:['’\-.][^\W_]+)*")
 
 
-def count_text(text: Any) -> Dict[str, int]:
-    """一段文字的词数与字符数（不含空白）。"""
-    value = str(text or "")
+@lru_cache(maxsize=32768)
+def _count_text_cached(value: str) -> Tuple[int, int]:
     if not value.strip():
-        return {"words": 0, "chars": 0}
+        return 0, 0
     char_counted = len(_CHAR_COUNTED.findall(value))
     rest = _CHAR_COUNTED.sub(" ", value)
     words = char_counted + len(_WORD.findall(rest))
     chars = len(re.sub(r"\s+", "", value))
+    return words, chars
+
+
+def count_text(text: Any) -> Dict[str, int]:
+    """一段文字的词数与字符数（不含空白）。"""
+    words, chars = _count_text_cached(str(text or ""))
     return {"words": words, "chars": chars}
 
 

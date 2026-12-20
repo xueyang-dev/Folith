@@ -4384,13 +4384,23 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
     it is resolved once — with an audit record — so the label, the issue list and
     the button all read from the same verdict.  The open/preview path never adds
     current blockers and never reopens resolved ones (that stays with explicit
-    delivery/review actions), and a poll that finds nothing stale never writes.
+    delivery/review actions), and a poll that finds nothing stale never writes
+    task state.  The validation result itself uses the derived per-segment cache
+    sidecar (the same cache the saved-edit path maintains); it never alters
+    persisted task fields.
 
     ``state``: the caller's already-loaded state.  Reloading means parsing and
     deep-copying the whole task state again (tens of MB for a book).
     """
     state = state if state is not None else load_state(job_id)
-    validation = core.validate_delivery_translation_state(state)
+    # Reuse the per-segment delivery validation cache maintained by the save
+    # path (#821/#1009): a preview or saved-edit refresh usually changes at
+    # most one segment, while a full re-run walks every regex rule over the
+    # whole book (seconds on a 10k-segment task).  Any cache miss still falls
+    # back to the full validator inside ``incremental_delivery``.
+    from folith import incremental_delivery as _incremental_delivery
+    validation = _incremental_delivery.validate_delivery_translation_state_incremental(
+        state, job_id=job_id)
     state, validation = _reconcile_delivery_gate_for_preview(job_id, state, validation)
     from folith.application.delivery_precheck import delivery_precheck, issue_messages
     precheck = delivery_precheck(job_id, state, validation=validation)
