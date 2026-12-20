@@ -203,3 +203,84 @@ def test_same_segment_consecutive_saves_keep_submission_order(client, monkeypatc
     assert workbench._rows_by_index[0].target == "第二次提交"
     assert 0 not in workbench._pending_saved
     assert "✓" in workbench.segment_row_text(0, 0)
+
+
+def test_exit_with_inflight_and_queued_edits_loses_nothing(client, monkeypatch):  # noqa: F811
+    adapter, core, app = client["adapter"], client["core"], client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。", "丙。"])
+    workbench = _open(client, job_id)
+    window = client["window"]
+    entered, release = threading.Event(), threading.Event()
+    real_submit = adapter.submit_edit
+    calls: list[tuple[int, str]] = []
+
+    def slow_submit(job, index, text, **kwargs):
+        calls.append((index, text))
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(15)
+        return real_submit(job, index, text, **kwargs)
+
+    monkeypatch.setattr(adapter, "submit_edit", slow_submit)
+    monkeypatch.setattr(window, "_offer_repetitions", lambda *a, **k: None)
+
+    texts = ["甲的人工修改。", "乙的人工修改。", "丙的人工修改。"]
+    for index, text in enumerate(texts):
+        workbench.select_segment(index)
+        workbench.set_editor_text_for_test(text)
+        window.submit_edit(index)
+    window.flush_edits_now()
+    assert _pump(app, 20, entered.is_set)
+    assert calls == [(0, texts[0])], "only the first edit may be in flight"
+    assert window.edits_pending()
+
+    # closeEvent -> _begin_exit while the first write is still blocked.
+    window.close()
+    release.set()
+    assert _pump(app, 30, lambda: window._closing_accepted)
+
+    state = core.load_job_state(job_id)
+    drafts = core.load_translation_drafts(job_id)
+    draft_texts = {str((item or {}).get("text") or "") for item in drafts.values()}
+    for index, text in enumerate(texts):
+        assert state["pairs"][index]["target"] == text or text in draft_texts, (
+            index, state["pairs"][index]["target"], draft_texts)
+
+
+def test_failed_save_then_second_success_keeps_second_text(client, monkeypatch):  # noqa: F811
+    adapter, core, app = client["adapter"], client["core"], client["app"]
+    job_id = _seed_job(client, ["甲。", "乙。"])
+    workbench = _open(client, job_id)
+    window = client["window"]
+    real_submit = adapter.submit_edit
+    attempts: list[str] = []
+
+    def fail_first(job, index, text, **kwargs):
+        attempts.append(text)
+        if len(attempts) == 1:
+            raise adapter.AdapterError("磁盘已满")
+        return real_submit(job, index, text, **kwargs)
+
+    monkeypatch.setattr(adapter, "submit_edit", fail_first)
+    monkeypatch.setattr(window, "_offer_repetitions", lambda *a, **k: None)
+
+    workbench.select_segment(0)
+    workbench.set_editor_text_for_test("第一次（失败）")
+    window.submit_edit(0)
+    window.flush_edits_now()
+    assert _pump(app, 20, lambda: bool(window.failures)
+                 and not window.edits_pending())
+    assert any("磁盘已满" in item.get("message", "") for item in window.failures)
+    assert "保存失败" in workbench.segment_status.text()
+
+    workbench.set_editor_text_for_test("第二次（成功）")
+    window.submit_edit(0)
+    window.flush_edits_now()
+    _settle_save(window, app)
+
+    assert attempts == ["第一次（失败）", "第二次（成功）"]
+    state = core.load_job_state(job_id)
+    assert state["pairs"][0]["target"] == "第二次（成功）"
+    assert workbench._rows_by_index[0].target == "第二次（成功）"
+    assert 0 not in workbench._save_errors
+    assert "✓" in workbench.segment_row_text(0, 0)
