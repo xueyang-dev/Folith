@@ -283,11 +283,17 @@ def findings_view(job_id: str, data_dir: Path, *,
                     if str(item.get("severity") or "") in wanted]
     rows = [_finding_row(job_id, state, finding, index)
             for index, finding in enumerate(findings)]
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    suggestions = list(_operations.consistency_repair_suggestions(
+        job_id, state, source=_operations.SOURCE_CLI))
     return {
         "job_id": job_id,
         "severity": wanted,
         "count": len(rows),
         "findings": rows,
+        "suggestion_count": len(suggestions),
+        "repair_suggestions": suggestions,
     }
 
 

@@ -493,11 +493,11 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         self.workbench.entityRepairRequested.connect(self.apply_entity_repair)
         self.workbench.entityAcceptRequested.connect(self.accept_entity_variants)
         from .concept_dialog import open_concept_workflow
-        self.workbench.review_panel.conceptRequested.connect(
-            lambda: open_concept_workflow(self))
+        self.workbench.review_panel.conceptRequested.connect(lambda: open_concept_workflow(self))
         from .batch_unify_dialog import open_batch_unify_dialog
-        self.workbench.review_panel.batchUnifyRequested.connect(
-            lambda: open_batch_unify_dialog(self))
+        self.workbench.review_panel.batchUnifyRequested.connect(lambda: open_batch_unify_dialog(self))
+        from .consistency_repair_dialog import open_consistency_repair_dialog
+        self.workbench.review_panel.consistencyRepairRequested.connect(lambda: open_consistency_repair_dialog(self))
         self.workbench.rescanRequested.connect(self.rescan_source)
         self.workbench.reportRepairRequested.connect(self.repair_report)
         self.workbench.reportAnswerRequested.connect(self.answer_report_question)

@@ -403,6 +403,7 @@ class ReviewPanel(QWidget):
     entityAcceptRequested = Signal(str)             # source
     conceptRequested = Signal()
     batchUnifyRequested = Signal()
+    consistencyRepairRequested = Signal()
     #: #289: 审计列表的撤销——面板只发信号（triage 记录键），写状态的是
     #: 窗口层经适配器调用既有核心函数；面板自己不写状态。
     triageRevokeRequested = Signal(str)             # triage record key
@@ -494,6 +495,14 @@ class ReviewPanel(QWidget):
         self.batch_unify_button.setToolTip(batch_guidance)
         self.batch_unify_button.setAccessibleDescription(batch_guidance)
         self.batch_unify_button.setVisible(False)
+        self.consistency_repair_button = button(
+            i18n.tr('一致性回修…'), "wrench")
+        self.consistency_repair_button.clicked.connect(
+            self.consistencyRepairRequested.emit)
+        repair_guidance = i18n.tr(
+            '逐段查看一致性回修建议；确认所选段落后才会改写译文。')
+        self.consistency_repair_button.setToolTip(repair_guidance)
+        self.consistency_repair_button.setAccessibleDescription(repair_guidance)
         # 窄窗（<1000px）下证据检查器单独做成可切换面板，避免三栏把窗口撑出横向溢出。
         self.evidence_toggle = button(i18n.tr('证据'), "info")
         self.evidence_toggle.setCheckable(True)
@@ -540,7 +549,8 @@ class ReviewPanel(QWidget):
         controls_flow = components.FlowRow(spacing=8, fill=False)
         controls_row.addLayout(controls_flow, 0)
         for widget in (self.evidence_toggle, self.review_all_button,
-                       self.batch_unify_button, self.concept_button):
+                       self.batch_unify_button, self.consistency_repair_button,
+                       self.concept_button):
             controls_flow.addWidget(widget)
         controls_row.addWidget(self.triage_toggle, 0)
 
@@ -1100,6 +1110,7 @@ class ReviewPanel(QWidget):
             i18n.tr('批量统一译名（{v0}）', v0=eligible_count))
         self.batch_unify_button.setVisible(eligible_count >= 2)
         self.batch_unify_button.setEnabled(not busy)
+        self.consistency_repair_button.setEnabled(not busy)
         self._items = list(self._view.get("queue_items") or [])
         self._handled = list(self._view.get("handled_items") or [])
         # #289: 审计列表。开关关闭时视图里没有 `auto_handled_items` 这个键，

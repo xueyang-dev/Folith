@@ -148,7 +148,8 @@ def _apply_entity(job_id: str, state: dict, preview: Mapping[str, Any],
 @_serialized_job_mutation
 def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
                              selected: Optional[Sequence[int]] = None, *,
-                             actor: str = "user") -> dict:
+                             actor: str = "user",
+                             operation: Optional[Mapping[str, Any]] = None) -> dict:
     """Apply only the reviewed rows of one consistency repair suggestion.
 
     The complete preview is re-derived and compared under the state lock; a
@@ -170,6 +171,25 @@ def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
     else:
         indexes = _apply_glossary(job_id, state, live, changes, actor)
         skipped = 0
+    if operation is not None:
+        from folith import operation_log as _operation_log  # noqa: PLC0415
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        metadata = dict(operation)
+        _operations.record_candidate_operation(
+            state,
+            operation=str(metadata.get("operation") or "consistency_repair"),
+            permission=str(metadata.get("permission")
+                           or _operation_log.PERMISSION_NEEDS_CONFIRMATION),
+            source=str(metadata.get("source") or _operation_log.SOURCE_CLI),
+            actor=str(metadata.get("author") or actor or ""),
+            job_id=job_id,
+            created=(),
+            rejected_count=int(metadata.get("rejected_count") or 0),
+            duplicate_count=int(metadata.get("duplicate_count") or 0),
+            origin=str(metadata.get("origin") or repair_id),
+            segment_ids=metadata.get("segment_ids") or {},
+        )
     _c.save_job_state(job_id, state)
     return {
         "repair_id": repair_id,

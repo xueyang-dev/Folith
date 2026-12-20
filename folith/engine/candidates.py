@@ -193,15 +193,16 @@ def commit_candidates(job_id: str, drafts: Sequence[Mapping[str, Any]], *,
                 record_type="changeset", source=audit_source)
     if operation is not None and created:
         from folith import operation_log as _operation_log  # noqa: PLC0415
+        from folith.application import operations as _operations  # noqa: PLC0415
 
         metadata = dict(operation)
-        _operation_log.append_operation(
+        _operations.record_candidate_operation(
             state,
             operation=str(metadata.get("operation") or _operation_log.PROPOSE_OPERATION),
             permission=str(metadata.get("permission")
                            or _operation_log.PERMISSION_WRITE_CANDIDATE),
             source=str(metadata.get("source") or _operation_log.SOURCE_CLI),
-            author=str(metadata.get("author") or ""),
+            actor=str(metadata.get("author") or ""),
             job_id=job_id,
             created=created,
             rejected_count=int(metadata.get("rejected_count") or 0),
@@ -276,7 +277,11 @@ def stage_concept_revision(job_id: str, card: Mapping[str, Any], *,
             "baseline": _cand.pair_signature(pair),
             "usage": {"unknown": True},
         })
-    result = commit_candidates(job_id, drafts, actor=actor)
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    result = _operations.submit_candidates(
+        job_id, drafts, actor=actor, source=_operations.SOURCE_GUI,
+        operation="stage_concept_revision", origin=_cand.ORIGIN_CONCEPT)
     result["preview"] = preview
     return result
 
@@ -337,7 +342,11 @@ def stage_term_revision(job_id: str, source_term: str, old_target: str,
             "baseline": _cand.pair_signature(pair),
             "usage": {"unknown": True},
         })
-    result = commit_candidates(job_id, drafts, actor=actor)
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    result = _operations.submit_candidates(
+        job_id, drafts, actor=actor, source=_operations.SOURCE_GUI,
+        operation="stage_term_revision", origin=_cand.ORIGIN_TERM)
     result["preview"] = preview
     return result
 
@@ -686,6 +695,7 @@ def commit_and_adopt_in_state(
     allow_protected: bool = False,
     preserve_uids: Sequence[str] = (),
     preserve_indexes: Sequence[int] = (),
+    operation: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Stage drafts and adopt them against a snapshot copy, writing disk once.
 
@@ -712,6 +722,25 @@ def commit_and_adopt_in_state(
             "rejected": rejected,
             "state": state,
         }
+    if operation is not None:
+        from folith import operation_log as _operation_log  # noqa: PLC0415
+        from folith.application import operations as _operations  # noqa: PLC0415
+
+        metadata = dict(operation)
+        _operations.record_candidate_operation(
+            working,
+            operation=str(metadata.get("operation") or _operation_log.PROPOSE_OPERATION),
+            permission=str(metadata.get("permission")
+                           or _operation_log.PERMISSION_WRITE_CANDIDATE),
+            source=str(metadata.get("source") or _operation_log.SOURCE_CLI),
+            actor=str(metadata.get("author") or actor or ""),
+            job_id=job_id,
+            created=created,
+            rejected_count=int(metadata.get("rejected_count") or 0),
+            duplicate_count=int(metadata.get("duplicate_count") or 0),
+            origin=str(metadata.get("origin") or ""),
+            segment_ids=metadata.get("segment_ids") or {},
+        )
     deferred_offsets: List[int] = []
     adopted, dirty = _adopt_batch_in_state(
         working, job_id, created_ids,

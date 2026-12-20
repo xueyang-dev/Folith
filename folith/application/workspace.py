@@ -2447,6 +2447,35 @@ def split_concept(job_id: str, card: dict, form_a: str, form_b: str) -> dict:
 
 
 
+def consistency_repair_suggestions(job_id: str, state: dict | None = None) -> list[dict]:
+    """Read-only targeted consistency repair suggestions (via the operation layer)."""
+    try:
+        return _operations.consistency_repair_suggestions(
+            job_id, state, source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
+def preview_consistency_repair(job_id: str, repair_id: str) -> dict:
+    """Read-only live preview for one consistency repair suggestion."""
+    try:
+        return _operations.preview_consistency_repair(
+            job_id, repair_id, source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
+def apply_consistency_repair(job_id: str, preview: dict,
+                             selected: Sequence[int] | None = None) -> dict:
+    """Apply only the user-selected rows of a reviewed consistency repair."""
+    try:
+        return _operations.apply_consistency_repair(
+            job_id, preview, selected, actor="user", confirmed=True,
+            source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
 def entity_repair_preview(job_id: str, source: str, target: str,
                           *, state: dict | None = None) -> list[dict]:
     if not str(target or "").strip():
@@ -6206,6 +6235,7 @@ __all__ = [
     'analyze_segment_decisions',
     'answer_report_question',
     'apply_concept_revision',
+    'apply_consistency_repair',
     'apply_entity_repair',
     'apply_suggested_translation',
     'apply_terminology_replacement',
@@ -6228,6 +6258,7 @@ __all__ = [
     'clear_vision_connection',
     'concept_workflow_view',
     'confirm_source_segment',
+    'consistency_repair_suggestions',
     'copy_delivery_assets',
     'create_project',
     'decide_candidate',
@@ -6320,6 +6351,7 @@ __all__ = [
     'prepare_source_update',
     'preview_accept',
     'preview_concept_revision',
+    'preview_consistency_repair',
     'preview_term_revision',
     'preview_terminology_replacement',
     'profile_sample_bytes',

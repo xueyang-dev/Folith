@@ -1011,10 +1011,73 @@ FINDING_ROW_SCHEMA = {
     },
 }
 
+CONSISTENCY_REPAIR_CHANGE_SCHEMA = {
+    "type": "object",
+    "required": ["index", "uid", "source", "before", "after"],
+    "properties": {
+        "index": _INT,
+        "uid": _STR,
+        "source": _STR,
+        "before": _STR,
+        "after": _STR,
+        "observed": {"type": "array", "items": _STR},
+        "readonly": _BOOL,
+    },
+}
+
+CONSISTENCY_REPAIR_PROTECTED_SCHEMA = {
+    "type": "object",
+    "required": ["index", "reason", "label", "before"],
+    "properties": {
+        "index": _INT,
+        "reason": _STR,
+        "label": _STR,
+        "before": _STR,
+    },
+}
+
+CONSISTENCY_REPAIR_MANUAL_SCHEMA = {
+    "type": "object",
+    "required": ["index", "source", "before", "reason"],
+    "properties": {
+        "index": _INT,
+        "source": _STR,
+        "before": _STR,
+        "reason": _STR,
+    },
+}
+
+CONSISTENCY_REPAIR_SUGGESTION_SCHEMA = {
+    "type": "object",
+    "required": [
+        "repair_id", "kind", "source", "preferred_target", "observed_targets",
+        "usage", "segment_indexes", "changes", "protected", "manual",
+        "summary", "finding_ids",
+    ],
+    "properties": {
+        "repair_id": _STR,
+        "kind": _STR,
+        "entry_id": _STR,
+        "entity_id": _STR,
+        "source": _STR,
+        "preferred_target": _STR,
+        "observed_targets": {"type": "array", "items": _STR},
+        "usage": _STR,
+        "segment_indexes": {"type": "array", "items": _INT},
+        "manual_indexes": {"type": "array", "items": _INT},
+        "changes": {"type": "array", "items": CONSISTENCY_REPAIR_CHANGE_SCHEMA},
+        "protected": {"type": "array", "items": CONSISTENCY_REPAIR_PROTECTED_SCHEMA},
+        "manual": {"type": "array", "items": CONSISTENCY_REPAIR_MANUAL_SCHEMA},
+        "finding_ids": {"type": "array", "items": _STR},
+        "summary": _STR,
+    },
+}
+
 FINDINGS_RESULT_SCHEMA = {
     "type": "object",
     "required": ["schema_version", "command", "data_dir", "job_id",
-                 "severity", "count", "findings"],
+                 "severity", "count", "findings", "suggestion_count",
+                 "repair_suggestions"],
     "properties": {
         "schema_version": _INT,
         "command": {"const": "findings", "type": "string"},
@@ -1023,6 +1086,9 @@ FINDINGS_RESULT_SCHEMA = {
         "severity": {"type": ["array", "null"], "items": _STR},
         "count": _INT,
         "findings": {"type": "array", "items": FINDING_ROW_SCHEMA},
+        "suggestion_count": _INT,
+        "repair_suggestions": {
+            "type": "array", "items": CONSISTENCY_REPAIR_SUGGESTION_SCHEMA},
     },
 }
 
@@ -1264,6 +1330,17 @@ PROPOSE_RESULT_SCHEMA = {
         "blocking_count": _INT,
         "can_deliver": _BOOL,
         "issues": {"type": "array", "items": _STR},
+        "mode": _STR,
+        "repair_id": _STR,
+        "kind": _STR,
+        "source": _STR,
+        "preferred_target": _STR,
+        "preview": CONSISTENCY_REPAIR_SUGGESTION_SCHEMA,
+        "selected": {"type": "array", "items": _INT},
+        "would_change": {"type": "array", "items": CONSISTENCY_REPAIR_CHANGE_SCHEMA},
+        "changed": _INT,
+        "indexes": {"type": "array", "items": _INT},
+        "skipped": _INT,
     },
 }
 
@@ -1573,7 +1650,7 @@ COMMANDS.update({
         "result_schema": SEGMENTS_RESULT_SCHEMA,
     },
     "findings": {
-        "summary": "只读读取审校发现项及其证据（可按严重度过滤）",
+        "summary": "只读读取审校发现项、证据与定向一致性回修建议（可按严重度过滤）",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
             {"name": "--severity", "type": "string", "required": False,
@@ -1604,13 +1681,17 @@ COMMANDS.update({
 
 COMMANDS.update({
     "propose": {
-        "summary": "把变更集 JSONL 导入为候选（不写定稿）；stale/锁定逐行拒绝，返回校验报告与 GUI 人工门禁",
+        "summary": "把变更集 JSONL 导入为候选；或用 --repair-id 预览/回修一条一致性建议（不自动改译文）",
         "arguments": [
             {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
-            {"name": "--changes", "type": "string", "required": True,
+            {"name": "--changes", "type": "string", "required": False,
              "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
+            {"name": "--repair-id", "type": "string", "required": False,
+             "description": "一致性回修建议 ID（先用 findings JOB --json 查看 repair_suggestions）"},
+            {"name": "--segments", "type": "string", "required": False,
+             "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）"},
             {"name": "--dry-run", "type": "boolean", "required": False,
-             "description": "只报告将创建的候选，不写入任务状态"},
+             "description": "只预览/报告将创建的候选，不写入任务状态"},
             *_COMMON_ARGS,
         ],
         "result_schema": PROPOSE_RESULT_SCHEMA,

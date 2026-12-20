@@ -219,10 +219,15 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("job", metavar="JOB", help="任务 ID")
         elif name == "propose":
             child.add_argument("job", metavar="JOB", help="任务 ID")
-            child.add_argument("--changes", required=True,
-                               help="变更集 JSONL 文件路径（每行一个变更对象）")
+            mode = child.add_mutually_exclusive_group()
+            mode.add_argument("--changes", default=None,
+                              help="变更集 JSONL 文件路径（每行一个变更对象）")
+            mode.add_argument("--repair-id", dest="repair_id", default=None,
+                              help="一致性回修建议 ID（先用 findings 查看）")
+            child.add_argument("--segments", default=None,
+                               help="只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）")
             child.add_argument("--dry-run", action="store_true",
-                               help="只报告将创建的候选，不写入任务状态")
+                               help="只预览，不写入任务状态")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
         elif name in PROJECT_QUERY_COMMAND_NAMES:
@@ -1015,6 +1020,16 @@ def _render_findings(result: Dict[str, Any]) -> str:
             lines.append(
                 f"  证据：{', '.join(evidence.get('evidence_refs') or []) or '-'}"
                 f" · event={evidence.get('review_event_id') or '-'}")
+    suggestions = result.get("repair_suggestions") or []
+    if suggestions:
+        lines.append(f"一致性回修建议：{len(suggestions)}")
+    for item in suggestions:
+        lines.append(
+            f"~ {item.get('repair_id')} {item.get('source')} → "
+            f"{item.get('preferred_target')}（{len(item.get('changes') or [])} 段可回修）")
+        for change in item.get("changes") or []:
+            lines.append(
+                f"  段 {change.get('index')}: {change.get('before')} → {change.get('after')}")
     return "\n".join(lines)
 
 
@@ -1060,13 +1075,24 @@ def _render_propose(result: Dict[str, Any]) -> str:
         f"任务：{result.get('job_id')}",
         f"状态：{result.get('status')}"
         + ("（预演，未写入）" if result.get("dry_run") else ""),
-        f"候选：新建 {result.get('created_count', 0)}，"
-        f"拒绝 {result.get('rejected_count', 0)}，"
-        f"重复 {result.get('duplicate_count', 0)}",
+    ]
+    if result.get("mode") == "consistency_repair":
+        lines.append(
+            f"一致性回修：{result.get('repair_id')} {result.get('source')} → "
+            f"{result.get('preferred_target')}，已改写 {result.get('changed', 0)} 段")
+        for row in result.get("would_change") or []:
+            lines.append(
+                f"- 段 {row.get('index')}: {row.get('before')} → {row.get('after')}")
+    else:
+        lines.append(
+            f"候选：新建 {result.get('created_count', 0)}，"
+            f"拒绝 {result.get('rejected_count', 0)}，"
+            f"重复 {result.get('duplicate_count', 0)}")
+    lines.extend([
         f"校验：{result.get('validation_status')}"
         f"（阻塞项 {result.get('blocking_count', 0)}）",
         f"下一步：{result.get('next_action')}",
-    ]
+    ])
     for row in result.get("created") or []:
         lines.append(
             f"- 行 {row.get('line')}: {row.get('candidate_id')} "
@@ -1816,14 +1842,19 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **cli_review.validate_view(ns.job, data_dir),
                 }
             elif command == "propose":
-                result = {
-                    "schema_version": SCHEMA_VERSION,
-                    "command": "propose",
-                    "data_dir": data_dir_text,
-                    **cli_propose.propose_changes(
+                repair_id = getattr(ns, "repair_id", None)
+                if repair_id:
+                    payload = cli_propose.propose_repair(
+                        ns.job, data_dir, str(repair_id),
+                        selected=getattr(ns, "segments", None),
+                        dry_run=bool(getattr(ns, "dry_run", False)))
+                else:
+                    payload = cli_propose.propose_changes(
                         ns.job, data_dir, str(getattr(ns, "changes", "") or ""),
-                        dry_run=bool(getattr(ns, "dry_run", False))),
-                }
+                        dry_run=bool(getattr(ns, "dry_run", False)))
+                result = {"schema_version": SCHEMA_VERSION,
+                          "command": "propose", "data_dir": data_dir_text,
+                          **payload}
             elif command == "candidates":
                 result = {
                     "schema_version": SCHEMA_VERSION,
