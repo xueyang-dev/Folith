@@ -126,6 +126,47 @@ def test_failed_save_is_visible_and_keeps_the_text_as_a_draft(client, monkeypatc
     drafts = core.load_translation_drafts(job_id)
     assert any(item.get("text") == "不能丢的修改。" for item in drafts.values())
 
+    # The forced refresh that restores the disk truth must not erase the
+    # failed text, the draft, or the visible error.
+    deadline = time.monotonic() + 20
+    while (window._state_load_in_flight or window._force_full_poll) \
+            and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    assert workbench.target_edit.toPlainText() == "不能丢的修改。"
+    assert workbench._rows_by_index[0].has_draft
+    assert "保存失败" in workbench.segment_status.text()
+
+
+def test_save_error_does_not_leak_to_another_task(client, monkeypatch):  # noqa: F811
+    adapter, core, app = client["adapter"], client["core"], client["app"]
+    job_a = _seed_job(client, ["甲。", "乙。"], name="error-a.docx")
+    job_b = _seed_job(client, ["丙。", "丁。"], name="error-b.docx")
+    window = client["window"]
+    _open(client, job_a)
+
+    def failing(*_args, **_kwargs):
+        raise adapter.AdapterError("磁盘已满")
+
+    monkeypatch.setattr(adapter, "submit_edit", failing)
+    monkeypatch.setattr(window, "_offer_repetitions", lambda *a, **k: None)
+    workbench = window.workbench
+    workbench.select_segment(0)
+    workbench.set_editor_text_for_test("甲失败。")
+    window.submit_edit(0)
+    window.flush_edits_now()
+    assert _pump(app, 20, lambda: bool(window.failures)
+                 and not window.edits_pending())
+    assert "保存失败" in workbench.segment_status.text()
+
+    window.open_job(job_b)
+    open_job_and_wait(window, job_b)
+    workbench = window.workbench
+    workbench.select_segment(0)
+    app.processEvents()
+    assert "保存失败" not in workbench.segment_status.text()
+    assert "正在保存" not in workbench.run_status.line.text()
+
 
 def test_same_segment_consecutive_saves_keep_submission_order(client, monkeypatch):  # noqa: F811
     adapter, core, app = client["adapter"], client["core"], client["app"]

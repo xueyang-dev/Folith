@@ -2489,6 +2489,9 @@ class WorkbenchView(QWidget):
         self._segment_glossary = None
         #: Submitted edits whose background save has not landed yet (index → text).
         self._pending_saved: dict[int, str] = {}
+        self._save_errors: dict[int, str] = {}
+        self._saved_ack: tuple | None = None
+        self._save_status = ""
         self._rows: list[adapter.SegmentRow] = []
         self._syncing_segment_selection = False
         self._projections_loading = False
@@ -3971,6 +3974,7 @@ class WorkbenchView(QWidget):
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
         self._pending_saved = {}
+        self._save_errors, self._saved_ack, self._save_status = {}, None, ""
         self._selected_key = None
         self.title_label.setText(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
