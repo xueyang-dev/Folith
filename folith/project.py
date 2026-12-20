@@ -923,6 +923,7 @@ def export_memory(project: Mapping[str, Any], *,
         "glossary": deepcopy(project["glossary"]),
         "glossary_versions": deepcopy(project["glossary_versions"]),
         "style_rules": deepcopy(project["style_rules"]),
+        "style_guide": deepcopy(project["style_guide"]),
         "human_decisions": deepcopy(project["human_decisions"]),
         "promotion_log": deepcopy(project["promotion_log"]),
         "translation_memory": tm,
@@ -961,6 +962,43 @@ def validate_memory_payload(payload: Any) -> Dict[str, Any]:
     return dict(payload)
 
 
+def _merge_imported_style_guide(project: Dict[str, Any], incoming: Any,
+                                report: Dict[str, Any]) -> None:
+    """Merge the optional style guide additively: never overwrite local fields."""
+    incoming_guide = _style_guide.normalize_style_guide(incoming or {})
+    if incoming_guide == _style_guide.empty_style_guide():
+        return
+    current = project["style_guide"]
+    if current == incoming_guide:
+        return
+    if current == _style_guide.empty_style_guide():
+        project["style_guide"] = incoming_guide
+        report["style_guide_added"] = sum(
+            1 for key, value in incoming_guide.items()
+            if key != "schema_version" and value)
+        return
+    for key in _style_guide.STYLE_GUIDE_FIELDS + ("free_notes",):
+        value = str(incoming_guide.get(key) or "").strip()
+        if not value:
+            continue
+        existing = str(current.get(key) or "").strip()
+        if not existing:
+            current[key] = value
+            report["style_guide_added"] = report.get("style_guide_added", 0) + 1
+        elif existing != value:
+            report["style_guide_conflicts"].append(key)
+    words = list(current.get("banned_words") or [])
+    known = {str(word).casefold() for word in words}
+    for word in incoming_guide.get("banned_words") or []:
+        key = str(word).casefold()
+        if key in known:
+            continue
+        words.append(word)
+        known.add(key)
+        report["style_guide_added"] = report.get("style_guide_added", 0) + 1
+    current["banned_words"] = words
+
+
 def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any],
                   *, name: str | None = None, project_id: str | None = None,
                   description: str = "",
@@ -988,6 +1026,7 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
 
     report = {"glossary_added": 0, "glossary_conflicts": [],
               "style_added": 0, "style_conflicts": [],
+              "style_guide_added": 0, "style_guide_conflicts": [],
               "decisions_added": 0, "tm_added": 0, "tm_conflicts": [],
               "conflicts_recorded": 0}
     origin = str(source_project.get("name") or "")
@@ -1031,6 +1070,8 @@ def import_memory(existing: Mapping[str, Any] | None, payload: Mapping[str, Any]
         style_keys.add(_key(rule))
         report["style_added"] += 1
     project["style_rules"] = _core_memory.unique_records(project["style_rules"])
+
+    _merge_imported_style_guide(project, payload.get("style_guide"), report)
 
     decision_keys = {_key(item) for item in project["human_decisions"]}
     for record in _human_records(payload.get("human_decisions") or []):
