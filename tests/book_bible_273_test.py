@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from folith import book_bible, concept_cards, consistency_repair, retrospective
+from folith import book_bible, concept_cards, consistency_repair, i18n, retrospective
 from folith.entity_registry import EntityRegistry
 
 
@@ -212,3 +212,20 @@ def test_export_writes_markdown_and_json(tmp_path):
     assert (tmp_path / "book.md").read_text(encoding="utf-8") == book_bible.render_markdown(bible)
     assert json.loads((tmp_path / "book.json").read_text(encoding="utf-8"))["entries"]
     assert md.endswith("book.md") and js.endswith("book.json")
+
+
+def test_book_bible_ui_strings_are_translated_and_catalogs_stay_sorted():
+    keys = (
+        "全书设定集", "全书设定集…",
+        "按出现次数排序的已确认人名、地名、术语与概念；待确认候选不会自动锁定。",
+        "已确认 {v0} 条 · 待确认 {v1} 条", "名称", "译名", "类别", "出现次数",
+        "状态", "已确认", "待确认", "人物关系", "原文依据", "第 {v0} 段：{v1}",
+        "导出 Markdown…", "导出 JSON…", "导出全书设定集", "关闭",
+        "导出失败：{v0}", "暂无已确认条目。", "暂无有依据的人物关系。",
+        "正在读取全书设定集…", "已导出：{v0}",
+    )
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        missing = [key for key in keys if key not in catalog]
+        assert not missing, f"{code}: 缺全书设定集界面词条 {missing}"
+        assert list(catalog) == sorted(catalog), f"{code}: 目录键未排序"
