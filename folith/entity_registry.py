@@ -89,6 +89,62 @@ def _same_as_source(source: str, target: str) -> bool:
     return bool(source_key) and source_key == _source_key(target)
 
 
+#: 作品名级实体类型：译名通常带书名号（《》），同形普通词不能共用同一形态。
+_WORK_TITLE_ENTITY_TYPES = frozenset({"book", "artwork", "article", "film"})
+USAGE_WORK_TITLE = terminology.USAGE_WORK_TITLE
+USAGE_PLAIN = terminology.USAGE_PLAIN
+
+
+def _record_targets(record: Dict[str, Any]) -> List[str]:
+    values = [record.get("preferred_target"), record.get("observed_target")]
+    values.extend(item.get("target")
+                  for item in record.get("observations") or []
+                  if isinstance(item, dict))
+    return [_clean(value) for value in values if _clean(value)]
+
+
+def _has_book_title_marks(value: Any) -> bool:
+    text = str(value or "")
+    return "《" in text or "》" in text
+
+
+def record_usage(record: Dict[str, Any]) -> str:
+    """指称类型：作品名（带书名号）或概念/普通用法（不带书名号）。
+
+    不改持久化字段：由既有 ``entity_type`` 与译名是否带书名号派生，因此旧任务
+    记录无需迁移即可沿用同一判断。
+    """
+    if _entity_type(record.get("entity_type")) in _WORK_TITLE_ENTITY_TYPES:
+        return USAGE_WORK_TITLE
+    if any(_has_book_title_marks(value) for value in _record_targets(record)):
+        return USAGE_WORK_TITLE
+    return USAGE_PLAIN
+
+
+def _usage_for(entity_type: Any, target: Any) -> str:
+    if _entity_type(entity_type) in _WORK_TITLE_ENTITY_TYPES:
+        return USAGE_WORK_TITLE
+    if _has_book_title_marks(target):
+        return USAGE_WORK_TITLE
+    return USAGE_PLAIN
+
+
+def _title_mark_pair(record: Optional[Dict[str, Any]]) -> tuple:
+    for value in _record_targets(record or {}):
+        for left, right in terminology._TITLE_MARK_PAIRS.items():
+            if left in value and right in value:
+                return left, right
+    return "《", "》"
+
+
+def _wrap_title_target(target: str, record: Optional[Dict[str, Any]] = None) -> str:
+    target = _clean(target)
+    if not target or terminology.has_title_marks(target):
+        return target
+    left, right = _title_mark_pair(record)
+    return f"{left}{target}{right}"
+
+
 def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
     """Choose the preferred target from all eligible observations deterministically.
 
@@ -104,6 +160,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
         return record
     source = _clean(record.get("source_form"))
     behavior = _behavior(record.get("behavior"))
+    usage = record_usage(record)
     groups: Dict[str, Dict[str, Any]] = {}
     for item in record.get("observations") or []:
         if not isinstance(item, dict):
@@ -142,6 +199,9 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
             "count": entry["count"],
             "min_segment": entry["min_segment"],
             "provenances": entry["provenances"],
+            "title_mismatch": (
+                terminology.has_title_marks(group["target"])
+                != (usage == USAGE_WORK_TITLE)),
         })
     if not candidates:
         record["preferred_target"] = ""
@@ -149,6 +209,7 @@ def _refresh_preferred(record: Dict[str, Any]) -> Dict[str, Any]:
         return record
     candidates.sort(key=lambda item: (
         -item["rank"],
+        item["title_mismatch"],
         -item["count"],
         (item["min_segment"] is None,
          item["min_segment"] if item["min_segment"] is not None else 0),
@@ -249,9 +310,12 @@ def normalize_registry(records: Any) -> List[Dict[str, Any]]:
         record = normalize_entity_record(raw, index)
         if record is None:
             continue
-        existing = by_key.get(_key(record["source_form"]))
+        # Same source form in different referent types is not the same entity
+        # (book title vs. concept/ordinary word, issue #866).
+        key = (_key(record["source_form"]), record_usage(record))
+        existing = by_key.get(key)
         if existing is None:
-            by_key[_key(record["source_form"])] = record
+            by_key[key] = record
             output.append(record)
         else:
             existing["aliases"] = sorted(set(existing["aliases"]) | set(record["aliases"]))
@@ -271,14 +335,36 @@ class EntityRegistry:
     def __init__(self, records: Optional[Sequence[Dict[str, Any]]] = None):
         self.records = normalize_registry(list(records or []))
 
-    def _find(self, source_form: str) -> Optional[Dict[str, Any]]:
+    def _find(self, source_form: str, *, usage: Optional[str] = None,
+              target: Optional[str] = None) -> Optional[Dict[str, Any]]:
         wanted = _key(source_form)
-        for record in self.records:
+        wanted_raw = _clean(source_form)
+        matches = [
+            record for record in self.records
             if _key(record.get("source_form")) == wanted or any(
                 _key(alias) == wanted for alias in record.get("aliases") or []
-            ):
-                return record
-        return None
+            )
+        ]
+        if not matches:
+            return None
+        wanted_usage = usage
+        if wanted_usage is None and target is not None:
+            wanted_usage = _usage_for(None, target)
+        wanted_usage = terminology._usage_kind(wanted_usage)
+        if wanted_usage is not None:
+            filtered = [record for record in matches
+                        if record_usage(record) == wanted_usage]
+            if not filtered:
+                return None
+            matches = filtered
+        # Prefer an exact-case / exact-source match before casefold fallback so
+        # "Poetry" (title) and "poetry" (ordinary) stay distinguishable.
+        matches.sort(key=lambda record: (
+            0 if _clean(record.get("source_form")) == wanted_raw else 1,
+            -_effective_rank(record),
+            0 if record_usage(record) == USAGE_WORK_TITLE else 1,
+        ))
+        return matches[0]
 
     def reviewed_indexes(self, record: Dict[str, Any], pairs) -> set[int]:
         """Occurrence rows a unify preview would have shown for *record*."""
@@ -298,6 +384,7 @@ class EntityRegistry:
         scope: str = "document",
         note: str = "",
         behavior: Optional[str] = None,
+        usage: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record an observation without allowing low-provenance drift."""
         source = _clean(source_form)
@@ -308,7 +395,8 @@ class EntityRegistry:
                 and terminology.is_function_word_expression(source):
             # A pronoun's rendering depends on its referent in each sentence.
             return {}
-        record = self._find(source)
+        wanted_usage = terminology._usage_kind(usage) or _usage_for(entity_type, target)
+        record = self._find(source, usage=wanted_usage)
         new_record = record is None
         if record is None:
             record = {
@@ -394,17 +482,29 @@ class EntityRegistry:
         scope: str = "document",
         note: str = "",
         behavior: Optional[str] = None,
+        usage: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Apply a human binding choice; it always outranks observations."""
+        inferred_usage = terminology._usage_kind(usage)
+        if inferred_usage is None and not terminology.has_title_marks(target):
+            same_source = [
+                record for record in self.records
+                if _key(record.get("source_form")) == _key(source_form)
+            ]
+            if len(same_source) == 1:
+                inferred_usage = record_usage(same_source[0])
         record = self.observe(
             source_form, target, entity_type=entity_type,
             provenance="human_locked", confidence=1.0, scope=scope, note=note,
-            behavior=behavior,
+            behavior=behavior, usage=inferred_usage,
         )
         if record:
+            locked_target = _clean(target)
+            if record_usage(record) == USAGE_WORK_TITLE:
+                locked_target = _wrap_title_target(locked_target, record)
             record.update({
-                "preferred_target": _clean(target),
-                "observed_target": _clean(target),
+                "preferred_target": locked_target,
+                "observed_target": locked_target,
                 "provenance": "human_locked",
                 "status": "locked",
                 "confidence": 1.0,
@@ -425,6 +525,7 @@ class EntityRegistry:
         scope: str = "document",
         note: str = "",
         behavior: Optional[str] = None,
+        usage: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record a human-accepted choice that is strong but not immutable."""
         return self.observe(
@@ -436,6 +537,7 @@ class EntityRegistry:
             scope=scope,
             note=note,
             behavior=behavior,
+            usage=usage,
         )
 
     def hints_for(
@@ -459,8 +561,17 @@ class EntityRegistry:
             source = _key(record.get("source_form"))
             aliases = [str(item or "").strip()
                        for item in record.get("aliases") or [] if str(item or "").strip()]
+            source_keys = ({source} | {_key(alias) for alias in aliases}) - {""}
+            usage = record_usage(record)
+            ambiguous_usage = any(
+                record_usage(other) != usage
+                and source_keys & ({_key(other.get("source_form"))}
+                                   | {_key(a) for a in other.get("aliases") or []})
+                for other in self.records if other is not record)
+            hint_usage = (USAGE_WORK_TITLE if usage == USAGE_WORK_TITLE
+                          else USAGE_PLAIN if ambiguous_usage else None)
             matched = any(
-                terminology.term_matches(form, text)
+                terminology.term_matches(form, text, usage=hint_usage)
                 for form in ([str(record.get("source_form") or "")] + aliases)
                 if form.strip()
                 for text in source_texts

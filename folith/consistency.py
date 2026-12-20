@@ -2,11 +2,86 @@
 import re
 
 from . import entity_exceptions
+from . import terminology
 from .terminology import term_matches
 
 
 def spelling(value):
     return str(value or '').strip().strip('《》“”"「」『』').strip()
+
+
+def _record_usage(record):
+    """Referent type derived from the existing record fields (issue #866)."""
+    from . import entity_registry
+    return entity_registry.record_usage(record)
+
+
+def _is_work_title_record(record):
+    return _record_usage(record) == terminology.USAGE_WORK_TITLE
+
+
+def _strip_outer_title_marks(value):
+    text = str(value or '').strip()
+    for left, right in (("《", "》"), ("〈", "〉"), ("『", "』")):
+        if text.startswith(left) and text.endswith(right) and len(text) >= len(left) + len(right):
+            return text[len(left):-len(right)].strip()
+    return text
+
+
+def _title_replacement(record, target):
+    target_text = str(target or '').strip()
+    inner = spelling(target_text)
+    if _is_work_title_record(record):
+        if terminology.has_title_marks(target_text):
+            return target_text
+        from . import entity_registry
+        return entity_registry._wrap_title_target(inner, record)
+    return _strip_outer_title_marks(target_text) if terminology.has_title_marks(target_text) else target_text
+
+
+def _enclosing_title_form(text, start, end):
+    for left, right in (("《", "》"), ("〈", "〉"), ("『", "』")):
+        left_pos = text.rfind(left, 0, start)
+        if left_pos < 0:
+            continue
+        right_pos = text.find(right, end)
+        if right_pos < 0:
+            continue
+        inner = text[left_pos + 1:right_pos]
+        if left in inner or right in inner:
+            continue
+        return text[left_pos:right_pos + 1]
+    return ""
+
+
+def _variant_pattern(variant):
+    return re.compile(
+        (r'(?<![A-Za-z0-9])' if variant[0].isascii() and variant[0].isalnum() else '')
+        + re.escape(variant)
+        + (r'(?![A-Za-z0-9])' if variant[-1].isascii() and variant[-1].isalnum() else ''),
+        re.IGNORECASE)
+
+
+def _all_variant_occurrences_title_marked(text, variant):
+    """True when every occurrence of *variant* in *text* is inside title marks."""
+    if not variant or not text:
+        return False
+    found = False
+    for match in _variant_pattern(variant).finditer(text):
+        found = True
+        if not (terminology.title_marked_span(text, match.start(), match.end())
+                or _enclosing_title_form(text, match.start(), match.end())):
+            return False
+    return found
+
+
+def _variant_has_unmarked_occurrence(text, variant):
+    if not variant or not text:
+        return False
+    return any(
+        not (terminology.title_marked_span(text, match.start(), match.end())
+             or _enclosing_title_form(text, match.start(), match.end()))
+        for match in _variant_pattern(variant).finditer(text))
 
 
 #: 只差一个指示词 / 量词的两种写法是同一个译名（「熊」与「那头熊」、"Bear" 与 "the Bear"）。
@@ -243,9 +318,18 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
     excused_by_segment = (entity_exceptions.exception_index(
         record, pairs=pairs, known_forms=known_forms)
         if include_exceptions else {})
+    work_title = _is_work_title_record(record)
     for index in indexes:
         pair = pairs[index]
-        if pair.get('excluded') or not any(term_matches(source, pair.get('source') or '') for source in sources if source):
+        source_text = pair.get('source') or ''
+        if work_title:
+            source_hit = any(
+                term_matches(source, source_text, usage=terminology.USAGE_WORK_TITLE)
+                for source in sources if source)
+        else:
+            source_hit = any(term_matches(source, source_text)
+                             for source in sources if source)
+        if pair.get('excluded') or not source_hit:
             continue
         target = pair.get('target') or ''
         protected_spans = entity_exceptions.spans(
@@ -253,12 +337,15 @@ def current_occurrences(record, pairs, *, include_exceptions=True, known_forms=(
         protected_spans += [
             (match.start(), match.end())
             for match in _CHINESE_PAREN_RE.finditer(target)]
-        matched = list(dict.fromkeys(
-            match.group() for match in pattern.finditer(target)
-            if not any(start <= match.start() and match.end() <= end
-                       for start, end in protected_spans)))
+        matched = []
+        for match in pattern.finditer(target):
+            if any(start <= match.start() and match.end() <= end
+                   for start, end in protected_spans):
+                continue
+            if match.group() not in matched:
+                matched.append(match.group())
         if matched:
-            rows.append({'index': index, 'source': pair.get('source') or '',
+            rows.append({'index': index, 'source': source_text,
                          'target': target, 'variants': matched,
                          'readonly': bool(pair.get('readonly'))})
     return rows
@@ -366,6 +453,34 @@ def findings(records, pairs, concept_decisions=None, known_forms=()):
     return output
 
 
+def _marked_forms(text, variants):
+    forms = set()
+    for variant in variants:
+        if not variant or not text:
+            continue
+        for match in _variant_pattern(variant).finditer(text):
+            marked = _enclosing_title_form(text, match.start(), match.end())
+            if marked:
+                forms.add(marked)
+    return forms
+
+
+def _variants_to_replace(row, target_sp, replacement, work_title):
+    result = []
+    replacement_marked = terminology.has_title_marks(replacement)
+    for variant in row['variants']:
+        if not work_title \
+                and not _variant_has_unmarked_occurrence(row['target'], variant):
+            continue
+        if spelling(variant).casefold() != target_sp.casefold():
+            result.append(variant)
+            continue
+        if work_title and replacement_marked \
+                and not _all_variant_occurrences_title_marked(row['target'], variant):
+            result.append(variant)
+    return result
+
+
 def preview(record, pairs, target, known_forms=()):
     """Preview entity-name repairs for *record* across *pairs*.
 
@@ -381,21 +496,23 @@ def preview(record, pairs, target, known_forms=()):
     actual changes: a segment is included only when the replacement makes a
     visible difference (same logic as the replacement, so "改 N 段" is correct).
     """
-    target = spelling(target)
-    if not target:
+    target_sp = spelling(target)
+    if not target_sp:
         raise ValueError('请填写确认后的实体译名')
+    replacement = _title_replacement(record, target)
+    work_title = _is_work_title_record(record)
     # Base protected set: target always protected + caller-supplied extras that
     # contain at least one variant as a proper substring.
     changes = []
     for row in current_occurrences(
             record, pairs, known_forms=known_forms,
             full_scan=record.get('status') == 'locked'):
-        variants_to_replace = [v for v in row['variants']
-                                if spelling(v).casefold() != target.casefold()]
+        variants_to_replace = _variants_to_replace(
+            row, target_sp, replacement, work_title)
         if not variants_to_replace:
             continue
         variants_cf = {v.casefold() for v in variants_to_replace}
-        protected = {target}
+        protected = {replacement} | _marked_forms(row['target'], row['variants'])
         for form in (known_forms or ()):
             form_sp = spelling(form)
             if (form_sp
@@ -403,7 +520,8 @@ def preview(record, pairs, target, known_forms=()):
                     and any(v in form_sp and v != form_sp
                             for v in variants_to_replace)):
                 protected.add(form_sp)
-        after = safe_replace(row['target'], variants_to_replace, target, protected)
+        after = safe_replace(row['target'], variants_to_replace,
+                             replacement, protected)
         if after != row['target']:
             changes.append({'index': row['index'], 'source': row['source'],
                             'before': row['target'], 'after': after,
@@ -430,16 +548,18 @@ def change_snippets(record, pairs, target, known_forms=()):
     target_sp = spelling(target)
     if not target_sp:
         return []
+    replacement = _title_replacement(record, target)
+    work_title = _is_work_title_record(record)
     result = []
     for row in current_occurrences(
             record, pairs, known_forms=known_forms,
             full_scan=record.get('status') == 'locked'):
-        variants_to_replace = [v for v in row['variants']
-                                if spelling(v).casefold() != target_sp.casefold()]
+        variants_to_replace = _variants_to_replace(
+            row, target_sp, replacement, work_title)
         if not variants_to_replace:
             continue
         variants_cf2 = {v.casefold() for v in variants_to_replace}
-        protected = {target_sp}
+        protected = {replacement} | _marked_forms(row['target'], row['variants'])
         for form in (known_forms or ()):
             form_sp = spelling(form)
             if (form_sp
@@ -448,13 +568,14 @@ def change_snippets(record, pairs, target, known_forms=()):
                             for v in variants_to_replace)):
                 protected.add(form_sp)
         text = row['target']
-        _, spans = _safe_replace_with_spans(text, variants_to_replace, target_sp, protected)
+        _, spans = _safe_replace_with_spans(
+            text, variants_to_replace, replacement, protected)
         for start, end, _original in spans:
             ctx_start = max(0, start - 20)
             ctx_end = min(len(text), end + 40)
             result.append({
                 'segment_index': row['index'],
                 'old_snippet': text[ctx_start:ctx_end],
-                'new_snippet': text[ctx_start:start] + target_sp + text[end:ctx_end],
+                'new_snippet': text[ctx_start:start] + replacement + text[end:ctx_end],
             })
     return result
