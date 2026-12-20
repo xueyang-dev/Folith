@@ -869,9 +869,13 @@ def entity_consistency_queue(state):
             known_forms=consistency.collect_known_forms(state))
 
 
-def preview_entity_repair(state, source_form, target):
+def preview_entity_repair(state, source_form, target, *, usage=None):
     from folith import consistency
-    record = _entity_registry.EntityRegistry(state.get("entity_registry") or [])._find(source_form)
+    from folith import terminology
+    if usage is None and terminology.has_title_marks(target):
+        usage = terminology.USAGE_WORK_TITLE
+    record = _entity_registry.EntityRegistry(
+        state.get("entity_registry") or [])._find(source_form, usage=usage)
     if record is None:
         raise ValueError("找不到该实体")
     known_forms = consistency.collect_known_forms(state)
@@ -880,7 +884,8 @@ def preview_entity_repair(state, source_form, target):
 
 
 @_serialized_job_mutation
-def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
+def apply_entity_repair(job_id, source_form, target, preview, *, actor="user",
+                        usage=None):
     """Apply only the exact before/after edits the operator reviewed."""
     from folith import consistency
     if _c._job_execution_alive(job_id):
@@ -888,16 +893,20 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
     state = _c.load_job_state(job_id)
     if state is None:
         raise ValueError("找不到任务")
-    current = preview_entity_repair(state, source_form, target)
+    from folith import terminology
+    if usage is None and terminology.has_title_marks(target):
+        usage = terminology.USAGE_WORK_TITLE
+    current = preview_entity_repair(state, source_form, target, usage=usage)
     if current != preview:
         raise ValueError("译文已变化，请重新查看修改预览")
     registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
-    record = registry._find(source_form)
+    record = registry._find(source_form, usage=usage)
     reviewed = {row["index"] for row in consistency.current_occurrences(
         record, state.get("pairs") or [], include_exceptions=False,
-        full_scan=record.get("status") == "locked")}
+        full_scan=record.get("status") == "locked", usage=usage)}
     record["accepted_variants"] = []
-    registry.lock(source_form, consistency.spelling(target), entity_type=record["entity_type"])
+    registry.lock(source_form, consistency.spelling(target),
+                  entity_type=record["entity_type"], usage=usage)
     state["entity_registry"] = registry.to_list()
     indexes = []
     for change in current:
@@ -919,7 +928,7 @@ def apply_entity_repair(job_id, source_form, target, preview, *, actor="user"):
     else:
         _c._invalidate_final_delivery_state(state)
     _refresh_entity_consistency(state, actor=actor, unified=source_form,
-                                unified_reviewed=reviewed)
+                                unified_reviewed=reviewed, unified_usage=usage)
     _c._recheck_delivery_invariants_for_segments(
         state, indexes, actor=actor, job_id=job_id)
     _c.save_job_state(job_id, state)
@@ -954,23 +963,31 @@ def accept_entity_variants(job_id, source_form, *, actor="user"):
 
 
 def _refresh_entity_consistency(state, *, actor="system", unified=None,
-                                unified_reviewed=None, unified_skipped=(), findings=None):
+                                unified_reviewed=None, unified_skipped=(), findings=None,
+                                unified_usage=None):
     if unified:
         from folith import consistency
         registry = _entity_registry.EntityRegistry(state.get("entity_registry") or [])
-        record = registry._find(unified)
+        record = registry._find(unified, usage=unified_usage)
         if record is not None:
             _entity_exceptions.record_residual_exceptions(
                 record, state.get("pairs") or [],
                 reviewed_indexes=unified_reviewed, skip_indexes=unified_skipped,
                 known_forms=consistency.collect_known_forms(state))
             state["entity_registry"] = registry.to_list()
-    live = {item["source"]: item for item in (
-        findings if findings is not None else entity_consistency_queue(state))}
+    live_by_source = {}
+    for item in (findings if findings is not None else entity_consistency_queue(state)):
+        live_by_source.setdefault(str(item.get("source") or ""), []).append(item)
     for finding in state.get("findings") or []:
         if finding.get("type") != "entity_conflict":
             continue
-        current = live.get(finding.get("source"))
+        candidates = live_by_source.get(str(finding.get("source") or ""), [])
+        preferred = finding.get("preferred_target")
+        matches = [item for item in candidates
+                   if preferred and item.get("preferred_target") == preferred]
+        if not matches and (preferred is None or len(candidates) == 1):
+            matches = candidates[:1]
+        current = matches[0] if matches else None
         if current is None:
             if not finding.get("resolved"):
                 finding["resolved"] = True
@@ -1040,13 +1057,18 @@ def preview_terminology_replacement(state, entry_id, old_translation, indexes=No
     """Build exact, reviewable replacements only in segments matching the term.
 
     The operator supplies the existing spelling: absence of a preferred term is
-    not enough evidence to guess what text should be replaced.
+    not enough evidence to guess what text should be replaced.  Matching and
+    replacement reuse the #866/#794 guards: a same-source title/concept pair
+    keeps each sense separate, longer known forms and metalinguistic evidence
+    are not rewritten.
     """
-    from folith.terminology import entry_matches, term_spans
+    from folith import consistency_repair as _repair
+    from folith import terminology
     old = str(old_translation or '').strip()
     if not old:
         raise ValueError('请输入需要替换的原有译名')
-    entry = next((e for e in state.get('glossary') or []
+    entries = normalize_glossary(state.get('glossary') or [])
+    entry = next((e for e in entries
                   if str(e.get('id') or '') == str(entry_id)), None)
     if entry is None or entry.get('status') == 'rejected':
         raise ValueError('找不到可用的术语')
@@ -1055,23 +1077,27 @@ def preview_terminology_replacement(state, entry_id, old_translation, indexes=No
     if not source or not preferred or old == preferred:
         raise ValueError('源术语和首选译名必须有效，且替换前后不能相同')
     selected = None if indexes is None else {int(i) for i in indexes}
+    usage = _repair._entry_usage(entry, entries)
+    matcher = terminology.compiled_glossary(entries)
+    known_forms = _repair.consistency.collect_known_forms(state)
     changes = []
     for index, pair in enumerate(state.get('pairs') or []):
         if selected is not None and index not in selected:
             continue
         before = str(pair.get('target') or '')
-        spans = term_spans(old, before)
-        if (_c.is_excluded(pair) or not entry_matches(entry, str(pair.get('source') or ''))
-                or not spans):
+        source_text = str(pair.get('source') or '')
+        if (_c.is_excluded(pair)
+                or not _repair._source_hit(entry, source_text, usage, matcher)
+                or not terminology.term_spans(old, before)):
             continue
-        after = ''
-        cursor = 0
-        for start, end in spans:
-            after += before[cursor:start] + preferred
-            cursor = end
-        after += before[cursor:]
+        if _repair._protected_segment(state, index, source_text, before)                 == _repair._PROTECT_METALINGUISTIC:
+            continue
+        after, matched = _repair._rewrite_target(
+            before, [old], preferred, usage=usage, known_forms=known_forms)
+        if not matched or after == before:
+            continue
         changes.append({'index': index, 'uid': _c.segment_uid(pair),
-                        'source': str(pair.get('source') or ''), 'before': before,
+                        'source': source_text, 'before': before,
                         'after': after})
     return {'entry_id': str(entry_id), 'source': source, 'old': old,
             'preferred': preferred, 'changes': changes}
