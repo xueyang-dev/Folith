@@ -9,7 +9,8 @@ M-1 把单任务删除的有界性收紧到 ``3.0 + 0.6 s``（"先取消、再�
 本文件钉住四件事：
 
 1. 删除循环在 ``TaskRunner`` 上跑：用一个 16 ms 心跳 ``QTimer`` 量 **GUI 线程
-   最长阻塞**，5 个卡住的任务整批跑完期间必须 < 300 ms（把循环改回同步，这条
+   最长阻塞**，5 个卡住的任务整批跑完期间不得出现卡死（同步删除会阻塞约 18 s），
+   并直接断言 ``adapter.delete_job`` 发生在工作线程上（把循环改回同步，这条
    一定红——实测 ~18 s）；
 2. 有界语义没变：每个任务仍由 ``adapter.delete_job`` 处理，5 个任务最终都被处理
    （删掉的真的没了，拒的仍在且已发取消）；
@@ -27,6 +28,7 @@ M-1 把单任务删除的有界性收紧到 ``3.0 + 0.6 s``（"先取消、再�
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -45,7 +47,10 @@ from task_delete_active_engine_test import FakeEngine  # noqa: E402
 STUCK_JOBS = 5
 #: GUI 单次阻塞的上限。删除本身要等几秒（有界收尾），但那几秒必须在后台；
 #: GUI 线程只该做"收集结果 + 刷新列表"这类毫秒级的事。
-GUI_BLOCK_LIMIT_SECONDS = 0.3
+#: 2 核 Linux CI 跑者给 16 ms 心跳带来过 352 ms 的调度间隙（#899），这不是产品
+#: 卡顿；同步删除的代价是 ~18 s（5 × 3.6 s），所以 1 s 既能容忍慢机抖动，又远低于
+#: 真实回归。线程断言（见测试）才是确定性的主判据。
+GUI_BLOCK_LIMIT_SECONDS = 1.0
 #: 心跳周期：16 ms ≈ 一帧。同步删除时心跳会整段饿死，间隙就是冻结时长。
 HEARTBEAT_MS = 16
 #: 整批的等待上限：5 × (3.0 + 0.6) s 再加余量。
@@ -178,10 +183,20 @@ def _pump(app, predicate, timeout: float = 30.0) -> bool:
 # 1. 5 个卡住的任务：GUI 不冻结，5 个都被处理，拒绝如实呈现
 # ---------------------------------------------------------------------------
 
-def test_deleting_five_stuck_engines_never_blocks_the_gui_thread(window_env):
+def test_deleting_five_stuck_engines_never_blocks_the_gui_thread(
+        window_env, monkeypatch):
     window, app, tmp = window_env["window"], window_env["app"], window_env["data_dir"]
     ids = _make_stuck_jobs()
     names = {job_id: f"stuck-{index}.docx" for index, job_id in enumerate(ids)}
+    gui_thread = threading.current_thread()
+    delete_threads: list[threading.Thread] = []
+    real_delete_job = adapter.delete_job
+
+    def recording_delete_job(job_id):
+        delete_threads.append(threading.current_thread())
+        return real_delete_job(job_id)
+
+    monkeypatch.setattr(adapter, "delete_job", recording_delete_job)
 
     engines = [FakeEngine(tmp, job_id, honor_cancel=False) for job_id in ids]
     for engine in engines:
@@ -208,7 +223,11 @@ def test_deleting_five_stuck_engines_never_blocks_the_gui_thread(window_env):
         assert len(asked) == 1, f"整批只该确认一次：{asked}"
         assert f"{len(ids)} 个任务" in asked[0]
 
-        # (a) GUI 线程没有被删除等待占住。
+        # (a) GUI 线程没有被删除等待占住。最长间隙只防真正的卡死/同步回归；
+        #     "整批删除不在 GUI 线程上"由 delete_job 的调用线程确定性证明。
+        assert len(delete_threads) == len(ids), delete_threads
+        assert all(thread is not gui_thread for thread in delete_threads), \
+            delete_threads
         worst = max(gaps)
         detail = (f"调用返回 {start_seconds * 1000:.0f} ms；"
                   f"心跳 {len(gaps)} 跳，最长间隙 {worst * 1000:.0f} ms")

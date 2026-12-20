@@ -164,6 +164,11 @@ TERMINAL_STATUSES = frozenset({
 #: releases ``.worker.lock`` for us).
 EXIT_STOP_BUDGET = 0.6
 
+#: How long a monitor may take to publish after its child process is gone.  One
+#: shared settle window in ``shutdown_all``: N stuck engines must not add N
+#: monitor waits (on a loaded Windows runner each one could hit 1 s) to exit.
+MONITOR_SETTLE_SECONDS = 1.0
+
 #: Watch cadence of the monitor thread.  Not a GUI timer: it is a plain daemon
 #: thread doing ``Popen.poll()`` plus, once, a ``runtime_state`` read.
 #: Bounded attempts to write the terminal state; see ``_watch``.  Three is enough
@@ -538,20 +543,35 @@ class EngineSupervisor:
         """
         return self._finished.wait(timeout)
 
-    def wait(self, timeout: float) -> bool:
-        """Bounded wait for the child to exit (never called on the GUI thread)."""
+    def _wait_process(self, timeout: float) -> bool:
+        """Bounded wait for the child process itself, not for its monitor."""
         if timeout <= 0:
-            return not self.running
+            return self.proc.poll() is not None
         try:
             self.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             return False
         except (OSError, ValueError):  # pragma: no cover - defensive
-            return not self.running
-        self._finished.wait(timeout=1.0)
+            return self.proc.poll() is not None
         return True
 
-    def abandon(self) -> None:
+    def wait(self, timeout: float = 5.0, *, settle: float | None = None) -> bool:
+        """Bounded wait for the child to exit (never called on the GUI thread).
+
+        ``settle`` bounds the wait for the monitor to publish what it found.  The
+        default keeps the historical one-second grace after the process is gone;
+        ``shutdown_all`` passes ``0`` so its shared deadline covers only the
+        process waits and the monitor writes share one final settle window.
+        """
+        if timeout <= 0:
+            return not self.running
+        if not self._wait_process(timeout):
+            return False
+        self._finished.wait(timeout=MONITOR_SETTLE_SECONDS if settle is None
+                            else max(0.0, settle))
+        return True
+
+    def abandon(self, *, wait_for_monitor: bool = True) -> None:
         """Stop being polite: terminate, then kill.  Never raises.
 
         An engine that outlived its bound is the one case where killing is the
@@ -565,14 +585,16 @@ class EngineSupervisor:
                 self.proc.terminate()
         except (OSError, ValueError):  # pragma: no cover - already gone
             return
-        if self.wait(0.15):
-            return
-        try:
-            if self.proc.poll() is None:
-                self.proc.kill()
-        except (OSError, ValueError):  # pragma: no cover - already gone
-            return
-        self.wait(0.15)
+        stopped = self._wait_process(0.15)
+        if not stopped:
+            try:
+                if self.proc.poll() is None:
+                    self.proc.kill()
+            except (OSError, ValueError):  # pragma: no cover - already gone
+                return
+            stopped = self._wait_process(0.15)
+        if wait_for_monitor and stopped:
+            self._finished.wait(timeout=MONITOR_SETTLE_SECONDS)
 
     def stop(self, timeout: float = EXIT_STOP_BUDGET) -> bool:
         """Notify + bounded wait + abandon.  True when the child exited on its own."""
@@ -1329,13 +1351,23 @@ def shutdown_all(*, budget: float = EXIT_STOP_BUDGET) -> Dict[str, Any]:
     deadline = started + max(0.0, budget)
     for sup in supervisors:
         sup.request_stop()
+    abandoned_sups: List[EngineSupervisor] = []
     for sup in supervisors:
         remaining = max(0.0, deadline - time.monotonic())
-        if sup.wait(remaining):
+        if sup.wait(remaining, settle=0.0):
             report["stopped"].append(sup.job_id)
         else:
-            sup.abandon()
-            report["abandoned"].append(sup.job_id)
+            abandoned_sups.append(sup)
+    # Kill every child that outlived the shared budget, then give all monitors
+    # one shared settle window.  Serial per-child monitor waits were what made
+    # three stuck engines cost ~3.5 s on Windows despite a 0.5 s budget (#899).
+    for sup in abandoned_sups:
+        sup.abandon(wait_for_monitor=False)
+    settle_deadline = time.monotonic() + MONITOR_SETTLE_SECONDS
+    for sup in supervisors:
+        remaining = max(0.0, settle_deadline - time.monotonic())
+        sup.wait_finished(remaining)
+    report["abandoned"] = [sup.job_id for sup in abandoned_sups]
     report["waited"] = round(time.monotonic() - started, 2)
     return report
 
