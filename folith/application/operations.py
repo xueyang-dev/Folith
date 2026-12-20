@@ -7,8 +7,9 @@ carries one of the three permission tiers:
 * ``read_only`` (只读) — queries that never write task state, files or journal;
 * ``write_candidate`` (写) — writes that only create pending candidates through
   ``core.commit_candidates`` (existing candidate protection) and append one
-  entry to the durable operation journal (``state["operation_log"]``) inside
-  the same snapshot;
+  entry to the durable operation journal (the task sidecar
+  ``operation_log.jsonl``, with a bounded recent window mirrored in
+  ``state["operation_log"]``);
 * ``needs_confirmation`` (危险) — worker control and delivery export that must
   pass an explicit ``confirmed=True`` from the caller.
 
@@ -41,9 +42,14 @@ SOURCE_CLI = _journal.SOURCE_CLI
 SOURCE_MCP = _journal.SOURCE_MCP
 PROPOSE_OPERATION = _journal.PROPOSE_OPERATION
 OPERATION_LOG_KEY = _journal.OPERATION_LOG_KEY
+OPERATION_LOG_SUMMARY_KEY = _journal.OPERATION_LOG_SUMMARY_KEY
+OPERATION_LOG_FILE = _journal.OPERATION_LOG_FILE
+OPERATION_LOG_RECENT_LIMIT = _journal.OPERATION_LOG_RECENT_LIMIT
 now_iso = _journal.now_iso
 append_operation = _journal.append_operation
 operation_entries = _journal.operation_entries
+operation_log_path = _journal.operation_log_path
+read_operation_log = _journal.read_operation_log
 
 _PERMISSION_LABELS = {
     PERMISSION_READ_ONLY: "只读",
@@ -382,12 +388,15 @@ def record_candidate_operation(state: Dict[str, Any], *, job_id: str,
                                origin: str = "",
                                segment_ids: Optional[Mapping[str, str]] = None,
                                permission: str = PERMISSION_WRITE_CANDIDATE,
+                               output_dir: Any = None,
                                ) -> Dict[str, Any]:
     """Append one journal entry using the existing ``operation_log`` shape.
 
     The caller owns the state snapshot; this helper only writes the journal
-    entry so core paths that commit candidates in one transaction share the
-    exact same journal format as ``submit_candidates``.
+    entry into the bounded state window so core paths that commit candidates in
+    one transaction share the exact same journal format as
+    ``submit_candidates``.  ``core.save_job_state`` flushes it to the sidecar
+    after the snapshot commits.
     """
     return _journal.append_operation(
         state,
@@ -401,6 +410,7 @@ def record_candidate_operation(state: Dict[str, Any], *, job_id: str,
         duplicate_count=duplicate_count,
         origin=origin,
         segment_ids=segment_ids,
+        output_dir=output_dir,
     )
 
 
@@ -580,9 +590,12 @@ def save_delivery_asset_copy(job_id: str, version: int, name: str,
 # ---------------------------------------------------------------------------
 
 def operation_log_entries(state: Any, *, source: str = "",
-                          operation: str = "") -> List[Dict[str, Any]]:
+                          operation: str = "", job_id: Any = "",
+                          output_dir: Any = None) -> List[Dict[str, Any]]:
     """Read-only view of a task's operation log (future ``folith log`` base)."""
-    return _journal.operation_entries(state, source=source, operation=operation)
+    return _journal.operation_entries(
+        state, source=source, operation=operation, job_id=job_id,
+        output_dir=output_dir)
 
 
 __all__ = [
@@ -591,7 +604,10 @@ __all__ = [
     "OPERATION_APPLY_CONSISTENCY_REPAIR",
     "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
     "OPERATION_EXPORT_DELIVERY",
+    "OPERATION_LOG_FILE",
     "OPERATION_LOG_KEY",
+    "OPERATION_LOG_RECENT_LIMIT",
+    "OPERATION_LOG_SUMMARY_KEY",
     "OPERATION_LOOKUP_TM",
     "OPERATION_LOOKUP_TERMS",
     "OPERATION_PAUSE_TASK",
@@ -630,6 +646,7 @@ __all__ = [
     "operation_entries",
     "preview_consistency_repair",
     "operation_log_entries",
+    "operation_log_path",
     "operation_spec",
     "operation_specs",
     "pause_task",
@@ -638,6 +655,7 @@ __all__ = [
     "read_segment_rows",
     "read_segments",
     "read_status",
+    "read_operation_log",
     "read_task_runtime",
     "record_candidate_operation",
     "save_delivery_archive",

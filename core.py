@@ -84,6 +84,7 @@ def _lazy(name):
 from folith import models as _models
 from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
+from folith import operation_log as _operation_log
 from folith import context as _context
 from folith import delivery as _delivery
 from folith import knowledge as _knowledge
@@ -11105,6 +11106,7 @@ def save_job_state(job_id, state):
             # without an atomic written signature we deliberately do not bind a
             # save hint and let the next edit reload authoritative state.
             durable, saved_signature = save_result, None
+        _operation_log.flush_after_save(job_id, state)
         if durable is not False:
             try:
                 _state_journal.rotate_if_applied(job_id, state)
