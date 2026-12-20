@@ -1,13 +1,13 @@
-"""Minimal durable operation log for CLI candidate writes (#484/#941).
+"""Durable operation journal for candidate writes (#484/#941).
 
-The full typed operation layer (permission registry, general operation journal
-and every human-gated write) belongs to #484.  This module is the small slice
-#941 needs now: a candidate-changing propose records one entry in the task state
-(``state["operation_log"]``) inside the same snapshot transaction that stores
-the protected candidates.  Entries carry the #484 permission label, the
-transport source (``gui`` / ``cli`` / ``mcp``, per #487), the caller's author,
-the change source metadata and the created candidate ids.  Dry-run, read-only
-and duplicate-submit paths never append an entry.
+The typed operation catalog and permission enforcement live in
+``folith.application.operations``.  This module owns the durable journal format:
+the minimal slice #941 needed was a candidate-changing propose recording one
+entry in the task state (``state["operation_log"]``) inside the same snapshot
+transaction that stores the protected candidates.  Entries carry the #484
+permission label, the transport source (``gui`` / ``cli`` / ``mcp``, per #487),
+the caller's author, the change source metadata and the created candidate ids.
+Dry-run, read-only and duplicate-submit paths never append an entry.
 """
 from __future__ import annotations
 

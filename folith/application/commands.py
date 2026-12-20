@@ -417,6 +417,23 @@ def start_job(
     project_id: Optional[str] = None,
     target_lang: Optional[str] = None,
 ) -> bool:
+    """Start or resume a task through the typed operation layer (#484)."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.start_task(
+        job_id, values, filename=filename, file_bytes=file_bytes,
+        project_id=project_id, target_lang=target_lang, confirmed=True)
+
+
+def _start_job_impl(
+    job_id: str,
+    values: "SettingsSources | Mapping[str, Any]",
+    *,
+    filename: Optional[str] = None,
+    file_bytes: Optional[bytes] = None,
+    project_id: Optional[str] = None,
+    target_lang: Optional[str] = None,
+) -> bool:
     """Start a task, or resume one that is not running.
 
     ``file_bytes`` present means "start this new task"; ``None`` means "resume
@@ -554,11 +571,27 @@ def resume_job(job_id: str, values: "SettingsSources | Mapping[str, Any]") -> bo
 # ---------------------------------------------------------------------------
 
 def pause_job(job_id: str) -> bool:
+    """Ask the running worker to pause, through the typed operation layer."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.pause_task(job_id, confirmed=True)
+
+
+def _pause_job_impl(job_id: str) -> bool:
     """Ask the running worker to pause after the current operation."""
     return bool(_core().request_job_pause(str(job_id or "")))
 
 
 def continue_job(
+    job_id: str, values: "SettingsSources | Mapping[str, Any] | None" = None
+) -> bool:
+    """Continue a paused task through the typed operation layer (#484)."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.continue_task(job_id, values, confirmed=True)
+
+
+def _continue_job_impl(
     job_id: str, values: "SettingsSources | Mapping[str, Any] | None" = None
 ) -> bool:
     """Continue a paused task whose worker is still alive.

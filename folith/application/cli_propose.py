@@ -1,7 +1,7 @@
 """CLI changeset import as translation candidates (#941).
 
-Primary scope implemented here (using the minimal #484 operation-log slice;
-the full typed operation layer and remaining permission tiers stay in #484):
+Primary scope implemented here (submitted through the typed #484 operation
+layer, ``folith.application.operations.submit_changeset``):
 
 * ``folith propose JOB --changes changes.jsonl [--dry-run] --json`` verifies
   each change against the authoritative task state (segment identity, target
@@ -479,6 +479,14 @@ def _result(job_id: str, resolved: Path, processed: Mapping[str, Any], *,
 
 def propose_changes(job_id: str, data_dir: Path, changes_path: str, *,
                     dry_run: bool = False) -> Dict[str, Any]:
+    """Validate a changeset and import valid changes as pending candidates."""
+    return _operations.submit_changeset(
+        job_id, data_dir, changes_path, dry_run=dry_run,
+        source=_operations.SOURCE_CLI)
+
+
+def _propose_changes_impl(job_id: str, data_dir: Path, changes_path: str, *,
+                          dry_run: bool = False) -> Dict[str, Any]:
     """Validate a changeset and import valid changes as pending candidates."""
     resolved = pin_data_dir(data_dir)
     entries = parse_changes_file(changes_path, resolved)

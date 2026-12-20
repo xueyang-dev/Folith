@@ -880,6 +880,14 @@ def _full_job_status_view(job_id: str, resolved: Path, summary: Any) -> Dict[str
 
 
 def job_status_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
+    """Compact job status, routed through the typed operation layer (#484)."""
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    return _operations.read_status(job_id, data_dir,
+                                   source=_operations.SOURCE_CLI)
+
+
+def _job_status_view_impl(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Compact job status: runtime view, delivery pre-check and usage.
 
     Active/intermediate polling uses the lightweight runtime view without a
