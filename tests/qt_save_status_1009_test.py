@@ -139,7 +139,7 @@ def test_failed_save_is_visible_and_keeps_the_text_as_a_draft(client, monkeypatc
 
 
 def test_save_error_does_not_leak_to_another_task(client, monkeypatch):  # noqa: F811
-    adapter, core, app = client["adapter"], client["core"], client["app"]
+    adapter, app = client["adapter"], client["app"]
     job_a = _seed_job(client, ["甲。", "乙。"], name="error-a.docx")
     job_b = _seed_job(client, ["丙。", "丁。"], name="error-b.docx")
     window = client["window"]
