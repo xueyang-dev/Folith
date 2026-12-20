@@ -223,6 +223,8 @@ class TermsPanel(QWidget):
         self.duplicates_button.clicked.connect(self._find_duplicates)
         self.locate_button = QPushButton(i18n.tr('定位相关段落'))
         self.locate_button.clicked.connect(self._locate_current)
+        self.book_bible_button = QPushButton(i18n.tr('全书设定集…'))
+        self.book_bible_button.clicked.connect(self._open_book_bible)
         self.impact_heading = QLabel('')
         self.impact_heading.setWordWrap(True)
         # 影响范围预览也是同一张"术语表"外观（F15）：面板里不允许第二套表格。
@@ -345,6 +347,7 @@ class TermsPanel(QWidget):
         layout.addLayout(quick_actions)
         quick_actions.addWidget(self.locate_button)
         quick_actions.addWidget(self.workspace_button)
+        quick_actions.addWidget(self.book_bible_button)
         quick_actions.addWidget(self.conflicts_button)
         layout.addWidget(self.duplicates_button)
         layout.addWidget(self.hint)
@@ -608,6 +611,11 @@ class TermsPanel(QWidget):
                 self.impact_table.setItem(row, column, item)
         if result['total'] > len(segments):
             self.impact_heading.setText(self.impact_heading.text() + i18n.tr(' · 仅显示前 200 段'))
+
+    def _open_book_bible(self) -> None:
+        from .book_bible_dialog import open_book_bible_dialog
+        host = self.window() or self
+        open_book_bible_dialog(host, self._job_id)
 
     def _open_impact_segment(self, row: int, _column: int) -> None:
         item = self.impact_table.item(row, 0)
