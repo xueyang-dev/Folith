@@ -34,6 +34,7 @@ APP_STATE_FILES = (".instance.lock", "instance.json")
 STAGING_PREFIX = ".import-staging-"
 DRAFTS_FILE = "translation_drafts.json"
 JOURNAL_FILE = "state_journal.jsonl"
+OPERATION_LOG_FILE = "operation_log.jsonl"
 
 
 class LegacyImportError(RuntimeError):
@@ -211,6 +212,12 @@ def _verify_job(staged: Path, original: Path) -> list[str]:
                 problems.append("drafts file has no drafts list")
         except (OSError, ValueError) as exc:
             problems.append(f"drafts unreadable: {exc}")
+    operation_log = staged / OPERATION_LOG_FILE
+    if operation_log.exists():
+        try:
+            operation_log.read_bytes()
+        except OSError as exc:
+            problems.append(f"operation log unreadable: {exc}")
 
     expected_count, expected_bytes = _job_manifest(original)
     actual_count, actual_bytes = _job_manifest(staged)
