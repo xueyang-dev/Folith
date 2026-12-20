@@ -1,6 +1,6 @@
 # Folith 0.8.9 发布说明
 
-代码基线为 `v0.8.9-rc.1`（`123361a3`）。本文件只写该基线上**已合入**的里程碑「v0.8.9 · Risk Review, Book-wide Checks & RoleEvent」改动。
+代码基线为 `v0.8.9`（与 `v0.8.9-rc.2` 同一提交 `e7341345`）。本文件只写该基线上**已合入**的里程碑「v0.8.9 · Risk Review, Book-wide Checks & RoleEvent」改动。
 
 本版主题是**完整 CLI，让 AI Agent 能通过命令行操作 Folith**：从初始化、后台运行、暂停/取消/重试、观察与日志，到按格式导出、查看冻结版本、读取段落/发现项/译名并提交候选，Agent 都能在终端完成，需要人判断的地方停下来交回桌面端。同时修复了万段任务保存修改后的长时间停顿，并补齐审校风险路由、全书译名检查与角色事件的收尾。CLI 与原生窗口仍有未验收边界，见「已知限制与未验收项」。
 
@@ -56,7 +56,7 @@
 | 项目 | 状态 |
 | --- | --- |
 | 版本号四处 | **已改 0.8.9**（#1089）：`pyproject.toml`、`core.py` User-Agent、`folith/ocr_online.py` User-Agent、`tests/smoke_test.py` 断言 |
-| 代码基线上的 CI | `v0.8.9-rc.1` 基线 `a251857d` 的 Release Validation `50501251509` 全绿：Windows / macOS 候选包（含 DMG 安装自检）、Main Full Regression（Windows 3 片）、Shared Qt |
+| 代码基线上的 CI | `e7341345` 的 Release Validation `50574656568` 全绿（Windows 分片 1 一次计时抖动，重跑通过）：Windows / macOS 候选包（含 DMG 安装自检）、Main Full Regression（Windows 3 片）、Shared Qt |
 | #1009 保存停顿 | W-109：最坏 11.6 s，中位 5.6–6.2 s（0.8.8 约 13 s），未达 1 s，列为已知限制 |
 | #1085 Windows 后台运行 | W-111 通过：单测 7/7 ×2，真机 detached run 正常完成 |
 | macOS 原生验收（#524 / #102） | rc.1 深色/浅色、1180 与最小宽度 840 截图通过；发现 #1092、#1093，已在 rc.2 修复 |
