@@ -382,6 +382,46 @@ def test_probe_timeout_is_unavailable_not_a_two_hour_hang(tmp_path, monkeypatch,
     assert "timed out" in entry["probe_note"]
 
 
+def test_probe_timeout_includes_partial_output(monkeypatch):
+    import subprocess
+
+    from scripts import qt_selftest_rounds_ci as driver
+
+    def fake_bounded(command, **kwargs):
+        raise subprocess.TimeoutExpired(
+            command, kwargs["timeout"], output="banner\n",
+            stderr="Traceback: waiting for console\n")
+
+    monkeypatch.setattr(driver, "run_bounded", fake_bounded)
+    exposed, note = driver.probe_entry(["fake-folith"], timeout=30)
+    assert exposed is False
+    assert "timed out after 30s" in note
+    assert "waiting for console" in note
+
+
+def test_probe_nonzero_exit_reports_code_and_stderr(tmp_path, monkeypatch,
+                                                     capsys):
+    import subprocess
+
+    from scripts import qt_selftest_rounds_ci as driver
+
+    def fake_bounded(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command, 3, "", "loading\nRuntimeError: windowed stdio missing\n")
+
+    monkeypatch.setattr(driver, "run_bounded", fake_bounded)
+    monkeypatch.setattr(driver, "discover",
+                        lambda app: (["fake-folith"], "frozen:fake-folith"))
+    assert driver.main(["--frozen-app", "ignored", "--out", str(tmp_path),
+                        "--discover-only"]) == 0
+    captured = capsys.readouterr()
+    assert "exited with code 3" in captured.err
+    assert "RuntimeError: windowed stdio missing" in captured.err
+    entry = json.loads(captured.out.splitlines()[0])
+    assert entry["selftest_rounds_flag"] is False
+    assert "exited with code 3" in entry["probe_note"]
+
+
 def test_round_log_is_split_by_the_product_progress_lines(tmp_path):
     from scripts import qt_selftest_rounds_ci as driver
 
@@ -618,6 +658,21 @@ def test_every_ci_call_site_keeps_the_driver_budget_inside_its_job():
     # 20-minute pre-step so a slow dependency/test phase cannot invalidate it.
     total = 1200 + driver.PROBE_TIMEOUT_S + 180 + driver.KILL_BUDGET_S
     assert total < job_minutes * 60, (total, job_minutes * 60)
+
+    candidate = frozen.split("  qt-windows:", 1)[1].split("  frozen-rounds:", 1)[0]
+    assert "scripts/qt_selftest_rounds_ci.py" in candidate
+    assert "--rounds 1" in candidate
+    assert "${{ runner.temp }}/qt-selftest-rounds/" in candidate
+    candidate_bound = int(re.search(r"--timeout-seconds\s+(\d+)",
+                                   candidate).group(1))
+    candidate_job = int(re.search(r"timeout-minutes:\s*(\d+)",
+                                  candidate).group(1))
+    assert candidate_job == 90
+    # Budget a 20-minute pre-step: the candidate runs in ~12 minutes on Windows.
+    candidate_total = (1200 + driver.PROBE_TIMEOUT_S + candidate_bound
+                       + driver.KILL_BUDGET_S)
+    assert candidate_total < candidate_job * 60, (candidate_total,
+                                                  candidate_job * 60)
 
 
 def test_kill_budget_covers_the_tree_kill_worst_case():

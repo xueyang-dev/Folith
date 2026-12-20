@@ -241,6 +241,16 @@ jobs:
               --out "$env:RUNNER_TEMP/qt-$format/report.json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Frozen selftest discovery probe and one round
+        shell: powershell
+        # #898: run the frozen --help probe in the candidate job so a
+        # windowed-stdio hang or missing flag fails before the nightly run.
+        run: |
+          python scripts/qt_selftest_rounds_ci.py `
+            --frozen-app "$env:GITHUB_WORKSPACE/dist/qt-windows/Folith/Folith.exe" `
+            --rounds 1 --timeout-seconds 300 `
+            --out "$env:RUNNER_TEMP/qt-selftest-rounds"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows artifact and release checks
         shell: powershell
         run: |
@@ -283,6 +293,7 @@ jobs:
             ${{ runner.temp }}/qt-epub/
             ${{ runner.temp }}/qt-txt/
             ${{ runner.temp }}/qt-md/
+            ${{ runner.temp }}/qt-selftest-rounds/
           if-no-files-found: error
       - name: Upload failed Windows diagnostics
         if: failure()
