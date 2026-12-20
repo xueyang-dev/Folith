@@ -18,6 +18,7 @@ import pytest
 import core
 from folith import snapshots
 from folith.qt import adapter
+from folith.application import workspace as _workspace
 
 SOURCE_NAME = "Model Risk Governance Standard.docx"
 
@@ -78,7 +79,7 @@ def test_archive_name_uses_the_source_name_and_sanitizes_it(freeze, monkeypatch)
         "报告 v2_ 客户_delivery_v1.zip"
 
     # 没有原文件名时退回中性名字，仍然能分辨版本。
-    monkeypatch.setattr(adapter, "_source_name", lambda job_id, state=None: "")
+    monkeypatch.setattr(_workspace, "_source_name", lambda job_id, state=None: "")
     assert adapter.delivery_archive_name(job_id, version) == f"delivery_v{version}.zip"
 
 
@@ -170,7 +171,7 @@ def test_save_archive_writes_the_same_bytes_atomically(frozen, tmp_path, monkeyp
         built.append(data)
         return data
 
-    monkeypatch.setattr(adapter, "delivery_archive_bytes", recording_build)
+    monkeypatch.setattr(_workspace, "delivery_archive_bytes", recording_build)
     written = adapter.save_delivery_archive(job_id, version, destination)
     assert written == destination
     # The save path must go through the validated builder (and build once).

@@ -9,7 +9,7 @@
 
     core.py              15,395
     folith/qt/views.py    7,873
-    folith/qt/adapter.py  6,916
+    folith/qt/adapter.py  1,639
     folith/qt/window.py   4,852
 
 **只降不升**：拆走逻辑后把数字往下调；涨一行就红。真要把逻辑留在这四个文件里，必须在
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LINE_BUDGETS = {
     "core.py": 15_395,
     "folith/qt/views.py": 7_873,
-    "folith/qt/adapter.py": 6_916,
+    "folith/qt/adapter.py": 1_639,
     # #1009 save hint signature wiring (OC-220); +2 lines, new logic stays in storage
     "folith/qt/window.py": 4_854,
 }
