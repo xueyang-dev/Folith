@@ -77,20 +77,114 @@ def reset_term_pattern_cache() -> None:
         _TERM_PATTERN_CACHE.clear()
 
 
-def term_matches(term: str, text: str) -> bool:
+#: 指称类型（用法）维度。同一源文形态可能既是作品名（译名带书名号），又是
+#: 普通概念/普通词（译名不带书名号）；匹配原文时必须按用法区分，不能把所有
+#: 大小写/带号形态合并成同一处命中（issue #866）。
+USAGE_WORK_TITLE = "work_title"
+USAGE_PLAIN = "plain"
+_WORK_TITLE_USAGES = frozenset({USAGE_WORK_TITLE, "title", "work", "book"})
+_PLAIN_USAGES = frozenset({USAGE_PLAIN, "plain", "concept", "ordinary", "non_title"})
+
+_WORK_TITLE_TARGET_RE = re.compile(r"[《》〈〉『』]")
+_TITLE_MARK_PAIRS = {"《": "》", "〈": "〉", "『": "』"}
+_QUOTE_MARK_PAIRS = {
+    "《": "》", "〈": "〉", "『": "』", "「": "」", "“": "”", "‘": "’",
+    "\"": "\"", "'": "'",
+}
+
+
+def has_title_marks(value: Any) -> bool:
+    """译名/文本是否带书名号（作品名级形态）。"""
+    return bool(_WORK_TITLE_TARGET_RE.search(str(value or "")))
+
+
+def title_marked_span(text: str, start: int, end: int) -> bool:
+    """``text[start:end]`` 是否被书名号直接包裹（允许内部/外部空白）。"""
+    text = text or ""
+    left = text[:max(0, int(start))].rstrip()
+    right = text[min(len(text), int(end)):].lstrip()
+    if not left or not right:
+        return False
+    return _TITLE_MARK_PAIRS.get(left[-1]) == right[0]
+
+
+def _quoted_span(text: str, start: int, end: int) -> bool:
+    text = text or ""
+    left = text[:max(0, int(start))].rstrip()
+    right = text[min(len(text), int(end)):].lstrip()
+    if not left or not right:
+        return False
+    return _QUOTE_MARK_PAIRS.get(left[-1]) == right[0]
+
+
+def _usage_kind(usage: Optional[str]) -> Optional[str]:
+    if usage is None:
+        return None
+    value = str(usage).strip().lower()
+    if value in _WORK_TITLE_USAGES:
+        return USAGE_WORK_TITLE
+    if value in _PLAIN_USAGES:
+        return USAGE_PLAIN
+    return None
+
+
+def _title_usage_match(form: str, matched: str, text: str,
+                       start: int, end: int) -> bool:
+    if _CJK_RE.search(form):
+        return title_marked_span(text, start, end) or _quoted_span(text, start, end)
+    if _title_case_surface(form, matched):
+        return True
+    return title_marked_span(text, start, end) or _quoted_span(text, start, end)
+
+
+def _plain_usage_match(form: str, matched: str, text: str,
+                       start: int, end: int) -> bool:
+    if title_marked_span(text, start, end):
+        return False
+    if _CJK_RE.search(form):
+        return True
+    if any(ch.isupper() for ch in form):
+        return not _title_case_surface(form, matched)
+    return not (matched != form and any(ch.isupper() for ch in matched))
+
+
+def _usage_match_spans(term: str, text: str, usage: str):
+    if _CJK_RE.search(term):
+        start = 0
+        while True:
+            index = text.find(term, start)
+            if index < 0:
+                return
+            yield index, index + len(term), term
+            start = index + max(1, len(term))
+    for match in _term_pattern(term).finditer(text):
+        yield match.start(), match.end(), match.group(0)
+
+
+def term_matches(term: str, text: str, *, usage: Optional[str] = None) -> bool:
     """术语是否出现在文本中。
 
     - CJK 术语：直接子串（中文无词界，子串即出现）；
     - ASCII/混合术语：大小写不敏感 + 字母数字边界（"AI" 不会误命中
       "MAIN" / "MTI" 中的 "MT"）。
+
+    ``usage`` 可选区分同形异指（issue #866）：``"work_title"`` 只认作品名
+    用法（标题大小写变体或书名号/引号包裹，排除普通小写 ``poetry``）；
+    ``"plain"`` 只认概念/普通用法（排除作品名形态）。不传时保持历史的
+    大小写不敏感语义。
     """
     term = (term or "").strip()
     text = text or ""
     if not term or not text:
         return False
-    if _CJK_RE.search(term):
-        return term in text
-    return bool(_term_pattern(term).search(text))
+    kind = _usage_kind(usage)
+    if kind is None:
+        if _CJK_RE.search(term):
+            return term in text
+        return bool(_term_pattern(term).search(text))
+    check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
+    return any(check(term, matched, text, start, end)
+               for start, end, matched in _usage_match_spans(term, text, kind))
 
 
 #: 英文代词、限定词与助动词。它们的译法取决于每一句的指代对象（例如 He 指上帝时译
@@ -121,12 +215,18 @@ def is_function_word_expression(text: str) -> bool:
     return bool(tokens) and all(token in _FUNCTION_WORDS for token in tokens)
 
 
-def term_spans(term: str, text: str) -> List[Tuple[int, int]]:
+def term_spans(term: str, text: str, *, usage: Optional[str] = None) -> List[Tuple[int, int]]:
     """Return display spans using exactly the same boundaries as term_matches."""
     term = (term or '').strip()
     text = text or ''
     if not term or not text:
         return []
+    kind = _usage_kind(usage)
+    if kind is not None:
+        check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
+        return [(start, end)
+                for start, end, matched in _usage_match_spans(term, text, kind)
+                if check(term, matched, text, start, end)]
     pattern = re.compile(re.escape(term)) if _CJK_RE.search(term) else _term_pattern(term)
     return [(match.start(), match.end()) for match in pattern.finditer(text)]
 
@@ -315,7 +415,7 @@ def entry_matches(entry: Mapping[str, Any], text: str,
 #
 # 自动冻结路径（``has_ordinary_case_usage``）仍用严格逐字节口径：只要正文出现
 # 非原样大小写就交给人工，用户/模型把作品名写成全大写也不会触发自动锁定。
-_WORK_TITLE_TARGET_RE = re.compile(r"[《》〈〉『』]")
+# 注：``_WORK_TITLE_TARGET_RE`` 在 term_matches 的用法区分处定义。
 
 
 def is_work_title_entry(entry: Mapping[str, Any]) -> bool:
