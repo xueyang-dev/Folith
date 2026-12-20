@@ -1,6 +1,7 @@
 """Project style guide as a persisted project asset (#477)."""
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
@@ -8,10 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import pytest
 
 import core  # noqa: E402
+from offline_provider import OfflineProvider  # noqa: E402
+from folith import project as project_module  # noqa: E402
 from folith import project_style as style  # noqa: E402
 from folith import project_style_assets as assets  # noqa: E402
 
@@ -169,3 +173,99 @@ def test_direction_mismatch_style_guide_is_never_injected(output_dir):
         target_lang="English")
     assert "English register" in good_text
     assert good_meta["style_guide"]["register"] == "English register"
+
+
+def test_automatic_pipeline_persists_project_style_findings(output_dir, tmp_path):
+    from docx import Document as Docx
+
+    document = Docx()
+    document.add_paragraph("We describe the canopy structure.")
+    path = tmp_path / "style-pipeline.docx"
+    document.save(str(path))
+    project = core.create_project("自动风格项目", target_lang="简体中文")
+    assets.save(project["project_id"], {"banned_words": ["陈述"]})
+
+    old_call = core.call_llm
+    core.call_llm = OfflineProvider()
+    try:
+        state = core.new_job_state(path.name)
+        state["project_id"] = project["project_id"]
+        core.save_job_state("style-pipeline", state)
+        result = core.run_job_pipeline(
+            "style-pipeline", path.name, path.read_bytes(),
+            provider="DeepSeek", api_key="k", model="m", target_lang="简体中文",
+            auto_term=False, enable_report=False, translation_theory="",
+            user_glossary=[], style_rules="", enable_review=False,
+            enable_annotate=False, use_tm=False,
+            delivery_config={"deliver_report": False})
+    finally:
+        core.call_llm = old_call
+
+    kinds = [f.get("kind") for f in result.get("findings") or []]
+    assert "project_style_banned_word" in kinds, kinds
+    finding = next(f for f in result["findings"]
+                   if f.get("kind") == "project_style_banned_word")
+    assert finding["severity"] == "actionable"
+    assert "项目风格指南" in finding["rule_source"]
+
+
+def test_project_memory_export_import_carries_style_guide(output_dir):
+    project = core.create_project("风格导出", target_lang="简体中文")
+    guide = style.normalize_style_guide({
+        "register": "正式", "person": "第三人称",
+        "punctuation": "中文全角标点", "numbers_units": "数字与单位之间加空格",
+        "citation": "APA 7", "banned_words": ["进行"],
+        "free_notes": "保留作者原注。",
+    })
+    assets.save(project["project_id"], guide)
+
+    blob = core.export_project_memory(project["project_id"])
+    payload = json.loads(blob)
+    assert payload["style_guide"] == guide
+
+    restored, report = core.import_project_memory(blob, name="风格导入")
+    assert restored["style_guide"] == guide
+    assert report["style_guide_added"] > 0
+    assert report["style_guide_conflicts"] == []
+
+    _, again = core.import_project_memory(blob, name="风格导入")
+    assert again["style_guide_added"] == 0
+    assert again["style_guide_conflicts"] == []
+
+
+def test_project_memory_import_style_guide_never_overwrites_local_fields(output_dir):
+    local = core.create_project("本地风格", target_lang="简体中文")
+    assets.save(local["project_id"], {
+        "register": "本地语域", "banned_words": ["进行"]})
+    peer = core.create_project("对方风格", target_lang="简体中文")
+    assets.save(peer["project_id"], {
+        "register": "对方语域", "person": "第三人称",
+        "banned_words": ["一个", "进行"]})
+    blob = core.export_project_memory(peer["project_id"])
+
+    saved, report = core.import_project_memory(blob, name="本地风格")
+    guide = saved["style_guide"]
+    assert guide["register"] == "本地语域"
+    assert guide["person"] == "第三人称"
+    assert guide["banned_words"] == ["进行", "一个"]
+    assert "register" in report["style_guide_conflicts"]
+    assert report["style_guide_added"] == 2
+
+
+def test_legacy_memory_payload_without_style_guide_imports_unchanged(output_dir):
+    project = core.create_project("旧版导出", target_lang="简体中文")
+    payload = {
+        "format": project_module.MEMORY_FORMAT,
+        "format_version": project_module.MEMORY_FORMAT_VERSION,
+        "project": {"project_id": "legacy", "name": "旧版导出",
+                    "description": ""},
+        "glossary": [], "glossary_versions": [], "style_rules": [],
+        "human_decisions": [], "promotion_log": [], "translation_memory": {},
+    }
+    payload["content_sha256"] = project_module._payload_digest(payload)
+    restored, report = core.import_project_memory(
+        payload, name="旧版导出导入")
+    assert restored["style_guide"] == style.empty_style_guide()
+    assert report["style_guide_added"] == 0
+    assert report["style_guide_conflicts"] == []
+    assert core.load_project(project["project_id"]) is not None
