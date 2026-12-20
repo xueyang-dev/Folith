@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QApplication
 
 import core
 from folith import book_consistency
 from folith import models
 from folith import retrospective as retro
-from folith.application import operations
+from folith.application import operations, workspace
+from folith.qt.task_details_panel import TaskDetailsPanel
 from folith.storage import job_repository as repo
 
 TARGET_LANG = "简体中文"
@@ -164,6 +166,42 @@ def test_cross_batch_conflict_reaches_retrospective_and_confirmed_repair(outputs
     stale = [item for item in saved[retro.SUGGESTIONS_KEY]
              if item["segment_index"] == 0]
     assert stale and stale[0]["status"] == retro.STATUS_STALE
+
+
+def test_book_batch_marker_record_reaches_gui_facts_and_repair(outputs):
+    """``BOOK_BATCH`` (-1) is a marker, never an index into the batches."""
+    QApplication.instance() or QApplication([])
+    pairs = [_pair("Violet walks into the northern archive before dawn.",
+                   "紫罗兰走进北方档案馆。")]
+    state = core.new_job_state("marker.docx")
+    state.update({"paras": [pairs[0]["source"]], "pairs": pairs,
+                  "glossary": _glossary(), "target_lang": TARGET_LANG})
+    retro.observe_book(
+        state,
+        findings=[{
+            "type": "glossary", "severity": "actionable", "conflict": True,
+            "entry_id": "term-violet", "segment_id": 0,
+            "target_span": "紫罗兰", "source_span": "Violet",
+        }],
+        pairs=pairs, glossary=_glossary())
+    core.save_job_state("marker", state)
+    repo.invalidate_cache()
+    reopened = core.load_job_state("marker")
+    assert [item["batch"] for item in reopened[retro.EVIDENCE_KEY]] == [retro.BOOK_BATCH]
+
+    facts = workspace.run_facts(reopened)["retrospective"]
+    assert (facts["evidence"], facts["pending"]) == (1, 1)
+    panel = TaskDetailsPanel()
+    panel._apply_retrospective(facts)
+    assert "1" in panel.retrospective_label.text()
+    panel.deleteLater()
+
+    repairs = core.consistency_repair_suggestions(reopened)
+    preview = core.preview_consistency_repair(reopened, repairs[0]["repair_id"])
+    result = operations.apply_consistency_repair(
+        "marker", preview, [0], actor="tester", confirmed=True)
+    assert result["indexes"] == [0]
+    assert core.load_job_state("marker")["pairs"][0]["target"].startswith("维奥莱特")
 
 
 def _entity_risk_state(count: int):
