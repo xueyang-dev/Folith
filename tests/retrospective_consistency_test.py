@@ -587,8 +587,9 @@ def test_real_later_batch_finds_earlier_unflagged_segment(temp_job_env, monkeypa
                          use_translation_cache=False, use_knowledge_cache=False)
     repo.invalidate_cache()
     reopened = core.load_job_state(job_id)
-    # Batch 0 had only the forbidden usage, so its segment never raised a conflict.
-    assert {item["segment_index"] for item in reopened[retro.EVIDENCE_KEY]} == {3}
+    # Batch 0 had only the forbidden usage, so it never raised an intra-batch
+    # conflict; the post-loop whole-book scan now feeds it into the evidence.
+    assert {item["segment_index"] for item in reopened[retro.EVIDENCE_KEY]} == {0, 3}
     assert [item["segment_index"] for item in core.retrospective_suggestions(state=reopened)] == [0, 3]
     assert [pair["target"] for pair in reopened["pairs"]] == targets
     enabled_calls = list(calls)

@@ -14,6 +14,7 @@ from folith import consistency
 from folith import consistency_repair as _repair
 from folith import entity_registry as _entity_registry
 from folith import finalization as _finalization
+from folith import retrospective as _retrospective
 from folith.engine import glossary_ops as _glossary_ops
 from folith.engine._link import core as _c
 from folith.engine.locks import _serialized_job_mutation
@@ -93,6 +94,17 @@ def _apply_glossary(job_id: str, state: dict, preview: Mapping[str, Any],
         "undone": False,
     })
     del history[:-20]
+    applied = set(indexes)
+    for record in state.get(_retrospective.SUGGESTIONS_KEY) or []:
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("status") or "") != _retrospective.STATUS_PENDING:
+            continue
+        if record.get("segment_index") not in applied:
+            continue
+        record["status"] = _retrospective.STATUS_STALE
+        record["resolved_at"] = _finalization.now_iso()
+        record["resolved_by"] = "consistency_repair"
     return indexes
 
 

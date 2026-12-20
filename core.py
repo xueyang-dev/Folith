@@ -120,6 +120,7 @@ from folith import translation_memory as _tm_scope
 from folith import tm_promotion as _tm_promotion
 from folith import concordance as _concordance
 from folith import retrospective as _retrospective
+from folith import book_consistency as _book_consistency
 from folith import finding_groups as _finding_groups
 from folith import review_export as _review_export
 from folith import translation_cache as _translation_cache
@@ -8484,11 +8485,17 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             safe_pairs.append(pair)
         else:
             safe_pairs.append({**pair, "source": "", "target": ""})
+    global_conflict_findings = []
     for cf in _detect_conflicts(safe_pairs, glossary, sections=sections):
         cf["segment_index"] = cf["segment_id"]
         key = (cf.get("type"), cf.get("entry_id"), cf.get("segment_index"), True)
         if key not in batch_conflict_keys:
             findings_all.append(cf)
+            global_conflict_findings.append(cf)
+    if global_conflict_findings:
+        _retrospective.observe_book(
+            state, findings=global_conflict_findings,
+            pairs=state.get("pairs") or [], glossary=glossary, sections=sections)
     state["entity_registry"] = registry.to_list()
     existing_entity_conflicts = {
         (item.get("type"), item.get("segment_index"), item.get("source"))
@@ -8562,6 +8569,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         with commit_lock:
             _flush_knowledge_cache()
             state["knowledge_cache"] = _knowledge_cache.stats()
+    if global_conflict_findings:
+        _flush_state_snapshot("retrospective_global")
     return state
 
 
@@ -12501,52 +12510,18 @@ def decide_translation_review_finding(
     return state, updated, record
 
 
-def _targeted_final_review_ids(state, limit=8):
-    """Select a small, stable set of segments for the whole-book recheck.
-
-    Batch review already covers ordinary semantic issues.  The final pass is
-    reserved for risks that only become visible after all pairs are present:
-    entity drift, locked-term conflicts, and low-authority knowledge conflicts.
-    Resolved findings are deliberately excluded so a human decision is not
-    reopened by a later resume.
-    """
-    pairs = state.get("pairs") or []
-    if not pairs:
-        return []
-    blocked_source_indexes = {
+def _blocked_source_indexes_for_final_review(state):
+    return {
         item.get("segment_index")
         for item in _audit_source_quality_for_state(state).get("flags") or []
         if isinstance(item, dict) and isinstance(item.get("segment_index"), int)
     }
-    severity_rank = {"blocking": 0, "actionable": 1, "informational": 2}
-    selected = {}
-    for finding in state.get("findings") or []:
-        if not isinstance(finding, dict) or finding.get("resolved"):
-            continue
-        finding_type = str(finding.get("type") or "").strip().lower()
-        category = str(finding.get("category") or "").strip().lower()
-        is_global_consistency_risk = (
-            finding_type in {"knowledge_conflict", "entity_conflict"}
-            or (finding_type == "glossary" and finding.get("conflict"))
-            or (finding.get("conflict") and category == "terminology_consistency")
-        )
-        if not is_global_consistency_risk:
-            continue
-        raw_index = finding.get("segment_id", finding.get("segment_index"))
-        try:
-            segment_id = int(raw_index)
-        except (TypeError, ValueError):
-            continue
-        if (isinstance(raw_index, bool) or not 0 <= segment_id < len(pairs)
-                or segment_id in blocked_source_indexes):
-            continue
-        score = severity_rank.get(str(finding.get("severity") or ""), 3)
-        previous = selected.get(segment_id)
-        if previous is None or score < previous:
-            selected[segment_id] = score
-    bounded_limit = max(0, int(limit or 0))
-    return [segment_id for segment_id, _score in sorted(
-        selected.items(), key=lambda item: (item[1], item[0]))[:bounded_limit]]
+
+
+def _targeted_final_review_ids(state, limit=None):
+    return _book_consistency.targeted_final_review_ids(
+        state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state),
+        limit=limit)
 
 
 #: Sentence-final punctuation, Latin, CJK and Arabic-script.  A segment whose
@@ -12963,17 +12938,28 @@ def _run_targeted_final_review(
         }
         save_job_state(job_id, state)
         return state
-    segment_ids = _targeted_final_review_ids(state)
+    selection = _book_consistency.select_targeted_final_review(
+        state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state))
+    segment_ids = selection.segment_ids
     if not segment_ids:
+        reason = ("deterministic_only" if selection.deterministic_segment_ids
+                  else "no_cross_book_risk")
         state["targeted_final_review"] = {
-            "status": "skipped", "reason": "no_cross_book_risk",
+            "status": "skipped", "reason": reason,
             "segment_ids": [], "reviewed_segment_ids": [],
             "failed_segment_ids": [],
         }
+        warnings = state.setdefault("warnings", [])
+        for message in selection.warnings:
+            if message not in warnings:
+                warnings.append(message)
         save_job_state(job_id, state)
         return state
     if on_status:
-        on_status(f"【阶段二终检】全书一致性定向复核（{len(segment_ids)} 段）...")
+        on_status(
+            f"【阶段二终检】全书一致性定向复核（模型复核 {len(segment_ids)} 段，"
+            f"预算 {selection.budget} 段；确定性处理 "
+            f"{len(selection.deterministic_segment_ids)} 段）...")
     focus_findings = []
     selected = set(segment_ids)
     for finding in state.get("findings") or []:
@@ -13021,9 +13007,12 @@ def _run_targeted_final_review(
             "reviewed_segment_ids": reviewed_ids,
             "failed_segment_ids": failed_ids,
         }
+        warnings = reviewed_state.setdefault("warnings", [])
+        for message in selection.warnings:
+            if message not in warnings:
+                warnings.append(message)
         if failed_ids:
             warning = f"全书一致性定向复核有 {len(failed_ids)} 段未完成"
-            warnings = reviewed_state.setdefault("warnings", [])
             if warning not in warnings:
                 warnings.append(warning)
         save_job_state(job_id, reviewed_state)
@@ -13034,8 +13023,11 @@ def _run_targeted_final_review(
             "reviewed_segment_ids": [], "failed_segment_ids": list(segment_ids),
             "error": str(exc)[:240],
         }
-        warning = f"全书一致性定向复核失败：{str(exc)[:200]}"
         warnings = state.setdefault("warnings", [])
+        for message in selection.warnings:
+            if message not in warnings:
+                warnings.append(message)
+        warning = f"全书一致性定向复核失败：{str(exc)[:200]}"
         if warning not in warnings:
             warnings.append(warning)
         save_job_state(job_id, state)
