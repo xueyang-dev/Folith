@@ -166,6 +166,8 @@ folith export <job_id> --working --output ./draft
 folith doctor --json                            # data folder, connections, privacy, OCR
 ```
 
+Desde 0.8.9 la CLI también incluye: `init` (preparar la carpeta de datos), `run --detach` con `pause` / `cancel` / `retry` / `watch` / `logs`, `run --pages` para rangos de páginas PDF, `export --format` y `snapshots`, búsqueda en `jobs` y `projects`, los comandos de solo lectura `segments` / `findings` / `names` / `validate` / `glossary` / `tm` / `style`, y `propose` / `candidates` para enviar cambios como candidatos que una persona aprueba en el cliente de escritorio.
+
 - Códigos de salida: `0` terminado · `3` detenido por una decisión humana o bloqueado por el modo privacidad · `4` interrumpido o tiempo agotado (la tarea se conserva y se reanuda con `folith resume`) · `5` aún no se puede exportar.
 - Aprobar traducciones, aceptar riesgos y congelar una entrega se hace en el cliente de escritorio; la CLI solo indica el enlace `gui:` que hay que abrir.
 - Por ahora la CLI requiere una instalación desde el código fuente. Una pasarela local que reenvía a un modelo en la nube (por ejemplo, un relé en `127.0.0.1`) no es «sin conexión»: marca esa conexión como reenvío a la nube.
