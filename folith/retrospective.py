@@ -43,6 +43,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from folith import consistency as _consistency
 from folith import translation_candidates as _cand
 from folith.terminology import _scope_applies, term_matches
 
@@ -51,6 +52,8 @@ SUGGESTIONS_KEY = "retrospective_suggestions"
 ENV_SWITCH = "FOLIOTHREAD_RETROSPECTIVE_SUGGESTIONS"
 MAX_EVIDENCE = 400
 MAX_SUGGESTIONS = 200
+#: Stable batch marker for the post-loop whole-book conflict scan.
+BOOK_BATCH = -1
 
 STATUS_PENDING = "pending"
 STATUS_CANDIDATE = "candidate"
@@ -262,11 +265,59 @@ def observe_batch(
     _prune(evidence, MAX_EVIDENCE)
     if sections is None:
         sections = (state.get("document_profile") or {}).get("sections") or []
-    added, skipped = _derive_suggestions(state, pairs, evidence, entries, sections)
+    protected_forms = _protected_forms(state, glossary)
+    added, skipped = _derive_suggestions(
+        state, pairs, evidence, entries, sections, protected_forms=protected_forms)
     counts["suggestions_added"] = added
     counts["skipped"] = skipped
     counts["duration_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
     return counts
+
+
+def observe_book(
+    state: Dict[str, Any],
+    *,
+    findings: Sequence[Mapping[str, Any]] = (),
+    pairs: Sequence[Mapping[str, Any]] = (),
+    glossary: Sequence[Mapping[str, Any]] = (),
+    sections: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Feed the post-loop whole-book conflict scan into the same evidence layer.
+
+    The batch path only sees conflicts inside one batch; a rendering that is
+    consistent within each batch but differs across batches surfaces only here.
+    ``BOOK_BATCH`` keeps the evidence id stable across replay and later
+    whole-book rescans.
+    """
+    counts = observe_batch(
+        state, findings=findings, pairs=pairs, glossary=glossary,
+        batch=BOOK_BATCH, sections=sections)
+    if counts.get("evidence_added") or counts.get("suggestions_added"):
+        prior = state.get("retrospective_stats") or {}
+        merged = dict(prior)
+        for key in ("evidence_added", "suggestions_added", "skipped"):
+            merged[key] = int(prior.get(key) or 0) + int(counts.get(key) or 0)
+        merged["enabled"] = counts.get("enabled")
+        merged["duration_ms"] = round(
+            float(prior.get("duration_ms") or 0.0)
+            + float(counts.get("duration_ms") or 0.0), 3)
+        state["retrospective_stats"] = merged
+    return counts
+
+
+def _protected_forms(state: Mapping[str, Any],
+                     glossary: Sequence[Mapping[str, Any]]) -> List[str]:
+    forms = list(_consistency.collect_known_forms(state))
+    seen = {form.casefold() for form in forms}
+    for entry in glossary or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for key in ("preferred", "target"):
+            value = str(entry.get(key) or "").strip()
+            if value and value.casefold() not in seen:
+                seen.add(value.casefold())
+                forms.append(value)
+    return forms
 
 
 def _derive_suggestions(
@@ -275,6 +326,8 @@ def _derive_suggestions(
     evidence: List[Dict[str, Any]],
     entries: Mapping[str, Mapping[str, Any]],
     sections: Sequence[Mapping[str, Any]],
+    *,
+    protected_forms: Sequence[str] = (),
 ) -> tuple:
     """Evidence → suggestions, *including segments earlier than the evidence*.
 
@@ -325,10 +378,15 @@ def _derive_suggestions(
             }
         elif evidence_id and evidence_id not in group["evidence_ids"]:
             group["evidence_ids"].append(evidence_id)
+    protected = list(protected_forms)
+    protected_keys = {form.casefold() for form in protected}
     for group in groups.values():
         observed = group["observed_target"]
         preferred = group["preferred_target"]
         term = group["term"]
+        if preferred.casefold() not in protected_keys:
+            protected.append(preferred)
+            protected_keys.add(preferred.casefold())
         # Match the source as well as the rendering: a flower called violets
         # must not become a candidate for the character Violet. Reuse the
         # terminology detector's boundaries and the glossary's current scope.
@@ -358,7 +416,8 @@ def _derive_suggestions(
             if reason:
                 skipped += 1
                 continue
-            proposed = target.replace(observed, preferred, 1)
+            proposed = _consistency.safe_replace(
+                target, [observed], preferred, protected_forms=protected)
             if not proposed.strip() or proposed == target:
                 skipped += 1
                 continue

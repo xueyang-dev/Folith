@@ -613,6 +613,75 @@ def _entity_suggestion(record: Mapping[str, Any], state: Mapping[str, Any],
     }
 
 
+def _retrospective_suggestions(state: Mapping[str, Any], pairs: Sequence[Any],
+                               covered: set) -> list:
+    """Pending cross-batch retrospective suggestions not already covered.
+
+    A glossary entry with findings usually already produces the wider #794
+    suggestion; only suggestions whose (entry, segment) is not in that preview
+    are exposed here, so the same row never appears twice.  Applying the
+    suggestion through this module marks the retrospective record stale.
+    """
+    output = []
+    for record in state.get("retrospective_suggestions") or []:
+        if not isinstance(record, Mapping) \
+                or str(record.get("status") or "") != "pending":
+            continue
+        index = record.get("segment_index")
+        if not isinstance(index, int) or isinstance(index, bool) \
+                or not 0 <= index < len(pairs):
+            continue
+        entry_id = str(record.get("entry_id") or "")
+        if (entry_id, index) in covered:
+            continue
+        decision = _concept_cards.decision_for_keys(
+            state.get("concept_decisions"),
+            [_tv.casefold_key(record.get("term"))])
+        if decision and decision.get("keep_variants"):
+            continue
+        pair = pairs[index]
+        if not isinstance(pair, Mapping):
+            continue
+        target = str(pair.get("target") or "")
+        exception = _decision_exception(
+            decision, index, _section_for(state.get("document_profile") or {}, index))
+        if exception and _terminology.term_matches(exception, target):
+            continue
+        proposed = str(record.get("proposed_target") or "")
+        baseline = str(record.get("baseline_target") or target)
+        if not proposed or proposed == target or baseline != target:
+            continue
+        preferred = str(record.get("preferred_target") or "")
+        term = str(record.get("term") or "")
+        observed = str(record.get("observed_target") or "")
+        repair_id = REPAIR_PREFIX + _digest(
+            "retrospective", record.get("suggestion_id") or "", target, proposed)
+        output.append({
+            "repair_id": repair_id,
+            "kind": KIND_GLOSSARY,
+            "entry_id": entry_id,
+            "source": term,
+            "preferred_target": preferred,
+            "observed_targets": [observed] if observed else [],
+            "usage": "",
+            "segment_indexes": [index],
+            "manual_indexes": [],
+            "changes": [{
+                "index": index,
+                "uid": str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""),
+                "source": str(pair.get("source") or ""),
+                "before": target,
+                "after": proposed,
+                "observed": [observed] if observed else [],
+            }],
+            "protected": [],
+            "manual": [],
+            "finding_ids": [],
+            "summary": f"按已确认译名「{preferred}」回修术语「{term}」",
+        })
+    return output
+
+
 def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     """Return current, read-only targeted repair suggestions, stably ordered."""
     state = state if isinstance(state, Mapping) else {}
@@ -634,6 +703,13 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
                                   registry_records)
         if item is not None:
             output.append(item)
+    covered = {
+        (str(item.get("entry_id") or ""), int(change["index"]))
+        for item in output
+        for change in item.get("changes") or []
+        if isinstance(change, Mapping) and isinstance(change.get("index"), int)
+    }
+    output.extend(_retrospective_suggestions(state, pairs, covered))
     output.sort(key=lambda item: (
         str(item.get("source") or "").casefold(),
         str(item.get("usage") or ""),
