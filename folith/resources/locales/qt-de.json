@@ -130,6 +130,7 @@
   "{v0} 小时前": "vor {v0} Std.",
   "{v0} 服务运行中，但尚未下载可用模型。": "{v0} läuft, aber es sind noch keine Modelle heruntergeladen.",
   "{v0} 条": "{v0} Einträge",
+  "{v0} 条候选还没有译名，请先填写「首选译名」再锁定。": "{v0} Kandidaten haben noch keine Übersetzung; bitte zuerst die bevorzugte Übersetzung eintragen, bevor du sie sperrst.",
   "{v0} 条和术语库里已有的一致，不重复添加": "{v0} stimmen bereits mit dem Glossar überein und werden nicht doppelt hinzugefügt",
   "{v0} 条和术语库里的译名不一致：不会覆盖，仍是「待确认」由你决定": "{v0} weichen von der Übersetzung des Glossars ab: werden nicht überschrieben, bleiben zur Bestätigung",
   "{v0} 条和项目现有译名不一致：不覆盖，在术语库里标为「待确认」由你决定": "{v0} weichen von der bestehenden Übersetzung des Projekts ab: nicht überschrieben, im Glossar als „Zur Bestätigung“ markiert",
