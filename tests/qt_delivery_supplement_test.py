@@ -127,7 +127,8 @@ def test_a_failed_delivery_puts_the_choice_back(env, monkeypatch):
     def refuse(*_args, **_kwargs):
         raise adapter.AdapterError("门禁拒绝")
 
-    monkeypatch.setattr(adapter, "deliver", refuse)
+    from folith.application import workspace as _workspace
+    monkeypatch.setattr(_workspace, "deliver", refuse)
     with pytest.raises(adapter.AdapterError):
         adapter.add_delivery_outputs(job_id, ["deliver_epub"], config)
     assert core.load_job_state(job_id)["delivery_config"] == before

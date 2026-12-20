@@ -83,7 +83,8 @@ def test_remove_clears_and_started_tasks_refuse(job, tmp_path, monkeypatch):
     adapter.attach_literature(job, [_file(tmp_path, "refs.bib", BIB)])
     adapter.remove_literature(job)
     assert adapter.load_state(job)["literature_sources"] == []
-    monkeypatch.setattr(adapter, "task_started", lambda *_a, **_k: True)
+    from folith.application import workspace as _workspace
+    monkeypatch.setattr(_workspace, "task_started", lambda *_a, **_k: True)
     with pytest.raises(adapter.AdapterError, match="已经开始"):
         adapter.attach_literature(job, [_file(tmp_path, "refs.bib", BIB)])
 

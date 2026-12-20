@@ -475,7 +475,8 @@ def test_rescan_is_refused_while_a_launch_is_still_in_flight(pdf_job, monkeypatc
 
 def test_the_launch_window_expires_so_a_stalled_launch_cannot_block_forever(
         pdf_job, monkeypatch):
-    monkeypatch.setattr(adapter, "START_WINDOW_SECONDS", 0.05)
+    from folith.application import workspace as _workspace
+    monkeypatch.setattr(_workspace, "START_WINDOW_SECONDS", 0.05)
     monkeypatch.setattr(adapter._commands, "start_job", lambda *a, **k: True)
     assert adapter.start_job(pdf_job, "scan.pdf", None, _usable_config()) is True
     with pytest.raises(adapter.AdapterError, match="正在启动"):

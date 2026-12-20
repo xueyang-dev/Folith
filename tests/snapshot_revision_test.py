@@ -43,6 +43,7 @@ def test_export_of_a_stale_snapshot_cannot_restore_a_rejected_translation():
 def test_qt_export_reads_inside_the_transaction_after_a_concurrent_edit(
         isolated_jobs, monkeypatch, operation):
     from folith.qt import adapter
+    from folith.application import workspace as _workspace
     _seed()
     core.mutate_job_state("revision", lambda state: state.update(p3_md="# Old report"))
     load = adapter.load_state
@@ -56,7 +57,7 @@ def test_qt_export_reads_inside_the_transaction_after_a_concurrent_edit(
             core.mutate_job_state(job_id, lambda latest: latest.update(p3_md="# New report"))
         return state
 
-    monkeypatch.setattr(adapter, "load_state", load_then_edit)
+    monkeypatch.setattr(_workspace, "load_state", load_then_edit)
     destination = isolated_jobs / "exported"
     if operation == "plan":
         result = adapter.export_plan("revision", destination)

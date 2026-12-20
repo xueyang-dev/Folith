@@ -90,7 +90,8 @@ def test_ask_agent_answers_without_rewriting(monkeypatch, tmp_path):
         seen.update(system=system, prompt=prompt)
         return "因为这是专名。"
 
-    monkeypatch.setattr(adapter, "load_state", lambda _job: _state())
+    from folith.application import workspace as _workspace
+    monkeypatch.setattr(_workspace, "load_state", lambda _job: _state())
     monkeypatch.setattr(adapter.core, "call_llm", fake_llm)
     config = adapter.EngineConfig(provider="DeepSeek", model="m", api_key="k")
     answer = adapter.ask_about_segment("job", 2, "为什么这样译？", config)
