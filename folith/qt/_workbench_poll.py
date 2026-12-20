@@ -15,6 +15,7 @@ from pathlib import Path
 
 
 from . import i18n
+from ._workbench_save_flow import _WorkbenchSaveFlowMixin  # noqa: F401 - re-export for window
 
 
 
@@ -643,6 +644,12 @@ class _WorkbenchPollMixin:
                                force_terminal: bool = False) -> None:
         """Refresh the O(document) panels on their own cadence (not per batch)."""
         if self._delta_projection_in_flight:
+            return
+        if (getattr(self, "_warmup_in_flight", False)
+                and getattr(self, "_warmup_job_id", "") == job_id):
+            # The cancellable warm-up is building the same whole-document
+            # delivery validation cache; a parallel slow projection would run
+            # the full validator twice and contend for the GIL (#1009).
             return
         status = str((runtime or self.workbench._last_runtime or {}).get("status") or "")
         terminal = status in ("completed", "failed", "cancelled", "interrupted",

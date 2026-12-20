@@ -30,8 +30,14 @@ LONG_PARAGRAPHS = (
 TYPED = "人工修改：这是桌面端写入的译文。"
 
 
-def open_job_and_wait(window, job_id: str, *, timeout: float = 120.0) -> None:
-    """Automation waits for the real asynchronous navigation to finish."""
+def open_job_and_wait(window, job_id: str, *, timeout: float = 120.0,
+                      wait_warmup: bool = True) -> None:
+    """Automation waits for the real asynchronous navigation to finish.
+
+    ``wait_warmup=False`` returns as soon as the workbench is interactive,
+    before the cancellable background warm-up finishes (the benchmark measures
+    open latency and warm-up separately).
+    """
     from PySide6.QtWidgets import QApplication
 
     failures_before = len(window.failures)
@@ -41,8 +47,16 @@ def open_job_and_wait(window, job_id: str, *, timeout: float = 120.0) -> None:
     while getattr(window, "_open_request", None) and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(.01)
+    if wait_warmup:
+        while (getattr(window, "_warmup_in_flight", False)
+               or getattr(window, "_warmup_pending", None)) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+    warmup_pending = bool(wait_warmup and (
+        getattr(window, "_warmup_in_flight", False)
+        or getattr(window, "_warmup_pending", None)))
     if (window._current_job_id != job_id or getattr(window, "_open_request", None)
-            or len(window.failures) != failures_before):
+            or warmup_pending or len(window.failures) != failures_before):
         raise AssertionError(f"task did not open: {job_id}; failures={window.failures}")
 
 

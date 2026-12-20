@@ -43,7 +43,7 @@ from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import home_refresh, import_completion, popup_guard
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
-from ._workbench_poll import _WorkbenchPollMixin
+from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
 from . import bootstrap, setup_launch
 from . import dialogs, segment_lock_ui
 from . import prompts
@@ -212,7 +212,7 @@ def _automation() -> bool:
 _EXIT_DRAIN_MS = 3000
 
 
-class MainWindow(_WorkbenchPollMixin, QMainWindow):
+class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def __init__(self, config: adapter.EngineConfig,
                  paths: desktop_paths.DesktopPaths,
                  instance_lock: single_instance.AppInstanceLock | None = None,
@@ -1168,6 +1168,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         if not self._confirm_leave_unsaved_terms():
             return
         self._cancel_save_projection()
+        self._cancel_workbench_warmup()
         self._cancel_open_job()
         self.workbench.flush_draft()
         returning = self._current_job_id if self.stack.currentWidget() is self.workbench else ""
@@ -1597,6 +1598,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         if job_id != self._current_job_id and not self._confirm_leave_unsaved_terms():
             return
         self._cancel_save_projection()
+        self._cancel_workbench_warmup()
         flight = self._card_document(job_id)
         self.workbench.flush_draft()
         request = object()
@@ -1657,6 +1659,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
     def _apply_open_job(self, job_id, payload, flight, timing) -> None:
         state, signature, rows, runtime, drafts_signature = payload
         self._cancel_save_projection()
+        self._cancel_workbench_warmup()
         if job_id != self._current_job_id:
             self.workbench.setup_panel.reset_style_profile()
             # #525 item 4: a different task is a different cache universe.
@@ -1719,13 +1722,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         timing = _PhaseLog(self._log, "open_job_projections", job_id)
 
         def read():
-            # Delivery can reconcile a stale persisted gate finding. Read that
-            # verdict before building the other projections, as on the old path.
-            with timing.phase("delivery_preview"):
-                preview = adapter.delivery_preview(job_id, config, state=state)
             with timing.phase("workbench_models"):
                 models = adapter.workbench_models(job_id, state, rows=rows)
-            models["delivery"] = preview
             with timing.phase("source_outline"):
                 outline = adapter.task_outline(job_id, state, no_parse=True)
                 mapping = ({} if outline.get("pending")
@@ -1746,6 +1744,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             self._open_request = None
             if self._cached_state is state and self._cached_signature == signature:
                 models, outline, mapping, delta = result
+                models["delivery"] = self._loading_delivery_preview(state)
                 self._cached_models = (state, models)
                 self._cached_models_key = self._workbench_models_key(job_id, signature)
                 self._delivery_cache.prime(job_id, models["delivery"])
@@ -1762,6 +1761,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                     if ready is not None:
                         self._on_outline_ready(job_id)
                 self._sync_menu_state()
+            if self._current_job_id == job_id and isinstance(self._cached_state, dict) and self._cached_state:
+                self._start_workbench_warmup(job_id, self._cached_state, self._cached_signature)
             self._poll_workbench()
             if after_open is not None:
                 after_open()
@@ -1868,6 +1869,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 _outline_loader().invalidate(item)
                 if self._opening_job_id == item:
                     self._cancel_open_job()
+                if getattr(self, "_warmup_job_id", "") == item:
+                    self._cancel_workbench_warmup()
                 if self._current_job_id == item:
                     self._current_job_id = ""
                     self.stack.setCurrentWidget(self.home)
@@ -2568,108 +2571,6 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
 
         self.runner.submit(fn, *args, on_done=done, on_error=failed,
                            on_progress=on_progress, label=label, **kwargs)
-
-    def submit_edit(self, index: int) -> None:
-        """提交一段人工修改：写盘在后台进行，界面立即继续。
-
-        写入大任务的状态（几十 MB）在主线程上要好几秒，「保存并下一段」每一段都会
-        卡住。现在按提交顺序逐个在后台保存；落盘之前，这一行先显示刚提交的译文。
-        编辑框里的文字在提交前已经由 ``flush_draft`` 写进草稿，后台保存中途退出也不丢。
-        """
-        job_id = self._current_job_id
-        if not job_id or index < 0:
-            return
-        # Persist any uncommitted editor text before the background writer
-        # takes the state lock; otherwise the 1.5 s autosave timer can later
-        # block the GUI thread waiting for that same lock.
-        self.workbench.flush_draft()
-        text = self.workbench.draft_text()
-        # A newer edit invalidates any projection still in flight and closes
-        # the delivery gate until the new state's pre-check lands.
-        self._cancel_save_projection()
-        self.workbench._mark_delivery_stale()
-        self._sync_menu_state()
-        self.workbench.show_saved_locally(index, text)
-        self._edit_queue.append((job_id, index, text))
-        if not self._edit_in_flight:
-            self._edit_idle.start()  # (re)start: a burst of saves writes after the last
-
-    def _start_queued_edits(self) -> None:
-        if not self._edit_in_flight:
-            self._save_next_edit()
-
-    def edits_pending(self) -> bool:
-        """还有提交了但还没落盘的修改（测试与退出流程用）。"""
-        return self._edit_in_flight or bool(self._edit_queue)
-
-    def flush_edits_now(self) -> None:
-        """Start writing queued edits without waiting for the GUI to be idle."""
-        self._edit_idle.stop()
-        self._start_queued_edits()
-
-    def _save_next_edit(self) -> None:
-        if not self._edit_queue:
-            self._edit_in_flight = False
-            return
-        self._edit_in_flight = True
-        job_id, index, text = self._edit_queue.pop(0)
-
-        def done(new_state) -> None:
-            if job_id == self._current_job_id:
-                latest_for_segment = not any(
-                    queued_job == job_id and queued_index == index
-                    for queued_job, queued_index, _ in self._edit_queue)
-                if isinstance(new_state, dict) and new_state:
-                    self.workbench.apply_saved_edit(index, new_state)
-                if latest_for_segment:
-                    self.workbench.settle_saved(index)
-                    self.workbench.confirm_saved(index)
-                self._notice(i18n.tr('已提交人工修改。修改会进入交付内容，需要重新审校后才能冻结交付。'), job_id=job_id)
-                if isinstance(new_state, dict) and new_state:
-                    # The writer hands back the state it just saved (its own
-                    # copy): adopt it locally and let the worker rebuild the
-                    # whole-document projections.  The grid only changed one
-                    # row; the delivery gate is closed until that result lands.
-                    self._cached_state = new_state
-                    self._cached_signature = adapter.saved_state_signature(job_id, new_state)
-                    self._cached_models = None
-                    self._cached_models_key = None
-                    self._rows_cache = None
-                    if not self._edit_queue:
-                        self._request_save_projection(job_id, new_state)
-                else:
-                    self.refresh_workbench()
-                self._offer_repetitions(job_id, index, state=new_state)
-            self._save_next_edit()
-
-        def failed(message: str, detail: str) -> None:
-            if job_id == self._current_job_id:
-                if not any(queued_job == job_id and queued_index == index
-                           for queued_job, queued_index, _ in self._edit_queue):
-                    self.workbench.settle_saved(index)
-                # Show what is really on disk, but read it on the worker: the
-                # synchronous version blocked the GUI for a full state load on
-                # every failed save (P2-11).
-                self.refresh_workbench_soon()
-            self._failure(i18n.tr('无法提交'), message, detail, job_id=job_id)
-            self._save_next_edit()
-
-        # The window's cached state is only a hint for the adapter's pre-checks.
-        # It can lag the disk by up to one poll interval: a run can finish and the
-        # user edit a segment before the next 1 s poll refreshes the cache, and a
-        # stale hint then makes the adapter's "translation not produced yet"
-        # pre-check reject a perfectly valid edit.  Drop the hint whenever it no
-        # longer matches the state on disk; the worker reads the authoritative
-        # state itself, and the core re-reads it again when it saves.
-        hint = self._cached_state if job_id == self._current_job_id else None
-        hint_signature = self._cached_signature if hint is not None else None
-        if hint is not None and adapter.state_signature(job_id) != self._cached_signature:
-            hint = None
-            hint_signature = None
-        extra = {"state_signature": hint_signature} if hint_signature is not None else {}
-        self.runner.submit(adapter.submit_edit, job_id, index, text, state=hint,
-                           **extra,
-                           on_done=done, on_error=failed, label="submit-edit")
 
     def _offer_repetitions(self, job_id: str, index: int, *,
                            state: dict | None = None) -> None:
@@ -4573,6 +4474,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
             event.accept()
 
     def _release_instance(self) -> None:
+        self._cancel_workbench_warmup()
         self._cancel_open_job()
         self.timer.stop()
         try:

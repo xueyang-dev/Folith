@@ -196,23 +196,18 @@ def test_main_window_open_deliverable_job_has_freeze_action_without_poll(app, tm
         core.save_job_state(job, state)
         wb = main.workbench
         snapshots = []
-        main.open_job(job, after_open=lambda: snapshots.append({
-            "can_deliver": wb._delivery_preview.get("can_deliver"),
-            "button_enabled": wb.deliver_button.isEnabled(),
-            "action": wb._stage_action,
-        }))
+        main.open_job(job, after_open=lambda: snapshots.append(True))
         deadline = time.monotonic() + 10.0
         while not snapshots and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(0.01)
         assert snapshots, "MainWindow.open_job did not finish"
-        after_open = snapshots[0]
-        assert after_open["can_deliver"] is True, after_open
-        assert after_open["button_enabled"] is True, after_open
-        assert (after_open["action"] or {}).get("kind") == "deliver", after_open
-        # Let any queued singleShot callbacks drain with periodic polling still stopped.
-        drain_until = time.monotonic() + 0.3
-        while time.monotonic() < drain_until:
+        # The delivery preview is warmed in the background after the workbench
+        # is interactive; wait for it without relying on periodic polling.
+        deadline = time.monotonic() + 10.0
+        while (getattr(main, "_warmup_in_flight", False)
+               or wb._delivery_preview.get("can_deliver") is not True) \
+                and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(0.01)
         assert wb._delivery_preview.get("can_deliver") is True

@@ -4405,7 +4405,8 @@ def _reconcile_delivery_gate_for_preview(job_id: str, state: dict,
 
 
 def delivery_preview(job_id: str, config: Any | None = None, *,
-                     state: dict | None = None) -> dict:
+                     state: dict | None = None, validation: dict | None = None,
+                     reconcile: bool = True) -> dict:
     """What the delivery gate currently says.
 
     Read-only apart from one guarded repair: when a persisted gate finding is no
@@ -4427,10 +4428,12 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
     # most one segment, while a full re-run walks every regex rule over the
     # whole book (seconds on a 10k-segment task).  Any cache miss still falls
     # back to the full validator inside ``incremental_delivery``.
-    from folith import incremental_delivery as _incremental_delivery
-    validation = _incremental_delivery.validate_delivery_translation_state_incremental(
-        state, job_id=job_id)
-    state, validation = _reconcile_delivery_gate_for_preview(job_id, state, validation)
+    if validation is None:
+        from folith import incremental_delivery as _incremental_delivery
+        validation = _incremental_delivery.validate_delivery_translation_state_incremental(
+            state, job_id=job_id)
+    if reconcile:
+        state, validation = _reconcile_delivery_gate_for_preview(job_id, state, validation)
     from folith.application.delivery_precheck import delivery_precheck, issue_messages
     precheck = delivery_precheck(job_id, state, validation=validation)
     configured = core.normalize_delivery_config(
@@ -4463,6 +4466,42 @@ def delivery_preview(job_id: str, config: Any | None = None, *,
         preview["blocking_explanations"] = _delivery.blocking_explanations(state)
     return preview
 
+
+
+def warm_save_baseline(job_id: str, state: dict, *, should_cancel=None) -> bool:
+    """Warm the read-only dependencies the first save needs (#1009).
+
+    Imports the save-path modules and reads the project TM plus the small
+    academic artifacts that dependency-impact staleness consults.  It never
+    writes task state or alters persisted fields; a cancelled warm-up stops
+    between the reads and returns ``False``.
+    """
+    def cancelled() -> bool:
+        return should_cancel is not None and bool(should_cancel())
+
+    try:
+        from folith.source_update import retranslation  # noqa: F401
+        from folith.engine import glossary_ops  # noqa: F401
+        from folith.engine import delivery_state  # noqa: F401
+        from folith import academic_writer  # noqa: F401
+    except Exception:  # noqa: BLE001 - warm-up is best effort only
+        pass
+    if cancelled():
+        return False
+    try:
+        core.load_tm(core.tm_project_id(state))
+    except Exception:  # noqa: BLE001 - a missing TM is normal
+        pass
+    if cancelled():
+        return False
+    try:
+        for name in ("selected_cases", "outline", "argument_plan", "sections"):
+            if cancelled():
+                return False
+            core.load_academic_artifact(job_id, name)
+    except Exception:  # noqa: BLE001 - missing artifacts are normal
+        pass
+    return not cancelled()
 
 
 GATE_HINTS: tuple[tuple[str, str], ...] = (
