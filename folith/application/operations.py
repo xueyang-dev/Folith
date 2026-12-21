@@ -236,6 +236,7 @@ def authorize_operation(name: str, *, source: str = SOURCE_CLI,
     """
     if context is not None:
         confirmed = context.confirmed
+        actor = actor or context.actor
     spec = operation_spec(name)
     if spec.name in _BOOK_BIBLE_APPROVAL_OPERATIONS:
         from folith import book_bible_guard as _guard  # noqa: PLC0415
@@ -251,7 +252,14 @@ def authorize_operation(name: str, *, source: str = SOURCE_CLI,
         if (spec.name in _HUMAN_ACTOR_APPROVAL_OPERATIONS
                 and not str(actor or "").strip()):
             raise OperationError("批准或拒绝 Book Bible 开工单需要人工 actor。")
-    if spec.requires_confirmation and not confirmed:
+    from folith import book_bible_guard as _guard
+    decision = _guard.authorize_operation(
+        spec.name, actor=actor, confirmed=confirmed,
+        requires_confirmation=spec.requires_confirmation)
+    if not decision.allowed:
+        if decision.code == "model_forbidden":
+            raise ConfirmationRequiredError(
+                f"操作 {spec.name}（{spec.permission.label}）：{decision.reason}")
         raise ConfirmationRequiredError(
             f"操作 {spec.name}（{spec.permission.label}）需要人工确认后才能执行。")
     if spec.name == OPERATION_APPLY_BOOK_BIBLE_RIPPLE and actor:

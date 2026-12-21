@@ -328,6 +328,8 @@ def add_record(
     if not isinstance(records, list):
         records = []
         state[CANDIDATES_KEY] = records
+    from folith import book_bible_guard as _guard
+    preserve_pending = False
     for existing in records:
         if not isinstance(existing, dict):
             continue
@@ -335,9 +337,17 @@ def add_record(
             continue
         if str(existing.get("segment_uid") or "") != str(record.get("segment_uid") or ""):
             continue
+        if _guard.preserve_pending_candidate(existing, record):
+            preserve_pending = True
+            continue
         existing["status"] = STATUS_STALE
         existing["resolved_at"] = now_iso()
         existing["note"] = "同一段新生成了候选，旧候选不再可采用"
+    if preserve_pending:
+        record["status"] = STATUS_STALE
+        record["resolved_at"] = now_iso()
+        record["note"] = "已有在审候选受保护，后台结果不覆盖"
+        record["conflict"] = "pending_candidate_protected"
     records.append(record)
     _prune(records, preserve_uids=preserve_uids, preserve_indexes=preserve_indexes)
     return record

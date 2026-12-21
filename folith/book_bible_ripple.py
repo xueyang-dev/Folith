@@ -21,6 +21,7 @@ import json
 import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from . import book_bible_guard as _guard
 from . import book_bible_rules as _rules
 from . import consistency
 
@@ -63,7 +64,8 @@ CATEGORIES = (
     CATEGORY_CHANGED, CATEGORY_NEEDS_REVIEW, CATEGORY_ALREADY_OK,
 )
 
-_PROTECTION_LABELS = {
+_PROTECTION_LABELS = dict(_guard.PROTECTION_LABELS)
+_PROTECTION_LABELS.update({
     "human_edited": "人工编辑",
     "human_accepted": "人工确认",
     "human_confirmed": "人工确认",
@@ -72,11 +74,11 @@ _PROTECTION_LABELS = {
     "excluded": "排除",
     "reviewed": "已审校",
     "protected": "受保护",
-}
+})
 
 _PROTECTION_ORDER = (
     "excluded", "readonly", "locked", "human_accepted", "human_confirmed",
-    "human_edited", "reviewed", "protected",
+    "human_edited", "pending_candidate", "cat_draft", "reviewed", "protected",
 )
 
 @dataclass(frozen=True)
@@ -556,7 +558,17 @@ def _lookup(mapping: Optional[Mapping[str, Any]], obj: Any,
     return None
 
 
-def _protection_marks(*mappings: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
+def _protection_marks(*mappings: Optional[Mapping[str, Any]], drafts: Any = None,
+                      pending_candidates: Any = None, state: Any = None,
+                      uid: Any = None, index: Any = None,
+                      extra: Any = None) -> tuple[str, ...]:
+    return _guard.protection_marks(
+        *mappings, drafts=drafts, pending_candidates=pending_candidates,
+        state=state, uid=uid, index=index, extra=extra)
+
+
+def _main_protection_marks(*mappings: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The pre-merge main protection scan, kept so the guard result can union it."""
     found: set[str] = set()
 
     def add(value: Any) -> None:
@@ -1611,13 +1623,17 @@ def preview_ripple(
     new_rules: Any,
     occurrences: Any,
     translations: Any,
+    drafts: Any = None,
+    pending_candidates: Any = None,
+    state: Any = None,
+    protection: Any = None,
+    chapters: Any = None,
     *,
     baseline: Any = None,
     baselines: Any = None,
     findings: Any = None,
     finding_ids: Any = None,
     approval: Any = None,
-    state: Any = None,
     preview_id: Optional[str] = None,
 ) -> RipplePreview:
     """Preview the read-only ripple of changing address rules.
@@ -1685,10 +1701,21 @@ def preview_ripple(
             usage = _first(segment.mapping, "usage", "use")
         if usage is None and translation and isinstance(translation.mapping, Mapping):
             usage = _first(translation.mapping, "usage", "use")
-        protection = _protection_marks(
+        protection_marks = _protection_marks(
             occ_map,
             translation.mapping if translation else None,
-            segment.mapping if segment else None)
+            segment.mapping if segment else None,
+            drafts=drafts, pending_candidates=pending_candidates,
+            state=state, uid=occurrence_uid,
+            index=segment.order if segment is not None else None,
+            extra=protection)
+        combined_protection = tuple(dict.fromkeys((
+            *protection_marks,
+            *_main_protection_marks(
+                occ_map,
+                translation.mapping if translation else None,
+                segment.mapping if segment else None),
+        )))
         exception_meta = _explicit_exception(
             occ_map,
             translation.mapping if translation else None,
@@ -1732,12 +1759,12 @@ def preview_ripple(
             baseline=(dict(baselines_map[occurrence_uid])
                       if occurrence_uid in baselines_map else None),
             finding_ids=tuple(finding_map.get(occurrence_uid, ())),
-            protection=protection,
+            protection=combined_protection,
             occurrence_index=input_index,
         )
         draft = _Draft(
             item=item,
-            protection=protection,
+            protection=combined_protection,
             segment_order=segment.order if segment is not None else len(segment_list),
             input_index=input_index,
             source_start=start,

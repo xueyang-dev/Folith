@@ -35,6 +35,7 @@ import hashlib
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from . import book_bible as _book_bible
+from . import book_bible_guard as _guard
 from . import concept_cards as _concept_cards
 from . import consistency
 from . import delivery as _delivery
@@ -75,6 +76,10 @@ _PROTECT_LABELS = {
     _PROTECT_EXCLUDED: "已排除段落，不进入译文与交付",
     _PROTECT_CONCEPT_EXCEPTION: "已批准的概念段落例外，保留该译法",
     _PROTECT_METALINGUISTIC: "正文语言例证/被讨论词形，修改会破坏论证证据",
+    "pending_candidate": "已有在审候选，统一修改不会覆盖",
+    "cat_draft": "CAT 未落盘草稿，统一修改不会覆盖",
+    "human_confirmed": "人工已确认的译文，批量回修不会覆盖",
+    "locked": "已锁定段落，批量回修不会覆盖",
 }
 
 
@@ -225,6 +230,13 @@ def _protected_segment(state: Mapping[str, Any], index: int,
         if _meta.preserved_form_present(text, source) \
                 or _meta.preserved_form_present(text, target):
             return _PROTECT_METALINGUISTIC
+    marks = _guard.protection_marks(
+        pair, state=state,
+        drafts=state.get("drafts") if isinstance(state, Mapping) else None,
+        uid=str(pair.get(_candidates.SEGMENT_UID_FIELD) or ""), index=index)
+    for token in ("pending_candidate", "cat_draft", "human_confirmed", "locked"):
+        if token in marks:
+            return token
     return ""
 
 
