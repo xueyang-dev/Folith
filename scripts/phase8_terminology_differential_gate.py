@@ -60,10 +60,30 @@ def legacy_term_matches(term: str, text: str,
                 outer.extend(terminology._raw_cjk_spans(other, text))
         return any(not terminology._cjk_span_covered(span, outer)
                    for span in spans)
-    pattern = terminology.re.compile(
-        r"(?<![A-Za-z0-9_])" + terminology.re.escape(term) + r"(?![A-Za-z0-9_])",
-        terminology.re.IGNORECASE)
-    return bool(pattern.search(text))
+    forms = sorted(dict.fromkeys(terminology.morphological_source_forms(term)),
+                   key=lambda form: (-len(form), form))
+    term_key = term.casefold()
+    branches = []
+    for form in forms:
+        escaped = terminology.re.escape(form)
+        if form.casefold() == term_key:
+            branches.append(r"(?<![A-Za-z0-9_])" + escaped
+                            + r"(?![A-Za-z0-9_])")
+        else:
+            branches.append(r"(?<![A-Za-z0-9_-])" + escaped
+                            + r"(?![A-Za-z0-9_-])")
+    if not branches:
+        return False
+    body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+    pattern = terminology.re.compile(body, terminology.re.IGNORECASE)
+    exact = {str(value).strip().casefold() for value in known_terms or ()
+             if str(value or "").strip()}
+    for match in pattern.finditer(text):
+        matched_key = match.group(0).casefold()
+        if exact and matched_key != term_key and matched_key in exact:
+            continue
+        return True
+    return False
 
 
 # ---------------- 夹具语料 ----------------

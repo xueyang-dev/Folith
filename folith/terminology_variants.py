@@ -23,6 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 __all__ = [
     "casefold_key",
     "punct_key",
+    "inflection_variants",
     "normalize_variant_decisions",
     "build_candidate_clusters",
     "EMPTY_VARIANT_DECISIONS",
@@ -95,16 +96,27 @@ def _plural_variants(key: str) -> List[str]:
     return out
 
 
+#: 三字母虚词不做 e 脱落（避免 the -> thing 之类误聚类）。
+_SHORT_E_STOPWORDS = frozenset({"the", "one", "are", "she"})
+
+
 def _inflection_variants(key: str) -> List[str]:
     """-ed / -ing 屈折（含 e 脱落）。-able/-tion 等派生后缀**不在**规则内。"""
     out = []
     if len(key) >= 3:
-        stem = key[:-1] if key.endswith("e") and len(key) >= 4 else key
+        drop_e = key.endswith("e") and (
+            len(key) >= 4 or (len(key) == 3 and key not in _SHORT_E_STOPWORDS))
+        stem = key[:-1] if drop_e else key
         out.append(key + "ed")
         out.append(key + "ing")
         out.append(stem + "ed")
         out.append(stem + "ing")
     return out
+
+
+def inflection_variants(key: str) -> List[str]:
+    """公开受控 -ed/-ing 键变体（运行时词形匹配复用同一规则表，不做词干猜测）。"""
+    return _inflection_variants(casefold_key(key))
 
 
 def _initialism_key(form: str) -> Optional[str]:
