@@ -13864,12 +13864,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         set_llm_base_url(translator_base_url)
     set_llm_reasoning_effort(reasoning_effort)
     base = new_job_state(filename)
-    state = load_job_state(job_id) or base
-    state = {**base, **state}  # 兼容旧版本状态缺字段
+    state = {**base, **(load_job_state(job_id) or base)}  # 兼容旧版本状态缺字段
     state = _state_migration.migrate_state(state)
-    _blocked = _book_bible_approval_state.gate_pipeline_state(job_id, state)
-    if _blocked is not None:
-        return _blocked
+    if (_blocked := _book_bible_approval_state.gate_pipeline_state(job_id, state)) is not None: return _blocked
     effective_segmentation_mode = _source_segmentation_mode(
         state, segmentation_mode)
     previous_performance = state.get("performance")
