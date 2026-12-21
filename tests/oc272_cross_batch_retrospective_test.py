@@ -290,7 +290,14 @@ def test_targeted_final_review_reports_increased_budget_calls(outputs, monkeypat
         "budget-default", default_state,
         {"provider": "p", "api_key": "k", "model": "m", "base_url": None},
         TARGET_LANG, "", enable_review=True)
-    assert len(reviewed["targeted_final_review"]["segment_ids"]) == 8
+    default_record = reviewed["targeted_final_review"]
+    assert default_record["segment_ids"] == list(range(12))
+    assert len(default_record["reviewed_segment_ids"]) == 8
+    assert default_record["failed_segment_ids"] == []
+    uncovered = set(default_record["segment_ids"]) - set(
+        default_record["reviewed_segment_ids"]) - set(default_record["failed_segment_ids"])
+    assert uncovered == set(range(8, 12))
+    assert default_record["reason"].startswith("budget_exhausted")
     default_calls = len(calls)
 
     calls.clear()
@@ -302,6 +309,8 @@ def test_targeted_final_review_reports_increased_budget_calls(outputs, monkeypat
         {"provider": "p", "api_key": "k", "model": "m", "base_url": None},
         TARGET_LANG, "", enable_review=True)
     assert len(raised["targeted_final_review"]["segment_ids"]) == 12
+    assert len(raised["targeted_final_review"]["reviewed_segment_ids"]) == 12
+    assert "reason" not in raised["targeted_final_review"]
     assert len(calls) > default_calls
     assert any("预算" in message and "默认 8" in message
                for message in raised.get("warnings") or [])
