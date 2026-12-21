@@ -183,12 +183,27 @@ def _stage_drafts_in_state(
             record["resolved_at"] = _cand.now_iso()
             record["note"] = _cand.CONFLICT_REASONS.get(conflict, "候选已过期")
             record["conflict"] = conflict
+        preserve_pending = False
         for existing in pending_by_uid.get(uid, ()):
+            if not isinstance(existing, dict):
+                continue
             if str(existing.get("status") or "") != _cand.STATUS_PENDING:
+                continue
+            if _guard.preserve_pending_candidate(existing, record):
+                preserve_pending = True
+                continue
+            if str(record.get("status") or "") != _cand.STATUS_PENDING:
+                # A candidate that is already stale (baseline conflict) did
+                # not actually supersede the pending candidate under review.
                 continue
             existing["status"] = _cand.STATUS_STALE
             existing["resolved_at"] = _cand.now_iso()
             existing["note"] = "同一段新生成了候选，旧候选不再可采用"
+        if preserve_pending and str(record.get("status") or "") == _cand.STATUS_PENDING:
+            record["status"] = _cand.STATUS_STALE
+            record["resolved_at"] = _cand.now_iso()
+            record["note"] = "已有在审候选受保护，后台结果不覆盖"
+            record["conflict"] = "pending_candidate_protected"
         records.append(record)
         pending_by_uid.setdefault(uid, []).append(record)
         if include_views:
