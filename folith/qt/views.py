@@ -33,6 +33,10 @@ from PySide6.QtWidgets import (
 
 from . import i18n, open_deferral, platform_ui, update_pill
 from . import _workbench_save_projection as _save_projection
+from ._workbench_row_sync import ProjectionRowSync as _ProjectionRowSync
+from ._workbench_projection_ui import (ProjectionDeferred as _ProjectionDeferred,
+                                        projection_tasks as _projection_tasks)
+from ._workbench_review_render import render_review as _render_review_page
 from . import adapter, xliff_io, locate_guard, render_guard
 from folith.engine import tm_snapshot
 from folith.workbench_rows import DOMAINS as _DOMAIN_NAMES
@@ -2500,6 +2504,8 @@ class WorkbenchView(QWidget):
         self._restore_outline_on_load = False
         self._delivery_state: dict | None = None  # state object the preview was built from
         self._grid_source: tuple | None = None  # (rows, state, job_id, look) last rendered
+        self._row_sync = _ProjectionRowSync(self)
+        self._proj_ui = _ProjectionDeferred(self)
         #: 本视图渲染的权威状态。**普通属性**：赋值本身没有副作用；换状态一律走
         #: ``_replace_state()``（它才让全部域版本前进，静态检查拦直接赋值）。
         #: 这里是初始化：还没有任何派生缓存，所以不需要（也没有东西可以）失效。
@@ -3937,9 +3943,13 @@ class WorkbenchView(QWidget):
             self._note_saver.flush()
         from .studios import open_workspace
         open_workspace(self)
+        # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
+        # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
+        self._row_sync.cancel()
+        self._proj_ui.cancel()
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
-        self.tabs.setCurrentWidget(self._pages["translate"])
+        self.show_page("translate")
         if defer_projections:
             self._restore_outline_on_load = self.settings.value(
                 self.OUTLINE_OPEN_KEY, False, type=bool)
@@ -4116,10 +4126,12 @@ class WorkbenchView(QWidget):
         if not defer_projections:
             self._projections_loading = False
             self._render_excluded()
-            self._render_review()
+            _render_review_page(self, allow_hidden=True)
         if not grid_unchanged:
             updated_rows = ([self._with_pending_save(row) for row in rows]
                             if self._pending_saved else list(rows))
+            self._row_sync.cancel()
+            self._proj_ui.cancel()
             self._reset_all_rows(updated_rows)
             if job_id != getattr(self, "_notes_job", None) \
                     or not self._notes_loaded_at_state(state):
@@ -4139,7 +4151,7 @@ class WorkbenchView(QWidget):
         # 交付预检先于运行区：头部状态芯片要用它给出的任务状态标签。
         open_deferral.render_or_defer_delivery(self, force=refresh_delivery)
         self._render_runtime()
-        self._render_review()
+        _render_review_page(self)
         self._render_segment_detail()
         self._render_terms()
         self._render_followup()
@@ -4274,6 +4286,7 @@ class WorkbenchView(QWidget):
         """
         self.job_id = job_id
         self._replace_state(state)
+        self._row_sync.schedule(state)
         self.row_delegate.source_language = str(state.get("source_lang") or "")
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._last_runtime = runtime or {}
@@ -4285,19 +4298,8 @@ class WorkbenchView(QWidget):
         self._projections_loading = False
         self._render_excluded()
         self._render_outline()
-        open_deferral.render_or_defer_delivery(self, force=refresh_delivery)
         self._render_runtime()
-        self._render_review()
         self._render_segment_detail()
-        self._render_terms()
-        self._render_followup()
-        self._sync_academic_tabs()
-        self._render_report()
-        self._render_cases()
-        self._render_qa()
-        self._render_activity()
-        self._render_details()
-        self._render_stage()
         # The body is whichever of prepare / grid / empty card applies, and the
         # grid keeps the rows the incremental path applied: the segments are not
         # rebuilt here (that is O(n); ``_render_segments`` owns it).  But a start
@@ -4308,9 +4310,9 @@ class WorkbenchView(QWidget):
         if opening:
             self._sync_word_count()
         else:
-            # CX-85 阻断 1：非首次的整投影刷新也要把底栏阶段改到最新（词数可缓存，
-            # 阶段必须跟着这次运行态走），否则底栏停在上一阶段。
             self._sync_stage_footer()
+        self._proj_ui.schedule(_projection_tasks(
+            self, refresh_delivery=refresh_delivery))
         self._finish_projection_navigation()
 
     def _finish_projection_navigation(self) -> None:
@@ -4366,7 +4368,10 @@ class WorkbenchView(QWidget):
             return
         page = self._pages.get(page_id)
         if page is not None:
+            was_current = self.tabs.currentWidget() is page
             self.tabs.setCurrentWidget(page)
+            if page_id == "review" and was_current:
+                self._render_review()
         # 页面切换后按钮的可见性变了，操作台的宽度下限跟着变。
         self._sync_inspector_min()
 
@@ -5386,7 +5391,8 @@ class WorkbenchView(QWidget):
             i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
-            state=self._state, review={} if loading else self.review_panel.view(),
+            state=self._state,
+            review={} if loading else _save_projection.stage_review_view(self),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
             blocking=blocking, blocking_state_version=blocking_version,
             role_events=self._models.get("role_events"))
@@ -5488,6 +5494,8 @@ class WorkbenchView(QWidget):
 
     def _tab_changed(self, index: int) -> None:
         """打开"合规与 QA"页时，把 DOCX 结构检查的最新结论记下（和旧界面一样，写入只发生在这里）。"""
+        if self.tabs.widget(index) is self.review_panel:
+            self._render_review()
         if self.tabs.widget(index) is self.details_panel:
             self._render_details()
         if self.tabs.widget(index) is not self.qa_panel or not self.job_id:
@@ -5812,28 +5820,8 @@ class WorkbenchView(QWidget):
         self._render_terms(force=True)
 
     def _render_review(self) -> None:
-        """审校页只在 review 域脏时重算（队列要过一遍原文质量门禁）。"""
-        key = (self.job_id, self._domain_version("review"))
-        if key == self._review_key:
-            return
-        view = None
-        with render_guard.protect(
-                self.review_panel, "review",
-                remember=lambda: setattr(self, "_review_key", key)):
-            prepared = getattr(self, "_prepared_review", None)
-            self._prepared_review = None
-            view = (prepared[1] if prepared is not None and prepared[0] is self._state
-                    else self._models.get("review"))
-            if view is None:
-                view = adapter.review_queue(self.job_id, self._state)
-        view = view or {}
-        self._review_items = list(view.get("queue_items") or [])
-        self._review_items_by_segment = self._index_segment_records(
-            item for item in self._review_items if item.get("kind") == "finding")
-        # 原文可能刚被改过（补读 / 重新扫描）：定位要按新的状态来。
-        self.review_panel.set_source_state(self._state or {})
-        self.terms_panel.set_review_items(self._review_items)
-        self.review_panel.apply(view)
+        """审校页只在可见且 review 域脏时重算（不可见完全不跑）。"""
+        _render_review_page(self)
 
     def _load_pdf(self, job_id: str) -> None:
         """PDF 有「原页」，流式源有「原位置」上下文；切换任务时判断一次（#61）。
@@ -6084,6 +6072,7 @@ class WorkbenchView(QWidget):
 
     def _render_segments(self) -> None:
         """Publish row identities and restore the editor by stable segment UID."""
+        self._row_sync.cancel()
         previous_row = (self._rows[self._active_position]
                         if self._current_index >= 0 and 0 <= self._active_position < len(self._rows)
                         else None)
@@ -6925,7 +6914,7 @@ class WorkbenchView(QWidget):
         resolved_count = len(all_findings) - open_count
         # 可处置的检查项用审校队列里的同一份（带 finding_id / 建议译文 / 能否决定），
         # 这样「保留译文」「采用建议」与审校页走同一条路径。
-        queue = self._review_items_by_segment.get(row.index, [])
+        queue = _save_projection.segment_review_items(self, row.index)
         decisions = adapter.segment_decisions(
             self._state, row.index, findings=all_findings,
             source_quality_blocked=bool(self._source_flags_by_segment.get(row.index)))
@@ -7004,6 +6993,7 @@ class WorkbenchView(QWidget):
         if position < 0 or position >= len(self._rows):
             self._activate_position(-1)
             return
+        self._row_sync.flush_index(self._rows[position].index)
         row = self._rows[position]
         self._activate_position(-1 if row.excluded else position)
         if row.segment_uid == self._loaded_uid:

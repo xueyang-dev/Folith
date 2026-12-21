@@ -32,6 +32,9 @@ __all__ = [
     "STATUS_PENDING_APPROVAL",
     "STATUS_PROPOSED",
     "STATUS_REJECTED",
+    "STATUS_STALE",
+    "STATUS_SUPERSEDED",
+    "STATUS_WITHDRAWN",
     "STATUSES",
     "ApprovalResult",
     "ApprovalWorkOrder",
@@ -61,8 +64,14 @@ STATUS_PROPOSED = "proposed"
 STATUS_PENDING_APPROVAL = "pending_approval"
 STATUS_APPROVED = "approved"
 STATUS_REJECTED = "rejected"
+# Persisted schema v1 recognises these terminal/historical states even though
+# they do not participate in the in-memory approval transitions.
+STATUS_STALE = "stale"
+STATUS_SUPERSEDED = "superseded"
+STATUS_WITHDRAWN = "withdrawn"
 STATUSES = frozenset({
     STATUS_PROPOSED, STATUS_PENDING_APPROVAL, STATUS_APPROVED, STATUS_REJECTED,
+    STATUS_STALE, STATUS_SUPERSEDED, STATUS_WITHDRAWN,
 })
 
 KIND_ENTITY = "entity"

@@ -1727,6 +1727,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         def read():
             with timing.phase("workbench_models"):
                 models = adapter.workbench_models(job_id, state, rows=rows)
+            from . import _workbench_save_projection as _save_projection
+            _save_projection.attach_projection_facts(
+                models, state, self.workbench.review_panel._is_page_active())
             with timing.phase("source_outline"):
                 outline = adapter.task_outline(job_id, state, no_parse=True)
                 mapping = ({} if outline.get("pending")
@@ -2576,11 +2579,13 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                            on_progress=on_progress, label=label, **kwargs)
 
     def _offer_repetitions(self, job_id: str, index: int, *,
-                           state: dict | None = None) -> None:
+                           state: dict | None = None,
+                           others: list[int] | None = None) -> None:
         """重复段：原文相同、译文不同的段，问一次要不要一起用这段译文（不自动替换）。"""
         if _automation():
             return
-        others = adapter.repetitions(job_id, index, state=state)
+        if others is None:
+            others = adapter.repetitions(job_id, index, state=state)
         if not others:
             return
         numbers = "、".join(str(position + 1) for position in others[:8])

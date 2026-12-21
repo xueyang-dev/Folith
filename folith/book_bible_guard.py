@@ -425,25 +425,158 @@ def _record_matches(record: Any, key: Optional[str], uid: Any,
     return uid is None and index is None
 
 
-def _state_pair(state: Any, uid: Any, index: Any) -> Optional[Mapping[str, Any]]:
-    if not isinstance(state, Mapping):
-        return None
+#: Bounded one-build indexes for the hot protection path.  A pathological
+#: 10k-segment consistency report calls protection once per segment; scanning
+#: ``state["pairs"]`` (and drafts/pending records) on every call was O(n²).
+_PAIR_INDEX_CACHE: dict[Any, tuple[Any, Any, dict[str, int], int]] = {}
+_RECORD_LOOKUP_CACHE: dict[Any, tuple[Any, tuple[dict, dict, dict, list]]] = {}
+_CACHE_LIMIT = 8
+_MISSING = object()
+
+
+def _cache_put(cache: dict, key: Any, entry: Any) -> None:
+    if len(cache) >= _CACHE_LIMIT and key not in cache:
+        try:
+            cache.pop(next(iter(cache)))
+        except (StopIteration, KeyError):
+            pass
+    cache[key] = entry
+
+
+def _state_pairs_index(state: Mapping[str, Any]) -> tuple[Any, dict[str, int]]:
     pairs = state.get("pairs")
     if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes)):
-        return None
+        return None, {}
+    key = id(state)
+    cached = _PAIR_INDEX_CACHE.get(key)
+    if cached is not None and cached[0] is state \
+            and cached[1] is pairs and cached[3] == len(pairs):
+        return pairs, cached[2]
+    by_uid: dict[str, int] = {}
     for position, pair in enumerate(pairs):
         if not isinstance(pair, Mapping):
             continue
         pair_uid = _first(pair, "segment_uid", "uid")
-        if uid is not None and pair_uid is not None \
-                and str(pair_uid) == str(uid):
-            return pair
-        if uid is None and index is not None and position == int(index):
-            return pair
-        if uid is not None and pair_uid is None and index is not None \
-                and position == int(index):
-            return pair
+        if pair_uid is not None:
+            by_uid.setdefault(str(pair_uid), position)
+    _cache_put(_PAIR_INDEX_CACHE, key, (state, pairs, by_uid, len(pairs)))
+    return pairs, by_uid
+
+
+def _state_pair(state: Any, uid: Any, index: Any) -> Optional[Mapping[str, Any]]:
+    if not isinstance(state, Mapping):
+        return None
+    pairs, by_uid = _state_pairs_index(state)
+    if pairs is None:
+        return None
+    idx: Optional[int] = None
+    if index is not None and not isinstance(index, bool):
+        try:
+            idx = int(index)
+        except (TypeError, ValueError):
+            idx = None
+    if uid is None:
+        if idx is not None and 0 <= idx < len(pairs) \
+                and isinstance(pairs[idx], Mapping):
+            return pairs[idx]
+        return None
+    key = str(uid)
+    uid_pos = by_uid.get(key)
+    fallback_pos: Optional[int] = None
+    direct_uid_pos: Optional[int] = None
+    if idx is not None and 0 <= idx < len(pairs) \
+            and isinstance(pairs[idx], Mapping):
+        pair_uid = _first(pairs[idx], "segment_uid", "uid")
+        if pair_uid is None:
+            fallback_pos = idx
+        elif str(pair_uid) == key:
+            direct_uid_pos = idx
+    if direct_uid_pos is not None and (
+            uid_pos is None or direct_uid_pos < uid_pos):
+        uid_pos = direct_uid_pos
+    # Original scan returned the earliest matching position: a uid match or
+    # the fallback position whose pair has no uid.
+    if uid_pos is not None and 0 <= uid_pos < len(pairs):
+        pair = pairs[uid_pos]
+        pair_uid = (_first(pair, "segment_uid", "uid")
+                    if isinstance(pair, Mapping) else _MISSING)
+        if pair_uid is not None and pair_uid is not _MISSING \
+                and str(pair_uid) == key:
+            if fallback_pos is None or uid_pos < fallback_pos:
+                return pair
+            if fallback_pos is not None and isinstance(pairs[fallback_pos], Mapping):
+                return pairs[fallback_pos]
+        # Stale cache (pair mutated/replaced in place): rebuild once.
+        _PAIR_INDEX_CACHE.pop(id(state), None)
+        pairs, by_uid = _state_pairs_index(state)
+        uid_pos = by_uid.get(key)
+        if uid_pos is not None and 0 <= uid_pos < len(pairs):
+            pair = pairs[uid_pos]
+            if isinstance(pair, Mapping) \
+                    and _first(pair, "segment_uid", "uid") is not None \
+                    and str(_first(pair, "segment_uid", "uid")) == key:
+                if fallback_pos is None or uid_pos < fallback_pos:
+                    return pair
+                if fallback_pos is not None and isinstance(
+                        pairs[fallback_pos], Mapping):
+                    return pairs[fallback_pos]
+    if fallback_pos is not None and isinstance(pairs[fallback_pos], Mapping):
+        return pairs[fallback_pos]
     return None
+
+
+def _record_lookup(value: Any) -> tuple[dict, dict, dict, list]:
+    if value is None:
+        return {}, {}, {}, []
+    key = id(value)
+    length = None
+    if hasattr(value, "__len__"):
+        try:
+            length = len(value)
+        except TypeError:
+            length = None
+    entry_key = (key, type(value).__name__, length)
+    cached = _RECORD_LOOKUP_CACHE.get(entry_key)
+    if cached is not None and cached[0] is value:
+        return cached[1]
+    keyed: dict[str, list[Any]] = {}
+    by_uid: dict[str, list[Mapping[str, Any]]] = {}
+    by_index: dict[str, list[Mapping[str, Any]]] = {}
+    unkeyed: list[Any] = []
+    for record_key, item in _iter_records(value):
+        if record_key is not None:
+            keyed.setdefault(str(record_key), []).append(item)
+            continue
+        unkeyed.append(item)
+        if isinstance(item, Mapping):
+            record_uid = _first(item, "segment_uid", "uid", "segment_id")
+            if record_uid is not None:
+                by_uid.setdefault(str(record_uid), []).append(item)
+            record_index = _first(item, "segment_index", "index")
+            if record_index is not None:
+                by_index.setdefault(str(record_index), []).append(item)
+    lookup = (keyed, by_uid, by_index, unkeyed)
+    _cache_put(_RECORD_LOOKUP_CACHE, entry_key, (value, lookup))
+    return lookup
+
+
+def _matching_records(value: Any, uid: Any, index: Any) -> list[Any]:
+    if value is None:
+        return []
+    keyed, by_uid, by_index, unkeyed = _record_lookup(value)
+    found: list[Any] = []
+    if uid is not None:
+        found.extend(keyed.get(str(uid), ()))
+    if index is not None:
+        found.extend(keyed.get(str(index), ()))
+    if uid is None and index is None:
+        found.extend(unkeyed)
+        return found
+    if uid is not None:
+        found.extend(by_uid.get(str(uid), ()))
+    if index is not None:
+        found.extend(by_index.get(str(index), ()))
+    return found
 
 
 def _extract_uid_index(mappings: Sequence[Mapping[str, Any]],
@@ -575,18 +708,16 @@ def _collect_protection(*mappings: Any, drafts: Any = None,
             _mark_source(found, PROT_PENDING_CANDIDATE, "pending_candidate")
 
     # Explicit drafts (uid/index -> draft record or text).
-    for key, value in _iter_records(drafts):
-        if not _record_matches(value, key, uid, index):
-            continue
+    for value in _matching_records(drafts, uid, index):
         if _has_draft_value(value):
             _mark_source(found, PROT_CAT_DRAFT, "drafts")
+            break
 
     # Explicit pending candidates (list/mapping/state field).
-    for key, value in _iter_records(pending_candidates):
-        if not _record_matches(value, key, uid, index):
-            continue
+    for value in _matching_records(pending_candidates, uid, index):
         if _candidate_is_pending(value):
             _mark_source(found, PROT_PENDING_CANDIDATE, "pending_candidates")
+            break
 
     if extra is not None:
         add(extra, "extra")

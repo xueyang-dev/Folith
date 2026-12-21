@@ -6191,6 +6191,16 @@ def book_bible_view(job_id: str, state: dict | None = None, *,
     return book_bible.build_book_bible(state, limit=limit)
 
 
+def preview_book_bible_ripple(job_id: str, state: dict | None = None,
+                               **kwargs) -> dict:
+    """Read-only Book Bible ripple preview (no task write / no candidates)."""
+    from folith.engine import book_bible_ops
+
+    state = state if state is not None else load_state(job_id)
+    return book_bible_ops.preview_book_bible_ripple(
+        state, **kwargs).to_dict()
+
+
 def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
     """Export the current derived Book Bible as Markdown or JSON."""
     from folith import book_bible
@@ -6200,6 +6210,33 @@ def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
         return book_bible.export_book_bible(state, path, format=format)
     except (OSError, ValueError) as exc:
         raise AdapterError(f"无法导出全书设定集：{exc}") from exc
+
+
+def preview_book_bible_ripple_changes(
+    job_id: str, *, rule_input: Any = None, occurrences: Any = None,
+    old_rules: Any = None, new_rules: Any = None,
+) -> dict:
+    """Read-only Book Bible ripple preview (no task write / no candidates)."""
+    from folith.engine import book_bible_commit
+
+    try:
+        return book_bible_commit.preview_ripple_changes(
+            job_id, rule_input=rule_input, occurrences=occurrences,
+            old_rules=old_rules, new_rules=new_rules)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
+def apply_book_bible_ripple(
+    job_id: str, preview: dict, selected: Sequence[int] | None = None,
+) -> dict:
+    """Apply human-confirmed rows of a reviewed Book Bible ripple preview."""
+    try:
+        return _operations.apply_book_bible_ripple(
+            job_id, preview, selected, actor="user", confirmed=True,
+            source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
 
 
 def accept_book_bible_candidates(job_id: str, rows: Sequence[dict]) -> str:
@@ -6329,6 +6366,7 @@ __all__ = [
     '_write_bytes_atomically',
     '_yes',
     'accept_book_bible_candidates',
+    'apply_book_bible_ripple',
     'accept_candidate_with',
     'accept_entity_variants',
     'accept_review_item',
@@ -6358,6 +6396,7 @@ __all__ = [
     'batch_apply_entity_repair',
     'bind_state_hint',
     'book_bible_view',
+    'preview_book_bible_ripple',
     'bypass_glossary_freeze',
     'cancel_job',
     'case_views',
@@ -6463,6 +6502,7 @@ __all__ = [
     'prepare_source_update',
     'preview_accept',
     'preview_concept_revision',
+    'preview_book_bible_ripple_changes',
     'preview_consistency_repair',
     'preview_term_revision',
     'preview_terminology_replacement',

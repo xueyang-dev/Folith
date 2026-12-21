@@ -61,29 +61,30 @@ def qt_app():
     yield QApplication.instance() or QApplication([])
 
 
-@pytest.fixture()
-def translated(tmp_path, monkeypatch, qt_app):
+@pytest.fixture(scope="module")
+def translated(tmp_path_factory, qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
     from folith.desktop import paths as desktop_paths
     from folith.qt import preferences, window as window_module
-    from PySide6.QtCore import QSettings
 
-    # Every preference reader goes through folith.qt.preferences; the window no
-    # longer holds a QSettings symbol of its own, so the redirect names the
-    # entry point instead of a module attribute.
+    mp = pytest.MonkeyPatch()
+    tmp_path = tmp_path_factory.mktemp("design-review")
     settings_file = str(tmp_path / "client-settings.ini")
-    monkeypatch.setattr(preferences, "settings",
-                        lambda: QSettings(settings_file, QSettings.Format.IniFormat))
+    mp.setattr(preferences, "settings",
+               lambda: QSettings(settings_file, QSettings.Format.IniFormat))
 
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
-    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    mp.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    mp.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    mp.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
     config = adapter.EngineConfig(provider="自定义中转站", model="stub-model",
                                   api_key="stub-key", target_lang="简体中文",
                                   enable_review=False)
     window = window_module.MainWindow(config, desktop_paths.resolve_paths(), None)
+    window._folith_keep_alive_fixture = True
+    window.setProperty("_folith_keep_alive_fixture", True)
     window.show()
     qt_app.processEvents()
     try:
@@ -114,7 +115,9 @@ def translated(tmp_path, monkeypatch, qt_app):
         window.close()
         qt_app.removeEventFilter(window)
         window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qt_app.processEvents()
+        mp.undo()
 
 
 def test_a_finished_run_leaves_the_header(translated):
@@ -169,7 +172,7 @@ def test_inspector_and_drawer_share_one_width(translated):
     assert closed[grid] == opened[grid], "打开检查与修复时网格不重排"
 
 
-def test_delivery_fix_button_jumps_to_the_blocking_segment(translated):
+def test_delivery_fix_button_jumps_to_the_blocking_segment(translated, monkeypatch):
     """F3：门禁页的「去处理」必须真的跳到那一段。
 
     旧实现写成 ``self.segment_list.select_segment(...)``（QTableWidget 没有这个方法）
@@ -177,9 +180,11 @@ def test_delivery_fix_button_jumps_to_the_blocking_segment(translated):
     """
     seen: list[int] = []
     # A-63: the locate guard requires the target to exist in the work set.
-    translated._all_rows = [type("Row", (), {"index": i})() for i in range(5)]
-    translated.blocking_items = lambda: [{"segment_index": 4}]  # type: ignore[method-assign]
-    translated.select_segment = lambda index: seen.append(index) or True  # type: ignore[method-assign]
+    monkeypatch.setattr(translated, "_all_rows",
+                        [type("Row", (), {"index": i})() for i in range(5)])
+    monkeypatch.setattr(translated, "blocking_items", lambda: [{"segment_index": 4}])
+    monkeypatch.setattr(translated, "select_segment",
+                        lambda index: seen.append(index) or True)
     translated._go_fix_blocking()
     assert seen == [4], f"「去处理」没有跳到阻断段：{seen}"
     assert translated.current_page_id() == "translate"
