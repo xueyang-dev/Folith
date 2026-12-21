@@ -1892,3 +1892,12 @@ resolve_protection = classify_protection
 guard_impact = classify_impact
 authorize_book_change = authorize_change
 issue_ledger = RewriteLedger
+
+
+# ---------------- OC-301 PR-A pure batch row revalidation ----------------
+def revalidate_preview_rows(preview: Any, context: Any = None) -> Any:
+    """Pure row-level revalidation planner (lives in book_bible_batch_plan)."""
+    from .book_bible_batch_plan import revalidate_preview_rows as _impl
+    return _impl(preview, context)
+
+__all__.append("revalidate_preview_rows")

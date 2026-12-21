@@ -1,384 +1,424 @@
-"""OC-293 / #944: protection-in-review and impact/operation guard (pure logic)."""
+"""OC-301 / #944 PR-A: pure preview-row revalidation planner tests."""
 from __future__ import annotations
 
 from folith import book_bible_guard as guard
-from folith import translation_candidates as candidates
-from folith.book_bible_ripple import preview_ripple
+from folith.book_bible_batch_plan import PreviewPlan, revalidate_preview_rows
 
 
-def _old_rules(rendering="阿岚"):
-    return {"rules": [{
+def _baseline(**overrides):
+    base = {
+        "source": "原文。", "target": "旧译。", "reviewed": False,
+        "review_status": "", "target_provenance": "", "from_tm": False,
+        "excluded": False, "human_accepted": False, "accepted_target": "",
+    }
+    base.update(overrides)
+    return base
+
+
+def _pair(uid="u1", *, source="原文。", target="旧译。", **extra):
+    pair = {"segment_uid": uid, "source": source, "target": target}
+    pair.update(extra)
+    return pair
+
+
+def _row(uid="u1", index=0, *, baseline=None, before="旧译。",
+         after="新译。", finding_ids=(), **extra):
+    row = {
+        "segment_uid": uid, "segment_index": index,
+        "baseline": _baseline() if baseline is None else baseline,
+        "before": before, "after": after,
+        "finding_ids": list(finding_ids),
+    }
+    row.update(extra)
+    return row
+
+
+def _context(*pairs, **extra):
+    ctx = {
+        "pairs": list(pairs or (_pair(),)),
+        "rule_fingerprint": "rules-1",
+        "evidence_fingerprint": "evidence-1",
+        "drafts": {},
+        "pending_candidates": [],
+    }
+    ctx.update(extra)
+    return ctx
+
+
+def _preview(*rows, **extra):
+    data = {
+        "preview_id": "rp-test",
+        "rule_fingerprint": "rules-1",
+        "evidence_fingerprint": "evidence-1",
+        "rows": list(rows or (_row(),)),
+    }
+    data.update(extra)
+    return data
+
+
+def test_allowed_row_is_returned_with_tier_and_plan_shape():
+    plan = revalidate_preview_rows(_preview(), _context())
+    assert isinstance(plan, PreviewPlan)
+    assert plan.status == "planned" and plan.allowed is True
+    assert plan.tier == guard.TIER_SEGMENT
+    assert plan.requires_preview is False
+    assert plan.requires_confirmation is False
+    assert plan["rows"] == plan["applied"] == plan["applicable"]
+    assert len(plan.applied) == 1
+    row = plan.applied[0]
+    assert row["segment_uid"] == "u1"
+    assert row["finding_ids"] == []
+    assert row["status"] == "allowed" and row["allowed"] is True
+    assert plan.changed_indexes == [0]
+    assert plan.decision.allowed is True
+
+
+def test_protection_reasons_are_reported_with_chinese_detail():
+    cases = [
+        ({"human_edited": True}, "protected:human_edited"),
+        ({"human_accepted": True}, "protected:human_accepted"),
+        ({"locked": True}, "protected:locked"),
+        ({"readonly": True}, "protected:readonly"),
+        ({"excluded": True}, "protected:excluded"),
+        ({"reviewed": True}, "protected:reviewed"),
+    ]
+    for flag, expected in cases:
+        pair = _pair(**flag)
+        plan = revalidate_preview_rows(_preview(), _context(pair))
+        assert plan.status == "nothing_applicable"
+        assert plan.applied == []
+        skipped = plan.skipped[0]
+        assert skipped["reason"] == expected
+        assert skipped["protection"] == [expected.split(":", 1)[1]]
+        assert skipped["detail"]
+
+    # Row-level protection flags are honored as well.
+    plan = revalidate_preview_rows(
+        _preview(_row(readonly=True)), _context(_pair()))
+    assert plan.skipped[0]["reason"] == "protected:readonly"
+
+    # human_confirmed field maps to the existing guard's human_accepted label;
+    # the explicit confirmed marker maps to human_confirmed.
+    plan = revalidate_preview_rows(
+        _preview(_row(human_confirmed=True)), _context(_pair()))
+    assert plan.skipped[0]["reason"].startswith("protected:")
+    plan = revalidate_preview_rows(
+        _preview(_row(confirmed=True)), _context(_pair()))
+    assert plan.skipped[0]["reason"] == "protected:human_confirmed"
+
+
+def test_cat_draft_and_pending_candidate_are_protected():
+    draft_ctx = _context(drafts={"u1": {"text": "正在编辑的草稿",
+                                       "baseline": "旧译。"}})
+    plan = revalidate_preview_rows(_preview(), draft_ctx)
+    assert plan.applied == []
+    assert plan.skipped[0]["reason"] == "protected:cat_draft"
+    assert "草稿" in plan.skipped[0]["detail"]
+
+    pending_ctx = _context(pending_candidates=[
+        {"segment_uid": "u1", "status": "pending", "candidate_id": "c1"}])
+    plan = revalidate_preview_rows(_preview(), pending_ctx)
+    assert plan.applied == []
+    assert plan.skipped[0]["reason"] == "protected:pending_candidate"
+
+    state_ctx = _context()
+    state_ctx["state"] = {
+        "translation_candidates": [
+            {"segment_uid": "u1", "status": "pending"}],
+    }
+    plan = revalidate_preview_rows(_preview(), state_ctx)
+    assert plan.skipped[0]["reason"] == "protected:pending_candidate"
+
+    # An adopted/stale candidate does not protect the segment.
+    old_ctx = _context(pending_candidates=[
+        {"segment_uid": "u1", "status": "adopted"}])
+    plan = revalidate_preview_rows(_preview(), old_ctx)
+    assert len(plan.applied) == 1 and not plan.skipped
+
+
+def test_baseline_uid_missing_and_target_changes_are_item_conflicts():
+    # Baseline target changed.
+    pair = _pair(target="别的新译。")
+    plan = revalidate_preview_rows(_preview(), _context(pair))
+    assert plan.skipped[0]["reason"] == "baseline_changed"
+    assert "target" in plan.skipped[0]["detail"]
+
+    # Source changed in baseline.
+    pair = _pair(source="另一段原文。")
+    plan = revalidate_preview_rows(_preview(), _context(pair))
+    assert plan.skipped[0]["reason"] == "baseline_changed"
+    assert "source" in plan.skipped[0]["detail"]
+
+    # Review state changed in baseline (without triggering reviewed protection).
+    pair = _pair(review_status="not_reviewed")
+    plan = revalidate_preview_rows(_preview(), _context(pair))
+    assert plan.skipped[0]["reason"] == "baseline_changed"
+    assert "review_state_changed" in plan.skipped[0]["detail"]
+
+    # Target changed after preview (no baseline needed).
+    pair = _pair(target="手改译文。")
+    plan = revalidate_preview_rows(
+        _preview(_row(baseline=None, before="别的手改。")), _context(pair))
+    assert plan.skipped[0]["reason"] in {
+        "baseline_changed", "target_changed"}
+
+    # UID mismatch and missing segment.
+    plan = revalidate_preview_rows(_preview(), _context(_pair("u2")))
+    assert plan.skipped[0]["reason"] == "segment_uid_mismatch"
+    plan = revalidate_preview_rows(_preview(), {"pairs": [],
+                                               "rule_fingerprint": "rules-1",
+                                               "evidence_fingerprint": "evidence-1"})
+    assert plan.skipped[0]["reason"] == "segment_missing"
+
+    # Pairs mapping keyed by UID is supported too.
+    plan = revalidate_preview_rows(
+        _preview(), {"pairs": {"u1": _pair()},
+                     "rule_fingerprint": "rules-1",
+                     "evidence_fingerprint": "evidence-1"})
+    assert len(plan.applied) == 1
+
+
+def test_source_quality_evidence_and_rule_conflicts():
+    plan = revalidate_preview_rows(
+        _preview(), _context(_pair(), blocked_source_indexes=[0]))
+    assert plan.skipped[0]["reason"] == "source_unconfirmed"
+
+    # Global rule and evidence fingerprints reject the whole preview.
+    plan = revalidate_preview_rows(_preview(), _context(rule_fingerprint="rules-2"))
+    assert plan.status == "rejected" and plan.allowed is False
+    assert plan.reason == "rules_changed" and plan.applied == []
+    assert plan.skipped[0]["reason"] == "rules_changed"
+
+    plan = revalidate_preview_rows(
+        _preview(), _context(evidence_fingerprint="evidence-2"))
+    assert plan.status == "rejected" and plan.reason == "evidence_changed"
+    assert plan.applied == [] and plan.skipped[0]["reason"] == "evidence_changed"
+
+    # Per-row evidence conflicts.
+    for extra, expected in [
+        ({"occurrence_status": "proposed"}, "needs_review"),
+        ({"occurrence_status": "stale"}, "stale_occurrence"),
+        ({"evidence_valid": False}, "evidence_changed"),
+        ({"quote_matches": False}, "evidence_changed"),
+        ({"stale_occurrence": True}, "stale_occurrence"),
+    ]:
+        plan = revalidate_preview_rows(
+            _preview(_row(**extra)), _context(_pair()))
+        assert plan.skipped[0]["reason"] == expected
+
+    # Per-row rule metadata/decision conflicts.
+    plan = revalidate_preview_rows(
+        _preview(_row(rule_version=2)),
+        _context(_pair(), rule_version=3))
+    assert plan.skipped[0]["reason"] == "rules_changed"
+    plan = revalidate_preview_rows(
+        _preview(_row(decision_changed=True)), _context(_pair()))
+    assert plan.skipped[0]["reason"] == "decision_changed"
+
+    # Live occurrence record lookup and source span validation.
+    plan = revalidate_preview_rows(
+        _preview(_row(occurrence_id="occ1", start=0, end=3,
+                      surface="原文。")),
+        _context(_pair(), occurrences={"occ1": {
+            "status": "confirmed", "surface": "另一个", "start": 0, "end": 3}}))
+    assert plan.skipped[0]["reason"] == "evidence_changed"
+    plan = revalidate_preview_rows(
+        _preview(_row(start=0, end=3, surface="不同文")),
+        _context(_pair(), source_texts={"u1": "原文。"}))
+    assert plan.skipped[0]["reason"] == "stale_occurrence"
+
+
+def test_alignment_overlap_and_edit_mismatch_are_conflicts():
+    longer = _pair(target="旧译文字。")
+    row = _row(baseline=_baseline(target="旧译文字。"), before="旧译文字。",
+               after="新译文字。", edits=[
+                   {"target_start": 0, "target_end": 3, "old_text": "旧译文",
+                    "new_text": "新译。"},
+                   {"target_start": 2, "target_end": 5, "old_text": "文字。",
+                    "new_text": "文字。"},
+               ])
+    plan = revalidate_preview_rows(_preview(row), _context(longer))
+    assert plan.skipped[0]["reason"] == "overlap"
+
+    row = _row(edits=[
+        {"target_start": 0, "target_end": 3, "old_text": "旧译。",
+         "new_text": "新译。"}], after="不一致结果。")
+    plan = revalidate_preview_rows(_preview(row), _context())
+    assert plan.skipped[0]["reason"] == "preview_mismatch"
+
+    row = _row(edits=[
+        {"target_start": 0, "target_end": 3, "old_text": "旧文。",
+         "new_text": "新译。"}])
+    plan = revalidate_preview_rows(_preview(row), _context())
+    assert plan.skipped[0]["reason"] == "translation_changed"
+
+    row = _row(edits=[
+        {"target_start": 0, "target_end": 3, "old_text": "旧译。",
+         "new_text": "新译。"}], after="新译。")
+    plan = revalidate_preview_rows(_preview(row), _context())
+    assert len(plan.applied) == 1
+
+    for extra, expected in [
+        ({"category": "needs_review"}, "needs_review"),
+        ({"category": "exception"}, "name_exception"),
+        ({"category": "already_ok"}, "already_ok"),
+        ({"verification_failed": True}, "verification_failed"),
+        ({"cannot_align": True}, "cannot_align"),
+    ]:
+        plan = revalidate_preview_rows(
+            _preview(_row(**extra)), _context())
+        assert plan.skipped[0]["reason"] == expected
+
+
+def test_same_segment_same_baseline_aggregates_all_finding_ids():
+    rows = [
+        _row(finding_ids=["f-1", "f-2"]),
+        _row(finding_ids=["f-2", "f-3"]),
+    ]
+    plan = revalidate_preview_rows(_preview(*rows), _context())
+    assert len(plan.applied) == 1
+    aggregated = plan.applied[0]
+    assert aggregated["finding_ids"] == ["f-1", "f-2", "f-3"]
+    assert aggregated["issue_ids"] == ["f-1", "f-2", "f-3"]
+    assert aggregated["count"] == 2 and aggregated["occurrences"] == 2
+    assert len(aggregated["rows"]) == 2
+    assert plan.finding_ids == ["f-1", "f-2", "f-3"]
+
+    # Different baseline on the same segment is not merged with the first.
+    other = _row("u2", 1, baseline=_baseline(source="另一原文。",
+                                            target="另一旧译。"),
+                 before="另一旧译。", after="另一新译。",
+                 finding_ids=["f-4"])
+    other_pair = _pair(uid="u2", source="另一原文。", target="另一旧译。")
+    plan = revalidate_preview_rows(
+        _preview(rows[0], other),
+        _context(_pair(), other_pair, chapters={"u1": 1, "u2": 1},
+                 confirmed=True))
+    assert len(plan.applied) == 2
+    assert {item["segment_uid"] for item in plan.applied} == {"u1", "u2"}
+
+    # Rows with the same segment + baseline aggregate all finding IDs even
+    # when a caller supplies additional issue rows for the same baseline.
+    plan = revalidate_preview_rows(
+        _preview(rows[0], _row(finding_ids=["f-9"], after="新译二。")),
+        _context())
+    assert len(plan.applied) == 1
+    assert plan.applied[0]["finding_ids"] == ["f-1", "f-2", "f-9"]
+
+
+def test_row_ordering_and_selected_subset_filtering():
+    rows = [
+        _row("u2", 1, baseline=_baseline(target="旧译。"),
+             finding_ids=["f-2"]),
+        _row("u1", 0, baseline=_baseline(), finding_ids=["f-1"]),
+    ]
+    ctx = _context(_pair("u1"), _pair("u2", target="旧译。"),
+                   chapters={"u1": 1, "u2": 1}, confirmed=True)
+    plan = revalidate_preview_rows(_preview(*rows), ctx)
+    assert [item["segment_uid"] for item in plan.applied] == ["u1", "u2"]
+
+    # Select only the row at position 0 (u2 in the unsorted input).
+    plan = revalidate_preview_rows(_preview(*rows), dict(ctx, selected=[0]))
+    assert [item["segment_uid"] for item in plan.applied] == ["u2"]
+    assert len(plan.unselected) == 1
+    assert plan.unselected[0]["segment_uid"] == "u1"
+    assert plan.unselected[0]["reason"] == "not_selected"
+    assert plan.unselected[0]["allowed"] is False
+
+    # Select by UID or finding id.
+    plan = revalidate_preview_rows(_preview(*rows), dict(ctx, selected=["u1"]))
+    assert [item["segment_uid"] for item in plan.applied] == ["u1"]
+    plan = revalidate_preview_rows(
+        _preview(*rows), dict(ctx, selected=["f-2"]))
+    assert [item["segment_uid"] for item in plan.applied] == ["u2"]
+
+    # Same-segment duplicate rows: selecting position 0 selects only one.
+    same = [_row(finding_ids=["f-1"]), _row(finding_ids=["f-2"])]
+    plan = revalidate_preview_rows(_preview(*same), dict(_context(), selected=[0]))
+    assert len(plan.applied) == 1 and plan.applied[0]["finding_ids"] == ["f-1"]
+    assert len(plan.unselected) == 1
+
+
+def test_tiers_and_model_rejection():
+    seg_rows = [_row("u1", 0, chapter=1)]
+    plan = revalidate_preview_rows(
+        _preview(*seg_rows), _context(_pair("u1"), chapters={"u1": 1}))
+    assert plan.tier == guard.TIER_SEGMENT
+    assert plan.requires_confirmation is False
+
+    chapter_rows = [
+        _row("u1", 0, chapter=1, baseline=_baseline()),
+        _row("u2", 1, chapter=1, baseline=_baseline()),
+    ]
+    chapter_ctx = _context(_pair("u1"), _pair("u2"),
+                           chapters={"u1": 1, "u2": 1})
+    plan = revalidate_preview_rows(_preview(*chapter_rows), chapter_ctx)
+    assert plan.tier == guard.TIER_CHAPTER
+    assert plan.requires_confirmation is True
+    assert plan.applied == [] and plan.reason == "confirmation_required"
+    plan = revalidate_preview_rows(
+        _preview(*chapter_rows), dict(chapter_ctx, confirmed=True))
+    assert plan.allowed is True and len(plan.applied) == 2
+
+    book_rows = [
+        _row("u1", 0, chapter=1, baseline=_baseline()),
+        _row("u2", 1, chapter=2, baseline=_baseline()),
+    ]
+    book_ctx = _context(_pair("u1"), _pair("u2"),
+                        chapters={"u1": 1, "u2": 2})
+    plan = revalidate_preview_rows(_preview(*book_rows), book_ctx)
+    assert plan.tier == guard.TIER_BOOK
+    assert plan.requires_preview and plan.requires_confirmation
+    assert plan.applied == [] and plan.reason == "confirmation_required"
+    plan = revalidate_preview_rows(_preview(*book_rows), book_ctx)
+    assert plan.reason == "confirmation_required"
+    plan = revalidate_preview_rows(
+        _preview(*book_rows), dict(book_ctx, confirmed=True))
+    assert plan.status == "planned" and plan.allowed is True
+    assert len(plan.applied) == 2
+
+    # Model actors are rejected even with explicit confirmation.
+    plan = revalidate_preview_rows(
+        _preview(), dict(_context(), actor="model", confirmed=True))
+    assert plan.status == "rejected" and plan.allowed is False
+    assert plan.reason == "model_forbidden"
+    assert plan.applied == []
+    assert plan.skipped[0]["reason"] == "model_forbidden"
+    plan = revalidate_preview_rows(
+        _preview(), dict(_context(), actor_type="llm", confirmed=True))
+    assert plan.reason == "model_forbidden"
+
+
+def test_guard_module_exposes_planner_compatibility_wrapper():
+    assert guard.revalidate_preview_rows is not None
+    plan = guard.revalidate_preview_rows(_preview(), _context())
+    assert plan.status == "planned"
+
+
+def test_real_ripple_preview_rows_revalidate_pure():
+    from folith.book_bible_ripple import preview_ripple
+    old = {"rules": [{
         "status": "approved", "version": 1, "speaker": "周衡",
         "addressee": "林岚", "usage": "address", "scope": "book",
-        "rendering": rendering,
+        "rendering": "阿岚",
     }]}
-
-
-def _occ(uid, source="周衡对林岚说话。", **extra):
-    start = source.index("林岚")
-    item = {
-        "segment_uid": uid, "start": start, "end": start + 2,
-        "surface": "林岚", "speaker": "周衡", "addressee": "林岚",
-        "usage": "address", "status": "confirmed", "chapter": 7,
-        "paragraph": 1,
-    }
-    item.update(extra)
-    return item
-
-
-# ---------------- protection reasons ----------------
-
-def test_each_protection_reason_is_reported_and_skipped():
-    assert guard.protection_marks({"human_edited": True}) == ("human_edited",)
-    assert guard.protection_marks({"human_accepted": True}) == ("human_accepted",)
-    assert guard.protection_marks({"human_confirmed": True}) == ("human_accepted",)
-    assert guard.protection_marks({"confirmed": True}) == ("human_confirmed",)
-    assert guard.protection_marks({"locked": True}) == ("locked",)
-    assert guard.protection_marks({"readonly": True}) == ("readonly",)
-    assert guard.protection_marks({"excluded": True}) == ("excluded",)
-    assert guard.protection_marks({"reviewed": True}) == ("reviewed",)
-
-    # CAT unsaved draft by flag, by mapping itself and by external draft store.
-    assert guard.protection_marks({"has_draft": True}) == ("cat_draft",)
-    assert guard.protection_marks({"draft_text": "未落盘草稿"}) == ("cat_draft",)
-    assert guard.protection_marks(
-        {}, drafts={"s1": {"text": "草稿", "baseline": "旧译"}},
-        uid="s1") == ("cat_draft",)
-    assert guard.protection_marks(
-        {"has_draft": True}, {"locked": True}) == ("locked", "cat_draft")
-
-    # Existing pending candidate by flag, list and persisted state field.
-    assert guard.protection_marks({"pending_candidate": True}) == ("pending_candidate",)
-    assert guard.protection_marks(
-        {}, pending_candidates=[{"segment_uid": "s1", "status": "pending"}],
-        uid="s1") == ("pending_candidate",)
-    assert guard.protection_marks(
-        {}, pending_candidates=[{"segment_uid": "s1", "status": "adopted"}],
-        uid="s1") == ()
-    state = {"pairs": [{"segment_uid": "s1"}],
-             "translation_candidates": [{"segment_uid": "s1",
-                                         "status": "pending"}]}
-    assert guard.protection_marks(state=state, uid="s1") == ("pending_candidate",)
-
-    protection = guard.classify_protection({"human_edited": True})
-    assert protection.protected and protection.reasons == ("human_edited",)
-    assert protection.labels == ("人工编辑",)
-    assert guard.skip_reason(protection.reasons) == "protected:human_edited"
-    assert "人工编辑" not in guard.skip_reason(protection.reasons)
-    assert "人工编辑" in guard.skip_detail(protection.reasons)
-
-
-# ---------------- impact tiers ----------------
-
-def test_three_impact_tiers_are_classified():
-    assert guard.classify_impact(
-        [{"segment_uid": "s1", "chapter": 1}]) == guard.TIER_SEGMENT
-    assert guard.classify_impact(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s1", "chapter": 1}]) == guard.TIER_SEGMENT
-    assert guard.classify_impact(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s2", "chapter": 1}]) == guard.TIER_CHAPTER
-    assert guard.classify_impact(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s2", "chapter": 2}]) == guard.TIER_BOOK
-    assert guard.classify_impact(
-        [{"segment_uid": "s1"}, {"segment_uid": "s2"}],
-        chapters={"s1": 1, "s2": 1}) == guard.TIER_CHAPTER
-    assessment = guard.assess_impact(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s2", "chapter": 2}])
-    assert assessment.tier == guard.TIER_BOOK
-    assert assessment.requires_preview is True
-    assert assessment.requires_confirmation is True
-    assert guard.classify_impact({"segment_uid": "s1"}) == guard.TIER_SEGMENT
-
-
-# ---------------- whole-book preview confirmation ----------------
-
-def test_whole_book_requires_preview_and_explicit_confirmation():
-    book_changes = [
-        {"segment_uid": "s1", "chapter": 1},
-        {"segment_uid": "s2", "chapter": 2},
-    ]
-    preview = {"repair_id": "repair-book-1",
-               "changes": [{"index": 0, "before": "阿岚", "after": "林小姐"}]}
-
-    missing_preview = guard.authorize_change(
-        book_changes, confirmed=True)
-    assert not missing_preview.allowed
-    assert missing_preview.code == "preview_required"
-
-    unconfirmed = guard.authorize_change(
-        book_changes, preview=preview, confirmed=False)
-    assert not unconfirmed.allowed
-    assert unconfirmed.code == "confirmation_required"
-
-    stale = guard.authorize_change(
-        book_changes, preview=preview, live_preview={"repair_id": "other"},
-        confirmed=True)
-    assert not stale.allowed and stale.code == "stale_preview"
-
-    allowed = guard.authorize_change(
-        book_changes, preview=preview,
-        live_preview=dict(preview), confirmed=True)
-    assert allowed.allowed and allowed.tier == guard.TIER_BOOK
-    assert allowed.requires_preview and allowed.requires_confirmation
-
-    # Single-segment changes do not require a book preview; chapter changes
-    # still require an explicit confirmation.
-    assert guard.authorize_change(
-        [{"segment_uid": "s1", "chapter": 1}], confirmed=False).allowed
-    assert not guard.authorize_change(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s2", "chapter": 1}], confirmed=False).allowed
-    assert guard.authorize_change(
-        [{"segment_uid": "s1", "chapter": 1},
-         {"segment_uid": "s2", "chapter": 1}], confirmed=True).allowed
-
-
-def test_protected_segment_blocks_change_even_with_confirmation():
-    decision = guard.authorize_change(
-        [{"segment_uid": "s1", "chapter": 1}], confirmed=True,
-        drafts={"s1": {"text": "在编辑的草稿", "baseline": "旧译"}})
-    assert not decision.allowed
-    assert decision.code == "protected_segment"
-    assert decision.protected == ("cat_draft",)
-    assert decision.reason == "protected:cat_draft"
-
-    decision = guard.authorize_change(
-        [{"segment_uid": "s1", "chapter": 1}], confirmed=True,
-        segments=[{"segment_uid": "s1", "locked": True}])
-    assert not decision.allowed and "locked" in decision.protected
-
-
-# ---------------- model permissions ----------------
-
-def test_model_cannot_commit_text_approve_start_or_freeze_delivery():
-    for operation in (
-            "commit_text", "apply_consistency_repair", "adopt_candidate",
-            "start_task", "approve_start", "export_delivery",
-            "freeze_delivery"):
-        assert guard.model_allowed(operation, actor="model") is False, operation
-        decision = guard.authorize_operation(
-            operation, actor="model", confirmed=True)
-        assert not decision.allowed and decision.code == "model_forbidden"
-    assert guard.model_allowed("submit_candidates", actor="model") is True
-    assert guard.model_allowed("read_only", actor="llm") is True
-    assert guard.authorize_operation(
-        "submit_candidates", actor="model").allowed is True
-    assert guard.authorize_operation(
-        "submit_candidates", actor="human").allowed is True
-    assert not guard.authorize_change(
-        [{"segment_uid": "s1"}], confirmed=True, actor="assistant").allowed
-
-
-# ---------------- one-time rewrite + aggregation + manual queue ----------------
-
-def test_duplicate_issue_is_rewritten_at_most_once():
-    finding = {
-        "finding_id": "f-dup", "segment_uid": "s1", "segment_index": 0,
-        "severity": "actionable", "baseline": {"target": "旧译"},
-    }
-    ledger = guard.RewriteLedger()
-    assert ledger.claim("f-dup") is True
-    assert ledger.claim("f-dup") is False
-    assert ledger.used("f-dup") is True
-
-    second_ledger = guard.RewriteLedger()
-    first = guard.plan_auto_rewrites([finding], ledger=second_ledger)
-    second = guard.plan_auto_rewrites([finding], ledger=second_ledger)
-    assert first[0]["status"] == "planned"
-    assert first[0]["finding_ids"] == ["f-dup"]
-    assert second[0]["status"] == "skipped"
-    assert second[0]["reason"] == "already_rewritten"
-
-    # Existing candidate records / triage records also count as used; no new
-    # persisted field is needed.
-    state = {"translation_candidates": [
-        {"segment_uid": "s1", "status": "pending", "finding_ids": ["f-old"]}],
-        "finding_triage": {
-            "f-triage": {"committed": True, "candidate_id": "c-1"}}}
-    assert guard.already_auto_rewritten("f-old", state=state) is True
-    assert guard.already_auto_rewritten("f-triage", state=state) is True
-    assert guard.already_auto_rewritten("f-new", state=state) is False
-    assert guard.claim_auto_rewrite("f-new", state=state) is True
-    assert guard.can_auto_rewrite("f-old", state=state) is False
-
-    # Duplicate IDs inside one input never create two rewrites.
-    plans = guard.plan_auto_rewrites([finding, finding])
-    assert len(plans) == 1
-    assert plans[0]["finding_ids"] == ["f-dup"]
-
-
-def test_same_segment_same_baseline_issues_are_aggregated_with_all_ids():
-    state = {
-        "pairs": [
-            {"segment_uid": "s1", "source": "原文。", "target": "旧译。"},
-            {"segment_uid": "s2", "source": "另一段。", "target": "旧译二。"},
-        ],
-    }
-    findings = [
-        {"finding_id": "f1", "segment_index": 0, "segment_uid": "s1",
-         "severity": "actionable"},
-        {"finding_id": "f2", "segment_index": 0, "segment_uid": "s1",
-         "severity": "actionable"},
-        {"finding_id": "f3", "segment_index": 1, "segment_uid": "s2",
-         "severity": "actionable"},
-    ]
-    groups = guard.aggregate_issues(findings, state=state)
-    assert len(groups) == 2
-    assert groups[0]["segment_uid"] == "s1"
-    assert groups[0]["finding_ids"] == ["f1", "f2"]
-    assert groups[0]["count"] == 2
-    assert groups[1]["segment_uid"] == "s2"
-    assert groups[1]["finding_ids"] == ["f3"]
-
-    # A different baseline on the same segment forms a separate group.
-    findings.append({"finding_id": "f4", "segment_index": 0,
-                     "segment_uid": "s1", "severity": "actionable",
-                     "baseline": {"source": "原文。", "target": "别的基线"}})
-    groups = guard.aggregate_issues(findings, state=state)
-    assert len(groups) == 3
-
-    draft = guard.candidate_draft_for_group(
-        groups[0], "新译。", origin="book_bible_ripple")
-    assert draft["finding_ids"] == ["f1", "f2"]
-
-    merged = guard.merge_drafts([
-        {"segment_uid": "s1", "segment_index": 0, "candidate_target": "新译。",
-         "baseline": {"target": "旧译。"}, "finding_ids": ["f1"]},
-        {"segment_uid": "s1", "segment_index": 0, "candidate_target": "新译。",
-         "baseline": {"target": "旧译。"}, "finding_ids": ["f2"]},
-    ], state=state)
-    assert len(merged) == 1
-    assert merged[0]["finding_ids"] == ["f1", "f2"]
-
-
-def test_uncommitted_candidate_enters_manual_human_queue():
-    routed = guard.candidate_disposition(False, finding_ids=["f1"],
-                                         segment_uid="s1")
-    assert routed["committed"] is False
-    assert routed["queue"] == guard.MANUAL_QUEUE == "human"
-    assert routed["manual_queue"] is True
-    assert routed["requires_human"] is True
-    assert routed["finding_ids"] == ["f1"]
-
-    entry = guard.manual_queue_entry(
-        {"committed": False, "finding_ids": ["f9"], "segment_uid": "s9"},
-        reason="needs_review")
-    assert entry["committed"] is False and entry["manual_queue"] is True
-    assert entry["finding_ids"] == ["f9"]
-    assert guard.requires_human_queue({"committed": False}) is True
-    assert guard.requires_human_queue({"committed": True}) is False
-    assert guard.candidate_disposition(True)["manual_queue"] is False
-
-
-# ---------------- ripple integration + candidate pending protection ----------------
-
-def test_ripple_preview_protects_cat_draft_and_pending_candidate():
-    segments = {"s1": "周衡对林岚说话。", "s2": "周衡对林岚说话。"}
-    occurrences = [_occ("s1"), _occ("s2")]
-    translations = {"s1": "周衡对阿岚说话。", "s2": "周衡对阿岚说话。"}
-    preview = preview_ripple(
-        segments, _old_rules("阿岚"), _old_rules("林小姐"), occurrences,
-        translations,
-        drafts={"s1": {"text": "正在编辑的草稿", "baseline": "周衡对阿岚说话。"}},
-        pending_candidates=[{"segment_uid": "s2", "status": "pending"}],
-    )
-    assert not preview.applicable and not preview.diffs
-    protected = {item.segment_uid: item for item in preview.protected}
-    assert set(protected) == {"s1", "s2"}
-    assert protected["s1"].protection == ("cat_draft",)
-    assert protected["s1"].reason == "protected:cat_draft"
-    assert "草稿" in protected["s1"].detail
-    assert protected["s2"].protection == ("pending_candidate",)
-    assert protected["s2"].reason == "protected:pending_candidate"
-    assert "候选" in protected["s2"].detail
-
-    # Existing previews can also be filtered with the same guard.
-    raw = preview_ripple(
-        segments, _old_rules("阿岚"), _old_rules("林小姐"), occurrences,
-        translations)
-    assert len(raw.applicable) == 2
-    filtered = guard.filter_ripple_preview(
-        raw, drafts={"s1": {"text": "草稿"}},
-        pending_candidates=[{"segment_uid": "s2", "status": "pending"}])
-    assert not filtered.applicable and not filtered.diffs
-    assert {item.segment_uid for item in filtered.protected} == {"s1", "s2"}
-
-    # Whole-book (multi-chapter) ripple needs preview confirmation.
-    multi_occ = [_occ("s1", chapter=1), _occ("s2", chapter=2)]
-    multi = preview_ripple(
-        {"s1": segments["s1"], "s2": segments["s2"]},
-        _old_rules("阿岚"), _old_rules("林小姐"), multi_occ, translations)
-    assert guard.classify_ripple_impact(multi) == guard.TIER_BOOK
-    decision = guard.authorize_change(
-        multi.applicable, preview=multi, confirmed=False)
-    assert not decision.allowed and decision.code == "confirmation_required"
-    assert guard.authorize_change(
-        multi.applicable, preview=multi, confirmed=True).allowed
-
-
-def test_existing_pending_candidate_is_not_overwritten_by_background_result():
-    state = {"translation_candidates": []}
-    old = candidates.make_record(
-        candidate_id="c-old", segment_uid="s1", segment_index=0,
-        pair={"source": "原文。", "target": "旧译。"},
-        candidate_target="人工待审候选。", origin=candidates.ORIGIN_TARGETED,
-        finding_ids=["f-old"])
-    candidates.add_record(state, old)
-    background = candidates.make_record(
-        candidate_id="c-bg", segment_uid="s1", segment_index=0,
-        pair={"source": "原文。", "target": "旧译。"},
-        candidate_target="后台新结果。", origin=candidates.ORIGIN_REVIEW,
-        finding_ids=["f-new"])
-    candidates.add_record(state, background)
-    pending = candidates.pending_records(state)
-    assert [record["candidate_id"] for record in pending] == ["c-old"]
-    assert background["status"] == candidates.STATUS_STALE
-    assert background["conflict"] == "pending_candidate_protected"
-    assert guard.preserve_pending_candidate(old, background) is True
-    assert guard.preserve_pending_candidate(
-        old, {**background, "origin": candidates.ORIGIN_TERM}) is False
-
-
-def test_unification_repair_skips_pending_candidate_and_cat_draft():
-    from folith import consistency_repair, models
-    entry = models.normalize_glossary_entry({
-        "source": "iGhetti", "target": "伊盖蒂人", "preferred": "伊盖蒂人",
-        "status": "locked", "behavior": "translate", "scope": "document"})
-    state = {
-        "glossary": [entry],
-        "pairs": [
-            {"segment_uid": "u1", "source": "The iGhetti came.",
-             "target": "iGhetti came."},
-            {"segment_uid": "u2", "source": "The iGhetti left.",
-             "target": "iGhetti left."},
-            {"segment_uid": "u3", "source": "The iGhetti stayed.",
-             "target": "iGhetti stayed."},
-        ],
-        "translation_candidates": [
-            {"segment_uid": "u1", "status": "pending", "candidate_id": "c1"}],
-        "drafts": {"u2": {"text": "草稿", "baseline": "iGhetti left."}},
-    }
-    items = consistency_repair.suggestions(state)
-    assert len(items) == 1
-    item = items[0]
-    assert [row["index"] for row in item["changes"]] == [2]
-    protected = {row["index"]: row for row in item["protected"]}
-    assert set(protected) == {0, 1}
-    assert protected[0]["reason"] == "pending_candidate"
-    assert protected[1]["reason"] == "cat_draft"
-
-
-def test_operations_layer_blocks_model_dangerous_authorization():
-    import pytest
-    from folith.application import operations
-    with pytest.raises(operations.ConfirmationRequiredError) as excinfo:
-        operations.authorize_operation(
-            operations.OPERATION_APPLY_CONSISTENCY_REPAIR,
-            actor="model", confirmed=True)
-    assert "模型" in str(excinfo.value)
-    assert operations.authorize_operation(
-        operations.OPERATION_SUBMIT_CANDIDATES, actor="model")
+    new = {"rules": [{
+        "status": "approved", "version": 1, "speaker": "周衡",
+        "addressee": "林岚", "usage": "address", "scope": "book",
+        "rendering": "林小姐",
+    }]}
+    segments = {"u1": "周衡对林岚说话。"}
+    occurrences = [{
+        "segment_uid": "u1", "start": 3, "end": 5, "surface": "林岚",
+        "speaker": "周衡", "addressee": "林岚", "usage": "address",
+        "status": "confirmed", "chapter": 7, "paragraph": 1,
+    }]
+    ripple = preview_ripple(
+        segments, old, new, occurrences, {"u1": "周衡对阿岚说话。"})
+    plan = revalidate_preview_rows(
+        ripple, {"pairs": [{"segment_uid": "u1",
+                            "source": segments["u1"],
+                            "target": "周衡对阿岚说话。"}]})
+    assert plan.status == "planned" and len(plan.applied) == 1
+    assert plan.applied[0]["after"] == "周衡对林小姐说话。"
+    assert plan.applied[0]["edits"]

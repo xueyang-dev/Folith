@@ -181,10 +181,10 @@ def _source_hit(entry: Mapping[str, Any], source: str, usage: str,
         return False
     if usage == _terminology.USAGE_WORK_TITLE:
         return any(_terminology.term_matches(form, source, usage=usage)
-                   for form in _terminology.matching_source_forms(entry))
+                   for form in _terminology.source_forms(entry))
     if usage == _terminology.USAGE_PLAIN:
         return any(_terminology.term_matches(form, source, usage=usage)
-                   for form in _terminology.matching_source_forms(entry))
+                   for form in _terminology.source_forms(entry))
     return _terminology.entry_source_hit(entry, source, matcher)
 
 
