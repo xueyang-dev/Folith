@@ -49,9 +49,10 @@ def accept_candidates(
     """Accept pending Book Bible candidates as document-wide locked authorities.
 
     Each row carries ``source``, ``target`` and optionally ``id``, ``kind``
-    (``entity`` or ``term``), ``aliases``, ``entity_type``, ``scope`` and
-    ``domain``.  Rows without a source or a human-provided target are skipped;
-    no translation is invented.
+    (``entity`` or ``term``), ``aliases``, ``entity_type`` and ``domain``.
+    Rows without a source or a human-provided target are skipped; no
+    translation is invented.  Every accepted authority is locked at document
+    scope so all chapters share it.
     """
     state = _c.load_job_state(job_id)
     if state is None:
