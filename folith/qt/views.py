@@ -4063,6 +4063,7 @@ class WorkbenchView(QWidget):
                 revisions[name] += 1
         self._blocking_cached = None
         self._blocking_items_cached = None
+        self._blocking_state_version = None
 
     @staticmethod
     def _index_segment_records(records) -> dict[int, list[dict]]:
@@ -5372,25 +5373,31 @@ class WorkbenchView(QWidget):
             return []
         cached = getattr(self, "_blocking_items_cached", None)
         if cached is not None:
-            return list(cached)
+            if (getattr(self, "_blocking_state_version", None)
+                    == _save_projection.blocking_state_version(self._state)):
+                return list(cached)
         try:
             items = adapter.unresolved_blocking(self.job_id, self._state)
         except Exception:  # noqa: BLE001 - 只读投影，坏了不该拖垮整个界面
             return []
         self._blocking_items_cached = items
+        self._blocking_state_version = _save_projection.blocking_state_version(self._state)
         return list(items)
 
     def _render_stage(self) -> None:
         """用审校投影、交付预检与运行视图重算阶段步骤条与"下一步"。"""
         loading = self._projections_loading
         blocking = None if loading else self.blocking_count()
+        blocking_version = None if loading else getattr(
+            self, "_blocking_state_version", None)
         self.word_pending_label.setText(
             i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
             state=self._state, review={} if loading else self.review_panel.view(),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
-            blocking=blocking, role_events=self._models.get("role_events"))
+            blocking=blocking, blocking_state_version=blocking_version,
+            role_events=self._models.get("role_events"))
         self.stage_bar.set_stages(view)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。
@@ -6365,10 +6372,14 @@ class WorkbenchView(QWidget):
         run_finished = tone == "done"
         if run_finished:
             # 工作台顶栏用实时校验与实时阻断数；任务卡只读摘要 attention 类别数。
+            blocking = self.blocking_count()
+            runtime_status = raw_status
+            runtime_active = runtime_status in getattr(
+                adapter.core, "RUNTIME_ACTIVE_STATUSES", ())
             task_copy = status_voice.workbench_status_copy(
                 self._state, self._delivery_preview,
                 str(getattr(self, "job_id", "") or ""),
-                blocking=self.blocking_count())
+                blocking=blocking, active=runtime_active)
             tone, line = status_voice.finished_run_line(task_copy, tone, line)
         # 跑完了就不要进度条：没有阶段进度时它停在 0，和下面的"已完成"自相矛盾；
         # 有进度时它是一根满条，也只是把"已完成"再说一遍。文字行仍可点开运行记录。
@@ -7354,8 +7365,8 @@ class WorkbenchView(QWidget):
     def apply_saved_edit(self, index: int, state: dict) -> None:
         _save_projection.apply_saved_edit(self, index, state)
 
-    def _mark_delivery_stale(self) -> None:
-        _save_projection.mark_delivery_stale(self)
+    def _mark_delivery_stale(self, *, clear_blocking: bool = True) -> None:
+        _save_projection.mark_delivery_stale(self, clear_blocking=clear_blocking)
 
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""

@@ -39,7 +39,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Mapping
 
 from . import delivery as _delivery
-from .application.next_step import next_step
+from .application.next_step import blocking_state_version, next_step
 from .translation_planner import plan_findings
 from .workbench_view import review_workbench_view
 
@@ -467,7 +467,8 @@ def derive_task_overview_state(task: Any, *, facts: Any = None) -> Dict[str, Any
         len(_delivery.unresolved_blocking(dict(state))) if state else 0,
     )
     step = next_step(state, review=review_view,
-                     facts={"blocking_count": blocking_count})
+                     facts={"blocking_count": blocking_count,
+                            "blocking_state_version": blocking_state_version(state)})
     suggestion_count = _int(queue_counts.get("actionable")) + plan_actionable
     informational_count = _int(queue_counts.get("informational")) + plan_informational
 
