@@ -1565,6 +1565,57 @@ BIBLE_RESULT_SCHEMA = {
     },
 }
 
+APPROVAL_RESULT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "schema_version", "command", "data_dir", "operation", "changed",
+        "start_allowed", "reason", "ok", "warnings",
+    ],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "approval", "type": "string"},
+        "data_dir": _STR,
+        "operation": _STR,
+        "job_id": _STR,
+        "changed": _BOOL,
+        "start_allowed": _BOOL,
+        "reason": _STR,
+        "ok": _BOOL,
+        "order_id": _STR,
+        "version": _INT_NULL,
+        "approved_version": _INT_NULL,
+        "started_version": _INT_NULL,
+        "start_attempt_id": _STR,
+        "proposal_hash": _STR,
+        "source_signature": _STR,
+        "proposal_ids": {"type": "array", "items": _STR},
+        "strict_terms": {"type": "object"},
+        "materialized": {"type": "object"},
+        "frozen_glossary_version": _INT_NULL,
+        "frozen_glossary_hash": _STR_NULL,
+        "conflicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["entry_type", "source", "existing_target",
+                             "proposed_target"],
+                "properties": {
+                    "entry_type": _STR,
+                    "type": _STR,
+                    "kind": _STR,
+                    "source": _STR,
+                    "existing_target": _STR,
+                    "old_target": _STR,
+                    "proposed_target": _STR,
+                    "new_target": _STR,
+                },
+            },
+        },
+        "warnings": {"type": "array", "items": _STR},
+        "message": _STR,
+    },
+}
+
 _PROJECT_ROW_PROPS = {
     "project_id": _STR,
     "name": _STR,
@@ -2075,6 +2126,38 @@ ERRORS["confirmation_required"] = {
 
 COMMANDS.update(PROJECT_QUERY_COMMANDS)
 ERRORS.update(PROJECT_QUERY_ERRORS)
+
+COMMANDS["approval"] = {
+    "summary": "提交、批准或拒绝 Book Bible 审批开工单（审批/拒绝需人工 --confirm；一次保存）",
+    "arguments": [
+        {"name": "action", "type": "string", "required": True,
+         "description": "submit / approve / reject"},
+        {"name": "JOB", "type": "string", "required": True,
+         "description": "任务 ID"},
+        {"name": "--proposals", "type": "string", "required": False,
+         "description": "submit：JSON 数组/对象或 JSON Lines 提议文件"},
+        {"name": "--strict-terms", "type": "string", "required": False,
+         "description": "submit：严格术语确认 JSON 对象文件"},
+        {"name": "--order-id", "type": "string", "required": False,
+         "description": "指定/校验工单 ID"},
+        {"name": "--version", "type": "integer", "required": False,
+         "description": "submit 的目标版本；approve/reject 的 expected_version"},
+        {"name": "--expected-version", "type": "integer", "required": False,
+         "description": "submit 的旧工单乐观版本"},
+        {"name": "--proposal-hash", "type": "string", "required": False,
+         "description": "校验工单提议内容哈希"},
+        {"name": "--source-signature", "type": "string", "required": False,
+         "description": "校验源文/切分签名"},
+        {"name": "--actor", "type": "string", "required": False,
+         "description": "人工 actor（模型 actor 会被拒绝）"},
+        {"name": "--note", "type": "string", "required": False,
+         "description": "决定备注（不写入 human_actions）"},
+        {"name": "--confirm", "type": "boolean", "required": False,
+         "description": "approve/reject 必须显式确认"},
+        *_COMMON_ARGS,
+    ],
+    "result_schema": APPROVAL_RESULT_SCHEMA,
+}
 
 
 def command_entries(selected: str | None = None) -> List[Dict[str, Any]]:

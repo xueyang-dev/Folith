@@ -96,6 +96,8 @@ def _stage_drafts_in_state(
     clean_drafts = [draft for draft in drafts or [] if isinstance(draft, Mapping)]
     if not clean_drafts:
         return created, rejected
+    from folith import book_bible_guard as _guard
+    clean_drafts = _guard.merge_drafts(clean_drafts, state=state)
 
     # Old tasks gain their stable identities on first candidate write, the same
     # way the first structural edit gives them one.

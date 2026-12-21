@@ -436,7 +436,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                      "projects", "wait", "doctor", "segments", "findings",
                      "consistency", "names", "validate", "propose", "candidates",
                      "pause", "cancel", "retry", "watch", "logs", "bible",
-                     "glossary", "tm", "style"]
+                     "glossary", "tm", "style", "approval"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
