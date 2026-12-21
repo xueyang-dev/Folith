@@ -423,15 +423,16 @@ def _infer_occurrence_usage(text: str, start: int, end: int, surface: str,
 
 
 def _all_match_forms(entity: Entity) -> tuple[str, ...]:
+    # Controlled inflections are expanded by ``terminology.term_spans`` on the
+    # base forms, so keep the base surface only (and its proper-noun case rule).
     forms: list[str] = []
     seen: set[str] = set()
     for base in entity.match_forms():
-        for form in terminology.morphological_source_forms(base):
-            text = _clean(form)
-            key = text.casefold()
-            if text and key not in seen:
-                seen.add(key)
-                forms.append(text)
+        text = _clean(base)
+        key = text.casefold()
+        if text and key not in seen:
+            seen.add(key)
+            forms.append(text)
     return tuple(forms)
 
 
@@ -439,12 +440,8 @@ def _protection_forms(values: Iterable[str]) -> set[str]:
     output: set[str] = set()
     for raw in values or ():
         base = _clean(raw)
-        if not base:
-            continue
-        for form in terminology.morphological_source_forms(base):
-            text = _clean(form)
-            if text:
-                output.add(text)
+        if base:
+            output.add(base)
     return output
 
 
