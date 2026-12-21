@@ -342,3 +342,111 @@ def test_real_core_job_state_projects_read_only():
     assert snapshot.overall_progress == 50
     assert "review_overlap_max_in_flight" in snapshot.missing_fields
     assert "review_in_flight" in snapshot.missing_fields
+
+
+def _role_event(**overrides):
+    from folith import role_events
+    base = dict(
+        event_id="evt-1",
+        job_id="job-role",
+        attempt=1,
+        operation="translation_generation",
+        role=role_events.ROLE_TRANSLATOR,
+        stage=role_events.STAGE_TRANSLATE,
+        status=role_events.STATUS_RUNNING,
+    )
+    base.update(overrides)
+    return role_events.RoleEvent(**base)
+
+
+def test_role_event_maps_running_events_one_to_one_onto_real_seats():
+    state = _state(
+        pipeline_config={"translation_concurrency": 2,
+                         "enable_review": True,
+                         "max_review_in_flight": 2},
+        batch_plan={"concurrency": 2, "batch_size": 2, "batch_count": 2},
+    )
+    events = [
+        _role_event(event_id="t-7", batch=7, section_id="ch2",
+                    segment_ids=(2, 3)),
+        _role_event(event_id="t-8", batch=8, section_id="ch1",
+                    segment_ids=(0, 1)),
+        _role_event(event_id="r-7", role="reviewer", stage="review",
+                    operation="review", batch=7, section_id="ch2",
+                    segment_ids=(2,)),
+        _role_event(event_id="d-1", role="deliverer", stage="deliver",
+                    operation="delivery", batch=None),
+    ]
+    snapshot = studio.build_studio_snapshot(
+        state, _runtime(status="running", in_flight=()), role_events=events)
+    assert snapshot.active_roles == ("translator", "reviewer", "deliverer")
+    assert snapshot.translator_seats[0].state == "working"
+    assert snapshot.translator_seats[0].batches == (7,)
+    assert snapshot.translator_seats[0].segment_range == (2, 3)
+    assert snapshot.translator_seats[0].section_ids == ("ch2",)
+    assert snapshot.translator_seats[0].chapter_range == "Chapter 2"
+    assert snapshot.translator_seats[0].role_event.event_id == "t-7"
+    assert snapshot.translator_seats[1].state == "working"
+    assert snapshot.translator_seats[1].batches == (8,)
+    assert snapshot.translator_seats[1].role_event.event_id == "t-8"
+    reviewer = snapshot.reviewer_seats[0]
+    assert reviewer.state == "working" and reviewer.batches == (7,)
+    assert reviewer.role_event.event_id == "r-7"
+    assert snapshot.reviewer_seats[1].state == "idle"
+    assert snapshot.delivery_seats[0].state == "working"
+    assert snapshot.delivery_seats[0].role_event.event_id == "d-1"
+
+
+def test_role_event_failure_needs_chief_is_derived_not_invented():
+    state = _state(
+        pipeline_config={"translation_concurrency": 2,
+                         "enable_review": True,
+                         "max_review_in_flight": 2},
+        batch_plan={"concurrency": 2, "batch_size": 2, "batch_count": 2},
+    )
+    events = [
+        _role_event(event_id="t-fail", batch=7, status="failed",
+                    reason="模型连接失败", section_id="ch2",
+                    segment_ids=(2, 3)),
+        _role_event(event_id="r-needs", role="reviewer", stage="review",
+                    operation="review", batch=7, status="needs_review",
+                    reason="称谓待核", section_id="ch2", segment_ids=(2,)),
+    ]
+    snapshot = studio.build_studio_snapshot(
+        state, _runtime(status="idle", in_flight=()), role_events=events)
+    assert snapshot.active_roles == ()
+    translator = snapshot.translator_seats[0]
+    assert translator.state == "needs_chief"
+    assert translator.hint_kind == studio.HINT_FAILED
+    assert translator.failure == "模型连接失败"
+    assert translator.role_event.reason == "模型连接失败"
+    assert snapshot.translator_seats[1].state == "idle"
+    reviewer = snapshot.reviewer_seats[0]
+    assert reviewer.state == "needs_chief"
+    assert reviewer.hint_kind == studio.HINT_REVIEW_NEEDED
+    assert reviewer.role_event.reason == "称谓待核"
+    assert snapshot.reviewer_seats[1].state == "idle"
+    assert snapshot.chief_seat.state == "needs_chief"
+
+
+def test_historical_completed_role_event_is_evidence_not_active_work():
+    state = _state(pipeline_config={"translation_concurrency": 1,
+                                    "enable_review": False},
+                   batch_plan={"concurrency": 1, "batch_size": 2,
+                               "batch_count": 1})
+    event = _role_event(
+        event_id="t-done", batch=1, status="completed", section_id="ch1",
+        segment_ids=(0, 1),
+        artifacts=({"kind": "journal_record",
+                    "ref": "state_journal.jsonl#seq=1"},),
+    )
+    snapshot = studio.build_studio_snapshot(
+        state, _runtime(status="idle", in_flight=()), role_events=[event])
+    seat = snapshot.translator_seats[0]
+    assert seat.state == "idle" and seat.active is False
+    assert seat.batches == (1,)
+    assert seat.role_event.status == "completed"
+    assert seat.role_event.artifacts[0]["kind"] == "journal_record"
+    assert "role_event" in snapshot.as_dict()["zones"][1]["seats"][0]
+    assert snapshot.role_events[0].event_id == "t-done"
+    json.dumps(snapshot.as_dict(), ensure_ascii=False)
