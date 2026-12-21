@@ -356,6 +356,13 @@ def _resolve_draft_index(state: Mapping[str, Any], draft: Mapping[str, Any]) -> 
     pairs = state.get("pairs") or []
     uid = str(draft.get("segment_uid") or "")
     if uid:
+        record_index = draft.get("segment_index")
+        if (isinstance(record_index, int) and not isinstance(record_index, bool)
+                and 0 <= record_index < len(pairs)
+                and isinstance(pairs[record_index], dict)
+                and str(pairs[record_index].get(_cand.SEGMENT_UID_FIELD) or "")
+                == uid):
+            return record_index
         for index, pair in enumerate(pairs):
             if isinstance(pair, dict) and str(pair.get(_cand.SEGMENT_UID_FIELD) or "") == uid:
                 return index
@@ -392,7 +399,9 @@ def apply_candidate_in_state(
     allow_protected: bool = False,
     record_type: str = "",
     defer_downstream: bool = False,
+    recount_reviewed: bool = True,
     deferred_staged_offsets: Optional[List[int]] = None,
+    record_override: Optional[Dict[str, Any]] = None,
 ) -> tuple[Dict[str, Any], bool]:
     """Adopt one candidate against ``state``; return ``(result, state_changed)``.
 
@@ -408,7 +417,8 @@ def apply_candidate_in_state(
     Deferred changed-text candidates record the prospective unified revision
     (current revision + 1); same-text adoption keeps the current revision.
     """
-    record = _cand.by_id(state, candidate_id)
+    record = (record_override if isinstance(record_override, dict)
+              else _cand.by_id(state, candidate_id))
     if record is None:
         raise ValueError(f"找不到候选 {candidate_id}")
     view = _view_with_pair(state, record)
@@ -422,8 +432,16 @@ def apply_candidate_in_state(
                 "conflict": code,
                 "reason": _conflict_reason(code, record)}, False
 
-    index = _cand.resolve_segment_index(state, record)
     pairs = state.get("pairs") or []
+    index = record.get("segment_index")
+    record_uid = str(record.get("segment_uid") or "")
+    if not (isinstance(index, int) and not isinstance(index, bool)
+            and 0 <= index < len(pairs)
+            and isinstance(pairs[index], dict)
+            and record_uid
+            and str(pairs[index].get(_cand.SEGMENT_UID_FIELD) or "")
+            == record_uid):
+        index = _cand.resolve_segment_index(state, record)
     pair = pairs[index] if isinstance(index, int) and 0 <= index < len(pairs) else None
     if isinstance(pair, Mapping) and pair.get("readonly"):
         code = _cand.CONFLICT_READONLY
@@ -526,7 +544,8 @@ def apply_candidate_in_state(
         pair.pop(key, None)
     pair["reviewed"] = False
     pair["review_status"] = "not_reviewed"
-    _c._recount_reviewed_segments(state)
+    if recount_reviewed:
+        _c._recount_reviewed_segments(state)
     # Provisional observations mined from the text that was just replaced no
     # longer describe the current translation.
     try:
@@ -658,6 +677,11 @@ def _adopt_batch_in_state(
     adopted_decisions: List[Dict[str, Any]] = []
     offsets_collector = (deferred_staged_offsets if deferred_staged_offsets is not None
                          else ([] if defer_downstream else None))
+    records_by_id = {
+        str(record.get("candidate_id") or ""): record
+        for record in _cand.candidate_records(state)
+        if isinstance(record, dict)
+    }
 
     for raw in candidate_ids or []:
         candidate_id = str(raw or "").strip()
@@ -670,13 +694,16 @@ def _adopt_batch_in_state(
                             "reason": "找不到候选"})
             continue
         human_action_count = len(state.get("human_actions") or [])
+        record_ref = records_by_id.get(candidate_id)
         result, item_dirty = apply_candidate_in_state(
             state, job_id, candidate_id,
             actor=actor, note=note,
             allow_protected=allow_protected,
             record_type=record_type,
             defer_downstream=defer_downstream,
+            recount_reviewed=not defer_downstream,
             deferred_staged_offsets=offsets_collector,
+            record_override=record_ref,
         )
         dirty = dirty or item_dirty
         results.append({"candidate_id": candidate_id,
@@ -692,8 +719,19 @@ def _adopt_batch_in_state(
             if result.get("already_adopted"):
                 already.append(candidate_id)
             else:
-                record = _cand.by_id(state, candidate_id) or {}
-                actual_index = _cand.resolve_segment_index(state, record)
+                record = (record_ref if isinstance(record_ref, dict)
+                          else _cand.by_id(state, candidate_id)) or {}
+                actual_index = record.get("segment_index")
+                record_uid = str(record.get("segment_uid") or "")
+                pairs_now = state.get("pairs") or []
+                if not (isinstance(actual_index, int)
+                        and not isinstance(actual_index, bool)
+                        and 0 <= actual_index < len(pairs_now)
+                        and record_uid
+                        and isinstance(pairs_now[actual_index], dict)
+                        and str(pairs_now[actual_index].get(
+                            _cand.SEGMENT_UID_FIELD) or "") == record_uid):
+                    actual_index = _cand.resolve_segment_index(state, record)
                 if not isinstance(actual_index, int):
                     actual_index = (result.get("candidate") or {}).get("segment_index")
                 if result.get("changed_text") and isinstance(actual_index, int):
@@ -707,6 +745,9 @@ def _adopt_batch_in_state(
                             "conflict": result.get("conflict") or "",
                             "reason": result.get("reason") or ""})
 
+    if defer_downstream and committed:
+        # One O(n) recount for the whole batch instead of one per adopted row.
+        _c._recount_reviewed_segments(state)
     return {
         "committed": committed,
         "skipped": skipped,

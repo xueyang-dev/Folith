@@ -8,6 +8,7 @@ and batch adoption behavior must stay unchanged.
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -1050,3 +1051,308 @@ def test_old_task_without_segment_uids_is_assigned_and_applied(job_env):
     pair = reloaded["pairs"][0]
     assert pair["segment_uid"] == f"seg-{job_id}-0000"
     assert pair["target"] == "周衡见到林小姐。"
+
+
+# ---------------------------------------------------------------------------
+# PR-E: post-save cleanup compensation, diagnostics and performance
+# ---------------------------------------------------------------------------
+
+def _seed_tm_entry(state, source="周衡见到林岚。", target="周衡见到阿岚。"):
+    from folith.engine.tm_store import tm_project_id
+
+    key = core.tm_scope_key("简体中文", source)
+    core.save_tm({key: core.tm_record(target, "简体中文")},
+                 tm_project_id(state))
+    loaded_tm = core.load_tm(tm_project_id(state))
+    return key, loaded_tm
+
+
+def _tm_has_key(state, key):
+    from folith.engine.tm_store import tm_project_id
+
+    return key in (core.load_tm(tm_project_id(state)) or {})
+
+
+def _benchmark_job(job_id, page_count=300, paragraphs_per_page=5):
+    count = int(page_count) * int(paragraphs_per_page)
+    pairs = [{
+        "segment_uid": f"p{index // paragraphs_per_page + 1}"
+                       f"-s{index % paragraphs_per_page + 1}",
+        "source": "周衡见到林岚。",
+        "target": _RIPPLE_TARGET,
+        "reviewed": False, "review_status": "not_reviewed",
+        "target_provenance": "generated", "from_tm": False,
+    } for index in range(count)]
+    state = core.new_job_state("three_hundred_pages.docx")
+    state.update({
+        "p1_done": True, "p2_done": True,
+        "target_lang": "简体中文",
+        "paras": [pair["source"] for pair in pairs],
+        "pairs": pairs,
+        "findings": [], "review_stats": {},
+    })
+    core.save_job_state(job_id, state)
+    return core.load_job_state(job_id)
+
+
+def _benchmark_preview(job_id, state, start, count):
+    occurrences = []
+    for index in range(start, start + count):
+        occurrences.append({
+            "segment_uid": state["pairs"][index]["segment_uid"],
+            "start": 4, "end": 6, "surface": "林岚",
+            "speaker": "周衡", "addressee": "林岚", "usage": "address",
+            "status": "confirmed", "chapter": 1, "paragraph": index,
+        })
+    return book_bible_commit.preview_ripple_changes(
+        job_id, old_rules=_RIPPLE_OLD, new_rules=_RIPPLE_NEW,
+        occurrences=occurrences)
+
+
+def test_post_save_cleanup_order_partial_failure_and_restart_compensation(
+        job_env, monkeypatch):
+    job_id = "oc313-cleanup-compensation"
+    state = _ripple_job(job_id, count=2, annotations=True)
+    state["target_lang"] = "简体中文"
+    core.save_job_state(job_id, state)
+    tm_key, _tm = _seed_tm_entry(state)
+    staged_file = core.job_dir(job_id) / STAGING_DIR_NAME / "0.json"
+    assert save_staged_annotation(
+        job_id, 0, 0, [{"segment_index": 0, "notes": []}], "fp-0") is True
+    preview = _ripple_preview(job_id)
+
+    calls = []
+    real_tm = core.invalidate_tm_for_segments
+    real_clear = annotation_staging.clear_staged_annotation
+
+    def failing_tm(state_arg, indexes, reason, **kwargs):
+        calls.append("tm")
+        raise OSError("TM write failed")
+
+    def failing_clear(jid, offset, **kwargs):
+        calls.append(("staged", offset))
+        raise OSError("staging unlink failed")
+
+    monkeypatch.setattr(core, "invalidate_tm_for_segments", failing_tm)
+    monkeypatch.setattr(annotation_staging, "clear_staged_annotation",
+                        failing_clear)
+    result = operations.apply_book_bible_ripple(
+        job_id, preview, actor="user", confirmed=True)
+    assert result["saved"] is True and result["status"] == "applied"
+    assert result["cleanup"]["order"] == [
+        "invalidate_tm_for_segments", "clear_staged_annotation"]
+    assert result["cleanup"]["cleanup_pending"] is True
+    assert result["cleanup"]["retryable"] is True
+    assert result["cleanup_pending"] is True
+    assert result["cleanup"]["tm_ok"] is False
+    assert result["cleanup"]["staged_failed"] == [0]
+    assert len(result["warnings"]) == 2
+    assert any("TM" in item for item in result["warnings"])
+    assert any("临时批注" in item for item in result["warnings"])
+    assert calls == ["tm", ("staged", 0)]
+    assert staged_file.is_file() and _tm_has_key(state, tm_key)
+    saved_before = core.load_job_state(job_id)
+    saved_keys = set(saved_before.keys())
+
+    # Simulate a process restart: fresh load + restored external helpers.
+    monkeypatch.setattr(core, "invalidate_tm_for_segments", real_tm)
+    monkeypatch.setattr(annotation_staging, "clear_staged_annotation",
+                        real_clear)
+    repository.invalidate_cache()
+    reloaded = core.load_job_state(job_id)
+    assert reloaded["pairs"][0]["target"] == "周衡见到林小姐。"
+
+    retry = book_bible_commit.retry_book_bible_ripple_cleanup(
+        job_id, preview_id=result["preview_id"])
+    assert retry["ok"] is True and retry["status"] == "compensated"
+    assert retry["changed"] is True and retry["compensated"] is True
+    assert retry["changed_indexes"] == [0, 1]
+    assert retry["deferred_staged_offsets"] == [0]
+    assert retry["staged_offsets_cleared"] == [0]
+    assert retry["tm_invalidated"] is True
+    assert retry["warnings"] == []
+    assert not staged_file.exists()
+    assert not _tm_has_key(state, tm_key)
+    after_retry = core.load_job_state(job_id)
+    assert after_retry == reloaded
+    assert set(after_retry.keys()) == saved_keys
+    assert "diagnostics" not in after_retry
+
+    # Retrying the compensation again is a no-op and still warning-free.
+    again = book_bible_commit.compensate_post_save_cleanup(
+        job_id, preview_id=result["preview_id"])
+    assert again["ok"] is True
+    assert again["status"] == "clean"
+    assert again["changed"] is False
+    assert again["already_clean"] is True
+    assert again["warnings"] == []
+    assert again["staged_offsets_cleared"] == []
+    assert again["tm_invalidated"] is False
+    assert core.load_job_state(job_id) == after_retry
+
+
+def test_cleanup_order_tm_before_staged_on_success_and_reapply_auto_retry(
+        job_env, monkeypatch):
+    original_tm = core.invalidate_tm_for_segments
+    original_clear = annotation_staging.clear_staged_annotation
+    job_id = "oc313-cleanup-order"
+    state = _ripple_job(job_id, count=1, annotations=True)
+    state["target_lang"] = "简体中文"
+    core.save_job_state(job_id, state)
+    tm_key, _tm = _seed_tm_entry(state)
+    staged_file = core.job_dir(job_id) / STAGING_DIR_NAME / "0.json"
+    assert save_staged_annotation(
+        job_id, 0, 0, [{"segment_index": 0, "notes": []}], "fp-0") is True
+    preview = _ripple_preview(job_id)
+    order = []
+    monkeypatch.setattr(
+        core, "invalidate_tm_for_segments",
+        lambda *args, **kwargs: order.append("tm") or True)
+    real_clear = annotation_staging.clear_staged_annotation
+
+    def spy_clear(jid, offset, **kwargs):
+        order.append(("staged", offset))
+        return real_clear(jid, offset, **kwargs)
+
+    monkeypatch.setattr(annotation_staging, "clear_staged_annotation", spy_clear)
+    result = operations.apply_book_bible_ripple(
+        job_id, preview, actor="user", confirmed=True)
+    assert order == ["tm", ("staged", 0)]
+    assert result["cleanup"]["order"] == [
+        "invalidate_tm_for_segments", "clear_staged_annotation"]
+    assert result["cleanup"]["tm_invalidated"] is True
+    assert result["cleanup"]["staged_offsets_cleared"] == [0]
+    assert result["cleanup_pending"] is False
+    assert result["warnings"] == []
+    assert not staged_file.exists()
+
+    # Window: cleanup fails after a successful save, then the same preview is
+    # re-applied after restart; the old cleanup is compensated automatically
+    # without duplicating text/candidates/decisions/truth bumps.
+    job2 = "oc313-reapply-auto"
+    state2 = _ripple_job(job2, count=1, annotations=True)
+    state2["target_lang"] = "简体中文"
+    core.save_job_state(job2, state2)
+    tm_key2, _tm2 = _seed_tm_entry(state2)
+    staged2 = core.job_dir(job2) / STAGING_DIR_NAME / "0.json"
+    assert save_staged_annotation(
+        job2, 0, 0, [{"segment_index": 0, "notes": []}], "fp-0") is True
+    preview2 = _ripple_preview(job2)
+    real_tm2 = original_tm
+    real_clear2 = original_clear
+    monkeypatch.setattr(core, "invalidate_tm_for_segments",
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            OSError("TM down")))
+    monkeypatch.setattr(annotation_staging, "clear_staged_annotation",
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            OSError("staged down")))
+    first = operations.apply_book_bible_ripple(
+        job2, preview2, actor="user", confirmed=True)
+    assert first["saved"] is True and len(first["warnings"]) == 2
+    assert staged2.is_file() and _tm_has_key(state2, tm_key2)
+    before_reapply = core.load_job_state(job2)
+    assert _version(before_reapply) == _version(state2) + 1
+    monkeypatch.setattr(core, "invalidate_tm_for_segments", real_tm2)
+    monkeypatch.setattr(annotation_staging, "clear_staged_annotation",
+                        real_clear2)
+    repository.invalidate_cache()
+    reapply = operations.apply_book_bible_ripple(
+        job2, preview2, actor="user", confirmed=True)
+    assert reapply["saved"] is False
+    assert reapply["applied"] == []
+    assert not staged2.exists()
+    assert not _tm_has_key(state2, tm_key2)
+    after_reapply = core.load_job_state(job2)
+    assert after_reapply["pairs"] == before_reapply["pairs"]
+    assert tc.candidate_records(after_reapply) == tc.candidate_records(
+        before_reapply)
+    assert len(after_reapply.get("human_actions") or []) == len(
+        before_reapply.get("human_actions") or [])
+    assert after_reapply.get("translation_truth") == \
+        before_reapply.get("translation_truth")
+    assert len(after_reapply.get("operation_log") or []) == len(
+        before_reapply.get("operation_log") or [])
+    assert "diagnostics" not in after_reapply
+
+
+def test_apply_diagnostics_report_scans_timings_cache_and_zero_unsafe_edits(
+        job_env):
+    job_id = "oc313-benchmark-300p"
+    state = _benchmark_job(job_id, page_count=300, paragraphs_per_page=5)
+    from folith import incremental_delivery
+
+    warmed = incremental_delivery.warm_delivery_validation_cache(
+        state, job_id=job_id)
+    assert warmed is not None
+    core.save_job_state(job_id, state)
+    reports = []
+    start = 0
+    for count in (10, 100, 500):
+        preview = _benchmark_preview(job_id, state, start, count)
+        result = operations.apply_book_bible_ripple(
+            job_id, preview, actor="user", confirmed=True)
+        assert result["saved"] is True and result["status"] == "applied"
+        assert len(result["applied"]) == count
+        diag = result["diagnostics"]
+        assert diag["requested_rows"] == count
+        assert diag["applied_rows"] == count
+        assert diag["candidates_created"] == count
+        assert diag["timings_ms"]["total"] > 0
+        assert diag["timings_ms"]["save"] > 0
+        assert diag["scan_counts"]["pairs"] == 1500
+        assert diag["scan_counts"]["whole_book_scans"] == 5
+        assert diag["scan_counts"]["incremental_validation_calls"] == 1
+        assert diag["cache"]["incremental_cache_hit"] is True
+        assert diag["cache"]["segments_revalidated"] == count
+        assert diag["cache"]["segments_reused"] == 1500 - count
+        for key in ("wrong_edit", "missed_edit", "needs_review",
+                    "unapproved_applied", "locked_overwrite"):
+            assert diag["correctness"][key] == 0, (count, key, diag)
+            assert diag[key] == 0
+        assert diag["performance_report"]["stages"][
+            "book_bible_ripple_apply"]["metadata"]["scan_counts"] == \
+            diag["scan_counts"]
+        assert "stages" in diag["performance"]
+        assert json.dumps(diag)  # JSON-serialisable diagnostic record
+        reports.append(diag)
+        start += count
+    # Scan count is constant across 10/100/500 while revalidated work grows
+    # linearly with the selected item count (incremental cache reused).
+    assert {d["scan_counts"]["whole_book_scans"] for d in reports} == {5}
+    assert {d["scan_counts"]["full_scan_segment_visits"] for d in reports} == {
+        7500}
+    reloaded = core.load_job_state(job_id)
+    assert "diagnostics" not in reloaded
+    assert "performance_report" not in reloaded
+    assert _version(reloaded) == 3
+
+
+def test_ten_thousand_segment_apply_stays_below_half_second_budget(job_env):
+    job_id = "oc313-perf-10k"
+    state = _benchmark_job(job_id, page_count=2000, paragraphs_per_page=5)
+    from folith import incremental_delivery
+
+    warmed = incremental_delivery.warm_delivery_validation_cache(
+        state, job_id=job_id)
+    assert warmed is not None
+    core.save_job_state(job_id, state)
+    preview = _benchmark_preview(job_id, state, 2000, 500)
+    import time as _time
+    started = _time.perf_counter()
+    result = operations.apply_book_bible_ripple(
+        job_id, preview, actor="user", confirmed=True)
+    elapsed = _time.perf_counter() - started
+    assert result["saved"] is True and len(result["applied"]) == 500
+    diag = result["diagnostics"]
+    assert diag["scan_counts"]["pairs"] == 10000
+    assert diag["cache"]["incremental_cache_hit"] is True
+    assert diag["cache"]["segments_revalidated"] == 500
+    assert diag["cache"]["segments_reused"] == 9500
+    assert diag["scan_counts"]["whole_book_scans"] == 5
+    for key in ("wrong_edit", "missed_edit", "unapproved_applied",
+                "locked_overwrite"):
+        assert diag["correctness"][key] == 0
+    # The operation layer completes a 500-row / 10k-segment apply without the
+    # ~0.5 s UI-blocking stall budget; persistence stays in that layer.
+    assert elapsed < 0.5, (elapsed, diag["timings_ms"])
+    assert diag["timings_ms"]["total"] < 500.0
