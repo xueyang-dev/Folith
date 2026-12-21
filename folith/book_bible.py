@@ -645,10 +645,9 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
         existing = pool.get(key)
         proposed = _clean(entry.get("preferred") or entry.get("target"))
         if existing is None:
-            forms = terminology.matching_source_forms(entry)
             segments = [
                 index for index, text in enumerate(paragraphs)
-                if text and any(terminology.term_matches(form, text) for form in forms)
+                if text and terminology.entry_matches(entry, text)
             ] if paragraphs else sorted({
                 int(value) for value in entry.get("occurrences") or []
                 if isinstance(value, int) and not isinstance(value, bool) and value >= 0
@@ -697,12 +696,10 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
         proposed = _clean(record.get("preferred_target")
                           or record.get("observed_target"))
         if existing is None:
-            forms = terminology.matching_source_forms({
-                "source": source, "source_aliases": aliases})
             segments = [
                 index for index, text in enumerate(paragraphs)
-                if text and any(terminology.term_matches(form, text)
-                                for form in forms)
+                if text and terminology.entry_matches(
+                    {"source": source, "source_aliases": aliases}, text)
             ] if paragraphs else sorted({
                 int(value) for value in record.get("occurrences") or []
                 if isinstance(value, int) and not isinstance(value, bool)
