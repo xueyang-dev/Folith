@@ -63,15 +63,23 @@ def legacy_term_matches(term: str, text: str,
     forms = sorted(dict.fromkeys(terminology.morphological_source_forms(term)),
                    key=lambda form: (-len(form), form))
     term_key = term.casefold()
+    proper_case = bool(term) and term[0].isupper()
+    has_possessive = any(form.endswith(("'s", "’s")) for form in forms)
     branches = []
     for form in forms:
         escaped = terminology.re.escape(form)
         if form.casefold() == term_key:
-            branches.append(r"(?<![A-Za-z0-9_])" + escaped
-                            + r"(?![A-Za-z0-9_])")
+            branch = (r"(?<![A-Za-z0-9_])" + escaped
+                      + r"(?![A-Za-z0-9_])")
+            if has_possessive:
+                branch += r"(?![’']s(?![A-Za-z0-9_]))"
+            branches.append(branch)
         else:
-            branches.append(r"(?<![A-Za-z0-9_-])" + escaped
-                            + r"(?![A-Za-z0-9_-])")
+            branch = (r"(?<![A-Za-z0-9_-])" + escaped
+                      + r"(?![A-Za-z0-9_-])")
+            if proper_case:
+                branch = r"(?-i:" + branch + r")"
+            branches.append(branch)
     if not branches:
         return False
     body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"

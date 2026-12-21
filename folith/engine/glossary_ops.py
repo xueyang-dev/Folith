@@ -664,6 +664,64 @@ AUTO_FREEZE_MIN_OCCURRENCES = 3
 _USER_EVIDENCE_TYPES = frozenset({"user", "local_termbase", "project_override"})
 
 
+def _locked_entity_name_keys(state):
+    """Normalized source/alias keys already decided by a human-locked entity."""
+    keys = set()
+    for record in _entity_registry.EntityRegistry(
+            (state or {}).get("entity_registry") or []).records:
+        if str(record.get("status") or "") != "locked":
+            continue
+        if not str(record.get("preferred_target") or "").strip():
+            continue
+        for value in [record.get("source_form"), *(record.get("aliases") or [])]:
+            key = _entity_registry._name_key(value)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def _matches_locked_entity(entry, locked_keys):
+    """True when the entry's source/aliases collide with a human-locked entity."""
+    if not locked_keys or not isinstance(entry, dict):
+        return False
+    forms = [entry.get("source"), *(entry.get("source_aliases") or [])]
+    for form in forms:
+        if not str(form or "").strip():
+            continue
+        if _entity_registry._name_key(form) in locked_keys:
+            return True
+    return False
+
+
+def _has_user_evidence(entry):
+    return any(
+        isinstance(ev, dict) and ev.get("evidence_type") in _USER_EVIDENCE_TYPES
+        for ev in (entry.get("evidence") or [])
+    )
+
+
+def _is_generated_entry(entry, *, from_auto=False):
+    """Only model/auto-sourced terms may be filtered by a locked entity.
+
+    Human-keyed entries (legacy ``locked`` entries or entries carrying
+    ``user`` / ``local_termbase`` / ``project_override`` evidence) are kept
+    even when they collide; they are merely hidden from the current batch.
+    """
+    if from_auto:
+        return True
+    if str(entry.get("origin") or "") == "auto_frozen":
+        return True
+    if str(entry.get("status") or "") == "locked":
+        return False
+    return not _has_user_evidence(entry)
+
+
+def _conflicts_with_locked_entity(entry, locked_keys, *, from_auto=False):
+    """True only for a generated/auto term competing with a locked entity."""
+    return bool(locked_keys and _matches_locked_entity(entry, locked_keys)
+                and _is_generated_entry(entry, from_auto=from_auto))
+
+
 def auto_freeze_core_glossary(
     job_id,
     state,
@@ -672,6 +730,7 @@ def auto_freeze_core_glossary(
     *,
     strict_terminology_governance=False,
     min_occurrences=AUTO_FREEZE_MIN_OCCURRENCES,
+    preserved_entries=(),
 ):
     """非严格术语治理模式下，将高频自动抽取的核心术语预冻结为 locked。
 
@@ -690,7 +749,28 @@ def auto_freeze_core_glossary(
     """
     from folith import terminology as _terminology
 
-    entries = normalize_glossary(working or [])
+    raw_entries = normalize_glossary(working or [])
+    locked_entity_keys = _locked_entity_name_keys(state)
+    entries = []
+    persisted_entries = []
+    if locked_entity_keys:
+        for entry in raw_entries:
+            if _matches_locked_entity(entry, locked_entity_keys):
+                if _is_generated_entry(entry):
+                    continue
+                # Human conflict: keep the audit row in state, hide it from
+                # this batch's prompt/QA selection.
+                persisted_entries.append(entry)
+            else:
+                entries.append(entry)
+                persisted_entries.append(entry)
+    else:
+        entries = list(raw_entries)
+        persisted_entries = list(raw_entries)
+    for extra in normalize_glossary(preserved_entries or []):
+        persisted_entries.append(extra)
+    if isinstance(state, dict):
+        state["glossary"] = normalize_glossary(persisted_entries)
     if strict_terminology_governance or not entries or not paras:
         return entries
     if state.get("glossary_frozen") or state.get("p2_done") or state.get("quality_bypass"):
@@ -772,8 +852,8 @@ def auto_freeze_core_glossary(
 
     if not promoted:
         return entries
-    _freeze_glossary_state(job_id, state, entries, frozen_by="auto")
-    return state["glossary"]
+    _freeze_glossary_state(job_id, state, persisted_entries, frozen_by="auto")
+    return entries
 
 
 def prepare_working_glossary(job_id, state, user_glossary, *,
@@ -784,12 +864,22 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
         for k, v in (state.get("auto_terms") or {}).items()
     ]
     auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
+    locked_entity_keys = _locked_entity_name_keys(state)
+    if locked_entity_keys:
+        auto_entries = [
+            entry for entry in auto_entries
+            if not _conflicts_with_locked_entity(entry, locked_entity_keys,
+                                                 from_auto=True)]
     user_entries = normalize_glossary(list(user_glossary or []))
     if not strict_terminology_governance:
         for e in auto_entries:
             if e["status"] == "candidate":
                 e["status"] = "provisional"
     working = normalize_glossary(state.get("glossary") or [])
+    if locked_entity_keys:
+        working = [
+            entry for entry in working
+            if not _conflicts_with_locked_entity(entry, locked_entity_keys)]
     if not working:
         # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
         working = normalize_glossary(user_entries + auto_entries)
@@ -803,11 +893,28 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
         for e in working:
             if e["status"] == "candidate":
                 e["status"] = "provisional"
-    state["glossary"] = working
+    persisted = normalize_glossary(working)
+    if locked_entity_keys:
+        protected_human = [
+            entry for entry in persisted
+            if _matches_locked_entity(entry, locked_entity_keys)]
+        visible = [
+            entry for entry in persisted
+            if not _matches_locked_entity(entry, locked_entity_keys)]
+    else:
+        protected_human = []
+        visible = persisted
+    # Persist the complete glossary (including conflicting human rows) so no
+    # human-authored entry is silently deleted; only the batch-visible list
+    # omits the locked-entity conflicts.
+    state["glossary"] = persisted
     if not strict_terminology_governance:
         working = auto_freeze_core_glossary(
-            job_id, state, working, state.get("paras") or [],
-            strict_terminology_governance=False)
+            job_id, state, visible, state.get("paras") or [],
+            strict_terminology_governance=False,
+            preserved_entries=protected_human)
+    else:
+        working = visible
     return working
 
 
