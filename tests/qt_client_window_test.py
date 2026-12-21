@@ -4113,7 +4113,8 @@ class _HeldRunner:
         self.navigation_submit = navigation_submit
 
     def submit(self, fn, *args, on_done=None, on_error=None, label="", **kwargs):
-        if label in ("open-job", "open-job-projections", "outline-mapping") \
+        if label in ("open-job", "open-job-projections", "outline-mapping",
+                     "workbench-warmup") \
                 or str(label).startswith("poll"):
             return self.navigation_submit(fn, *args, on_done=on_done, on_error=on_error,
                                           label=label, **kwargs)
@@ -5010,7 +5011,7 @@ def test_open_editor_before_projections_and_discard_late_hydration(client, monke
     window, adapter, app = client["window"], client["adapter"], client["app"]
     first, second = _two_jobs(client)
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
-    original = adapter.delivery_preview
+    original = adapter.workbench_models
 
     def blocked(job_id, *args, **kwargs):
         if job_id != first:
@@ -5022,7 +5023,7 @@ def test_open_editor_before_projections_and_discard_late_hydration(client, monke
         finally:
             exited.set()
 
-    monkeypatch.setattr(adapter, "delivery_preview", blocked)
+    monkeypatch.setattr(adapter, "workbench_models", blocked)
     completed = []
     try:
         window.open_job(first, after_open=lambda: completed.append(first))

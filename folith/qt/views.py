@@ -2489,6 +2489,9 @@ class WorkbenchView(QWidget):
         self._segment_glossary = None
         #: Submitted edits whose background save has not landed yet (index → text).
         self._pending_saved: dict[int, str] = {}
+        self._save_errors: dict[int, str] = {}
+        self._saved_ack: tuple | None = None
+        self._save_status = ""
         self._rows: list[adapter.SegmentRow] = []
         self._syncing_segment_selection = False
         self._projections_loading = False
@@ -3971,6 +3974,7 @@ class WorkbenchView(QWidget):
         self.row_delegate.target_language = str(state.get("target_lang") or "")
         self._snapshots = snapshots
         self._pending_saved = {}
+        self._save_errors, self._saved_ack, self._save_status = {}, None, ""
         self._selected_key = None
         self.title_label.setText(str(state.get("filename") or job_id))
         # 注意：这里**不**先 setRowCount(0)。清空再重建会让可访问性树经历
@@ -6325,6 +6329,10 @@ class WorkbenchView(QWidget):
             if notice:
                 self.run_status.set_state(tone="idle", line=notice[1],
                                           line_tone="failed" if notice[2] else None)
+            save_status = getattr(self, "_save_status", "")
+            if save_status and not (notice and notice[2]):
+                self.run_status.setVisible(True)
+                self.run_status.set_state(tone="running", line=save_status, quiet=True)
             for button in (self.start_button, self.pause_button):
                 button.setVisible(False)
             # #763: 取消 / 重试已经不在顶栏按钮行，而是「更多」菜单项。
@@ -6426,6 +6434,9 @@ class WorkbenchView(QWidget):
         if notice:
             self.run_status.set_state(tone=tone, line=notice[1],
                                       line_tone="failed" if notice[2] else None)
+        save_status = getattr(self, "_save_status", "")
+        if save_status and not (notice and notice[2]):
+            self.run_status.set_state(tone=tone, line=save_status, quiet=True)
         self._sync_header_actions()
 
     # ---- 一次性操作（审校、交付、导出…）显示在顶栏状态组里 ----
@@ -6849,8 +6860,10 @@ class WorkbenchView(QWidget):
         self._sync_inline_footer()
         self._sync_operation_panel()
         # 段号已经在操作栏标题里（"第 N 段"），这一行只说位置与状态。
+        status_text = (i18n.tr("正在保存…") if row.index in self._pending_saved
+                       else row.status)
         parts = [f"{position + 1}/{len(self._rows)}" if position >= 0 else "—",
-                 row.status]
+                 status_text]
         if readonly:
             parts.append(i18n.tr("已锁定（只读）"))
         if row.human_edited and row.status != i18n.tr("人工修改"):
@@ -6858,7 +6871,12 @@ class WorkbenchView(QWidget):
         if row.has_draft:
             parts.append(i18n.tr("⚠ 草稿基于旧译文，提交会覆盖较新的文本")
                          if row.stale_draft else i18n.tr("有未提交草稿"))
-        self.segment_status.set_status(" · ".join(parts), _segment_status_tone(row))
+        error = (getattr(self, "_save_errors", {}) or {}).get(row.index)
+        if error:
+            self.segment_status.set_status(
+                " · ".join(parts) + " · " + i18n.tr('保存失败：{v0}', v0=error), "error")
+        else:
+            self.segment_status.set_status(" · ".join(parts), _segment_status_tone(row))
         self.fact_state.setText(row.status)
         self.fact_review.setText(i18n.tr("已审校") if row.reviewed else i18n.tr("未审校"))
         pairs_now = self._state.get("pairs") or []
@@ -7263,21 +7281,8 @@ class WorkbenchView(QWidget):
         self.target_edit.setTextCursor(cursor)
 
     def _sync_inline_footer(self) -> bool:
-        """改过（或有草稿）才出现保存条；没改时编辑框下面什么都没有。"""
-        row = self._rows_by_index.get(self._current_index)
-        has_draft = bool(row and row.has_draft)
-        stale = bool(row and row.stale_draft)
-        visible = bool(self._dirty or has_draft)
-        text = i18n.tr('⚠ 草稿基于旧译文') if stale else i18n.tr('● 未保存') if visible else ""
-        self.inline_editor.state_label.setText(text)
-        self.inline_editor.state_label.setProperty("error", "true" if stale else "false")
-        style_module.repolish(self.inline_editor.state_label)
-        self.discard_draft_button.setVisible(has_draft)
-        was = self.inline_editor.footer.isVisibleTo(self.inline_editor)
-        self.inline_editor.set_footer_visible(visible)
-        if was != visible:
-            self._place_inline_editor()
-        return was != visible
+        """改过（或有草稿/正在保存）才出现保存条；没改时编辑框下面什么都没有。"""
+        return _save_projection.sync_inline_footer(self)
 
     def _commit_and_next(self) -> None:
         """⌘↩：改过就保存并进入下一段，没改就只是下一段。"""
@@ -7322,6 +7327,8 @@ class WorkbenchView(QWidget):
         pre-save state) until :meth:`settle_saved` drops it.
         """
         self._pending_saved[index] = text
+        getattr(self, "_save_errors", {}).pop(index, None)
+        self._saved_ack = None
         row = self._rows_by_index.get(index)
         if row is None:
             return
@@ -7338,6 +7345,11 @@ class WorkbenchView(QWidget):
             self._rows[position] = overlaid
             self._segment_model.update_rows(self._rows, [position])
             self._schedule_row_heights(positions=[position])
+        if self._current_index == index:
+            self._sync_inline_footer()
+
+    def save_failed(self, index: int, message: str) -> None:
+        _save_projection.save_failed(self, index, message)
 
     def apply_saved_edit(self, index: int, state: dict) -> None:
         _save_projection.apply_saved_edit(self, index, state)
@@ -7348,6 +7360,8 @@ class WorkbenchView(QWidget):
     def settle_saved(self, index: int) -> None:
         """The background save for ``index`` finished or failed: disk is the truth again."""
         self._pending_saved.pop(index, None)
+        if self._current_index == index:
+            self._sync_inline_footer()
 
     def confirm_saved(self, index: int) -> None:
         """Acknowledge persistence in the row, without changing editor text."""
@@ -7364,6 +7378,7 @@ class WorkbenchView(QWidget):
             self.segment_list.viewport().update()
 
         self._motion.animate(f"saved:{index}", 1.0, 0.0, tint, kind="save", finished=finished)
+        _save_projection.mark_saved(self, index)
 
     def _with_pending_save(self, row: adapter.SegmentRow) -> adapter.SegmentRow:
         text = self._pending_saved.get(row.index)

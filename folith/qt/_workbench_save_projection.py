@@ -27,6 +27,133 @@ def clear_blocking_cache(view, models: dict | None = None) -> None:
         models.pop("blocking_items", None)
 
 
+def loading_preview(state: dict) -> dict:
+    """Provisional delivery verdict shown while the background warm-up runs."""
+    return {
+        "status_label": i18n.tr("正在检查…"),
+        "delivery_status": str((state or {}).get("delivery_status") or "draft"),
+        "blocking_count": 0,
+        "can_deliver": False,
+        "can_accept_risk": False,
+        "validation_status": "",
+        "review_required": False,
+        "review_gate_required": False,
+        "review_gate_ready": False,
+        "issues": [],
+        "snapshot": {"latest_version": None, "current": False,
+                     "diverged": False, "integrity": False},
+    }
+
+
+def apply_delivery_preview(view, job_id: str, state: dict, preview: dict) -> bool:
+    """Paint a warm-up delivery preview without rebuilding the other panels."""
+    if view.job_id != job_id or view._state is not state:
+        return False
+    view._models = dict(view._models or {})
+    view._models["delivery"] = preview
+    view._delivery_owned_by_background = True
+    view._render_delivery(force=True)
+    view._render_runtime()
+    view._render_stage()
+    view._sync_stage_footer()
+    return True
+
+
+def set_save_status(view, text: str) -> None:
+    """Lightweight top-bar save status; never locks editing or browsing."""
+    text = str(text or "")
+    if getattr(view, "_save_status", "") == text:
+        return
+    view._save_status = text
+    view._render_runtime()
+
+
+def sync_inline_footer(view) -> bool:
+    """The editor save bar: dirty/draft, saving, or briefly saved (#1009)."""
+    from . import style as style_module
+
+    row = view._rows_by_index.get(view._current_index)
+    has_draft = bool(row and row.has_draft)
+    stale = bool(row and row.stale_draft)
+    pending = view._current_index in getattr(view, "_pending_saved", {})
+    ack = getattr(view, "_saved_ack", None) == (view.job_id, view._current_index)
+    visible = bool(view._dirty or has_draft or pending or ack)
+    if stale:
+        text = i18n.tr('⚠ 草稿基于旧译文')
+    elif pending:
+        text = i18n.tr('正在保存…')
+    elif ack:
+        text = i18n.tr('已保存')
+    elif view._dirty or has_draft:
+        text = i18n.tr('● 未保存')
+    else:
+        text = ""
+    view.inline_editor.state_label.setText(text)
+    view.inline_editor.state_label.setProperty("error", "true" if stale else "false")
+    style_module.repolish(view.inline_editor.state_label)
+    view.discard_draft_button.setVisible(has_draft)
+    was = view.inline_editor.footer.isVisibleTo(view.inline_editor)
+    view.inline_editor.set_footer_visible(visible)
+    if was != visible:
+        view._place_inline_editor()
+    return was != visible
+
+
+def mark_saved(view, index: int) -> None:
+    """Briefly acknowledge a durable save in the editor footer (#1009)."""
+    view._save_errors = getattr(view, "_save_errors", {})
+    view._save_errors.pop(int(index), None)
+    view._saved_ack = (view.job_id, int(index))
+    if view._current_index == int(index):
+        sync_inline_footer(view)
+
+    def clear() -> None:
+        if getattr(view, "_saved_ack", None) == (view.job_id, int(index)):
+            view._saved_ack = None
+            if view._current_index == int(index):
+                sync_inline_footer(view)
+
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(1500, view, clear)
+
+
+def save_failed(view, index: int, message: str) -> None:
+    """Keep the failed text as a draft and make the failure visible (#1009)."""
+    index = int(index)
+    errors = getattr(view, "_save_errors", None)
+    if errors is None:
+        errors = view._save_errors = {}
+    errors[index] = str(message or "")
+    text = view._pending_saved.pop(index, None)
+    if getattr(view, "_saved_ack", None) == (view.job_id, index):
+        view._saved_ack = None
+    row = view._rows_by_index.get(index)
+    pairs = (getattr(view, "_state", None) or {}).get("pairs") or []
+    pair = pairs[index] if 0 <= index < len(pairs) and isinstance(pairs[index], dict) else None
+    if row is not None and pair is not None:
+        updated = dataclasses.replace(
+            row,
+            target=str(pair.get("target") or ""),
+            status=adapter._pair_status(pair),
+            reviewed=bool(pair.get("reviewed")),
+            human_edited=bool(pair.get("human_edited")),
+            has_draft=bool(text),
+            draft_text=str(text or ""),
+            stale_draft=False,
+        )
+        view._rows_by_index[index] = updated
+        view._rows_by_uid[updated.segment_uid] = updated
+        if 0 <= index < len(view._all_rows) and view._all_rows[index].index == index:
+            view._all_rows[index] = updated
+        position = view._pos_by_index.get(index)
+        if position is not None:
+            view._rows[position] = updated
+            view._segment_model.update_rows(view._rows, [position])
+            view._schedule_row_heights(positions=[position])
+    if view._current_index == index:
+        view._render_segment_detail()
+
+
 def apply_saved_edit(view, index: int, state: dict) -> None:
     """Adopt one persisted edit in the grid without rebuilding the document.
 
@@ -81,20 +208,7 @@ def mark_delivery_stale(view) -> None:
     """Invalidate the visible delivery verdict until the worker recomputes it."""
     view._blocking_cached = None
     view._blocking_items_cached = None
-    view._delivery_preview = {
-        "status_label": i18n.tr("正在检查…"),
-        "delivery_status": str(view._state.get("delivery_status") or "draft"),
-        "blocking_count": 0,
-        "can_deliver": False,
-        "can_accept_risk": False,
-        "validation_status": "",
-        "review_required": False,
-        "review_gate_required": False,
-        "review_gate_ready": False,
-        "issues": [],
-        "snapshot": {"latest_version": None, "current": False,
-                     "diverged": False, "integrity": False},
-    }
+    view._delivery_preview = loading_preview(view._state)
     view._delivery_rendered = False
     view._delivery_key = ()
     view._delivery_state = None

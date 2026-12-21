@@ -28,6 +28,7 @@ import importlib
 import json
 import os
 import tempfile
+import time
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -336,24 +337,37 @@ def _read_cache_payload(state: Dict[str, Any], job_id: Optional[str]) -> Optiona
     if not isinstance(token, str) or not token:
         return None
     if job_id:
-        try:
-            path = cache_path(job_id)
-        except Exception:  # noqa: BLE001 - no job dir => no sidecar
-            return None
-        try:
-            if path.stat().st_size > MAX_CACHE_BYTES:
-                return None
-            raw = path.read_bytes()
-        except OSError:
-            return None
-        if len(raw) > MAX_CACHE_BYTES:
-            return None
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError):
-            return None
-        return data if isinstance(data, dict) else None
+        return _read_sidecar_payload(job_id)
     return _MEMORY_CACHE.get(token)
+
+
+def _read_sidecar_payload(job_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Read the derived sidecar without requiring an in-state reference (#1009).
+
+    A background warm-up writes the sidecar before the next save has had a
+    chance to persist the small reference in state.json; a save can still use
+    that cache because :func:`_cache_usable` re-checks the context and every
+    segment signature against the state being validated.
+    """
+    if not job_id:
+        return None
+    try:
+        path = cache_path(job_id)
+    except Exception:  # noqa: BLE001 - no job dir => no sidecar
+        return None
+    try:
+        if path.stat().st_size > MAX_CACHE_BYTES:
+            return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) > MAX_CACHE_BYTES:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _write_cache(state: Dict[str, Any], cache: Dict[str, Any],
@@ -579,6 +593,11 @@ def validate_delivery_translation_state_incremental(
             cache = _read_cache_payload(state, job_id)
         except Exception:  # noqa: BLE001 - corrupted derived data falls back
             cache = None
+    if cache is None and job_id:
+        try:
+            cache = _read_sidecar_payload(job_id)
+        except Exception:  # noqa: BLE001 - corrupted derived data falls back
+            cache = None
     if (not isinstance(cache, dict)
             or any(row[0] == "invalid" for row in pair_sigs)
             or not _cache_usable(cache, context, pair_sigs)):
@@ -671,5 +690,167 @@ def validate_delivery_translation_state_incremental(
             "changed_indexes": changed,
             "cache_bytes": 0,
             "cache_dropped": True,
+        }
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Cancellable background warm-up (#1009)
+# ---------------------------------------------------------------------------
+
+def warm_delivery_validation_cache(
+    state: Dict[str, Any],
+    *,
+    job_id: Optional[str] = None,
+    should_cancel: Optional[Any] = None,
+    chunk_size: int = 32,
+    yield_seconds: float = 0.001,
+) -> Optional[Dict[str, Any]]:
+    """Build the per-segment validation cache off the GUI thread in chunks.
+
+    Returns the same delivery report as
+    :func:`validate_delivery_translation_state_incremental`, or ``None`` when
+    ``should_cancel()`` becomes true (nothing is written after cancellation).
+    The caller owns the *state* snapshot: only its derived ``CACHE_KEY``
+    reference and the sidecar file may change; persisted task fields are not
+    touched.  Chunks yield the GIL briefly so a long warm-up cannot cause a
+    half-second UI stall on a large task (#1009, Windows frozen build).
+    """
+    global _LAST_RUN
+    from folith.engine import delivery_state
+
+    def cancelled() -> bool:
+        return should_cancel is not None and bool(should_cancel())
+
+    state = state if isinstance(state, dict) else {}
+    pairs = state.get("pairs") or []
+    pair_sigs = [_pair_signature(pair) for pair in pairs]
+    context = _context_signature(state, pair_sigs)
+    current_fingerprint = _cache_fingerprint(context)
+    if any(row[0] == "invalid" for row in pair_sigs):
+        if cancelled():
+            return None
+        _drop_cache(state, job_id)
+        report = _full_report(state)
+        if cancelled():
+            return None
+        built = _build_full_cache(state, pairs, pair_sigs, report)
+        if built is not None:
+            _write_cache(state, built, job_id)
+        _LAST_RUN = {
+            "cache_hit": False, "full_fallback": True,
+            "segments_revalidated": len(pairs), "segments_reused": 0,
+            "entity_recomputed": True, "source_quality_recomputed": True,
+            "cache_bytes": int((state.get(CACHE_KEY) or {}).get("size") or 0),
+        }
+        return report
+
+    ref = state.get(CACHE_KEY)
+    cache = None
+    if (isinstance(ref, dict) and ref.get("version") == CACHE_VERSION
+            and ref.get("fingerprint") == current_fingerprint
+            and "segments" not in ref):
+        try:
+            cache = _read_cache_payload(state, job_id)
+        except Exception:  # noqa: BLE001 - derived data falls back
+            cache = None
+    if cache is None and job_id:
+        try:
+            cache = _read_sidecar_payload(job_id)
+        except Exception:  # noqa: BLE001 - derived data falls back
+            cache = None
+    if not isinstance(cache, dict) or not _cache_usable(cache, context, pair_sigs):
+        cache = None
+        changed = list(range(len(pairs)))
+        segments: List[Optional[Dict[str, Any]]] = [None] * len(pairs)
+    else:
+        previous = cache["segments"]
+        changed = [index for index, row in enumerate(previous)
+                   if row.get("sig") != pair_sigs[index]]
+        segments = [dict(row) for row in previous]
+
+    glossary = state.get("glossary") or []
+    target_lang = str(state.get("target_lang") or "简体中文")
+    source_links = _source_links(state)
+    document_profile = state.get("document_profile")
+    step = max(1, int(chunk_size or 1))
+    for start in range(0, len(changed), step):
+        if cancelled():
+            return None
+        for index in changed[start:start + step]:
+            segments[index] = {
+                "sig": list(pair_sigs[index]),
+                **_segment_result(index, pairs[index], glossary, target_lang,
+                                  source_links, document_profile),
+            }
+        if yield_seconds:
+            time.sleep(yield_seconds)
+    if cancelled():
+        return None
+
+    source_context = _source_quality_context(state, pairs)
+    if cache is not None and source_context == cache.get("source_context"):
+        source_quality_gate = cache.get("source_quality_gate") or {}
+        source_quality_recomputed = False
+    else:
+        from folith.engine._link import core as _c
+        source_quality_gate = _c._audit_source_quality_for_state(state)
+        source_quality_recomputed = True
+    if cancelled():
+        return None
+
+    entity_context = _entity_context(state)
+    if (cache is not None and entity_context == cache.get("entity_context")
+            and not _entity_involvement(state, changed)):
+        entity_findings = list(cache.get("entity_findings") or [])
+        entity_recomputed = False
+    else:
+        from folith.engine.glossary_ops import entity_consistency_queue
+        entity_findings = entity_consistency_queue(state)
+        entity_recomputed = True
+    if cancelled():
+        return None
+
+    report = delivery_state.validate_delivery_translation_state(
+        state,
+        pairs_report=_segments_report(segments, len(pairs)),
+        source_quality_gate=source_quality_gate,
+        entity_findings=entity_findings,
+    )
+    updated = {
+        "version": CACHE_VERSION,
+        "context": context,
+        "segments": segments,
+        "source_context": source_context,
+        "source_quality_gate": source_quality_gate,
+        "entity_context": entity_context,
+        "entity_findings": entity_findings,
+    }
+    unchanged = (cache is not None and not changed
+                 and not source_quality_recomputed and not entity_recomputed)
+    if unchanged:
+        wrote = True
+    else:
+        if cancelled():
+            return None
+        wrote = _write_cache(state, updated, job_id)
+    cache_bytes = int((state.get(CACHE_KEY) or {}).get("size") or 0) if wrote else 0
+    if cache is None:
+        _LAST_RUN = {
+            "cache_hit": False, "full_fallback": True,
+            "segments_revalidated": len(changed),
+            "segments_reused": len(pairs) - len(changed),
+            "entity_recomputed": True, "source_quality_recomputed": True,
+            "cache_bytes": cache_bytes,
+        }
+    else:
+        _LAST_RUN = {
+            "cache_hit": True, "full_fallback": False,
+            "segments_revalidated": len(changed),
+            "segments_reused": len(pairs) - len(changed),
+            "entity_recomputed": entity_recomputed,
+            "source_quality_recomputed": source_quality_recomputed,
+            "changed_indexes": changed,
+            "cache_bytes": cache_bytes,
         }
     return report

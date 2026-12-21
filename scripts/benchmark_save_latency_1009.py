@@ -144,7 +144,7 @@ def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
         window.show()
         app.processEvents()
         opened_at = time.perf_counter()
-        open_job_and_wait(window, job_id, timeout=180)
+        open_job_and_wait(window, job_id, timeout=180, wait_warmup=False)
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             app.processEvents()
@@ -153,6 +153,21 @@ def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
                 break
             time.sleep(0.01)
         open_s = time.perf_counter() - opened_at
+        # The cancellable warm-up runs after the workbench is interactive:
+        # measure it separately (and its event-loop gaps) before the first save.
+        warmup_started = time.perf_counter()
+        warmup_last = warmup_started
+        warmup_gaps: list[float] = []
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            app.processEvents()
+            now = time.perf_counter()
+            warmup_gaps.append((now - warmup_last) * 1000.0)
+            warmup_last = now
+            if not getattr(window, "_warmup_in_flight", False):
+                break
+            time.sleep(0.002)
+        warmup_s = time.perf_counter() - warmup_started
         # Let delayed post-open UI work (tips / outline) finish before timing.
         settle_until = time.perf_counter() + 1.5
         while time.perf_counter() < settle_until:
@@ -213,18 +228,30 @@ def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
         persist_vals = [item["persist_s"] for item in results if item["persist_s"] is not None]
         settled_vals = [item["settled_s"] for item in results if item["settled_s"] is not None]
         gap_vals = [item["max_gap_ms"] for item in results]
+        warm_results = results[1:]
+        warm_settled = [item["settled_s"] for item in warm_results
+                        if item["settled_s"] is not None]
+        warm_persist = [item["persist_s"] for item in warm_results
+                        if item["persist_s"] is not None]
         report = {
             "segments": segments,
             "findings": findings_count,
             "state_mb": round(state_mb, 2),
             "seed_s": round(seed_s, 3),
             "open_s": round(open_s, 3),
+            "warmup_s": round(warmup_s, 3),
+            "warmup_max_gap_ms": round(max(warmup_gaps), 1) if warmup_gaps else None,
+            "warmup_gaps_over_500ms": sum(1 for gap in warmup_gaps if gap > 500.0),
+            "first_save": results[0] if results else None,
             "rounds": results,
             "persist_median_s": round(statistics.median(persist_vals), 3) if persist_vals else None,
             "persist_max_s": round(max(persist_vals), 3) if persist_vals else None,
             "settled_median_s": round(statistics.median(settled_vals), 3) if settled_vals else None,
             "settled_p95_s": round(_percentile(settled_vals, 0.95), 3) if settled_vals else None,
             "settled_max_s": round(max(settled_vals), 3) if settled_vals else None,
+            "warm_settled_median_s": round(statistics.median(warm_settled), 3) if warm_settled else None,
+            "warm_settled_max_s": round(max(warm_settled), 3) if warm_settled else None,
+            "warm_persist_median_s": round(statistics.median(warm_persist), 3) if warm_persist else None,
             "max_gap_median_ms": round(statistics.median(gap_vals), 1) if gap_vals else None,
             "max_gap_max_ms": round(max(gap_vals), 1) if gap_vals else None,
         }
