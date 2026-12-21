@@ -6191,6 +6191,16 @@ def book_bible_view(job_id: str, state: dict | None = None, *,
     return book_bible.build_book_bible(state, limit=limit)
 
 
+def preview_book_bible_ripple(job_id: str, state: dict | None = None,
+                               **kwargs) -> dict:
+    """Read-only Book Bible ripple preview (no task write / no candidates)."""
+    from folith.engine import book_bible_ops
+
+    state = state if state is not None else load_state(job_id)
+    return book_bible_ops.preview_book_bible_ripple(
+        state, **kwargs).to_dict()
+
+
 def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
     """Export the current derived Book Bible as Markdown or JSON."""
     from folith import book_bible
@@ -6358,6 +6368,7 @@ __all__ = [
     'batch_apply_entity_repair',
     'bind_state_hint',
     'book_bible_view',
+    'preview_book_bible_ripple',
     'bypass_glossary_freeze',
     'cancel_job',
     'case_views',
