@@ -989,3 +989,44 @@ def reject_book_bible_approval(
     state[APPROVAL_KEY] = normalized
     return ApprovalMutation(True, False, result.reason,
                             read_book_bible_approval(state))
+
+
+# ---------------------------------------------------------------------------
+# Startup gate read-only helpers (#944 OC-304).  Implemented in the sibling
+# approval module; re-exported here so existing approval-state callers/tests
+# find the canonical state-level API in one place.
+# ---------------------------------------------------------------------------
+from .book_bible_approval_gate import (  # noqa: E402
+    BLOCKED_RUNTIME_STATUS,
+    PENDING_CHIEF_APPROVAL,
+    PENDING_REASON,
+    StartGateResult,
+    StartGateTuple,
+    approval_start_gate,
+    block_worker_start,
+    blocked_pipeline_state,
+    evaluate_start_gate,
+    gate_pipeline_state,
+    publish_blocked_start,
+    start_gate_for_state,
+    start_gate_projection,
+    start_gate_result,
+    start_gate_tuple,
+    state_start_gate,
+)
+
+
+def start_gate(state: Any = None, *, enabled: Optional[bool] = None,
+               feature: Optional[bool] = None) -> StartGateTuple:
+    """Tuple form of the startup gate (mirrors the pure #294 helper)."""
+    return start_gate_tuple(state, enabled=enabled, feature=feature)
+
+
+__all__ = list(__all__) + [
+    "BLOCKED_RUNTIME_STATUS", "PENDING_CHIEF_APPROVAL", "PENDING_REASON",
+    "StartGateResult", "StartGateTuple", "approval_start_gate",
+    "block_worker_start", "blocked_pipeline_state", "evaluate_start_gate",
+    "gate_pipeline_state", "publish_blocked_start",
+    "start_gate", "start_gate_for_state", "start_gate_projection",
+    "start_gate_result", "start_gate_tuple", "state_start_gate",
+]

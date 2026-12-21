@@ -9902,7 +9902,7 @@ def build_job_runtime_view(job_id, state=None):
         "stalled": "暂无运行信号", "interrupted": "上次运行已中断",
         "pausing": "正在暂停", "paused": "已暂停", "failed": "当前步骤失败", "cancelling": "正在取消", "cancelled": "任务已取消",
         "completed": "已完成", "idle_incomplete": "未完成",
-        "waiting_manual": "待术语确认",
+        "waiting_manual": "待术语确认", "pending_chief_approval": "待总编审批",
     }
     events = read_runtime_events(job_id, 5, visibility="user") \
         or runtime.get("events") or []
@@ -13864,6 +13864,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     state = load_job_state(job_id) or base
     state = {**base, **state}  # 兼容旧版本状态缺字段
     state = _state_migration.migrate_state(state)
+    _blocked = _book_bible_approval_state.gate_pipeline_state(job_id, state)
+    if _blocked is not None:
+        return _blocked
     effective_segmentation_mode = _source_segmentation_mode(
         state, segmentation_mode)
     previous_performance = state.get("performance")
