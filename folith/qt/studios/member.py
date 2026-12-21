@@ -89,6 +89,11 @@ class Member(QAbstractButton):
             self.play_action()
         self.update()
 
+    def hideEvent(self, event):  # noqa: N802
+        self._motion.stop_all(finalize=True)
+        self._finish_action()
+        super().hideEvent(event)
+
     def enterEvent(self, event):  # noqa: N802
         super().enterEvent(event)
         self.update()

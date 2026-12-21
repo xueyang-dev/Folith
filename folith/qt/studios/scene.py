@@ -1165,6 +1165,11 @@ class StudioStage(QWidget):
         super().showEvent(event)
         self._advance_tick(relayout=True)
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
+        self._trips.clear()
+        super().closeEvent(event)
+
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
         self._timer.stop()

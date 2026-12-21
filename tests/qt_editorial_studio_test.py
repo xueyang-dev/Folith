@@ -951,6 +951,57 @@ def test_studio_shared_timer_runs_only_with_working_seats(client, monkeypatch):
     assert not stage._timer.isActive()
 
 
+def test_studio_animation_timers_stop_when_window_hidden_or_closed(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    window, app = client["window"], client["app"]
+    stage = b.studio.stage
+    _apply_runtime_translation(b, in_flight=(1,))
+    app.processEvents()
+    assert stage._timer.isActive()
+    # Hiding the containing window pauses the shared stage animation timer.
+    window.hide()
+    app.processEvents()
+    assert not stage._timer.isActive()
+    window.show()
+    app.processEvents()
+    assert stage._timer.isActive()
+    window.close()
+    app.processEvents()
+    assert not stage._timer.isActive()
+
+
+def test_studio_member_animations_stop_when_window_hidden_or_closed(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    window, app = client["window"], client["app"]
+    desk = b.studio
+    window.resize(1440, 900)
+    desk.enter_workbench()
+    app.processEvents()
+    member = desk.members["translate"]
+    assert member.isVisible()
+    member.click()
+    app.processEvents()
+    assert member._motion.running("action") or member._motion.running("selection")
+    window.hide()
+    app.processEvents()
+    assert not member._motion.running("action")
+    assert not member._motion.running("selection")
+    assert member._frame == 0
+    window.show()
+    app.processEvents()
+    other = desk.members["review"]
+    other.click()
+    app.processEvents()
+    assert other._motion.running("action") or other._motion.running("selection")
+    window.close()
+    app.processEvents()
+    assert not other._motion.running("action")
+    assert not other._motion.running("selection")
+    assert other._frame == 0
+
+
 def test_studio_reduced_motion_static_poses_and_delivery(client, monkeypatch):
     from folith.qt.studios.portrait import FRAME_COUNT
 

@@ -13,8 +13,8 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QObject, QEasingCurve, QVariantAnimation, Qt
-from PySide6.QtWidgets import QGraphicsEffect
+from PySide6.QtCore import QEvent, QObject, QEasingCurve, QVariantAnimation, Qt
+from PySide6.QtWidgets import QGraphicsEffect, QWidget
 
 from . import platform_motion
 
@@ -91,13 +91,51 @@ class Motion(QObject):
     def __init__(self, parent: QObject) -> None:
         super().__init__(parent)
         self._active: dict[str, QVariantAnimation] = {}
+        self._meta: dict[str, tuple] = {}
         self._last: dict[str, float] = {}
+        # A widget cannot animate while hidden/closed.  Watch the owning
+        # widget so hiding/closing a window cannot leave per-frame timers
+        # ticking in the background (OC-318 CI/offscreen investigation).
+        self._widget = parent if isinstance(parent, QWidget) else None
+        if self._widget is not None:
+            self._widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if watched is self._widget:
+            if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
+                self.stop_all(finalize=True)
+            elif event.type() == QEvent.Type.Destroy:
+                self.stop_all(finalize=False)
+        return super().eventFilter(watched, event)
 
     def stop(self, key: str) -> None:
+        self._meta.pop(key, None)
         animation = self._active.pop(key, None)
         if animation is not None:
             animation.stop()
             animation.deleteLater()
+
+    def stop_all(self, *, finalize: bool = False) -> None:
+        """Stop every owned animation; optionally jump to the final state."""
+        for key in list(self._active):
+            animation = self._active.pop(key, None)
+            meta = self._meta.pop(key, None)
+            if animation is None:
+                continue
+            animation.stop()
+            animation.deleteLater()
+            if not finalize or meta is None:
+                continue
+            setter, end, finished = meta
+            try:
+                setter(end)
+            except RuntimeError:
+                continue
+            if finished is not None:
+                try:
+                    finished()
+                except RuntimeError:
+                    pass
 
     def running(self, key: str) -> bool:
         return key in self._active
@@ -109,6 +147,7 @@ class Motion(QObject):
         rapid = (now - self._last.get(key, float("-inf"))) * 1000 < DURATION[kind]
         self._last[key] = now
         if start == end or rapid or reduced():
+            self._meta.pop(key, None)
             setter(end)
             if finished is not None:
                 finished()
@@ -122,12 +161,14 @@ class Motion(QObject):
 
         def complete() -> None:
             self._active.pop(key, None)
+            self._meta.pop(key, None)
             animation.deleteLater()
             if finished is not None:
                 finished()
 
         animation.finished.connect(complete)
         self._active[key] = animation
+        self._meta[key] = (setter, float(end), finished)
         setter(start)
         animation.start()
 

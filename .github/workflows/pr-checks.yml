@@ -136,8 +136,10 @@ jobs:
     runs-on: ubuntu-latest
     # The PR tier is the selected slice (a hub module such as core.py selects ~100
     # of the 478 test files); the complete regression is ~39 min and now runs only
-    # on main and nightly. 60 leaves room for the slowest legitimate slice.
-    timeout-minutes: 60
+    # on main and nightly. A large studio/UI diff selects ~305 files; on a slow
+    # shared runner four workers saturated the full 60 min while still making
+    # progress (OC-318: no hung test, just aggregate throughput), so keep headroom.
+    timeout-minutes: 90
     env:
       QT_QPA_PLATFORM: offscreen
     steps:

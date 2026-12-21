@@ -15,6 +15,12 @@ from .member import Member
 from .stage_adapter import build_stage_projection
 from .scene import StudioStage
 
+#: Fixed horizontal chrome of one Member seat (plaque padding, avatar, status
+#: dot and text margins).  ``Member`` paints the label in the remaining width;
+#: compacting must use the same budget so a narrow platform font does not flip
+#: the summary bar state right at a resize boundary (Linux 980px flake, OC-318).
+_MEMBER_TEXT_RESERVED = 72
+
 
 class _CompactBar(QWidget):
     """Compact 5-member wooden desk strip shown when inspecting inside the CAT Workbench layer."""
@@ -590,14 +596,20 @@ class StudioDesk(QWidget):
         if self._initial and not loading:
             self._initial = False
             self.arrange()
+        elif self.enabled:
+            # Status labels just changed; re-evaluate the compact seat budget
+            # immediately instead of waiting for the next resize/layout event.
+            self._fit()
         self._refresh_panorama()
 
     def _fit(self) -> None:
         if self.in_panorama():
             return
         seat = max(1, self.width() // len(self.members))
-        compact = any(button.fontMetrics().horizontalAdvance(button.text()) + 40 > seat
-                      for button in self.members.values())
+        compact = any(
+            button.fontMetrics().horizontalAdvance(button.text())
+            + _MEMBER_TEXT_RESERVED > seat
+            for button in self.members.values())
         for button in self.members.values():
             button.setVisible(not compact)
         self.summary.setVisible(compact)
