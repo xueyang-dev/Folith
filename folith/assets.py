@@ -330,7 +330,8 @@ def build_delivery_manifest(
     term_consistency = terminology_consistency_summary(
         state.get("pairs") or [],
         state.get("glossary") or (state.get("glossary_frozen") or {}).get("entries") or [],
-        sections=(state.get("document_profile") or {}).get("sections") or None)
+        sections=(state.get("document_profile") or {}).get("sections") or None,
+        concept_decisions=state.get("concept_decisions"))
     readiness = translation_review_readiness(state)
     review_routes = review_queues.summary(state, readiness, job_id=job_id)
     delivery_review = _delivery.delivery_review_required(state)

@@ -89,7 +89,8 @@ def promote_human_reviewed_segment(state, segment_id, actor):
         [str(pair.get("source") or "")], [str(pair.get("target") or "")],
         state.get("glossary") or [], state.get("target_lang") or "简体中文",
         document_profile=state.get("document_profile"),
-        source_links=core._link_integrity.source_links_from_state(state) or None)
+        source_links=core._link_integrity.source_links_from_state(state) or None,
+        concept_decisions=state.get("concept_decisions"))
     if any(item.get("severity") in {"blocking", "actionable"}
            for item in deterministic):
         return None

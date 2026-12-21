@@ -1165,7 +1165,7 @@ def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any]
         [source], glossary_entries=glossary, limit=12)
     selected, _injected_ids = select_glossary_for_segments(
         [source], glossary + provisional, document_profile, section_profile,
-        segment_ids=[index])
+        segment_ids=[index], concept_decisions=state.get("concept_decisions"))
     # 选择逻辑（scope / 歧义过滤 / 别名）与批量路径一致，但**不**带审计用的
     # entry ID：定点重译的提示词原本就没有 ID，界面/模型都不该因为 #711 多出来
     # 一段 `（ID: t-…）`（E-8 二分确认 #711 把这条路径换成了带 ID 的渲染器）。
@@ -1227,7 +1227,8 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
         found = core.check_translation_batch(
             [source], [candidate], glossary, target_lang,
             section_profile=section_profile, source_links=source_links,
-            document_profile=document_profile)
+            document_profile=document_profile,
+            concept_decisions=state.get("concept_decisions") if isinstance(state, Mapping) else None)
         if isinstance(state, Mapping):
             found.extend(_project_style.check_state_batch(
                 [source], [candidate], state,

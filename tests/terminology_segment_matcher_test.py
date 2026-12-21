@@ -21,14 +21,15 @@ from folith import models, terminology  # noqa: E402
 
 def _oracle(entries, segments, *, max_provisional=5,
             section_profile=None, segment_ids=None):
-    """改造前的筛选逻辑：逐条 entry_matches() × 每个段落。"""
+    """改造前的筛选逻辑：逐条 entry_matches() × 每个段落（含 CJK 最长匹配）。"""
     if not segments or not entries:
         return [], []
+    matcher = terminology.compiled_glossary(entries, fields=("source",))
     selected, seen, provisional = [], set(), 0
     for e in entries:
         if e["status"] == "rejected":
             continue
-        if not any(terminology.entry_matches(e, s) for s in segments):
+        if not any(terminology.entry_matches(e, s, matcher) for s in segments):
             continue
         scope = (e.get("scope") or "").strip()
         if scope and scope != "global":

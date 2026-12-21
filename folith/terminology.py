@@ -29,6 +29,311 @@ from .request_control import get_request_controller as _get_request_controller
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
+# ---------------- CJK 最长匹配优先（#676 / OC-281） ----------------
+#
+# 中文没有空格；通用前后缀表会误伤正常句子（如「在霍格沃茨学习」「哈利家」
+# 「伦敦市中心」）。这里只在「更长的那个词本身也是术语表里的术语」时跳过较短
+# 术语：术语表有「大模型」时，「大模型」处不再算「模型」命中；术语表没有
+# 「大模型」时「模型」照旧按子串命中。英文单词边界逻辑完全不变。
+
+def _raw_cjk_spans(term: str, text: str) -> List[Tuple[int, int]]:
+    """CJK 字面出现的非重叠区间（无术语表上下文时的基础匹配）。"""
+    if not term or not text:
+        return []
+    spans: List[Tuple[int, int]] = []
+    start = 0
+    step = max(1, len(term))
+    while True:
+        index = text.find(term, start)
+        if index < 0:
+            return spans
+        spans.append((index, index + len(term)))
+        start = index + step
+
+
+def _cjk_span_covered(span: Tuple[int, int],
+                      outer_spans: Sequence[Tuple[int, int]]) -> bool:
+    start, end = span
+    for outer_start, outer_end in outer_spans:
+        if outer_start <= start and outer_end >= end \
+                and (outer_start < start or outer_end > end):
+            return True
+    return False
+
+
+def _cjk_spans(term: str, text: str, *,
+               known_terms: Optional[Iterable[str]] = None,
+               matcher: Optional["CompiledGlossary"] = None) -> List[Tuple[int, int]]:
+    """CJK 术语出现区间；known_terms/matcher 存在时按最长匹配优先过滤。"""
+    if not term or not text:
+        return []
+    if matcher is not None and hasattr(matcher, "cjk_spans"):
+        return matcher.cjk_spans(term, text)
+    spans = _raw_cjk_spans(term, text)
+    if not spans or not known_terms:
+        return spans
+    longer = [other for other in known_terms
+              if other and other != term and len(other) > len(term)
+              and term in other]
+    if not longer:
+        return spans
+    outer_spans: List[Tuple[int, int]] = []
+    for other in longer:
+        if other in text:
+            outer_spans.extend(_raw_cjk_spans(other, text))
+    if not outer_spans:
+        return spans
+    return [span for span in spans
+            if not _cjk_span_covered(span, outer_spans)]
+
+
+def _cjk_matches(term: str, text: str, *,
+                 known_terms: Optional[Iterable[str]] = None,
+                 matcher: Optional["CompiledGlossary"] = None) -> bool:
+    if not term or not text:
+        return False
+    return bool(_cjk_spans(term, text, known_terms=known_terms, matcher=matcher))
+
+
+# ---------------- 概念决策解析（#676 / OC-278） ----------------
+#
+# concept_cards.decision_for_form() 是概念决策的唯一语义入口；翻译注入与术语 QA
+# 复用同一份决策（含 segment/section 例外与 keep_variants），而不是另建真相。
+# 这里缓存一次归一化后的 member_keys 索引，避免在万段任务的每段/每条术语上
+# 重复归一化整张决策表。concept_cards 在函数内延迟导入以避开
+# terminology -> concept_cards -> consistency -> terminology 的循环导入。
+
+def _concept_keys(entry: Mapping[str, Any]) -> set:
+    from . import terminology_variants as _tv
+    keys = set()
+    for form in [entry.get("source"), *(entry.get("source_aliases") or [])]:
+        text = str(form or "").strip()
+        if not text:
+            continue
+        keys.add(_tv.casefold_key(text))
+        keys.add(_tv.punct_key(text))
+    keys.discard("")
+    return keys
+
+
+class _ConceptDecisions:
+    """归一化概念决策 + member_key 索引（纯只读）。"""
+
+    def __init__(self, raw: Any):
+        from . import concept_cards as _cc
+        if isinstance(raw, Mapping) and "concept_decisions" in raw \
+                and "cards" not in raw:
+            raw = raw.get("concept_decisions")
+        self.decisions = _cc.normalize_concept_decisions(raw)
+        self.disabled = bool(self.decisions.get("disabled"))
+        self.by_key: Dict[str, List[str]] = {}
+        self._order: Dict[str, int] = {}
+        self._entry_keys_cache: Dict[tuple, set] = {}
+        if not self.disabled:
+            for order, (entry_id, entry) in enumerate(self.decisions["cards"].items()):
+                self._order[entry_id] = order
+                for key in entry.get("member_keys") or []:
+                    self.by_key.setdefault(key, []).append(entry_id)
+
+    def for_keys(self, keys: Iterable[str], *, segment_id: Any = None,
+                 section_id: Any = None) -> Optional[Dict[str, Any]]:
+        if self.disabled:
+            return None
+        probe = {str(key) for key in keys or () if str(key or "").strip()}
+        if not probe:
+            return None
+        candidate_ids = set()
+        for key in probe:
+            candidate_ids.update(self.by_key.get(key, ()))
+        if not candidate_ids:
+            return None
+        best = None
+        best_id = None
+        best_overlap = 0
+        for entry_id in sorted(candidate_ids, key=lambda item: self._order.get(item, 0)):
+            entry = self.decisions["cards"].get(entry_id)
+            if entry is None:
+                continue
+            overlap = len(probe & set(entry.get("member_keys") or []))
+            if overlap > best_overlap:
+                best, best_id, best_overlap = entry, entry_id, overlap
+        if best is None:
+            return None
+        scopes = []
+        if segment_id is not None:
+            scopes.append(f"segment:{segment_id}")
+        if section_id not in (None, ""):
+            scopes.append(f"section:{section_id}")
+        for scope in scopes:
+            for exception in best.get("exceptions") or []:
+                if exception.get("scope") == scope:
+                    return {**best, "card_id": best_id,
+                            "preferred_target": exception.get("target") or "",
+                            "exception": True, "exception_scope": scope,
+                            "exception_note": exception.get("note") or ""}
+        return {**best, "card_id": best_id, "exception": False}
+
+    def for_entry(self, entry: Mapping[str, Any], *, segment_id: Any = None,
+                  section_id: Any = None) -> Optional[Dict[str, Any]]:
+        cache_key = (entry.get("id"), entry.get("source"),
+                     tuple(entry.get("source_aliases") or ()))
+        keys = self._entry_keys_cache.get(cache_key)
+        if keys is None:
+            keys = _concept_keys(entry)
+            self._entry_keys_cache[cache_key] = keys
+        return self.for_keys(keys, segment_id=segment_id, section_id=section_id)
+
+
+def _concept_input(concept_decisions: Any = None, state: Any = None
+                   ) -> Optional[_ConceptDecisions]:
+    if concept_decisions is None and isinstance(state, Mapping):
+        concept_decisions = state.get("concept_decisions")
+    if concept_decisions is None:
+        return None
+    if isinstance(concept_decisions, _ConceptDecisions):
+        return concept_decisions
+    return _ConceptDecisions(concept_decisions)
+
+
+def _section_id_for_segment(document_profile: Any, section_profile: Any,
+                            segment_id: Any) -> str:
+    """返回全局段号所属的 section_id（画像优先，其次批次 section_profile）。"""
+    try:
+        position = int(segment_id)
+    except (TypeError, ValueError):
+        position = None
+    if isinstance(document_profile, Mapping):
+        for section in document_profile.get("sections") or []:
+            if not isinstance(section, Mapping):
+                continue
+            try:
+                start = int(section.get("start_segment"))
+                end = int(section.get("end_segment"))
+            except (TypeError, ValueError):
+                continue
+            if position is not None and start <= position <= end:
+                return str(section.get("section_id") or section.get("topic") or "")
+    if isinstance(section_profile, Mapping):
+        sec_id = str(section_profile.get("section_id") or "")
+        if not sec_id:
+            return ""
+        try:
+            start = section_profile.get("start_segment")
+            end = section_profile.get("end_segment")
+            if start is not None and end is not None and position is not None \
+                    and not (int(start) <= position <= int(end)):
+                return ""
+        except (TypeError, ValueError):
+            pass
+        return sec_id
+    return ""
+
+
+def _form_spans(form: str, text: str,
+                matcher: Optional["CompiledGlossary"] = None) -> List[Tuple[int, int]]:
+    form = str(form or "").strip()
+    if not form or not text:
+        return []
+    if _CJK_RE.search(form):
+        return _cjk_spans(form, text, matcher=matcher)
+    if matcher is not None:
+        pattern = matcher.patterns.get(form)
+        if pattern is None:
+            pattern = _compiled_morph_pattern(matcher.revision, form)
+    else:
+        pattern = _term_pattern(form)
+    return [(match.start(), match.end()) for match in pattern.finditer(text)]
+
+
+def _count_union_spans(forms: Iterable[str], text: str,
+                       matcher: Optional["CompiledGlossary"] = None) -> int:
+    intervals: List[Tuple[int, int]] = []
+    for form in forms:
+        intervals.extend(_form_spans(form, text, matcher))
+    if not intervals:
+        return 0
+    intervals.sort()
+    count = 0
+    current_end = intervals[0][1]
+    for start, end in intervals[1:]:
+        if start < current_end:          # 重叠（同一词形的不同形态），合并
+            if end > current_end:
+                current_end = end
+        else:
+            count += 1
+            current_end = end
+    return count + 1
+
+
+def _count_entry_source(entry: Mapping[str, Any], text: str,
+                        matcher: Optional["CompiledGlossary"] = None) -> int:
+    if not text:
+        return 0
+    return _count_union_spans(matching_source_forms(entry), text, matcher)
+
+
+def _count_preferred(term: str, text: str,
+                     matcher: Optional["CompiledGlossary"] = None) -> int:
+    if not term or not text:
+        return 0
+    if _CJK_RE.search(term):
+        return len(_cjk_spans(term, text, matcher=matcher))
+    return _count_union_spans(morphological_source_forms(term), text, matcher)
+
+
+def _apply_concept_decision(entry: Mapping[str, Any],
+                            concept: _ConceptDecisions,
+                            local_segments: Iterable[int],
+                            segment_ids: Optional[Sequence[int]],
+                            document_profile: Any,
+                            section_profile: Any) -> Dict[str, Any]:
+    """给选中的条目附上概念决策（首选译名 / 例外 / keep_variants）。"""
+    keys = _concept_keys(entry)
+    document_decision = concept.for_keys(keys)
+    if document_decision is None:
+        return dict(entry)
+    item = dict(entry)
+    card_id = str(document_decision.get("card_id") or "")
+    note = str(document_decision.get("note") or "").strip()
+    if document_decision.get("keep_variants"):
+        item["concept_keep_variants"] = True
+        if card_id:
+            item["concept_card_id"] = card_id
+        if note:
+            item["concept_note"] = note
+        return item
+    preferred = str(document_decision.get("preferred_target") or "").strip()
+    if preferred:
+        item["preferred"] = preferred
+        item["target"] = preferred
+    exceptions = []
+    for local_index in local_segments:
+        global_id = (segment_ids[local_index]
+                     if segment_ids is not None and local_index < len(segment_ids)
+                     else local_index)
+        section_id = _section_id_for_segment(
+            document_profile, section_profile, global_id)
+        decision = concept.for_keys(keys, segment_id=global_id,
+                                    section_id=section_id)
+        if decision and decision.get("exception"):
+            target = str(decision.get("preferred_target") or "").strip()
+            if target:
+                exceptions.append({
+                    "segment_id": global_id,
+                    "scope": str(decision.get("exception_scope") or ""),
+                    "target": target,
+                    "note": str(decision.get("exception_note")
+                                or decision.get("note") or "").strip(),
+                })
+    if exceptions:
+        item["concept_exceptions"] = exceptions
+    if preferred or exceptions:
+        if card_id:
+            item["concept_card_id"] = card_id
+        if note:
+            item["concept_note"] = note
+    return item
+
 #: 已编译的词边界模式。条目身份 = 术语原文，模式完全由它决定，因此缓存是纯函数
 #: 备忘录，不改变任何语义。
 #:
@@ -148,23 +453,25 @@ def _plain_usage_match(form: str, matched: str, text: str,
     return not (matched != form and any(ch.isupper() for ch in matched))
 
 
-def _usage_match_spans(term: str, text: str, usage: str):
+def _usage_match_spans(term: str, text: str, usage: str, *,
+                       known_terms: Optional[Iterable[str]] = None,
+                       matcher: Optional["CompiledGlossary"] = None):
     if _CJK_RE.search(term):
-        start = 0
-        while True:
-            index = text.find(term, start)
-            if index < 0:
-                return
-            yield index, index + len(term), term
-            start = index + max(1, len(term))
+        for start, end in _cjk_spans(term, text, known_terms=known_terms,
+                                     matcher=matcher):
+            yield start, end, term
+        return
     for match in _term_pattern(term).finditer(text):
         yield match.start(), match.end(), match.group(0)
 
 
-def term_matches(term: str, text: str, *, usage: Optional[str] = None) -> bool:
+def term_matches(term: str, text: str, *, usage: Optional[str] = None,
+                 known_terms: Optional[Iterable[str]] = None,
+                 matcher: Optional["CompiledGlossary"] = None) -> bool:
     """术语是否出现在文本中。
 
-    - CJK 术语：直接子串（中文无词界，子串即出现）；
+    - CJK 术语：字面出现；传入 ``known_terms`` / ``matcher`` 时按最长匹配优先
+      跳过落在更长术语词内的短术语（如术语表含「大模型」时「模型」不命中「大模型」）；
     - ASCII/混合术语：大小写不敏感 + 字母数字边界（"AI" 不会误命中
       "MAIN" / "MTI" 中的 "MT"）。
 
@@ -180,11 +487,13 @@ def term_matches(term: str, text: str, *, usage: Optional[str] = None) -> bool:
     kind = _usage_kind(usage)
     if kind is None:
         if _CJK_RE.search(term):
-            return term in text
+            return _cjk_matches(term, text, known_terms=known_terms,
+                                matcher=matcher)
         return bool(_term_pattern(term).search(text))
     check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
     return any(check(term, matched, text, start, end)
-               for start, end, matched in _usage_match_spans(term, text, kind))
+               for start, end, matched in _usage_match_spans(
+                   term, text, kind, known_terms=known_terms, matcher=matcher))
 
 
 #: 英文代词、限定词与助动词。它们的译法取决于每一句的指代对象（例如 He 指上帝时译
@@ -215,7 +524,9 @@ def is_function_word_expression(text: str) -> bool:
     return bool(tokens) and all(token in _FUNCTION_WORDS for token in tokens)
 
 
-def term_spans(term: str, text: str, *, usage: Optional[str] = None) -> List[Tuple[int, int]]:
+def term_spans(term: str, text: str, *, usage: Optional[str] = None,
+               known_terms: Optional[Iterable[str]] = None,
+               matcher: Optional["CompiledGlossary"] = None) -> List[Tuple[int, int]]:
     """Return display spans using exactly the same boundaries as term_matches."""
     term = (term or '').strip()
     text = text or ''
@@ -225,10 +536,12 @@ def term_spans(term: str, text: str, *, usage: Optional[str] = None) -> List[Tup
     if kind is not None:
         check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
         return [(start, end)
-                for start, end, matched in _usage_match_spans(term, text, kind)
+                for start, end, matched in _usage_match_spans(
+                    term, text, kind, known_terms=known_terms, matcher=matcher)
                 if check(term, matched, text, start, end)]
-    pattern = re.compile(re.escape(term)) if _CJK_RE.search(term) else _term_pattern(term)
-    return [(match.start(), match.end()) for match in pattern.finditer(text)]
+    if _CJK_RE.search(term):
+        return _cjk_spans(term, text, known_terms=known_terms, matcher=matcher)
+    return [(match.start(), match.end()) for match in _term_pattern(term).finditer(text)]
 
 
 _MORPH_STOPWORDS = _FUNCTION_WORDS | frozenset("""
@@ -372,7 +685,7 @@ def _match_form(form: str, text: str,
     if form in matcher.patterns or form in matcher.plain:
         return matcher.matches(form, text)
     if _CJK_RE.search(form):
-        return form in text
+        return _cjk_matches(form, text, matcher=matcher)
     return bool(_compiled_morph_pattern(matcher.revision, form).search(text))
 
 
@@ -382,7 +695,7 @@ def _search_form(form: str, text: str,
     if not form or not text:
         return None
     if _CJK_RE.search(form):
-        return form if form in text else None
+        return form if _cjk_matches(form, text, matcher=matcher) else None
     if title_case:
         for match in _term_pattern(form).finditer(text):
             if _title_case_surface(form, match.group(0)):
@@ -453,11 +766,12 @@ def _title_case_surface(form: str, matched: str) -> bool:
     return matched.casefold() == form.casefold() and not matched.islower()
 
 
-def _title_case_form_hit(form: str, text: str) -> bool:
+def _title_case_form_hit(form: str, text: str,
+                         matcher: Optional['CompiledGlossary'] = None) -> bool:
     if not form or not text:
         return False
     if _CJK_RE.search(form):
-        return form in text
+        return _cjk_matches(form, text, matcher=matcher)
     return any(_title_case_surface(form, match.group(0))
                for match in _term_pattern(form).finditer(text))
 
@@ -472,7 +786,7 @@ def entry_source_hit(entry: Mapping[str, Any], text: str,
     if not text:
         return False
     if is_work_title_entry(entry) and not is_core_concept_entry(entry):
-        return any(_title_case_form_hit(form, text)
+        return any(_title_case_form_hit(form, text, matcher)
                    for form in matching_source_forms(entry))
     return entry_matches(entry, text, matcher)
 
@@ -571,13 +885,19 @@ class CompiledGlossary:
     让本对象带出过期元数据——它只回答「这个字符串出没出现在这段文本里」。
 
     - `patterns`：非 CJK 字符串 -> 已编译词边界模式（每个 unique 字符串恰好编译一次）
-    - `plain`：CJK 字符串集合（走子串匹配，不需要正则）
+    - `plain`：CJK 字符串集合（最长匹配优先，不需要正则）
     - 两者之外的字符串 -> 回落 `term_matches`，语义与历史完全一致
     """
 
     revision: str
     patterns: "Mapping[str, re.Pattern[str]]"
     plain: "frozenset[str]"
+
+    def __post_init__(self) -> None:
+        # 懒计算的「包含本术语的更长术语」索引（仅 CJK 最长匹配用；纯派生缓存）。
+        # 用私有实例属性而不是 dataclass 字段，保持既有字段契约不变。
+        object.__setattr__(self, "_longer_terms", {})
+        object.__setattr__(self, "_cjk_lock", threading.Lock())
 
     @property
     def pattern_count(self) -> int:
@@ -591,8 +911,43 @@ class CompiledGlossary:
         """该字符串在本 revision 里的模式；CJK / 未知字符串返回 None。"""
         return self.patterns.get(str(source or "").strip())
 
+    def _longer_cjk_terms(self, term: str) -> Tuple[str, ...]:
+        cached = self._longer_terms.get(term)
+        if cached is not None:
+            return cached
+        longer = tuple(other for other in self.plain
+                       if other != term and len(other) > len(term)
+                       and term in other)
+        with self._cjk_lock:
+            existing = self._longer_terms.get(term)
+            if existing is None:
+                self._longer_terms[term] = longer
+                return longer
+            return existing
+
+    def cjk_spans(self, source: str, text: str) -> List[Tuple[int, int]]:
+        """CJK 出现区间：落在更长术语表术语内的出现按最长匹配优先跳过。"""
+        term = (source or "").strip()
+        text = text or ""
+        if not term or not text:
+            return []
+        spans = _raw_cjk_spans(term, text)
+        if not spans:
+            return []
+        longer = self._longer_cjk_terms(term)
+        if not longer:
+            return spans
+        outer_spans: List[Tuple[int, int]] = []
+        for other in longer:
+            if other in text:
+                outer_spans.extend(_raw_cjk_spans(other, text))
+        if not outer_spans:
+            return spans
+        return [span for span in spans
+                if not _cjk_span_covered(span, outer_spans)]
+
     def matches(self, source: str, text: str) -> bool:
-        """与 `term_matches(source, text)` **逐例等价**的实现。"""
+        """与 `term_matches(source, text)` 等价；CJK 按本术语表最长匹配优先。"""
         term = (source or "").strip()
         text = text or ""
         if not term or not text:
@@ -600,8 +955,8 @@ class CompiledGlossary:
         pattern = self.patterns.get(term)
         if pattern is not None:
             return bool(pattern.search(text))
-        if term in self.plain:
-            return term in text
+        if term in self.plain or _CJK_RE.search(term):
+            return bool(self.cjk_spans(term, text))
         # 不在本 revision 内（例如被匹配的是译名/禁止译名这类非 source 字符串）：
         # 走通用实现，保证语义与历史逐例一致。
         return term_matches(term, text)
@@ -676,7 +1031,7 @@ def _compiled_total_patterns() -> int:
 
 #: 默认纳入已编译视图的条目字段。`preferred` / `target` 也会被 `term_matches` 匹配
 #: （`check_glossary_compliance` 检查译名是否出现、`translation_planner` 检查 expected
-#: 译名），因此一并编译。对「中文为目标语」的术语表这些串走 plain 子串集合、**不产生
+#: 译名），因此一并编译。对「中文为目标语」的术语表这些串走 plain 集合（最长匹配优先）、**不产生
 #: 额外正则**；对反向（英文为目标语）术语表则是 +2G 个 pattern，仍与 G 同阶。
 _DEFAULT_MATCH_FIELDS = ("source", "preferred", "target")
 
@@ -717,7 +1072,7 @@ def compiled_glossary(entries: Iterable[Any], *,
     #    20,000  11.729 ms   4.112 ms
     #
     # 它**是安全的**（已编译视图是「字符串 -> pattern」的纯函数；某字符串没进视图时
-    # `matches()` 回落 `term_matches`，CJK 串只进 plain 子串集合，因此最坏情况是少编译
+    # `matches()` 回落 `term_matches`，CJK 串只进 plain 集合（最长匹配优先），因此最坏情况是少编译
     # 几个字符串，永远不会命中过期 pattern）——但安全论证依赖一条未被强制的调用方不变式
     # （「查询的字符串必须来自调用方自己的 entries」），且收益只在 G > 4096 时兑现，
     # 而那正是本轮已经拿到 3.00x -> 1.00x（编译数）与 18.4x（工作负载）的场景。
@@ -1677,6 +2032,7 @@ class _SegmentMatcher:
         （每个线程用自己的 memo，构建期数据已冻结）。
         """
         hits: set = set()
+        cjk_hits: List[Tuple[int, int, str]] = []
         if not text:
             return frozenset()
         n = len(text)
@@ -1684,7 +2040,8 @@ class _SegmentMatcher:
         word_root = self._word_root
         transitions, _ = self._memo()
         for i in range(n):
-            # CJK / 字面词：精确字符逐字走，无边界、无大小写折叠。
+            # CJK / 字面词：精确字符逐字走，无大小写折叠；命中先收集区间，
+            # 扫描结束后按最长匹配优先去掉落在更长术语词内的短术语。
             active = [plain_root]
             for j in range(i, n):
                 next_active = []
@@ -1692,7 +2049,9 @@ class _SegmentMatcher:
                     children, ends = self._step(node, text[j], word=False,
                                                 transitions=transitions)
                     if ends:
-                        hits.update(ends)
+                        end = j + 1
+                        for hit_term in ends:
+                            cjk_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
                     break
@@ -1713,6 +2072,15 @@ class _SegmentMatcher:
                 if not next_active:
                     break
                 active = next_active
+        if cjk_hits:
+            # 起点升序、同起点长者优先：若当前区间终点不超过此前最长区间终点，
+            # 它就被某个更长的术语出现完全包住，按最长匹配优先跳过。
+            cjk_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+            max_end = -1
+            for _start, end, hit_term in cjk_hits:
+                if end > max_end:
+                    hits.add(hit_term)
+                    max_end = end
         return frozenset(hits)
 
 
@@ -1819,6 +2187,8 @@ def select_glossary_for_segments(
     section_profile: Optional[Dict[str, Any]] = None,
     max_provisional: int = 5,
     segment_ids: Optional[Sequence[int]] = None,
+    concept_decisions: Any = None,
+    state: Any = None,
 ) -> Tuple[List[models.GlossaryEntry], List[str]]:
     """为当前批次筛选相关术语。返回 (selected_entries, injected_entry_ids)。
 
@@ -1856,9 +2226,16 @@ def select_glossary_for_segments(
         for term in matching_source_forms(e):
             term_owners.setdefault(term, []).append(index)
     hit_indexes: set = set()
-    for hits in matched_terms:
+    concept = _concept_input(concept_decisions, state)
+    entry_segments: Dict[int, List[int]] = {}
+    for local_index, hits in enumerate(matched_terms):
         for term in hits:
-            hit_indexes.update(term_owners.get(term, ()))
+            for owner in term_owners.get(term, ()):
+                hit_indexes.add(owner)
+                if concept is not None:
+                    bucket = entry_segments.setdefault(owner, [])
+                    if not bucket or bucket[-1] != local_index:
+                        bucket.append(local_index)
     for index, e in enumerate(normalized):
         if e["status"] == "rejected" or index not in hit_indexes:
             continue
@@ -1884,7 +2261,12 @@ def select_glossary_for_segments(
         if e["id"] in seen_ids:
             continue
         seen_ids.add(e["id"])
-        selected.append(e)
+        if concept is not None and e.get("behavior") == "translate":
+            selected.append(_apply_concept_decision(
+                e, concept, entry_segments.get(index, ()), segment_ids,
+                document_profile, section_profile))
+        else:
+            selected.append(e)
     # #867: opted-in metalinguistic spans are prompt-only preserve entries.
     # They are appended after normal selection, never persisted to the project
     # glossary, and never enter ``injected_ids`` (the durable-term guard).
@@ -1939,7 +2321,8 @@ def select_glossary_for_segments(
 
 
 def glossary_block(entries: List[models.GlossaryEntry], *,
-                   include_ids: bool = True) -> str:
+                   include_ids: bool = True, concept_decisions: Any = None,
+                   state: Any = None) -> str:
     """把筛选后的条目渲染成注入翻译/审校 prompt 的文本块。
 
     默认带 entry ID（#234：便于在提示词审计里对上具体词条）。``include_ids=False``
@@ -1947,7 +2330,18 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
     歧义过滤、别名）与批量路径一致，只是不往提示词里塞审计元数据。
     """
     entries = prompt_glossary_entries(entries)
+    concept = _concept_input(concept_decisions, state)
+    if concept is not None:
+        entries = [
+            _apply_concept_decision(e, concept, (), None, None, None)
+            if e.get("behavior") == "translate"
+            and not e.get("concept_keep_variants")
+            and not e.get("concept_exceptions") else e
+            for e in entries
+        ]
+    keep_variants = [e for e in entries if e.get("concept_keep_variants")]
     translate = [e for e in entries if e["behavior"] == "translate"
+                 and not e.get("concept_keep_variants")
                  and str(e.get("preferred") or e.get("target") or "").strip()]
     translations_by_source = {}
     for entry in translate:
@@ -2004,6 +2398,37 @@ def glossary_block(entries: List[models.GlossaryEntry], *,
             if include_ids:
                 seg += f"（ID: {e['id']}）"
             lines.append(seg)
+    if keep_variants:
+        lines.append("【人工已允许保留多种译法（按语境选择，不必强行统一）】：")
+        for e in keep_variants:
+            seg = f"- {' / '.join(source_forms(e))}"
+            note = str(e.get("concept_note") or e.get("note") or "").strip()
+            if note:
+                seg += f"（{note}）"
+            if include_ids:
+                seg += f"（ID: {e['id']}）"
+            lines.append(seg)
+    exception_lines = []
+    for e in [*locked_translate, *provisional]:
+        for exception in e.get("concept_exceptions") or []:
+            target = str(exception.get("target") or "").strip()
+            if not target:
+                continue
+            try:
+                segment_id = int(exception.get("segment_id"))
+                label = f"第 {segment_id + 1} 段（segment:{segment_id}）"
+            except (TypeError, ValueError):
+                label = f"段 {exception.get('segment_id')}"
+            line = f"- {label}：{' / '.join(source_forms(e))} -> {target}"
+            note = str(exception.get("note") or "").strip()
+            if note:
+                line += f"（{note}）"
+            if include_ids:
+                line += f"（ID: {e['id']}）"
+            exception_lines.append(line)
+    if exception_lines:
+        lines.append("【概念例外（指定段落覆盖锁定术语，必须使用例外译名）】：")
+        lines.extend(exception_lines)
     return "\n".join(lines)
 
 
@@ -2228,13 +2653,19 @@ def check_glossary_compliance(
     entries: Optional[List[models.GlossaryEntry]] = None,
     matcher: Optional[CompiledGlossary] = None,
     target_lang: str = "",
+    concept_decisions: Any = None,
+    state: Any = None,
+    concept_section_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """锁定术语的确定性合规检查（基于 entry_id + segment_id）。
 
     - locked translate：首选译名缺失且原文残留于译文 -> blocking（glossary_source_leak）；
       首选译名缺失（未残留原文）-> actionable；禁止译名出现 -> actionable；
-    - locked preserve：丢失 -> 按类型 actionable / blocking；
-    - 检查基于词边界与受控词形变体匹配，不依赖 reason 文本。
+      同段原文出现多次而首选译名次数不足 -> actionable（出现次数对齐）；
+    - locked preserve：丢失 -> 按类型 actionable / blocking；出现次数不足同样报告；
+    - 检查基于词边界与受控词形变体匹配，不依赖 reason 文本；
+    - 概念决策（#676）：keep_variants 不再报错；segment/section 例外按该段例外译名
+      检查，而不是强行要求文档级首选译名。
 
     `entries` / `matcher` 是**可选**的预派生视图：本函数按 segment 调用，批次内
     glossary 不变时调用方可以只派生一次（Phase 8 §9 的重复纯函数工作）。两个都不传
@@ -2247,14 +2678,30 @@ def check_glossary_compliance(
     # Phase 8：本函数按 segment 调用，内层扫整张术语表——正是会被 4096 容量 LRU
     # 放大的形状（每段都重编译 G 个 pattern）。改走 revision 键控的已编译视图。
     matcher = matcher if matcher is not None else compiled_glossary(normalized)
+    concept = _concept_input(concept_decisions, state)
+    section_id = concept_section_id
+    if not section_id and isinstance(section_profile, Mapping):
+        section_id = str(section_profile.get("section_id") or "")
     for e in normalized:
         if e["status"] != "locked":
             continue
         if not _scope_applies(e, segment_id, section_profile):
             continue
         if e["behavior"] == "preserve":
-            matched_forms = [form for form in source_forms(e) if matcher.matches(form, src)]
-            if matched_forms and not all(matcher.matches(form, tgt) for form in matched_forms):
+            forms = source_forms(e)
+            matched_forms = [form for form in forms if matcher.matches(form, src)]
+            if not matched_forms:
+                continue
+            source_count = _count_union_spans(forms, src, matcher)
+            target_count = _count_union_spans(forms, tgt, matcher)
+            missing_forms = [form for form in matched_forms
+                             if not matcher.matches(form, tgt)]
+            if missing_forms or target_count < source_count:
+                if target_count < source_count:
+                    reason = (f"锁定保留项「{e['source']}」在译文中出现 {target_count} 次，"
+                              f"原文出现 {source_count} 次")
+                else:
+                    reason = f"锁定保留项「{e['source']}」在译文中丢失"
                 findings.append({
                     "type": "glossary", "severity": _preserve_severity(e["source"]),
                     "entry_id": e["id"], "segment_id": segment_id,
@@ -2266,10 +2713,18 @@ def check_glossary_compliance(
                     "recommendation": "确认该词是否确实需要保留；若需要，请补回原文形式并重新检查格式。",
                     "confidence": None, "detector": "Terminology QA",
                     "diagnostic_version": 1,
-                    "reason": f"锁定保留项「{e['source']}」在译文中丢失",
+                    "reason": reason,
                 })
         else:
             preferred = e.get("preferred") or e.get("target")
+            decision = concept.for_entry(
+                e, segment_id=segment_id, section_id=section_id
+            ) if concept is not None else None
+            if decision is not None:
+                if decision.get("keep_variants"):
+                    continue  # 人工已允许保留变体，不再当作术语违规
+                if decision.get("preferred_target"):
+                    preferred = decision.get("preferred_target")
             # 作品名级词条（书名号译名）按大小写精确匹配，避免把同形普通词
             # 当成作品名报违规（见 is_work_title_entry）。
             source_hit = entry_source_hit(e, src, matcher)
@@ -2314,8 +2769,33 @@ def check_glossary_compliance(
                         "diagnostic_version": 1,
                         "reason": f"锁定术语「{e['source']}」未使用首选译名「{preferred}」",
                     })
+            elif source_hit and preferred:
+                source_count = _count_entry_source(e, src, matcher)
+                preferred_count = _count_preferred(preferred, tgt, matcher)
+                if source_count > 1 and preferred_count < source_count:
+                    findings.append({
+                        "type": "glossary", "severity": "actionable",
+                        "kind": "glossary_occurrence_mismatch",
+                        "entry_id": e["id"], "segment_id": segment_id,
+                        "category": "terminology_consistency",
+                        "summary": f"术语「{e['source']}」译名出现次数不足",
+                        "source_span": e["source"], "target_span": preferred,
+                        "preferred_target": preferred,
+                        "explanation": (
+                            f"原文出现 {source_count} 次「{e['source']}」，"
+                            f"译文仅出现 {preferred_count} 次首选译名「{preferred}」，"
+                            "可能漏译或改写了其中一处。"
+                        ),
+                        "recommendation": "对照原文逐处核对，确保每处术语都使用首选译名。",
+                        "confidence": None, "detector": "Terminology QA",
+                        "diagnostic_version": 1,
+                        "reason": (
+                            f"原文出现 {source_count} 次「{e['source']}」，译文仅出现 "
+                            f"{preferred_count} 次首选译名「{preferred}」"
+                        ),
+                    })
             for fb in e.get("forbidden") or []:
-                if source_hit and fb and matcher.matches(fb, tgt):
+                if source_hit and fb and fb != preferred and matcher.matches(fb, tgt):
                     findings.append({
                         "type": "glossary", "severity": "actionable",
                         "entry_id": e["id"], "segment_id": segment_id,
@@ -2330,7 +2810,6 @@ def check_glossary_compliance(
                         "reason": f"术语「{e['source']}」使用了禁止译名「{fb}」",
                     })
     return findings
-
 
 def is_core_concept_entry(entry: Mapping[str, Any]) -> bool:
     """Whether an entry was classified as a book-title / high-frequency core concept."""
@@ -2357,16 +2836,23 @@ def detect_glossary_conflicts(
     pairs: List[Dict[str, str]],
     glossary: List[models.GlossaryEntry],
     sections: Optional[List[Dict[str, Any]]] = None,
+    *,
+    concept_decisions: Any = None,
+    state: Any = None,
 ) -> List[Dict[str, Any]]:
     """跨段扫描：同一术语在同一范围内出现多种译法时报告冲突。
 
     覆盖 locked 术语与（已注入但未被采用的）核心概念 provisional 条目；
     按术语在每段译文中的实际用法分组（首选 / 禁止译名 / 其他），
     出现多种用法（或核心概念 provisional 未采用首选译名）即报告 actionable。
+    概念决策的 keep_variants 不再产出冲突；segment/section 例外按该段例外
+    译名算作首选，不强行统一。
     """
     findings: List[Dict[str, Any]] = []
     normalized = models.normalize_glossary(glossary)
     matcher = compiled_glossary(normalized)
+    concept = _concept_input(concept_decisions, state)
+    section_doc = {"sections": sections} if sections else None
     for e in normalized:
         status = e["status"]
         if e["behavior"] != "translate" or status not in ("locked", "provisional"):
@@ -2377,7 +2863,14 @@ def detect_glossary_conflicts(
         preferred = e.get("preferred") or e.get("target")
         if not preferred:
             continue
+        document_decision = concept.for_entry(e) if concept is not None else None
+        if document_decision is not None:
+            if document_decision.get("keep_variants"):
+                continue
+            if document_decision.get("preferred_target"):
+                preferred = document_decision.get("preferred_target")
         usages: Dict[str, List[int]] = {}
+        labels: Dict[int, str] = {}
         matched = 0
         nonpreferred = 0
         for i, p in enumerate(pairs):
@@ -2390,16 +2883,29 @@ def detect_glossary_conflicts(
                 continue
             if not _entry_scope_allows(e, i, sections):
                 continue
+            effective_preferred = preferred
+            if concept is not None:
+                section_id = _section_id_for_segment(section_doc, None, i)
+                decision = concept.for_entry(e, segment_id=i,
+                                             section_id=section_id)
+                if decision is not None:
+                    if decision.get("keep_variants"):
+                        continue
+                    if decision.get("preferred_target"):
+                        effective_preferred = decision.get("preferred_target")
             matched += 1
-            if matcher.matches(preferred, tgt):
-                key = f"preferred:{preferred}"
+            if matcher.matches(effective_preferred, tgt):
+                key = "preferred"
+                label = effective_preferred
             else:
                 nonpreferred += 1
                 fb_hit = next((fb for fb in e.get("forbidden") or []
                                if fb and matcher.matches(fb, tgt)),
                               None)
                 key = f"forbidden:{fb_hit}" if fb_hit else "other:未使用首选译名"
+                label = fb_hit if fb_hit else "未使用首选译名"
             usages.setdefault(key, []).append(i)
+            labels[i] = label
         if not usages:
             continue
         if status != "locked" and not is_core_concept_entry(e) \
@@ -2412,10 +2918,10 @@ def detect_glossary_conflicts(
             continue
         source_label = "锁定术语" if status == "locked" else "核心概念术语"
         for key, segs in sorted(usages.items()):
-            kind = "首选" if key.startswith("preferred:") else (
+            kind = "首选" if key == "preferred" else (
                 "禁止" if key.startswith("forbidden:") else "其他")
-            label = key.split(":", 1)[1] if ":" in key else key
             for i in segs:
+                label = labels.get(i, preferred)
                 findings.append({
                     "type": "glossary", "severity": "actionable",
                     "entry_id": e["id"], "segment_id": i, "conflict": True,
@@ -2432,19 +2938,25 @@ def detect_glossary_conflicts(
                 })
     return findings
 
-
 def terminology_consistency_summary(
     pairs: Sequence[Mapping[str, Any]],
     glossary: Sequence[Mapping[str, Any]],
     sections: Optional[Sequence[Mapping[str, Any]]] = None,
+    *,
+    concept_decisions: Any = None,
+    state: Any = None,
 ) -> Dict[str, Any]:
     """Read-only count of locked/core terms whose preferred translation is missing.
 
     Used by QA delivery summaries.  Empty targets are not counted as
     inconsistent (they are completeness findings), matching ``term_impact``.
+    Concept decisions are honored: keep_variants entries are skipped and a
+    segment exception expects its exception target instead of the document one.
     """
     normalized = models.normalize_glossary(glossary)
     matcher = compiled_glossary(normalized)
+    concept = _concept_input(concept_decisions, state)
+    section_doc = {"sections": sections} if sections else None
     inconsistent_segments: set = set()
     terms: List[Dict[str, Any]] = []
     for e in normalized:
@@ -2457,6 +2969,12 @@ def terminology_consistency_summary(
         scope = (e.get("scope") or "").strip()
         if scope.startswith("segment:"):
             continue
+        document_decision = concept.for_entry(e) if concept is not None else None
+        if document_decision is not None:
+            if document_decision.get("keep_variants"):
+                continue
+            if document_decision.get("preferred_target"):
+                preferred = document_decision.get("preferred_target")
         hits = 0
         missing: List[int] = []
         for i, p in enumerate(pairs):
@@ -2467,8 +2985,18 @@ def terminology_consistency_summary(
                 continue
             if not _entry_scope_allows(e, int(i), sections):
                 continue
+            effective_preferred = preferred
+            if concept is not None:
+                section_id = _section_id_for_segment(section_doc, None, i)
+                decision = concept.for_entry(e, segment_id=i,
+                                             section_id=section_id)
+                if decision is not None:
+                    if decision.get("keep_variants"):
+                        continue
+                    if decision.get("preferred_target"):
+                        effective_preferred = decision.get("preferred_target")
             hits += 1
-            if tgt.strip() and not matcher.matches(preferred, tgt):
+            if tgt.strip() and not matcher.matches(effective_preferred, tgt):
                 missing.append(int(i))
         if status != "locked" and not is_core_concept_entry(e) \
                 and hits < CORE_CONCEPT_MIN_OCCURRENCES:
