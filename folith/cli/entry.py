@@ -34,8 +34,7 @@ from folith.command_line import (
 IMPLEMENTED_COMMANDS = tuple(COMMANDS)
 
 #: Reserved command names whose prerequisite feature is not on main yet.
-#: Living Book Bible (#795/#848) is planned for 0.9.1.
-RESERVED_COMMANDS: tuple[str, ...] = ("bible",)
+RESERVED_COMMANDS: tuple[str, ...] = ()
 
 CLI_COMMAND_NAMES = IMPLEMENTED_COMMANDS + RESERVED_COMMANDS
 _ROOT_CLI_FLAGS = frozenset({"-h", "--help", "--version", "-V"})
@@ -236,6 +235,32 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只预览，不写入任务状态")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
+        elif name == "bible":
+            child.add_argument("action", metavar="ACTION",
+                               choices=("preview", "apply"),
+                               help="preview 只读预览；apply 需 --confirm 才写入")
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--preview", "--preview-file", "--preview-json",
+                               "--from-preview", dest="preview", default=None,
+                               help="apply：预览 JSON 文件/字面量（bible preview --json 输出或预览对象；省略则按当前状态重算）")
+            child.add_argument("--rule-input", "--rules", "--rule-file",
+                               "--rules-file", dest="rule_input", default=None,
+                               help="预览：新规则 JSON 文件（或 --rule-input 字面量）")
+            child.add_argument("--old-rules", dest="old_rules", default=None,
+                               help="预览：旧规则 JSON 文件/字面量")
+            child.add_argument("--new-rules", dest="new_rules", default=None,
+                               help="预览：新规则 JSON 文件/字面量")
+            child.add_argument("--occurrences", default=None,
+                               help="预览：出现记录 JSON 文件/数组")
+            child.add_argument("--findings", default=None,
+                               help="预览：问题/发现项 JSON 文件/数组")
+            child.add_argument("--segments", "--select", "--selected",
+                               dest="selected", default=None,
+                               help="apply：只应用所选段落下标或 UID（逗号分隔）")
+            child.add_argument("--actor", default="user",
+                               help="执行 actor（默认 user；模型 actor 被拒绝）")
+            child.add_argument("--confirm", action="store_true",
+                               help="apply：显式人工确认后才写入任务；未带只输出预览并返回非 0")
         elif name in PROJECT_QUERY_COMMAND_NAMES:
             from folith.cli import project_queries  # noqa: PLC0415
             project_queries.add_arguments(name, child)
@@ -459,6 +484,8 @@ _HINTS = {
         "CLI 不会悄悄改用其他目录，也不会自动新建任务目录。"),
     "command_not_available": (
         f"本版本只提供 {' / '.join(IMPLEMENTED_COMMANDS)}；请用 folith schema --json 查看命令。"),
+    "confirmation_required": (
+        "folith bible apply 需要显式 --confirm 才会写入任务；未带 --confirm 只输出只读预览。"),
     "connection_missing": (
         "先用 folith connections --json 查看已保存连接，或按帮助保存连接后重试。"),
 }
@@ -1415,6 +1442,9 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_propose(result))
     elif command == "candidates":
         _write_text(_render_candidates(result))
+    elif command == "bible":
+        from folith.application import cli_bible  # noqa: PLC0415
+        _write_text(cli_bible.render_bible(result))
     elif command in PROJECT_QUERY_COMMAND_NAMES:
         from folith.cli import project_queries  # noqa: PLC0415
         _write_text(project_queries.render(command, result))
@@ -1891,6 +1921,21 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "data_dir": data_dir_text,
                     **cli_propose.candidates_view(ns.job, data_dir),
                 }
+            elif command == "bible":
+                from folith.application import cli_bible  # noqa: PLC0415
+
+                payload = cli_bible.bible_command(ns, data_dir)
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "bible",
+                    "data_dir": data_dir_text,
+                    **payload,
+                }
+                if result.get("confirmation_required"):
+                    hint_line = cli_bible.stderr_hint(result)
+                    if hint_line:
+                        sys.stderr.write(hint_line + "\n")
+                        sys.stderr.flush()
             elif command in ("pause", "cancel"):
                 handler = (cli_background.pause_job_command
                            if command == "pause" else cli_background.cancel_job_command)
@@ -2012,6 +2057,8 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
             result_exit = 3
     if command == "propose" and not result.get("dry_run"):
         result_exit = 3
+    if command == "bible":
+        result_exit = int(result.get("exit_code") or 0)
     if emitter is not None:
         emitter.emit_result_snapshot(result, command=command, final=True,
                                      exit_code=result_exit)
