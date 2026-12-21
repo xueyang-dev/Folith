@@ -24,6 +24,11 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from folith import annotation_staging as _annotation_staging
 from folith import book_bible_batch_plan as _batch_plan
 from folith import book_bible_guard as _guard
+from folith.book_bible_fingerprint import (
+    approval_fingerprint as _approval_fingerprint,
+    occurrences_fingerprint as _occurrences_fingerprint,
+    rule_set_fingerprint as _rule_set_fingerprint,
+)
 from folith import book_bible_occurrences as _occurrences
 from folith import book_bible_ripple as _ripple
 from folith import book_bible_rules as _rules
@@ -135,56 +140,6 @@ def _coerce_rules(value: Any) -> Any:
         return _rules._coerce_rule_set(_normalize_rule_input(value))
     except (TypeError, ValueError):
         return _rules._coerce_rule_set(value)
-
-
-def _rule_set_fingerprint(rules: Any) -> str:
-    rule_set = _coerce_rules(rules)
-    payload = {
-        "rules": sorted([_canonical(item.to_dict()) for item in rule_set.rules],
-                        key=_stable),
-        "relations": sorted([_canonical(item.to_dict())
-                             for item in rule_set.relations], key=_stable),
-        "hard_constraints": sorted([_canonical(item.to_dict())
-                                    for item in rule_set.hard_constraints],
-                                   key=_stable),
-    }
-    return _digest(payload)
-
-
-def _occurrence_view(item: Any) -> Any:
-    if isinstance(item, Mapping):
-        return _canonical(dict(item))
-    if is_dataclass(item) and not isinstance(item, type):
-        view = {
-            name: getattr(item, name, None)
-            for name in sorted(item.__dataclass_fields__)
-        }
-        return _canonical(view)
-    fields = {}
-    for name in ("segment_uid", "start", "end", "surface", "candidate_ids",
-                 "entity_id", "usage", "status", "evidence", "speaker",
-                 "addressee", "chapter", "paragraph", "occurrence_index",
-                 "id", "occurrence_id"):
-        if hasattr(item, name):
-            fields[name] = getattr(item, name)
-    return _canonical(fields or item)
-
-
-def _occurrences_fingerprint(occurrences: Any) -> str:
-    if occurrences is None:
-        raw: list[Any] = []
-    elif isinstance(occurrences, (Mapping, str, bytes)):
-        raw = [occurrences]
-    else:
-        raw = list(occurrences)
-    views = sorted([_occurrence_view(item) for item in raw], key=_stable)
-    return _digest({"occurrences": views})
-
-
-def _approval_fingerprint(approval: Any) -> str:
-    if approval is None:
-        return ""
-    return _digest(approval)
 
 
 def _approval_binding(approval: Mapping[str, Any]) -> tuple[

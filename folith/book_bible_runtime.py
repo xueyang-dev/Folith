@@ -667,6 +667,125 @@ def _format_scope(scope: _rules.RuleScope) -> str:
     return "scoped"
 
 
+def _runtime_with_approved_rules(
+    state: Mapping[str, Any], runtime: BookBibleRuntime,
+) -> BookBibleRuntime:
+    """Merge human-approved address rules into the prompt-only runtime view.
+
+    ``derive_runtime`` stays a pure projection of confirmed glossary/entity/
+    concept authorities (the same projection ``bible_rule_set`` and previews
+    consume).  Approval writes confirmed address rules into
+    ``book_bible_approval.approved_rules``; they enter translation prompts via
+    this additive view only.  Pending/rejected proposals are filtered out by
+    ``book_bible.approved_rule_records`` before they ever reach here.
+    """
+    try:
+        from . import book_bible as _book_bible
+        records = _book_bible.approved_rule_records(state)
+    except Exception:  # noqa: BLE001 - malformed approval payload is ignored
+        records = []
+    if not records:
+        return runtime
+    entities = list(runtime.entities)
+    rules = list(runtime.rule_set.rules)
+    seen_ids = {str(getattr(rule, "id", "") or "") for rule in rules}
+
+    def _find_entity(record: Mapping[str, Any], source: str,
+                     aliases: Sequence[str]) -> Optional[int]:
+        keys = {_clean(value).casefold() for value in
+                (source, *aliases, record.get("addressee")) if _clean(value)}
+        for index, entity in enumerate(entities):
+            forms = {_clean(form).casefold() for form in entity.match_forms()}
+            if keys & forms:
+                return index
+        return None
+
+    for raw in records:
+        if not isinstance(raw, Mapping):
+            continue
+        kind = _clean(raw.get("kind")).casefold()
+        if kind in {"relation", "relation_fact", "relationfact", "fact",
+                    "hard_constraint", "hardconstraint", "constraint"} \
+                or raw.get("forbidden") or raw.get("subject"):
+            continue
+        source = _clean(raw.get("source") or raw.get("addressee")
+                        or raw.get("object"))
+        target = _clean(raw.get("rendering") or raw.get("target")
+                        or raw.get("preferred_target"))
+        if not source or not target:
+            continue
+        scope = _coerce_scope(raw.get("scope"), state)
+        if scope is None:
+            continue
+        aliases = _aliases(
+            raw.get("aliases") if raw.get("aliases") is not None
+            else raw.get("source_aliases"), source)
+        entity_index = _find_entity(raw, source, aliases)
+        if entity_index is None:
+            rule_id = _clean(raw.get("rule_id") or raw.get("id"), 120)
+            entity = _occurrences.Entity(
+                id="approval-" + (rule_id or hashlib.sha1(
+                    f"{source}|{target}".encode("utf-8")).hexdigest()[:12]),
+                entity_type=_clean(raw.get("entity_type")) or "term",
+                aliases=tuple([source, *aliases]),
+                source=source,
+            )
+            entities.append(entity)
+        else:
+            existing = entities[entity_index]
+            merged = list(existing.aliases)
+            seen_forms = {_clean(form).casefold()
+                          for form in existing.match_forms()}
+            for form in (source, *aliases, raw.get("addressee")):
+                text_form = _clean(form)
+                if text_form and text_form.casefold() not in seen_forms:
+                    seen_forms.add(text_form.casefold())
+                    merged.append(text_form)
+            if len(merged) != len(existing.aliases):
+                entity = _occurrences.Entity(
+                    id=existing.id,
+                    entity_type=existing.entity_type,
+                    aliases=tuple(merged),
+                    source=existing.source or source,
+                )
+                entities[entity_index] = entity
+            else:
+                entity = existing
+        rule_id = _clean(raw.get("rule_id") or raw.get("id"), 120)
+        if not rule_id:
+            rule_id = "approval-rule-" + hashlib.sha1(
+                f"{entity.id}|{source}|{target}|{scope.key()}".encode(
+                    "utf-8")).hexdigest()[:12]
+        if rule_id in seen_ids:
+            continue
+        seen_ids.add(rule_id)
+        usage = _entity_usage({"target": target,
+                               "entity_type": raw.get("entity_type")})
+        rules.append(_rules.AddressRule(
+            id=rule_id,
+            status="approved",
+            version=raw.get("version", 1),
+            addressee=entity.id,
+            speaker="*",
+            usage=usage,
+            scope=scope,
+            rendering=target,
+            exceptions=_exceptions(raw.get("exceptions"), state),
+            source_segment=raw.get("source_segment"),
+        ))
+    if len(rules) == len(runtime.rule_set.rules) \
+            and len(entities) == len(runtime.entities):
+        return runtime
+    return BookBibleRuntime(
+        entities=tuple(entities),
+        rule_set=_rules.RuleSet(
+            rules=tuple(rules),
+            relations=runtime.rule_set.relations,
+            hard_constraints=runtime.rule_set.hard_constraints),
+        rules=runtime.rules,
+    )
+
+
 def render_runtime_constraints(
     state: Any,
     segments: Sequence[str],
@@ -676,7 +795,7 @@ def render_runtime_constraints(
     """Render the confirmed per-occurrence constraints for one batch."""
     if not isinstance(state, Mapping) or not segments:
         return ""
-    runtime = derive_runtime(state)
+    runtime = _runtime_with_approved_rules(state, derive_runtime(state))
     if not runtime.entities or not runtime.rule_set.rules:
         return ""
     texts = [str(item or "") for item in segments]

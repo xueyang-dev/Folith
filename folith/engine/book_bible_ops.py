@@ -393,6 +393,7 @@ def preview_book_bible_ripple(
         finding_ids=finding_ids,
         approval=approval_payload,
         state=state,
+        current_rules=current_rules,
     )
 
 

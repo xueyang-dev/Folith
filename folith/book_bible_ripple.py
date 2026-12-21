@@ -24,6 +24,11 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from . import book_bible_guard as _guard
 from . import book_bible_rules as _rules
 from . import consistency
+from .book_bible_fingerprint import (
+    approval_fingerprint as _approval_fingerprint_value,
+    occurrences_fingerprint as evidence_fingerprint,
+    rule_set_fingerprint as rules_fingerprint,
+)
 
 __all__ = [
     "CATEGORIES",
@@ -115,6 +120,8 @@ class RippleItem:
     old_target_text: str = ""
     new_target_text: str = ""
     occurrence_index: Optional[int] = None
+    chapter: Any = None
+    paragraph: Any = None
 
     @property
     def span(self) -> tuple[int, int]:
@@ -173,6 +180,9 @@ class RippleItem:
             "addressee": self.addressee,
             "usage": self.usage,
             "segment_index": self.segment_index,
+            "occurrence_index": self.occurrence_index,
+            "chapter": self.chapter,
+            "paragraph": self.paragraph,
             "baseline": self.baseline,
             "finding_ids": list(self.finding_ids),
             "protection": list(self.protection),
@@ -280,6 +290,8 @@ class RipplePreview:
     approval_fingerprint: str = ""
     old_rules_fingerprint: str = ""
     new_rules_fingerprint: str = ""
+    current_rules_fingerprint: str = ""
+    occurrences: list[dict[str, Any]] = field(default_factory=list)
     baselines: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -340,6 +352,10 @@ class RipplePreview:
             return self.old_rules_fingerprint
         if key == "new_rules_fingerprint":
             return self.new_rules_fingerprint
+        if key == "current_rules_fingerprint":
+            return self.current_rules_fingerprint
+        if key == "occurrences":
+            return self.occurrences
         if key in {"baselines", "baseline"}:
             return self.baselines
         if key == "finding_ids":
@@ -357,7 +373,8 @@ class RipplePreview:
             *CATEGORIES, "diffs", "edits", "segments", "rows", "preview_id",
             "rules_fingerprint", "evidence_fingerprint",
             "approval_fingerprint", "old_rules_fingerprint",
-            "new_rules_fingerprint", "baselines", "finding_ids",
+            "new_rules_fingerprint", "current_rules_fingerprint",
+            "occurrences", "baselines", "finding_ids",
         )
 
     def items(self):
@@ -382,6 +399,9 @@ class RipplePreview:
             "approval_fingerprint": self.approval_fingerprint,
             "old_rules_fingerprint": self.old_rules_fingerprint,
             "new_rules_fingerprint": self.new_rules_fingerprint,
+            "current_rules_fingerprint": self.current_rules_fingerprint,
+            "occurrences": [dict(item) if isinstance(item, Mapping) else item
+                            for item in self.occurrences],
             "baselines": dict(self.baselines),
             "baseline": dict(self.baselines),
             "finding_ids": self.finding_ids,
@@ -931,6 +951,8 @@ class _Draft:
             addressee=item.addressee,
             usage=item.usage,
             segment_index=item.segment_index,
+            chapter=item.chapter,
+            paragraph=item.paragraph,
             baseline=dict(item.baseline) if isinstance(item.baseline, Mapping) else item.baseline,
             finding_ids=tuple(item.finding_ids),
             protection=self.protection or item.protection,
@@ -1062,71 +1084,6 @@ def _coerce_rule_set_compat(value: Any) -> Any:
         return _rules._coerce_rule_set(_normalize_rule_input(value))
     except (TypeError, ValueError):
         return _rules._coerce_rule_set(value)
-
-
-def rules_fingerprint(rules: Any, *, approval: Any = None) -> str:
-    """Stable fingerprint of a rule set (and optional approval payload)."""
-    rule_set = _coerce_rule_set_compat(rules)
-    payload: dict[str, Any] = {
-        "rules": sorted(
-            [_canonical(rule.to_dict()) for rule in rule_set.rules],
-            key=lambda item: json.dumps(item, ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":"))),
-        "relations": sorted(
-            [_canonical(item.to_dict()) for item in rule_set.relations],
-            key=lambda item: json.dumps(item, ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":"))),
-        "hard_constraints": sorted(
-            [_canonical(item.to_dict())
-             for item in rule_set.hard_constraints],
-            key=lambda item: json.dumps(item, ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":"))),
-    }
-    if approval is not None:
-        payload["approval"] = _canonical(approval)
-    return _digest_payload(payload)
-
-
-def evidence_fingerprint(occurrences: Any, *,
-                         segments: Any = None) -> str:
-    """Stable fingerprint of occurrence/evidence records."""
-    raw = list(occurrences or ()) if not isinstance(
-        occurrences, (Mapping, str, bytes)) else [occurrences]
-    entries = sorted(
-        [_canonical(item) for item in raw],
-        key=lambda item: json.dumps(item, ensure_ascii=False,
-                                    sort_keys=True, separators=(",", ":")))
-    payload: dict[str, Any] = {"occurrences": entries}
-    if segments is not None:
-        payload["segments"] = _canonical(segments)
-    return _digest_payload(payload)
-
-
-def _approval_fingerprint_value(approval: Any) -> str:
-    if approval is None:
-        return ""
-    if isinstance(approval, str):
-        return approval
-    if isinstance(approval, Mapping):
-        selected: dict[str, Any] = {}
-        if "schema_version" in approval:
-            selected["schema_version"] = approval.get("schema_version")
-        work_order = approval.get("work_order")
-        if isinstance(work_order, Mapping):
-            selected["work_order"] = {
-                key: work_order.get(key)
-                for key in ("order_id", "version", "status",
-                            "approved_version")
-                if key in work_order
-            }
-        rules = approval.get("approved_rules")
-        if isinstance(rules, (list, tuple)):
-            selected["approved_rules"] = [
-                row if isinstance(row, Mapping) else row for row in rules
-            ]
-        if selected:
-            return _digest_payload(selected)
-    return _digest_payload(approval)
 
 
 def preview_fingerprint(preview: Any) -> str:
@@ -1363,6 +1320,13 @@ def _build_preview_rows(
             "category": CATEGORY_APPLICABLE,
             "segment_uid": uid,
             "segment_index": first.segment_index,
+            "chapter": first.chapter,
+            "paragraph": (first.paragraph if first.paragraph is not None
+                          else first.segment_index),
+            "speaker": first.speaker,
+            "addressee": first.addressee,
+            "usage": first.usage,
+            "occurrence_index": first.occurrence_index,
             "baseline": dict(baseline) if isinstance(baseline, Mapping) else None,
             "before": before,
             "after": after,
@@ -1448,6 +1412,9 @@ def project_preview_rows(
                 addressee=item.get("addressee"),
                 usage=item.get("usage"),
                 segment_index=item.get("segment_index"),
+                chapter=item.get("chapter"),
+                paragraph=item.get("paragraph"),
+                occurrence_index=item.get("occurrence_index"),
                 baseline=item.get("baseline"),
                 finding_ids=tuple(item.get("finding_ids") or ()),
                 protection=tuple(item.get("protection") or ()),
@@ -1455,8 +1422,7 @@ def project_preview_rows(
                 if isinstance(item.get("target_span"), (list, tuple))
                 and len(item.get("target_span")) >= 2 else None,
                 old_target_text=str(item.get("old_target_text") or ""),
-                new_target_text=str(item.get("new_target_text") or ""),
-                occurrence_index=item.get("occurrence_index"))
+                new_target_text=str(item.get("new_target_text") or ""))
                 for item in (preview.get(name) or ())
                 if isinstance(item, Mapping) or isinstance(item, RippleItem)
             ]
@@ -1635,6 +1601,7 @@ def preview_ripple(
     finding_ids: Any = None,
     approval: Any = None,
     preview_id: Optional[str] = None,
+    current_rules: Any = None,
 ) -> RipplePreview:
     """Preview the read-only ripple of changing address rules.
 
@@ -1660,6 +1627,9 @@ def preview_ripple(
     new_rules_fp = rules_fingerprint(new_rule_set)
     evidence_fp = evidence_fingerprint(raw_occurrences)
     approval_fp = _approval_fingerprint_value(approval)
+    current_rules_fp = (rules_fingerprint(current_rules)
+                        if current_rules is not None else new_rules_fp)
+    occurrences_payload = [_canonical(item) for item in raw_occurrences]
     uid_aliases = {segment.uid: segment.uid for segment in segment_list}
     baselines_map = _baseline_map(
         segment_list, baseline, baselines, state, uid_aliases)
@@ -1756,6 +1726,8 @@ def preview_ripple(
             addressee=_clean(addressee) or None,
             usage=_clean(usage) or None,
             segment_index=item_segment_index,
+            chapter=position.chapter,
+            paragraph=position.paragraph,
             baseline=(dict(baselines_map[occurrence_uid])
                       if occurrence_uid in baselines_map else None),
             finding_ids=tuple(finding_map.get(occurrence_uid, ())),
@@ -1999,6 +1971,8 @@ def preview_ripple(
         approval_fingerprint=approval_fp,
         old_rules_fingerprint=old_rules_fp,
         new_rules_fingerprint=new_rules_fp,
+        current_rules_fingerprint=current_rules_fp,
+        occurrences=occurrences_payload,
         baselines={uid: dict(value) for uid, value in baselines_map.items()},
     )
     rows = _build_preview_rows(
