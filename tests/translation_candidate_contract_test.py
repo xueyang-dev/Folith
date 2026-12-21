@@ -486,3 +486,76 @@ def test_excluded_records_follow_reason_and_source_edits() -> None:  # noqa: F81
     assert second[0]["reason"] == "second reason"
     assert second[0]["source"] == "changed"
     assert second[0]["node_id"] == "n0002"
+
+
+def test_book_bible_ripple_origin_has_a_user_facing_label():
+    assert candidates.ORIGIN_BOOK_BIBLE_RIPPLE == "book_bible_ripple"
+    label = candidates.ORIGIN_LABELS[candidates.ORIGIN_BOOK_BIBLE_RIPPLE]
+    assert label and "涟漪" in label
+    view = candidates.public_view({
+        "candidate_id": "cand-origin",
+        "origin": candidates.ORIGIN_BOOK_BIBLE_RIPPLE,
+        "baseline": {"source": "source", "target": "旧译"},
+        "candidate_target": "新译",
+    })
+    assert view["origin"] == "book_bible_ripple"
+    assert view["origin_label"] == label
+
+
+def test_apply_candidate_in_state_default_keeps_downstream_behavior(job_env):
+    from folith.engine import candidates as engine_candidates
+
+    job_id = "cand-apply-kernel"
+    _protected_job(job_id)
+    core.retranslate_segments(
+        job_id, [2], "DeepSeek", "k", "model", "简体中文", glossary=[])
+    state = core.load_job_state(job_id)
+    candidate_id = candidates.pending_records(state)[0]["candidate_id"]
+    truth_before = int((state.get("translation_truth") or {}).get("version") or 0)
+
+    result, dirty = engine_candidates.apply_candidate_in_state(
+        state, job_id, candidate_id, actor="user", allow_protected=False)
+
+    assert dirty is True
+    assert result["committed"] is True and result["changed_text"] is True
+    assert state["pairs"][2]["target"] == candidates.by_id(
+        state, candidate_id)["candidate_target"]
+    assert int((state["translation_truth"] or {}).get("version") or 0) \
+        == truth_before + 1
+    record = candidates.by_id(state, candidate_id)
+    assert record["status"] == candidates.STATUS_ADOPTED
+    assert record["adopted_revision"] == truth_before + 1
+    assert any(item.get("action") == "candidate_adopted"
+               for item in state.get("human_actions") or [])
+
+def test_apply_candidate_in_state_deferred_skips_downstream_and_uses_unified_revision(
+        job_env, monkeypatch):
+    from folith.engine import candidates as engine_candidates
+
+    job_id = "cand-apply-deferred"
+    _protected_job(job_id)
+    core.retranslate_segments(
+        job_id, [2], "DeepSeek", "k", "model", "简体中文", glossary=[])
+    state = core.load_job_state(job_id)
+    candidate_id = candidates.pending_records(state)[0]["candidate_id"]
+    truth_before = int((state.get("translation_truth") or {}).get("version") or 0)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("deferred adoption must not propagate downstream")
+
+    monkeypatch.setattr(core, "_mark_translation_truth_changed", forbidden)
+    monkeypatch.setattr(core, "_recheck_delivery_invariants_for_segments", forbidden)
+    result, dirty = engine_candidates.apply_candidate_in_state(
+        state, job_id, candidate_id, actor="user", allow_protected=False,
+        defer_downstream=True)
+
+    assert dirty is True
+    assert result["committed"] is True and result["changed_text"] is True
+    assert int((state.get("translation_truth") or {}).get("version") or 0) \
+        == truth_before
+    record = candidates.by_id(state, candidate_id)
+    assert record["status"] == candidates.STATUS_ADOPTED
+    assert record["adopted_revision"] == truth_before + 1
+    assert state["pairs"][2]["target"] == record["candidate_target"]
+    assert any(item.get("action") == "candidate_adopted"
+               for item in state.get("human_actions") or [])
