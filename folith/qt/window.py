@@ -4482,6 +4482,11 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             event.accept()
 
     def _release_instance(self) -> None:
+        self._state_load_in_flight = False
+        self._delta_projection_in_flight = False
+        workbench = getattr(self, "workbench", None)
+        if workbench is not None and isValid(workbench):
+            workbench._proj_ui.cancel()
         self._cancel_workbench_warmup()
         self._cancel_open_job()
         self.timer.stop()

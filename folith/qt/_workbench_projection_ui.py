@@ -12,6 +12,7 @@ import time
 from collections import deque
 
 from PySide6.QtCore import QTimer
+from shiboken6 import isValid
 
 
 class ProjectionDeferred:
@@ -24,18 +25,30 @@ class ProjectionDeferred:
         self._timer.setSingleShot(True)
         self._timer.setInterval(0)
         self._timer.timeout.connect(self._tick)
+        view.destroyed.connect(self._on_view_destroyed)
         self._tasks: deque = deque()
         self._generation = 0
         self._on_idle = None
 
     @property
     def active(self) -> bool:
-        return bool(self._tasks) or self._timer.isActive()
+        timer_alive = self._timer is not None and isValid(self._timer)
+        return bool(self._tasks) or (timer_alive and self._timer.isActive())
 
     def cancel(self) -> None:
         self._generation += 1
-        self._timer.stop()
+        if self._timer is not None and isValid(self._timer):
+            self._timer.stop()
         self._tasks.clear()
+        callback, self._on_idle = self._on_idle, None
+        if callback is not None:
+            callback()
+
+    def _on_view_destroyed(self, *_args) -> None:
+        """Release any deferred callback when the view disappears first."""
+        self._generation += 1
+        self._tasks.clear()
+        self._timer = None
         callback, self._on_idle = self._on_idle, None
         if callback is not None:
             callback()
@@ -50,7 +63,7 @@ class ProjectionDeferred:
         self.cancel()
         self._tasks = deque(task for task in tasks if callable(task))
         self._on_idle = on_idle
-        if self._tasks:
+        if self._tasks and self._timer is not None:
             self._generation += 1
             self._timer.start(0)
         elif on_idle is not None:

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import time
 
+from shiboken6 import isValid
+
 
 def _window_module():
     from . import window
@@ -755,19 +757,39 @@ class _WorkbenchPollMixin:
 
             def projection_ui_idle() -> None:
                 self._state_load_in_flight = False
+                if self._closing_accepted:
+                    return
+                workbench = getattr(self, "workbench", None)
+                if workbench is None or not isValid(workbench):
+                    return
                 self._kick_save_projection()
                 self._flush_pending_poll()
-                self._repoll_if_changed(job_id, signature)
+                if job_id == self._current_job_id:
+                    self._repoll_if_changed(job_id, signature)
 
-            self.workbench.apply_projection(
-                job_id, state, runtime_view, snapshots, models=models,
-                refresh_delivery=refresh_delivery)
-            # ``apply_projection`` paints the panels in deferred idle slices.
-            # Keep the read observable as in flight until those slices land,
-            # otherwise a settled workbench can still show the previous
-            # delivery preview on event loops that dispatch the queued timer
-            # on the next turn (Linux/offscreen CI flake).
-            self.workbench._proj_ui.set_on_idle(projection_ui_idle)
+            try:
+                self.workbench.apply_projection(
+                    job_id, state, runtime_view, snapshots, models=models,
+                    refresh_delivery=refresh_delivery)
+                # ``apply_projection`` paints the panels in deferred idle slices.
+                # Keep the read observable as in flight until those slices land,
+                # otherwise a settled workbench can still show the previous
+                # delivery preview on event loops that dispatch the queued timer
+                # on the next turn (Linux/offscreen CI flake).
+                self.workbench._proj_ui.set_on_idle(projection_ui_idle)
+            except Exception as exc:  # noqa: BLE001 - a bad render must not wedge polling
+                self._state_load_in_flight = False
+                try:
+                    self._log(f"projection apply failed: {type(exc).__name__}: {exc}")
+                except Exception:  # noqa: BLE001 - diagnostics must not raise again
+                    pass
+                workbench = getattr(self, "workbench", None)
+                if workbench is not None and isValid(workbench):
+                    workbench._proj_ui.cancel()
+                    if not self._closing_accepted:
+                        self._kick_save_projection()
+                        self._flush_pending_poll()
+                return
             self._sync_menu_state()
             self._delta_projection_at = time.monotonic()
 
