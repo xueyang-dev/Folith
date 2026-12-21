@@ -384,3 +384,112 @@ def test_approval_state_reexports_gate_and_runtime_projection(outputs):
     assert blocked["book_bible_approval"] == state["book_bible_approval"]
     assert "status" not in dict(blocked)  # virtual only; no new persisted field
     assert json.dumps(dict(blocked)) == json.dumps(state)
+
+
+def test_blocked_pipeline_state_saves_and_serializes_without_virtual_keys(outputs):
+    """Virtual status/phase/gate keys stay out of state.json and JSON dumps."""
+    job_id = "blocked-save"
+    state = _state("blocked.txt", payload=_payload())
+    state.update(paras=["Hello."], p1_done=True)
+    _save(job_id, state)
+    result = core.run_job_pipeline(
+        job_id, "blocked.txt", None, provider="mock", api_key="x", model="m",
+        target_lang="Chinese", auto_term=True, enable_report=False,
+        translation_theory="")
+    assert isinstance(result, gate.BlockedPipelineState)
+    virtual = set(result._virtual())
+    assert all(key in result for key in virtual)
+    assert not (virtual & set(dict(result)))
+
+    serialized = json.loads(json.dumps(result))
+    assert not (virtual & set(serialized))
+    assert set(serialized) == set(dict(result))
+
+    # Passing the blocked return value straight to save_job_state must write
+    # only the real state keys, with no virtual status/phase/gate fields.
+    core.save_job_state(job_id, result)
+    raw = json.loads((core.job_dir(job_id) / "state.json").read_text(
+        encoding="utf-8"))
+    assert not (virtual & set(raw))
+    assert raw["book_bible_approval"]["work_order"]["status"] == "pending_approval"
+    assert result["status"] == gate.PENDING_CHIEF_APPROVAL
+    assert "status" not in dict(result)
+
+
+def _corrupt_state(filename="corrupt-recover.docx"):
+    corrupt = {"schema_version": 1, "seq": 0,
+               "work_order": {"order_id": "", "version": "x",
+                              "status": "weird"},
+               "proposals": [], "approved_rules": []}
+    state = _state(filename, payload=corrupt, normalize=False)
+    from folith import state_migration as _migration
+    return _migration.migrate_state(state)
+
+
+def test_corrupt_work_order_gate_releases_after_reproposal(outputs):
+    state = _corrupt_state("repropose.docx")
+    blocked = gate.evaluate_start_gate(state)
+    assert blocked.allowed is False and blocked["corrupt"] is True
+    assert any("work_order dropped" in str(message)
+               for message in state.get("warnings") or [])
+
+    new_payload = _payload(status="pending_approval")
+    new_payload["work_order"]["order_id"] = "bo-gate-v3"
+    new_payload["work_order"]["version"] = 3
+    for row in new_payload["proposals"]:
+        row["order_version"] = 3
+    written = approval_state.set_book_bible_approval(state, new_payload)
+    assert written.ok
+    assert not any("work_order dropped" in str(message)
+                   for message in state.get("warnings") or [])
+    pending = gate.evaluate_start_gate(state)
+    assert pending.allowed is False and pending["corrupt"] is False
+    assert pending.reason == gate.PENDING_REASON
+    approved = approval_state.approve_book_bible_approval(
+        state, expected_version=3)
+    assert approved.changed and approved.start_allowed
+    allowed = gate.evaluate_start_gate(state)
+    assert allowed.allowed is True and allowed.reason == "approved"
+
+    # Re-proposing a valid approved work order also releases the old marker.
+    direct = _corrupt_state("repropose-approved.docx")
+    approved_payload = _payload(
+        status="approved", approved_version=2, started_version=2,
+        proposals=[_proposal("bp-1", status="approved"),
+                   _proposal("bp-2", status="approved")])
+    written2 = approval_state.set_book_bible_approval(direct, approved_payload)
+    assert written2.ok
+    assert gate.evaluate_start_gate(direct).allowed is True
+
+
+def test_corrupt_work_order_gate_releases_after_explicit_reject(outputs):
+    for filename, normalize in (("reject-migrated.docx", True),
+                                ("reject-raw.docx", False)):
+        if normalize:
+            state = _corrupt_state(filename)
+        else:
+            corrupt = {"schema_version": 1, "seq": 0,
+                       "work_order": {"order_id": "", "version": "x",
+                                      "status": "weird"},
+                       "proposals": [], "approved_rules": []}
+            state = _state(filename, payload=corrupt, normalize=False)
+        blocked = gate.evaluate_start_gate(state)
+        assert blocked.allowed is False and blocked["corrupt"] is True
+
+        rejected = approval_state.reject_book_bible_approval(state)
+        assert rejected.changed and rejected.start_allowed
+        assert rejected.reason == "rejected"
+        assert not any("work_order dropped" in str(message)
+                       for message in state.get("warnings") or [])
+        allowed = gate.evaluate_start_gate(state)
+        assert allowed.allowed is True
+        assert allowed.reason == "no_work_order"
+        assert allowed["corrupt"] is False
+        assert state["book_bible_approval"] is None or isinstance(
+            state["book_bible_approval"], dict)
+        if isinstance(state["book_bible_approval"], dict):
+            assert state["book_bible_approval"].get("work_order") is None
+        # Repeating the reject is a no-op and leaves the gate open.
+        again = approval_state.reject_book_bible_approval(state)
+        assert not again.changed
+        assert gate.evaluate_start_gate(state).allowed is True
