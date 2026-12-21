@@ -215,6 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只保留给定严重度（blocking / actionable / informational，可重复或逗号分隔）")
             child.add_argument("--jsonl", action="store_true",
                                help="每条发现项输出一行 JSON（stdout）")
+        elif name == "consistency":
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--output", default=None,
+                               help="导出报告到指定路径（.json 默认 JSON，其余默认 Markdown）；只写该路径")
+            child.add_argument("--format", dest="output_format", default=None,
+                               help="导出格式：md / markdown / json（省略按 --output 后缀）")
         elif name in ("names", "validate"):
             child.add_argument("job", metavar="JOB", help="任务 ID")
         elif name == "propose":
@@ -223,7 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
             mode.add_argument("--changes", default=None,
                               help="变更集 JSONL 文件路径（每行一个变更对象）")
             mode.add_argument("--repair-id", dest="repair_id", default=None,
-                              help="一致性回修建议 ID（先用 findings 查看）")
+                              help="一致性回修建议 ID（先用 findings 或 consistency 查看）")
             child.add_argument("--segments", default=None,
                                help="只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）")
             child.add_argument("--dry-run", action="store_true",
@@ -1049,6 +1055,17 @@ def _render_names(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_consistency(result: Dict[str, Any]) -> str:
+    from folith import consistency_report  # noqa: PLC0415
+
+    report = result.get("report") or {}
+    text = consistency_report.render_markdown(report)
+    exported = str(result.get("exported_path") or "")
+    if exported:
+        text = text.rstrip("\n") + f"\n\n已导出：{exported}\n"
+    return text
+
+
 def _render_validate(result: Dict[str, Any]) -> str:
     lines = [
         f"任务：{result['job_id']}",
@@ -1388,6 +1405,8 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_segments(result))
     elif command == "findings":
         _write_text(_render_findings(result))
+    elif command == "consistency":
+        _write_text(_render_consistency(result))
     elif command == "names":
         _write_text(_render_names(result))
     elif command == "validate":
@@ -1826,6 +1845,16 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     **cli_review.findings_view(
                         ns.job, data_dir,
                         severities=getattr(ns, "severity", None)),
+                }
+            elif command == "consistency":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "consistency",
+                    "data_dir": data_dir_text,
+                    **cli_review.consistency_view(
+                        ns.job, data_dir,
+                        output=getattr(ns, "output", None),
+                        output_format=getattr(ns, "output_format", None)),
                 }
             elif command == "names":
                 result = {

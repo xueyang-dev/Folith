@@ -321,14 +321,24 @@ def _load_suggestions(job_id: str) -> list[dict]:
     return adapter.consistency_repair_suggestions(job_id)
 
 
-def open_consistency_repair_dialog(window) -> None:
+def open_consistency_repair_dialog(window, *, repair_id: str | None = None,
+                                   job_id: str | None = None,
+                                   on_applied=None) -> None:
     """Open the review-page consistency repair dialog for the active task."""
-    job_id = window._current_job_id
-    if not job_id:
+    active_job = str(job_id or getattr(window, "_current_job_id", "") or "")
+    if not active_job:
         return
 
+    def load(requested_job_id: str) -> list[dict]:
+        suggestions = _load_suggestions(requested_job_id)
+        wanted = str(repair_id or "")
+        if wanted:
+            suggestions = [item for item in suggestions
+                           if str(item.get("repair_id") or "") == wanted]
+        return suggestions
+
     def opened(result) -> None:
-        if job_id != window._current_job_id:
+        if active_job != getattr(window, "_current_job_id", active_job):
             return
         dialog = ConsistencyRepairDialog(list(result or []), parent=window)
         dialog_ref = weakref.ref(dialog)
@@ -368,7 +378,10 @@ def open_consistency_repair_dialog(window) -> None:
                 target.set_busy(False)
                 target.set_status(status)
                 if ok:
-                    window.refresh_workbench(force=True)
+                    if on_applied is not None:
+                        on_applied()
+                    if hasattr(window, "refresh_workbench"):
+                        window.refresh_workbench(force=True)
 
             def apply_next(remaining: list[dict]) -> None:
                 active_now = live()
@@ -400,7 +413,7 @@ def open_consistency_repair_dialog(window) -> None:
                     apply_next(rest)
 
                 window.runner.submit(
-                    adapter.apply_consistency_repair, job_id,
+                    adapter.apply_consistency_repair, active_job,
                     entry["preview"], entry["selected"],
                     on_done=on_ok, on_error=on_fail,
                     label=i18n.tr("一致性回修"),
@@ -415,8 +428,8 @@ def open_consistency_repair_dialog(window) -> None:
     window._run_with_busy(
         i18n.tr("一致性回修"),
         i18n.tr("正在读取一致性回修建议…"),
-        _load_suggestions,
-        job_id,
+        load,
+        active_job,
         on_done=opened,
-        for_job=job_id,
+        for_job=active_job,
     )

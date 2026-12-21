@@ -1092,6 +1092,122 @@ FINDINGS_RESULT_SCHEMA = {
     },
 }
 
+CONSISTENCY_REPORT_LOCATION_SCHEMA = {
+    "type": "object",
+    "required": [
+        "segment_index", "segment_number", "segment_id", "section_id",
+        "section_topic", "source", "target", "before", "after", "action",
+        "reason", "reason_code", "variants", "finding_ids",
+    ],
+    "properties": {
+        "segment_index": _INT,
+        "segment_number": _INT,
+        "segment_id": _STR,
+        "section_id": _STR,
+        "section_topic": _STR,
+        "source": _STR,
+        "target": _STR,
+        "before": _STR,
+        "after": _STR,
+        "action": _STR,
+        "reason": _STR,
+        "reason_code": _STR,
+        "variants": {"type": "array", "items": _STR},
+        "finding_ids": {"type": "array", "items": _STR},
+    },
+}
+
+CONSISTENCY_REPORT_CONFLICT_SCHEMA = {
+    "type": "object",
+    "required": [
+        "conflict_id", "kind", "category", "severity", "source",
+        "preferred_target", "observed_targets", "usage", "occurrence_count",
+        "repair_available", "repair_id", "changes_count", "protected_count",
+        "manual_count", "reason", "basis", "finding_ids", "locations",
+    ],
+    "properties": {
+        "conflict_id": _STR,
+        "kind": _STR,
+        "category": _STR,
+        "severity": _STR,
+        "source": _STR,
+        "preferred_target": _STR,
+        "observed_targets": {"type": "array", "items": _STR},
+        "usage": _STR,
+        "occurrence_count": _INT,
+        "repair_available": _BOOL,
+        "repair_id": _STR,
+        "changes_count": _INT,
+        "protected_count": _INT,
+        "manual_count": _INT,
+        "reason": _STR,
+        "basis": _STR,
+        "finding_ids": {"type": "array", "items": _STR},
+        "locations": {
+            "type": "array", "items": CONSISTENCY_REPORT_LOCATION_SCHEMA},
+    },
+}
+
+CONSISTENCY_REPORT_SUMMARY_SCHEMA = {
+    "type": "object",
+    "required": [
+        "total_conflicts", "total_occurrences", "total_segments",
+        "repairable_conflicts", "unrepairable_conflicts", "segment_count",
+        "by_severity", "by_category", "by_kind",
+    ],
+    "properties": {
+        "total_conflicts": _INT,
+        "total_occurrences": _INT,
+        "total_segments": _INT,
+        "repairable_conflicts": _INT,
+        "unrepairable_conflicts": _INT,
+        "segment_count": _INT,
+        "by_severity": {
+            "type": "object",
+            "required": ["blocking", "actionable", "informational"],
+            "properties": {
+                "blocking": _INT, "actionable": _INT, "informational": _INT,
+            },
+        },
+        "by_category": {
+            "type": "object",
+            "required": ["terminology", "entity"],
+            "properties": {"terminology": _INT, "entity": _INT},
+        },
+        "by_kind": {"type": "object"},
+    },
+}
+
+CONSISTENCY_REPORT_DOCUMENT_SCHEMA = {
+    "type": "object",
+    "required": ["version", "document_type", "job_id", "summary", "conflicts"],
+    "properties": {
+        "version": _INT,
+        "document_type": {"const": "consistency_report", "type": "string"},
+        "job_id": _STR,
+        "summary": CONSISTENCY_REPORT_SUMMARY_SCHEMA,
+        "conflicts": {
+            "type": "array", "items": CONSISTENCY_REPORT_CONFLICT_SCHEMA},
+    },
+}
+
+CONSISTENCY_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["schema_version", "command", "data_dir", "job_id", "count",
+                 "summary", "report", "exported_path", "export_format"],
+    "properties": {
+        "schema_version": _INT,
+        "command": {"const": "consistency", "type": "string"},
+        "data_dir": _STR,
+        "job_id": _STR,
+        "count": _INT,
+        "summary": CONSISTENCY_REPORT_SUMMARY_SCHEMA,
+        "report": CONSISTENCY_REPORT_DOCUMENT_SCHEMA,
+        "exported_path": _STR,
+        "export_format": _STR,
+    },
+}
+
 NAME_ROW_SCHEMA = {
     "type": "object",
     "required": ["id", "source_form", "preferred_target", "observed_target",
@@ -1661,6 +1777,18 @@ COMMANDS.update({
         ],
         "result_schema": FINDINGS_RESULT_SCHEMA,
     },
+    "consistency": {
+        "summary": "只读生成全书一致性报告（术语/实体名冲突按严重度与出现次数排序，附段落定位与依据）；可回修冲突带 repair_id（用 propose --repair-id 预览并确认统一），可显式导出 Markdown/JSON",
+        "arguments": [
+            {"name": "JOB", "type": "string", "required": True, "description": "任务 ID"},
+            {"name": "--output", "type": "string", "required": False,
+             "description": "导出到指定路径（.json 默认 JSON，其余默认 Markdown）；只写该路径"},
+            {"name": "--format", "type": "string", "required": False,
+             "description": "导出格式：md / markdown / json（省略按 --output 后缀）"},
+            *_COMMON_ARGS,
+        ],
+        "result_schema": CONSISTENCY_RESULT_SCHEMA,
+    },
     "names": {
         "summary": "只读读取全书人名/实体检查结果、冲突与原文段落证据",
         "arguments": [
@@ -1687,7 +1815,7 @@ COMMANDS.update({
             {"name": "--changes", "type": "string", "required": False,
              "description": "变更集 JSONL 文件：每行一个带 segment_id/base_hash/target/rationale/author 的对象"},
             {"name": "--repair-id", "type": "string", "required": False,
-             "description": "一致性回修建议 ID（先用 findings JOB --json 查看 repair_suggestions）"},
+             "description": "一致性回修建议 ID（先用 findings 或 consistency 查看 repair_suggestions / repair_id）"},
             {"name": "--segments", "type": "string", "required": False,
              "description": "只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）"},
             {"name": "--dry-run", "type": "boolean", "required": False,

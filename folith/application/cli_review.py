@@ -297,6 +297,51 @@ def findings_view(job_id: str, data_dir: Path, *,
     }
 
 
+def consistency_view(job_id: str, data_dir: Path, *,
+                     output: Optional[str] = None,
+                     output_format: Optional[str] = None) -> Dict[str, Any]:
+    """Read-only whole-book consistency report; optional explicit file export."""
+    resolved = pin_data_dir(data_dir)
+    job_id, state = _state_or_raise(job_id, resolved)
+    from folith.application import operations as _operations  # noqa: PLC0415
+
+    report = _operations.consistency_report(
+        job_id, state, source=_operations.SOURCE_CLI)
+    exported_path = ""
+    used_format = ""
+    if output is not None and str(output).strip():
+        from folith import consistency_report as _report  # noqa: PLC0415
+
+        target = Path(str(output)).expanduser()
+        wanted = str(output_format or "").strip().lower()
+        if not wanted:
+            wanted = "json" if target.suffix.lower() == ".json" else "md"
+        if wanted not in {"md", "markdown", "json"}:
+            raise _fail(
+                "invalid_arguments",
+                f"不支持的导出格式：{output_format!r}（可用 markdown / json）。",
+                hint="使用 --format md 或 --format json，或按 --output 后缀选择。",
+                next_command=findings_command(job_id, resolved))
+        try:
+            exported_path = _report.export_report(report, target, format=wanted)
+        except OSError as exc:
+            raise _fail(
+                "invalid_arguments",
+                f"无法写入报告：{exc}",
+                hint="请选择可写目录下的 --output 路径；不会改写数据目录或任务状态。",
+                next_command=findings_command(job_id, resolved)) from exc
+        used_format = "json" if wanted == "json" else "md"
+        exported_path = str(Path(exported_path).resolve())
+    return {
+        "job_id": job_id,
+        "count": int((report.get("summary") or {}).get("total_conflicts") or 0),
+        "summary": report.get("summary") or {},
+        "report": report,
+        "exported_path": exported_path,
+        "export_format": used_format,
+    }
+
+
 def names_view(job_id: str, data_dir: Path) -> Dict[str, Any]:
     """Book-wide entity/name check results with source evidence."""
     resolved = pin_data_dir(data_dir)
