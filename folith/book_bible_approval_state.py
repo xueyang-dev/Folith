@@ -34,6 +34,7 @@ __all__ = [
     "ApprovalWriteResult",
     "approval_feature_enabled",
     "approve_book_bible_approval",
+    "check_book_bible_approval_on_save",
     "feature_enabled",
     "is_high_version",
     "normalize_book_bible_approval",
@@ -41,6 +42,7 @@ __all__ = [
     "read_book_bible_approval",
     "reject_book_bible_approval",
     "set_book_bible_approval",
+    "submit_book_bible_approval",
     "validate_book_bible_approval",
     "write_book_bible_approval",
 ]
@@ -554,6 +556,27 @@ def normalize_state_book_bible_approval(
     return normalized
 
 
+def check_book_bible_approval_on_save(state: MutableMapping[str, Any]) -> None:
+    """O(1) save-path check: never copy, traverse or normalize proposals.
+
+    The save path is a #1009 hot path.  A None value is skipped immediately;
+    a non-Mapping value leaves the stored value untouched and adds one
+    warning.  Supported payloads were already normalized on load or by the
+    approval write interfaces (submit/approve/reject).
+    """
+    if not isinstance(state, MutableMapping):
+        return
+    raw = state.get(APPROVAL_KEY)
+    if raw is None:
+        return
+    if isinstance(raw, Mapping):
+        return
+    _append_state_warnings(
+        state,
+        [f"{_WARNING_PREFIX}: value is not an object; "
+         "left unchanged on save"])
+
+
 def validate_book_bible_approval(raw: Any) -> list[str]:
     warnings: list[str] = []
     normalize_book_bible_approval(raw, warnings=warnings)
@@ -827,6 +850,7 @@ def set_book_bible_approval(
 
 
 write_book_bible_approval = set_book_bible_approval
+submit_book_bible_approval = set_book_bible_approval
 
 
 def _update_work_order_row(
@@ -908,7 +932,9 @@ def approve_book_bible_approval(
     if is_high_version(raw):
         view = read_book_bible_approval(state)
         return ApprovalMutation(False, False, "read_only_high_version", view)
-    view = read_book_bible_approval(state)
+    local: list[str] = []
+    view = read_book_bible_approval(state, warnings=local)
+    _append_state_warnings(state, local)
     if view.work_order is None:
         return ApprovalMutation(False, False, "no_work_order", view)
     result = _approval.approve_work_order(
@@ -920,7 +946,10 @@ def approve_book_bible_approval(
     payload = _apply_decision_to_payload(
         view.payload, result.work_order, actor=actor, note=note, at=stamp,
         work_status=_approval.STATUS_APPROVED)
-    state[APPROVAL_KEY] = payload
+    local_after: list[str] = []
+    normalized = normalize_book_bible_approval(payload, warnings=local_after)
+    _append_state_warnings(state, local_after)
+    state[APPROVAL_KEY] = normalized
     return ApprovalMutation(True, result.start_allowed, result.reason,
                             read_book_bible_approval(state))
 
@@ -940,7 +969,9 @@ def reject_book_bible_approval(
     if is_high_version(raw):
         view = read_book_bible_approval(state)
         return ApprovalMutation(False, False, "read_only_high_version", view)
-    view = read_book_bible_approval(state)
+    local: list[str] = []
+    view = read_book_bible_approval(state, warnings=local)
+    _append_state_warnings(state, local)
     if view.work_order is None:
         return ApprovalMutation(False, False, "no_work_order", view)
     result = _approval.reject_work_order(
@@ -952,6 +983,9 @@ def reject_book_bible_approval(
     payload = _apply_decision_to_payload(
         view.payload, result.work_order, actor=actor, note=note, at=stamp,
         work_status=_approval.STATUS_REJECTED)
-    state[APPROVAL_KEY] = payload
+    local_after: list[str] = []
+    normalized = normalize_book_bible_approval(payload, warnings=local_after)
+    _append_state_warnings(state, local_after)
+    state[APPROVAL_KEY] = normalized
     return ApprovalMutation(True, False, result.reason,
                             read_book_bible_approval(state))

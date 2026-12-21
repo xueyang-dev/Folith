@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 
 import pytest
 
@@ -330,7 +331,8 @@ def test_save_roundtrip_preserves_approval_payload(outputs):
     payload = _payload()
     state = core.new_job_state("roundtrip.docx")
     state["book_bible_approval"] = copy.deepcopy(payload)
-    # Direct write into state without normalizing first; save/load canonicalize.
+    # A canonical payload survives save/load without loss (load may normalize
+    # legacy state once; save itself stays on the O(1) check path).
     core.save_job_state("roundtrip-1", state)
     loaded = core.load_job_state("roundtrip-1")
     assert loaded["book_bible_approval"] == payload
@@ -348,7 +350,7 @@ def test_save_roundtrip_preserves_approval_payload(outputs):
     assert view.can_approve is True and view.can_reject is True
 
 
-def test_save_job_state_normalizes_bad_rows_and_quote_limit(outputs):
+def test_save_job_state_only_type_checks_and_load_normalizes(outputs):
     state = core.new_job_state("normalize-on-save.docx")
     state["book_bible_approval"] = {
         "schema_version": 1,
@@ -363,6 +365,11 @@ def test_save_job_state_normalizes_bad_rows_and_quote_limit(outputs):
         "approved_rules": [],
     }
     core.save_job_state("normalize-on-save", state)
+    # Save must not traverse or rewrite the approval payload.
+    assert state["book_bible_approval"]["proposals"][0] == "bad-row"
+    assert len(state["book_bible_approval"]["proposals"][1]
+               ["evidence"][0]["quote"]) == 700
+    # Loading migrates/normalizes once and records the dropped/truncated rows.
     loaded = core.load_job_state("normalize-on-save")
     record = loaded["book_bible_approval"]
     assert [row["proposal_id"] for row in record["proposals"]] == ["keep"]
@@ -370,6 +377,123 @@ def test_save_job_state_normalizes_bad_rows_and_quote_limit(outputs):
     warnings = loaded.get("warnings") or []
     assert any("proposals[0] dropped" in message for message in warnings)
     assert any("quote truncated to 500" in message for message in warnings)
+
+    # Wrong type is the one O(1) save-path warning; value is left untouched.
+    bad = core.new_job_state("bad-type-on-save.docx")
+    bad["book_bible_approval"] = "not-an-object"
+    core.save_job_state("bad-type-on-save", bad)
+    core.save_job_state("bad-type-on-save", bad)
+    assert bad["book_bible_approval"] == "not-an-object"
+    assert sum("value is not an object; left unchanged on save" in message
+               for message in bad["warnings"]) == 1
+    loaded_bad = core.load_job_state("bad-type-on-save")
+    assert loaded_bad["book_bible_approval"] is None
+
+
+def test_submit_and_decision_writers_normalize_and_enforce_limits(outputs):
+    proposals = [
+        _proposal(f"w-{index:04d}", status="proposed",
+                  evidence=[{"segment_uid": "seg",
+                             "quote": "W" * 650}])
+        for index in range(305)
+    ]
+    state = core.new_job_state("write-limits.docx")
+    written = approval_state.submit_book_bible_approval(state, {
+        "schema_version": 1,
+        "seq": 2,
+        "work_order": {
+            "order_id": "bo-write", "version": 1,
+            "status": "pending_approval",
+            "proposal_ids": [row["proposal_id"] for row in proposals],
+        },
+        "proposals": proposals,
+        "approved_rules": [],
+    })
+    assert written.ok and written.reason == "ok"
+    record = state["book_bible_approval"]
+    assert len(record["proposals"]) == 305
+    assert len(record["work_order"]["proposal_ids"]) == 300
+    assert len(record["proposals"][0]["evidence"][0]["quote"]) == 500
+    assert any("proposal_ids truncated" in msg
+               for msg in state.get("warnings") or [])
+
+    # approve/reject normalizes malformed pending input before writing.
+    malformed = core.new_job_state("approve-normalize.docx")
+    raw = copy.deepcopy(_payload())
+    raw["proposals"].append("bad-row")
+    raw["proposals"][0]["evidence"][0]["quote"] = "Q" * 700
+    malformed["book_bible_approval"] = raw
+    approved = approval_state.approve_book_bible_approval(
+        malformed, actor="chief", at="2026-12-21T04:00:00+00:00")
+    assert approved.changed and approved.start_allowed
+    approved_record = malformed["book_bible_approval"]
+    assert len(approved_record["proposals"]) == 2
+    assert len(approved_record["proposals"][0]["evidence"][0]["quote"]) == 500
+    assert any("proposals[2] dropped" in msg
+               for msg in malformed.get("warnings") or [])
+    assert any("quote truncated to 500" in msg
+               for msg in malformed.get("warnings") or [])
+
+    malformed_reject = core.new_job_state("reject-normalize.docx")
+    raw_reject = copy.deepcopy(_payload())
+    raw_reject["proposals"].append("bad-row")
+    malformed_reject["book_bible_approval"] = raw_reject
+    rejected = approval_state.reject_book_bible_approval(
+        malformed_reject, actor="chief", at="2026-12-21T05:00:00+00:00")
+    assert rejected.changed
+    assert len(malformed_reject["book_bible_approval"]["proposals"]) == 2
+    assert any("proposals[2] dropped" in msg
+               for msg in malformed_reject.get("warnings") or [])
+
+
+def test_save_hot_path_with_2000_proposals_matches_empty_key_cost(outputs):
+    proposals = [
+        _proposal(f"bp-{index:04d}", status="proposed",
+                  evidence=[{"segment_uid": "seg", "quote": "q"}])
+        for index in range(2000)
+    ]
+    payload = approval_state.normalize_book_bible_approval({
+        "schema_version": 1,
+        "seq": 1,
+        "work_order": None,
+        "proposals": proposals,
+        "approved_rules": [],
+    })
+    assert payload is not None and len(payload["proposals"]) == 2000
+    base = core.new_job_state("hot-base.docx")
+    base["book_bible_approval"] = None
+    heavy = core.new_job_state("hot-heavy.docx")
+    heavy["book_bible_approval"] = payload
+    # Warm up filesystem/page-cache paths equally.
+    core.save_job_state("hot-base", base)
+    core.save_job_state("hot-heavy", heavy)
+    base_times: list[float] = []
+    heavy_times: list[float] = []
+    for index in range(10):
+        if index % 2:
+            t0 = time.perf_counter()
+            core.save_job_state("hot-heavy", heavy)
+            heavy_times.append((time.perf_counter() - t0) * 1000)
+            t0 = time.perf_counter()
+            core.save_job_state("hot-base", base)
+            base_times.append((time.perf_counter() - t0) * 1000)
+        else:
+            t0 = time.perf_counter()
+            core.save_job_state("hot-base", base)
+            base_times.append((time.perf_counter() - t0) * 1000)
+            t0 = time.perf_counter()
+            core.save_job_state("hot-heavy", heavy)
+            heavy_times.append((time.perf_counter() - t0) * 1000)
+    # The save path does not normalize/copy the payload: same object survives.
+    assert heavy["book_bible_approval"] is payload
+    avg_base = sum(base_times) / len(base_times)
+    avg_heavy = sum(heavy_times) / len(heavy_times)
+    diff = avg_heavy - avg_base
+    # Threshold leaves CI jitter room; the actual measured delta is far below
+    # 5 ms per save once normalization is off the save path.
+    assert diff < 15.0, (
+        f"save with 2000 proposals costs {diff:.2f} ms more per save "
+        f"(heavy avg {avg_heavy:.2f} ms, base avg {avg_base:.2f} ms)")
 
 
 def test_approve_and_reject_update_persisted_state_via_state_machine(outputs):

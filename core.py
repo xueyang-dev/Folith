@@ -11103,7 +11103,7 @@ def save_job_state(job_id, state):
         if execution_lock is None:
             raise RuntimeError("任务正在后台处理，请等待完成后保存；草稿可以保留。")
     try:
-        _book_bible_approval_state.normalize_state_book_bible_approval(state)
+        _book_bible_approval_state.check_book_bible_approval_on_save(state)
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
         _privacy_mode.sync_job_audit_into_state(job_id, state)
