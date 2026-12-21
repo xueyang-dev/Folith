@@ -252,12 +252,15 @@ def test_failed_save_then_second_success_keeps_second_text(client, monkeypatch):
     job_id = _seed_job(client, ["甲。", "乙。"])
     workbench = _open(client, job_id)
     window = client["window"]
+    entered, release = threading.Event(), threading.Event()
     real_submit = adapter.submit_edit
     attempts: list[str] = []
 
     def fail_first(job, index, text, **kwargs):
         attempts.append(text)
         if len(attempts) == 1:
+            entered.set()
+            assert release.wait(15)
             raise adapter.AdapterError("磁盘已满")
         return real_submit(job, index, text, **kwargs)
 
@@ -268,19 +271,21 @@ def test_failed_save_then_second_success_keeps_second_text(client, monkeypatch):
     workbench.set_editor_text_for_test("第一次（失败）")
     window.submit_edit(0)
     window.flush_edits_now()
-    assert _pump(app, 20, lambda: bool(window.failures)
-                 and not window.edits_pending())
-    assert any("磁盘已满" in item.get("message", "") for item in window.failures)
-    assert "保存失败" in workbench.segment_status.text()
-
+    assert _pump(app, 20, entered.is_set)
+    # The second edit is submitted while the first write is still in flight;
+    # its content must survive the first save's late failure notice.
     workbench.set_editor_text_for_test("第二次（成功）")
     window.submit_edit(0)
     window.flush_edits_now()
+    assert attempts == ["第一次（失败）"]
+    release.set()
     _settle_save(window, app)
 
+    assert any("磁盘已满" in item.get("message", "") for item in window.failures)
     assert attempts == ["第一次（失败）", "第二次（成功）"]
     state = core.load_job_state(job_id)
     assert state["pairs"][0]["target"] == "第二次（成功）"
+    assert workbench.target_edit.toPlainText() == "第二次（成功）"
     assert workbench._rows_by_index[0].target == "第二次（成功）"
     assert 0 not in workbench._save_errors
     assert "✓" in workbench.segment_row_text(0, 0)
