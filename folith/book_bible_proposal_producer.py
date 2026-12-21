@@ -24,6 +24,8 @@ __all__ = [
     "MAX_PROPOSALS",
     "MAX_QUOTE_CHARS",
     "MAX_WORK_ORDER_PROPOSALS",
+    "apply_pipeline_config",
+    "book_prompt_context",
     "build_proposals",
     "enabled",
     "is_enabled",
@@ -67,6 +69,72 @@ def enabled(state: Any) -> bool:
 
 
 is_enabled = enabled
+
+
+def _explicit_approval_enabled(config: Any) -> bool:
+    if not isinstance(config, Mapping):
+        return False
+    if "book_bible_approval_enabled" in config:
+        return _approval_state._as_bool(
+            config.get("book_bible_approval_enabled"), False)
+    nested = config.get("book_bible_approval")
+    if isinstance(nested, Mapping) and "enabled" in nested:
+        return _approval_state._as_bool(nested.get("enabled"), False)
+    return False
+
+
+def apply_pipeline_config(state: Any, saved_runtime_config: Any,
+                          pipeline_config: Any) -> Any:
+    """Preserve the task approval switch only when the user explicitly enabled it.
+
+    The default-off path leaves ``pipeline_config`` (and therefore the task's
+    serialized state) untouched: no new approval keys are introduced.
+    """
+    if not isinstance(pipeline_config, MutableMapping):
+        return pipeline_config
+    config = saved_runtime_config if isinstance(
+        saved_runtime_config, Mapping) else {}
+    explicit = _explicit_approval_enabled(config)
+    if not explicit and isinstance(state, Mapping):
+        explicit = _explicit_approval_enabled(state)
+    if not explicit:
+        return pipeline_config
+    pipeline_config["book_bible_approval_enabled"] = True
+    nested = config.get("book_bible_approval")
+    if isinstance(nested, Mapping):
+        pipeline_config["book_bible_approval"] = copy.deepcopy(dict(nested))
+    return pipeline_config
+
+
+def book_prompt_context(paras: Any, section_digests: Any = None):
+    """Build read-only whole-book prompt hints from existing state.
+
+    Returns ``(document_entities, character_relations)``.  No new persisted
+    fields: entities come from the existing ``section_digests`` aggregation +
+    deterministic proper-noun scan (#795 Slice 2), and relations only from
+    explicit source statements with an evidence segment.
+    """
+    paragraphs = [str(item or "") for item in (paras or [])]
+    relations = []
+    try:
+        from folith.character_relations import extract_character_relations
+        relations = extract_character_relations(paragraphs, max_relations=16)
+    except Exception:  # prompt enrichment must never break a job
+        relations = []
+    entities = []
+    if len(paragraphs) >= 120:
+        try:
+            from folith.terminology import build_document_term_candidates
+            candidates = build_document_term_candidates(
+                paragraphs, section_digests or [])
+            entities = [{
+                "source": candidate["source"],
+                "aliases": candidate.get("source_aliases") or [],
+                "occurrence_count": len(candidate.get("occurrences") or []),
+            } for candidate in candidates]
+        except Exception:  # prompt enrichment must never break a job
+            entities = []
+    return entities, relations
 
 
 def _paragraph_rows(state: Mapping[str, Any],

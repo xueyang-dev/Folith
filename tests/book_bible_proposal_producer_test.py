@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -79,6 +80,7 @@ def test_feature_off_does_not_touch_candidates_state_or_operations(
     state = _base_state(enabled=False)
     core.save_job_state(job_id, state)
     before = copy.deepcopy(state)
+    serialized_before = json.dumps(state, sort_keys=True)
     bytes_before = core.job_state_path(job_id).read_bytes()
     calls = []
 
@@ -102,6 +104,7 @@ def test_feature_off_does_not_touch_candidates_state_or_operations(
     assert result["changed"] is False and result["reason"] == "feature_disabled"
     assert calls == []
     assert state == before
+    assert json.dumps(state, sort_keys=True) == serialized_before
     assert core.job_state_path(job_id).read_bytes() == bytes_before
     assert core.load_job_state(job_id).get("book_bible_approval") is None
 
@@ -144,6 +147,7 @@ def test_enabled_pipeline_generates_pending_proposals_and_gate_blocks(
     work_order = approval["work_order"]
     assert work_order["status"] == "pending_approval"
     assert work_order["version"] == 1
+    assert loaded["pipeline_config"]["book_bible_approval_enabled"] is True
     assert 0 < len(work_order["proposal_ids"]) <= 300
     proposals = approval["proposals"]
     assert proposals
@@ -207,6 +211,46 @@ def test_repeated_production_is_idempotent(outputs, monkeypatch):
     assert core.job_state_path(job_id).read_bytes() == before
     assert core.load_job_state(job_id)["book_bible_approval"]["work_order"][
         "version"] == 1
+
+
+def test_apply_pipeline_config_writes_toggle_only_when_explicitly_enabled():
+    off_state = {"pipeline_config": {}}
+    serialized = json.dumps(off_state, sort_keys=True)
+    off_pipeline = {"target_lang": "Chinese"}
+    producer.apply_pipeline_config(
+        off_state, off_state["pipeline_config"], off_pipeline)
+    assert "book_bible_approval_enabled" not in off_pipeline
+    assert json.dumps(off_state, sort_keys=True) == serialized
+
+    explicit_false = {
+        "pipeline_config": {
+            "book_bible_approval_enabled": False,
+            "target_lang": "Chinese",
+        },
+    }
+    serialized_false = json.dumps(explicit_false, sort_keys=True)
+    false_pipeline = {"target_lang": "Chinese"}
+    producer.apply_pipeline_config(
+        explicit_false, explicit_false["pipeline_config"], false_pipeline)
+    assert "book_bible_approval_enabled" not in false_pipeline
+    assert json.dumps(explicit_false, sort_keys=True) == serialized_false
+
+    explicit_true = {
+        "pipeline_config": {"book_bible_approval_enabled": True},
+    }
+    true_pipeline = {}
+    producer.apply_pipeline_config(
+        explicit_true, explicit_true["pipeline_config"], true_pipeline)
+    assert true_pipeline["book_bible_approval_enabled"] is True
+
+    nested_true = {
+        "pipeline_config": {"book_bible_approval": {"enabled": True}},
+    }
+    nested_pipeline = {}
+    producer.apply_pipeline_config(
+        nested_true, nested_true["pipeline_config"], nested_pipeline)
+    assert nested_pipeline["book_bible_approval_enabled"] is True
+    assert nested_pipeline["book_bible_approval"] == {"enabled": True}
 
 
 def test_enabled_pipeline_uses_entries_from_the_extraction_stage(
