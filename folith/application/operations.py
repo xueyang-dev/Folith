@@ -86,6 +86,7 @@ OPERATION_SUBMIT_CANDIDATES = "submit_candidates"
 OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS = "consistency_repair_suggestions"
 OPERATION_PREVIEW_CONSISTENCY_REPAIR = "preview_consistency_repair"
 OPERATION_APPLY_CONSISTENCY_REPAIR = "apply_consistency_repair"
+OPERATION_APPLY_BOOK_BIBLE_RIPPLE = "apply_book_bible_ripple"
 OPERATION_CONSISTENCY_REPORT = "consistency_report"
 OPERATION_START_TASK = "start_task"
 OPERATION_PAUSE_TASK = "pause_task"
@@ -146,6 +147,10 @@ _OPERATION_SPECS: tuple[OperationSpec, ...] = (
     OperationSpec(
         OPERATION_APPLY_CONSISTENCY_REPAIR, Permission.DANGEROUS,
         "Apply only the human-selected rows of a reviewed consistency repair preview",
+        journaled=True),
+    OperationSpec(
+        OPERATION_APPLY_BOOK_BIBLE_RIPPLE, Permission.DANGEROUS,
+        "Apply only the human-selected rows of a reviewed Book Bible ripple preview",
         journaled=True),
     OperationSpec(
         OPERATION_START_TASK, Permission.DANGEROUS,
@@ -223,6 +228,14 @@ def authorize_operation(name: str, *, source: str = SOURCE_CLI,
                 f"操作 {spec.name}（{spec.permission.label}）：{decision.reason}")
         raise ConfirmationRequiredError(
             f"操作 {spec.name}（{spec.permission.label}）需要人工确认后才能执行。")
+    if spec.name == OPERATION_APPLY_BOOK_BIBLE_RIPPLE and actor:
+        from folith import book_bible_guard as _guard  # noqa: PLC0415
+
+        decision = _guard.authorize_operation(
+            spec.name, actor=actor, confirmed=confirmed)
+        if not decision.allowed:
+            raise OperationError(decision.reason or decision.code
+                                 or "无权执行全书涟漪应用")
     return spec
 
 
@@ -513,6 +526,49 @@ def apply_consistency_repair(job_id: str, preview: Mapping[str, Any],
         job_id, preview, selected, actor=actor, operation=metadata)
 
 
+def apply_book_bible_ripple(
+    job_id: str,
+    preview: Mapping[str, Any],
+    selected: Optional[Sequence[int]] = None,
+    *,
+    actor: str = "user",
+    confirmed: bool = False,
+    operation: Optional[Mapping[str, Any]] = None,
+    source: str = SOURCE_GUI,
+) -> Dict[str, Any]:
+    """Apply selected rows of a reviewed Book Bible ripple preview.
+
+    This commits working translation text, so it is a dangerous operation:
+    explicit human confirmation is required and model actors are rejected
+    through the shared Book Bible guard before the engine transaction runs.
+    """
+    authorize_operation(OPERATION_APPLY_BOOK_BIBLE_RIPPLE, source=source,
+                        actor=actor, confirmed=confirmed)
+    from folith import book_bible_guard as _guard
+    from folith.engine import book_bible_commit as _commit
+
+    decision = _guard.authorize_operation(
+        OPERATION_APPLY_BOOK_BIBLE_RIPPLE, actor=actor, confirmed=confirmed)
+    if not decision.allowed:
+        raise OperationError(decision.reason or decision.code
+                             or "无权执行全书涟漪应用")
+    metadata = {
+        "operation": OPERATION_APPLY_BOOK_BIBLE_RIPPLE,
+        "permission": Permission.DANGEROUS.value,
+        "source": str(source or SOURCE_GUI),
+        "author": str(actor or "user"),
+        "origin": str((preview or {}).get("preview_id") or ""),
+        "rejected_count": 0,
+        "duplicate_count": 0,
+        "segment_ids": {},
+    }
+    if isinstance(operation, Mapping):
+        metadata.update(dict(operation))
+    return _commit.apply_book_bible_ripple(
+        job_id, preview, selected, actor=actor, confirmed=confirmed,
+        operation=metadata)
+
+
 # ---------------------------------------------------------------------------
 # dangerous operations (needs explicit human confirmation)
 # ---------------------------------------------------------------------------
@@ -629,6 +685,7 @@ def operation_log_entries(state: Any, *, source: str = "",
 __all__ = [
     "ConfirmationRequiredError",
     "OPERATIONS",
+    "OPERATION_APPLY_BOOK_BIBLE_RIPPLE",
     "OPERATION_APPLY_CONSISTENCY_REPAIR",
     "OPERATION_CONSISTENCY_REPORT",
     "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
@@ -660,6 +717,7 @@ __all__ = [
     "SOURCE_MCP",
     "UnknownOperationError",
     "append_operation",
+    "apply_book_bible_ripple",
     "apply_consistency_repair",
     "authorize_operation",
     "consistency_report",

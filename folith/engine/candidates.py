@@ -384,16 +384,31 @@ def _conflict_reason(code: str, record: Mapping[str, Any]) -> str:
     return reason
 
 
-def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
-               actor: str, note: str, allow_protected: bool,
-               record_type: str = "",
-               deferred_staged_offsets: Optional[List[int]] = None) -> tuple[Dict[str, Any], bool]:
+def apply_candidate_in_state(
+    state: Dict[str, Any],
+    job_id: str,
+    candidate_id: str,
+    *,
+    actor: str = "user",
+    note: str = "",
+    allow_protected: bool = False,
+    record_type: str = "",
+    defer_downstream: bool = False,
+    deferred_staged_offsets: Optional[List[int]] = None,
+) -> tuple[Dict[str, Any], bool]:
     """Adopt one candidate against ``state``; return ``(result, state_changed)``.
 
     Callers own the lock and the save.  Splitting this out is what lets a batch
     adopt several candidates in **one** snapshot write instead of one write per
     segment: a crash between two writes would otherwise leave half a batch
     adopted with no record of the intent.
+
+    ``defer_downstream=True`` applies only the candidate/pair/decision changes;
+    it does not call ``_mark_translation_truth_changed`` or
+    ``_recheck_delivery_invariants_for_segments``.  The caller then runs those
+    once for the merged result (with ``deferred_staged_offsets``) before saving.
+    Deferred changed-text candidates record the prospective unified revision
+    (current revision + 1); same-text adoption keeps the current revision.
     """
     record = _cand.by_id(state, candidate_id)
     if record is None:
@@ -524,26 +539,34 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
     except Exception:  # noqa: BLE001 - knowledge mining must not fail an adoption
         pass
 
-    # One canonical CURRENT_TRANSLATION mutation: the existing entry point
-    # revokes stale review/TM trust, propagates dependency staleness and resets
-    # the mutable delivery approval.  Adoption does not invent a second path.
-    truth_kwargs: Dict[str, Any] = {
-        "actor": actor,
-        "action": "translation_candidate_adopted",
-    }
-    if deferred_staged_offsets is not None:
-        truth_kwargs["deferred_staged_offsets"] = deferred_staged_offsets
-    _c._mark_translation_truth_changed(
-        job_id, state, [index],
-        "采用翻译候选改变 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
-        # The truth-change log names the document-level change; the candidate's
-        # own decision entry below names the suggestion that was chosen.  Two
-        # subjects, two actions -- never one record pretending to be both.
-        **truth_kwargs)
-    _c._recheck_delivery_invariants_for_segments(
-            state, [index], actor=actor, job_id=job_id)
-
-    new_revision = int((state.get("translation_truth") or {}).get("version") or revision + 1)
+    if defer_downstream:
+        # Downstream propagation is deliberately handled once by the caller so
+        # an in-memory batch gets one truth bump and one delivery recheck.  All
+        # changed rows record the same prospective revision.
+        new_revision = revision + 1
+    else:
+        # One canonical CURRENT_TRANSLATION mutation: the existing entry point
+        # revokes stale review/TM trust, propagates dependency staleness and
+        # resets the mutable delivery approval.  Adoption does not invent a
+        # second path.
+        truth_kwargs: Dict[str, Any] = {
+            "actor": actor,
+            "action": "translation_candidate_adopted",
+        }
+        if deferred_staged_offsets is not None:
+            truth_kwargs["deferred_staged_offsets"] = deferred_staged_offsets
+        _c._mark_translation_truth_changed(
+            job_id, state, [index],
+            "采用翻译候选改变 CURRENT_TRANSLATION；相关案例与学术下游需要重建",
+            # The truth-change log names the document-level change; the
+            # candidate's own decision entry below names the suggestion that
+            # was chosen.  Two subjects, two actions -- never one record
+            # pretending to be both.
+            **truth_kwargs)
+        _c._recheck_delivery_invariants_for_segments(
+                state, [index], actor=actor, job_id=job_id)
+        new_revision = int((state.get("translation_truth") or {}).get("version")
+                           or revision + 1)
     record["status"] = _cand.STATUS_ADOPTED
     record["resolved_at"] = resolved_at
     record["resolved_by"] = actor
@@ -560,6 +583,20 @@ def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
     return {"committed": True, "already_adopted": False, "changed_text": True,
             "candidate": _cand.public_view(record, pair=pair),
             "conflict": None, "reason": ""}, True
+
+
+def _adopt_one(state: Dict[str, Any], job_id: str, candidate_id: str, *,
+               actor: str, note: str, allow_protected: bool,
+               record_type: str = "",
+               deferred_staged_offsets: Optional[List[int]] = None,
+               defer_downstream: bool = False) -> tuple[Dict[str, Any], bool]:
+    """Compatibility wrapper around :func:`apply_candidate_in_state`."""
+    return apply_candidate_in_state(
+        state, job_id, candidate_id,
+        actor=actor, note=note, allow_protected=allow_protected,
+        record_type=record_type, defer_downstream=defer_downstream,
+        deferred_staged_offsets=deferred_staged_offsets,
+    )
 
 
 @_serialized_job_mutation
@@ -602,8 +639,16 @@ def _adopt_batch_in_state(
     allow_protected: bool = False,
     record_type: str = "",
     deferred_staged_offsets: Optional[List[int]] = None,
+    defer_downstream: bool = False,
 ) -> tuple[Dict[str, Any], bool]:
-    """Apply ``adopt_translation_candidates`` in memory; return ``(result, dirty)``."""
+    """Apply ``adopt_translation_candidates`` in memory; return ``(result, dirty)``.
+
+    With ``defer_downstream=True`` each candidate goes through
+    :func:`apply_candidate_in_state` without its per-row truth/delivery
+    propagation.  The summary carries ``changed_indexes``,
+    ``deferred_staged_offsets`` (a mutable list to hand to the unified
+    ``_mark_translation_truth_changed`` call), and ``adopted_decisions``.
+    """
     results: List[Dict[str, Any]] = []
     committed: List[str] = []
     skipped: List[Dict[str, Any]] = []
@@ -611,6 +656,10 @@ def _adopt_batch_in_state(
     seen: set = set()
     changed = 0
     dirty = False
+    changed_indexes: set[int] = set()
+    adopted_decisions: List[Dict[str, Any]] = []
+    offsets_collector = (deferred_staged_offsets if deferred_staged_offsets is not None
+                         else ([] if defer_downstream else None))
 
     for raw in candidate_ids or []:
         candidate_id = str(raw or "").strip()
@@ -622,11 +671,15 @@ def _adopt_batch_in_state(
                             "conflict": _cand.CONFLICT_SEGMENT_MISSING,
                             "reason": "找不到候选"})
             continue
-        result, item_dirty = _adopt_one(state, job_id, candidate_id,
-                                        actor=actor, note=note,
-                                        allow_protected=allow_protected,
-                                        record_type=record_type,
-                                        deferred_staged_offsets=deferred_staged_offsets)
+        human_action_count = len(state.get("human_actions") or [])
+        result, item_dirty = apply_candidate_in_state(
+            state, job_id, candidate_id,
+            actor=actor, note=note,
+            allow_protected=allow_protected,
+            record_type=record_type,
+            defer_downstream=defer_downstream,
+            deferred_staged_offsets=offsets_collector,
+        )
         dirty = dirty or item_dirty
         results.append({"candidate_id": candidate_id,
                         "committed": bool(result.get("committed")),
@@ -640,6 +693,17 @@ def _adopt_batch_in_state(
                 changed += 1
             if result.get("already_adopted"):
                 already.append(candidate_id)
+            else:
+                record = _cand.by_id(state, candidate_id) or {}
+                actual_index = _cand.resolve_segment_index(state, record)
+                if not isinstance(actual_index, int):
+                    actual_index = (result.get("candidate") or {}).get("segment_index")
+                if result.get("changed_text") and isinstance(actual_index, int):
+                    changed_indexes.add(actual_index)
+                actions = state.get("human_actions") or []
+                if len(actions) > human_action_count:
+                    # Exact existing human-action shape (no new decision keys).
+                    adopted_decisions.append(dict(actions[-1]))
         else:
             skipped.append({"candidate_id": candidate_id,
                             "conflict": result.get("conflict") or "",
@@ -652,6 +716,9 @@ def _adopt_batch_in_state(
         "results": results,
         "state": state,
         "already_adopted": already,
+        "changed_indexes": sorted(changed_indexes),
+        "deferred_staged_offsets": offsets_collector if offsets_collector is not None else [],
+        "adopted_decisions": adopted_decisions,
     }, dirty
 
 
@@ -698,14 +765,21 @@ def commit_and_adopt_in_state(
     preserve_uids: Sequence[str] = (),
     preserve_indexes: Sequence[int] = (),
     operation: Optional[Mapping[str, Any]] = None,
+    defer_downstream: bool = False,
 ) -> Dict[str, Any]:
     """Stage drafts and adopt them against a snapshot copy, writing disk once.
 
     Caller holds ``job_state_mutation_lock(job_id)``. Because all mutations
     apply to a deep copy of ``state`` and ``save_job_state`` is called once at
     the end, an ``OSError`` during save leaves disk untouched (CX-123).
+
+    ``defer_downstream=True`` returns the modified working copy without
+    saving or clearing staged annotations; the caller performs the unified
+    truth propagation (passing the returned ``deferred_staged_offsets`` list),
+    saves once, and then clears the deferred staged annotations.
     """
     working = copy.deepcopy(dict(state))
+    deferred_offsets: List[int] = []
     created, rejected = _stage_drafts_in_state(
         working, job_id, drafts,
         preserve_uids=preserve_uids, preserve_indexes=preserve_indexes,
@@ -723,6 +797,9 @@ def commit_and_adopt_in_state(
             "skipped": [],
             "rejected": rejected,
             "state": state,
+            "changed_indexes": [],
+            "deferred_staged_offsets": deferred_offsets,
+            "adopted_decisions": [],
         }
     if operation is not None:
         from folith import operation_log as _operation_log  # noqa: PLC0415
@@ -743,19 +820,20 @@ def commit_and_adopt_in_state(
             origin=str(metadata.get("origin") or ""),
             segment_ids=metadata.get("segment_ids") or {},
         )
-    deferred_offsets: List[int] = []
     adopted, dirty = _adopt_batch_in_state(
         working, job_id, created_ids,
         actor=actor, allow_protected=allow_protected,
         deferred_staged_offsets=deferred_offsets,
+        defer_downstream=defer_downstream,
     )
     if dirty:
-        _c.save_job_state(job_id, working)
-        if deferred_offsets:
-            from folith.annotation_staging import clear_staged_annotation
+        if not defer_downstream:
+            _c.save_job_state(job_id, working)
+            if deferred_offsets:
+                from folith.annotation_staging import clear_staged_annotation
 
-            for offset in sorted(set(deferred_offsets)):
-                clear_staged_annotation(job_id, offset)
+                for offset in sorted(set(deferred_offsets)):
+                    clear_staged_annotation(job_id, offset)
     elif not adopted["committed"]:
         return {
             "staged": 0,
@@ -764,6 +842,9 @@ def commit_and_adopt_in_state(
             "skipped": list(adopted["skipped"]),
             "rejected": rejected,
             "state": state,
+            "changed_indexes": [],
+            "deferred_staged_offsets": deferred_offsets,
+            "adopted_decisions": [],
         }
     return {
         "staged": len(created_ids),
@@ -772,6 +853,9 @@ def commit_and_adopt_in_state(
         "skipped": list(adopted.get("skipped") or []),
         "rejected": rejected,
         "state": working,
+        "changed_indexes": list(adopted.get("changed_indexes") or []),
+        "deferred_staged_offsets": deferred_offsets,
+        "adopted_decisions": list(adopted.get("adopted_decisions") or []),
     }
 
 
@@ -825,6 +909,7 @@ def candidate_status(job_id: str, candidate_id: str,
 __all__ = [
     "adopt_translation_candidate",
     "adopt_translation_candidates",
+    "apply_candidate_in_state",
     "candidate_status",
     "candidate_view",
     "commit_candidates",

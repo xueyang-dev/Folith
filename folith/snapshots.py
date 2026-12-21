@@ -154,11 +154,24 @@ def state_matches_identity(state: Dict[str, Any], expected: Optional[str]) -> bo
         "finding_triage": {},
         "qa_escalation_enabled": False,
         "qa_escalation": {},
+        "book_bible_approval": None,
     }
-    if not all(state.get(key) == value for key, value in defaults.items()):
-        return False
-    legacy_state = {key: value for key, value in state.items() if key not in defaults}
-    return state_identity(legacy_state) == expected
+    # 0.8.0 snapshots lack all four QA defaults; snapshots produced after
+    # book_bible_approval was introduced may already carry its default None
+    # while still predating the QA defaults.  Compare both legacy shapes,
+    # without ever ignoring a non-default switch or approval payload.
+    for ignored in (defaults,
+                    {key: value for key, value in defaults.items()
+                     if key != "book_bible_approval"},
+                    {"book_bible_approval": defaults["book_bible_approval"]}):
+        if not ignored or not all(state.get(key) == value
+                                 for key, value in ignored.items()):
+            continue
+        legacy_state = {key: value for key, value in state.items()
+                        if key not in ignored}
+        if state_identity(legacy_state) == expected:
+            return True
+    return False
 
 
 def snapshot_root(job_root: Path) -> Path:

@@ -17,9 +17,11 @@ functions below.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
+from dataclasses import replace as _dc_replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -44,6 +46,16 @@ __all__ = [
     "candidate_entries",
     "confirmed_glossary_entries",
     "confirmed_entity_records",
+    "approval_snapshot",
+    "approved_rule_records",
+    "approved_rule_set",
+    "approved_rules",
+    "bible_entities",
+    "bible_occurrence_records",
+    "bible_occurrences",
+    "bible_rule_set",
+    "bible_rules",
+    "occurrence_records",
     "glossary_authorities",
     "known_target_forms",
     "render_markdown",
@@ -1077,6 +1089,633 @@ def confirmed_entity_records(state: Optional[Mapping[str, Any]]) -> list[dict[st
         }
         output.append(record)
     return output
+
+
+APPROVAL_STATE_KEY = "book_bible_approval"
+
+
+def approval_snapshot(state: Optional[Mapping[str, Any]]) -> Any:
+    """Read-only copy of the approval payload (``None`` when absent)."""
+    if not isinstance(state, Mapping):
+        return None
+    raw = state.get(APPROVAL_STATE_KEY)
+    if raw is None:
+        return None
+    try:
+        return copy.deepcopy(raw)
+    except Exception:  # noqa: BLE001 - malformed old state must not crash
+        return None
+
+
+def _approval_binding(approval: Mapping[str, Any]) -> tuple[
+        bool, str, set[str], dict[str, str]]:
+    """Return (has_work_order, order_id, approved_versions, proposal_status)."""
+    proposals = approval.get("proposals")
+    proposal_status: dict[str, str] = {}
+    if isinstance(proposals, Sequence) and not isinstance(
+            proposals, (str, bytes)):
+        for row in proposals:
+            if not isinstance(row, Mapping):
+                continue
+            pid = _clean(row.get("proposal_id") or row.get("id"), 120)
+            if pid:
+                proposal_status[pid] = _clean(
+                    row.get("status"), 40).casefold() or "proposed"
+    work_order = approval.get("work_order")
+    if not isinstance(work_order, Mapping):
+        return False, "", set(), proposal_status
+    order_id = _clean(work_order.get("order_id")
+                      or work_order.get("id"), 120)
+    status = _clean(work_order.get("status"), 40).casefold()
+    versions: set[str] = set()
+
+    def add_version(value: Any) -> None:
+        if value is None or isinstance(value, bool):
+            return
+        text = str(value).strip()
+        if not text:
+            return
+        try:
+            versions.add(str(int(text)))
+        except (TypeError, ValueError):
+            versions.add(text)
+
+    approved_version = work_order.get("approved_version")
+    if status == "approved":
+        if approved_version is not None:
+            add_version(approved_version)
+        else:
+            add_version(work_order.get("version", 1))
+    elif approved_version is not None and status != "rejected":
+        add_version(approved_version)
+    return True, order_id, versions, proposal_status
+
+
+def _approval_row_allowed(row: Mapping[str, Any], *, has_work_order: bool,
+                          order_id: str, approved_versions: set[str],
+                          proposal_status: Mapping[str, str]) -> bool:
+    if _clean(row.get("status"), 40).casefold() != "approved":
+        return False
+    if has_work_order and not approved_versions:
+        return False
+    rule_order_id = _clean(row.get("order_id")
+                           or row.get("work_order_id"), 120)
+    if has_work_order and rule_order_id and order_id \
+            and rule_order_id != order_id:
+        return False
+    rule_version = row.get("order_version")
+    if approved_versions and rule_version is not None \
+            and not isinstance(rule_version, bool):
+        token = str(rule_version).strip()
+        try:
+            token = str(int(token))
+        except (TypeError, ValueError):
+            pass
+        if token not in approved_versions:
+            return False
+    source_pid = _clean(row.get("source_proposal_id")
+                        or row.get("proposal_id"), 120)
+    if source_pid:
+        status = proposal_status.get(source_pid)
+        if status is not None and status != "approved":
+            return False
+    return True
+
+
+def approved_rule_records(state: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Approved rule rows from ``book_bible_approval`` (never pending ones).
+
+    Only ``status=approved`` rows bound to an approved work-order version are
+    returned.  Pending/rejected proposals and unapproved work orders never
+    enter the production constraint projection.  The input state is untouched.
+    """
+    if not isinstance(state, Mapping):
+        return []
+    payload = state.get(APPROVAL_STATE_KEY)
+    if not isinstance(payload, Mapping):
+        return []
+    schema_version = payload.get("schema_version")
+    if schema_version is not None and not isinstance(schema_version, bool):
+        try:
+            if int(schema_version) > 1:
+                # Future read-only payload: never interpret unknown rules.
+                return []
+        except (TypeError, ValueError):
+            pass
+    has_work_order, order_id, approved_versions, proposal_status = \
+        _approval_binding(payload)
+    if has_work_order and not approved_versions:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    raw_rows = payload.get("approved_rules") or []
+    if isinstance(raw_rows, Mapping):
+        raw_rows = [raw_rows]
+    if isinstance(raw_rows, Sequence) and not isinstance(
+            raw_rows, (str, bytes)):
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            if not _approval_row_allowed(
+                    raw, has_work_order=has_work_order, order_id=order_id,
+                    approved_versions=approved_versions,
+                    proposal_status=proposal_status):
+                continue
+            row = copy.deepcopy(dict(raw))
+            rule_id = _clean(row.get("rule_id") or row.get("id"), 120)
+            if rule_id:
+                if rule_id in seen_ids:
+                    continue
+                seen_ids.add(rule_id)
+            rows.append(row)
+
+    # Approved address-rule/relation proposals are the approval transaction's
+    # source projection; accept them only when explicitly approved and bound
+    # to the approved work order, and only if no approved_rules row already
+    # covers the same proposal.
+    proposals = payload.get("proposals")
+    represented = {
+        _clean(row.get("source_proposal_id") or row.get("proposal_id")
+               or row.get("rule_id") or row.get("id"), 120)
+        for row in rows
+    }
+    if isinstance(proposals, Sequence) and not isinstance(
+            proposals, (str, bytes)):
+        for proposal in proposals:
+            if not isinstance(proposal, Mapping):
+                continue
+            pid = _clean(proposal.get("proposal_id")
+                         or proposal.get("id"), 120)
+            if not pid or pid in represented:
+                continue
+            status = _clean(proposal.get("status"), 40).casefold()
+            if status != "approved":
+                continue
+            if has_work_order and not _approval_row_allowed(
+                    proposal, has_work_order=True, order_id=order_id,
+                    approved_versions=approved_versions,
+                    proposal_status=proposal_status):
+                continue
+            kind = _clean(proposal.get("kind")
+                          or proposal.get("proposal_kind"), 40).casefold()
+            base = {
+                "rule_id": pid,
+                "status": "approved",
+                "version": proposal.get("version", 1),
+                "source": proposal.get("source"),
+                "aliases": list(proposal.get("aliases") or ()),
+                "speaker": proposal.get("speaker"),
+                "addressee": (proposal.get("addressee")
+                              or proposal.get("object")),
+                "relation": (proposal.get("relation")
+                             or proposal.get("relation_key")),
+                "usage": proposal.get("usage"),
+                "scope": proposal.get("scope"),
+                "exceptions": list(proposal.get("exceptions") or ()),
+                "source_proposal_id": pid,
+                "source_segment": proposal.get("source_segment"),
+                "evidence": copy.deepcopy(list(proposal.get("evidence") or ())),
+                "order_id": proposal.get("order_id", ""),
+                "order_version": proposal.get("order_version"),
+            }
+            if kind == "address_rule":
+                base["kind"] = "address_rule"
+                base["rendering"] = (proposal.get("target")
+                                     or proposal.get("rendering"))
+                rows.append(base)
+                represented.add(pid)
+            elif kind == "relation":
+                base["kind"] = "relation"
+                base["subject"] = (proposal.get("source")
+                                   or proposal.get("subject"))
+                base["object"] = (proposal.get("addressee")
+                                  or proposal.get("object")
+                                  or proposal.get("target"))
+                base["relation"] = (proposal.get("relation")
+                                    or proposal.get("relation_key"))
+                base["quote"] = ""
+                rows.append(base)
+                represented.add(pid)
+    return rows
+
+
+def _coerce_rule_scope(raw: Any, state: Mapping[str, Any]) -> Any:
+    from . import book_bible_rules as _rules
+
+    try:
+        from . import book_bible_runtime as _runtime
+
+        if hasattr(_runtime, "_coerce_scope"):
+            return _runtime._coerce_scope(raw, state)
+    except Exception:  # noqa: BLE001 - fall back to plain coercion
+        pass
+    try:
+        return _rules.RuleScope.coerce(raw)
+    except Exception:  # noqa: BLE001 - unknown scope must not leak globally
+        return None
+
+
+def _rule_from_record(record: Mapping[str, Any],
+                      state: Mapping[str, Any]) -> Optional[Any]:
+    from . import book_bible_rules as _rules
+
+    if not isinstance(record, Mapping):
+        return None
+    if _clean(record.get("status"), 40).casefold() != "approved":
+        return None
+    scope = _coerce_rule_scope(record.get("scope"), state)
+    if scope is None:
+        return None
+    rule_id = _clean(record.get("rule_id") or record.get("id"), 120)
+    version = record.get("version", 1)
+    source_segment = (record.get("source_segment")
+                      if record.get("source_segment") is not None
+                      else record.get("segment"))
+    kind = _clean(record.get("kind"), 40).casefold()
+    rendering = _clean(record.get("rendering")
+                       or record.get("target")
+                       or record.get("preferred_target"), 320)
+    has_relation = (
+        ("subject" in record or "person_a" in record)
+        and ("object" in record or "person_b" in record)
+        and not rendering)
+    if kind in {"relation", "relation_fact", "relationfact", "fact"} \
+            or has_relation:
+        subject = _clean(record.get("subject")
+                         or record.get("person_a")
+                         or record.get("a"), 320)
+        obj = _clean(record.get("object")
+                     or record.get("person_b")
+                     or record.get("b"), 320)
+        relation = _clean(record.get("relation")
+                          or record.get("relation_key")
+                          or record.get("relation_type"), 120)
+        if not subject or not obj or not relation:
+            return None
+        quote = _clean(record.get("quote"), 500)
+        if not quote:
+            for ev in record.get("evidence") or ():
+                if isinstance(ev, Mapping) and _clean(ev.get("quote")):
+                    quote = _clean(ev.get("quote"), 500)
+                    break
+        try:
+            return _rules.RelationFact(
+                subject=subject, object=obj, relation=relation,
+                relation_key=record.get("relation_key"),
+                status="approved", version=version, scope=scope,
+                segment=source_segment, quote=quote,
+                hard=bool(record.get("hard", False)),
+                id=rule_id or None)
+        except Exception:  # noqa: BLE001 - drop malformed approved rows
+            return None
+    forbidden = record.get("forbidden")
+    if kind in {"hard_constraint", "hardconstraint", "constraint"} or (
+            forbidden and not rendering):
+        try:
+            return _rules.HardConstraint(
+                id=rule_id or None, status="approved", version=version,
+                speaker=record.get("speaker") or record.get("from_speaker"),
+                addressee=(record.get("addressee")
+                           or record.get("object")
+                           or record.get("person")),
+                usage=record.get("usage") or record.get("use"),
+                relation=record.get("relation"),
+                scope=scope, rendering=rendering or None,
+                forbidden=forbidden,
+                exceptions=record.get("exceptions")
+                or record.get("exception") or (),
+                source_segment=source_segment,
+                reason=_clean(record.get("reason"), 500))
+        except Exception:  # noqa: BLE001
+            return None
+    if not rendering:
+        return None
+    addressee = (record.get("addressee") or record.get("object")
+                 or record.get("person") or record.get("target_person"))
+    speaker = record.get("speaker") or record.get("from_speaker")
+    usage = record.get("usage") or record.get("use")
+    relation = record.get("relation") or record.get("relation_type")
+    try:
+        return _rules.AddressRule(
+            id=rule_id or None, status="approved", version=version,
+            addressee=addressee, speaker=speaker, usage=usage,
+            relation=relation, relation_key=record.get("relation_key"),
+            scope=scope, rendering=rendering,
+            exceptions=record.get("exceptions")
+            or record.get("exception") or (),
+            source_segment=source_segment)
+    except Exception:  # noqa: BLE001 - malformed row never crashes preview
+        return None
+
+
+def approved_rules(state: Optional[Mapping[str, Any]]) -> list[Any]:
+    """Approved production rules derived from ``book_bible_approval``."""
+    state = state if isinstance(state, Mapping) else {}
+    output: list[Any] = []
+    seen: set[tuple[str, str]] = set()
+    for record in approved_rule_records(state):
+        rule = _rule_from_record(record, state)
+        if rule is None:
+            continue
+        key = (type(rule).__name__, str(getattr(rule, "id", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append(rule)
+    return output
+
+
+def approved_rule_set(state: Optional[Mapping[str, Any]]) -> Any:
+    from . import book_bible_rules as _rules
+
+    rules = approved_rules(state)
+    return _rules.RuleSet(
+        rules=tuple(rule for rule in rules
+                    if isinstance(rule, _rules.AddressRule)),
+        relations=tuple(rule for rule in rules
+                        if isinstance(rule, _rules.RelationFact)),
+        hard_constraints=tuple(rule for rule in rules
+                               if isinstance(rule, _rules.HardConstraint)),
+    )
+
+
+def bible_rule_set(state: Optional[Mapping[str, Any]]) -> Any:
+    """Confirmed runtime rules combined with approved Book Bible rules."""
+    from . import book_bible_rules as _rules
+
+    state = state if isinstance(state, Mapping) else {}
+    approved = approved_rule_set(state)
+    runtime_rule_set = _rules.RuleSet()
+    try:
+        from . import book_bible_runtime as _runtime
+
+        runtime_rule_set = _runtime.derive_runtime(state).rule_set
+    except Exception:  # noqa: BLE001 - runtime derivation is best-effort
+        runtime_rule_set = _rules.RuleSet()
+    rules: list[Any] = []
+    relations: list[Any] = []
+    hard: list[Any] = []
+    seen: set[tuple[str, str]] = set()
+    for rule_set in (runtime_rule_set, approved):
+        for bucket, target in (
+                (rule_set.rules, rules),
+                (rule_set.relations, relations),
+                (rule_set.hard_constraints, hard)):
+            for item in bucket:
+                key = (type(item).__name__, str(getattr(item, "id", "")))
+                if key in seen:
+                    continue
+                seen.add(key)
+                target.append(item)
+    return _rules.RuleSet(
+        rules=tuple(rules), relations=tuple(relations),
+        hard_constraints=tuple(hard))
+
+
+def bible_rules(state: Optional[Mapping[str, Any]]) -> list[Any]:
+    rule_set = bible_rule_set(state)
+    return [*rule_set.rules, *rule_set.relations, *rule_set.hard_constraints]
+
+
+def bible_entities(state: Optional[Mapping[str, Any]]) -> list[Any]:
+    """Entities recalled from confirmed state and approved address rules."""
+    from . import book_bible_occurrences as _occurrences
+
+    state = state if isinstance(state, Mapping) else {}
+    entities: list[Any] = []
+    existing_forms: set[str] = set()
+    try:
+        from . import book_bible_runtime as _runtime
+
+        for entity in _runtime.derive_runtime(state).entities:
+            entities.append(entity)
+            existing_forms.update(form.casefold()
+                                  for form in entity.match_forms())
+    except Exception:  # noqa: BLE001
+        pass
+    by_id: dict[str, Any] = {
+        str(entity.id): entity for entity in entities if getattr(entity, "id", "")
+    }
+    for record in approved_rule_records(state):
+        kind = _clean(record.get("kind"), 40).casefold()
+        if kind in {"relation", "relation_fact", "hard_constraint"}:
+            continue
+        addressee = _clean(record.get("addressee")
+                           or record.get("object")
+                           or record.get("person"), 320)
+        if not addressee:
+            continue
+        forms = [addressee]
+        for value in [record.get("source"),
+                      *(record.get("aliases") or ())]:
+            text = _clean(value, 320)
+            if text and text.casefold() not in {
+                    form.casefold() for form in forms}:
+                forms.append(text)
+        if all(form.casefold() in existing_forms
+               or form.casefold() == addressee.casefold()
+               for form in forms) and addressee.casefold() in existing_forms:
+            continue
+        if addressee.casefold() in existing_forms:
+            continue
+        entity = _occurrences.Entity(
+            id=addressee, entity_type="person",
+            aliases=tuple(forms), source=addressee)
+        if entity.id in by_id:
+            continue
+        by_id[entity.id] = entity
+        entities.append(entity)
+        existing_forms.update(form.casefold() for form in entity.match_forms())
+    return entities
+
+
+def _chapter_for_segment_index(state: Mapping[str, Any],
+                               index: Optional[int]) -> Optional[int]:
+    if index is None:
+        return None
+    try:
+        from . import book_bible_runtime as _runtime
+
+        return _runtime._chapter_for_segment(state, index)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def bible_occurrence_records(
+    state: Optional[Mapping[str, Any]],
+    *,
+    occurrences: Any = None,
+    segments: Any = None,
+) -> list[Any]:
+    """Occurrence records read from state or recalled from confirmed entities.
+
+    Existing occurrence records on state are read verbatim (without adding any
+    new state field).  When none are present, confirmed runtime entities and
+    approved Book Bible rules are used to recall mentions; an occurrence whose
+    role is uniquely determined by approved rules is marked confirmed.
+    """
+    from . import book_bible_occurrences as _occurrences
+
+    if occurrences is not None:
+        raw = [occurrences] if isinstance(
+            occurrences, (Mapping, str, bytes)) else list(occurrences)
+        return copy.deepcopy(raw)
+    state = state if isinstance(state, Mapping) else {}
+    for key in ("book_bible_occurrences", "occurrences"):
+        stored = state.get(key)
+        if isinstance(stored, Sequence) and not isinstance(
+                stored, (str, bytes)) and stored:
+            return copy.deepcopy(list(stored))
+
+    source_map: dict[str, str] = {}
+    segment_meta: dict[str, dict[str, Any]] = {}
+    if segments is not None:
+        if isinstance(segments, Mapping):
+            pairs = segments.get("pairs")
+            paras = segments.get("paras")
+            if isinstance(pairs, Sequence) and not isinstance(
+                    pairs, (str, bytes)):
+                for index, pair in enumerate(pairs or ()):
+                    if not isinstance(pair, Mapping):
+                        continue
+                    uid = _clean(pair.get("segment_uid")
+                                 or pair.get("uid")
+                                 or pair.get("segment_id"), 120) or str(index)
+                    source_map[uid] = str(pair.get("source") or "")
+                    segment_meta[uid] = dict(pair)
+            elif isinstance(paras, Sequence) and not isinstance(
+                    paras, (str, bytes)):
+                for index, text in enumerate(paras or ()):
+                    source_map[str(index)] = str(text or "")
+            else:
+                for uid, raw in segments.items():
+                    if isinstance(raw, Mapping):
+                        source_map[str(uid)] = str(
+                            raw.get("source") or raw.get("text") or "")
+                        segment_meta[str(uid)] = dict(raw)
+                    else:
+                        source_map[str(uid)] = str(raw or "")
+        elif isinstance(segments, (str, bytes)):
+            state_pairs = _pair_list(state)
+            uid = "0" if not state_pairs else (
+                _clean(state_pairs[0].get("segment_uid")
+                       or state_pairs[0].get("uid"), 120) or "0")
+            source_map[uid] = str(segments)
+        else:
+            for index, raw in enumerate(segments or ()):
+                if isinstance(raw, Mapping):
+                    uid = _clean(raw.get("segment_uid") or raw.get("uid")
+                                 or raw.get("segment_id"), 120) or str(index)
+                    source_map[uid] = str(raw.get("source")
+                                          or raw.get("text") or "")
+                    segment_meta[uid] = dict(raw)
+                elif isinstance(raw, (tuple, list)) and len(raw) >= 2:
+                    source_map[str(raw[0])] = str(raw[1] or "")
+                else:
+                    source_map[str(index)] = str(raw or "")
+    else:
+        pairs = _pair_list(state)
+        paras = _paragraphs(state)
+        for index, pair in enumerate(pairs):
+            uid = _clean(pair.get("segment_uid") or pair.get("uid")
+                         or pair.get("segment_id"), 120) or str(index)
+            source = str(pair.get("source") or "")
+            if not source and index < len(paras):
+                source = str(paras[index] or "")
+            source_map[uid] = source
+            segment_meta[uid] = dict(pair)
+        if not pairs:
+            for index, text in enumerate(paras):
+                source_map[str(index)] = str(text or "")
+    if not source_map:
+        return []
+
+    entities = bible_entities(state)
+    if not entities:
+        return []
+    recalled = _occurrences.recall_occurrences(source_map, entities)
+    if not recalled:
+        return []
+
+    role_by_form: dict[str, list[tuple[str, str, str]]] = {}
+    for record in approved_rule_records(state):
+        kind = _clean(record.get("kind"), 40).casefold()
+        if kind in {"relation", "hard_constraint", "constraint"}:
+            continue
+        addressee = _clean(record.get("addressee")
+                           or record.get("object")
+                           or record.get("person"), 120)
+        speaker = _clean(record.get("speaker")
+                         or record.get("from_speaker"), 120)
+        usage = _clean(record.get("usage") or record.get("use"), 80)
+        if not addressee:
+            continue
+        role = (speaker, addressee, usage)
+        forms = [addressee, record.get("source"),
+                 *(record.get("aliases") or ())]
+        for form in forms:
+            text = _clean(form, 120).casefold()
+            if not text:
+                continue
+            bucket = role_by_form.setdefault(text, [])
+            if role not in bucket:
+                bucket.append(role)
+
+    uid_order = {uid: index for index, uid in enumerate(source_map)}
+    output: list[Any] = []
+    for occurrence in recalled:
+        roles: list[tuple[str, str, str]] = []
+        lookup_forms = {
+            occurrence.surface.casefold(),
+            *(candidate.casefold()
+              for candidate in occurrence.candidate_ids),
+        }
+        for candidate in occurrence.candidate_ids:
+            for entity in entities:
+                if str(getattr(entity, "id", "")) == candidate:
+                    lookup_forms.update(
+                        form.casefold() for form in entity.match_forms())
+        for form in lookup_forms:
+            for role in role_by_form.get(form, ()):
+                if role not in roles:
+                    roles.append(role)
+        if len(roles) == 1:
+            speaker, addressee, usage = roles[0]
+            uid = occurrence.segment_uid
+            meta = segment_meta.get(uid) or {}
+            raw_index = meta.get("segment_index", meta.get("index"))
+            try:
+                segment_index = int(raw_index) if raw_index is not None \
+                    else uid_order.get(uid)
+            except (TypeError, ValueError):
+                segment_index = uid_order.get(uid)
+            chapter = (_chapter_for_segment_index(state, segment_index)
+                       if isinstance(segment_index, int) else None)
+            role_evidence = {
+                "kind": "approved_book_bible_rule",
+                "segment_uid": uid,
+                "segment_index": segment_index,
+                "speaker": speaker,
+                "addressee": addressee,
+                "usage": usage,
+                "chapter": chapter,
+                "paragraph": segment_index,
+            }
+            output.append(_dc_replace(
+                occurrence,
+                usage=usage or occurrence.usage,
+                status="confirmed",
+                evidence=tuple(occurrence.evidence) + (role_evidence,),
+            ))
+        else:
+            output.append(occurrence)
+    return output
+
+
+approved_occurrences = bible_occurrence_records
+occurrence_records = bible_occurrence_records
+bible_occurrences = bible_occurrence_records
 
 
 def glossary_authorities(state: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:

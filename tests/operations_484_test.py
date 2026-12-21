@@ -122,6 +122,7 @@ def test_catalog_declares_eight_operations_across_three_permission_tiers():
         operations.OPERATION_PREVIEW_CONSISTENCY_REPAIR: "read_only",
         operations.OPERATION_CONSISTENCY_REPORT: "read_only",
         operations.OPERATION_APPLY_CONSISTENCY_REPAIR: "dangerous",
+        operations.OPERATION_APPLY_BOOK_BIBLE_RIPPLE: "dangerous",
         operations.OPERATION_START_TASK: "dangerous",
         operations.OPERATION_PAUSE_TASK: "dangerous",
         operations.OPERATION_EXPORT_DELIVERY: "dangerous",
