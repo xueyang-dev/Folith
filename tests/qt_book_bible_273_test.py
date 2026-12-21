@@ -1,0 +1,113 @@
+"""OC-273 / #676: Book Bible dialog viewing, editing and accepting candidates."""
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+
+import core  # noqa: E402
+from folith.qt import adapter  # noqa: E402
+from folith.qt.book_bible_dialog import BookBibleDialog  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def _make_job(tmp_path, monkeypatch, job_id="qtbookbible27301"):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    state = core.new_job_state("book.docx")
+    state.update(
+        p1_done=True, p2_done=False, stage="TERMS_PREPARED",
+        paras=["The bad patch is near Undershaft."],
+        pairs=[{"source": "The bad patch is near Undershaft.",
+                "target": "坏区在安德沙夫特附近。"}],
+        glossary=core.normalize_glossary([{
+            "id": "term-bad", "source": "bad patch", "target": "坏区",
+            "preferred": "坏区", "proposed_target": "坏区",
+            "behavior": "translate", "status": "candidate",
+            "scope": "document",
+        }]),
+        section_digests=[
+            {"unit_id": f"u{index}", "status": "model",
+             "key_entities": ["Undershaft"]}
+            for index in range(4)
+        ],
+    )
+    core.save_job_state(job_id, state)
+    return job_id
+
+
+def _items(dialog) -> dict:
+    output = {}
+    for index in range(dialog.tree.topLevelItemCount()):
+        item = dialog.tree.topLevelItem(index)
+        entry = item.data(0, 0x0100)  # Qt.ItemDataRole.UserRole
+        output[entry["source"]] = item
+    return output
+
+
+def _wait_done(app, dialog, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while dialog._busy and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    assert not dialog._busy, "Book Bible accept did not finish in time"
+
+
+def test_dialog_shows_pending_candidates_and_accept_all_skips_empty_targets(
+        qapp, tmp_path, monkeypatch):
+    job_id = _make_job(tmp_path, monkeypatch)
+    view = adapter.book_bible_view(job_id)
+    dialog = BookBibleDialog(view, job_id=job_id)
+    items = _items(dialog)
+    assert items["bad patch"].text(1) == "坏区"
+    assert items["bad patch"].text(4) == "待确认"
+    assert items["Undershaft"].text(1) == ""
+    assert "待核实" in items["Undershaft"].text(5)
+    assert items["bad patch"].flags() & Qt.ItemFlag.ItemIsEditable
+    items["bad patch"].setText(1, "坏补丁")
+    dialog.tree.setCurrentItem(items["bad patch"])
+    assert dialog.edit_btn.isEnabled()
+    assert dialog.accept_selected_btn.isEnabled()
+
+    dialog._accept_all()
+    _wait_done(qapp, dialog)
+    state = core.load_job_state(job_id)
+    entry = next(item for item in state["glossary"]
+                 if item["source"] == "bad patch")
+    assert entry["status"] == "locked"
+    assert entry["preferred"] == "坏补丁"
+    assert "已跳过 1 条未填译名的候选。" in dialog.status_label.text()
+    refreshed = _items(dialog)
+    assert refreshed["bad patch"].text(4) == "已确认"
+    assert refreshed["bad patch"].text(1) == "坏补丁"
+    assert refreshed["Undershaft"].text(4) == "待确认"
+    dialog.close()
+    dialog.deleteLater()
+
+
+def test_dialog_accept_selected_uses_edited_target(
+        qapp, tmp_path, monkeypatch):
+    job_id = _make_job(tmp_path, monkeypatch, job_id="qtbookbible27302")
+    dialog = BookBibleDialog(adapter.book_bible_view(job_id), job_id=job_id)
+    item = _items(dialog)["bad patch"]
+    item.setText(1, "修补区")
+    dialog.tree.setCurrentItem(item)
+    dialog._accept_selected()
+    _wait_done(qapp, dialog)
+    state = core.load_job_state(job_id)
+    entry = next(entry for entry in state["glossary"]
+                 if entry["source"] == "bad patch")
+    assert entry["status"] == "locked"
+    assert entry["preferred"] == "修补区"
+    dialog.close()
+    dialog.deleteLater()

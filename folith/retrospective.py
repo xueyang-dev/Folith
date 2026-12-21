@@ -153,6 +153,14 @@ def ambiguity_reason(pair: Mapping[str, Any], *,
     return ""
 
 
+def _book_bible_entries(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    try:
+        from folith import book_bible
+        return list(book_bible.confirmed_glossary_entries(state))
+    except Exception:  # noqa: BLE001 - old/malformed state keeps legacy view
+        return []
+
+
 def _glossary_index(glossary: Sequence[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
     index: Dict[str, Dict[str, Any]] = {}
     for entry in glossary or []:
@@ -168,9 +176,15 @@ def _glossary_index(glossary: Sequence[Mapping[str, Any]]) -> Dict[str, Dict[str
         preferred = str(entry.get("preferred") or entry.get("target") or "")
         if not preferred:
             continue
+        aliases = [
+            str(form) for form in [entry.get("source"),
+                                   *(entry.get("source_aliases") or [])]
+            if str(form or "").strip()
+        ]
         index[entry_id] = {
             "entry_id": entry_id,
             "term": str(entry.get("source") or ""),
+            "aliases": aliases,
             "preferred": preferred,
             "scope": str(entry.get("scope") or ""),
             "forbidden": [str(item) for item in entry.get("forbidden") or []
@@ -222,7 +236,8 @@ def observe_batch(
     if not counts["enabled"] or not findings:
         counts["duration_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
         return counts
-    entries = _glossary_index(glossary)
+    glossary_source = [*_book_bible_entries(state), *(glossary or [])]
+    entries = _glossary_index(glossary_source)
     evidence = _evidence_records(state)
     if not isinstance(state.get(EVIDENCE_KEY), list):
         state[EVIDENCE_KEY] = evidence
@@ -234,6 +249,16 @@ def observe_batch(
         if finding.get("type") != "glossary" or not finding.get("conflict"):
             continue
         entry = entries.get(str(finding.get("entry_id") or ""))
+        if entry is None:
+            source_span = str(finding.get("source_span") or "").strip()
+            matches = [
+                candidate for candidate in entries.values()
+                if source_span and any(
+                    term_matches(form, source_span)
+                    for form in candidate.get("aliases") or [candidate["term"]])
+            ]
+            if len(matches) == 1:
+                entry = matches[0]
         segment_index = finding.get("segment_id", finding.get("segment_index"))
         if entry is None or not isinstance(segment_index, int) \
                 or isinstance(segment_index, bool):
@@ -265,7 +290,7 @@ def observe_batch(
     _prune(evidence, MAX_EVIDENCE)
     if sections is None:
         sections = (state.get("document_profile") or {}).get("sections") or []
-    protected_forms = _protected_forms(state, glossary)
+    protected_forms = _protected_forms(state, glossary_source)
     added, skipped = _derive_suggestions(
         state, pairs, evidence, entries, sections, protected_forms=protected_forms)
     counts["suggestions_added"] = added
@@ -396,7 +421,10 @@ def _derive_suggestions(
             target = str(pair.get("target") or "")
             if not target or preferred in target or observed not in target:
                 continue
-            if not term_matches(term, str(pair.get("source") or "")):
+            source_text = str(pair.get("source") or "")
+            if not any(term_matches(form, source_text)
+                       for form in [term, *(entry.get("aliases") or [])]
+                       if str(form or "").strip()):
                 continue
             section = None
             if group["scope"].startswith("section:"):

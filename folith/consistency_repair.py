@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Dict, Mapping, Optional, Sequence
 
+from . import book_bible as _book_bible
 from . import concept_cards as _concept_cards
 from . import consistency
 from . import delivery as _delivery
@@ -682,6 +683,53 @@ def _retrospective_suggestions(state: Mapping[str, Any], pairs: Sequence[Any],
     return output
 
 
+def _glossary_authority_covered(entry: Mapping[str, Any],
+                               entries: Sequence[Mapping[str, Any]]) -> bool:
+    active = [
+        item for item in entries
+        if str(item.get("status") or "") in ("locked", "provisional")
+        and str(item.get("preferred") or item.get("target") or "").strip()
+        and str(item.get("behavior") or "translate")
+        == str(entry.get("behavior") or "translate")
+    ]
+    entry_id = str(entry.get("id") or "")
+    if entry_id and any(str(item.get("id") or "") == entry_id for item in active):
+        return True
+    keys = _entry_identity_forms(entry)
+    if not keys:
+        return False
+    return any(keys & _entry_identity_forms(item) for item in active)
+
+
+def _entity_authority_keys(record: Mapping[str, Any]) -> set:
+    forms = [record.get("source_form"), *(record.get("aliases") or [])]
+    return {str(form).strip().casefold() for form in forms
+            if str(form or "").strip()}
+
+
+def _combined_entities(state: Mapping[str, Any],
+                       raw_records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    effective = [_entity for _entity in _book_bible.confirmed_entity_records(state)]
+    output = [dict(record) for record in effective]
+    if not output:
+        return [dict(record) for record in raw_records]
+    covered_keys = {record_usage(record): _entity_authority_keys(record)
+                    for record in effective}
+    # Two effective records of the same usage may exist; merge their key sets.
+    for record in effective:
+        usage = record_usage(record)
+        covered_keys.setdefault(usage, set())
+        covered_keys[usage] |= _entity_authority_keys(record)
+    for record in raw_records:
+        if str(record.get("status") or "") == "rejected":
+            continue
+        raw_forms = _entity_authority_keys(record)
+        if raw_forms & covered_keys.get(record_usage(record), set()):
+            continue
+        output.append(dict(record))
+    return output
+
+
 def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     """Return current, read-only targeted repair suggestions, stably ordered."""
     state = state if isinstance(state, Mapping) else {}
@@ -689,6 +737,9 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
     if not pairs:
         return []
     entries = _entries(state)
+    for entry in _book_bible.confirmed_glossary_entries(state):
+        if not _glossary_authority_covered(entry, entries):
+            entries.append(dict(entry))
     entries_by_key = entries
     output = []
     for entry in entries:
@@ -696,8 +747,12 @@ def suggestions(state: Optional[Mapping[str, Any]]) -> list:
         if item is not None:
             output.append(item)
     known_forms = consistency.collect_known_forms(state)
+    for form in _book_bible.known_target_forms(state):
+        if form and form.casefold() not in {item.casefold() for item in known_forms}:
+            known_forms.append(form)
     decisions = state.get("concept_decisions")
     registry_records = EntityRegistry(state.get("entity_registry") or []).records
+    registry_records = _combined_entities(state, registry_records)
     for record in registry_records:
         item = _entity_suggestion(record, state, decisions, known_forms,
                                   registry_records)

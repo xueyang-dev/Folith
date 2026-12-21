@@ -6158,6 +6158,40 @@ def prepare_source_update(job_id: str, path: str) -> dict:
                         "segmentation": segmentation, "report": report, "anchors": anchors,
                         "non_body_units": non_body_units}}
 
+def book_bible_view(job_id: str, state: dict | None = None, *,
+                    limit: int = 30) -> dict:
+    """Read-only whole-book setting summary derived on demand (no state write)."""
+    from folith import book_bible
+
+    state = state if state is not None else load_state(job_id)
+    return book_bible.build_book_bible(state, limit=limit)
+
+
+def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
+    """Export the current derived Book Bible as Markdown or JSON."""
+    from folith import book_bible
+
+    state = load_state(job_id)
+    try:
+        return book_bible.export_book_bible(state, path, format=format)
+    except (OSError, ValueError) as exc:
+        raise AdapterError(f"无法导出全书设定集：{exc}") from exc
+
+
+def accept_book_bible_candidates(job_id: str, rows: Sequence[dict]) -> str:
+    """Lock selected pending Book Bible candidates for the whole document."""
+    from folith.engine import book_bible_ops
+
+    try:
+        _state, ok, message = book_bible_ops.accept_candidates(
+            job_id, list(rows or []))
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or "无法接受候选译名") from exc
+    if not ok:
+        raise AdapterError(message or "无法接受候选译名")
+    return message
+
+
 __all__ = [
     'ACTIONABLE_FILTER_GROUPS',
     'CANDIDATE_DECISIONS',
@@ -6270,6 +6304,7 @@ __all__ = [
     '_wizard_write_terms',
     '_write_bytes_atomically',
     '_yes',
+    'accept_book_bible_candidates',
     'accept_candidate_with',
     'accept_entity_variants',
     'accept_review_item',
@@ -6298,6 +6333,7 @@ __all__ = [
     'available_actions',
     'batch_apply_entity_repair',
     'bind_state_hint',
+    'book_bible_view',
     'bypass_glossary_freeze',
     'cancel_job',
     'case_views',
@@ -6343,6 +6379,7 @@ __all__ = [
     'explain_failure',
     'explain_review_item',
     'export_current_assets',
+    'export_book_bible',
     'export_plan',
     'export_project_memory_to',
     'export_report',
