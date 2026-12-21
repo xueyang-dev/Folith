@@ -1162,7 +1162,9 @@ def _retranslation_context_packet(state: Dict[str, Any], request: Dict[str, Any]
         state.get("knowledge_candidates") or [],
         authoritative_entries=glossary, sources=[source])
     entity_hints = registry.hints_for(
-        [source], glossary_entries=glossary, limit=12)
+        [source], glossary_entries=glossary, limit=12,
+        document_profile=document_profile, section_profile=section_profile,
+        segment_id=index)
     selected, _injected_ids = select_glossary_for_segments(
         [source], glossary + provisional, document_profile, section_profile,
         segment_ids=[index], concept_decisions=state.get("concept_decisions"))
