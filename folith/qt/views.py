@@ -5819,9 +5819,9 @@ class WorkbenchView(QWidget):
         self.terms_panel.mark_clean()
         self._render_terms(force=True)
 
-    def _render_review(self) -> None:
-        """审校页只在可见且 review 域脏时重算（不可见完全不跑）。"""
-        _render_review_page(self)
+    def _render_review(self, *, allow_hidden: bool = False) -> None:
+        """审校页可见或全景需要事实时重算；普通隐藏页不跑。"""
+        _render_review_page(self, allow_hidden=allow_hidden)
 
     def _load_pdf(self, job_id: str) -> None:
         """PDF 有「原页」，流式源有「原位置」上下文；切换任务时判断一次（#61）。

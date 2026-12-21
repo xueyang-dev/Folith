@@ -75,6 +75,7 @@ class ProjectionDeferred:
 def projection_tasks(view, *, refresh_delivery: bool = False) -> list:
     """Ordered idle tasks for ``WorkbenchView.apply_projection``."""
     from . import open_deferral
+    from ._workbench_review_render import review_facts_live
 
     tasks = [
         lambda: open_deferral.render_or_defer_delivery(
@@ -82,6 +83,8 @@ def projection_tasks(view, *, refresh_delivery: bool = False) -> list:
     ]
     if view.review_panel._is_page_active():
         tasks.append(view._render_review)
+    elif review_facts_live(view):
+        tasks.append(lambda: view._render_review(allow_hidden=True))
     tasks.extend([
         view._render_terms,
         view._render_followup,

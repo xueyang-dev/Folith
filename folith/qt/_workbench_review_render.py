@@ -10,6 +10,20 @@ from __future__ import annotations
 from . import adapter, render_guard
 
 
+def review_facts_live(view) -> bool:
+    """Whether the review projection must stay fresh for this view.
+
+    The visible review page always needs it.  The studio panorama also reads
+    review facts (待核数 / blocking / ``view()``) while its review tab is
+    hidden, so those saves render facts in hidden mode without rebuilding the
+    review list.  Ordinary hidden review pages keep skipping entirely.
+    """
+    if view.review_panel._is_page_active():
+        return True
+    studio = getattr(view, "studio", None)
+    return bool(studio is not None and studio.in_panorama())
+
+
 def render_review(view, *, allow_hidden: bool = False) -> None:
     """Render the review data; hidden pages skip unless explicitly needed.
 

@@ -1105,3 +1105,47 @@ def test_studio_inspector_shows_latest_committed_segment(client, monkeypatch):
     state = stage._seats["translate-0"].state
     assert state.sample_source and state.sample_target
     assert state.sample_source != "—" and state.sample_target != "—"
+
+
+def test_studio_panorama_save_updates_review_facts_without_rebuilding_list(client, monkeypatch):
+    from qt_save_edit_background_1009_test import _settle_save
+
+    window, app = client["window"], client["app"]
+    b = _open(client, findings=[{
+        "finding_id": "f1", "segment_index": 2, "severity": "blocking",
+        "reason": "待核问题", "resolved": False,
+    }])
+    desk = b.studio
+    panel = b.review_panel
+    assert desk.in_panorama()
+    app.processEvents()
+    assert panel._is_page_active() is False
+
+    calls = {"apply": 0, "rebuild": 0}
+    real_apply, real_rebuild = panel.apply, panel._rebuild_list
+
+    def spy_apply(view, **kwargs):
+        calls["apply"] += 1
+        return real_apply(view, **kwargs)
+
+    def spy_rebuild():
+        calls["rebuild"] += 1
+        return real_rebuild()
+
+    monkeypatch.setattr(panel, "apply", spy_apply)
+    monkeypatch.setattr(panel, "_rebuild_list", spy_rebuild)
+    b.select_segment(2)
+    b.set_editor_text_for_test("第 3 段人工修改。")
+    window.submit_edit(2)
+    window.flush_edits_now()
+    _settle_save(window, app)
+
+    assert desk.in_panorama() and panel._is_page_active() is False
+    assert calls["apply"] >= 1
+    assert calls["rebuild"] == 0
+    assert panel._list_dirty is True
+    state = client["core"].load_job_state(b.job_id)
+    full = client["adapter"].review_queue(b.job_id, state)
+    view = panel.view()
+    assert view["queue_counts"] == full["queue_counts"]
+    assert view["filter_counts"] == full["filter_counts"]

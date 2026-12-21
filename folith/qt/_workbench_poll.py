@@ -18,6 +18,7 @@ from . import i18n
 from ._workbench_save_flow import _WorkbenchSaveFlowMixin  # noqa: F401 - re-export for window
 from . import _save_timing
 from . import _workbench_save_projection as _save_projection
+from ._workbench_review_render import review_facts_live
 
 
 
@@ -285,7 +286,7 @@ class _WorkbenchPollMixin:
         self._save_projection_in_flight = True
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
         rebaseline_delta = bool(
             adapter.delta_enabled()
             and self._delta_feed is not None
@@ -706,7 +707,7 @@ class _WorkbenchPollMixin:
         # wait for a settled workbench wait for the projections too.
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
         refresh_delivery = terminal_change
         save_token = self._save_projection_token
 
@@ -802,7 +803,7 @@ class _WorkbenchPollMixin:
         self._state_load_in_flight = True
 
         count_occurrences = self.workbench.terms_open()
-        review_active = bool(self.workbench.review_panel._is_page_active())
+        review_active = review_facts_live(self.workbench)
 
         def read():
             state = (cached_state if signature == cached_at_start
