@@ -62,17 +62,22 @@ def legacy_term_matches(term: str, text: str,
                    for span in spans)
     forms = sorted(dict.fromkeys(terminology.morphological_source_forms(term)),
                    key=lambda form: (-len(form), form))
-    if len(forms) <= 1:
-        body = terminology.re.escape(term)
-    else:
-        body = "(?:" + "|".join(terminology.re.escape(form)
-                                for form in forms) + ")"
-    pattern = terminology.re.compile(
-        r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])",
-        terminology.re.IGNORECASE)
+    term_key = term.casefold()
+    branches = []
+    for form in forms:
+        escaped = terminology.re.escape(form)
+        if form.casefold() == term_key:
+            branches.append(r"(?<![A-Za-z0-9_])" + escaped
+                            + r"(?![A-Za-z0-9_])")
+        else:
+            branches.append(r"(?<![A-Za-z0-9_-])" + escaped
+                            + r"(?![A-Za-z0-9_-])")
+    if not branches:
+        return False
+    body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+    pattern = terminology.re.compile(body, terminology.re.IGNORECASE)
     exact = {str(value).strip().casefold() for value in known_terms or ()
              if str(value or "").strip()}
-    term_key = term.casefold()
     for match in pattern.finditer(text):
         matched_key = match.group(0).casefold()
         if exact and matched_key != term_key and matched_key in exact:

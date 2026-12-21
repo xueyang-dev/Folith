@@ -373,18 +373,31 @@ def _term_pattern(term: str) -> "re.Pattern[str]":
     return _cache_term_pattern(cache_key, pattern)
 
 
+def _morph_pattern_source(term: str, forms: Iterable[str]) -> str:
+    """构造受控词形 alternation：基形保持原词界，屈折变体额外排除连字符粘连。"""
+    term_key = str(term or "").strip().casefold()
+    branches: List[str] = []
+    for form in sorted(dict.fromkeys(str(f or "") for f in forms if str(f or "")),
+                       key=lambda value: (-len(value), value)):
+        escaped = re.escape(form)
+        if form.casefold() == term_key:
+            branches.append(r"(?<![A-Za-z0-9_])" + escaped
+                            + r"(?![A-Za-z0-9_])")
+        else:
+            branches.append(r"(?<![A-Za-z0-9_-])" + escaped
+                            + r"(?![A-Za-z0-9_-])")
+    if not branches:
+        return r"(?![\s\S])"
+    if len(branches) == 1:
+        return branches[0]
+    return "(?:" + "|".join(branches) + ")"
+
+
 def _term_morph_pattern_source(term: str) -> str:
     """非 CJK 术语的受控词形 alternation 模式（最长词形优先）。"""
     if _CJK_RE.search(term):
-        body = re.escape(term)
-    else:
-        forms = sorted(dict.fromkeys(morphological_source_forms(term)),
-                       key=lambda form: (-len(form), form))
-        if len(forms) <= 1:
-            body = re.escape(term)
-        else:
-            body = "(?:" + "|".join(re.escape(form) for form in forms) + ")"
-    return r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])"
+        return r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])"
+    return _morph_pattern_source(term, morphological_source_forms(term))
 
 
 def _term_morph_pattern(term: str) -> "re.Pattern[str]":
@@ -692,13 +705,7 @@ def _forward_morph_forms(term: str) -> List[str]:
 
 
 def _term_forward_morph_pattern_source(term: str) -> str:
-    forms = sorted(dict.fromkeys(_forward_morph_forms(term)),
-                   key=lambda form: (-len(form), form))
-    if len(forms) <= 1:
-        body = re.escape(term)
-    else:
-        body = "(?:" + "|".join(re.escape(form) for form in forms) + ")"
-    return r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])"
+    return _morph_pattern_source(term, _forward_morph_forms(term))
 
 
 def _term_forward_morph_spans(term: str, text: str,
@@ -2112,15 +2119,20 @@ class _SegmentMatcher:
     """
 
     __slots__ = ("revision", "_word_root", "_plain_root",
-                 "_word_chars", "_patterns", "_local", "_morph_forms")
+                 "_word_chars", "_patterns", "_local", "_morph_forms",
+                 "_exact_terms")
 
     #: Per-thread memo caps: the memo is a pure cache, so dropping it never
     #: changes results; the cap only keeps a long session from growing it without
     #: bound (the old shared `_transitions` grew with every distinct char).
     _MEMO_LIMIT = 50_000
 
-    def __init__(self, revision: str, terms: Iterable[str]):
+    def __init__(self, revision: str, terms: Iterable[str],
+                 exact_terms: Optional[Iterable[str]] = None):
         self.revision = revision
+        self._exact_terms = frozenset(
+            str(term or "").strip().casefold() for term in exact_terms or ()
+            if str(term or "").strip())
         self._word_root = _TrieNode()
         self._plain_root = _TrieNode()
         word_chars: set = set()
@@ -2236,18 +2248,23 @@ class _SegmentMatcher:
             # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界。
             # 一个文本字符可能同时对应多个 term 字符（如 ſ/s/S），并行维护
             # 当前活跃节点集合，不能只取第一个命中的分支。
-            if not has_word or text[i].isspace():
+            if (not has_word or text[i].isspace()
+                    or (i > 0 and _is_word_char(text[i - 1]))):
                 continue
             active = [word_root]
-            left_ok = i == 0 or not _is_word_char(text[i - 1])
+            left_hyphen = i > 0 and text[i - 1] == "-"
             for j in range(i, n):
                 next_active = []
                 for node in active:
                     children, ends = self._step(node, text[j], word=True,
                                                 transitions=transitions)
-                    if ends and left_ok and (j + 1 >= n or not _is_word_char(text[j + 1])):
+                    if ends and (j + 1 >= n or not _is_word_char(text[j + 1])):
                         end = j + 1
+                        right_hyphen = end < n and text[end] == "-"
                         for hit_term in ends:
+                            if (hit_term.casefold() not in self._exact_terms
+                                    and (left_hyphen or right_hyphen)):
+                                continue
                             word_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
@@ -2303,6 +2320,14 @@ def _matcher_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
     return tuple(sorted(terms))
 
 
+def _matcher_exact_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
+    """术语表的显式源词/别名（基形），用于区分基形与屈折变体的连字符边界。"""
+    exact: set = set()
+    for entry in entries:
+        exact.update(source_forms(entry))
+    return tuple(sorted(exact))
+
+
 def _matcher_revision(terms: Iterable[str]) -> str:
     """词形集合修订号：带长度前缀与排序，避免 "A"+"BC" 与 "AB"+"C" 撞键。"""
     digest = hashlib.sha1()
@@ -2319,15 +2344,17 @@ def segment_matcher(entries: Sequence[Mapping[str, Any]],
                     revision: Optional[str] = None) -> _SegmentMatcher:
     """取（必要时构造）整段匹配器；键为词形集合的内容修订号。"""
     terms = _matcher_terms(entries)
+    exact_terms = _matcher_exact_terms(entries)
     if revision is None:
-        revision = _matcher_revision(terms)
+        revision = _matcher_revision(
+            tuple(terms) + ("\x00exact\x00",) + exact_terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:
             _MATCHER_CACHE.move_to_end(revision)
             _MATCHER_STATS["hits"] += 1
             return cached
-    built = _SegmentMatcher(revision, terms)
+    built = _SegmentMatcher(revision, terms, exact_terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:

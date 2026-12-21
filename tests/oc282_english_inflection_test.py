@@ -136,6 +136,77 @@ def test_compliance_source_preferred_leak_and_occurrence_alignment():
         "algorithm", "算法", both, segment_id=0) == []
 
 
+# ---------------- director-requested counterexamples (OC-288) ----------------
+
+def test_short_word_counterexamples_do_not_match():
+    false_cases = [
+        ("art", "article"), ("art", "party"), ("art", "artist"),
+        ("cat", "category"), ("cat", "cattle"),
+        ("Smith", "Smithson"),
+        ("use", "user"), ("use", "useful"), ("use", "used-to"),
+        ("tin", "tinder"), ("tin", "tiny"), ("tin", "tint"),
+        ("man", "many"), ("man", "manner"), ("man", "manage"),
+        ("sing", "singer"), ("sing", "single"), ("sing", "singular"),
+    ]
+    for term, text in false_cases:
+        assert terminology.term_matches(term, text) is False, (term, text)
+        assert terminology.term_spans(term, text) == [], (term, text)
+
+    for term, text in [
+        ("Smith", "Smith's book"), ("Smith", "Smith’s book"),
+        ("use", "uses"), ("use", "used"), ("use", "using"),
+        ("art", "arts"), ("cat", "cats"), ("tin", "tins"),
+        ("sing", "sings"), ("sing", "singing"),
+    ]:
+        assert terminology.term_matches(term, text) is True, (term, text)
+        assert terminology.term_spans(term, text), (term, text)
+
+
+def test_short_word_counterexamples_across_source_hit_leak_and_compliance():
+    # 源词命中路径：term_matches / entry_source_hit / CompiledGlossary / selection
+    for term, text in [
+        ("art", "article"), ("cat", "category"), ("Smith", "Smithson"),
+        ("use", "user"), ("use", "used-to"), ("tin", "tinder"),
+        ("man", "many"), ("sing", "singer"),
+    ]:
+        entry = _entry(term)
+        assert terminology.entry_matches(entry, text) is False, (term, text)
+        assert terminology.entry_source_hit(entry, text) is False, (term, text)
+        compiled = terminology.compiled_glossary([entry])
+        assert compiled.matches(term, text) is False, (term, text)
+        selected, _ = terminology.select_glossary_for_segments([text], [entry])
+        assert selected == [], (term, text, selected)
+
+    assert terminology.entry_source_hit(_entry("use"), "uses") is True
+    assert terminology.entry_source_hit(_entry("Smith"), "Smith's") is True
+
+    # 泄漏检测路径：无关词不能当原文残留
+    use_entry = _entry("use", "使用")
+    findings = terminology.check_glossary_compliance(
+        "use here", "used-to here", [use_entry], segment_id=0)
+    assert not any(item.get("kind") == "glossary_source_leak"
+                   for item in findings), findings
+    art_entry = _entry("art", "艺术")
+    findings = terminology.check_glossary_compliance(
+        "art here", "article here", [art_entry], segment_id=0)
+    assert not any(item.get("kind") == "glossary_source_leak"
+                   for item in findings), findings
+    # 正例：真实屈折残留仍会被检出
+    leak = terminology.check_glossary_compliance(
+        "use here", "uses here", [use_entry], segment_id=0)
+    assert any(item.get("kind") == "glossary_source_leak" for item in leak), leak
+
+    # 合规检查路径：源文/译文中只有无关词时不产生术语违规
+    assert terminology.check_glossary_compliance(
+        "article here", "文章在这里。", [art_entry], segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "used-to here", "过去常常在这里。", [use_entry], segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "many people", "许多人。", [_entry("man", "男人")], segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "a singer", "一位歌手。", [_entry("sing", "唱")], segment_id=0) == []
+
+
 # ---------------- performance benchmark ----------------
 
 def test_glossary_selection_performance_10k_segments_300_terms():
