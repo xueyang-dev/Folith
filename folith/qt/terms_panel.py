@@ -225,6 +225,10 @@ class TermsPanel(QWidget):
         self.locate_button.clicked.connect(self._locate_current)
         self.book_bible_button = QPushButton(i18n.tr('全书设定集…'))
         self.book_bible_button.clicked.connect(self._open_book_bible)
+        self.consistency_report_button = QPushButton(
+            i18n.tr('全书一致性报告…'))
+        self.consistency_report_button.clicked.connect(
+            self._open_consistency_report)
         self.impact_heading = QLabel('')
         self.impact_heading.setWordWrap(True)
         # 影响范围预览也是同一张"术语表"外观（F15）：面板里不允许第二套表格。
@@ -348,6 +352,7 @@ class TermsPanel(QWidget):
         quick_actions.addWidget(self.locate_button)
         quick_actions.addWidget(self.workspace_button)
         quick_actions.addWidget(self.book_bible_button)
+        quick_actions.addWidget(self.consistency_report_button)
         quick_actions.addWidget(self.conflicts_button)
         layout.addWidget(self.duplicates_button)
         layout.addWidget(self.hint)
@@ -616,6 +621,11 @@ class TermsPanel(QWidget):
         from .book_bible_dialog import open_book_bible_dialog
         host = self.window() or self
         open_book_bible_dialog(host, self._job_id)
+
+    def _open_consistency_report(self) -> None:
+        from .consistency_report_dialog import open_consistency_report_dialog
+        host = self.window() or self
+        open_consistency_report_dialog(host, self._job_id)
 
     def _open_impact_segment(self, row: int, _column: int) -> None:
         item = self.impact_table.item(row, 0)

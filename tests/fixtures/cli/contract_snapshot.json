@@ -92,6 +92,57 @@
     "data_dir": "<DATA_DIR>",
     "schema_version": 1
   },
+  "consistency": {
+    "command": "consistency",
+    "count": 0,
+    "data_dir": "<DATA_DIR>",
+    "export_format": "",
+    "exported_path": "",
+    "job_id": "job-001",
+    "report": {
+      "conflicts": [],
+      "document_type": "consistency_report",
+      "job_id": "job-001",
+      "summary": {
+        "by_category": {
+          "entity": 0,
+          "terminology": 0
+        },
+        "by_kind": {},
+        "by_severity": {
+          "actionable": 0,
+          "blocking": 0,
+          "informational": 0
+        },
+        "repairable_conflicts": 0,
+        "segment_count": 2,
+        "total_conflicts": 0,
+        "total_occurrences": 0,
+        "total_segments": 0,
+        "unrepairable_conflicts": 0
+      },
+      "version": 1
+    },
+    "schema_version": 1,
+    "summary": {
+      "by_category": {
+        "entity": 0,
+        "terminology": 0
+      },
+      "by_kind": {},
+      "by_severity": {
+        "actionable": 0,
+        "blocking": 0,
+        "informational": 0
+      },
+      "repairable_conflicts": 0,
+      "segment_count": 2,
+      "total_conflicts": 0,
+      "total_occurrences": 0,
+      "total_segments": 0,
+      "unrepairable_conflicts": 0
+    }
+  },
   "doctor": {
     "checks": {
       "connections": {
@@ -8446,6 +8497,407 @@
             "type": "string"
           },
           {
+            "description": "导出到指定路径（.json 默认 JSON，其余默认 Markdown）；只写该路径",
+            "name": "--output",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "导出格式：md / markdown / json（省略按 --output 后缀）",
+            "name": "--format",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "consistency",
+        "result_schema": {
+          "properties": {
+            "command": {
+              "const": "consistency",
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "export_format": {
+              "type": "string"
+            },
+            "exported_path": {
+              "type": "string"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "report": {
+              "properties": {
+                "conflicts": {
+                  "items": {
+                    "properties": {
+                      "basis": {
+                        "type": "string"
+                      },
+                      "category": {
+                        "type": "string"
+                      },
+                      "changes_count": {
+                        "type": "integer"
+                      },
+                      "conflict_id": {
+                        "type": "string"
+                      },
+                      "finding_ids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "locations": {
+                        "items": {
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "after": {
+                              "type": "string"
+                            },
+                            "before": {
+                              "type": "string"
+                            },
+                            "finding_ids": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "reason_code": {
+                              "type": "string"
+                            },
+                            "section_id": {
+                              "type": "string"
+                            },
+                            "section_topic": {
+                              "type": "string"
+                            },
+                            "segment_id": {
+                              "type": "string"
+                            },
+                            "segment_index": {
+                              "type": "integer"
+                            },
+                            "segment_number": {
+                              "type": "integer"
+                            },
+                            "source": {
+                              "type": "string"
+                            },
+                            "target": {
+                              "type": "string"
+                            },
+                            "variants": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "segment_index",
+                            "segment_number",
+                            "segment_id",
+                            "section_id",
+                            "section_topic",
+                            "source",
+                            "target",
+                            "before",
+                            "after",
+                            "action",
+                            "reason",
+                            "reason_code",
+                            "variants",
+                            "finding_ids"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "manual_count": {
+                        "type": "integer"
+                      },
+                      "observed_targets": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "occurrence_count": {
+                        "type": "integer"
+                      },
+                      "preferred_target": {
+                        "type": "string"
+                      },
+                      "protected_count": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "repair_available": {
+                        "type": "boolean"
+                      },
+                      "repair_id": {
+                        "type": "string"
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "usage": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "conflict_id",
+                      "kind",
+                      "category",
+                      "severity",
+                      "source",
+                      "preferred_target",
+                      "observed_targets",
+                      "usage",
+                      "occurrence_count",
+                      "repair_available",
+                      "repair_id",
+                      "changes_count",
+                      "protected_count",
+                      "manual_count",
+                      "reason",
+                      "basis",
+                      "finding_ids",
+                      "locations"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "document_type": {
+                  "const": "consistency_report",
+                  "type": "string"
+                },
+                "job_id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "properties": {
+                    "by_category": {
+                      "properties": {
+                        "entity": {
+                          "type": "integer"
+                        },
+                        "terminology": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "terminology",
+                        "entity"
+                      ],
+                      "type": "object"
+                    },
+                    "by_kind": {
+                      "type": "object"
+                    },
+                    "by_severity": {
+                      "properties": {
+                        "actionable": {
+                          "type": "integer"
+                        },
+                        "blocking": {
+                          "type": "integer"
+                        },
+                        "informational": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "blocking",
+                        "actionable",
+                        "informational"
+                      ],
+                      "type": "object"
+                    },
+                    "repairable_conflicts": {
+                      "type": "integer"
+                    },
+                    "segment_count": {
+                      "type": "integer"
+                    },
+                    "total_conflicts": {
+                      "type": "integer"
+                    },
+                    "total_occurrences": {
+                      "type": "integer"
+                    },
+                    "total_segments": {
+                      "type": "integer"
+                    },
+                    "unrepairable_conflicts": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "total_conflicts",
+                    "total_occurrences",
+                    "total_segments",
+                    "repairable_conflicts",
+                    "unrepairable_conflicts",
+                    "segment_count",
+                    "by_severity",
+                    "by_category",
+                    "by_kind"
+                  ],
+                  "type": "object"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "version",
+                "document_type",
+                "job_id",
+                "summary",
+                "conflicts"
+              ],
+              "type": "object"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "summary": {
+              "properties": {
+                "by_category": {
+                  "properties": {
+                    "entity": {
+                      "type": "integer"
+                    },
+                    "terminology": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "terminology",
+                    "entity"
+                  ],
+                  "type": "object"
+                },
+                "by_kind": {
+                  "type": "object"
+                },
+                "by_severity": {
+                  "properties": {
+                    "actionable": {
+                      "type": "integer"
+                    },
+                    "blocking": {
+                      "type": "integer"
+                    },
+                    "informational": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "blocking",
+                    "actionable",
+                    "informational"
+                  ],
+                  "type": "object"
+                },
+                "repairable_conflicts": {
+                  "type": "integer"
+                },
+                "segment_count": {
+                  "type": "integer"
+                },
+                "total_conflicts": {
+                  "type": "integer"
+                },
+                "total_occurrences": {
+                  "type": "integer"
+                },
+                "total_segments": {
+                  "type": "integer"
+                },
+                "unrepairable_conflicts": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "total_conflicts",
+                "total_occurrences",
+                "total_segments",
+                "repairable_conflicts",
+                "unrepairable_conflicts",
+                "segment_count",
+                "by_severity",
+                "by_category",
+                "by_kind"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "job_id",
+            "count",
+            "summary",
+            "report",
+            "exported_path",
+            "export_format"
+          ],
+          "type": "object"
+        },
+        "summary": "只读生成全书一致性报告（术语/实体名冲突按严重度与出现次数排序，附段落定位与依据）；可回修冲突带 repair_id（用 propose --repair-id 预览并确认统一），可显式导出 Markdown/JSON"
+      },
+      {
+        "arguments": [
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -8931,7 +9383,7 @@
             "type": "string"
           },
           {
-            "description": "一致性回修建议 ID（先用 findings JOB --json 查看 repair_suggestions）",
+            "description": "一致性回修建议 ID（先用 findings 或 consistency 查看 repair_suggestions / repair_id）",
             "name": "--repair-id",
             "required": false,
             "type": "string"

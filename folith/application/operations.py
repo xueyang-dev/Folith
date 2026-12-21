@@ -86,6 +86,7 @@ OPERATION_SUBMIT_CANDIDATES = "submit_candidates"
 OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS = "consistency_repair_suggestions"
 OPERATION_PREVIEW_CONSISTENCY_REPAIR = "preview_consistency_repair"
 OPERATION_APPLY_CONSISTENCY_REPAIR = "apply_consistency_repair"
+OPERATION_CONSISTENCY_REPORT = "consistency_report"
 OPERATION_START_TASK = "start_task"
 OPERATION_PAUSE_TASK = "pause_task"
 OPERATION_EXPORT_DELIVERY = "export_delivery"
@@ -139,6 +140,9 @@ _OPERATION_SPECS: tuple[OperationSpec, ...] = (
     OperationSpec(
         OPERATION_PREVIEW_CONSISTENCY_REPAIR, Permission.READ_ONLY,
         "Preview one consistency repair suggestion row by row without writing text"),
+    OperationSpec(
+        OPERATION_CONSISTENCY_REPORT, Permission.READ_ONLY,
+        "Build the deterministic whole-book terminology/entity consistency report"),
     OperationSpec(
         OPERATION_APPLY_CONSISTENCY_REPAIR, Permission.DANGEROUS,
         "Apply only the human-selected rows of a reviewed consistency repair preview",
@@ -358,6 +362,22 @@ def preview_consistency_repair(job_id: Any, repair_id: str = "", *,
     if current is None:
         raise ValueError("找不到任务")
     return dict(_core().preview_consistency_repair(current, repair_id))
+
+
+def consistency_report(job_id: Any = "",
+                       state: Optional[Mapping[str, Any]] = None, *,
+                       source: str = SOURCE_GUI) -> Dict[str, Any]:
+    """Read-only whole-book consistency report (#479)."""
+    authorize_operation(OPERATION_CONSISTENCY_REPORT, source=source)
+    current = state
+    resolved_job = str(job_id or "") if not isinstance(job_id, Mapping) else ""
+    if isinstance(job_id, Mapping) and current is None:
+        current = job_id
+    if current is None and resolved_job:
+        current = _core().load_job_state(resolved_job)
+    from folith import consistency_report as _report  # noqa: PLC0415
+
+    return _report.build_report(current or {}, job_id=resolved_job)
 
 
 # ---------------------------------------------------------------------------
@@ -602,6 +622,7 @@ __all__ = [
     "ConfirmationRequiredError",
     "OPERATIONS",
     "OPERATION_APPLY_CONSISTENCY_REPAIR",
+    "OPERATION_CONSISTENCY_REPORT",
     "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
     "OPERATION_EXPORT_DELIVERY",
     "OPERATION_LOG_FILE",
@@ -633,6 +654,7 @@ __all__ = [
     "append_operation",
     "apply_consistency_repair",
     "authorize_operation",
+    "consistency_report",
     "consistency_repair_suggestions",
     "continue_task",
     "export_delivery",

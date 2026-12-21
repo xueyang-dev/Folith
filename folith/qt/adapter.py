@@ -271,7 +271,7 @@ from folith.application.workspace import (
     forget_launch_requested as forget_launch_requested,
     freeze_glossary as freeze_glossary,
     friendly_gate_message as friendly_gate_message,
-    glossary_view as glossary_view, book_bible_view as book_bible_view,
+    glossary_view as glossary_view, book_bible_view as book_bible_view, consistency_report_view as consistency_report_view, export_consistency_report as export_consistency_report,
     import_project_memory_from as import_project_memory_from,
     import_wizard_export_report as import_wizard_export_report,
     import_wizard_preflight as import_wizard_preflight,

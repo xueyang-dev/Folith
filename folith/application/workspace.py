@@ -2476,6 +2476,30 @@ def apply_consistency_repair(job_id: str, preview: dict,
         raise AdapterError(str(exc) or type(exc).__name__) from exc
 
 
+def consistency_report_view(job_id: str, state: dict | None = None) -> dict:
+    """Read-only whole-book consistency report (via the operation layer)."""
+    state = state if state is not None else load_state(job_id)
+    try:
+        return _operations.consistency_report(
+            job_id, state, source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
+def export_consistency_report(job_id: str, path: str,
+                              format: str | None = None,
+                              report: dict | None = None) -> str:
+    """Write the report to the user-selected Markdown/JSON path only."""
+    from folith import consistency_report
+
+    data = report if isinstance(report, dict) and "conflicts" in report \
+        else consistency_report_view(job_id)
+    try:
+        return consistency_report.export_report(data, path, format=format)
+    except (OSError, ValueError) as exc:
+        raise AdapterError(f"无法导出全书一致性报告：{exc}") from exc
+
+
 def entity_repair_preview(job_id: str, source: str, target: str,
                           *, state: dict | None = None) -> list[dict]:
     if not str(target or "").strip():
@@ -6343,6 +6367,7 @@ __all__ = [
     'clear_vision_connection',
     'concept_workflow_view',
     'confirm_source_segment',
+    'consistency_report_view',
     'consistency_repair_suggestions',
     'copy_delivery_assets',
     'create_project',
@@ -6380,6 +6405,7 @@ __all__ = [
     'explain_review_item',
     'export_current_assets',
     'export_book_bible',
+    'export_consistency_report',
     'export_plan',
     'export_project_memory_to',
     'export_report',

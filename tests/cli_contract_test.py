@@ -399,6 +399,7 @@ raise SystemExit(code)
         ["doctor", "--json", "--data-dir", str(data_dir)],
         ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
         ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["consistency", "job-001", "--json", "--data-dir", str(data_dir)],
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
         ["snapshots", "job-001", "--json", "--data-dir", str(data_dir)],
@@ -432,7 +433,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
     assert names == ["init", "jobs", "show", "status", "usage", "schema",
                      "run", "resume", "export", "snapshots", "bench", "connections",
                      "projects", "wait", "doctor", "segments", "findings",
-                     "names", "validate", "propose", "candidates",
+                     "consistency", "names", "validate", "propose", "candidates",
                      "pause", "cancel", "retry", "watch", "logs",
                      "glossary", "tm", "style"]
     for entry in schema_payload["commands"]:
@@ -479,6 +480,7 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "doctor": _run_cli(["doctor", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "segments": _run_cli(["segments", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "findings": _run_cli(["findings", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
+        "consistency": _run_cli(["consistency", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "names": _run_cli(["names", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "validate": _run_cli(["validate", "job-001", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "propose": _run_cli(
@@ -984,6 +986,7 @@ def test_synthetic_key_scan_is_zero_on_stdout_and_stderr(tmp_path):
         ["schema", "--json", "--data-dir", str(data_dir)],
         ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
         ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["consistency", "job-001", "--json", "--data-dir", str(data_dir)],
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
         ["show", "missing", "--json", "--data-dir", str(data_dir)],
@@ -1055,6 +1058,7 @@ def test_read_only_commands_leave_data_dir_files_and_hashes_unchanged(tmp_path):
         ["segments", "job-001", "--json", "--data-dir", str(data_dir)],
         ["segments", "job-001", "--jsonl", "--data-dir", str(data_dir)],
         ["findings", "job-001", "--json", "--data-dir", str(data_dir)],
+        ["consistency", "job-001", "--json", "--data-dir", str(data_dir)],
         ["findings", "job-001", "--jsonl", "--data-dir", str(data_dir)],
         ["names", "job-001", "--json", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--json", "--data-dir", str(data_dir)],
@@ -1093,6 +1097,7 @@ def test_human_and_error_output_are_key_free(tmp_path):
         ["schema"],
         ["segments", "job-001", "--data-dir", str(data_dir)],
         ["findings", "job-001", "--data-dir", str(data_dir)],
+        ["consistency", "job-001", "--data-dir", str(data_dir)],
         ["names", "job-001", "--data-dir", str(data_dir)],
         ["validate", "job-001", "--data-dir", str(data_dir)],
         ["snapshots", "job-001", "--data-dir", str(data_dir)],
