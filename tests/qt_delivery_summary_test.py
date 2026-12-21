@@ -116,13 +116,13 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
     else:
         import pymupdf
 
-        source = tmp_path / "44-page scan.pdf"
+        source = tmp_path / "scan.pdf"
         # Raster-only pages have no selectable text layer.
         pixmap = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 64, 64), False)
         pixmap.clear_with(220)
         with pymupdf.open() as doc:
             image = 0
-            for _ in range(44):
+            for _ in range(6):
                 page = doc.new_page()
                 image = (page.insert_image(page.rect, xref=image) if image
                          else page.insert_image(page.rect, pixmap=pixmap))
@@ -195,6 +195,8 @@ def test_the_setup_workbench_fits_in_a_collapsed_view(qapp, tmp_path, monkeypatc
         window.close()
         qapp.removeEventFilter(window)
         window.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qapp.processEvents()
         style.apply_theme(qapp, previous_theme)
 

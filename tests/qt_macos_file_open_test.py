@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 from folith.qt import app as app_module  # noqa: E402
 from folith.qt import window as window_module  # noqa: E402
+from qt_client_window_test import shared_client  # noqa: E402,F401
 from folith.qt.app import ExternalFileQueue  # noqa: E402
 from folith.qt.window import file_open_path  # noqa: E402
 
@@ -150,49 +151,13 @@ def test_attach_flushes_nothing_when_there_is_nothing_pending():
 
 # ---------------------------------------------------------------- 窗口行为
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch, qt_app):
-    """最小窗口夹具：只要能把 `open_external_files` 跑到真实分发路径上。"""
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
-
-    from PySide6.QtCore import QSettings
-
-    import core
-
-    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
-
-    from folith.desktop import paths as desktop_paths
-    from folith.qt import adapter, i18n as i18n_module, preferences
-
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr(preferences, "settings", lambda: settings)
-    i18n_module.set_language("zh-CN")
-
-    paths = desktop_paths.resolve_paths()
-    config = adapter.EngineConfig(
-        provider="自定义中转站", model="stub-model", api_key="stub-key",
-        base_url="", target_lang="简体中文", enable_review=True,
-        enable_report=False, enable_understanding=False,
-        enable_source_cleanup=False)
-    window = window_module.MainWindow(config, paths, None)
-    window.show()
-    qt_app.processEvents()
-    try:
-        yield window
-    finally:
-        window.close()
-        qt_app.processEvents()
-        i18n_module.set_language("zh-CN")
+@pytest.fixture(scope="module", name="client")
+def client(shared_client):  # noqa: F811
+    return shared_client["window"]
 
 
 def test_supported_documents_are_imported_and_land_on_the_home_page(client, tmp_path, monkeypatch):
     """支持的类型必须真的走导入路径（而不是被静默忽略）。"""
-    from folith.qt import adapter
-
     imported: list[list[str]] = []
     monkeypatch.setattr(client, "import_paths", lambda paths, **kw: imported.append(list(paths)))
 
