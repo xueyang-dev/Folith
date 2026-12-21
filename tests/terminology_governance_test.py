@@ -278,8 +278,8 @@ def test_term_matches_word_boundary():
     assert not terminology.term_matches("AI", "The mountain is high in the main range."), \
         "AI 不得命中 MAIN/mountain 等普通词"
     assert terminology.term_matches("AI", "The AI model works.")
-    assert not terminology.term_matches("目的论", "翻译目的论是核心概念。"), \
-        "CJK 复合词内的子串不得误命中（#676）"
+    assert terminology.term_matches("目的论", "翻译目的论是核心概念。"), \
+        "CJK 术语默认按字面命中（最长匹配需术语表上下文）"
     assert terminology.term_matches("目的论", "这个目的论是核心概念。"), \
         "CJK 独立术语仍按词边界命中"
     assert not terminology.term_matches("", "text")

@@ -29,105 +29,15 @@ from .request_control import get_request_controller as _get_request_controller
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
-#: CJK 复合词边界（#676 / OC-278）。
-#:
-#: 中文没有空格，裸子串匹配会把「模型」命中「大模型」，使术语注入与合规检查
-#: 都出现假阳性。这里用一个受控的复合词修饰/后缀表做边界检查：紧邻术语的
-#: 汉字若是常见复合词前缀（如「大」「语言」「翻译」）或后缀（如「化」「系统」
-#: 「模型」），该次出现视为更长复合词的一部分而跳过。虚词/标点/拉丁字母/
-#: 数字等自然边界不受影响；英文单词边界逻辑完全不变。
-_CJK_COMPOUND_PREFIX_TOKENS = (
-    "大语言", "机器学习", "人工智能", "自然语言", "深度学习", "神经网络",
-    "翻译", "目的", "语言", "机器", "人工", "自然", "深度", "神经", "核心",
-    "基本", "主要", "关键", "一般", "特殊", "普通", "抽象", "具体", "传统",
-    "现代", "当代", "古代", "学术", "专业", "国际", "国内", "地方", "中央",
-    "国家", "社会", "文化", "历史", "政治", "经济", "法律", "宗教", "哲学",
-    "科学", "技术", "医学", "教育", "艺术", "文学", "音乐", "体育", "军事",
-    "战争", "和平", "生活", "工作", "学习", "研究", "发展", "变化", "关系",
-    "影响", "作用", "效果", "原因", "条件", "证据", "事实", "观点", "理论",
-    "实践", "经验", "知识", "信息", "数据", "系统", "网络", "算法", "程序",
-    "软件", "硬件", "设备", "工具", "材料", "能源", "环境", "资源", "人口",
-    "家庭", "儿童", "女性", "男性", "老人", "青年", "学生", "教师", "医生",
-    "患者", "政府", "政党", "军队", "警察", "法院", "监狱", "学校", "医院",
-    "银行", "公司", "工厂", "农场", "商店", "市场", "城市", "农村", "社区",
-    "个人", "集体", "全球", "世界", "人类", "动物", "植物", "宇宙", "地球",
-    "太阳", "月亮", "天空", "海洋", "河流", "山脉", "森林", "草原", "沙漠",
-    "气候", "天气", "季节", "时间", "空间", "方向", "位置", "距离", "速度",
-    "力量", "能量", "物质", "元素", "分子", "原子", "细胞", "基因", "生物",
-    "身体", "健康", "疾病", "药物", "治疗", "手术", "心理", "精神", "情感",
-    "思想", "意识", "记忆", "行为", "动作", "感觉", "知觉", "认知", "思维",
-    "判断", "决定", "选择", "计划", "目标", "方法", "手段", "方式", "过程",
-    "步骤", "阶段", "时期", "时代", "未来", "现在", "过去", "开始", "结束",
-    "中间", "部分", "整体", "全部", "一些", "许多", "大量", "少量", "其他",
-    "不同", "相同", "相似", "相反", "相关", "重要", "复杂", "简单", "困难",
-    "容易", "可能", "必然", "偶然", "实际", "理想", "现实", "真实", "虚假",
-    "正确", "错误", "大型", "小型", "中型", "微型", "新型", "旧型", "超级",
-    "高级", "低级", "初级", "中级", "基础", "应用", "实验", "测试", "生产",
-    "商业", "工业", "农业", "服务", "金融", "医疗", "科技", "数字", "智能",
-    "自动", "手动", "电子", "机械", "化学", "物理", "数学", "统计", "概率",
-    "线性", "动态", "静态", "全局", "局部", "内部", "外部", "公开", "私有",
-    "公共", "专用", "通用", "标准", "定制", "开源", "闭源", "本地", "远程",
-    "在线", "离线", "实时", "同步", "异步", "并发", "并行", "串行", "分布",
-    "集中", "模块", "结构", "非结构化", "半结构化", "预训练", "训练", "微调",
-    "对齐", "推理", "生成", "检索", "向量", "嵌入", "多模态", "视觉", "语音",
-    "文本", "代码", "商用", "大模型", "小模型", "数据库", "计算机", "互联网",
-    "服务器", "客户端", "移动端", "网页", "网站", "应用", "业务", "领域", "行业",
-    "场景", "任务",
-    "大", "小", "新", "旧", "老", "超", "多", "单", "双", "半", "全", "总",
-    "副", "非", "反", "前", "后", "内", "外", "上", "下", "中", "高", "低",
-    "长", "短", "准", "泛", "微", "宏", "亚", "次", "母", "子",
-    "男", "女", "主", "首", "末", "原", "古", "今", "真", "假", "正", "负",
-    "零", "初",
-)
-#: 后缀只收派生/类别单字（化/性/者/库/机/学…）与「主义」：避免把
-#: 「功能对等理论」这类「术语 + 普通名词」误判成同一个复合词。
-_CJK_COMPOUND_SUFFIX_TOKENS = (
-    "主义",
-    "化", "性", "者", "员", "家", "师", "学", "术", "论", "观",
-    "库", "器", "机", "网", "端", "率", "度", "量", "数", "值", "型", "式",
-    "类", "种", "项", "条", "件", "体", "组", "群", "集", "表", "图", "档",
-    "版", "期", "届", "级", "层", "段", "节", "章", "篇", "部", "门", "科",
-    "室", "所", "院", "校", "厂", "店", "站", "场", "馆", "园", "区", "县",
-    "省", "市", "镇", "村", "街", "路", "桥", "河", "湖", "海", "山", "岛",
-    "林", "田",
-)
-_CJK_PREFIX_MAX = max(len(token) for token in _CJK_COMPOUND_PREFIX_TOKENS)
-_CJK_SUFFIX_MAX = max(len(token) for token in _CJK_COMPOUND_SUFFIX_TOKENS)
-_CJK_PREFIX_SET = frozenset(_CJK_COMPOUND_PREFIX_TOKENS)
-_CJK_SUFFIX_SET = frozenset(_CJK_COMPOUND_SUFFIX_TOKENS)
+# ---------------- CJK 最长匹配优先（#676 / OC-281） ----------------
+#
+# 中文没有空格；通用前后缀表会误伤正常句子（如「在霍格沃茨学习」「哈利家」
+# 「伦敦市中心」）。这里只在「更长的那个词本身也是术语表里的术语」时跳过较短
+# 术语：术语表有「大模型」时，「大模型」处不再算「模型」命中；术语表没有
+# 「大模型」时「模型」照旧按子串命中。英文单词边界逻辑完全不变。
 
-
-def _cjk_left_blocked(text: str, start: int) -> bool:
-    if start <= 0 or not _CJK_RE.match(text[start - 1]):
-        return False
-    for length in range(min(_CJK_PREFIX_MAX, start), 0, -1):
-        if text[start - length:start] in _CJK_PREFIX_SET:
-            return True
-    return False
-
-
-def _cjk_right_blocked(text: str, end: int) -> bool:
-    if end >= len(text) or not _CJK_RE.match(text[end]):
-        return False
-    for length in range(1, min(_CJK_SUFFIX_MAX, len(text) - end) + 1):
-        if text[end:end + length] in _CJK_SUFFIX_SET:
-            return True
-    return False
-
-
-def _cjk_boundary_ok(term: str, text: str, start: int, end: int) -> bool:
-    """CJK 术语命中是否落在复合词边界内（不把「模型」算进「大模型」）。"""
-    if not term:
-        return False
-    if _CJK_RE.match(term[0]) and _cjk_left_blocked(text, start):
-        return False
-    if _CJK_RE.match(term[-1]) and _cjk_right_blocked(text, end):
-        return False
-    return True
-
-
-def _cjk_spans(term: str, text: str) -> List[Tuple[int, int]]:
-    """CJK 术语在文本中的有效出现区间（非重叠，且通过复合词边界检查）。"""
+def _raw_cjk_spans(term: str, text: str) -> List[Tuple[int, int]]:
+    """CJK 字面出现的非重叠区间（无术语表上下文时的基础匹配）。"""
     if not term or not text:
         return []
     spans: List[Tuple[int, int]] = []
@@ -137,16 +47,52 @@ def _cjk_spans(term: str, text: str) -> List[Tuple[int, int]]:
         index = text.find(term, start)
         if index < 0:
             return spans
-        end = index + len(term)
-        if _cjk_boundary_ok(term, text, index, end):
-            spans.append((index, end))
+        spans.append((index, index + len(term)))
         start = index + step
 
 
-def _cjk_matches(term: str, text: str) -> bool:
+def _cjk_span_covered(span: Tuple[int, int],
+                      outer_spans: Sequence[Tuple[int, int]]) -> bool:
+    start, end = span
+    for outer_start, outer_end in outer_spans:
+        if outer_start <= start and outer_end >= end \
+                and (outer_start < start or outer_end > end):
+            return True
+    return False
+
+
+def _cjk_spans(term: str, text: str, *,
+               known_terms: Optional[Iterable[str]] = None,
+               matcher: Optional["CompiledGlossary"] = None) -> List[Tuple[int, int]]:
+    """CJK 术语出现区间；known_terms/matcher 存在时按最长匹配优先过滤。"""
+    if not term or not text:
+        return []
+    if matcher is not None and hasattr(matcher, "cjk_spans"):
+        return matcher.cjk_spans(term, text)
+    spans = _raw_cjk_spans(term, text)
+    if not spans or not known_terms:
+        return spans
+    longer = [other for other in known_terms
+              if other and other != term and len(other) > len(term)
+              and term in other]
+    if not longer:
+        return spans
+    outer_spans: List[Tuple[int, int]] = []
+    for other in longer:
+        if other in text:
+            outer_spans.extend(_raw_cjk_spans(other, text))
+    if not outer_spans:
+        return spans
+    return [span for span in spans
+            if not _cjk_span_covered(span, outer_spans)]
+
+
+def _cjk_matches(term: str, text: str, *,
+                 known_terms: Optional[Iterable[str]] = None,
+                 matcher: Optional["CompiledGlossary"] = None) -> bool:
     if not term or not text:
         return False
-    return bool(_cjk_spans(term, text))
+    return bool(_cjk_spans(term, text, known_terms=known_terms, matcher=matcher))
 
 
 # ---------------- 概念决策解析（#676 / OC-278） ----------------
@@ -289,7 +235,7 @@ def _form_spans(form: str, text: str,
     if not form or not text:
         return []
     if _CJK_RE.search(form):
-        return _cjk_spans(form, text)
+        return _cjk_spans(form, text, matcher=matcher)
     if matcher is not None:
         pattern = matcher.patterns.get(form)
         if pattern is None:
@@ -331,7 +277,7 @@ def _count_preferred(term: str, text: str,
     if not term or not text:
         return 0
     if _CJK_RE.search(term):
-        return len(_cjk_spans(term, text))
+        return len(_cjk_spans(term, text, matcher=matcher))
     return _count_union_spans(morphological_source_forms(term), text, matcher)
 
 
@@ -507,19 +453,25 @@ def _plain_usage_match(form: str, matched: str, text: str,
     return not (matched != form and any(ch.isupper() for ch in matched))
 
 
-def _usage_match_spans(term: str, text: str, usage: str):
+def _usage_match_spans(term: str, text: str, usage: str, *,
+                       known_terms: Optional[Iterable[str]] = None,
+                       matcher: Optional["CompiledGlossary"] = None):
     if _CJK_RE.search(term):
-        for start, end in _cjk_spans(term, text):
+        for start, end in _cjk_spans(term, text, known_terms=known_terms,
+                                     matcher=matcher):
             yield start, end, term
         return
     for match in _term_pattern(term).finditer(text):
         yield match.start(), match.end(), match.group(0)
 
 
-def term_matches(term: str, text: str, *, usage: Optional[str] = None) -> bool:
+def term_matches(term: str, text: str, *, usage: Optional[str] = None,
+                 known_terms: Optional[Iterable[str]] = None,
+                 matcher: Optional["CompiledGlossary"] = None) -> bool:
     """术语是否出现在文本中。
 
-    - CJK 术语：受控复合词边界（不再用裸子串；"模型" 不会误命中 "大模型"）；
+    - CJK 术语：字面出现；传入 ``known_terms`` / ``matcher`` 时按最长匹配优先
+      跳过落在更长术语词内的短术语（如术语表含「大模型」时「模型」不命中「大模型」）；
     - ASCII/混合术语：大小写不敏感 + 字母数字边界（"AI" 不会误命中
       "MAIN" / "MTI" 中的 "MT"）。
 
@@ -535,11 +487,13 @@ def term_matches(term: str, text: str, *, usage: Optional[str] = None) -> bool:
     kind = _usage_kind(usage)
     if kind is None:
         if _CJK_RE.search(term):
-            return _cjk_matches(term, text)
+            return _cjk_matches(term, text, known_terms=known_terms,
+                                matcher=matcher)
         return bool(_term_pattern(term).search(text))
     check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
     return any(check(term, matched, text, start, end)
-               for start, end, matched in _usage_match_spans(term, text, kind))
+               for start, end, matched in _usage_match_spans(
+                   term, text, kind, known_terms=known_terms, matcher=matcher))
 
 
 #: 英文代词、限定词与助动词。它们的译法取决于每一句的指代对象（例如 He 指上帝时译
@@ -570,7 +524,9 @@ def is_function_word_expression(text: str) -> bool:
     return bool(tokens) and all(token in _FUNCTION_WORDS for token in tokens)
 
 
-def term_spans(term: str, text: str, *, usage: Optional[str] = None) -> List[Tuple[int, int]]:
+def term_spans(term: str, text: str, *, usage: Optional[str] = None,
+               known_terms: Optional[Iterable[str]] = None,
+               matcher: Optional["CompiledGlossary"] = None) -> List[Tuple[int, int]]:
     """Return display spans using exactly the same boundaries as term_matches."""
     term = (term or '').strip()
     text = text or ''
@@ -580,10 +536,11 @@ def term_spans(term: str, text: str, *, usage: Optional[str] = None) -> List[Tup
     if kind is not None:
         check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
         return [(start, end)
-                for start, end, matched in _usage_match_spans(term, text, kind)
+                for start, end, matched in _usage_match_spans(
+                    term, text, kind, known_terms=known_terms, matcher=matcher)
                 if check(term, matched, text, start, end)]
     if _CJK_RE.search(term):
-        return _cjk_spans(term, text)
+        return _cjk_spans(term, text, known_terms=known_terms, matcher=matcher)
     return [(match.start(), match.end()) for match in _term_pattern(term).finditer(text)]
 
 
@@ -728,7 +685,7 @@ def _match_form(form: str, text: str,
     if form in matcher.patterns or form in matcher.plain:
         return matcher.matches(form, text)
     if _CJK_RE.search(form):
-        return _cjk_matches(form, text)
+        return _cjk_matches(form, text, matcher=matcher)
     return bool(_compiled_morph_pattern(matcher.revision, form).search(text))
 
 
@@ -738,7 +695,7 @@ def _search_form(form: str, text: str,
     if not form or not text:
         return None
     if _CJK_RE.search(form):
-        return form if _cjk_matches(form, text) else None
+        return form if _cjk_matches(form, text, matcher=matcher) else None
     if title_case:
         for match in _term_pattern(form).finditer(text):
             if _title_case_surface(form, match.group(0)):
@@ -809,11 +766,12 @@ def _title_case_surface(form: str, matched: str) -> bool:
     return matched.casefold() == form.casefold() and not matched.islower()
 
 
-def _title_case_form_hit(form: str, text: str) -> bool:
+def _title_case_form_hit(form: str, text: str,
+                         matcher: Optional['CompiledGlossary'] = None) -> bool:
     if not form or not text:
         return False
     if _CJK_RE.search(form):
-        return _cjk_matches(form, text)
+        return _cjk_matches(form, text, matcher=matcher)
     return any(_title_case_surface(form, match.group(0))
                for match in _term_pattern(form).finditer(text))
 
@@ -828,7 +786,7 @@ def entry_source_hit(entry: Mapping[str, Any], text: str,
     if not text:
         return False
     if is_work_title_entry(entry) and not is_core_concept_entry(entry):
-        return any(_title_case_form_hit(form, text)
+        return any(_title_case_form_hit(form, text, matcher)
                    for form in matching_source_forms(entry))
     return entry_matches(entry, text, matcher)
 
@@ -927,13 +885,19 @@ class CompiledGlossary:
     让本对象带出过期元数据——它只回答「这个字符串出没出现在这段文本里」。
 
     - `patterns`：非 CJK 字符串 -> 已编译词边界模式（每个 unique 字符串恰好编译一次）
-    - `plain`：CJK 字符串集合（走复合词边界匹配，不需要正则）
+    - `plain`：CJK 字符串集合（最长匹配优先，不需要正则）
     - 两者之外的字符串 -> 回落 `term_matches`，语义与历史完全一致
     """
 
     revision: str
     patterns: "Mapping[str, re.Pattern[str]]"
     plain: "frozenset[str]"
+
+    def __post_init__(self) -> None:
+        # 懒计算的「包含本术语的更长术语」索引（仅 CJK 最长匹配用；纯派生缓存）。
+        # 用私有实例属性而不是 dataclass 字段，保持既有字段契约不变。
+        object.__setattr__(self, "_longer_terms", {})
+        object.__setattr__(self, "_cjk_lock", threading.Lock())
 
     @property
     def pattern_count(self) -> int:
@@ -947,8 +911,43 @@ class CompiledGlossary:
         """该字符串在本 revision 里的模式；CJK / 未知字符串返回 None。"""
         return self.patterns.get(str(source or "").strip())
 
+    def _longer_cjk_terms(self, term: str) -> Tuple[str, ...]:
+        cached = self._longer_terms.get(term)
+        if cached is not None:
+            return cached
+        longer = tuple(other for other in self.plain
+                       if other != term and len(other) > len(term)
+                       and term in other)
+        with self._cjk_lock:
+            existing = self._longer_terms.get(term)
+            if existing is None:
+                self._longer_terms[term] = longer
+                return longer
+            return existing
+
+    def cjk_spans(self, source: str, text: str) -> List[Tuple[int, int]]:
+        """CJK 出现区间：落在更长术语表术语内的出现按最长匹配优先跳过。"""
+        term = (source or "").strip()
+        text = text or ""
+        if not term or not text:
+            return []
+        spans = _raw_cjk_spans(term, text)
+        if not spans:
+            return []
+        longer = self._longer_cjk_terms(term)
+        if not longer:
+            return spans
+        outer_spans: List[Tuple[int, int]] = []
+        for other in longer:
+            if other in text:
+                outer_spans.extend(_raw_cjk_spans(other, text))
+        if not outer_spans:
+            return spans
+        return [span for span in spans
+                if not _cjk_span_covered(span, outer_spans)]
+
     def matches(self, source: str, text: str) -> bool:
-        """与 `term_matches(source, text)` **逐例等价**的实现。"""
+        """与 `term_matches(source, text)` 等价；CJK 按本术语表最长匹配优先。"""
         term = (source or "").strip()
         text = text or ""
         if not term or not text:
@@ -956,8 +955,8 @@ class CompiledGlossary:
         pattern = self.patterns.get(term)
         if pattern is not None:
             return bool(pattern.search(text))
-        if term in self.plain:
-            return _cjk_matches(term, text)
+        if term in self.plain or _CJK_RE.search(term):
+            return bool(self.cjk_spans(term, text))
         # 不在本 revision 内（例如被匹配的是译名/禁止译名这类非 source 字符串）：
         # 走通用实现，保证语义与历史逐例一致。
         return term_matches(term, text)
@@ -1032,7 +1031,7 @@ def _compiled_total_patterns() -> int:
 
 #: 默认纳入已编译视图的条目字段。`preferred` / `target` 也会被 `term_matches` 匹配
 #: （`check_glossary_compliance` 检查译名是否出现、`translation_planner` 检查 expected
-#: 译名），因此一并编译。对「中文为目标语」的术语表这些串走 plain 子串集合、**不产生
+#: 译名），因此一并编译。对「中文为目标语」的术语表这些串走 plain 集合（最长匹配优先）、**不产生
 #: 额外正则**；对反向（英文为目标语）术语表则是 +2G 个 pattern，仍与 G 同阶。
 _DEFAULT_MATCH_FIELDS = ("source", "preferred", "target")
 
@@ -1073,7 +1072,7 @@ def compiled_glossary(entries: Iterable[Any], *,
     #    20,000  11.729 ms   4.112 ms
     #
     # 它**是安全的**（已编译视图是「字符串 -> pattern」的纯函数；某字符串没进视图时
-    # `matches()` 回落 `term_matches`，CJK 串只进 plain 子串集合，因此最坏情况是少编译
+    # `matches()` 回落 `term_matches`，CJK 串只进 plain 集合（最长匹配优先），因此最坏情况是少编译
     # 几个字符串，永远不会命中过期 pattern）——但安全论证依赖一条未被强制的调用方不变式
     # （「查询的字符串必须来自调用方自己的 entries」），且收益只在 G > 4096 时兑现，
     # 而那正是本轮已经拿到 3.00x -> 1.00x（编译数）与 18.4x（工作负载）的场景。
@@ -2033,6 +2032,7 @@ class _SegmentMatcher:
         （每个线程用自己的 memo，构建期数据已冻结）。
         """
         hits: set = set()
+        cjk_hits: List[Tuple[int, int, str]] = []
         if not text:
             return frozenset()
         n = len(text)
@@ -2040,7 +2040,8 @@ class _SegmentMatcher:
         word_root = self._word_root
         transitions, _ = self._memo()
         for i in range(n):
-            # CJK / 字面词：精确字符逐字走，命中后按复合词边界过滤，无大小写折叠。
+            # CJK / 字面词：精确字符逐字走，无大小写折叠；命中先收集区间，
+            # 扫描结束后按最长匹配优先去掉落在更长术语词内的短术语。
             active = [plain_root]
             for j in range(i, n):
                 next_active = []
@@ -2050,8 +2051,7 @@ class _SegmentMatcher:
                     if ends:
                         end = j + 1
                         for hit_term in ends:
-                            if _cjk_boundary_ok(hit_term, text, i, end):
-                                hits.add(hit_term)
+                            cjk_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
                     break
@@ -2072,6 +2072,15 @@ class _SegmentMatcher:
                 if not next_active:
                     break
                 active = next_active
+        if cjk_hits:
+            # 起点升序、同起点长者优先：若当前区间终点不超过此前最长区间终点，
+            # 它就被某个更长的术语出现完全包住，按最长匹配优先跳过。
+            cjk_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+            max_end = -1
+            for _start, end, hit_term in cjk_hits:
+                if end > max_end:
+                    hits.add(hit_term)
+                    max_end = end
         return frozenset(hits)
 
 

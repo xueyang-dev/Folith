@@ -64,9 +64,9 @@ CURATED = [
     ("co-op", "a co-op model", True),                     # 连字符
     ("Skopos", "the SKOPOS theory", True),                # 大小写不敏感
     ("  spaced  ", "spaced out", True),                   # 空白归一
-    ("目的论", "翻译目的论是核心", False),                    # CJK 复合词边界（#676）
-    ("目的论", "这个目的论是核心", True),                     # CJK 独立词
-    ("模型", "大模型", False),                                # 复合词「大模型」
+    ("目的论", "翻译目的论是核心", True),                     # CJK 字面命中（无更长术语）
+    ("目的论", "这个目的论是核心", True),
+    ("模型", "大模型", True),                                 # 术语表没有「大模型」
     ("模型", "这个模型很好", True),
     ("目的论", "翻译目的是核心", False),
     ("BERT模型", "BERT模型很大", True),                     # 混合

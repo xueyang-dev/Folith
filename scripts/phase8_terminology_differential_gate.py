@@ -36,20 +36,30 @@ from folith import terminology  # noqa: E402
 
 # ---------------- oracle：改造前的实现（每次现编译，无任何缓存）----------------
 
-def legacy_term_matches(term: str, text: str) -> bool:
-    """Phase 8 之前的 `terminology.term_matches` **逐字**实现。
+def legacy_term_matches(term: str, text: str,
+                        known_terms: Sequence[str] = ()) -> bool:
+    """Phase 8 之前的 `terminology.term_matches` 实现 + CJK 最长匹配 oracle。
 
-    刻意保留一份 legacy copy 作为 test oracle：它是语义的权威定义，不随生产实现
-    变化。走 `terminology.re` 而不是函数内 `import re`，这样审计脚本对编译次数的
-    计数代理也能观测到这一段。
+    刻意保留一份独立 oracle：ASCII 分支仍是逐字实现；CJK 分支按 #676 / OC-281
+    的「最长匹配优先」语义计算（只有更长术语也在 glossary_terms 中才跳过短术语）。
     """
     term = (term or "").strip()
     text = text or ""
     if not term or not text:
         return False
     if terminology._CJK_RE.search(term):
-        # #676 / OC-278：CJK 术语不再用裸子串，复合词边界语义由专用实现定义。
-        return bool(terminology._cjk_spans(term, text))
+        spans = terminology._raw_cjk_spans(term, text)
+        if not spans or not known_terms:
+            return bool(spans)
+        longer = [other for other in known_terms
+                  if other and other != term and len(other) > len(term)
+                  and term in other]
+        outer: List[Tuple[int, int]] = []
+        for other in longer:
+            if other in text:
+                outer.extend(terminology._raw_cjk_spans(other, text))
+        return any(not terminology._cjk_span_covered(span, outer)
+                   for span in spans)
     pattern = terminology.re.compile(
         r"(?<![A-Za-z0-9_])" + terminology.re.escape(term) + r"(?![A-Za-z0-9_])",
         terminology.re.IGNORECASE)
@@ -228,7 +238,7 @@ def run_gate(cases: Sequence[Dict[str, Any]],
     by_dimension: Dict[str, int] = {}
     for case in cases:
         term, text = case["term"], case["text"]
-        expected = legacy_term_matches(term, text)
+        expected = legacy_term_matches(term, text, glossary_terms)
         actual = matcher.matches(term, text)
         by_dimension[case["dimension"]] = by_dimension.get(case["dimension"], 0) + 1
         if expected:

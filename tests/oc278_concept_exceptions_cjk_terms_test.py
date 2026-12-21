@@ -1,7 +1,8 @@
-"""OC-278 / #676: concept-card exceptions & CJK compound boundary matching.
+"""OC-278/OC-281 / #676: concept-card exceptions & CJK longest-match matching.
 
 Covers:
-- CJK terms no longer match as raw substrings inside compounds (模型 vs 大模型);
+- CJK terms match in ordinary sentences; a shorter term is skipped only when a
+  longer term in the glossary contains it (longest match first);
 - same-segment occurrence-count alignment in glossary compliance;
 - concept-card segment/section exceptions and keep_variants reach prompt and QA.
 """
@@ -18,36 +19,84 @@ def _entry(source="model", target="模型", **extra):
     return models.normalize_glossary_entry(base)
 
 
-# ---------------- CJK compound boundaries ----------------
+# ---------------- CJK longest-match (glossary-aware) ----------------
 
-def test_cjk_compound_boundary_avoids_false_substring_matches():
-    assert terminology.term_matches("模型", "大模型") is False
-    assert terminology.term_matches("模型", "语言模型") is False
-    assert terminology.term_matches("模型", "大语言模型") is False
-    assert terminology.term_matches("模型", "这个模型很好") is True
-    assert terminology.term_matches("模型", "模型。") is True
-    assert terminology.term_matches("目的论", "翻译目的论是核心") is False
-    assert terminology.term_matches("目的论", "这个目的论是核心") is True
-
+def test_cjk_terms_match_in_normal_sentences():
+    cases = [
+        ("霍格沃茨", "在霍格沃茨学习"),
+        ("哈利", "哈利家"),
+        ("伦敦", "伦敦市中心"),
+        ("哈利", "人群中哈利"),
+        ("哈利", "桌子上哈利"),
+    ]
+    for term, sentence in cases:
+        assert terminology.term_matches(term, sentence) is True, (term, sentence)
+        assert terminology.term_spans(term, sentence), (term, sentence)
+        entry = _entry(source=term, target="X")
+        selected, ids = terminology.select_glossary_for_segments([sentence], [entry])
+        assert [e["id"] for e in selected] == [entry["id"]], (term, sentence)
+        assert ids == [entry["id"]]
+        assert terminology.entry_source_hit(entry, sentence) is True
     # English word-boundary behavior is unchanged.
     assert terminology.term_matches("AI", "The AI model works.") is True
     assert terminology.term_matches("AI", "MAIN mountain") is False
 
-    compiled = terminology.compiled_glossary([_entry(target="模型")])
-    assert compiled.matches("模型", "大模型") is False
-    assert compiled.matches("模型", "这个模型很好") is True
-    assert terminology.term_spans("模型", "大模型") == []
-    assert terminology.term_spans("模型", "这个模型") == [(2, 4)]
+
+def test_cjk_longest_match_skips_shorter_only_when_longer_is_glossary_term():
+    model = _entry(source="模型", target="model")
+    big = _entry(source="大模型", target="big model")
+
+    # 术语表只有「模型」：大模型处照旧命中「模型」
+    only_model = terminology.compiled_glossary([model])
+    assert only_model.matches("模型", "大模型") is True
+    assert terminology.term_spans("模型", "大模型", matcher=only_model) == [(1, 3)]
+    selected, _ = terminology.select_glossary_for_segments(["大模型"], [model])
+    assert [e["id"] for e in selected] == [model["id"]]
+    assert terminology.term_matches("模型", "大模型", known_terms=("模型",)) is True
+
+    # 术语表同时含「模型」「大模型」：大模型处不再命中「模型」
+    both = terminology.compiled_glossary([model, big])
+    assert both.matches("模型", "大模型") is False
+    assert both.matches("大模型", "大模型") is True
+    assert terminology.term_spans("模型", "大模型", matcher=both) == []
+    assert terminology.term_matches("模型", "大模型",
+                                    known_terms=("模型", "大模型")) is False
+    assert terminology.entry_source_hit(model, "大模型", both) is False
+    assert terminology.entry_source_hit(big, "大模型", both) is True
+    selected, _ = terminology.select_glossary_for_segments(["大模型"], [model, big])
+    assert [e["source"] for e in selected] == ["大模型"]
 
 
-def test_cjk_segment_selection_ignores_substring_inside_compound():
-    entry = _entry(source="模型", target="model")
-    selected, ids = terminology.select_glossary_for_segments(
-        ["这是大模型，不是小模型。"], [entry])
-    assert selected == [] and ids == []
-    selected, ids = terminology.select_glossary_for_segments(
-        ["这个模型很好。"], [entry])
-    assert [e["id"] for e in selected] == [entry["id"]]
+def test_cjk_longest_match_both_terms_match_their_own_positions():
+    model = _entry(source="模型", target="model")
+    big = _entry(source="大模型", target="big model")
+    glossary = [model, big]
+    compiled = terminology.compiled_glossary(glossary)
+    assert terminology.term_spans("模型", "大模型和模型", matcher=compiled) == [(4, 6)]
+    assert terminology.term_spans("大模型", "大模型和模型", matcher=compiled) == [(0, 3)]
+    selected, _ = terminology.select_glossary_for_segments(
+        ["大模型和模型"], glossary)
+    assert sorted(e["source"] for e in selected) == ["大模型", "模型"]
+    # 出现次数对齐按最长匹配计数：大模型里的「模型」不计入
+    assert terminology._count_entry_source(model, "大模型和模型", compiled) == 1
+    assert terminology.check_glossary_compliance(
+        "大模型和模型", "big model and model", glossary, segment_id=0) == []
+
+
+def test_compliance_longest_match_respects_glossary_compounds():
+    model = _entry(source="model", target="模型")
+    big = _entry(source="大模型", target="big model")
+    # 术语表只有「模型」：目标「大模型」仍算命中首选译名「模型」
+    assert terminology.check_glossary_compliance(
+        "A model appears.", "大模型出现了。", [model], segment_id=0) == []
+    # 术语表同时有「大模型」时，「模型」在「大模型」处不算命中
+    findings = terminology.check_glossary_compliance(
+        "A model appears.", "大模型出现了。", [model, big], segment_id=0)
+    assert any(item.get("entry_id") == model["id"]
+               and item.get("severity") == "actionable" for item in findings), findings
+    # 源词命中同样按最长匹配：含「大模型」时源文「大模型」不算「模型」命中
+    assert terminology.check_glossary_compliance(
+        "大模型出现了。", "A big model appears.", [model, big], segment_id=0) == []
 
 
 def test_compliance_occurrence_count_alignment_for_cjk():
@@ -62,17 +111,6 @@ def test_compliance_occurrence_count_alignment_for_cjk():
         "这个模型和那个模型都在这里。", [entry], segment_id=0)
     assert not [item for item in aligned
                 if item.get("kind") == "glossary_occurrence_mismatch"]
-
-
-def test_compliance_does_not_accept_compound_as_preferred_translation():
-    entry = _entry(source="model", target="模型")
-    findings = terminology.check_glossary_compliance(
-        "A model appears.", "大模型出现了。", [entry], segment_id=0)
-    assert any(item.get("severity") == "actionable" for item in findings), findings
-    # Source CJK term inside a compound is not a source hit either.
-    cjk_entry = _entry(source="模型", target="model")
-    assert terminology.check_glossary_compliance(
-        "大模型出现了。", "A large model appears.", [cjk_entry], segment_id=0) == []
 
 
 def test_preserve_occurrence_count_alignment():
