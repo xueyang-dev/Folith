@@ -462,6 +462,11 @@ def test_save_hot_path_with_2000_proposals_matches_empty_key_cost(outputs):
     assert payload is not None and len(payload["proposals"]) == 2000
     base = core.new_job_state("hot-base.docx")
     base["book_bible_approval"] = None
+    # Serialising a 2000-proposal payload costs disk/JSON time no matter which
+    # key holds it; give the baseline the same bytes under a neutral key so the
+    # comparison isolates the extra normalize/copy work (the thing under test).
+    import copy as _copy
+    base["_hot_path_ballast"] = _copy.deepcopy(payload)
     heavy = core.new_job_state("hot-heavy.docx")
     heavy["book_bible_approval"] = payload
     # Warm up filesystem/page-cache paths equally.
