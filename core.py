@@ -84,6 +84,7 @@ def _lazy(name):
 from folith import models as _models
 from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
+from folith import book_bible_approval_state as _book_bible_approval_state
 from folith import operation_log as _operation_log
 from folith import context as _context
 from folith import delivery as _delivery
@@ -11102,6 +11103,7 @@ def save_job_state(job_id, state):
         if execution_lock is None:
             raise RuntimeError("任务正在后台处理，请等待完成后保存；草稿可以保留。")
     try:
+        _book_bible_approval_state.normalize_state_book_bible_approval(state)
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
         _privacy_mode.sync_job_audit_into_state(job_id, state)

@@ -28,6 +28,7 @@ DELIVERY_STATUSES = ("draft", "review_required", "approved", "final")
 def _default_new_fields() -> Dict[str, Any]:
     """新增字段的默认值（旧任务加载时补齐，避免 KeyError）。"""
     from .academic_writer import default_academic_state
+    from .book_bible_approval_state import DEFAULT_BOOK_BIBLE_APPROVAL
     from .finalization import default_dependency_impact, default_final_qa
     from .project import SYSTEM_PROJECT_ID
     from .usage import empty_usage
@@ -83,6 +84,7 @@ def _default_new_fields() -> Dict[str, Any]:
         "terminology_variant_decisions": {},
         # Issue #96：概念级术语决策卡（首选译名 + 上下文例外 + keep_variants）。
         "concept_decisions": {},
+        "book_bible_approval": DEFAULT_BOOK_BIBLE_APPROVAL,
         # Issue #286：每条 finding 的分诊记录（FindingTriage），按 finding_id 索引。
         # 默认关闭；旧任务缺失这两个键时补默认值，避免 KeyError。记录本身是
         # 附加的，删掉即回到今天的行为。
@@ -259,6 +261,8 @@ def migrate_state(state: Any) -> Dict[str, Any]:
     from . import concept_cards
     out["concept_decisions"] = concept_cards.normalize_concept_decisions(
         out.get("concept_decisions"))
+    from . import book_bible_approval_state
+    book_bible_approval_state.normalize_state_book_bible_approval(out)
 
     # CAT 默认契约已统一为自然句。旧任务的段落级状态在内存中做一次
     # 可审计、无模型的迁移；只有通过源文覆盖与目标句数门禁的段落才会拆开。
