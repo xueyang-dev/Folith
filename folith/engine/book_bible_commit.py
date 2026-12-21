@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import pickle
 import re
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -485,6 +486,10 @@ def _state_segments(
     translations: dict[str, dict[str, Any]] = {}
     baselines: dict[str, dict[str, Any]] = {}
     index_by_uid: dict[str, int] = {}
+    profile = state.get("document_profile")
+    has_chapters = bool(
+        (isinstance(profile, Mapping) and profile.get("sections"))
+        or state.get("section_digests") or state.get("sections"))
     if pairs:
         for index, pair in enumerate(pairs):
             if not isinstance(pair, Mapping):
@@ -497,7 +502,8 @@ def _state_segments(
             source = str(pair.get("source") or "")
             if not source and index < len(paras):
                 source = str(paras[index] or "")
-            chapter = _chapter_for_segment(state, index)
+            chapter = (_chapter_for_segment(state, index)
+                       if has_chapters else None)
             segment = {
                 "segment_uid": uid, "source": source,
                 "paragraph": index, "segment_index": index,
@@ -518,7 +524,8 @@ def _state_segments(
     elif paras:
         for index, source in enumerate(paras):
             uid = str(index)
-            chapter = _chapter_for_segment(state, index)
+            chapter = (_chapter_for_segment(state, index)
+                       if has_chapters else None)
             segment = {
                 "segment_uid": uid, "source": str(source or ""),
                 "paragraph": index, "segment_index": index,
@@ -919,9 +926,13 @@ def _normalize_preview(preview: Any) -> dict[str, Any]:
 
 
 def _check_global_freshness(preview: Mapping[str, Any],
-                            state: Mapping[str, Any]) -> None:
-    current_rules = _state_rule_set(state)
-    current_rules_fp = _rule_set_fingerprint(current_rules)
+                            state: Mapping[str, Any], *,
+                            current_rules: Any = None,
+                            current_rules_fp: str = "") -> None:
+    if current_rules is None:
+        current_rules = _state_rule_set(state)
+    if not current_rules_fp:
+        current_rules_fp = _rule_set_fingerprint(current_rules)
     preview_rules_fp = (preview.get("rules_fingerprint")
                         or preview.get("rule_fingerprint"))
     if "current_rules_fingerprint" in preview:
@@ -1109,7 +1120,7 @@ def _rollback_row(
     # segments keep their refreshed findings.
     findings = working.get("findings")
     if isinstance(findings, list):
-        restored = [copy.deepcopy(dict(item)) for item in before_findings
+        restored = [_clone_state(dict(item)) for item in before_findings
                     if isinstance(item, Mapping)
                     and item.get("segment_index") == index]
         findings[:] = [
@@ -1502,6 +1513,14 @@ recover_book_bible_ripple_cleanup = retry_book_bible_ripple_cleanup
 retry_post_save_cleanup = retry_book_bible_ripple_cleanup
 
 
+def _clone_state(value: Any) -> Any:
+    """Fast deep clone for JSON-shaped state with a safe fallback."""
+    try:
+        return pickle.loads(pickle.dumps(value, protocol=5))
+    except Exception:  # noqa: BLE001 - exotic objects keep full deepcopy
+        return copy.deepcopy(value)
+
+
 def _apply_correctness(
     *,
     preview_map: Mapping[str, Any],
@@ -1845,9 +1864,16 @@ def apply_book_bible_ripple(
     except Exception:  # noqa: BLE001 - diagnostics must never fail apply
         profiler = None
         stage_handle = None
-    working = copy.deepcopy(loaded)
-    _c.assign_missing_segment_uids(working, job_id=job_id)
-    before_findings = copy.deepcopy(working.get("findings") or [])
+    working = _clone_state(loaded)
+    working_pairs = working.get("pairs") or []
+    existing_uids = [
+        str(pair.get("segment_uid") or "")
+        for pair in working_pairs if isinstance(pair, Mapping)
+    ]
+    if len(existing_uids) != len(working_pairs) or any(not uid for uid in existing_uids) \
+            or len(set(existing_uids)) != len(existing_uids):
+        _c.assign_missing_segment_uids(working, job_id=job_id)
+    before_findings = _clone_state(working.get("findings") or [])
     before_unresolved = _unresolved_finding_keys(working)
     if not preview_map.get("rows"):
         settings_result = _apply_settings_only(
@@ -1855,9 +1881,26 @@ def apply_book_bible_ripple(
         if settings_result is not None:
             return settings_result
     validation_started = time.perf_counter()
-    _check_global_freshness(preview_map, loaded)
-    segments_map, translations_map, baselines, index_by_uid = \
-        _state_segments(working)
+    current_rules = _state_rule_set(loaded)
+    current_rules_fp = _rule_set_fingerprint(current_rules)
+    _check_global_freshness(
+        preview_map, loaded, current_rules=current_rules,
+        current_rules_fp=current_rules_fp)
+    # Compact one-pass index of the working pairs (apply does not need full
+    # segment/translation copies or baseline signatures here).
+    working_pairs = working.get("pairs") or []
+    index_by_uid: dict[str, int] = {}
+    source_texts: dict[str, str] = {}
+    pairs_by_uid: dict[Any, Mapping[str, Any]] = {}
+    for pair_index, pair in enumerate(working_pairs):
+        if not isinstance(pair, Mapping):
+            continue
+        pair_uid = str(pair.get("segment_uid") or pair.get("uid")
+                       or pair_index)
+        index_by_uid[pair_uid] = pair_index
+        source_texts[pair_uid] = str(pair.get("source") or "")
+        pairs_by_uid[pair_uid] = pair
+        pairs_by_uid[str(pair_index)] = pair
     occurrences = (preview_map.get("occurrences")
                    or _state_explicit_occurrences(working) or [])
     drafts = {}
@@ -1896,27 +1939,13 @@ def apply_book_bible_ripple(
             continue
         seen_blocked.add(key)
         blocked_flags.append(dict(flag))
-    source_texts = {
-        uid: str(item.get("source") or "")
-        for uid, item in segments_map.items()
-    }
-    current_rules = _state_rule_set(working)
-    current_rules_fp = _rule_set_fingerprint(current_rules)
     preview_rules_fp = (preview_map.get("rules_fingerprint")
                         or preview_map.get("rule_fingerprint"))
     resolver = None
     if not preview_rules_fp or str(preview_rules_fp) == current_rules_fp:
         resolver = _decision_resolver(
             working, current_rules, preview_map, index_by_uid)
-    pairs = working.get("pairs") or []
-    pairs_by_uid: dict[Any, Mapping[str, Any]] = {}
-    for pair_index, pair in enumerate(pairs):
-        if not isinstance(pair, Mapping):
-            continue
-        pair_uid = str(pair.get("segment_uid") or pair.get("uid")
-                       or pair_index)
-        pairs_by_uid[pair_uid] = pair
-        pairs_by_uid[str(pair_index)] = pair
+    pairs = working_pairs
     # A compact validation-state shell: batch_plan only needs settings/gate
     # metadata and pair lookups by UID; guard protection must not rescan the
     # full 10k-pair list once per preview row.
@@ -2024,7 +2053,7 @@ def apply_book_bible_ripple(
             skipped.append(_skip_row(row, "cannot_align", "预览缺少目标译文。"))
             continue
         uid = str(pair.get("segment_uid") or pair.get("uid") or uid)
-        pair_before[uid] = copy.deepcopy(dict(pair))
+        pair_before[uid] = _clone_state(dict(pair))
         draft_rows[uid] = row
         draft_uid_order.append(uid)
         draft_list.append({
@@ -2067,7 +2096,8 @@ def apply_book_bible_ripple(
     ]
     created, rejected = _engine_candidates._stage_drafts_in_state(
         working, job_id, draft_list,
-        preserve_uids=preserve_uids, preserve_indexes=preserve_indexes)
+        preserve_uids=preserve_uids, preserve_indexes=preserve_indexes,
+        ensure_uids=False, include_views=False)
     for item in rejected:
         skipped.append({
             "segment_uid": str(item.get("segment_uid") or ""),
@@ -2108,7 +2138,8 @@ def apply_book_bible_ripple(
         working, job_id, created_ids,
         actor=actor, note=f"全书涟漪预览 {preview_id}",
         allow_protected=False, record_type="book_bible_ripple",
-        defer_downstream=True, deferred_staged_offsets=deferred_offsets)
+        defer_downstream=True, deferred_staged_offsets=deferred_offsets,
+        include_candidate_views=False)
     timings_ms["stage_adopt"] = round(
         (time.perf_counter() - stage_started) * 1000.0, 3)
     committed = set(str(item) for item in batch.get("committed") or ())
@@ -2154,16 +2185,27 @@ def apply_book_bible_ripple(
                 working, list(indexes), actor=actor_id, job_id=job_id)
         except Exception:  # noqa: BLE001 - fail closed: never save unverified text
             ok = False
-        try:
-            _glossary_ops._refresh_segment_term_conflicts(
-                working, indexes=list(indexes))
-        except Exception:  # noqa: BLE001
-            ok = False
-        try:
-            _glossary_ops._refresh_entity_consistency(
-                working, actor=actor_id)
-        except Exception:  # noqa: BLE001
-            ok = False
+        findings_present = bool(working.get("findings"))
+        glossary_relevant = bool(
+            working.get("glossary") or working.get("glossary_frozen")
+            or findings_present)
+        if glossary_relevant:
+            try:
+                _glossary_ops._refresh_segment_term_conflicts(
+                    working, indexes=list(indexes))
+            except Exception:  # noqa: BLE001
+                ok = False
+        concept_cards = (working.get("concept_decisions") or {}).get("cards") \
+            if isinstance(working.get("concept_decisions"), Mapping) else None
+        entity_relevant = bool(
+            working.get("entity_registry") or concept_cards
+            or findings_present or glossary_relevant)
+        if entity_relevant:
+            try:
+                _glossary_ops._refresh_entity_consistency(
+                    working, actor=actor_id)
+            except Exception:  # noqa: BLE001
+                ok = False
         try:
             from folith import incremental_delivery as _incremental
             refresh_metrics["cache"] = dict(
