@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from . import book_bible_guard as _guard
 from . import book_bible_rules as _rules
 from . import consistency
 
@@ -48,7 +49,8 @@ CATEGORIES = (
     CATEGORY_CHANGED, CATEGORY_NEEDS_REVIEW, CATEGORY_ALREADY_OK,
 )
 
-_PROTECTION_LABELS = {
+_PROTECTION_LABELS = dict(_guard.PROTECTION_LABELS)
+_PROTECTION_LABELS.update({
     "human_edited": "人工编辑",
     "human_accepted": "人工确认",
     "human_confirmed": "人工确认",
@@ -57,11 +59,11 @@ _PROTECTION_LABELS = {
     "excluded": "排除",
     "reviewed": "已审校",
     "protected": "受保护",
-}
+})
 
 _PROTECTION_ORDER = (
     "excluded", "readonly", "locked", "human_accepted", "human_confirmed",
-    "human_edited", "reviewed", "protected",
+    "human_edited", "pending_candidate", "cat_draft", "reviewed", "protected",
 )
 
 @dataclass(frozen=True)
@@ -458,66 +460,13 @@ def _lookup(mapping: Optional[Mapping[str, Any]], obj: Any,
     return None
 
 
-def _protection_marks(*mappings: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
-    found: set[str] = set()
-
-    def add(value: Any) -> None:
-        if value is None or value is False:
-            return
-        if isinstance(value, str):
-            text = value.strip().casefold().replace("-", "_").replace(" ", "_")
-            aliases = {
-                "human_edit": "human_edited", "humanedited": "human_edited",
-                "humanaccepted": "human_accepted",
-                "read_only": "readonly", "read_only_segment": "readonly",
-                "exclude": "excluded", "excluded_segment": "excluded",
-                "lock": "locked", "locked_segment": "locked",
-                "confirmed": "human_confirmed", "human": "human_confirmed",
-            }
-            text = aliases.get(text, text)
-            if text:
-                found.add(text)
-            return
-        if isinstance(value, bool):
-            if value:
-                found.add("protected")
-            return
-        if isinstance(value, (list, tuple, set, frozenset)):
-            for item in value:
-                add(item)
-
-    for mapping in mappings:
-        if not isinstance(mapping, Mapping):
-            continue
-        for key in ("protected", "protection", "protection_marks",
-                    "protected_marks", "protected_by"):
-            if key in mapping:
-                add(mapping.get(key))
-        if mapping.get("human_edited") or mapping.get("human_edit") \
-                or mapping.get("edited_by_human") \
-                or str(mapping.get("target_provenance") or "") in {
-                    "human_edit", "human_edited"}:
-            found.add("human_edited")
-        if mapping.get("human_accepted") or mapping.get("accepted_by_human") \
-                or mapping.get("accepted_target") or mapping.get("human_confirmed") \
-                or mapping.get("confirmed_by_human"):
-            found.add("human_accepted")
-        if mapping.get("locked") or mapping.get("is_locked") \
-                or mapping.get("segment_locked") \
-                or str(mapping.get("status") or "").casefold() == "locked":
-            found.add("locked")
-        if mapping.get("readonly") or mapping.get("read_only") \
-                or mapping.get("is_readonly"):
-            found.add("readonly")
-        if mapping.get("excluded") or mapping.get("is_excluded") \
-                or mapping.get("exclude"):
-            found.add("excluded")
-        if mapping.get("reviewed") or str(mapping.get("review_status") or "") \
-                == "reviewed":
-            found.add("reviewed")
-    ordered = [name for name in _PROTECTION_ORDER if name in found]
-    ordered.extend(sorted(found - set(ordered)))
-    return tuple(ordered)
+def _protection_marks(*mappings: Optional[Mapping[str, Any]], drafts: Any = None,
+                      pending_candidates: Any = None, state: Any = None,
+                      uid: Any = None, index: Any = None,
+                      extra: Any = None) -> tuple[str, ...]:
+    return _guard.protection_marks(
+        *mappings, drafts=drafts, pending_candidates=pending_candidates,
+        state=state, uid=uid, index=index, extra=extra)
 
 
 def _known_forms(*mappings: Optional[Mapping[str, Any]]) -> list[str]:
@@ -845,6 +794,11 @@ def preview_ripple(
     new_rules: Any,
     occurrences: Any,
     translations: Any,
+    drafts: Any = None,
+    pending_candidates: Any = None,
+    state: Any = None,
+    protection: Any = None,
+    chapters: Any = None,
 ) -> RipplePreview:
     """Preview the read-only ripple of changing address rules.
 
@@ -901,10 +855,14 @@ def preview_ripple(
             usage = _first(segment.mapping, "usage", "use")
         if usage is None and translation and isinstance(translation.mapping, Mapping):
             usage = _first(translation.mapping, "usage", "use")
-        protection = _protection_marks(
+        protection_marks = _protection_marks(
             occ_map,
             translation.mapping if translation else None,
-            segment.mapping if segment else None)
+            segment.mapping if segment else None,
+            drafts=drafts, pending_candidates=pending_candidates,
+            state=state, uid=occurrence_uid,
+            index=segment.order if segment is not None else None,
+            extra=protection)
         exception_meta = _explicit_exception(
             occ_map,
             translation.mapping if translation else None,
@@ -937,12 +895,12 @@ def preview_ripple(
             speaker=_clean(speaker) or None,
             addressee=_clean(addressee) or None,
             usage=_clean(usage) or None,
-            protection=protection,
+            protection=protection_marks,
             occurrence_index=input_index,
         )
         draft = _Draft(
             item=item,
-            protection=protection,
+            protection=protection_marks,
             segment_order=segment.order if segment is not None else len(segment_list),
             input_index=input_index,
             source_start=start,
