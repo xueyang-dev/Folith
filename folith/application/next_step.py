@@ -65,6 +65,47 @@ def _review_blocking(review: Any, readiness: Mapping[str, Any]) -> int:
         return 0
 
 
+_VERSION_SAMPLE_FIELDS = (
+    "finding_id", "id", "type", "severity", "resolved", "status",
+    "segment_index", "segment_id", "superseded_by_review_event_id",
+    "excluded", "source", "target",
+)
+
+
+def _version_sample(item: Any) -> tuple:
+    if not isinstance(item, Mapping):
+        return (type(item).__name__,)
+    return tuple(
+        "" if item.get(name) is None else str(item.get(name))
+        for name in _VERSION_SAMPLE_FIELDS
+    )
+
+
+def blocking_state_version(state: Any) -> tuple:
+    """Cheap O(1) version marker for the inputs ``unresolved_blocking`` reads.
+
+    Uses the persisted revision, list lengths and the first/last records of
+    ``pairs``/``findings`` instead of rescanning the whole document.  Any
+    mutation of the lists (append/remove/reorder/replace an edge record), a
+    save revision bump or a ``p2_done`` change invalidates the marker.
+    """
+    state = _mapping(state)
+    findings = state.get("findings")
+    pairs = state.get("pairs")
+    findings_list = findings if isinstance(findings, (list, tuple)) else ()
+    pairs_list = pairs if isinstance(pairs, (list, tuple)) else ()
+    return (
+        state.get("snapshot_revision"),
+        bool(state.get("p2_done")),
+        len(findings_list),
+        len(pairs_list),
+        _version_sample(findings_list[0]) if findings_list else None,
+        _version_sample(findings_list[-1]) if findings_list else None,
+        _version_sample(pairs_list[0]) if pairs_list else None,
+        _version_sample(pairs_list[-1]) if pairs_list else None,
+    )
+
+
 def next_step(state: Any, *, review: Any = None, delivery: Any = None,
               facts: Any = None, runtime_status: str = "") -> dict:
     """Return the canonical target for a persisted task.
@@ -87,12 +128,15 @@ def next_step(state: Any, *, review: Any = None, delivery: Any = None,
     if review_required and not bool(readiness.get("ready")):
         return {"kind": "review", "target": "review", "reason": "review_pending"}
     provided = facts.get("blocking_count")
-    if isinstance(provided, (int, float)) and not isinstance(provided, bool):
+    provided_valid = (
+        isinstance(provided, (int, float)) and not isinstance(provided, bool))
+    facts_blocking = max(0, int(provided)) if provided_valid else 0
+    provided_version = facts.get("blocking_state_version")
+    if (provided_valid and provided_version is not None
+            and provided_version == blocking_state_version(state)):
         state_blocking = 0
-        facts_blocking = max(0, int(provided))
     else:
         state_blocking = len(_unresolved_blocking(state))
-        facts_blocking = 0
     blocking = max(
         _review_blocking(review, readiness),
         state_blocking,

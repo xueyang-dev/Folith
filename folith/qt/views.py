@@ -4063,6 +4063,7 @@ class WorkbenchView(QWidget):
                 revisions[name] += 1
         self._blocking_cached = None
         self._blocking_items_cached = None
+        self._blocking_state_version = None
 
     @staticmethod
     def _index_segment_records(records) -> dict[int, list[dict]]:
@@ -5372,25 +5373,31 @@ class WorkbenchView(QWidget):
             return []
         cached = getattr(self, "_blocking_items_cached", None)
         if cached is not None:
-            return list(cached)
+            if (getattr(self, "_blocking_state_version", None)
+                    == _save_projection.blocking_state_version(self._state)):
+                return list(cached)
         try:
             items = adapter.unresolved_blocking(self.job_id, self._state)
         except Exception:  # noqa: BLE001 - 只读投影，坏了不该拖垮整个界面
             return []
         self._blocking_items_cached = items
+        self._blocking_state_version = _save_projection.blocking_state_version(self._state)
         return list(items)
 
     def _render_stage(self) -> None:
         """用审校投影、交付预检与运行视图重算阶段步骤条与"下一步"。"""
         loading = self._projections_loading
         blocking = None if loading else self.blocking_count()
+        blocking_version = None if loading else getattr(
+            self, "_blocking_state_version", None)
         self.word_pending_label.setText(
             i18n.tr("还有 {v0} 个问题待处理", v0=blocking) if blocking else "")
         view = stage_model.stage_view(
             started=self._task_started(), runtime=self._last_runtime,
             state=self._state, review={} if loading else self.review_panel.view(),
             delivery=self._delivery_preview, terms_blocked=self._terms_blocked,
-            blocking=blocking, role_events=self._models.get("role_events"))
+            blocking=blocking, blocking_state_version=blocking_version,
+            role_events=self._models.get("role_events"))
         self.stage_bar.set_stages(view)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。

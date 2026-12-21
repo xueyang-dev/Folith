@@ -17,14 +17,37 @@ def cache_blocking_items(view, models: dict) -> None:
     if "blocking_items" in models and isinstance(models["blocking_items"], list):
         view._blocking_items_cached = list(models["blocking_items"])
         view._blocking_cached = len(view._blocking_items_cached)
+        version = models.get("blocking_state_version")
+        view._blocking_state_version = (
+            version if version is not None
+            else blocking_state_version(getattr(view, "_state", None)))
 
 
 def clear_blocking_cache(view, models: dict | None = None) -> None:
     """Drop the cached blocking count/items, and the carried model when asked."""
     view._blocking_cached = None
     view._blocking_items_cached = None
+    view._blocking_state_version = None
     if models is not None:
         models.pop("blocking_items", None)
+        models.pop("blocking_state_version", None)
+
+
+def blocking_state_version(state) -> tuple:
+    """Cheap state version marker matching ``next_step``'s contract."""
+    from folith.application.next_step import blocking_state_version as version
+
+    return version(state)
+
+
+def attach_projection_facts(models: dict, state, review_active: bool = True) -> dict:
+    """Attach worker-computed blocking version and review digest to models."""
+    if isinstance(models, dict):
+        try:
+            models["blocking_state_version"] = blocking_state_version(state)
+        except Exception:  # noqa: BLE001 - next_step falls back to scanning
+            pass
+    return attach_review_digest(models, review_active)
 
 
 def attach_review_digest(models: dict, enabled: bool = True) -> dict:
@@ -225,6 +248,7 @@ def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:
     if clear_blocking:
         view._blocking_cached = None
         view._blocking_items_cached = None
+        view._blocking_state_version = None
     view._delivery_preview = loading_preview(view._state)
     view._delivery_rendered = False
     view._delivery_key = ()

@@ -118,6 +118,8 @@ def test_save_runtime_and_stage_reuse_blocking_items_without_rescanning(
     workbench._last_runtime = {"status": "completed"}
     workbench._blocking_items_cached = [{"id": "cached-blocker"}]
     workbench._blocking_cached = 1
+    from folith.application.next_step import blocking_state_version
+    workbench._blocking_state_version = blocking_state_version(workbench._state)
     workbench._render_runtime()
     workbench._render_stage()
     assert delivery_calls == [], "finished-run label and stage must reuse the cached blockers"
@@ -126,12 +128,85 @@ def test_save_runtime_and_stage_reuse_blocking_items_without_rescanning(
     # Without a cached list the scan runs exactly once, not once per label.
     workbench._blocking_items_cached = None
     workbench._blocking_cached = None
+    workbench._blocking_state_version = None
     delivery_calls.clear()
     adapter_calls.clear()
     workbench._render_runtime()
     workbench._render_stage()
     assert len(adapter_calls) == 1
     assert len(delivery_calls) == 1
+
+
+def test_next_step_does_not_trust_stale_blocking_facts():
+    from folith.application.next_step import blocking_state_version, next_step
+
+    state = {
+        "p1_done": True, "p2_done": True,
+        "paras": ["原文一。"],
+        "pairs": [{"segment_uid": "s0", "source": "原文一。", "target": "译文一。"}],
+        "findings": [],
+    }
+    review = {"readiness": {"required": False, "ready": True},
+              "queue_counts": {"blocking": 0}}
+    delivery = {"blocking_count": 0, "review_gate_required": False,
+                "review_gate_ready": True}
+    facts = {"blocking_count": 0,
+             "blocking_state_version": blocking_state_version(state)}
+    state["findings"].append({
+        "type": "check", "severity": "blocking", "segment_index": 0,
+        "summary": "新增阻断", "reason": "新增阻断",
+        "resolved": False, "status": "open",
+    })
+    assert next_step(state, review=review, delivery=delivery, facts=facts) == {
+        "kind": "review", "target": "review", "reason": "blocking"}
+    # No version marker at all also takes the scan fallback.
+    assert next_step(state, review=review, delivery=delivery,
+                     facts={"blocking_count": 0}) == {
+        "kind": "review", "target": "review", "reason": "blocking"}
+
+
+def test_next_step_skips_scan_only_when_blocking_version_matches(monkeypatch):
+    from folith import delivery as delivery_module
+    from folith.application.next_step import blocking_state_version, next_step
+
+    state = {
+        "p1_done": True, "p2_done": True,
+        "paras": ["原文一。"],
+        "pairs": [{"segment_uid": "s0", "source": "原文一。", "target": "译文一。"}],
+        "findings": [],
+    }
+    review = {"readiness": {"required": False, "ready": True},
+              "queue_counts": {"blocking": 0}}
+    delivery = {"blocking_count": 0, "review_gate_required": False,
+                "review_gate_ready": True}
+    current = blocking_state_version(state)
+    calls: list[int] = []
+    real = delivery_module.unresolved_blocking
+
+    def spy(value):
+        calls.append(1)
+        return real(value)
+
+    monkeypatch.setattr(delivery_module, "unresolved_blocking", spy)
+    step = next_step(state, review=review, delivery=delivery,
+                     facts={"blocking_count": 0,
+                            "blocking_state_version": current})
+    assert step == {"kind": "deliver", "target": "delivery",
+                    "reason": "delivery"}
+    assert calls == []
+
+    stale = blocking_state_version(state)
+    state["findings"].append({
+        "type": "check", "severity": "blocking", "segment_index": 0,
+        "summary": "新增阻断", "reason": "新增阻断",
+        "resolved": False, "status": "open",
+    })
+    assert stale != blocking_state_version(state)
+    step = next_step(state, review=review, delivery=delivery,
+                     facts={"blocking_count": 0,
+                            "blocking_state_version": stale})
+    assert step == {"kind": "review", "target": "review", "reason": "blocking"}
+    assert len(calls) == 1
 
 
 def test_event_loop_gaps_during_save_stay_under_one_second(client):  # noqa: F811
@@ -184,6 +259,7 @@ def test_qt_window_lowers_the_gil_switch_interval():
     try:
         sys.setswitchinterval(0.05)
         bootstrap.tune_gil_scheduling()
-        assert sys.getswitchinterval() == bootstrap.GIL_SWITCH_SECONDS
+        assert bootstrap.GIL_SWITCH_SECONDS == 0.001
+        assert sys.getswitchinterval() == 0.001
     finally:
         sys.setswitchinterval(original)

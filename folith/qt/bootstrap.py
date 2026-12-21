@@ -19,12 +19,12 @@ LOG_DIR_ENV = "FOLITH_DESKTOP_LOG_DIR"
 DATA_DIR_ARG_ENV = desktop_paths.DATA_DIR_ENV
 LOG_DIR_ARG_ENV = desktop_paths.LOG_DIR_ENV
 
-#: GIL switch interval for the desktop process (#1009).  The default 5 ms lets
-#: a CPU-bound worker (save copy/serialization, whole-document projections,
+#: GIL switch interval for the Qt GUI process only (#1009).  The default 5 ms
+#: lets a CPU-bound worker (save copy/serialization, whole-document projections,
 #: warm-up) starve the Qt event loop for hundreds of milliseconds to seconds on
-#: large tasks.  0.25 ms keeps the GUI responsive without measurably changing
-#: save throughput.
-GIL_SWITCH_SECONDS = 0.00025
+#: large tasks; 1 ms keeps the GUI responsive without the overhead of finer
+#: slicing.  Never called from the engine-host or CLI paths.
+GIL_SWITCH_SECONDS = 0.001
 
 
 def tune_gil_scheduling() -> None:

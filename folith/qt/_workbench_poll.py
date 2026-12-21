@@ -283,7 +283,7 @@ class _WorkbenchPollMixin:
             snapshot = state
             models = adapter.workbench_models(
                 job_id, snapshot, count_occurrences=count_occurrences)
-            _save_projection.attach_review_digest(models, review_active)
+            _save_projection.attach_projection_facts(models, snapshot, review_active)
             models["delivery"] = adapter.delivery_preview(
                 job_id, self.config, state=snapshot)
             delta_payload = None
@@ -682,7 +682,7 @@ class _WorkbenchPollMixin:
                 return None
             models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
-            _save_projection.attach_review_digest(models, review_active)
+            _save_projection.attach_projection_facts(models, state, review_active)
             models["delivery"] = self._delivery_cache.refresh(
                 job_id, self.config, state)
             # Signature observed *with* the state, so a write that lands while
@@ -777,7 +777,7 @@ class _WorkbenchPollMixin:
                 return state, None
             models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
-            _save_projection.attach_review_digest(models, review_active)
+            _save_projection.attach_projection_facts(models, state, review_active)
             # The delivery preview walks the whole document, the most expensive
             # projection: it refreshes on its own cadence and the other polls
             # keep the last result (the panel only repaints on change).

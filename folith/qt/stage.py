@@ -234,6 +234,7 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
                review: Mapping | None, delivery: Mapping | None,
                terms_blocked: bool = False,
                blocking: int | None = None,
+               blocking_state_version: Any = None,
                role_events=None) -> dict:
     """把运行视图 / 审校投影 / 交付预检折成阶段视图。
 
@@ -281,9 +282,12 @@ def stage_view(*, started: bool, runtime: Mapping | None, state: Mapping | None,
         # 改为在 current 计算里优先取 review。
 
     steps = [prepare, translate, review_step, deliver]
+    facts: dict[str, Any] = {"blocking_count": blocking}
+    if blocking_state_version is not None:
+        facts["blocking_state_version"] = blocking_state_version
     step = next_step(state, review=review, delivery=delivery,
                      runtime_status=str(runtime.get("status") or ""),
-                     facts={"blocking_count": blocking})
+                     facts=facts)
 
     if qa_running:
         # 检查 / 审校进行中：当前步就是审校（翻译即便仍是「进行中」也不抢）。
