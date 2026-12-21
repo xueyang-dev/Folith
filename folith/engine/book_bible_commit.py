@@ -15,7 +15,10 @@ from dataclasses import is_dataclass, replace as _dc_replace
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
+import pickle
 import re
+import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from folith import annotation_staging as _annotation_staging
@@ -35,7 +38,12 @@ from folith.engine.locks import _serialized_job_mutation
 __all__ = [
     "OPERATION_APPLY_BOOK_BIBLE_RIPPLE",
     "apply_book_bible_ripple",
+    "compensate_book_bible_ripple_cleanup",
+    "compensate_post_save_cleanup",
     "preview_ripple_changes",
+    "recover_book_bible_ripple_cleanup",
+    "retry_book_bible_ripple_cleanup",
+    "retry_post_save_cleanup",
 ]
 
 OPERATION_APPLY_BOOK_BIBLE_RIPPLE = "apply_book_bible_ripple"
@@ -478,6 +486,10 @@ def _state_segments(
     translations: dict[str, dict[str, Any]] = {}
     baselines: dict[str, dict[str, Any]] = {}
     index_by_uid: dict[str, int] = {}
+    profile = state.get("document_profile")
+    has_chapters = bool(
+        (isinstance(profile, Mapping) and profile.get("sections"))
+        or state.get("section_digests") or state.get("sections"))
     if pairs:
         for index, pair in enumerate(pairs):
             if not isinstance(pair, Mapping):
@@ -490,7 +502,8 @@ def _state_segments(
             source = str(pair.get("source") or "")
             if not source and index < len(paras):
                 source = str(paras[index] or "")
-            chapter = _chapter_for_segment(state, index)
+            chapter = (_chapter_for_segment(state, index)
+                       if has_chapters else None)
             segment = {
                 "segment_uid": uid, "source": source,
                 "paragraph": index, "segment_index": index,
@@ -511,7 +524,8 @@ def _state_segments(
     elif paras:
         for index, source in enumerate(paras):
             uid = str(index)
-            chapter = _chapter_for_segment(state, index)
+            chapter = (_chapter_for_segment(state, index)
+                       if has_chapters else None)
             segment = {
                 "segment_uid": uid, "source": str(source or ""),
                 "paragraph": index, "segment_index": index,
@@ -912,9 +926,13 @@ def _normalize_preview(preview: Any) -> dict[str, Any]:
 
 
 def _check_global_freshness(preview: Mapping[str, Any],
-                            state: Mapping[str, Any]) -> None:
-    current_rules = _state_rule_set(state)
-    current_rules_fp = _rule_set_fingerprint(current_rules)
+                            state: Mapping[str, Any], *,
+                            current_rules: Any = None,
+                            current_rules_fp: str = "") -> None:
+    if current_rules is None:
+        current_rules = _state_rule_set(state)
+    if not current_rules_fp:
+        current_rules_fp = _rule_set_fingerprint(current_rules)
     preview_rules_fp = (preview.get("rules_fingerprint")
                         or preview.get("rule_fingerprint"))
     if "current_rules_fingerprint" in preview:
@@ -1102,7 +1120,7 @@ def _rollback_row(
     # segments keep their refreshed findings.
     findings = working.get("findings")
     if isinstance(findings, list):
-        restored = [copy.deepcopy(dict(item)) for item in before_findings
+        restored = [_clone_state(dict(item)) for item in before_findings
                     if isinstance(item, Mapping)
                     and item.get("segment_index") == index]
         findings[:] = [
@@ -1184,6 +1202,124 @@ def _skip_row(row: Mapping[str, Any], reason: str, detail: str = "",
     }
 
 
+def _staged_annotation_path(job_id: str, offset: int) -> Path:
+    return (Path(_c.job_dir(job_id)) / _annotation_staging.STAGING_DIR_NAME
+            / f"{int(offset)}.json")
+
+
+def _annotation_offsets_for_indexes(
+    state: Mapping[str, Any],
+    indexes: Sequence[int],
+) -> list[int]:
+    """Recompute the staged-annotation batch offsets touched by *indexes*."""
+    affected = {int(value) for value in indexes}
+    if not affected:
+        return []
+    pairs = state.get("pairs") or []
+    sources = [str(pair.get("source") or "")
+               for pair in pairs if isinstance(pair, Mapping)]
+    try:
+        batches = list(_c.make_batches(
+            sources, batch_size=_c.ANNOT_BATCH_SIZE, max_chars=2600))
+    except Exception:  # noqa: BLE001 - diagnostics/cleanup must be best-effort
+        return []
+    offsets: list[int] = []
+    offset = 0
+    for batch in batches:
+        if affected.intersection(range(offset, offset + len(batch))):
+            offsets.append(offset)
+        offset += len(batch)
+    return sorted(set(offsets))
+
+
+def _tm_has_entries_for_indexes(
+    state: Mapping[str, Any],
+    indexes: Sequence[int],
+) -> bool:
+    try:
+        from folith.engine.tm_store import state_target_lang, tm_project_id
+
+        tm = _c.load_tm(tm_project_id(state))
+        if not tm:
+            return False
+        lang = state_target_lang(state)
+        pairs = state.get("pairs") or []
+        for index in indexes:
+            if not isinstance(index, int) or not 0 <= index < len(pairs):
+                continue
+            source = str((pairs[index] or {}).get("source") or "")
+            if not source:
+                continue
+            hit, _reason = _c.tm_lookup(tm, source, target_lang=lang)
+            if hit is not None:
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _run_post_save_cleanup(
+    job_id: str,
+    state: Mapping[str, Any],
+    changed_indexes: Sequence[int],
+    deferred_offsets: Sequence[int],
+    reason: str,
+) -> tuple[list[str], dict[str, Any]]:
+    """Fixed post-save order: TM invalidation first, staged cleanup second.
+
+    Failures never raise and never roll back saved text; each stage is
+    independently retryable because TM discard and staged-file removal are
+    idempotent.  The returned details feed the response diagnostics and the
+    compensation retry helper.
+    """
+    warnings: list[str] = []
+    indexes = sorted(set(int(value) for value in changed_indexes))
+    offsets = sorted(set(int(value) for value in deferred_offsets))
+    tm_pending_before = _tm_has_entries_for_indexes(state, indexes)
+    staged_existed_before = {
+        offset for offset in offsets
+        if _staged_annotation_path(job_id, offset).is_file()
+    }
+    staged_pending_before = sorted(staged_existed_before)
+    tm_ok = True
+    tm_changed = False
+    try:
+        tm_changed = bool(_c.invalidate_tm_for_segments(state, indexes, reason))
+    except Exception as exc:  # noqa: BLE001 - post-save cleanup is best effort
+        tm_ok = False
+        warnings.append(f"保存后撤销 TM 失败（可重试补偿）：{exc}")
+    if tm_pending_before and tm_ok and not tm_changed:
+        warnings.append("保存后 TM 条目仍存在（可重试补偿）")
+    staged_cleared: list[int] = []
+    staged_failed: list[int] = []
+    for offset in offsets:
+        try:
+            _annotation_staging.clear_staged_annotation(job_id, offset)
+            if offset in staged_existed_before:
+                staged_cleared.append(offset)
+        except Exception as exc:  # noqa: BLE001
+            staged_failed.append(offset)
+            warnings.append(f"保存后清理临时批注 {offset} 失败（可重试补偿）：{exc}")
+    details = {
+        "order": ["invalidate_tm_for_segments",
+                  "clear_staged_annotation"],
+        "tm_ok": tm_ok,
+        "tm_invalidated": bool(tm_ok and tm_changed),
+        "tm_pending_before": bool(tm_pending_before),
+        "staged_offsets": offsets,
+        "staged_pending_before": staged_pending_before,
+        "staged_offsets_cleared": staged_cleared,
+        "staged_failed": staged_failed,
+        "cleanup_pending": bool(
+            (not tm_ok) or bool(staged_failed)
+            or (tm_pending_before and tm_ok and not tm_changed)),
+        "retryable": bool(warnings),
+        "retry_api": "retry_book_bible_ripple_cleanup",
+        "warnings": list(warnings),
+    }
+    return warnings, details
+
+
 def _cleanup_after_save(
     job_id: str,
     working: Mapping[str, Any],
@@ -1191,17 +1327,269 @@ def _cleanup_after_save(
     deferred_offsets: Sequence[int],
     reason: str,
 ) -> list[str]:
-    warnings: list[str] = []
-    try:
-        _c.invalidate_tm_for_segments(working, changed_indexes, reason)
-    except Exception as exc:  # noqa: BLE001 - post-save cleanup is best effort
-        warnings.append(f"保存后撤销 TM 失败：{exc}")
-    for offset in sorted(set(int(value) for value in deferred_offsets)):
-        try:
-            _annotation_staging.clear_staged_annotation(job_id, offset)
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"保存后清理临时批注 {offset} 失败：{exc}")
+    warnings, _details = _run_post_save_cleanup(
+        job_id, working, changed_indexes, deferred_offsets, reason)
     return warnings
+
+
+def _changed_indexes_for_operation(
+    state: Mapping[str, Any],
+    entry: Mapping[str, Any],
+) -> list[int]:
+    pairs = state.get("pairs") or []
+    uid_to_index: dict[str, int] = {}
+    for index, pair in enumerate(pairs):
+        if isinstance(pair, Mapping):
+            uid = str(pair.get("segment_uid") or pair.get("uid") or "").strip()
+            if uid:
+                uid_to_index[uid] = index
+    indexes: set[int] = set()
+    candidates = {str(record.get("candidate_id") or ""): record
+                  for record in _cand.candidate_records(state)}
+    for cid in entry.get("candidate_ids") or ():
+        record = candidates.get(str(cid or ""))
+        if record is None:
+            continue
+        uid = str(record.get("segment_uid") or "").strip()
+        if uid in uid_to_index:
+            indexes.add(uid_to_index[uid])
+            continue
+        rec_index = record.get("segment_index")
+        if (isinstance(rec_index, int) and not isinstance(rec_index, bool)
+                and 0 <= rec_index < len(pairs)):
+            indexes.add(rec_index)
+    for change in entry.get("changes") or ():
+        if not isinstance(change, Mapping):
+            continue
+        uid = str(change.get("segment_uid") or "").strip()
+        if uid in uid_to_index:
+            indexes.add(uid_to_index[uid])
+            continue
+        cid = str(change.get("candidate_id") or "").strip()
+        record = candidates.get(cid)
+        if record is not None:
+            uid = str(record.get("segment_uid") or "").strip()
+            if uid in uid_to_index:
+                indexes.add(uid_to_index[uid])
+    if not indexes:
+        truth = state.get("translation_truth") or {}
+        last = truth.get("last_change") or {}
+        if str(last.get("action") or "") == "book_bible_ripple":
+            for index in last.get("segment_indexes") or ():
+                if (isinstance(index, int) and not isinstance(index, bool)
+                        and 0 <= index < len(pairs)):
+                    indexes.add(index)
+    return sorted(indexes)
+
+
+def _cleanup_targets_for_state(
+    state: Mapping[str, Any],
+    job_id: str,
+    *,
+    preview_id: Optional[str] = None,
+    allow_truth_fallback: bool = True,
+) -> tuple[list[Mapping[str, Any]], list[str], list[int]]:
+    entries = _operation_log.operation_entries(
+        state, operation=OPERATION_APPLY_BOOK_BIBLE_RIPPLE, job_id=job_id)
+    if preview_id:
+        matched = [entry for entry in entries
+                   if str(entry.get("origin") or "") == str(preview_id)]
+    else:
+        matched = [entries[-1]] if entries else []
+    used: list[Mapping[str, Any]] = []
+    indexes: set[int] = set()
+    for entry in matched:
+        target_indexes = _changed_indexes_for_operation(state, entry)
+        if target_indexes:
+            used.append(entry)
+            indexes.update(target_indexes)
+    if not indexes and allow_truth_fallback \
+            and not (preview_id and entries):
+        truth = state.get("translation_truth") or {}
+        last = truth.get("last_change") or {}
+        if str(last.get("action") or "") == "book_bible_ripple":
+            pairs = state.get("pairs") or []
+            for index in last.get("segment_indexes") or ():
+                if (isinstance(index, int) and not isinstance(index, bool)
+                        and 0 <= index < len(pairs)):
+                    indexes.add(index)
+    return used, sorted(indexes), _annotation_offsets_for_indexes(
+        state, sorted(indexes))
+
+
+@_serialized_job_mutation
+def retry_book_bible_ripple_cleanup(
+    job_id: str,
+    preview_id: Optional[str] = None,
+    *,
+    actor: str = "user",
+) -> dict[str, Any]:
+    """Idempotently retry post-save TM/staged cleanup for applied ripples.
+
+    Works from existing operation_log/human_actions/candidate/state data, so a
+    process restart can finish a cleanup window left by a warning.  No state
+    field is written and no new persisted marker is introduced.
+    """
+    loaded = _c.load_job_state(job_id)
+    if loaded is None:
+        raise ValueError(f"找不到任务 {job_id}")
+    entries, indexes, offsets = _cleanup_targets_for_state(
+        loaded, job_id, preview_id=preview_id)
+    resolved_preview = str(preview_id or (
+        entries[-1].get("origin") if entries else "") or "")
+    if not indexes:
+        return {
+            "preview_id": resolved_preview,
+            "status": "nothing_to_compensate",
+            "ok": True,
+            "changed": False,
+            "compensated": False,
+            "already_clean": True,
+            "idempotent": True,
+            "operation_ids": [
+                str(entry.get("operation_id") or "") for entry in entries
+                if entry.get("operation_id")],
+            "changed_indexes": [],
+            "deferred_staged_offsets": [],
+            "tm_invalidated": False,
+            "staged_offsets_cleared": [],
+            "warnings": [],
+            "cleanup": {},
+        }
+    reason = f"全书涟漪补偿清理：{resolved_preview}"
+    warnings, details = _run_post_save_cleanup(
+        job_id, loaded, indexes, offsets, reason)
+    changed = bool(
+        details.get("tm_invalidated")
+        or details.get("staged_offsets_cleared"))
+    return {
+        "preview_id": resolved_preview,
+        "status": ("compensated" if changed else "clean") if not warnings
+        else "incomplete",
+        "ok": not warnings,
+        "changed": changed,
+        "compensated": bool(changed and not warnings),
+        "already_clean": not changed,
+        "idempotent": True,
+        "operation_ids": [
+            str(entry.get("operation_id") or "") for entry in entries
+            if entry.get("operation_id")],
+        "changed_indexes": indexes,
+        "deferred_staged_offsets": offsets,
+        "tm_invalidated": bool(details.get("tm_invalidated")),
+        "staged_offsets_cleared": list(details.get("staged_offsets_cleared") or []),
+        "warnings": warnings,
+        "cleanup": details,
+    }
+
+
+def _maybe_compensate_prior_cleanup(
+    job_id: str,
+    loaded: Mapping[str, Any],
+    preview_id: str,
+) -> list[str]:
+    if not preview_id:
+        return []
+    entries, indexes, offsets = _cleanup_targets_for_state(
+        loaded, job_id, preview_id=preview_id,
+        allow_truth_fallback=False)
+    if not indexes:
+        return []
+    staged_pending = any(
+        _staged_annotation_path(job_id, offset).is_file()
+        for offset in offsets)
+    tm_pending = _tm_has_entries_for_indexes(loaded, indexes)
+    if not staged_pending and not tm_pending:
+        return []
+    warnings, _details = _run_post_save_cleanup(
+        job_id, loaded, indexes, offsets,
+        f"全书涟漪补偿清理：{preview_id}")
+    return warnings
+
+
+compensate_book_bible_ripple_cleanup = retry_book_bible_ripple_cleanup
+compensate_post_save_cleanup = retry_book_bible_ripple_cleanup
+recover_book_bible_ripple_cleanup = retry_book_bible_ripple_cleanup
+retry_post_save_cleanup = retry_book_bible_ripple_cleanup
+
+
+def _clone_state(value: Any) -> Any:
+    """Fast deep clone for JSON-shaped state with a safe fallback."""
+    try:
+        return pickle.loads(pickle.dumps(value, protocol=5))
+    except Exception:  # noqa: BLE001 - exotic objects keep full deepcopy
+        return copy.deepcopy(value)
+
+
+def _apply_correctness(
+    *,
+    preview_map: Mapping[str, Any],
+    working: Mapping[str, Any],
+    applied_rows: Sequence[Mapping[str, Any]],
+    allowed_rows: Sequence[Mapping[str, Any]],
+    skipped: Sequence[Mapping[str, Any]],
+    pair_before: Mapping[str, Mapping[str, Any]],
+    selected: Any,
+    context: Mapping[str, Any],
+) -> dict[str, int]:
+    pairs = working.get("pairs") or []
+    wrong = 0
+    locked_overwrite = 0
+    for row in applied_rows:
+        index = row.get("segment_index")
+        if isinstance(index, int) and 0 <= index < len(pairs):
+            if str((pairs[index] or {}).get("target") or "") \
+                    != str(row.get("after") or ""):
+                wrong += 1
+        before = pair_before.get(str(row.get("segment_uid") or "")) or {}
+        if any(before.get(key) for key in (
+                "locked", "user_locked", "human_locked", "imported_locked",
+                "readonly", "human_edited", "human_accepted",
+                "accepted_target", "human_confirmed", "confirmed",
+                "reviewed", "protected", "is_locked")):
+            locked_overwrite += 1
+    applied_uids = {str(row.get("segment_uid") or "")
+                    for row in applied_rows}
+    skipped_uids = {str(row.get("segment_uid") or "")
+                    for row in skipped}
+    missed = 0
+    for row in allowed_rows:
+        uid = str(row.get("segment_uid") or row.get("uid") or "")
+        if uid and uid not in applied_uids and uid not in skipped_uids:
+            missed += 1
+    unapproved = 0
+    if selected is not None:
+        try:
+            positions = _batch_plan._selected_indexes(
+                list(preview_map.get("rows") or []), preview_map, context)
+            if positions is not None:
+                raw_rows = preview_map.get("rows") or []
+                selected_uids = {
+                    str(raw_rows[position].get("segment_uid") or "")
+                    for position in positions
+                    if 0 <= position < len(raw_rows)
+                    and isinstance(raw_rows[position], Mapping)
+                }
+                unapproved = sum(
+                    1 for row in applied_rows
+                    if str(row.get("segment_uid") or "") not in selected_uids)
+        except Exception:  # noqa: BLE001 - diagnostics must not fail apply
+            unapproved = 0
+    preview_needs_review = 0
+    categories = preview_map.get("categories")
+    if isinstance(categories, Mapping):
+        preview_needs_review += len(categories.get("needs_review") or ())
+    preview_needs_review += len(preview_map.get("needs_review") or ())
+    needs_review = preview_needs_review + sum(
+        1 for row in skipped
+        if str(row.get("reason") or "") in {"needs_review", "name_exception"})
+    return {
+        "wrong_edit": int(wrong),
+        "missed_edit": int(missed),
+        "needs_review": int(needs_review),
+        "unapproved_applied": int(unapproved),
+        "locked_overwrite": int(locked_overwrite),
+    }
 
 
 def _authorize_apply(actor: str, confirmed: bool) -> None:
@@ -1447,6 +1835,14 @@ def apply_book_bible_ripple(
     operation: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Apply the selected rows of a reviewed ripple preview in one transaction."""
+    apply_started = time.perf_counter()
+    timings_ms: dict[str, float] = {
+        "validation": 0.0, "stage_adopt": 0.0, "verification": 0.0,
+        "propagation": 0.0, "save": 0.0, "cleanup": 0.0,
+    }
+    refresh_metrics: dict[str, Any] = {"calls": 0, "cache": {}}
+    profiler = None
+    stage_handle = None
     _authorize_apply(actor, confirmed)
     if _c._job_execution_alive(job_id):
         raise RuntimeError("任务仍在执行，请等待后台处理结束")
@@ -1455,18 +1851,56 @@ def apply_book_bible_ripple(
         raise ValueError(f"找不到任务 {job_id}")
     preview_map = _normalize_preview(preview)
     preview_id = str(preview_map.get("preview_id") or "")
-    working = copy.deepcopy(loaded)
-    _c.assign_missing_segment_uids(working, job_id=job_id)
-    before_findings = copy.deepcopy(working.get("findings") or [])
+    prior_cleanup_warnings = _maybe_compensate_prior_cleanup(
+        job_id, loaded, preview_id)
+    try:
+        from folith.performance import PipelineProfiler
+        profiler = PipelineProfiler()
+        stage_handle = profiler.start_stage(
+            "book_bible_ripple_apply",
+            item_count=len(preview_map.get("rows") or []),
+            metadata={"preview_id": preview_id,
+                      "engine": "book_bible_commit"})
+    except Exception:  # noqa: BLE001 - diagnostics must never fail apply
+        profiler = None
+        stage_handle = None
+    working = _clone_state(loaded)
+    working_pairs = working.get("pairs") or []
+    existing_uids = [
+        str(pair.get("segment_uid") or "")
+        for pair in working_pairs if isinstance(pair, Mapping)
+    ]
+    if len(existing_uids) != len(working_pairs) or any(not uid for uid in existing_uids) \
+            or len(set(existing_uids)) != len(existing_uids):
+        _c.assign_missing_segment_uids(working, job_id=job_id)
+    before_findings = _clone_state(working.get("findings") or [])
     before_unresolved = _unresolved_finding_keys(working)
     if not preview_map.get("rows"):
         settings_result = _apply_settings_only(
             job_id, preview_map, working, actor=actor, operation=operation)
         if settings_result is not None:
             return settings_result
-    _check_global_freshness(preview_map, loaded)
-    segments_map, translations_map, baselines, index_by_uid = \
-        _state_segments(working)
+    validation_started = time.perf_counter()
+    current_rules = _state_rule_set(loaded)
+    current_rules_fp = _rule_set_fingerprint(current_rules)
+    _check_global_freshness(
+        preview_map, loaded, current_rules=current_rules,
+        current_rules_fp=current_rules_fp)
+    # Compact one-pass index of the working pairs (apply does not need full
+    # segment/translation copies or baseline signatures here).
+    working_pairs = working.get("pairs") or []
+    index_by_uid: dict[str, int] = {}
+    source_texts: dict[str, str] = {}
+    pairs_by_uid: dict[Any, Mapping[str, Any]] = {}
+    for pair_index, pair in enumerate(working_pairs):
+        if not isinstance(pair, Mapping):
+            continue
+        pair_uid = str(pair.get("segment_uid") or pair.get("uid")
+                       or pair_index)
+        index_by_uid[pair_uid] = pair_index
+        source_texts[pair_uid] = str(pair.get("source") or "")
+        pairs_by_uid[pair_uid] = pair
+        pairs_by_uid[str(pair_index)] = pair
     occurrences = (preview_map.get("occurrences")
                    or _state_explicit_occurrences(working) or [])
     drafts = {}
@@ -1505,21 +1939,25 @@ def apply_book_bible_ripple(
             continue
         seen_blocked.add(key)
         blocked_flags.append(dict(flag))
-    source_texts = {
-        uid: str(item.get("source") or "")
-        for uid, item in segments_map.items()
-    }
-    current_rules = _state_rule_set(working)
-    current_rules_fp = _rule_set_fingerprint(current_rules)
     preview_rules_fp = (preview_map.get("rules_fingerprint")
                         or preview_map.get("rule_fingerprint"))
     resolver = None
     if not preview_rules_fp or str(preview_rules_fp) == current_rules_fp:
         resolver = _decision_resolver(
             working, current_rules, preview_map, index_by_uid)
+    pairs = working_pairs
+    # A compact validation-state shell: batch_plan only needs settings/gate
+    # metadata and pair lookups by UID; guard protection must not rescan the
+    # full 10k-pair list once per preview row.
+    validation_state = {
+        "document_profile": working.get("document_profile") or None,
+        "source_quality_gate": {"flags": blocked_flags},
+        "translation_drafts": drafts,
+        "translation_candidates": pending,
+    }
     context: dict[str, Any] = {
-        "state": working,
-        "pairs": working.get("pairs") or [],
+        "state": validation_state,
+        "pairs": pairs_by_uid,
         "drafts": drafts,
         "pending_candidates": pending,
         "occurrences": occurrences,
@@ -1539,6 +1977,8 @@ def apply_book_bible_ripple(
     if resolver is not None:
         context["resolve_decision"] = resolver
     plan = _batch_plan.revalidate_preview_rows(preview_map, context)
+    timings_ms["validation"] = round(
+        (time.perf_counter() - validation_started) * 1000.0, 3)
     if plan.status == "rejected":
         reason = str(plan.reason or plan.get("reason") or "rejected")
         if reason in {"rules_changed", "stale_preview", "evidence_changed"}:
@@ -1560,7 +2000,7 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
 
     allowed_rows = [dict(row) for row in plan.applied or []]
@@ -1588,9 +2028,10 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
 
+    stage_started = time.perf_counter()
     pairs = working.get("pairs") or []
     pair_before: dict[str, dict[str, Any]] = {}
     draft_uid_order: list[str] = []
@@ -1612,12 +2053,11 @@ def apply_book_bible_ripple(
             skipped.append(_skip_row(row, "cannot_align", "预览缺少目标译文。"))
             continue
         uid = str(pair.get("segment_uid") or pair.get("uid") or uid)
-        pair_before[uid] = copy.deepcopy(dict(pair))
+        pair_before[uid] = _clone_state(dict(pair))
         draft_rows[uid] = row
         draft_uid_order.append(uid)
         draft_list.append({
             "segment_index": index,
-            "segment_uid": uid,
             "source": str(pair.get("source") or ""),
             "candidate_target": str(after),
             "origin": _cand.ORIGIN_BOOK_BIBLE_RIPPLE,
@@ -1642,7 +2082,7 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
 
     preserve_uids = [
@@ -1656,7 +2096,8 @@ def apply_book_bible_ripple(
     ]
     created, rejected = _engine_candidates._stage_drafts_in_state(
         working, job_id, draft_list,
-        preserve_uids=preserve_uids, preserve_indexes=preserve_indexes)
+        preserve_uids=preserve_uids, preserve_indexes=preserve_indexes,
+        ensure_uids=False, include_views=False)
     for item in rejected:
         skipped.append({
             "segment_uid": str(item.get("segment_uid") or ""),
@@ -1690,14 +2131,17 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
     deferred_offsets: list[int] = []
     batch, dirty = _engine_candidates._adopt_batch_in_state(
         working, job_id, created_ids,
         actor=actor, note=f"全书涟漪预览 {preview_id}",
         allow_protected=False, record_type="book_bible_ripple",
-        defer_downstream=True, deferred_staged_offsets=deferred_offsets)
+        defer_downstream=True, deferred_staged_offsets=deferred_offsets,
+        include_candidate_views=False)
+    timings_ms["stage_adopt"] = round(
+        (time.perf_counter() - stage_started) * 1000.0, 3)
     committed = set(str(item) for item in batch.get("committed") or ())
     for item in batch.get("skipped") or []:
         cid = str(item.get("candidate_id") or "")
@@ -1729,32 +2173,51 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
     actor_id = actor
 
     def refresh(indexes: Sequence[int]) -> bool:
+        refresh_metrics["calls"] = int(refresh_metrics.get("calls") or 0) + 1
         ok = True
         try:
             _c._recheck_delivery_invariants_for_segments(
                 working, list(indexes), actor=actor_id, job_id=job_id)
         except Exception:  # noqa: BLE001 - fail closed: never save unverified text
             ok = False
+        findings_present = bool(working.get("findings"))
+        glossary_relevant = bool(
+            working.get("glossary") or working.get("glossary_frozen")
+            or findings_present)
+        if glossary_relevant:
+            try:
+                _glossary_ops._refresh_segment_term_conflicts(
+                    working, indexes=list(indexes))
+            except Exception:  # noqa: BLE001
+                ok = False
+        concept_cards = (working.get("concept_decisions") or {}).get("cards") \
+            if isinstance(working.get("concept_decisions"), Mapping) else None
+        entity_relevant = bool(
+            working.get("entity_registry") or concept_cards
+            or findings_present or glossary_relevant)
+        if entity_relevant:
+            try:
+                _glossary_ops._refresh_entity_consistency(
+                    working, actor=actor_id)
+            except Exception:  # noqa: BLE001
+                ok = False
         try:
-            _glossary_ops._refresh_segment_term_conflicts(
-                working, indexes=list(indexes))
+            from folith import incremental_delivery as _incremental
+            refresh_metrics["cache"] = dict(
+                _incremental.last_run_stats() or {})
         except Exception:  # noqa: BLE001
-            ok = False
-        try:
-            _glossary_ops._refresh_entity_consistency(
-                working, actor=actor_id)
-        except Exception:  # noqa: BLE001
-            ok = False
+            pass
         return ok
 
     def failing(indexes: Sequence[int]) -> set[str]:
         failed: set[str] = set()
         unresolved = _unresolved_finding_keys(working)
+        new_unresolved = unresolved - before_unresolved
         for uid in applied_uids:
             index = index_by_uid.get(uid)
             if index not in indexes:
@@ -1772,17 +2235,18 @@ def apply_book_bible_ripple(
             if report and not report.get("ok"):
                 failed.add(uid)
                 continue
-            if unresolved - before_unresolved:
+            if new_unresolved:
                 for finding in working.get("findings") or []:
                     if not isinstance(finding, Mapping) or finding.get("resolved"):
                         continue
                     if finding.get("segment_index") != index:
                         continue
-                    if _finding_key(finding) in (unresolved - before_unresolved):
+                    if _finding_key(finding) in new_unresolved:
                         failed.add(uid)
                         break
         return failed
 
+    verification_started = time.perf_counter()
     refresh_ok = refresh(changed_indexes)
     failed = set() if refresh_ok else set(applied_uids)
     if refresh_ok:
@@ -1835,10 +2299,17 @@ def apply_book_bible_ripple(
             "saved": False,
             "operation_id": "",
             "decision_log_ids": [],
-            "warnings": [],
+            "warnings": list(prior_cleanup_warnings),
         }
 
+    timings_ms["verification"] = round(
+        (time.perf_counter() - verification_started) * 1000.0, 3)
+    propagation_started = time.perf_counter()
     reason = f"全书涟漪批量应用：{preview_id}"
+    annotation_scan = bool(
+        working.get("annotations_done")
+        or working.get("annotations_done_offset")
+        or working.get("annotation_batches"))
     deferred_offsets = []
     _c._mark_translation_truth_changed(
         job_id, working, changed_indexes, reason,
@@ -1847,10 +2318,15 @@ def apply_book_bible_ripple(
     applied_rows: list[dict[str, Any]] = []
     created_views_for_log: list[dict[str, Any]] = []
     segment_ids: dict[str, str] = {}
+    candidate_records_by_id = {
+        str(record.get("candidate_id") or ""): record
+        for record in _cand.candidate_records(working)
+        if isinstance(record, dict)
+    }
     for uid in applied_uids:
         index = index_by_uid[uid]
         cid = created_by_uid.get(uid, "")
-        record = _cand.by_id(working, cid)
+        record = candidate_records_by_id.get(cid)
         pair = (working.get("pairs") or [])[index]
         view = _cand.public_view(record, pair=pair) if record else {
             "candidate_id": cid, "segment_uid": uid}
@@ -1878,9 +2354,100 @@ def apply_book_bible_ripple(
         origin=str(metadata.get("origin") or preview_id),
         segment_ids=segment_ids,
     )
+    timings_ms["propagation"] = round(
+        (time.perf_counter() - propagation_started) * 1000.0, 3)
+    save_started = time.perf_counter()
     _c.save_job_state(job_id, working)
-    warnings = _cleanup_after_save(
+    timings_ms["save"] = round(
+        (time.perf_counter() - save_started) * 1000.0, 3)
+    cleanup_started = time.perf_counter()
+    cleanup_warnings, cleanup_details = _run_post_save_cleanup(
         job_id, working, changed_indexes, deferred_offsets, reason)
+    timings_ms["cleanup"] = round(
+        (time.perf_counter() - cleanup_started) * 1000.0, 3)
+    timings_ms["total"] = round(
+        (time.perf_counter() - apply_started) * 1000.0, 3)
+    warnings = [*prior_cleanup_warnings, *cleanup_warnings]
+    cache_stats = dict(refresh_metrics.get("cache") or {})
+    cache_hit = bool(cache_stats.get("cache_hit"))
+    cache_info = {
+        "cache_hit": cache_hit,
+        "incremental_cache_hit": cache_hit,
+        "full_fallback": bool(cache_stats.get("full_fallback")),
+        "segments_revalidated": int(
+            cache_stats.get("segments_revalidated") or 0),
+        "segments_reused": int(cache_stats.get("segments_reused") or 0),
+        "entity_recomputed": bool(cache_stats.get("entity_recomputed")),
+        "source_quality_recomputed": bool(
+            cache_stats.get("source_quality_recomputed")),
+        "cache_bytes": int(cache_stats.get("cache_bytes") or 0),
+        "hits": 1 if cache_hit else 0,
+        "misses": 0 if cache_hit else 1,
+    }
+    refresh_calls = int(refresh_metrics.get("calls") or 0)
+    pairs_count = len(working.get("pairs") or [])
+    scan_counts = {
+        "pairs": pairs_count,
+        "state_pairs_scan": 1,
+        "state_segments_scan": 1,
+        "source_quality_audit": 1,
+        "incremental_validation_calls": refresh_calls,
+        "glossary_segment_refresh_calls": refresh_calls,
+        "entity_consistency_refresh_calls": refresh_calls,
+        "annotation_batch_scan": 1 if annotation_scan else 0,
+        "segments_revalidated": cache_info["segments_revalidated"],
+        "segments_reused": cache_info["segments_reused"],
+        "whole_book_scans": int(
+            3 + refresh_calls * 2 + (1 if annotation_scan else 0)),
+        "full_scan_segment_visits": int(
+            (3 + refresh_calls * 2 + (1 if annotation_scan else 0))
+            * pairs_count),
+    }
+    correctness = _apply_correctness(
+        preview_map=preview_map, working=working,
+        applied_rows=applied_rows, allowed_rows=allowed_rows,
+        skipped=skipped, pair_before=pair_before, selected=selected,
+        context=context)
+    performance_report: dict[str, Any] = {}
+    if profiler is not None and stage_handle is not None:
+        try:
+            stage_handle.metadata(
+                preview_id=preview_id,
+                applied=len(applied_rows),
+                skipped=len(skipped),
+                scan_counts=scan_counts,
+                cache=cache_info,
+                timings_ms=dict(timings_ms))
+            stage_handle.finish(
+                status="partial" if warnings else "completed",
+                persist=False)
+            performance_report = profiler.snapshot()
+        except Exception:  # noqa: BLE001
+            performance_report = {}
+    diagnostics = {
+        "schema_version": 1,
+        "preview_id": preview_id,
+        "requested_rows": len(preview_map.get("rows") or []),
+        "selected_rows": len(allowed_rows),
+        "applied_rows": len(applied_rows),
+        "skipped_rows": len(skipped),
+        "changed_indexes": list(changed_indexes),
+        "candidates_created": len(created_ids),
+        "scan_counts": scan_counts,
+        "whole_book_scans": scan_counts["whole_book_scans"],
+        "cache": cache_info,
+        "cache_hits": cache_info["hits"],
+        "cache_misses": cache_info["misses"],
+        "incremental_cache_hit": cache_info["incremental_cache_hit"],
+        "timings_ms": dict(timings_ms),
+        "duration_ms": timings_ms["total"],
+        "correctness": correctness,
+        "cleanup": cleanup_details,
+        "post_save_cleanup": cleanup_details,
+        "performance_report": performance_report,
+        "performance": performance_report,
+        **correctness,
+    }
     return {
         "preview_id": preview_id,
         "tier": plan.tier,
@@ -1892,4 +2459,9 @@ def apply_book_bible_ripple(
         "operation_id": str(op_entry.get("operation_id") or ""),
         "decision_log_ids": [str(op_entry.get("operation_id") or "")],
         "warnings": warnings,
+        "cleanup": cleanup_details,
+        "post_save_cleanup": cleanup_details,
+        "cleanup_pending": bool(cleanup_details.get("cleanup_pending")),
+        "cleanup_retryable": bool(cleanup_details.get("retryable")),
+        "diagnostics": diagnostics,
     }

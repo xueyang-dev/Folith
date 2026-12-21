@@ -30,7 +30,7 @@ import os
 import tempfile
 import time
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 CACHE_KEY = "delivery_validation_cache"
 CACHE_VERSION = 2
@@ -40,6 +40,11 @@ CACHE_FILENAME = ".delivery-validation-cache.json"
 MAX_CACHE_BYTES = 24 * 1024 * 1024
 _MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _MEMORY_CACHE_LIMIT = 32
+#: Small in-process read-through cache for the derived per-job sidecar.  The
+#: sidecar remains the only durable copy; entries are keyed by the file stat
+#: signature so external rewrites/deletes are noticed immediately.
+_SIDECAR_MEMORY_CACHE: Dict[str, tuple[tuple[int, int, int], Dict[str, Any]]] = {}
+_SIDECAR_MEMORY_LIMIT = 8
 
 _LAST_RUN: Dict[str, Any] = {}
 
@@ -53,9 +58,13 @@ def last_run_stats() -> Dict[str, Any]:
 # Signatures
 # ---------------------------------------------------------------------------
 
-def _sig(value: Any) -> str:
-    text = "" if value is None else str(value)
+@lru_cache(maxsize=16384)
+def _sig_text(text: str) -> str:
     return hashlib.blake2b(text.encode("utf-8"), digest_size=8).hexdigest()
+
+
+def _sig(value: Any) -> str:
+    return _sig_text("" if value is None else str(value))
 
 
 def _json_sig(value: Any) -> str:
@@ -236,6 +245,69 @@ def _segment_result(
     }
 
 
+def _segment_results_batch(
+    indexes: Sequence[int],
+    pairs: Sequence[Dict[str, Any]],
+    glossary: Sequence[Dict[str, Any]],
+    target_lang: str,
+    source_links: Any,
+    document_profile: Any,
+    concept_decisions: Any,
+) -> Dict[int, Dict[str, Any]]:
+    """Validate several changed segments with one batched deterministic call.
+
+    ``check_translation_batch`` already loops over batch items internally and
+    derives the glossary view once per call; calling it once per changed row
+    redoes that setup N times.  Index-dependent contexts (document profile /
+    concept section resolution / source links) keep the per-segment path; the
+    pure text checks only need findings remapped back to their global indexes.
+    Only used when the index-dependent contexts are empty.
+    """
+    from folith import translation_target
+    from folith.engine._link import core as _c
+
+    ordered = [int(index) for index in indexes]
+    sources = [str((pairs[index] or {}).get("source") or "")
+               for index in ordered]
+    targets = [str((pairs[index] or {}).get("target") or "")
+               for index in ordered]
+    all_findings = _c.check_translation_batch(
+        sources, targets, glossary or [], target_lang,
+        source_links=source_links, document_profile=document_profile,
+        concept_decisions=concept_decisions,
+    )
+    qa_by_actual: Dict[int, List[Dict[str, Any]]] = {
+        index: [] for index in ordered}
+    for finding in all_findings or ():
+        if not isinstance(finding, Mapping):
+            continue
+        item = dict(finding)
+        local = item.get("segment_index")
+        if local is None:
+            local = item.get("segment_id", 0)
+        try:
+            local_index = int(local)
+        except (TypeError, ValueError):
+            local_index = 0
+        if 0 <= local_index < len(ordered):
+            actual = ordered[local_index]
+            item["segment_index"] = actual
+            item["segment_id"] = actual
+            qa_by_actual[actual].append(item)
+    output: Dict[int, Dict[str, Any]] = {}
+    for position, index in enumerate(ordered):
+        pair = pairs[index] or {}
+        report = translation_target.validate_translation_target(
+            pair.get("source"), pair.get("target"), segment_index=index,
+            allow_json=bool(pair.get("target_is_json")), allow_empty=False,
+        )
+        output[index] = {
+            "issues": list(report.get("issues") or []),
+            "qa": qa_by_actual.get(index, []),
+        }
+    return output
+
+
 def _segments_report(segments: Sequence[Dict[str, Any]], count: int) -> Dict[str, Any]:
     issues: List[Dict[str, Any]] = []
     qa_findings: List[Dict[str, Any]] = []
@@ -323,6 +395,7 @@ def _drop_cache(state: Dict[str, Any], job_id: Optional[str]) -> None:
     if isinstance(token, str):
         _MEMORY_CACHE.pop(token, None)
     if job_id:
+        _SIDECAR_MEMORY_CACHE.pop(str(job_id), None)
         try:
             cache_path(job_id).unlink(missing_ok=True)
         except Exception:  # noqa: BLE001 - job dir may be gone
@@ -358,10 +431,17 @@ def _read_sidecar_payload(job_id: Optional[str]) -> Optional[Dict[str, Any]]:
     except Exception:  # noqa: BLE001 - no job dir => no sidecar
         return None
     try:
-        if path.stat().st_size > MAX_CACHE_BYTES:
+        stat = path.stat()
+        token = (int(getattr(stat, "st_ino", 0)),
+                 int(stat.st_mtime_ns), int(stat.st_size))
+        cached = _SIDECAR_MEMORY_CACHE.get(str(job_id))
+        if cached is not None and cached[0] == token:
+            return cached[1]
+        if stat.st_size > MAX_CACHE_BYTES:
             return None
         raw = path.read_bytes()
     except OSError:
+        _SIDECAR_MEMORY_CACHE.pop(str(job_id), None)
         return None
     if len(raw) > MAX_CACHE_BYTES:
         return None
@@ -369,7 +449,12 @@ def _read_sidecar_payload(job_id: Optional[str]) -> Optional[Dict[str, Any]]:
         data = json.loads(raw)
     except (TypeError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    _SIDECAR_MEMORY_CACHE[str(job_id)] = (token, data)
+    while len(_SIDECAR_MEMORY_CACHE) > _SIDECAR_MEMORY_LIMIT:
+        _SIDECAR_MEMORY_CACHE.pop(next(iter(_SIDECAR_MEMORY_CACHE)))
+    return data
 
 
 def _write_cache(state: Dict[str, Any], cache: Dict[str, Any],
@@ -402,6 +487,16 @@ def _write_cache(state: Dict[str, Any], cache: Dict[str, Any],
                 handle.write(payload)
             os.replace(tmp, path)
             tmp = None
+            try:
+                stat = path.stat()
+                file_token = (int(getattr(stat, "st_ino", 0)),
+                              int(stat.st_mtime_ns), int(stat.st_size))
+                _SIDECAR_MEMORY_CACHE[str(job_id)] = (file_token, cache)
+                while len(_SIDECAR_MEMORY_CACHE) > _SIDECAR_MEMORY_LIMIT:
+                    _SIDECAR_MEMORY_CACHE.pop(
+                        next(iter(_SIDECAR_MEMORY_CACHE)))
+            except OSError:
+                _SIDECAR_MEMORY_CACHE.pop(str(job_id), None)
         except OSError:
             if tmp:
                 try:
@@ -626,13 +721,48 @@ def validate_delivery_translation_state_incremental(
     source_links = _source_links(state)
     document_profile = state.get("document_profile")
     segments = [dict(row) for row in previous]
-    for index in changed:
-        segments[index] = {
-            "sig": list(pair_sigs[index]),
-            **_segment_result(index, pairs[index], glossary, target_lang,
-                              source_links, document_profile,
-                              state.get("concept_decisions")),
-        }
+    concept_decisions = state.get("concept_decisions")
+    concept_cards = None
+    if isinstance(concept_decisions, Mapping):
+        concept_cards = concept_decisions.get("cards")
+        if concept_cards is None and isinstance(
+                concept_decisions.get("concept_decisions"), Mapping):
+            concept_cards = concept_decisions["concept_decisions"].get("cards")
+    elif concept_decisions is not None:
+        decisions = getattr(concept_decisions, "decisions", None)
+        if isinstance(decisions, Mapping):
+            concept_cards = decisions.get("cards")
+    if isinstance(concept_decisions, Mapping):
+        concept_empty = not (
+            isinstance(concept_cards, Mapping) and concept_cards)
+    elif concept_decisions is None:
+        concept_empty = True
+    else:
+        concept_empty = not (
+            isinstance(concept_cards, Mapping) and concept_cards)
+    use_batch = (
+        len(changed) > 1
+        and not document_profile
+        and concept_empty
+        and source_links is None
+    )
+    if use_batch:
+        batch_results = _segment_results_batch(
+            changed, pairs, glossary, target_lang, source_links,
+            document_profile, concept_decisions)
+        for index in changed:
+            segments[index] = {
+                "sig": list(pair_sigs[index]),
+                **batch_results.get(index, {"issues": [], "qa": []}),
+            }
+    else:
+        for index in changed:
+            segments[index] = {
+                "sig": list(pair_sigs[index]),
+                **_segment_result(index, pairs[index], glossary, target_lang,
+                                  source_links, document_profile,
+                                  concept_decisions),
+            }
 
     source_context = _source_quality_context(state, pairs)
     source_quality_gate = cache.get("source_quality_gate") or {}
