@@ -13817,6 +13817,247 @@
           "type": "object"
         },
         "summary": "只读读取项目风格指南与已确认风格规则"
+      },
+      {
+        "arguments": [
+          {
+            "description": "submit / approve / reject",
+            "name": "action",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "submit：JSON 数组/对象或 JSON Lines 提议文件",
+            "name": "--proposals",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "submit：严格术语确认 JSON 对象文件",
+            "name": "--strict-terms",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "指定/校验工单 ID",
+            "name": "--order-id",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "submit 的目标版本；approve/reject 的 expected_version",
+            "name": "--version",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "submit 的旧工单乐观版本",
+            "name": "--expected-version",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "校验工单提议内容哈希",
+            "name": "--proposal-hash",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "校验源文/切分签名",
+            "name": "--source-signature",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "人工 actor（模型 actor 会被拒绝）",
+            "name": "--actor",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "决定备注（不写入 human_actions）",
+            "name": "--note",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "approve/reject 必须显式确认",
+            "name": "--confirm",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "approval",
+        "result_schema": {
+          "properties": {
+            "approved_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "changed": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "approval",
+              "type": "string"
+            },
+            "conflicts": {
+              "items": {
+                "properties": {
+                  "entry_type": {
+                    "type": "string"
+                  },
+                  "existing_target": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "new_target": {
+                    "type": "string"
+                  },
+                  "old_target": {
+                    "type": "string"
+                  },
+                  "proposed_target": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry_type",
+                  "source",
+                  "existing_target",
+                  "proposed_target"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "frozen_glossary_hash": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frozen_glossary_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "materialized": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "order_id": {
+              "type": "string"
+            },
+            "proposal_hash": {
+              "type": "string"
+            },
+            "proposal_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "source_signature": {
+              "type": "string"
+            },
+            "start_allowed": {
+              "type": "boolean"
+            },
+            "start_attempt_id": {
+              "type": "string"
+            },
+            "started_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strict_terms": {
+              "type": "object"
+            },
+            "version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "operation",
+            "changed",
+            "start_allowed",
+            "reason",
+            "ok",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        "summary": "提交、批准或拒绝 Book Bible 审批开工单（审批/拒绝需人工 --confirm；一次保存）"
       }
     ],
     "data_dir": null,
