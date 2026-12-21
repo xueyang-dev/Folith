@@ -373,19 +373,44 @@ def _term_pattern(term: str) -> "re.Pattern[str]":
     return _cache_term_pattern(cache_key, pattern)
 
 
+def _proper_case_term(term: str) -> bool:
+    """术语源词是否以大写字母开头（专名/首字母大写）。
+
+    这类术语的受控屈折/所有格变体只按生成时的大小写形态命中，避免
+    ``Violet`` 误命中普通小写 ``violets``；基形本身保持历史大小写不敏感。
+    """
+    stripped = str(term or "").strip()
+    return bool(stripped) and stripped[0].isupper()
+
+
 def _morph_pattern_source(term: str, forms: Iterable[str]) -> str:
-    """构造受控词形 alternation：基形保持原词界，屈折变体额外排除连字符粘连。"""
+    """构造受控词形 alternation：基形保持原词界，屈折变体额外排除连字符粘连。
+
+    对以大写字母开头的术语，非基形变体分支关闭 IGNORECASE：``Violets`` /
+    ``Violet's`` 可命中，但小写 ``violets`` / ``violet's`` 不命中。
+    """
     term_key = str(term or "").strip().casefold()
+    form_list = sorted(dict.fromkeys(str(f or "") for f in forms if str(f or "")),
+                       key=lambda value: (-len(value), value))
+    proper_case = _proper_case_term(term)
+    has_possessive = any(form.endswith(("'s", "’s")) for form in form_list)
     branches: List[str] = []
-    for form in sorted(dict.fromkeys(str(f or "") for f in forms if str(f or "")),
-                       key=lambda value: (-len(value), value)):
+    for form in form_list:
         escaped = re.escape(form)
         if form.casefold() == term_key:
-            branches.append(r"(?<![A-Za-z0-9_])" + escaped
-                            + r"(?![A-Za-z0-9_])")
+            branch = (r"(?<![A-Za-z0-9_])" + escaped
+                      + r"(?![A-Za-z0-9_])")
+            if has_possessive:
+                # Don't let the case-insensitive base branch claim the prefix
+                # of a possessive whose capitalisation must match a variant.
+                branch += r"(?![’']s(?![A-Za-z0-9_]))"
+            branches.append(branch)
         else:
-            branches.append(r"(?<![A-Za-z0-9_-])" + escaped
-                            + r"(?![A-Za-z0-9_-])")
+            branch = (r"(?<![A-Za-z0-9_-])" + escaped
+                      + r"(?![A-Za-z0-9_-])")
+            if proper_case:
+                branch = r"(?-i:" + branch + r")"
+            branches.append(branch)
     if not branches:
         return r"(?![\s\S])"
     if len(branches) == 1:
@@ -1297,11 +1322,10 @@ def reset_compiled_glossary_cache() -> None:
 
 def find_occurrences(term: str, paragraphs: List[str]) -> List[int]:
     """返回术语（含受控拉丁词形变体）在全部段落中的 segment_id 列表。"""
-    forms = morphological_source_forms(term)
-    if not forms:
+    if not str(term or "").strip():
         return []
     return [i for i, p in enumerate(paragraphs)
-            if any(term_matches(form, p) for form in forms)]
+            if term_matches(term, p)]
 
 
 # ---------------- 外部证据 provider 接口（预留，默认不接入网络）----------------
@@ -1440,6 +1464,20 @@ _PROPER_STOPWORDS = frozenset({
 def _clean_candidate(value: Any) -> str:
     text = re.sub(r"\s+", " ", str(value or "").strip())
     return text.strip(" ,;；。、")
+
+
+_POSSESSIVE_SURFACE_RE = re.compile(r"^(?P<base>.+?)['’][sS]$")
+
+
+def _without_possessive(value: str) -> str:
+    """Drop an English possessive suffix so Kestrel's and Kestrel share one candidate."""
+    text = str(value or "").strip()
+    match = _POSSESSIVE_SURFACE_RE.match(text)
+    if match:
+        base = match.group("base").strip()
+        if len(base) >= 2 and any(ch.isalpha() for ch in base):
+            return base
+    return text
 
 
 def _candidate_key(value: Any) -> str:
@@ -1622,19 +1660,21 @@ def _section_digest_candidates(
     min_support: int,
 ) -> List[Dict[str, Any]]:
     grouped: Dict[str, Dict[str, Any]] = {}
+    valid_units: set[str] = set()
     for position, digest in enumerate(sections or []):
         if not isinstance(digest, Mapping):
             continue
         if str(digest.get("status") or "") == "deterministic_fallback":
             continue
         unit = str(digest.get("unit_id") or f"digest-{position}")
+        valid_units.add(unit)
         for field, origin in (("key_entities", "section_entity"),
                               ("key_terms", "section_term")):
             values = digest.get(field) or []
             if isinstance(values, str):
                 values = [values]
             for value in values:
-                source = _clean_candidate(value)
+                source = _clean_candidate(_without_possessive(_clean_candidate(value)))
                 if not _candidate_is_usable(source):
                     continue
                 key = source.casefold()
@@ -1645,7 +1685,8 @@ def _section_digest_candidates(
                 else:
                     record["origins"].add(origin)
                     record["digest_units"].add(unit)
-    threshold = max(1, int(min_support or 0))
+    requested = max(1, int(min_support or 0))
+    threshold = min(requested, max(1, len(valid_units)))
     out: List[Dict[str, Any]] = []
     for record in grouped.values():
         if len(record["digest_units"]) < threshold:
@@ -1664,7 +1705,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
     index = 0
     while index < len(tokens):
         match = tokens[index]
-        token = match.group(0)
+        token = _without_possessive(match.group(0))
         if not _is_capitalized_token(token):
             index += 1
             continue
@@ -1672,7 +1713,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
         cursor = index
         while cursor + 1 < len(tokens):
             gap = text[tokens[cursor].end():tokens[cursor + 1].start()]
-            nxt = tokens[cursor + 1].group(0)
+            nxt = _without_possessive(tokens[cursor + 1].group(0))
             if _PROPER_JOIN_GAP_RE.match(gap) and _is_capitalized_token(nxt):
                 group.append(nxt)
                 cursor += 1
@@ -1681,7 +1722,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
         if 1 < len(group) <= 4:
             out.append((" ".join(group), match.start()))
         for part_match in tokens[index:cursor + 1]:
-            part = part_match.group(0)
+            part = _without_possessive(part_match.group(0))
             if _is_capitalized_token(part):
                 out.append((part, part_match.start()))
         index = cursor + 1
@@ -2120,7 +2161,7 @@ class _SegmentMatcher:
 
     __slots__ = ("revision", "_word_root", "_plain_root",
                  "_word_chars", "_patterns", "_local", "_morph_forms",
-                 "_exact_terms")
+                 "_exact_terms", "_case_sensitive_terms")
 
     #: Per-thread memo caps: the memo is a pure cache, so dropping it never
     #: changes results; the cap only keeps a long session from growing it without
@@ -2128,10 +2169,14 @@ class _SegmentMatcher:
     _MEMO_LIMIT = 50_000
 
     def __init__(self, revision: str, terms: Iterable[str],
-                 exact_terms: Optional[Iterable[str]] = None):
+                 exact_terms: Optional[Iterable[str]] = None,
+                 case_sensitive_terms: Optional[Iterable[str]] = None):
         self.revision = revision
         self._exact_terms = frozenset(
             str(term or "").strip().casefold() for term in exact_terms or ()
+            if str(term or "").strip())
+        self._case_sensitive_terms = frozenset(
+            str(term or "").strip() for term in case_sensitive_terms or ()
             if str(term or "").strip())
         self._word_root = _TrieNode()
         self._plain_root = _TrieNode()
@@ -2219,6 +2264,7 @@ class _SegmentMatcher:
         hits: set = set()
         cjk_hits: List[Tuple[int, int, str]] = []
         word_hits: List[Tuple[int, int, str]] = []
+        rejected_sensitive: List[Tuple[int, int, str]] = []
         if not text:
             return frozenset()
         n = len(text)
@@ -2265,6 +2311,10 @@ class _SegmentMatcher:
                             if (hit_term.casefold() not in self._exact_terms
                                     and (left_hyphen or right_hyphen)):
                                 continue
+                            if (hit_term in self._case_sensitive_terms
+                                    and text[i:end] != hit_term):
+                                rejected_sensitive.append((i, end, hit_term))
+                                continue
                             word_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
@@ -2280,6 +2330,16 @@ class _SegmentMatcher:
                     hits.add(hit_term)
                     max_end = end
         if word_hits:
+            if rejected_sensitive:
+                # A base hit may be only the prefix of a rejected case-sensitive
+                # possessive (e.g. ``Violet`` inside lowercase ``violet's``).
+                word_hits = [
+                    item for item in word_hits
+                    if not any(start <= item[0] and item[1] <= end
+                               and (start < item[0] or end > item[1])
+                               and term.startswith(item[2])
+                               for start, end, term in rejected_sensitive)
+                ]
             # 英文词形：仅当短词形被更长词形完全包住、且两者受控词形相关时
             # 才跳过短词形（如 Smith's 内的 Smith），不影响 C/C# 等既有行为。
             word_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
@@ -2328,6 +2388,25 @@ def _matcher_exact_terms(entries: Sequence[Mapping[str, Any]]) -> Tuple[str, ...
     return tuple(sorted(exact))
 
 
+def _matcher_case_sensitive_terms(entries: Sequence[Mapping[str, Any]]
+                                  ) -> Tuple[str, ...]:
+    """由大写开头术语生成的屈折/所有格变体（必须按生成的大小写精确命中）。"""
+    explicit: set = set()
+    sensitive: set = set()
+    for entry in entries:
+        bases = source_forms(entry)
+        explicit.update(bases)
+        for base in bases:
+            if not _proper_case_term(base):
+                continue
+            forms = morphological_source_forms(base)
+            for form in forms[1:]:
+                if form.casefold() != base.casefold():
+                    sensitive.add(form)
+    # 显式基形/别名永远保持历史大小写不敏感语义。
+    return tuple(sorted(sensitive - explicit))
+
+
 def _matcher_revision(terms: Iterable[str]) -> str:
     """词形集合修订号：带长度前缀与排序，避免 "A"+"BC" 与 "AB"+"C" 撞键。"""
     digest = hashlib.sha1()
@@ -2345,16 +2424,18 @@ def segment_matcher(entries: Sequence[Mapping[str, Any]],
     """取（必要时构造）整段匹配器；键为词形集合的内容修订号。"""
     terms = _matcher_terms(entries)
     exact_terms = _matcher_exact_terms(entries)
+    sensitive_terms = _matcher_case_sensitive_terms(entries)
     if revision is None:
         revision = _matcher_revision(
-            tuple(terms) + ("\x00exact\x00",) + exact_terms)
+            tuple(terms) + ("\x00exact\x00",) + exact_terms
+            + ("\x00case\x00",) + sensitive_terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:
             _MATCHER_CACHE.move_to_end(revision)
             _MATCHER_STATS["hits"] += 1
             return cached
-    built = _SegmentMatcher(revision, terms, exact_terms)
+    built = _SegmentMatcher(revision, terms, exact_terms, sensitive_terms)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(revision)
         if cached is not None:
@@ -2401,7 +2482,7 @@ def prompt_glossary_entries(entries):
                      or (not e.get("source_status") and marked))):
             src, tgt = str(e.get("source") or ""), str(e.get("target") or e.get("preferred") or "")
             if any((target := str(t.get("preferred") or t.get("target") or "")) and not term_matches(target, tgt)
-                   and any(term_matches(form, src) for form in matching_source_forms(t)) for t in locked):
+                   and entry_matches(t, src) for t in locked):
                 continue
         kept.append(e)
     return kept

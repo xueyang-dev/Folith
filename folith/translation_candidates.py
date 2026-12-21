@@ -69,6 +69,7 @@ ORIGIN_TERM = "term_revision"
 ORIGIN_DETERMINISTIC_FIX = "deterministic_fix"
 ORIGIN_RETROSPECTIVE = "retrospective_revision"
 ORIGIN_CHANGESET = "changeset_import"
+ORIGIN_BOOK_BIBLE_RIPPLE = "book_bible_ripple"
 
 ORIGIN_LABELS = {
     ORIGIN_TARGETED: "定点重译",
@@ -80,6 +81,7 @@ ORIGIN_LABELS = {
     ORIGIN_DETERMINISTIC_FIX: "结构修复",
     ORIGIN_RETROSPECTIVE: "回溯一致性",
     ORIGIN_CHANGESET: "变更集导入",
+    ORIGIN_BOOK_BIBLE_RIPPLE: "全书涟漪更新",
 }
 
 #: Why a candidate cannot be adopted.  The values reach the UI, which turns
@@ -585,6 +587,7 @@ __all__ = [
     "CONFLICT_TARGET_CHANGED",
     "CONFLICT_UID_MISMATCH",
     "ORIGIN_BATCH",
+    "ORIGIN_BOOK_BIBLE_RIPPLE",
     "ORIGIN_CONCEPT",
     "ORIGIN_INSTRUCTED",
     "ORIGIN_LABELS",

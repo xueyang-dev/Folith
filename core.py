@@ -1133,6 +1133,7 @@ from folith.engine.tm_store import (  # noqa: F401  (re-export: core keeps its p
     translation_cache_path,
 )
 from folith.engine import locked_term_guard as _locked_terms
+from folith import book_bible_runtime as _book_bible_runtime
 from folith.engine.locks import (  # noqa: F401  (re-export: core keeps its public surface)
     _direct_execution_active,
     _exclusive_job_execution,
@@ -6911,6 +6912,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             _term_dur_ms = (time.perf_counter() - _term_t0) * 1000.0
             trace.record_terminology_lookup(matches=len(selected), duration_ms=_term_dur_ms, job_id=job_id)
             glossary_text = _glossary_block(selected)
+            glossary_text = _book_bible_runtime.prompt_glossary_text(
+                state, glossary_text, texts, segment_ids=[offset + i for i, _ in to_translate])
             _dynamic_batch_record = None
             _dynamic_batch_started = 0.0
             with trace.span("translation", operation="context_build", job_id=job_id, items_in=len(texts)):
