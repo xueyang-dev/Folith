@@ -6212,6 +6212,33 @@ def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
         raise AdapterError(f"无法导出全书设定集：{exc}") from exc
 
 
+def preview_book_bible_ripple_changes(
+    job_id: str, *, rule_input: Any = None, occurrences: Any = None,
+    old_rules: Any = None, new_rules: Any = None,
+) -> dict:
+    """Read-only Book Bible ripple preview (no task write / no candidates)."""
+    from folith.engine import book_bible_commit
+
+    try:
+        return book_bible_commit.preview_ripple_changes(
+            job_id, rule_input=rule_input, occurrences=occurrences,
+            old_rules=old_rules, new_rules=new_rules)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
+def apply_book_bible_ripple(
+    job_id: str, preview: dict, selected: Sequence[int] | None = None,
+) -> dict:
+    """Apply human-confirmed rows of a reviewed Book Bible ripple preview."""
+    try:
+        return _operations.apply_book_bible_ripple(
+            job_id, preview, selected, actor="user", confirmed=True,
+            source=_operations.SOURCE_GUI)
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or type(exc).__name__) from exc
+
+
 def accept_book_bible_candidates(job_id: str, rows: Sequence[dict]) -> str:
     """Lock selected pending Book Bible candidates for the whole document."""
     from folith.engine import book_bible_ops
@@ -6339,6 +6366,7 @@ __all__ = [
     '_write_bytes_atomically',
     '_yes',
     'accept_book_bible_candidates',
+    'apply_book_bible_ripple',
     'accept_candidate_with',
     'accept_entity_variants',
     'accept_review_item',
@@ -6474,6 +6502,7 @@ __all__ = [
     'prepare_source_update',
     'preview_accept',
     'preview_concept_revision',
+    'preview_book_bible_ripple_changes',
     'preview_consistency_repair',
     'preview_term_revision',
     'preview_terminology_replacement',
