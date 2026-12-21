@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import i18n
 from ._workbench_save_flow import _WorkbenchSaveFlowMixin  # noqa: F401 - re-export for window
+from . import _save_timing
 from . import _workbench_save_projection as _save_projection
 
 
@@ -237,13 +238,23 @@ class _WorkbenchPollMixin:
     def _cancel_save_projection(self) -> None:
         """Invalidate any in-flight/newer saved-edit projection."""
         self._save_projection_token += 1
+        pending = self._save_projection_pending
         self._save_projection_pending = None
+        if pending is not None:
+            _save_timing.finish(
+                self, pending[3] if len(pending) > 3 else 0, "canceled")
 
-    def _request_save_projection(self, job_id: str, state: dict) -> None:
+    def _request_save_projection(self, job_id: str, state: dict,
+                                 timing_seq: int = 0) -> None:
         """Compute whole-document review/delivery off-thread for one saved edit."""
         self._save_projection_token += 1
+        previous = self._save_projection_pending
+        if previous is not None:
+            _save_timing.finish(
+                self, previous[3] if len(previous) > 3 else 0, "superseded")
         self._save_projection_pending = (
-            self._save_projection_token, job_id, dict(state))
+            self._save_projection_token, job_id, dict(state), timing_seq)
+        _save_timing.mark_waiting(timing_seq)
         self._kick_save_projection()
 
     def _kick_save_projection(self) -> None:
@@ -259,10 +270,13 @@ class _WorkbenchPollMixin:
 
                 self._later(20, retry)
             return
-        token, job_id, state = self._save_projection_pending
+        pending = self._save_projection_pending
+        token, job_id, state = pending[0], pending[1], pending[2]
+        timing_seq = pending[3] if len(pending) > 3 else 0
         self._save_projection_pending = None
         if (job_id != self._current_job_id or self._open_request is not None
                 or self._closing_accepted):
+            _save_timing.finish(self, timing_seq, "dropped")
             return
         adapter = _window_module().adapter
         self._save_projection_in_flight = True
@@ -277,34 +291,38 @@ class _WorkbenchPollMixin:
         delta_indexes = list(getattr(self.workbench, "_saved_delta_indexes", ()))
 
         def read():
+            started = _save_timing.start(timing_seq)
             # Shallow copy only (taken at enqueue): a deepcopy would hold the
             # GIL; the GUI thread must not mutate _cached_state's nested
             # objects in place.
-            snapshot = state
-            models = adapter.workbench_models(
-                job_id, snapshot, count_occurrences=count_occurrences)
-            _save_projection.attach_projection_facts(models, snapshot, review_active)
-            models["delivery"] = adapter.delivery_preview(
-                job_id, self.config, state=snapshot)
-            delta_payload = None
-            if adapter.delta_enabled():
-                if rebaseline_delta and delta_indexes:
-                    # O(1) re-baseline: the edited row(s) plus the saved state
-                    # signature.  Rebuilding 10k rows on every save was a
-                    # measurable share of save→settled and GIL contention.
-                    try:
-                        drafts = adapter.load_drafts(job_id)
-                        delta_payload = ("rebaseline", delta_indexes, drafts)
-                    except Exception:  # noqa: BLE001 - fall back to a full model
-                        delta_payload = None
-                if delta_payload is None:
-                    try:
-                        delta_payload = self._prepare_delta_open(job_id, snapshot)
-                    except Exception:  # noqa: BLE001 - delta is an optimization only
-                        delta_payload = None
-            return (snapshot, models, adapter.state_signature(job_id), delta_payload)
+            try:
+                snapshot = state
+                models = adapter.workbench_models(
+                    job_id, snapshot, count_occurrences=count_occurrences)
+                _save_projection.attach_projection_facts(models, snapshot, review_active)
+                models["delivery"] = adapter.delivery_preview(
+                    job_id, self.config, state=snapshot)
+                delta_payload = None
+                if adapter.delta_enabled():
+                    if rebaseline_delta and delta_indexes:
+                        # O(1) re-baseline: the edited row(s) plus the saved state
+                        # signature.  Rebuilding 10k rows on every save was a
+                        # measurable share of save→settled and GIL contention.
+                        try:
+                            drafts = adapter.load_drafts(job_id)
+                            delta_payload = ("rebaseline", delta_indexes, drafts)
+                        except Exception:  # noqa: BLE001 - fall back to a full model
+                            delta_payload = None
+                    if delta_payload is None:
+                        try:
+                            delta_payload = self._prepare_delta_open(job_id, snapshot)
+                        except Exception:  # noqa: BLE001 - delta is an optimization only
+                            delta_payload = None
+                return (snapshot, models, adapter.state_signature(job_id), delta_payload)
+            finally:
+                _save_timing.record(timing_seq, "worker.save_projection", started)
 
-        def done(payload) -> None:
+        def apply_done(payload) -> None:
             self._save_projection_in_flight = False
             self._state_load_in_flight = False
             if (token != self._save_projection_token
@@ -365,13 +383,26 @@ class _WorkbenchPollMixin:
             self._kick_save_projection()
             self._flush_pending_poll()
 
+        def done(payload) -> None:
+            previous = _save_timing.enter(timing_seq)
+            started = _save_timing.start(timing_seq)
+            try:
+                apply_done(payload)
+            finally:
+                _save_timing.record(timing_seq, "save_projection.done_callback", started)
+                _save_timing.finish(self, timing_seq, "projection_done")
+                _save_timing.leave(previous)
+
         def failed(message: str, _detail: str) -> None:
+            started = _save_timing.start(timing_seq)
             self._save_projection_in_flight = False
             self._state_load_in_flight = False
             try:
                 self._log(f"save projections failed: {message}")
             except Exception:  # noqa: BLE001 - diagnostics must not break the UI
                 pass
+            _save_timing.record(timing_seq, "save_projection.failed_callback", started)
+            _save_timing.finish(self, timing_seq, "projection_failed")
             self._kick_save_projection()
             self._flush_pending_poll()
 

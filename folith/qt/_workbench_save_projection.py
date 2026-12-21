@@ -10,6 +10,7 @@ import dataclasses
 import time
 
 from . import adapter, i18n
+from . import _save_timing
 
 
 def cache_blocking_items(view, models: dict) -> None:
@@ -86,6 +87,7 @@ def loading_preview(state: dict) -> dict:
 
 def apply_delivery_preview(view, job_id: str, state: dict, preview: dict) -> bool:
     """Paint a warm-up delivery preview without rebuilding the other panels."""
+    started = _save_timing.start_active()
     if view.job_id != job_id or view._state is not state:
         return False
     view._models = dict(view._models or {})
@@ -95,6 +97,7 @@ def apply_delivery_preview(view, job_id: str, state: dict, preview: dict) -> boo
     view._render_runtime()
     view._render_stage()
     view._sync_stage_footer()
+    _save_timing.record_active("projection.apply_delivery_preview", started)
     return True
 
 
@@ -103,12 +106,15 @@ def set_save_status(view, text: str) -> None:
     text = str(text or "")
     if getattr(view, "_save_status", "") == text:
         return
+    started = _save_timing.start_active()
     view._save_status = text
     view._render_runtime()
+    _save_timing.record_active("projection.set_save_status", started)
 
 
 def sync_inline_footer(view) -> bool:
     """The editor save bar: dirty/draft, saving, or briefly saved (#1009)."""
+    started = _save_timing.start_active()
     from . import style as style_module
 
     row = view._rows_by_index.get(view._current_index)
@@ -135,6 +141,7 @@ def sync_inline_footer(view) -> bool:
     view.inline_editor.set_footer_visible(visible)
     if was != visible:
         view._place_inline_editor()
+    _save_timing.record_active("projection.sync_inline_footer", started)
     return was != visible
 
 
@@ -158,6 +165,7 @@ def mark_saved(view, index: int) -> None:
 
 def save_failed(view, index: int, message: str) -> None:
     """Keep the failed text as a draft and make the failure visible (#1009)."""
+    started = _save_timing.start_active()
     index = int(index)
     errors = getattr(view, "_save_errors", None)
     if errors is None:
@@ -191,6 +199,7 @@ def save_failed(view, index: int, message: str) -> None:
             view._schedule_row_heights(positions=[position])
     if view._current_index == index:
         view._render_segment_detail()
+    _save_timing.record_active("projection.save_failed", started)
 
 
 def apply_saved_edit(view, index: int, state: dict) -> None:
@@ -204,6 +213,7 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
     pairs = state.get("pairs") or []
     if not (0 <= index < len(pairs)) or not isinstance(pairs[index], dict):
         return
+    started = _save_timing.start_active()
     pending = getattr(view, "_saved_delta_indexes", None)
     if pending is None:
         pending = view._saved_delta_indexes = []
@@ -241,10 +251,12 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
             if view._current_index == index and not view.has_unsaved_editor_text():
                 view._render_segment_detail()
     view._mark_delivery_stale(clear_blocking=False)
+    _save_timing.record_active("projection.apply_saved_edit", started)
 
 
 def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:
     """Invalidate the visible delivery verdict until the worker recomputes it."""
+    started = _save_timing.start_active()
     if clear_blocking:
         view._blocking_cached = None
         view._blocking_items_cached = None
@@ -260,3 +272,4 @@ def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:
     view.deliver_button.setEnabled(False)
     view.risk_button.setEnabled(False)
     view.delivery_label.set_status(i18n.tr("正在检查…"), "idle", "")
+    _save_timing.record_active("projection.mark_delivery_stale", started)
