@@ -14,6 +14,7 @@ import dataclasses
 import threading
 
 from . import adapter, i18n
+from . import _save_timing
 from . import _workbench_save_projection as _save_projection
 
 
@@ -170,21 +171,28 @@ class _WorkbenchSaveFlowMixin:
         job_id = self._current_job_id
         if not job_id or index < 0:
             return
-        # Persist any uncommitted editor text before the background writer
-        # takes the state lock; otherwise the 1.5 s autosave timer can later
-        # block the GUI thread waiting for that same lock.
-        self.workbench.flush_draft()
-        text = self.workbench.draft_text()
-        # A newer edit invalidates any projection still in flight and closes
-        # the delivery gate until the new state's pre-check lands.
-        self._cancel_save_projection()
-        self.workbench._mark_delivery_stale(clear_blocking=False)
-        self._sync_menu_state()
-        self.workbench.show_saved_locally(index, text)
-        self._edit_queue.append((job_id, index, text))
-        self._update_save_status()
-        if not self._edit_in_flight:
-            self._edit_idle.start()  # (re)start: a burst of saves writes after the last
+        seq = _save_timing.begin_save(self, job_id, index)
+        previous = _save_timing.enter(seq)
+        started = _save_timing.start(seq)
+        try:
+            # Persist any uncommitted editor text before the background writer
+            # takes the state lock; otherwise the 1.5 s autosave timer can later
+            # block the GUI thread waiting for that same lock.
+            self.workbench.flush_draft()
+            text = self.workbench.draft_text()
+            # A newer edit invalidates any projection still in flight and closes
+            # the delivery gate until the new state's pre-check lands.
+            self._cancel_save_projection()
+            self.workbench._mark_delivery_stale(clear_blocking=False)
+            self._sync_menu_state()
+            self.workbench.show_saved_locally(index, text)
+            self._edit_queue.append((job_id, index, text))
+            self._update_save_status()
+            if not self._edit_in_flight:
+                self._edit_idle.start()  # (re)start: a burst of saves writes after the last
+        finally:
+            _save_timing.record(seq, "ui.submit_edit", started)
+            _save_timing.leave(previous)
 
     def _start_queued_edits(self) -> None:
         if not self._edit_in_flight:
@@ -205,54 +213,70 @@ class _WorkbenchSaveFlowMixin:
             return
         self._edit_in_flight = True
         job_id, index, text = self._edit_queue.pop(0)
+        seq = _save_timing.next_queued_save(self)
         self._edit_job_id = job_id
         self._update_save_status()
 
         def done(new_state) -> None:
-            if job_id == self._current_job_id:
-                latest_for_segment = not any(
-                    queued_job == job_id and queued_index == index
-                    for queued_job, queued_index, _ in self._edit_queue)
-                if latest_for_segment:
-                    self.workbench.settle_saved(index)
-                if isinstance(new_state, dict) and new_state:
-                    self.workbench.apply_saved_edit(index, new_state)
-                if latest_for_segment:
-                    self.workbench.confirm_saved(index)
-                self._notice(i18n.tr('已提交人工修改。修改会进入交付内容，需要重新审校后才能冻结交付。'), job_id=job_id)
-                if isinstance(new_state, dict) and new_state:
-                    # The writer hands back the state it just saved (its own
-                    # copy): adopt it locally and let the worker rebuild the
-                    # whole-document projections.  The grid only changed one
-                    # row; the delivery gate is closed until that result lands.
-                    self._cached_state = new_state
-                    self._cached_signature = adapter.saved_state_signature(job_id, new_state)
-                    self._cached_models = None
-                    self._cached_models_key = None
-                    self._rows_cache = None
-                    if not self._edit_queue:
-                        self._request_save_projection(job_id, new_state)
-                else:
-                    self.refresh_workbench()
-                self._offer_repetitions(job_id, index, state=new_state)
-            self._save_next_edit()
-            if job_id == self._current_job_id and not self._edit_in_flight:
-                self._update_save_status(saved_index=index)
+            previous = _save_timing.enter(seq)
+            started = _save_timing.start(seq)
+            try:
+                if job_id == self._current_job_id:
+                    latest_for_segment = not any(
+                        queued_job == job_id and queued_index == index
+                        for queued_job, queued_index, _ in self._edit_queue)
+                    if latest_for_segment:
+                        self.workbench.settle_saved(index)
+                    if isinstance(new_state, dict) and new_state:
+                        self.workbench.apply_saved_edit(index, new_state)
+                    if latest_for_segment:
+                        self.workbench.confirm_saved(index)
+                    self._notice(i18n.tr('已提交人工修改。修改会进入交付内容，需要重新审校后才能冻结交付。'), job_id=job_id)
+                    if isinstance(new_state, dict) and new_state:
+                        # The writer hands back the state it just saved (its own
+                        # copy): adopt it locally and let the worker rebuild the
+                        # whole-document projections.  The grid only changed one
+                        # row; the delivery gate is closed until that result lands.
+                        self._cached_state = new_state
+                        self._cached_signature = adapter.saved_state_signature(job_id, new_state)
+                        self._cached_models = None
+                        self._cached_models_key = None
+                        self._rows_cache = None
+                        if not self._edit_queue:
+                            self._request_save_projection(
+                                job_id, new_state, timing_seq=seq)
+                    else:
+                        self.refresh_workbench()
+                    self._offer_repetitions(job_id, index, state=new_state)
+                self._save_next_edit()
+                if job_id == self._current_job_id and not self._edit_in_flight:
+                    self._update_save_status(saved_index=index)
+            finally:
+                _save_timing.record(seq, "save.done_callback", started)
+                _save_timing.finish(self, seq, "save_done", unless_waiting=True)
+                _save_timing.leave(previous)
 
         def failed(message: str, detail: str) -> None:
-            if job_id == self._current_job_id:
-                if not any(queued_job == job_id and queued_index == index
-                           for queued_job, queued_index, _ in self._edit_queue):
-                    self.workbench.settle_saved(index)
-                    self.workbench.save_failed(index, message)
-                # Show what is really on disk, but read it on the worker: the
-                # synchronous version blocked the GUI for a full state load on
-                # every failed save (P2-11).
-                self.refresh_workbench_soon()
-            self._failure(i18n.tr('无法提交'), message, detail, job_id=job_id)
-            self._save_next_edit()
-            if job_id == self._current_job_id and not self._edit_in_flight:
-                self._update_save_status()
+            previous = _save_timing.enter(seq)
+            started = _save_timing.start(seq)
+            try:
+                if job_id == self._current_job_id:
+                    if not any(queued_job == job_id and queued_index == index
+                               for queued_job, queued_index, _ in self._edit_queue):
+                        self.workbench.settle_saved(index)
+                        self.workbench.save_failed(index, message)
+                    # Show what is really on disk, but read it on the worker: the
+                    # synchronous version blocked the GUI for a full state load on
+                    # every failed save (P2-11).
+                    self.refresh_workbench_soon()
+                self._failure(i18n.tr('无法提交'), message, detail, job_id=job_id)
+                self._save_next_edit()
+                if job_id == self._current_job_id and not self._edit_in_flight:
+                    self._update_save_status()
+            finally:
+                _save_timing.record(seq, "save.failed_callback", started)
+                _save_timing.finish(self, seq, "save_failed")
+                _save_timing.leave(previous)
 
         # The window's cached state is only a hint for the adapter's pre-checks.
         # It can lag the disk by up to one poll interval: a run can finish and the
@@ -273,9 +297,13 @@ class _WorkbenchSaveFlowMixin:
             wait_warmup = getattr(self, "_warmup_event", None)
 
         def write():
-            if wait_warmup is not None:
-                wait_warmup.wait()
-            return adapter.submit_edit(job_id, index, text, state=hint,
-                                       **extra)
+            started = _save_timing.start(seq)
+            try:
+                if wait_warmup is not None:
+                    wait_warmup.wait()
+                return adapter.submit_edit(job_id, index, text, state=hint,
+                                           **extra)
+            finally:
+                _save_timing.record(seq, "worker.write", started)
 
         self.runner.submit(write, on_done=done, on_error=failed, label="submit-edit")

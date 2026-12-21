@@ -105,7 +105,8 @@ def _synthetic_state(segments: int, findings_count: int, text_len: int) -> dict:
     return state
 
 
-def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
+def run(rounds: int, segments: int, findings_count: int, text_len: int,
+        save_timing: bool = False) -> dict:
     workdir = Path(tempfile.mkdtemp(prefix="folith-bench-1009-"))
     data_dir = workdir / "data"
     data_dir.mkdir()
@@ -117,6 +118,9 @@ def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
     os.environ["FOLITH_DESKTOP_LOG_DIR"] = str(workdir / "logs")
     os.environ["FOLITH_OUTPUT_DIR"] = str(data_dir)
     os.environ["FOLITH_QT_SETTINGS_DIR"] = str(workdir / "settings")
+    os.environ.pop("FOLITH_SAVE_TIMING", None)
+    if save_timing:
+        os.environ["FOLITH_SAVE_TIMING"] = "1"
 
     try:
         import core
@@ -255,6 +259,44 @@ def run(rounds: int, segments: int, findings_count: int, text_len: int) -> dict:
             "max_gap_median_ms": round(statistics.median(gap_vals), 1) if gap_vals else None,
             "max_gap_max_ms": round(max(gap_vals), 1) if gap_vals else None,
         }
+        if save_timing:
+            log_path = workdir / "logs" / "qt-client.log"
+            try:
+                timing_text = log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                timing_text = ""
+            summaries: list[str] = []
+            totals: dict[str, float] = {}
+            record_count = 0
+            for line in timing_text.splitlines():
+                if "[save-timing]" not in line:
+                    continue
+                record_count += 1
+                if " summary " in line:
+                    summaries.append(line)
+                    continue
+                fields: dict[str, str] = {}
+                for token in line.split():
+                    if "=" in token:
+                        key, value = token.split("=", 1)
+                        fields[key] = value
+                if fields.get("gui") == "1" and "step" in fields and "ms" in fields:
+                    try:
+                        step = fields["step"]
+                        elapsed = float(fields["ms"])
+                    except ValueError:
+                        continue
+                    totals[step] = totals.get(step, 0.0) + elapsed
+            top = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:5]
+            report["save_timing"] = {
+                "records": record_count,
+                "summaries": len(summaries),
+                "top5_gui_total_ms": [
+                    {"step": step, "total_ms": round(elapsed, 3)}
+                    for step, elapsed in top
+                ],
+                "summary_lines": summaries,
+            }
         return report
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -266,9 +308,13 @@ def main() -> int:
     parser.add_argument("--segments", type=int, default=10016)
     parser.add_argument("--findings", type=int, default=6260)
     parser.add_argument("--text-len", type=int, default=140)
+    parser.add_argument(
+        "--save-timing", action="store_true",
+        help="enable FOLITH_SAVE_TIMING=1 and include the logged GUI-step top 5")
     parser.add_argument("--json-out", default="")
     args = parser.parse_args()
-    report = run(args.rounds, args.segments, args.findings, args.text_len)
+    report = run(args.rounds, args.segments, args.findings, args.text_len,
+                 save_timing=args.save_timing)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     print(text)
     if args.json_out:

@@ -41,6 +41,7 @@ from folith.desktop import single_instance
 from . import i18n, note_save, platform_ui, preferences, update_check
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
+from . import _save_timing
 from . import home_refresh, import_completion, popup_guard
 from . import import_wizard  # noqa: F401 - patch seam for _workbench_poll
 from ._workbench_poll import _WorkbenchPollMixin, _WorkbenchSaveFlowMixin
@@ -415,6 +416,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             lambda _index: self._later(400, self._offer_tips))
         # 窗口出现之后再判断是否首次使用（欢迎窗口要以主窗口为父、居中在它上面）。
         self._later(500, self.maybe_start_onboarding)
+        _save_timing.install(self)
 
     def _later(self, delay_ms: int, callback) -> None:
         """Own delayed UI work so deleting the window cancels its timers."""
