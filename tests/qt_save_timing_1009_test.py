@@ -123,10 +123,6 @@ def test_save_timing_logs_segmented_steps_and_top5_summary(client, monkeypatch):
         "save_projection.done_callback",
         "workbench.apply_projection",
         "workbench.render_runtime",
-        "workbench.render_stage",
-        "workbench.render_review",
-        "workbench.render_delivery",
-        "review_panel.apply",
         "table.update_rows",
     }
     assert expected <= names, sorted(expected - names)

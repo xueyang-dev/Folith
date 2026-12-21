@@ -209,6 +209,8 @@ def test_poll_projects_review_off_thread_and_only_applies_widgets_on_gui(client,
     window, adapter, core, app = client['window'], client['adapter'], client['core'], client['app']
     job = _book_job(client)
     open_job_and_wait(window, job)
+    window.workbench.show_page("review")
+    app.processEvents()
     window.timer.stop()
     gui, calls, applied = threading.get_ident(), [], []
     original, apply = adapter.review_queue, window.workbench.review_panel.apply

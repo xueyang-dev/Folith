@@ -48,6 +48,15 @@ def attach_projection_facts(models: dict, state, review_active: bool = True) -> 
             models["blocking_state_version"] = blocking_state_version(state)
         except Exception:  # noqa: BLE001 - next_step falls back to scanning
             pass
+        review = models.get("review")
+        if isinstance(review, dict):
+            grouped: dict[int, list] = {}
+            for item in review.get("queue_items") or ():
+                if (isinstance(item, dict)
+                        and item.get("kind") == "finding"
+                        and isinstance(item.get("segment_index"), int)):
+                    grouped.setdefault(item["segment_index"], []).append(item)
+            models["_review_items_by_segment"] = grouped
     return attach_review_digest(models, review_active)
 
 
@@ -101,15 +110,45 @@ def apply_delivery_preview(view, job_id: str, state: dict, preview: dict) -> boo
     return True
 
 
-def set_save_status(view, text: str) -> None:
-    """Lightweight top-bar save status; never locks editing or browsing."""
+def _apply_save_status(view, text: str) -> None:
     text = str(text or "")
     if getattr(view, "_save_status", "") == text:
         return
-    started = _save_timing.start_active()
     view._save_status = text
-    view._render_runtime()
+    if text:
+        started_runtime = view.task_started()
+        view.run_status.setVisible(True)
+        view.run_status.set_state(tone=view.run_status.track.tone() or "idle",
+                                  line=text, quiet=True)
+        view.run_status.track.setVisible(started_runtime)
+        view.run_status.percent.setVisible(started_runtime)
+    else:
+        view._render_runtime()
+
+
+def set_save_status(view, text: str) -> None:
+    """Lightweight top-bar save status; never locks editing or browsing."""
+    started = _save_timing.start_active()
+    _apply_save_status(view, text)
     _save_timing.record_active("projection.set_save_status", started)
+
+
+def update_window_save_status(window, text: str) -> None:
+    """Apply save status + delayed clear without nested timing layers."""
+    from PySide6.QtCore import QTimer
+
+    text = str(text or "")
+    window._save_status_token = getattr(window, "_save_status_token", 0) + 1
+    token = window._save_status_token
+    view = getattr(window, "workbench", None)
+    if view is None:
+        return
+    _apply_save_status(view, text)
+    if text == i18n.tr('已保存'):
+        def clear() -> None:
+            if token == getattr(window, "_save_status_token", 0):
+                _apply_save_status(window.workbench, "")
+        QTimer.singleShot(1500, window, clear)
 
 
 def sync_inline_footer(view) -> bool:
@@ -273,3 +312,25 @@ def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:
     view.risk_button.setEnabled(False)
     view.delivery_label.set_status(i18n.tr("正在检查…"), "idle", "")
     _save_timing.record_active("projection.mark_delivery_stale", started)
+
+
+def stage_review_view(view) -> dict:
+    """Review facts for the stage bar, even while the review page is hidden."""
+    models = getattr(view, "_models", None) or {}
+    review = models.get("review")
+    if isinstance(review, dict):
+        return review
+    return view.review_panel.view()
+
+
+def segment_review_items(view, index: int) -> list:
+    """Actionable review rows for the current segment without rendering review."""
+    fresh = (view.review_panel._is_page_active()
+             and getattr(view, "_review_key", None)
+             == (view.job_id, view._domain_version("review")))
+    if not fresh:
+        models = getattr(view, "_models", None) or {}
+        grouped = models.get("_review_items_by_segment")
+        if isinstance(grouped, dict):
+            return grouped.get(index, [])
+    return view._review_items_by_segment.get(index, [])
