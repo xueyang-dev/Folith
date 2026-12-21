@@ -18,6 +18,14 @@ from . import _save_timing
 from . import _workbench_save_projection as _save_projection
 
 
+def _repetitions_automated() -> bool:
+    try:
+        from . import bootstrap
+        return bool(bootstrap.automation())
+    except Exception:  # noqa: BLE001 - automation flag is best effort
+        return False
+
+
 class _WorkbenchSaveFlowMixin:
     # ================= background warm-up =================
     def _warmup_init(self) -> None:
@@ -130,18 +138,7 @@ class _WorkbenchSaveFlowMixin:
 
     # ================= save status =================
     def _set_save_status(self, text: str) -> None:
-        self._save_status_token = getattr(self, "_save_status_token", 0) + 1
-        token = self._save_status_token
-        if hasattr(self, "workbench"):
-            _save_projection.set_save_status(self.workbench, text)
-        if text == i18n.tr('已保存'):
-            from PySide6.QtCore import QTimer
-
-            def clear() -> None:
-                if token == getattr(self, "_save_status_token", 0):
-                    _save_projection.set_save_status(self.workbench, "")
-
-            QTimer.singleShot(1500, self, clear)
+        _save_projection.update_window_save_status(self, text)
 
     def _update_save_status(self, *, saved_index: int | None = None) -> None:
         current = self._current_job_id
@@ -153,12 +150,12 @@ class _WorkbenchSaveFlowMixin:
             if any(job == current for job, _index, _text in self._edit_queue):
                 pending = True
         if pending:
-            self._set_save_status(i18n.tr('正在保存…'))
+            _save_projection.update_window_save_status(self, i18n.tr('正在保存…'))
         elif (saved_index is not None and current
               and getattr(self, "_edit_job_id", "") == current):
-            self._set_save_status(i18n.tr('已保存'))
+            _save_projection.update_window_save_status(self, i18n.tr('已保存'))
         else:
-            self._set_save_status("")
+            _save_projection.update_window_save_status(self, "")
 
     # ================= edit save queue =================
     def submit_edit(self, index: int) -> None:
@@ -217,9 +214,14 @@ class _WorkbenchSaveFlowMixin:
         self._edit_job_id = job_id
         self._update_save_status()
 
-        def done(new_state) -> None:
+        def done(payload) -> None:
             previous = _save_timing.enter(seq)
             started = _save_timing.start(seq)
+            repetition_others = None
+            new_state = payload
+            if (isinstance(payload, tuple) and len(payload) == 2
+                    and isinstance(payload[0], dict)):
+                new_state, repetition_others = payload
             try:
                 if job_id == self._current_job_id:
                     latest_for_segment = not any(
@@ -247,7 +249,9 @@ class _WorkbenchSaveFlowMixin:
                                 job_id, new_state, timing_seq=seq)
                     else:
                         self.refresh_workbench()
-                    self._offer_repetitions(job_id, index, state=new_state)
+                    self._offer_repetitions(
+                        job_id, index, state=new_state,
+                        others=repetition_others)
                 self._save_next_edit()
                 if job_id == self._current_job_id and not self._edit_in_flight:
                     self._update_save_status(saved_index=index)
@@ -301,8 +305,16 @@ class _WorkbenchSaveFlowMixin:
             try:
                 if wait_warmup is not None:
                     wait_warmup.wait()
-                return adapter.submit_edit(job_id, index, text, state=hint,
-                                           **extra)
+                new_state = adapter.submit_edit(job_id, index, text, state=hint,
+                                                **extra)
+                if (isinstance(new_state, dict) and new_state
+                        and not _repetitions_automated()):
+                    try:
+                        others = adapter.repetitions(job_id, index, state=new_state)
+                    except Exception:  # noqa: BLE001 - optional offer only
+                        others = None
+                    return (new_state, others)
+                return new_state
             finally:
                 _save_timing.record(seq, "worker.write", started)
 

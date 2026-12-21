@@ -255,7 +255,10 @@ class _WorkbenchPollMixin:
         self._save_projection_pending = (
             self._save_projection_token, job_id, dict(state), timing_seq)
         _save_timing.mark_waiting(timing_seq)
-        self._kick_save_projection()
+        # Start the background projection after the current save callback has
+        # returned: the worker's CPU work must not compete for the GIL while
+        # the GUI is finishing its post-save refresh.
+        self._later(0, self._kick_save_projection)
 
     def _kick_save_projection(self) -> None:
         if self._save_projection_in_flight or not self._save_projection_pending:
