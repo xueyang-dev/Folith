@@ -327,6 +327,11 @@ class StudioDesk(QWidget):
         started = b.task_started()
         active = self.enabled and started
         pano = active and self._panorama
+        # The panorama shows review facts while the review page is hidden.
+        if pano:
+            b.review_panel.set_page_active(True)
+        else:
+            b.review_panel.follow_host_page()
         width = b.window().width()
 
         # Body stretch switches cleanly between Full Panorama (Page A) and CAT Workbench (Page B)

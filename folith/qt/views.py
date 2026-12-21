@@ -3941,8 +3941,6 @@ class WorkbenchView(QWidget):
         if self.job_id and self.job_id != job_id:
             self.flush_draft()
             self._note_saver.flush()
-        from .studios import open_workspace
-        open_workspace(self)
         # 换任务总是从翻译页开始：上一个任务停在哪一页（交付、术语……）与这个任务
         # 无关，带过来只会让人以为"怎么直接是交付页"。下一步在头部的步骤条上。
         self._row_sync.cancel()
@@ -3950,6 +3948,8 @@ class WorkbenchView(QWidget):
         self._projections_loading = defer_projections
         self._pending_projection_page = ""
         self.show_page("translate")
+        from .studios import open_workspace
+        open_workspace(self)
         if defer_projections:
             self._restore_outline_on_load = self.settings.value(
                 self.OUTLINE_OPEN_KEY, False, type=bool)
