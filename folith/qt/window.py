@@ -38,7 +38,7 @@ from folith.application.task_setup import CLIENT_DELIVERY_DEFAULT_KEYS
 from folith.desktop import paths as desktop_paths
 from folith.desktop import single_instance
 
-from . import i18n, note_save, platform_ui, preferences, update_check
+from . import i18n, note_save, platform_ui, preferences, update_check, book_bible_approval_panel as _approval_ui
 from . import xliff_io, reveal_path
 from . import adapter, current_export, delivery_notes as _delivery_notes
 from . import _save_timing
@@ -308,10 +308,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if not icon.isNull():
             self.setWindowIcon(icon)
 
-        self.home = HomeView(self)
+        self.home = _approval_ui.attach_home(self, HomeView(self))
         # #518/CX-16: wire only after HomeView exists (it owns the pill).
         update_check.attach(self, self.runner)
-        self.workbench = WorkbenchView(self)
+        self.workbench = _approval_ui.attach_workbench(self, WorkbenchView(self))
         # #525: the panel asks an injected explainer (it never calls a model
         # itself).  The cache is per window and dropped when the task changes.
         from folith.qt import ai_explain as _ai_explain
