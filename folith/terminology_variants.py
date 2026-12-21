@@ -23,6 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 __all__ = [
     "casefold_key",
     "punct_key",
+    "inflection_variants",
     "normalize_variant_decisions",
     "build_candidate_clusters",
     "EMPTY_VARIANT_DECISIONS",
@@ -105,6 +106,11 @@ def _inflection_variants(key: str) -> List[str]:
         out.append(stem + "ed")
         out.append(stem + "ing")
     return out
+
+
+def inflection_variants(key: str) -> List[str]:
+    """公开受控 -ed/-ing 键变体（运行时词形匹配复用同一规则表，不做词干猜测）。"""
+    return _inflection_variants(casefold_key(key))
 
 
 def _initialism_key(form: str) -> Optional[str]:

@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from . import models
+from . import terminology_variants as _terminology_variants
 from .document_profile import _is_title_like_phrase, distributed_sample
 from .request_control import get_request_controller as _get_request_controller
 
@@ -237,12 +238,8 @@ def _form_spans(form: str, text: str,
     if _CJK_RE.search(form):
         return _cjk_spans(form, text, matcher=matcher)
     if matcher is not None:
-        pattern = matcher.patterns.get(form)
-        if pattern is None:
-            pattern = _compiled_morph_pattern(matcher.revision, form)
-    else:
-        pattern = _term_pattern(form)
-    return [(match.start(), match.end()) for match in pattern.finditer(text)]
+        return matcher.spans(form, text)
+    return _term_morph_spans(form, text)
 
 
 def _count_union_spans(forms: Iterable[str], text: str,
@@ -269,7 +266,7 @@ def _count_entry_source(entry: Mapping[str, Any], text: str,
                         matcher: Optional["CompiledGlossary"] = None) -> int:
     if not text:
         return 0
-    return _count_union_spans(matching_source_forms(entry), text, matcher)
+    return _count_union_spans(source_forms(entry), text, matcher)
 
 
 def _count_preferred(term: str, text: str,
@@ -278,7 +275,7 @@ def _count_preferred(term: str, text: str,
         return 0
     if _CJK_RE.search(term):
         return len(_cjk_spans(term, text, matcher=matcher))
-    return _count_union_spans(morphological_source_forms(term), text, matcher)
+    return _count_union_spans([term], text, matcher)
 
 
 def _apply_concept_decision(entry: Mapping[str, Any],
@@ -351,24 +348,77 @@ def _apply_concept_decision(entry: Mapping[str, Any],
 #: 主 translation / review 路径请用 `CompiledGlossary`：它是**按 glossary 内容修订号
 #: 键控**的，容量与术语表同阶（O(G)），因此「每个 revision 每个 unique pattern 只编译
 #: 一次」。本缓存继续服务 ad-hoc / 单发调用与向后兼容路径。
-_TERM_PATTERN_CACHE: "OrderedDict[str, re.Pattern[str]]" = OrderedDict()
+_TERM_PATTERN_CACHE: "OrderedDict[tuple, re.Pattern[str]]" = OrderedDict()
 _TERM_PATTERN_CACHE_MAX = 4096
 _TERM_PATTERN_LOCK = threading.Lock()
 
 
+def _cache_term_pattern(key: tuple, pattern: "re.Pattern[str]") -> "re.Pattern[str]":
+    with _TERM_PATTERN_LOCK:
+        _TERM_PATTERN_CACHE[key] = pattern
+        while len(_TERM_PATTERN_CACHE) > _TERM_PATTERN_CACHE_MAX:
+            _TERM_PATTERN_CACHE.popitem(last=False)
+    return pattern
+
+
 def _term_pattern(term: str) -> "re.Pattern[str]":
-    """返回术语的词边界模式（大小写不敏感 + 字母数字边界）。"""
-    cached = _TERM_PATTERN_CACHE.get(term)
+    """返回术语的精确词边界模式（大小写不敏感 + 字母数字边界）。"""
+    cache_key = ("exact", term)
+    cached = _TERM_PATTERN_CACHE.get(cache_key)
     if cached is not None:
         return cached
     pattern = re.compile(
         r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])",
         re.IGNORECASE)
-    with _TERM_PATTERN_LOCK:
-        _TERM_PATTERN_CACHE[term] = pattern
-        while len(_TERM_PATTERN_CACHE) > _TERM_PATTERN_CACHE_MAX:
-            _TERM_PATTERN_CACHE.popitem(last=False)
-    return pattern
+    return _cache_term_pattern(cache_key, pattern)
+
+
+def _term_morph_pattern_source(term: str) -> str:
+    """非 CJK 术语的受控词形 alternation 模式（最长词形优先）。"""
+    if _CJK_RE.search(term):
+        body = re.escape(term)
+    else:
+        forms = sorted(dict.fromkeys(morphological_source_forms(term)),
+                       key=lambda form: (-len(form), form))
+        if len(forms) <= 1:
+            body = re.escape(term)
+        else:
+            body = "(?:" + "|".join(re.escape(form) for form in forms) + ")"
+    return r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])"
+
+
+def _term_morph_pattern(term: str) -> "re.Pattern[str]":
+    """返回术语的受控词形模式（含复数/所有格/-ed/-ing，大小写不敏感）。"""
+    cache_key = ("morph", term)
+    cached = _TERM_PATTERN_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    pattern = re.compile(_term_morph_pattern_source(term), re.IGNORECASE)
+    return _cache_term_pattern(cache_key, pattern)
+
+
+def _pattern_morph_spans(pattern: "re.Pattern[str]", term: str, text: str,
+                         exact_forms: Optional[Iterable[str]] = None
+                         ) -> List[Tuple[int, int]]:
+    """按最长/精确优先过滤：变体命中若正是其他术语的精确词形则跳过。"""
+    term_key = str(term or "").strip().casefold()
+    exact = ({str(form).strip().casefold() for form in exact_forms or ()
+              if str(form or "").strip()} if exact_forms else set())
+    spans: List[Tuple[int, int]] = []
+    for match in pattern.finditer(text):
+        matched_key = match.group(0).casefold()
+        if exact and matched_key != term_key and matched_key in exact:
+            continue
+        spans.append((match.start(), match.end()))
+    return spans
+
+
+def _term_morph_spans(term: str, text: str,
+                      exact_forms: Optional[Iterable[str]] = None
+                      ) -> List[Tuple[int, int]]:
+    if not term or not text:
+        return []
+    return _pattern_morph_spans(_term_morph_pattern(term), term, text, exact_forms)
 
 
 def term_pattern_cache_info() -> Dict[str, int]:
@@ -461,8 +511,12 @@ def _usage_match_spans(term: str, text: str, usage: str, *,
                                      matcher=matcher):
             yield start, end, term
         return
-    for match in _term_pattern(term).finditer(text):
-        yield match.start(), match.end(), match.group(0)
+    if matcher is not None:
+        spans = matcher.spans(term, text)
+    else:
+        spans = _term_morph_spans(term, text, exact_forms=known_terms)
+    for start, end in spans:
+        yield start, end, text[start:end]
 
 
 def term_matches(term: str, text: str, *, usage: Optional[str] = None,
@@ -489,7 +543,9 @@ def term_matches(term: str, text: str, *, usage: Optional[str] = None,
         if _CJK_RE.search(term):
             return _cjk_matches(term, text, known_terms=known_terms,
                                 matcher=matcher)
-        return bool(_term_pattern(term).search(text))
+        if matcher is not None:
+            return bool(matcher.spans(term, text))
+        return bool(_term_morph_spans(term, text, exact_forms=known_terms))
     check = _title_usage_match if kind == USAGE_WORK_TITLE else _plain_usage_match
     return any(check(term, matched, text, start, end)
                for start, end, matched in _usage_match_spans(
@@ -541,7 +597,9 @@ def term_spans(term: str, text: str, *, usage: Optional[str] = None,
                 if check(term, matched, text, start, end)]
     if _CJK_RE.search(term):
         return _cjk_spans(term, text, known_terms=known_terms, matcher=matcher)
-    return [(match.start(), match.end()) for match in _term_pattern(term).finditer(text)]
+    if matcher is not None:
+        return matcher.spans(term, text)
+    return _term_forward_morph_spans(term, text, exact_forms=known_terms)
 
 
 _MORPH_STOPWORDS = _FUNCTION_WORDS | frozenset("""
@@ -571,6 +629,88 @@ def _eligible_latin_word(word: str) -> bool:
     if word.isupper() and len(word) <= 3:
         return False
     return word.casefold() not in _MORPH_STOPWORDS
+
+
+def _surface_variant_case(word: str, variant_key: str) -> str:
+    if word.isupper():
+        return variant_key.upper()
+    if word[:1].isupper() and word[1:].islower():
+        return variant_key.capitalize()
+    return variant_key
+
+
+def _inflection_word_variants(prefix: str, word: str) -> List[str]:
+    """受控 -ed/-ing 词形（复用 terminology_variants 的封闭规则，不做词干猜测）。"""
+    if not _eligible_latin_word(word):
+        return []
+    key = word.casefold()
+    bases = {key}
+    for suffix, cut in (("ing", 3), ("ed", 2)):
+        if key.endswith(suffix) and len(key) > cut + 1:
+            stem = key[:-cut]
+            for candidate in (stem, stem + "e"):
+                if (len(candidate) >= 3
+                        and _eligible_latin_word(candidate)
+                        and key in _terminology_variants.inflection_variants(candidate)):
+                    bases.add(candidate)
+    variants: List[str] = []
+    for base_key in bases:
+        for variant_key in _terminology_variants.inflection_variants(base_key):
+            variants.append(prefix + _surface_variant_case(word, variant_key))
+        if base_key != key:
+            variants.append(prefix + _surface_variant_case(word, base_key))
+    return variants
+
+
+def _forward_morph_forms(term: str) -> List[str]:
+    """仅由术语正向生成的受控词形（供展示高亮/兼容路径，不做逆向词干剥离）。"""
+    base = str(term or "").strip()
+    if not base or _CJK_RE.search(base):
+        return [base] if base else []
+    forms: List[str] = [base]
+    word_match = _TRAILING_LATIN_WORD_RE.match(base)
+    if not word_match:
+        return forms
+    prefix, word = word_match.group(1), word_match.group(2)
+    if not _eligible_latin_word(word):
+        return forms
+    lw = word.lower()
+    plural = ""
+    if lw.endswith("y") and len(word) >= 3 and lw[-2] not in "aeiou":
+        plural = word[:-1] + ("IES" if word.isupper() else "ies")
+    elif lw.endswith(("s", "sh", "ch", "x", "z")):
+        plural = word + ("ES" if word.isupper() else "es")
+    else:
+        plural = word + ("S" if word.isupper() else "s")
+    forms.append(f"{prefix}{plural}")
+    forms.append(f"{prefix}{word}'s")
+    forms.append(f"{prefix}{word}’s")
+    key = word.casefold()
+    for variant_key in _terminology_variants.inflection_variants(key):
+        forms.append(prefix + _surface_variant_case(word, variant_key))
+    return list(dict.fromkeys(forms))
+
+
+def _term_forward_morph_pattern_source(term: str) -> str:
+    forms = sorted(dict.fromkeys(_forward_morph_forms(term)),
+                   key=lambda form: (-len(form), form))
+    if len(forms) <= 1:
+        body = re.escape(term)
+    else:
+        body = "(?:" + "|".join(re.escape(form) for form in forms) + ")"
+    return r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])"
+
+
+def _term_forward_morph_spans(term: str, text: str,
+                              exact_forms: Optional[Iterable[str]] = None
+                              ) -> List[Tuple[int, int]]:
+    cache_key = ("forward", term)
+    pattern = _TERM_PATTERN_CACHE.get(cache_key)
+    if pattern is None:
+        pattern = _cache_term_pattern(
+            cache_key,
+            re.compile(_term_forward_morph_pattern_source(term), re.IGNORECASE))
+    return _pattern_morph_spans(pattern, term, text, exact_forms)
 
 
 def _latin_word_variants(prefix: str, word: str) -> List[str]:
@@ -606,6 +746,7 @@ def _latin_word_variants(prefix: str, word: str) -> List[str]:
         variants.append(f"{prefix}{plural}")
         variants.append(f"{prefix}{word}'s")
         variants.append(f"{prefix}{word}’s")
+    variants.extend(_inflection_word_variants(prefix, word))
     return variants
 
 
@@ -680,13 +821,11 @@ def matching_source_forms(entry: Mapping[str, Any]) -> List[str]:
 
 def _match_form(form: str, text: str,
                 matcher: Optional['CompiledGlossary']) -> bool:
-    if matcher is None:
-        return term_matches(form, text)
-    if form in matcher.patterns or form in matcher.plain:
-        return matcher.matches(form, text)
-    if _CJK_RE.search(form):
-        return _cjk_matches(form, text, matcher=matcher)
-    return bool(_compiled_morph_pattern(matcher.revision, form).search(text))
+    if not text:
+        return False
+    if matcher is not None:
+        return bool(matcher.spans(form, text))
+    return term_matches(form, text)
 
 
 def _search_form(form: str, text: str,
@@ -701,14 +840,11 @@ def _search_form(form: str, text: str,
             if _title_case_surface(form, match.group(0)):
                 return match.group(0)
         return None
-    if matcher is not None:
-        pattern = matcher.patterns.get(form)
-        if pattern is None:
-            pattern = _compiled_morph_pattern(matcher.revision, form)
-    else:
-        pattern = _term_pattern(form)
-    match = pattern.search(text)
-    return match.group(0) if match is not None else None
+    spans = _form_spans(form, text, matcher)
+    if not spans:
+        return None
+    start, end = max(spans, key=lambda span: span[1] - span[0])
+    return text[start:end]
 
 
 def entry_matches(entry: Mapping[str, Any], text: str,
@@ -716,7 +852,7 @@ def entry_matches(entry: Mapping[str, Any], text: str,
     if not text:
         return False
     return any(_match_form(source, text, matcher)
-               for source in matching_source_forms(entry))
+               for source in source_forms(entry))
 
 
 # ---------------- 作品名级术语（书名号译法）与大小写变体匹配 ----------------
@@ -898,6 +1034,7 @@ class CompiledGlossary:
         # 用私有实例属性而不是 dataclass 字段，保持既有字段契约不变。
         object.__setattr__(self, "_longer_terms", {})
         object.__setattr__(self, "_cjk_lock", threading.Lock())
+        object.__setattr__(self, "_exact_forms", frozenset())
 
     @property
     def pattern_count(self) -> int:
@@ -946,20 +1083,24 @@ class CompiledGlossary:
         return [span for span in spans
                 if not _cjk_span_covered(span, outer_spans)]
 
-    def matches(self, source: str, text: str) -> bool:
-        """与 `term_matches(source, text)` 等价；CJK 按本术语表最长匹配优先。"""
+    def spans(self, source: str, text: str) -> List[Tuple[int, int]]:
+        """术语在文本中的命中区间（CJK 最长匹配；非 CJK 受控词形 + 精确优先）。"""
         term = (source or "").strip()
         text = text or ""
         if not term or not text:
-            return False
+            return []
+        if _CJK_RE.search(term):
+            return self.cjk_spans(term, text)
         pattern = self.patterns.get(term)
         if pattern is not None:
-            return bool(pattern.search(text))
-        if term in self.plain or _CJK_RE.search(term):
-            return bool(self.cjk_spans(term, text))
+            return _pattern_morph_spans(pattern, term, text, self._exact_forms)
         # 不在本 revision 内（例如被匹配的是译名/禁止译名这类非 source 字符串）：
-        # 走通用实现，保证语义与历史逐例一致。
-        return term_matches(term, text)
+        # 走通用实现，同样遵守本术语表的精确词形优先。
+        return _term_morph_spans(term, text, exact_forms=self._exact_forms)
+
+    def matches(self, source: str, text: str) -> bool:
+        """与 `term_matches(source, text)` 等价；CJK/英文词形按本术语表最长优先。"""
+        return bool(self.spans(source, text))
 
     def retained_bytes(self) -> int:
         """近似 retained size（审计用；RSS 实测在 benchmark 里）。"""
@@ -1003,26 +1144,44 @@ def _compiled_morph_pattern(revision: str, term: str) -> "re.Pattern[str]":
         return bucket.setdefault(term, pattern)
 
 
+def _compiled_revision(sources: Iterable[str],
+                       exact_forms: Iterable[str]) -> str:
+    payload = [str(value or "") for value in sources]
+    exact = sorted({str(value or "").strip().casefold()
+                    for value in exact_forms or () if str(value or "").strip()})
+    if exact:
+        payload.append("\x00exact\x00")
+        payload.extend(exact)
+    return _sources_revision(payload)
+
+
 def compile_glossary(sources: Iterable[str], *,
-                     revision: Optional[str] = None) -> CompiledGlossary:
+                     revision: Optional[str] = None,
+                     exact_forms: Optional[Iterable[str]] = None
+                     ) -> CompiledGlossary:
     """编译给定的字符串集合（不做缓存，纯构造）。"""
+    source_list = [str(raw or "").strip() for raw in sources]
+    exact_list = ([str(value or "").strip() for value in exact_forms]
+                  if exact_forms is not None else list(source_list))
     patterns: Dict[str, "re.Pattern[str]"] = {}
     plain: set = set()
-    for raw in sources:
-        term = (raw or "").strip()
+    for term in source_list:
         if not term or term in patterns or term in plain:
             continue
         if _CJK_RE.search(term):
             plain.add(term)
         else:
             patterns[term] = re.compile(
-                r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])",
-                re.IGNORECASE)
-    return CompiledGlossary(
-        revision=revision if revision is not None else _sources_revision(sources),
+                _term_morph_pattern_source(term), re.IGNORECASE)
+    compiled = CompiledGlossary(
+        revision=(revision if revision is not None
+                  else _compiled_revision(source_list, exact_list)),
         patterns=MappingProxyType(patterns),
         plain=frozenset(plain),
     )
+    object.__setattr__(compiled, "_exact_forms", frozenset(
+        value.casefold() for value in exact_list if value))
+    return compiled
 
 
 def _compiled_total_patterns() -> int:
@@ -1049,15 +1208,20 @@ def compiled_glossary(entries: Iterable[Any], *,
     因此 batch 之间、setup 与 review 之间复用同一份编译产物。
     """
     sources: List[str] = []
+    exact_forms: List[str] = []
     field_names = tuple(fields)
     for entry in entries:
         if isinstance(entry, Mapping):
             for name in field_names:
                 sources.append(str(entry.get(name) or ""))
             if 'source' in field_names:
-                sources.extend(source_forms(entry)[1:])
+                explicit = source_forms(entry)
+                sources.extend(explicit[1:])
+                exact_forms.extend(explicit)
         else:
-            sources.append(str(entry or ""))
+            value = str(entry or "")
+            sources.append(value)
+            exact_forms.append(value)
     sources.extend(str(value or "") for value in extra_sources)
 
     # 键 = **全部**被匹配字符串的内容哈希（即 `revision` 是真正的内容修订号）。
@@ -1078,7 +1242,7 @@ def compiled_glossary(entries: Iterable[Any], *,
     # 而那正是本轮已经拿到 3.00x -> 1.00x（编译数）与 18.4x（工作负载）的场景。
     # 为 G=10,000 时约 9% 的收益去换一个有附加条件的缓存身份不划算，故取全字段键：
     # `revision` 无条件等于「这份编译视图的内容」，任何调用方都能直接依赖。
-    key = _sources_revision(sources)
+    key = _compiled_revision(sources, exact_forms)
     with _COMPILED_CACHE_LOCK:
         cached = _COMPILED_CACHE.get(key)
         if cached is not None:
@@ -1086,7 +1250,7 @@ def compiled_glossary(entries: Iterable[Any], *,
             _COMPILED_STATS["hits"] += 1
             return cached
 
-    compiled = compile_glossary(sources, revision=key)
+    compiled = compile_glossary(sources, revision=key, exact_forms=exact_forms)
     with _COMPILED_CACHE_LOCK:
         cached = _COMPILED_CACHE.get(key)
         if cached is not None:                    # 并发下别人先建好了
@@ -1922,7 +2086,11 @@ _WORD_BOUNDARY_CHAR = re.compile(r"[A-Za-z0-9_]", re.IGNORECASE)
 
 def _is_word_char(ch: str) -> bool:
     """与 `_term_pattern` 的 `[A-Za-z0-9_]`（IGNORECASE）完全一致。"""
-    return bool(ch) and _WORD_BOUNDARY_CHAR.fullmatch(ch) is not None
+    if not ch:
+        return False
+    if ch.isascii():
+        return ch.isalnum() or ch == "_"
+    return _WORD_BOUNDARY_CHAR.fullmatch(ch) is not None
 
 
 #: 前缀树节点：字符边与终止词形分开存，术语里的字面 `#`（如 C#）不会与终止标记冲突。
@@ -1944,7 +2112,7 @@ class _SegmentMatcher:
     """
 
     __slots__ = ("revision", "_word_root", "_plain_root",
-                 "_word_chars", "_patterns", "_local")
+                 "_word_chars", "_patterns", "_local", "_morph_forms")
 
     #: Per-thread memo caps: the memo is a pure cache, so dropping it never
     #: changes results; the cap only keeps a long session from growing it without
@@ -1980,6 +2148,11 @@ class _SegmentMatcher:
         # Per-thread memo: (transitions, aliases).  A private dict per thread is
         # what keeps the hot path lock-free and still amortises alias lookups.
         self._local = threading.local()
+        # 受控词形关系表：仅在长词形包住短词形时用于判断两者是否同一词形族。
+        self._morph_forms = {
+            term: frozenset(form.casefold()
+                            for form in morphological_source_forms(term))
+            for term in terms}
 
     def _memo(self) -> Tuple[dict, dict]:
         memo = getattr(self._local, "memo", None)
@@ -2033,32 +2206,38 @@ class _SegmentMatcher:
         """
         hits: set = set()
         cjk_hits: List[Tuple[int, int, str]] = []
+        word_hits: List[Tuple[int, int, str]] = []
         if not text:
             return frozenset()
         n = len(text)
         plain_root = self._plain_root
         word_root = self._word_root
+        has_plain = bool(plain_root.children)
+        has_word = bool(word_root.children)
         transitions, _ = self._memo()
         for i in range(n):
             # CJK / 字面词：精确字符逐字走，无大小写折叠；命中先收集区间，
             # 扫描结束后按最长匹配优先去掉落在更长术语词内的短术语。
-            active = [plain_root]
-            for j in range(i, n):
-                next_active = []
-                for node in active:
-                    children, ends = self._step(node, text[j], word=False,
-                                                transitions=transitions)
-                    if ends:
-                        end = j + 1
-                        for hit_term in ends:
-                            cjk_hits.append((i, end, hit_term))
-                    next_active.extend(children)
-                if not next_active:
-                    break
-                active = next_active
+            if has_plain:
+                active = [plain_root]
+                for j in range(i, n):
+                    next_active = []
+                    for node in active:
+                        children, ends = self._step(node, text[j], word=False,
+                                                    transitions=transitions)
+                        if ends:
+                            end = j + 1
+                            for hit_term in ends:
+                                cjk_hits.append((i, end, hit_term))
+                        next_active.extend(children)
+                    if not next_active:
+                        break
+                    active = next_active
             # ASCII / 混合词：IGNORECASE 别名跳转 + ASCII 词边界。
             # 一个文本字符可能同时对应多个 term 字符（如 ſ/s/S），并行维护
             # 当前活跃节点集合，不能只取第一个命中的分支。
+            if not has_word or text[i].isspace():
+                continue
             active = [word_root]
             left_ok = i == 0 or not _is_word_char(text[i - 1])
             for j in range(i, n):
@@ -2067,7 +2246,9 @@ class _SegmentMatcher:
                     children, ends = self._step(node, text[j], word=True,
                                                 transitions=transitions)
                     if ends and left_ok and (j + 1 >= n or not _is_word_char(text[j + 1])):
-                        hits.update(ends)
+                        end = j + 1
+                        for hit_term in ends:
+                            word_hits.append((i, end, hit_term))
                     next_active.extend(children)
                 if not next_active:
                     break
@@ -2081,6 +2262,25 @@ class _SegmentMatcher:
                 if end > max_end:
                     hits.add(hit_term)
                     max_end = end
+        if word_hits:
+            # 英文词形：仅当短词形被更长词形完全包住、且两者受控词形相关时
+            # 才跳过短词形（如 Smith's 内的 Smith），不影响 C/C# 等既有行为。
+            word_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+            kept_word: List[Tuple[int, int, str]] = []
+            morph_forms = self._morph_forms
+            for start, end, hit_term in word_hits:
+                contained = False
+                for kept_start, kept_end, kept_term in kept_word:
+                    if kept_start <= start and kept_end >= end \
+                            and (kept_start < start or kept_end > end) \
+                            and len(kept_term) > len(hit_term):
+                        if (kept_term.casefold() in morph_forms.get(hit_term, ())
+                                or hit_term.casefold() in morph_forms.get(kept_term, ())):
+                            contained = True
+                            break
+                if not contained:
+                    kept_word.append((start, end, hit_term))
+            hits.update(hit_term for _start, _end, hit_term in kept_word)
         return frozenset(hits)
 
 
@@ -2220,17 +2420,25 @@ def select_glossary_for_segments(
     matcher = segment_matcher(normalized)
     matched_terms = [matcher.matching_terms(s) for s in segments]
     term_owners: Dict[str, List[int]] = {}
+    explicit_owners: Dict[str, set] = {}
     for index, e in enumerate(normalized):
         if e["status"] == "rejected":
             continue
         for term in matching_source_forms(e):
             term_owners.setdefault(term, []).append(index)
+        for term in source_forms(e):
+            explicit_owners.setdefault(term.casefold(), set()).add(index)
     hit_indexes: set = set()
     concept = _concept_input(concept_decisions, state)
     entry_segments: Dict[int, List[int]] = {}
     for local_index, hits in enumerate(matched_terms):
         for term in hits:
-            for owner in term_owners.get(term, ()):
+            # 最长/精确优先：若命中的词形正是某些条目的显式源词/别名，则只归属
+            # 这些条目；仅当没有任何条目显式拥有它时，才按受控词形变体归属。
+            explicit = explicit_owners.get(term.casefold())
+            owners = sorted(explicit) if explicit is not None \
+                else term_owners.get(term, ())
+            for owner in owners:
                 hit_indexes.add(owner)
                 if concept is not None:
                     bucket = entry_segments.setdefault(owner, [])
@@ -2628,19 +2836,28 @@ def _find_leaked_source_form(
     """检测锁定翻译术语的原文词形是否直接残留在译文中。
 
     若首选译名本身包含该源词形（例如 ``BERT -> BERT模型``），不视为原文残留。
-    优先返回匹配到的最长表层词形（如 ``iGhetti's`` 优先于 ``iGhetti``）。
+    优先返回匹配到的最长表层词形（如 ``iGhetti's`` 优先于 ``iGhetti``）；
+    非作品名条目复用与源词命中相同的受控词形与最长/精确优先。
     """
     if not tgt or not preferred:
         return None
     if entry_source_hit(entry, preferred, matcher):
         return None
     title_case = is_work_title_entry(entry) and not is_core_concept_entry(entry)
-    forms = sorted(matching_source_forms(entry), key=len, reverse=True)
-    for form in forms:
-        found = _search_form(form, tgt, matcher, title_case=title_case)
-        if found:
-            return found
-    return None
+    if title_case:
+        forms = sorted(matching_source_forms(entry), key=len, reverse=True)
+        for form in forms:
+            found = _search_form(form, tgt, matcher, title_case=True)
+            if found:
+                return found
+        return None
+    spans: List[Tuple[int, int]] = []
+    for form in source_forms(entry):
+        spans.extend(_form_spans(form, tgt, matcher))
+    if not spans:
+        return None
+    start, end = max(spans, key=lambda span: span[1] - span[0])
+    return tgt[start:end]
 
 
 def check_glossary_compliance(

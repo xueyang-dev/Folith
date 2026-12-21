@@ -60,10 +60,25 @@ def legacy_term_matches(term: str, text: str,
                 outer.extend(terminology._raw_cjk_spans(other, text))
         return any(not terminology._cjk_span_covered(span, outer)
                    for span in spans)
+    forms = sorted(dict.fromkeys(terminology.morphological_source_forms(term)),
+                   key=lambda form: (-len(form), form))
+    if len(forms) <= 1:
+        body = terminology.re.escape(term)
+    else:
+        body = "(?:" + "|".join(terminology.re.escape(form)
+                                for form in forms) + ")"
     pattern = terminology.re.compile(
-        r"(?<![A-Za-z0-9_])" + terminology.re.escape(term) + r"(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])",
         terminology.re.IGNORECASE)
-    return bool(pattern.search(text))
+    exact = {str(value).strip().casefold() for value in known_terms or ()
+             if str(value or "").strip()}
+    term_key = term.casefold()
+    for match in pattern.finditer(text):
+        matched_key = match.group(0).casefold()
+        if exact and matched_key != term_key and matched_key in exact:
+            continue
+        return True
+    return False
 
 
 # ---------------- 夹具语料 ----------------

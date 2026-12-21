@@ -1,0 +1,162 @@
+"""OC-282 / #676: controlled English inflection runtime matching.
+
+Covers plural/possessive/-ed/-ing variants in term_matches, CompiledGlossary,
+select_glossary_for_segments, source hit, leak detection, occurrence-count
+alignment and exact/longest priority when both base and inflected terms exist.
+"""
+from __future__ import annotations
+
+import time
+
+from folith import models, terminology
+
+
+def _entry(source, target="译名", **extra):
+    base = {"source": source, "target": target, "preferred": target,
+            "status": "locked", "behavior": "translate", "scope": "global"}
+    base.update(extra)
+    return models.normalize_glossary_entry(base)
+
+
+# ---------------- direct term_matches / term_spans ----------------
+
+def test_plural_possessive_and_ing_forms_match():
+    assert terminology.term_matches("algorithm", "Many algorithms exist.")
+    assert terminology.term_matches("algorithm", "algorithms")
+    assert terminology.term_matches("Smith", "Smith's book")
+    assert terminology.term_matches("Smith", "Smith’s book")
+    assert terminology.term_matches("tokenize", "a tokenizing step")
+    assert terminology.term_matches("tokenize", "a tokenized step")
+    # 双向受控规则：已屈折的术语也能匹配基形
+    assert terminology.term_matches("algorithms", "one algorithm")
+    assert terminology.term_matches("tokenizing", "tokenize this")
+    assert terminology.term_spans("Smith", "Smith's book") == [(0, 7)]
+    assert terminology.term_spans("tokenize", "tokenizing") == [(0, 10)]
+
+
+def test_unrelated_similar_words_do_not_match():
+    assert terminology.term_matches("category", "cat") is False
+    assert terminology.term_matches("cat", "category") is False
+    assert terminology.term_matches("category", "categories") is True
+    assert terminology.term_matches("cat", "cats") is True
+
+
+# ---------------- CompiledGlossary / exact priority ----------------
+
+def test_compiled_glossary_matches_controlled_forms():
+    compiled = terminology.compiled_glossary([_entry("algorithm")])
+    assert compiled.matches("algorithm", "algorithms") is True
+    assert compiled.matches("algorithm", "algorithmed") is True
+    assert compiled.matches("Smith", "Smith's") is True
+    assert compiled.matches("tokenize", "tokenizing") is True
+    assert compiled.matches("algorithm", "category") is False
+
+
+def test_exact_term_wins_when_both_algorithm_and_algorithms_are_present():
+    both = terminology.compiled_glossary([
+        _entry("algorithm", "算法"), _entry("algorithms", "算法集")])
+    assert both.matches("algorithm", "algorithms") is False
+    assert both.matches("algorithms", "algorithms") is True
+    assert both.matches("algorithms", "algorithm") is False
+    assert both.matches("algorithm", "algorithm") is True
+    # 术语表只有其中一个时，受控词形仍可命中
+    only_base = terminology.compiled_glossary([_entry("algorithm", "算法")])
+    assert only_base.matches("algorithm", "algorithms") is True
+    only_plural = terminology.compiled_glossary([_entry("algorithms", "算法集")])
+    assert only_plural.matches("algorithms", "algorithm") is True
+
+
+def test_compiled_glossary_exact_priority_for_possessive():
+    both = terminology.compiled_glossary([
+        _entry("Smith", "史密斯"), _entry("Smith's", "史密斯的")])
+    assert both.matches("Smith", "Smith's") is False
+    assert both.matches("Smith's", "Smith's") is True
+    only_base = terminology.compiled_glossary([_entry("Smith", "史密斯")])
+    assert only_base.matches("Smith", "Smith's") is True
+
+
+# ---------------- selection / compliance / leak / counts ----------------
+
+def test_selection_matches_inflected_forms_and_respects_exact_terms():
+    entries = [_entry("algorithm", "算法"), _entry("Smith", "史密斯"),
+               _entry("tokenize", "分词")]
+    for text, expected in [
+        ("We compare algorithms.", "algorithm"),
+        ("Smith's paper is here.", "Smith"),
+        ("A tokenizing step follows.", "tokenize"),
+    ]:
+        selected, _ = terminology.select_glossary_for_segments([text], entries)
+        assert [entry["source"] for entry in selected] == [expected], (text, selected)
+
+    assert terminology.select_glossary_for_segments(["cat"], [_entry("category")])[0] == []
+
+    both = [_entry("algorithm", "算法"), _entry("algorithms", "算法集")]
+    selected, _ = terminology.select_glossary_for_segments(["algorithms"], both)
+    assert [entry["source"] for entry in selected] == ["algorithms"]
+    selected, _ = terminology.select_glossary_for_segments(["algorithm"], both)
+    assert [entry["source"] for entry in selected] == ["algorithm"]
+    selected, _ = terminology.select_glossary_for_segments(
+        ["algorithm and algorithms"], both)
+    assert sorted(entry["source"] for entry in selected) == ["algorithm", "algorithms"]
+
+
+def test_compliance_source_preferred_leak_and_occurrence_alignment():
+    entry = _entry("algorithm", "算法")
+    assert terminology.check_glossary_compliance(
+        "Two algorithms are compared.", "比较两个算法。", [entry], segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "A tokenizing step.", "分词步骤。", [_entry("tokenize", "分词")],
+        segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "Smith's paper.", "史密斯的论文。", [_entry("Smith", "史密斯")],
+        segment_id=0) == []
+
+    # 首选译名（英文目标语）同样接受受控词形
+    en_entry = _entry("算法", "algorithm")
+    assert terminology.check_glossary_compliance(
+        "算法", "Two algorithms.", [en_entry], segment_id=0) == []
+
+    # 源词残留检测使用同一词形规则
+    leak = terminology.check_glossary_compliance(
+        "algorithm here", "algorithms here", [entry], segment_id=0)
+    assert leak and leak[0]["kind"] == "glossary_source_leak"
+    assert leak[0]["target_span"] == "algorithms"
+
+    # 同段出现次数对齐：algorithm + algorithms 计 2 次
+    findings = terminology.check_glossary_compliance(
+        "algorithm and algorithms", "一个算法。", [entry], segment_id=0)
+    assert any(item.get("kind") == "glossary_occurrence_mismatch"
+               for item in findings), findings
+
+    # 两个词条并存时各管各的：algorithms 只属于 algorithms 词条
+    both = [_entry("algorithm", "算法"), _entry("algorithms", "算法集")]
+    assert terminology.check_glossary_compliance(
+        "algorithms", "算法集", both, segment_id=0) == []
+    assert terminology.check_glossary_compliance(
+        "algorithm", "算法", both, segment_id=0) == []
+
+
+# ---------------- performance benchmark ----------------
+
+def test_glossary_selection_performance_10k_segments_300_terms():
+    terms = [f"algorithm{i}" for i in range(300)]
+    terms += ["algorithm", "Smith", "tokenize", "category", "cat"]
+    entries = models.normalize_glossary([
+        {"source": source, "target": f"译{i}", "status": "locked",
+         "behavior": "translate"}
+        for i, source in enumerate(terms)
+    ])
+    segments = [
+        f"Segment {i} mentions algorithms and Smith's tokenizing."
+        for i in range(10000)
+    ]
+    terminology.reset_segment_matcher_cache()
+    terminology.reset_compiled_glossary_cache()
+    terminology.reset_term_pattern_cache()
+    start = time.perf_counter()
+    selected, _ = terminology.select_glossary_for_segments(
+        segments, entries, segment_ids=list(range(len(segments))))
+    elapsed = time.perf_counter() - start
+    assert selected, "inflected terms should still be selected"
+    print(f"  · 10k segments × {len(terms)} terms: {elapsed:.3f}s")
+    assert elapsed < 2.0, f"10k segments × 300 terms took {elapsed:.3f}s"
