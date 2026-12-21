@@ -87,6 +87,14 @@ OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS = "consistency_repair_suggestions"
 OPERATION_PREVIEW_CONSISTENCY_REPAIR = "preview_consistency_repair"
 OPERATION_APPLY_CONSISTENCY_REPAIR = "apply_consistency_repair"
 OPERATION_APPLY_BOOK_BIBLE_RIPPLE = "apply_book_bible_ripple"
+OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL = "submit_book_bible_approval"
+OPERATION_APPROVE_BOOK_BIBLE_APPROVAL = "approve_book_bible_approval"
+OPERATION_REJECT_BOOK_BIBLE_APPROVAL = "reject_book_bible_approval"
+#: Short aliases used by callers that name the three actions without the
+#: Book Bible prefix.
+OPERATION_SUBMIT_APPROVAL = OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL
+OPERATION_APPROVE_APPROVAL = OPERATION_APPROVE_BOOK_BIBLE_APPROVAL
+OPERATION_REJECT_APPROVAL = OPERATION_REJECT_BOOK_BIBLE_APPROVAL
 OPERATION_CONSISTENCY_REPORT = "consistency_report"
 OPERATION_START_TASK = "start_task"
 OPERATION_PAUSE_TASK = "pause_task"
@@ -153,6 +161,18 @@ _OPERATION_SPECS: tuple[OperationSpec, ...] = (
         "Apply only the human-selected rows of a reviewed Book Bible ripple preview",
         journaled=True),
     OperationSpec(
+        OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL, Permission.WRITE,
+        "Submit Book Bible proposals as a pending chief-editor approval work order",
+        journaled=True),
+    OperationSpec(
+        OPERATION_APPROVE_BOOK_BIBLE_APPROVAL, Permission.DANGEROUS,
+        "Approve one pending Book Bible work order, freeze strict terms and claim one start",
+        journaled=True),
+    OperationSpec(
+        OPERATION_REJECT_BOOK_BIBLE_APPROVAL, Permission.DANGEROUS,
+        "Reject one pending Book Bible work order without touching terms or translation",
+        journaled=True),
+    OperationSpec(
         OPERATION_START_TASK, Permission.DANGEROUS,
         "Start or resume a task (launches the worker and may spend model calls)"),
     OperationSpec(
@@ -217,6 +237,20 @@ def authorize_operation(name: str, *, source: str = SOURCE_CLI,
     if context is not None:
         confirmed = context.confirmed
     spec = operation_spec(name)
+    if spec.name in _BOOK_BIBLE_APPROVAL_OPERATIONS:
+        from folith import book_bible_guard as _guard  # noqa: PLC0415
+
+        actor_text = str(actor or "").strip()
+        model_actor = bool(actor_text) and _guard.is_model_actor(actor_text)
+        if actor_text.casefold().startswith("agent:") \
+                and _guard.is_model_actor(actor_text[6:]):
+            model_actor = True
+        if model_actor:
+            raise OperationError(
+                "模型 actor 不得提交审批、批准或拒绝 Book Bible 开工单。")
+        if (spec.name in _HUMAN_ACTOR_APPROVAL_OPERATIONS
+                and not str(actor or "").strip()):
+            raise OperationError("批准或拒绝 Book Bible 开工单需要人工 actor。")
     if spec.requires_confirmation and not confirmed:
         raise ConfirmationRequiredError(
             f"操作 {spec.name}（{spec.permission.label}）需要人工确认后才能执行。")
@@ -565,6 +599,124 @@ def apply_book_bible_ripple(
 # dangerous operations (needs explicit human confirmation)
 # ---------------------------------------------------------------------------
 
+_BOOK_BIBLE_APPROVAL_OPERATIONS = frozenset({
+    OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL,
+    OPERATION_APPROVE_BOOK_BIBLE_APPROVAL,
+    OPERATION_REJECT_BOOK_BIBLE_APPROVAL,
+})
+_HUMAN_ACTOR_APPROVAL_OPERATIONS = frozenset({
+    OPERATION_APPROVE_BOOK_BIBLE_APPROVAL,
+    OPERATION_REJECT_BOOK_BIBLE_APPROVAL,
+})
+
+
+# ---------------------------------------------------------------------------
+# Book Bible approval write operations (#944 §4)
+# ---------------------------------------------------------------------------
+
+def submit_book_bible_approval(
+    job_id: str,
+    proposals: Any = None,
+    *,
+    payload: Optional[Mapping[str, Any]] = None,
+    strict_terms: Optional[Mapping[str, Any]] = None,
+    order_id: str = "",
+    version: Optional[int] = None,
+    expected_version: Optional[int] = None,
+    proposal_hash: str = "",
+    source_signature: str = "",
+    actor: str = "user",
+    confirmed: bool = False,
+    source: str = SOURCE_GUI,
+    note: str = "",
+    actor_type: str = "",
+) -> Dict[str, Any]:
+    """Submit proposals as a pending Book Bible approval work order."""
+    if actor_type:
+        from folith import book_bible_guard as _guard  # noqa: PLC0415
+        if _guard.is_model_actor(actor, actor_type) or (
+                str(actor or "").strip().casefold().startswith("agent:")
+                and _guard.is_model_actor(str(actor).strip()[6:], actor_type)):
+            raise OperationError(
+                "模型 actor 不得提交审批、批准或拒绝 Book Bible 开工单。")
+    authorize_operation(OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL, source=source,
+                        actor=actor, confirmed=confirmed)
+    from folith.application import book_bible_approval_ops as _impl  # noqa: PLC0415
+
+    return _impl.submit_book_bible_approval(
+        job_id, proposals, payload=payload, strict_terms=strict_terms,
+        order_id=order_id, version=version, expected_version=expected_version,
+        proposal_hash_value=proposal_hash, source_signature_value=source_signature,
+        actor=actor, source=source, note=note, actor_type=actor_type)
+
+
+def approve_book_bible_approval(
+    job_id: str,
+    *,
+    order_id: str = "",
+    expected_version: Optional[int] = None,
+    proposal_hash: str = "",
+    source_signature: str = "",
+    actor: str = "user",
+    note: str = "",
+    confirmed: bool = False,
+    source: str = SOURCE_GUI,
+    actor_type: str = "",
+) -> Dict[str, Any]:
+    """Approve a pending Book Bible work order (human confirmation required)."""
+    if actor_type:
+        from folith import book_bible_guard as _guard  # noqa: PLC0415
+        if _guard.is_model_actor(actor, actor_type) or (
+                str(actor or "").strip().casefold().startswith("agent:")
+                and _guard.is_model_actor(str(actor).strip()[6:], actor_type)):
+            raise OperationError(
+                "模型 actor 不得提交审批、批准或拒绝 Book Bible 开工单。")
+    authorize_operation(OPERATION_APPROVE_BOOK_BIBLE_APPROVAL, source=source,
+                        actor=actor, confirmed=confirmed)
+    from folith.application import book_bible_approval_ops as _impl  # noqa: PLC0415
+
+    return _impl.approve_book_bible_approval(
+        job_id, order_id=order_id, expected_version=expected_version,
+        proposal_hash=proposal_hash, source_signature=source_signature,
+        actor=actor, note=note, source=source, actor_type=actor_type)
+
+
+def reject_book_bible_approval(
+    job_id: str,
+    *,
+    order_id: str = "",
+    expected_version: Optional[int] = None,
+    proposal_hash: str = "",
+    source_signature: str = "",
+    actor: str = "user",
+    note: str = "",
+    confirmed: bool = False,
+    source: str = SOURCE_GUI,
+    actor_type: str = "",
+) -> Dict[str, Any]:
+    """Reject a pending Book Bible work order (human confirmation required)."""
+    if actor_type:
+        from folith import book_bible_guard as _guard  # noqa: PLC0415
+        if _guard.is_model_actor(actor, actor_type) or (
+                str(actor or "").strip().casefold().startswith("agent:")
+                and _guard.is_model_actor(str(actor).strip()[6:], actor_type)):
+            raise OperationError(
+                "模型 actor 不得提交审批、批准或拒绝 Book Bible 开工单。")
+    authorize_operation(OPERATION_REJECT_BOOK_BIBLE_APPROVAL, source=source,
+                        actor=actor, confirmed=confirmed)
+    from folith.application import book_bible_approval_ops as _impl  # noqa: PLC0415
+
+    return _impl.reject_book_bible_approval(
+        job_id, order_id=order_id, expected_version=expected_version,
+        proposal_hash=proposal_hash, source_signature=source_signature,
+        actor=actor, note=note, source=source, actor_type=actor_type)
+
+
+# Short aliases for the three action names.
+submit_approval = submit_book_bible_approval
+approve_approval = approve_book_bible_approval
+reject_approval = reject_book_bible_approval
+
 def start_task(job_id: str, values: Any, *, filename: Optional[str] = None,
                file_bytes: Optional[bytes] = None,
                project_id: Optional[str] = None,
@@ -678,6 +830,8 @@ __all__ = [
     "ConfirmationRequiredError",
     "OPERATIONS",
     "OPERATION_APPLY_BOOK_BIBLE_RIPPLE",
+    "OPERATION_APPROVE_APPROVAL",
+    "OPERATION_APPROVE_BOOK_BIBLE_APPROVAL",
     "OPERATION_APPLY_CONSISTENCY_REPAIR",
     "OPERATION_CONSISTENCY_REPORT",
     "OPERATION_CONSISTENCY_REPAIR_SUGGESTIONS",
@@ -689,11 +843,15 @@ __all__ = [
     "OPERATION_LOOKUP_TM",
     "OPERATION_LOOKUP_TERMS",
     "OPERATION_PAUSE_TASK",
+    "OPERATION_REJECT_APPROVAL",
+    "OPERATION_REJECT_BOOK_BIBLE_APPROVAL",
     "OPERATION_PREVIEW_CONSISTENCY_REPAIR",
     "OPERATION_READ_SEGMENTS",
     "OPERATION_READ_STATUS",
     "OPERATION_START_TASK",
     "OPERATION_SUBMIT_CANDIDATES",
+    "OPERATION_SUBMIT_APPROVAL",
+    "OPERATION_SUBMIT_BOOK_BIBLE_APPROVAL",
     "OperationContext",
     "OperationError",
     "OperationSpec",
@@ -710,6 +868,8 @@ __all__ = [
     "UnknownOperationError",
     "append_operation",
     "apply_book_bible_ripple",
+    "approve_approval",
+    "approve_book_bible_approval",
     "apply_consistency_repair",
     "authorize_operation",
     "consistency_report",
@@ -738,10 +898,14 @@ __all__ = [
     "read_operation_log",
     "read_task_runtime",
     "record_candidate_operation",
+    "reject_approval",
+    "reject_book_bible_approval",
     "save_delivery_archive",
     "save_delivery_assets",
     "save_delivery_asset_copy",
     "start_task",
     "submit_candidates",
+    "submit_approval",
+    "submit_book_bible_approval",
     "submit_changeset",
 ]

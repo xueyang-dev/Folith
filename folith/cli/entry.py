@@ -234,6 +234,33 @@ def build_parser() -> argparse.ArgumentParser:
                                help="只回修预览中所选段（0 起始的逗号分隔段落下标；省略=全部可修改段）")
             child.add_argument("--dry-run", action="store_true",
                                help="只预览，不写入任务状态")
+        elif name == "approval":
+            child.add_argument("action", metavar="ACTION",
+                               choices=("submit", "approve", "reject"),
+                               help="submit / approve / reject")
+            child.add_argument("job", metavar="JOB", help="任务 ID")
+            child.add_argument("--proposals", default=None,
+                               help="submit：提议 JSON/JSONL 文件")
+            child.add_argument("--strict-terms", dest="strict_terms",
+                               default=None,
+                               help="submit：严格术语确认 JSON 文件")
+            child.add_argument("--order-id", dest="order_id", default=None,
+                               help="工单 ID（校验/指定）")
+            child.add_argument("--version", type=int, default=None,
+                               help="submit 目标版本；approve/reject 期望版本")
+            child.add_argument("--expected-version", dest="expected_version",
+                               type=int, default=None,
+                               help="submit 旧工单乐观版本")
+            child.add_argument("--proposal-hash", dest="proposal_hash",
+                               default=None, help="校验提议内容哈希")
+            child.add_argument("--source-signature", dest="source_signature",
+                               default=None, help="校验源文/切分签名")
+            child.add_argument("--actor", default="user",
+                               help="人工 actor（模型 actor 会被拒绝）")
+            child.add_argument("--note", default="",
+                               help="决定备注（不写入 human_actions）")
+            child.add_argument("--confirm", action="store_true",
+                               help="approve/reject 的显式人工确认")
         elif name == "candidates":
             child.add_argument("job", metavar="JOB", help="任务 ID")
         elif name in PROJECT_QUERY_COMMAND_NAMES:
@@ -1413,6 +1440,15 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
         _write_text(_render_validate(result))
     elif command == "propose":
         _write_text(_render_propose(result))
+    elif command == "approval":
+        _write_text(
+            f"审批操作：{result.get('operation')} 任务：{result.get('job_id')}\n"
+            f"结果：changed={result.get('changed')} "
+            f"start_allowed={result.get('start_allowed')} "
+            f"reason={result.get('reason')}"
+            + (f" 工单：{result.get('order_id')} v{result.get('version')}"
+               if result.get("order_id") else "")
+        )
     elif command == "candidates":
         _write_text(_render_candidates(result))
     elif command in PROJECT_QUERY_COMMAND_NAMES:
@@ -1556,6 +1592,7 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     from folith.application.cli_ops import doctor_report, wait_job  # noqa: PLC0415
     from folith.application import (  # noqa: PLC0415
         cli_background,
+        cli_approval,
         cli_projects,
         cli_propose,
         cli_query,
@@ -1890,6 +1927,13 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "command": "candidates",
                     "data_dir": data_dir_text,
                     **cli_propose.candidates_view(ns.job, data_dir),
+                }
+            elif command == "approval":
+                result = {
+                    "schema_version": SCHEMA_VERSION,
+                    "command": "approval",
+                    "data_dir": data_dir_text,
+                    **cli_approval.approval_command(ns, data_dir),
                 }
             elif command in ("pause", "cancel"):
                 handler = (cli_background.pause_job_command
