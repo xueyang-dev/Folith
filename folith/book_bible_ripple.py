@@ -15,10 +15,13 @@ rewriting syntax is left for a human (``needs_review`` / ``changed``).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import hashlib
+import json
 import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from . import book_bible_guard as _guard
 from . import book_bible_rules as _rules
 from . import consistency
 
@@ -34,6 +37,19 @@ __all__ = [
     "RippleEdit",
     "RippleItem",
     "RipplePreview",
+    "baseline_signature",
+    "evidence_fingerprint",
+    "fingerprint_evidence",
+    "fingerprint_preview",
+    "fingerprint_rules",
+    "occurrences_fingerprint",
+    "preview_fingerprint",
+    "project_preview_rows",
+    "preview_rows",
+    "recompute_preview",
+    "recompute_preview_rows",
+    "recompute_ripple",
+    "rules_fingerprint",
     "preview_ripple",
 ]
 
@@ -48,7 +64,8 @@ CATEGORIES = (
     CATEGORY_CHANGED, CATEGORY_NEEDS_REVIEW, CATEGORY_ALREADY_OK,
 )
 
-_PROTECTION_LABELS = {
+_PROTECTION_LABELS = dict(_guard.PROTECTION_LABELS)
+_PROTECTION_LABELS.update({
     "human_edited": "人工编辑",
     "human_accepted": "人工确认",
     "human_confirmed": "人工确认",
@@ -57,11 +74,11 @@ _PROTECTION_LABELS = {
     "excluded": "排除",
     "reviewed": "已审校",
     "protected": "受保护",
-}
+})
 
 _PROTECTION_ORDER = (
     "excluded", "readonly", "locked", "human_accepted", "human_confirmed",
-    "human_edited", "reviewed", "protected",
+    "human_edited", "pending_candidate", "cat_draft", "reviewed", "protected",
 )
 
 @dataclass(frozen=True)
@@ -83,9 +100,16 @@ class RippleItem:
     new_rule_id: Optional[str] = None
     old_scope_level: Optional[str] = None
     new_scope_level: Optional[str] = None
+    old_rule_version: Any = None
+    new_rule_version: Any = None
+    old_exception: Optional[dict[str, Any]] = None
+    new_exception: Optional[dict[str, Any]] = None
     speaker: Optional[str] = None
     addressee: Optional[str] = None
     usage: Optional[str] = None
+    segment_index: Optional[int] = None
+    baseline: Optional[dict[str, Any]] = None
+    finding_ids: tuple[str, ...] = ()
     protection: tuple[str, ...] = ()
     target_span: Optional[tuple[int, int]] = None
     old_target_text: str = ""
@@ -141,9 +165,16 @@ class RippleItem:
             "new_rule_id": self.new_rule_id,
             "old_scope_level": self.old_scope_level,
             "new_scope_level": self.new_scope_level,
+            "old_rule_version": self.old_rule_version,
+            "new_rule_version": self.new_rule_version,
+            "old_exception": self.old_exception,
+            "new_exception": self.new_exception,
             "speaker": self.speaker,
             "addressee": self.addressee,
             "usage": self.usage,
+            "segment_index": self.segment_index,
+            "baseline": self.baseline,
+            "finding_ids": list(self.finding_ids),
             "protection": list(self.protection),
             "target_span": list(self.target_span) if self.target_span else None,
             "old_target_text": self.old_target_text,
@@ -242,6 +273,14 @@ class RipplePreview:
     needs_review: list[RippleItem] = field(default_factory=list)
     already_ok: list[RippleItem] = field(default_factory=list)
     diffs: list[RippleDiff] = field(default_factory=list)
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    preview_id: str = ""
+    rules_fingerprint: str = ""
+    evidence_fingerprint: str = ""
+    approval_fingerprint: str = ""
+    old_rules_fingerprint: str = ""
+    new_rules_fingerprint: str = ""
+    baselines: dict[str, Any] = field(default_factory=dict)
 
     @property
     def edits(self) -> list[RippleEdit]:
@@ -250,6 +289,31 @@ class RipplePreview:
     @property
     def segments(self) -> dict[str, RippleDiff]:
         return {diff.segment_uid: diff for diff in self.diffs}
+
+    @property
+    def baseline(self) -> dict[str, Any]:
+        return self.baselines
+
+    @property
+    def rule_fingerprint(self) -> str:
+        return self.rules_fingerprint
+
+    @property
+    def occurrence_fingerprint(self) -> str:
+        return self.evidence_fingerprint
+
+    @property
+    def fingerprint(self) -> str:
+        return self.rules_fingerprint
+
+    @property
+    def finding_ids(self) -> list[str]:
+        output: list[str] = []
+        for item in self.applicable:
+            for finding_id in item.finding_ids:
+                if finding_id and finding_id not in output:
+                    output.append(finding_id)
+        return output
 
     def __getitem__(self, key: str) -> Any:
         if key in CATEGORIES:
@@ -260,6 +324,26 @@ class RipplePreview:
             return self.edits
         if key == "segments":
             return self.segments
+        if key == "rows":
+            return self.rows
+        if key == "preview_id":
+            return self.preview_id
+        if key in {"rules_fingerprint", "rule_fingerprint",
+                   "rules_fp", "fingerprint"}:
+            return self.rules_fingerprint
+        if key in {"evidence_fingerprint", "occurrence_fingerprint",
+                   "occurrences_fingerprint"}:
+            return self.evidence_fingerprint
+        if key in {"approval_fingerprint", "approval_fp"}:
+            return self.approval_fingerprint
+        if key == "old_rules_fingerprint":
+            return self.old_rules_fingerprint
+        if key == "new_rules_fingerprint":
+            return self.new_rules_fingerprint
+        if key in {"baselines", "baseline"}:
+            return self.baselines
+        if key == "finding_ids":
+            return self.finding_ids
         raise KeyError(key)
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -269,7 +353,12 @@ class RipplePreview:
             return default
 
     def keys(self) -> tuple[str, ...]:
-        return (*CATEGORIES, "diffs", "edits", "segments")
+        return (
+            *CATEGORIES, "diffs", "edits", "segments", "rows", "preview_id",
+            "rules_fingerprint", "evidence_fingerprint",
+            "approval_fingerprint", "old_rules_fingerprint",
+            "new_rules_fingerprint", "baselines", "finding_ids",
+        )
 
     def items(self):
         return [(key, self[key]) for key in self.keys()]
@@ -285,6 +374,17 @@ class RipplePreview:
             **{name: [item.to_dict() for item in getattr(self, name)]
                for name in CATEGORIES},
             "diffs": [diff.to_dict() for diff in self.diffs],
+            "rows": [dict(row) for row in self.rows],
+            "preview_id": self.preview_id,
+            "rules_fingerprint": self.rules_fingerprint,
+            "rule_fingerprint": self.rules_fingerprint,
+            "evidence_fingerprint": self.evidence_fingerprint,
+            "approval_fingerprint": self.approval_fingerprint,
+            "old_rules_fingerprint": self.old_rules_fingerprint,
+            "new_rules_fingerprint": self.new_rules_fingerprint,
+            "baselines": dict(self.baselines),
+            "baseline": dict(self.baselines),
+            "finding_ids": self.finding_ids,
         }
 
 
@@ -458,7 +558,17 @@ def _lookup(mapping: Optional[Mapping[str, Any]], obj: Any,
     return None
 
 
-def _protection_marks(*mappings: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
+def _protection_marks(*mappings: Optional[Mapping[str, Any]], drafts: Any = None,
+                      pending_candidates: Any = None, state: Any = None,
+                      uid: Any = None, index: Any = None,
+                      extra: Any = None) -> tuple[str, ...]:
+    return _guard.protection_marks(
+        *mappings, drafts=drafts, pending_candidates=pending_candidates,
+        state=state, uid=uid, index=index, extra=extra)
+
+
+def _main_protection_marks(*mappings: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The pre-merge main protection scan, kept so the guard result can union it."""
     found: set[str] = set()
 
     def add(value: Any) -> None:
@@ -752,6 +862,7 @@ def _decision_fields(resolution: Any) -> dict[str, Any]:
         "rendering": resolution.rendering if resolution.status == "resolved" else None,
         "status": resolution.status,
         "rule_id": resolution.rule_id,
+        "version": resolution.version,
         "scope_level": resolution.scope_level,
         "reason": resolution.reason,
         "message": resolution.message,
@@ -812,9 +923,16 @@ class _Draft:
             new_rule_id=item.new_rule_id,
             old_scope_level=item.old_scope_level,
             new_scope_level=item.new_scope_level,
+            old_rule_version=item.old_rule_version,
+            new_rule_version=item.new_rule_version,
+            old_exception=item.old_exception,
+            new_exception=item.new_exception,
             speaker=item.speaker,
             addressee=item.addressee,
             usage=item.usage,
+            segment_index=item.segment_index,
+            baseline=dict(item.baseline) if isinstance(item.baseline, Mapping) else item.baseline,
+            finding_ids=tuple(item.finding_ids),
             protection=self.protection or item.protection,
             target_span=self.target_span,
             old_target_text=self.old_target_text,
@@ -839,12 +957,684 @@ def _explicit_exception(*mappings: Optional[Mapping[str, Any]]) -> str:
     return ""
 
 
+def _canonical(value: Any) -> Any:
+    """Return a JSON-serialisable, deterministic projection of *value*."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _canonical(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(
+            item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    if hasattr(value, "to_dict") and callable(value.to_dict):
+        try:
+            return _canonical(value.to_dict())
+        except Exception:  # noqa: BLE001 - diagnostics must not break preview
+            pass
+    if hasattr(value, "__dataclass_fields__"):
+        return {
+            name: _canonical(getattr(value, name, None))
+            for name in sorted(value.__dataclass_fields__)
+        }
+    return str(value)
+
+
+def _digest_payload(payload: Any) -> str:
+    raw = json.dumps(_canonical(payload), ensure_ascii=False,
+                     sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def baseline_signature(pair: Any) -> dict[str, Any]:
+    """The pair baseline fields carried by every preview row."""
+    if isinstance(pair, Mapping):
+        try:
+            from . import translation_candidates as _cand
+
+            return _cand.pair_signature(pair)
+        except Exception:  # noqa: BLE001 - pure fallback for minimal callers
+            fields = (
+                "source", "target", "reviewed", "review_status",
+                "target_provenance", "from_tm", "excluded",
+                "human_accepted", "accepted_target",
+            )
+            out: dict[str, Any] = {}
+            for field in fields:
+                value = pair.get(field)
+                if field in {"reviewed", "from_tm", "excluded",
+                             "human_accepted"}:
+                    out[field] = bool(value)
+                else:
+                    out[field] = str(value or "")
+            return out
+    return {}
+
+
+def _normalize_scope_value(value: Any) -> Any:
+    if isinstance(value, str):
+        text = value.strip()
+        match = re.fullmatch(r"from_chapter\s*[:=]\s*(\d+)", text, re.I)
+        if match:
+            return _rules.RuleScope(from_chapter=int(match.group(1)))
+        match = re.fullmatch(r"through_chapter\s*[:=]\s*(\d+)", text, re.I)
+        if match:
+            return _rules.RuleScope(through_chapter=int(match.group(1)))
+    return value
+
+
+def _normalize_rule_input(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        normalized = dict(value)
+        if "id" not in normalized and normalized.get("rule_id") is not None:
+            normalized["id"] = normalized.get("rule_id")
+        if "scope" in normalized:
+            normalized["scope"] = _normalize_scope_value(normalized["scope"])
+        if isinstance(normalized.get("exceptions"), (list, tuple)):
+            exceptions = []
+            for item in normalized["exceptions"]:
+                if isinstance(item, Mapping):
+                    entry = dict(item)
+                    if "scope" in entry:
+                        entry["scope"] = _normalize_scope_value(entry["scope"])
+                    exceptions.append(entry)
+                else:
+                    exceptions.append(item)
+            normalized["exceptions"] = exceptions
+        for key in ("rules", "address_rules", "relations", "relation_facts",
+                    "hard_constraints", "constraints"):
+            if isinstance(normalized.get(key), (list, tuple)):
+                normalized[key] = [_normalize_rule_input(item)
+                                   for item in normalized[key]]
+        return normalized
+    if isinstance(value, (list, tuple)):
+        return [_normalize_rule_input(item) for item in value]
+    return value
+
+
+def _coerce_rule_set_compat(value: Any) -> Any:
+    if isinstance(value, (_rules.RuleSet, _rules.AddressRule,
+                          _rules.RelationFact, _rules.HardConstraint)):
+        return _rules._coerce_rule_set(value)
+    try:
+        return _rules._coerce_rule_set(_normalize_rule_input(value))
+    except (TypeError, ValueError):
+        return _rules._coerce_rule_set(value)
+
+
+def rules_fingerprint(rules: Any, *, approval: Any = None) -> str:
+    """Stable fingerprint of a rule set (and optional approval payload)."""
+    rule_set = _coerce_rule_set_compat(rules)
+    payload: dict[str, Any] = {
+        "rules": sorted(
+            [_canonical(rule.to_dict()) for rule in rule_set.rules],
+            key=lambda item: json.dumps(item, ensure_ascii=False,
+                                        sort_keys=True, separators=(",", ":"))),
+        "relations": sorted(
+            [_canonical(item.to_dict()) for item in rule_set.relations],
+            key=lambda item: json.dumps(item, ensure_ascii=False,
+                                        sort_keys=True, separators=(",", ":"))),
+        "hard_constraints": sorted(
+            [_canonical(item.to_dict())
+             for item in rule_set.hard_constraints],
+            key=lambda item: json.dumps(item, ensure_ascii=False,
+                                        sort_keys=True, separators=(",", ":"))),
+    }
+    if approval is not None:
+        payload["approval"] = _canonical(approval)
+    return _digest_payload(payload)
+
+
+def evidence_fingerprint(occurrences: Any, *,
+                         segments: Any = None) -> str:
+    """Stable fingerprint of occurrence/evidence records."""
+    raw = list(occurrences or ()) if not isinstance(
+        occurrences, (Mapping, str, bytes)) else [occurrences]
+    entries = sorted(
+        [_canonical(item) for item in raw],
+        key=lambda item: json.dumps(item, ensure_ascii=False,
+                                    sort_keys=True, separators=(",", ":")))
+    payload: dict[str, Any] = {"occurrences": entries}
+    if segments is not None:
+        payload["segments"] = _canonical(segments)
+    return _digest_payload(payload)
+
+
+def _approval_fingerprint_value(approval: Any) -> str:
+    if approval is None:
+        return ""
+    if isinstance(approval, str):
+        return approval
+    if isinstance(approval, Mapping):
+        selected: dict[str, Any] = {}
+        if "schema_version" in approval:
+            selected["schema_version"] = approval.get("schema_version")
+        work_order = approval.get("work_order")
+        if isinstance(work_order, Mapping):
+            selected["work_order"] = {
+                key: work_order.get(key)
+                for key in ("order_id", "version", "status",
+                            "approved_version")
+                if key in work_order
+            }
+        rules = approval.get("approved_rules")
+        if isinstance(rules, (list, tuple)):
+            selected["approved_rules"] = [
+                row if isinstance(row, Mapping) else row for row in rules
+            ]
+        if selected:
+            return _digest_payload(selected)
+    return _digest_payload(approval)
+
+
+def preview_fingerprint(preview: Any) -> str:
+    """Stable fingerprint of a preview's projected content (without its id)."""
+    if isinstance(preview, RipplePreview):
+        data = preview.to_dict()
+    elif isinstance(preview, Mapping):
+        data = dict(preview)
+    else:
+        data = {"preview": _canonical(preview)}
+    data.pop("preview_id", None)
+    return _digest_payload(data)
+
+
+def _finding_id(item: Any) -> str:
+    if isinstance(item, Mapping):
+        for key in ("finding_id", "issue_id", "id", "triage_key"):
+            value = _clean(item.get(key))
+            if value:
+                return value
+        return ""
+    return _clean(item)
+
+
+def _finding_uid_index(item: Any, segment_list: Sequence[_Segment],
+                       uid_aliases: Mapping[str, str]) -> tuple[str, Any]:
+    if isinstance(item, Mapping):
+        raw_uid = _first(item, "segment_uid", "uid", "segment_id")
+        raw_index = _first(item, "segment_index", "index", "segment")
+        baseline = _first(item, "baseline", "pair_signature",
+                          "current_baseline")
+    else:
+        raw_uid = None
+        raw_index = None
+        baseline = None
+    uid = str(raw_uid or "").strip()
+    if uid and uid in uid_aliases:
+        uid = uid_aliases[uid]
+    if not uid and raw_index is not None and not isinstance(raw_index, bool):
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            index = -1
+        if 0 <= index < len(segment_list):
+            uid = segment_list[index].uid
+    return uid, baseline
+
+
+def _baseline_map(
+    segment_list: Sequence[_Segment],
+    baseline: Any = None,
+    baselines: Any = None,
+    state: Any = None,
+    uid_aliases: Optional[Mapping[str, str]] = None,
+) -> dict[str, dict[str, Any]]:
+    output: dict[str, dict[str, Any]] = {}
+    aliases = dict(uid_aliases or {})
+
+    def store(uid: str, value: Any) -> None:
+        if not uid or not isinstance(value, Mapping):
+            return
+        target = aliases.get(uid, uid)
+        if target:
+            output[target] = baseline_signature(value)
+
+    if isinstance(state, Mapping):
+        pairs = state.get("pairs")
+        if isinstance(pairs, Sequence) and not isinstance(pairs, (str, bytes)):
+            for index, pair in enumerate(pairs or ()):
+                if not isinstance(pair, Mapping):
+                    continue
+                uid = str(_first(pair, "segment_uid", "uid", "segment_id")
+                          or index)
+                store(uid, dict(pair))
+
+    for segment in segment_list:
+        if segment.uid in output or not isinstance(segment.mapping, Mapping):
+            continue
+        mapping = segment.mapping
+        if any(key in mapping for key in (
+                "target", "review_status", "target_provenance", "from_tm",
+                "human_accepted", "accepted_target")):
+            store(segment.uid, dict(mapping))
+
+    for source in (baselines, baseline):
+        if source is None:
+            continue
+        if isinstance(source, Mapping):
+            pairs = source.get("pairs")
+            if isinstance(pairs, Sequence) and not isinstance(
+                    pairs, (str, bytes)):
+                for index, pair in enumerate(pairs or ()):
+                    if isinstance(pair, Mapping):
+                        uid = str(_first(pair, "segment_uid", "uid",
+                                         "segment_id") or index)
+                        store(uid, dict(pair))
+                continue
+            for key, value in source.items():
+                if isinstance(value, Mapping):
+                    if "baseline" in value and isinstance(
+                            value.get("baseline"), Mapping):
+                        store(str(key), dict(value["baseline"]))
+                    else:
+                        store(str(key), dict(value))
+        elif isinstance(source, Sequence) and not isinstance(
+                source, (str, bytes)):
+            for index, value in enumerate(source):
+                if isinstance(value, Mapping):
+                    uid = str(_first(value, "segment_uid", "uid",
+                                     "segment_id") or index)
+                    store(uid, dict(value))
+    return output
+
+
+def _finding_map(
+    raw: Any,
+    segment_list: Sequence[_Segment],
+    baselines: Mapping[str, Any],
+    uid_aliases: Mapping[str, str],
+) -> dict[str, list[str]]:
+    output: dict[str, list[str]] = {seg.uid: [] for seg in segment_list}
+
+    def add(uid: str, finding_id: str, expected_baseline: Any = None) -> None:
+        if not uid or not finding_id:
+            return
+        uid = uid_aliases.get(uid, uid)
+        if uid not in output:
+            return
+        if isinstance(expected_baseline, Mapping) and uid in baselines:
+            try:
+                if _canonical(baseline_signature(expected_baseline)) != _canonical(
+                        baseline_signature(baselines[uid])):
+                    return
+            except Exception:  # noqa: BLE001 - malformed finding baseline
+                return
+        if finding_id not in output[uid]:
+            output[uid].append(finding_id)
+
+    if raw is None:
+        return output
+    if isinstance(raw, Mapping):
+        for key, value in raw.items():
+            uid = str(key)
+            if uid in uid_aliases:
+                uid = uid_aliases[uid]
+            if uid not in output:
+                # Two shapes exist: {uid: [ids]} and {finding_id: {…}}.
+                if isinstance(value, Mapping):
+                    uid2, baseline2 = _finding_uid_index(
+                        value, segment_list, uid_aliases)
+                    add(uid2, _finding_id(value) or str(key), baseline2)
+                continue
+            values = value if isinstance(value, (list, tuple, set)) \
+                and not isinstance(value, (str, bytes)) else [value]
+            for item in values:
+                if isinstance(item, Mapping):
+                    uid2, baseline2 = _finding_uid_index(
+                        item, segment_list, uid_aliases)
+                    add(uid2 or uid, _finding_id(item), baseline2)
+                else:
+                    add(uid, _finding_id(item))
+        return output
+    if isinstance(raw, (str, bytes)):
+        raw = [raw]
+    if isinstance(raw, Iterable):
+        items = list(raw)
+        plain = [item for item in items if not isinstance(item, Mapping)]
+        if len(plain) == len(items):
+            # Plain list of IDs at preview-level: attach to every segment.
+            for segment in segment_list:
+                for item in items:
+                    add(segment.uid, _finding_id(item))
+            return output
+        for item in items:
+            if isinstance(item, Mapping):
+                uid, baseline = _finding_uid_index(
+                    item, segment_list, uid_aliases)
+                add(uid, _finding_id(item), baseline)
+            else:
+                for segment in segment_list:
+                    add(segment.uid, _finding_id(item))
+    return output
+
+
+def _build_preview_rows(
+    buckets: Mapping[str, Sequence[RippleItem]],
+    diffs_by_uid: Mapping[str, RippleDiff],
+    baselines: Mapping[str, Any],
+    finding_map: Mapping[str, Sequence[str]],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    applicable = list(buckets.get(CATEGORY_APPLICABLE, ()) or ())
+    by_uid: dict[str, list[RippleItem]] = {}
+    order: list[str] = []
+    for item in applicable:
+        uid = item.segment_uid
+        if uid not in by_uid:
+            by_uid[uid] = []
+            order.append(uid)
+        by_uid[uid].append(item)
+    for uid in order:
+        items = by_uid[uid]
+        diff = diffs_by_uid.get(uid)
+        before = diff.before if diff is not None else (
+            items[0].old_target_text if items else "")
+        after = diff.after if diff is not None else (
+            items[0].new_target_text if items else "")
+        edits = list(diff.edits) if diff is not None else []
+        if not edits and items:
+            # Defensive fallback for callers projecting a synthetic category.
+            for item in items:
+                if item.target_span is None:
+                    continue
+                start, end = item.target_span
+                edits.append(RippleEdit(
+                    segment_uid=uid, target_start=start, target_end=end,
+                    old_text=item.old_target_text,
+                    new_text=item.new_target_text,
+                    source_start=item.start, source_end=item.end,
+                    occurrence_index=item.occurrence_index))
+        finding_ids: list[str] = []
+        for finding_id in finding_map.get(uid, ()):
+            if finding_id and finding_id not in finding_ids:
+                finding_ids.append(finding_id)
+        for item in items:
+            for finding_id in item.finding_ids:
+                if finding_id and finding_id not in finding_ids:
+                    finding_ids.append(finding_id)
+        first = items[0]
+        baseline = baselines.get(uid)
+        if baseline is None and first.baseline is not None:
+            baseline = first.baseline
+        row = {
+            "category": CATEGORY_APPLICABLE,
+            "segment_uid": uid,
+            "segment_index": first.segment_index,
+            "baseline": dict(baseline) if isinstance(baseline, Mapping) else None,
+            "before": before,
+            "after": after,
+            "changed": before != after,
+            "edits": [edit.to_dict() for edit in edits],
+            "target_spans": sorted(
+                [[edit.target_start, edit.target_end] for edit in edits]),
+            "occurrences": [item.to_dict() for item in items],
+            "count": len(items),
+            "surface": first.surface,
+            "start": first.start,
+            "end": first.end,
+            "old_decision": first.old_decision,
+            "new_decision": first.new_decision,
+            "old_rule_id": first.old_rule_id,
+            "new_rule_id": first.new_rule_id,
+            "old_rule_version": first.old_rule_version,
+            "new_rule_version": first.new_rule_version,
+            "old_scope_level": first.old_scope_level,
+            "new_scope_level": first.new_scope_level,
+            "old_exception": (dict(first.old_exception)
+                              if isinstance(first.old_exception, Mapping)
+                              else None),
+            "new_exception": (dict(first.new_exception)
+                              if isinstance(first.new_exception, Mapping)
+                              else None),
+            "finding_ids": list(finding_ids),
+            "issue_ids": list(finding_ids),
+            "reason": first.reason,
+            "detail": first.detail,
+            "status": "applicable",
+            "selected": True,
+        }
+        rows.append(row)
+    return rows
+
+
+def project_preview_rows(
+    preview: Any,
+    *,
+    baseline: Any = None,
+    baselines: Any = None,
+    findings: Any = None,
+    finding_ids: Any = None,
+    include_all: bool = False,
+) -> list[dict[str, Any]]:
+    """Project a preview into deterministic per-segment action rows.
+
+    By default only the applicable rows are returned, ready for revalidation
+    and apply.  ``include_all=True`` also exposes protected/exception/changed/
+    needs_review/already_ok rows with the same metadata envelope.
+    """
+    if isinstance(preview, RipplePreview):
+        buckets = {name: list(getattr(preview, name))
+                   for name in CATEGORIES}
+        diffs = {diff.segment_uid: diff for diff in preview.diffs}
+        stored_baselines = dict(preview.baselines or {})
+        diff_list = list(preview.diffs)
+        applicable_items = list(preview.applicable)
+    elif isinstance(preview, Mapping):
+        buckets = {
+            name: [item if isinstance(item, RippleItem) else RippleItem(
+                category=str(item.get("category") or name),
+                segment_uid=str(item.get("segment_uid") or ""),
+                start=int(item.get("start") or 0),
+                end=int(item.get("end") or 0),
+                surface=str(item.get("surface") or ""),
+                old_decision=item.get("old_decision"),
+                new_decision=item.get("new_decision"),
+                reason=str(item.get("reason") or ""),
+                detail=str(item.get("detail") or ""),
+                old_status=str(item.get("old_status") or ""),
+                new_status=str(item.get("new_status") or ""),
+                old_rule_id=item.get("old_rule_id"),
+                new_rule_id=item.get("new_rule_id"),
+                old_scope_level=item.get("old_scope_level"),
+                new_scope_level=item.get("new_scope_level"),
+                old_rule_version=item.get("old_rule_version"),
+                new_rule_version=item.get("new_rule_version"),
+                old_exception=item.get("old_exception"),
+                new_exception=item.get("new_exception"),
+                speaker=item.get("speaker"),
+                addressee=item.get("addressee"),
+                usage=item.get("usage"),
+                segment_index=item.get("segment_index"),
+                baseline=item.get("baseline"),
+                finding_ids=tuple(item.get("finding_ids") or ()),
+                protection=tuple(item.get("protection") or ()),
+                target_span=tuple(item["target_span"])
+                if isinstance(item.get("target_span"), (list, tuple))
+                and len(item.get("target_span")) >= 2 else None,
+                old_target_text=str(item.get("old_target_text") or ""),
+                new_target_text=str(item.get("new_target_text") or ""),
+                occurrence_index=item.get("occurrence_index"))
+                for item in (preview.get(name) or ())
+                if isinstance(item, Mapping) or isinstance(item, RippleItem)
+            ]
+            for name in CATEGORIES
+        }
+        diffs = {}
+        diff_list = []
+        raw_diffs = preview.get("diffs") or ()
+        for raw_diff in raw_diffs:
+            if isinstance(raw_diff, RippleDiff):
+                diff = raw_diff
+            elif isinstance(raw_diff, Mapping):
+                uid = str(raw_diff.get("segment_uid") or "")
+                diff = RippleDiff(
+                    segment_uid=uid,
+                    before=str(raw_diff.get("before") or ""),
+                    after=str(raw_diff.get("after") or ""),
+                    edits=[edit if isinstance(edit, RippleEdit) else RippleEdit(
+                        segment_uid=str(edit.get("segment_uid") or uid),
+                        target_start=int(edit.get("target_start") or 0),
+                        target_end=int(edit.get("target_end") or 0),
+                        old_text=str(edit.get("old_text") or ""),
+                        new_text=str(edit.get("new_text") or ""),
+                        source_start=int(edit.get("source_start") or 0),
+                        source_end=int(edit.get("source_end") or 0),
+                        occurrence_index=edit.get("occurrence_index"),
+                    ) for edit in (raw_diff.get("edits") or ())]
+                )
+            else:
+                continue
+            diffs[diff.segment_uid] = diff
+            diff_list.append(diff)
+        stored_baselines = dict(
+            preview.get("baselines") or preview.get("baseline") or {})
+        applicable_items = list(buckets.get(CATEGORY_APPLICABLE, ()) or ())
+        if not applicable_items:
+            raw_rows = preview.get("rows")
+            if isinstance(raw_rows, (list, tuple)) and raw_rows:
+                return [dict(row) for row in raw_rows if isinstance(row, Mapping)]
+    else:
+        return []
+
+    # Deduplicate synthetic segment list preserving first index per UID.
+    seen_uids: set[str] = set()
+    unique_segments: list[_Segment] = []
+    for item in applicable_items:
+        if item.segment_uid in seen_uids:
+            continue
+        seen_uids.add(item.segment_uid)
+        unique_segments.append(_Segment(
+            uid=item.segment_uid, source="",
+            order=item.segment_index if isinstance(item.segment_index, int)
+            else len(unique_segments),
+            mapping=None))
+    baselines_out: dict[str, dict[str, Any]] = {}
+    for uid, value in stored_baselines.items():
+        if isinstance(value, Mapping):
+            baselines_out[str(uid)] = baseline_signature(value)
+    for item in applicable_items:
+        if item.segment_uid not in baselines_out \
+                and isinstance(item.baseline, Mapping):
+            baselines_out[item.segment_uid] = baseline_signature(item.baseline)
+    override = _baseline_map(unique_segments, baseline=baseline,
+                             baselines=baselines)
+    if override:
+        baselines_out.update(override)
+    if findings is not None or finding_ids is not None:
+        finding_map = _finding_map(
+            findings if findings is not None else finding_ids,
+            unique_segments, baselines_out, {})
+    else:
+        finding_map = {}
+        for item in applicable_items:
+            bucket = finding_map.setdefault(item.segment_uid, [])
+            for finding_id in item.finding_ids:
+                if finding_id and finding_id not in bucket:
+                    bucket.append(finding_id)
+
+    rows = _build_preview_rows(
+        {CATEGORY_APPLICABLE: applicable_items}, diffs, baselines_out,
+        finding_map)
+    if include_all:
+        # Rows for non-applicable categories keep the metadata envelope but
+        # do not produce edits/diffs.
+        for name in CATEGORIES:
+            if name == CATEGORY_APPLICABLE:
+                continue
+            for item in buckets.get(name, ()) or ():
+                row = item.to_dict()
+                row.update({
+                    "category": item.category,
+                    "segment_index": item.segment_index,
+                    "baseline": (baselines_out.get(item.segment_uid)
+                                 or (dict(item.baseline)
+                                     if isinstance(item.baseline, Mapping)
+                                     else None)),
+                    "before": None,
+                    "after": None,
+                    "changed": False,
+                    "edits": [],
+                    "target_spans": [],
+                    "occurrences": [item.to_dict()],
+                    "count": 1,
+                    "finding_ids": list(finding_map.get(item.segment_uid, ()))
+                    or list(item.finding_ids),
+                    "issue_ids": list(finding_map.get(item.segment_uid, ()))
+                    or list(item.finding_ids),
+                    "status": item.category,
+                    "selected": False,
+                })
+                rows.append(row)
+    return rows
+
+
+preview_rows = project_preview_rows
+
+
+def recompute_preview(
+    segments: Any,
+    old_rules: Any,
+    new_rules: Any,
+    occurrences: Any,
+    translations: Any,
+    **kwargs: Any,
+) -> RipplePreview:
+    """Recompute a fresh preview from current inputs (pure)."""
+    return preview_ripple(
+        segments, old_rules, new_rules, occurrences, translations, **kwargs)
+
+
+recompute_ripple = recompute_preview
+
+
+def recompute_preview_rows(
+    segments: Any,
+    old_rules: Any,
+    new_rules: Any,
+    occurrences: Any,
+    translations: Any,
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    return recompute_preview(
+        segments, old_rules, new_rules, occurrences, translations,
+        **kwargs).rows
+
+
+fingerprint_preview = preview_fingerprint
+
+
+def fingerprint_rules(rules: Any, **kwargs: Any) -> str:
+    return rules_fingerprint(rules, **kwargs)
+
+
+def fingerprint_evidence(occurrences: Any, **kwargs: Any) -> str:
+    return evidence_fingerprint(occurrences, **kwargs)
+
+
+occurrences_fingerprint = evidence_fingerprint
+
+
 def preview_ripple(
     segments: Any,
     old_rules: Any,
     new_rules: Any,
     occurrences: Any,
     translations: Any,
+    drafts: Any = None,
+    pending_candidates: Any = None,
+    state: Any = None,
+    protection: Any = None,
+    chapters: Any = None,
+    *,
+    baseline: Any = None,
+    baselines: Any = None,
+    findings: Any = None,
+    finding_ids: Any = None,
+    approval: Any = None,
+    preview_id: Optional[str] = None,
 ) -> RipplePreview:
     """Preview the read-only ripple of changing address rules.
 
@@ -857,8 +1647,8 @@ def preview_ripple(
     translations_map = _iter_translations(
         translations, [item.uid for item in segment_list])
 
-    old_rule_set = _rules._coerce_rule_set(old_rules)
-    new_rule_set = _rules._coerce_rule_set(new_rules)
+    old_rule_set = _coerce_rule_set_compat(old_rules)
+    new_rule_set = _coerce_rule_set_compat(new_rules)
     shared_protected = _rule_forms(old_rule_set)
     for form in _rule_forms(new_rule_set):
         if form.casefold() not in {value.casefold() for value in shared_protected}:
@@ -866,6 +1656,16 @@ def preview_ripple(
 
     raw_occurrences = list(occurrences or ()) \
         if not isinstance(occurrences, (Mapping, str, bytes)) else [occurrences]
+    old_rules_fp = rules_fingerprint(old_rule_set)
+    new_rules_fp = rules_fingerprint(new_rule_set)
+    evidence_fp = evidence_fingerprint(raw_occurrences)
+    approval_fp = _approval_fingerprint_value(approval)
+    uid_aliases = {segment.uid: segment.uid for segment in segment_list}
+    baselines_map = _baseline_map(
+        segment_list, baseline, baselines, state, uid_aliases)
+    finding_input = finding_ids if finding_ids is not None else findings
+    finding_map = _finding_map(
+        finding_input, segment_list, baselines_map, uid_aliases)
     contexts: list[_Draft] = []
     occurrences_by_segment: dict[str, list[_Draft]] = {}
     for input_index, raw in enumerate(raw_occurrences):
@@ -901,10 +1701,21 @@ def preview_ripple(
             usage = _first(segment.mapping, "usage", "use")
         if usage is None and translation and isinstance(translation.mapping, Mapping):
             usage = _first(translation.mapping, "usage", "use")
-        protection = _protection_marks(
+        protection_marks = _protection_marks(
             occ_map,
             translation.mapping if translation else None,
-            segment.mapping if segment else None)
+            segment.mapping if segment else None,
+            drafts=drafts, pending_candidates=pending_candidates,
+            state=state, uid=occurrence_uid,
+            index=segment.order if segment is not None else None,
+            extra=protection)
+        combined_protection = tuple(dict.fromkeys((
+            *protection_marks,
+            *_main_protection_marks(
+                occ_map,
+                translation.mapping if translation else None,
+                segment.mapping if segment else None),
+        )))
         exception_meta = _explicit_exception(
             occ_map,
             translation.mapping if translation else None,
@@ -920,6 +1731,7 @@ def preview_ripple(
         old_fields = _decision_fields(old_resolution)
         new_fields = _decision_fields(new_resolution)
         occurrence_status = _occurrence_status(occ_map, occ_obj)
+        item_segment_index = (segment.order if segment is not None else None)
         item = RippleItem(
             category=CATEGORY_NEEDS_REVIEW,
             segment_uid=occurrence_uid,
@@ -934,15 +1746,25 @@ def preview_ripple(
             new_rule_id=new_fields["rule_id"],
             old_scope_level=old_fields["scope_level"],
             new_scope_level=new_fields["scope_level"],
+            old_rule_version=old_fields["version"],
+            new_rule_version=new_fields["version"],
+            old_exception=(dict(old_fields["exception"])
+                           if isinstance(old_fields["exception"], Mapping) else None),
+            new_exception=(dict(new_fields["exception"])
+                           if isinstance(new_fields["exception"], Mapping) else None),
             speaker=_clean(speaker) or None,
             addressee=_clean(addressee) or None,
             usage=_clean(usage) or None,
-            protection=protection,
+            segment_index=item_segment_index,
+            baseline=(dict(baselines_map[occurrence_uid])
+                      if occurrence_uid in baselines_map else None),
+            finding_ids=tuple(finding_map.get(occurrence_uid, ())),
+            protection=combined_protection,
             occurrence_index=input_index,
         )
         draft = _Draft(
             item=item,
-            protection=protection,
+            protection=combined_protection,
             segment_order=segment.order if segment is not None else len(segment_list),
             input_index=input_index,
             source_start=start,
@@ -1168,10 +1990,23 @@ def preview_ripple(
     for draft in sorted(contexts, key=lambda d: (
             d.segment_order, d.source_start, d.source_end, d.input_index)):
         buckets[draft.category or CATEGORY_NEEDS_REVIEW].append(draft.to_item())
-    return RipplePreview(
+    diffs_by_uid = {diff.segment_uid: diff for diff in diffs}
+    preview = RipplePreview(
         **{name: list(buckets[name]) for name in CATEGORIES},
         diffs=list(diffs),
+        rules_fingerprint=new_rules_fp,
+        evidence_fingerprint=evidence_fp,
+        approval_fingerprint=approval_fp,
+        old_rules_fingerprint=old_rules_fp,
+        new_rules_fingerprint=new_rules_fp,
+        baselines={uid: dict(value) for uid, value in baselines_map.items()},
     )
+    rows = _build_preview_rows(
+        buckets, diffs_by_uid, baselines_map, finding_map)
+    preview = replace(preview, rows=rows)
+    resolved_id = str(preview_id or "").strip() \
+        or "rb-" + preview_fingerprint(preview)[:16]
+    return replace(preview, preview_id=resolved_id)
 
 
 def _align_explicit(draft: _Draft, target_text: str,

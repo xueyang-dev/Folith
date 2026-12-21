@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -816,3 +817,194 @@ def test_desktop_help_succeeds_when_stdio_is_none_in_windowed_build(monkeypatch)
     with pytest.raises(SystemExit) as exc:
         qt_app.main(["--help"])
     assert exc.value.code == 0
+
+
+# ---------------------------------------------------------------------------
+# #898 / OC-309: runnable fake frozen executables (no mocked Popen) so the
+# timeout, file-backed logs, progress lines and diagnostics are exercised on
+# macOS/Linux exactly as the driver calls a real packaged entry.
+# ---------------------------------------------------------------------------
+
+def _write_fake_frozen_executable(tmp_path: Path, name: str, body: str) -> Path:
+    path = tmp_path / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+_HANGING_FAKE_BODY = """
+import os
+import sys
+import time
+
+print("probe-start", flush=True)
+print("probe-stderr", file=sys.stderr, flush=True)
+progress = os.environ.get("FOLITH_QT_SELFTEST_PROGRESS")
+if progress:
+    with open(progress, "a", encoding="utf-8") as handle:
+        handle.write("selftest-rounds: round 1/2 start pid=%d\\n" % os.getpid())
+        handle.flush()
+print("selftest-rounds: round 1/2 start pid=%d" % os.getpid(), flush=True)
+print("round-stderr-before-hang", file=sys.stderr, flush=True)
+time.sleep(30)
+"""
+
+
+_NORMAL_FAKE_BODY = """
+import json
+import os
+import sys
+
+if "--help" in sys.argv:
+    print("usage: --selftest-rounds N --result PATH")
+    sys.exit(0)
+
+args = list(sys.argv[1:])
+rounds = int(args[args.index("--selftest-rounds") + 1]) if "--selftest-rounds" in args else 1
+result = args[args.index("--result") + 1] if "--result" in args else ""
+progress = os.environ.get("FOLITH_QT_SELFTEST_PROGRESS")
+for number in range(1, rounds + 1):
+    line = f"selftest-rounds: round {number}/{rounds} start pid={os.getpid()}"
+    if progress:
+        with open(progress, "a", encoding="utf-8") as handle:
+            handle.write(line + "\\n")
+            handle.flush()
+    print(line, flush=True)
+    print(f"round-{number}-stderr", file=sys.stderr, flush=True)
+    print(f"round-{number}-output", flush=True)
+if result:
+    out = os.path.dirname(result)
+    summary = {
+        "ok": True, "rounds": rounds, "failed": 0,
+        "same_gui_process": True,
+        "isolation": {key: out for key in ("out", "data", "logs", "settings")},
+        "rounds_detail": [{"ok": True} for _ in range(rounds)],
+        "rss": {"measured": True},
+    }
+    with open(result, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle)
+sys.exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fake frozen executable uses a POSIX shebang")
+def test_real_hanging_fake_exe_probe_times_out_and_reports_partial_output(
+        tmp_path, monkeypatch):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    fake = _write_fake_frozen_executable(
+        tmp_path, "hanging-folith", _HANGING_FAKE_BODY)
+    started = time.monotonic()
+    exposed, note = driver.probe_entry([str(fake)], timeout=1.0)
+    elapsed = time.monotonic() - started
+    assert exposed is False
+    assert "timed out after 1s" in note
+    assert "child=" in note and "exit_code=unavailable" in note
+    assert "probe-start" in note or "probe-stderr" in note
+    assert elapsed < 10.0
+
+    # Call-time default: shortening the module constant must bound probe_entry()
+    # even when the caller omits the explicit timeout argument.
+    from scripts import qt_selftest_rounds_ci
+    monkeypatch.setattr(qt_selftest_rounds_ci, "PROBE_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    exposed, note = qt_selftest_rounds_ci.probe_entry([str(fake)])
+    assert exposed is False and "timed out after 0.5s" in note
+    assert time.monotonic() - started < 10.0
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fake frozen executable uses a POSIX shebang")
+def test_real_hanging_fake_exe_round_times_out_with_logs_and_diagnostics(
+        tmp_path, capsys):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    fake = _write_fake_frozen_executable(
+        tmp_path, "hanging-round", _HANGING_FAKE_BODY)
+    out = tmp_path / "out"
+    out.mkdir()
+    started = time.monotonic()
+    exit_code, timed_out, text = driver.run_round_child(
+        [str(fake), "--selftest-rounds", "2"], out=out, env=dict(os.environ),
+        rounds=2, timeout=1.0)
+    assert time.monotonic() - started < 10.0
+    assert timed_out is True and exit_code != 0
+    assert "round-stderr-before-hang" in text
+    assert (out / "rounds.log").is_file()
+    round_one = out / "round-01.log"
+    assert round_one.is_file()
+    round_text = round_one.read_text(encoding="utf-8")
+    assert "selftest-rounds: round 1/2 start" in round_text
+    assert "round-stderr-before-hang" in round_text
+    assert not (out / "round-02.log").exists()
+
+    captured = capsys.readouterr()
+    events = [json.loads(line) for line in captured.out.splitlines()
+              if line.startswith("{")]
+    started_event = next(e for e in events if e.get("event") == "rounds-start")
+    finished = next(e for e in events if e.get("event") == "rounds-finished")
+    assert started_event["command"][0] == str(fake)
+    assert finished["timed_out"] is True
+    assert finished["exit_code"] == exit_code
+    assert "round-stderr-before-hang" in finished["log_tail"]
+    assert finished["log"] == str(out / "rounds.log")
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fake frozen executable uses a POSIX shebang")
+def test_real_normal_fake_exe_probe_and_rounds_log_progress_and_exit(
+        tmp_path, capsys):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    fake = _write_fake_frozen_executable(
+        tmp_path, "normal-folith", _NORMAL_FAKE_BODY)
+    exposed, note = driver.probe_entry([str(fake)], timeout=5)
+    assert exposed is True and note is None
+    out = tmp_path / "out"
+    code = driver.main([
+        "--frozen-app", str(fake), "--rounds", "2",
+        "--timeout-seconds", "10", "--out", str(out)])
+    assert code == 0
+    assert (out / "rounds.log").is_file()
+    first = (out / "round-01.log").read_text(encoding="utf-8")
+    second = (out / "round-02.log").read_text(encoding="utf-8")
+    assert "selftest-rounds: round 1/2 start" in first
+    assert "round-1-stderr" in first and "round-1-output" in first
+    assert "round-2-stderr" not in first
+    assert "selftest-rounds: round 2/2 start" in second
+    assert "round-2-stderr" in second and "round-2-output" in second
+    verdict = json.loads((out / "ci-verdict.json").read_text(encoding="utf-8"))
+    assert verdict["ok"] is True and verdict["rounds"] == 2
+    captured = capsys.readouterr()
+    lines = [json.loads(line) for line in captured.out.splitlines()
+             if line.startswith("{")]
+    discovery = lines[0]
+    assert discovery["discovered"] == "frozen:normal-folith"
+    assert discovery["selftest_rounds_flag"] is True
+    finished = next(e for e in lines if e.get("event") == "rounds-finished")
+    assert finished["exit_code"] == 0 and finished["timed_out"] is False
+    assert len(finished["round_logs"]) == 2
+    assert "selftest-rounds: round 1/2 start" in captured.err
+    assert "selftest-rounds: round 2/2 start" in captured.err
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fake frozen executable uses a POSIX shebang")
+def test_real_hanging_fake_exe_discover_only_continues_after_probe_timeout(
+        tmp_path, monkeypatch, capsys):
+    from scripts import qt_selftest_rounds_ci as driver
+
+    fake = _write_fake_frozen_executable(
+        tmp_path, "hanging-discover", _HANGING_FAKE_BODY)
+    monkeypatch.setattr(driver, "PROBE_TIMEOUT_S", 0.5)
+    code = driver.main([
+        "--frozen-app", str(fake), "--out", str(tmp_path / "out"),
+        "--discover-only"])
+    assert code == 0
+    captured = capsys.readouterr()
+    entry = json.loads(captured.out.splitlines()[0])
+    assert entry["selftest_rounds_flag"] is False
+    assert "timed out after 0.5s" in entry["probe_note"]
+    assert "timed out" in captured.err
+    assert str(fake) in entry["probe_note"]

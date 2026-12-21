@@ -69,6 +69,7 @@ ORIGIN_TERM = "term_revision"
 ORIGIN_DETERMINISTIC_FIX = "deterministic_fix"
 ORIGIN_RETROSPECTIVE = "retrospective_revision"
 ORIGIN_CHANGESET = "changeset_import"
+ORIGIN_BOOK_BIBLE_RIPPLE = "book_bible_ripple"
 
 ORIGIN_LABELS = {
     ORIGIN_TARGETED: "定点重译",
@@ -80,6 +81,7 @@ ORIGIN_LABELS = {
     ORIGIN_DETERMINISTIC_FIX: "结构修复",
     ORIGIN_RETROSPECTIVE: "回溯一致性",
     ORIGIN_CHANGESET: "变更集导入",
+    ORIGIN_BOOK_BIBLE_RIPPLE: "全书涟漪更新",
 }
 
 #: Why a candidate cannot be adopted.  The values reach the UI, which turns
@@ -326,6 +328,8 @@ def add_record(
     if not isinstance(records, list):
         records = []
         state[CANDIDATES_KEY] = records
+    from folith import book_bible_guard as _guard
+    preserve_pending = False
     for existing in records:
         if not isinstance(existing, dict):
             continue
@@ -333,9 +337,17 @@ def add_record(
             continue
         if str(existing.get("segment_uid") or "") != str(record.get("segment_uid") or ""):
             continue
+        if _guard.preserve_pending_candidate(existing, record):
+            preserve_pending = True
+            continue
         existing["status"] = STATUS_STALE
         existing["resolved_at"] = now_iso()
         existing["note"] = "同一段新生成了候选，旧候选不再可采用"
+    if preserve_pending:
+        record["status"] = STATUS_STALE
+        record["resolved_at"] = now_iso()
+        record["note"] = "已有在审候选受保护，后台结果不覆盖"
+        record["conflict"] = "pending_candidate_protected"
     records.append(record)
     _prune(records, preserve_uids=preserve_uids, preserve_indexes=preserve_indexes)
     return record
@@ -585,6 +597,7 @@ __all__ = [
     "CONFLICT_TARGET_CHANGED",
     "CONFLICT_UID_MISMATCH",
     "ORIGIN_BATCH",
+    "ORIGIN_BOOK_BIBLE_RIPPLE",
     "ORIGIN_CONCEPT",
     "ORIGIN_INSTRUCTED",
     "ORIGIN_LABELS",
