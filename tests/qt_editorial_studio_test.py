@@ -527,6 +527,8 @@ def test_living_studio_panorama_concurrency_and_inspection(client):
     )
     studio = b.studio
     app = client["app"]
+    # The 1 s background poll would replace the synthetic runtime with the real idle one.
+    client["window"].timer.stop()
     commands = []
     for signal in (b.startRequested, b.reviewAllRequested, b.reviewSelectedRequested,
                    b.retranslateRequested, b.deliverRequested):
