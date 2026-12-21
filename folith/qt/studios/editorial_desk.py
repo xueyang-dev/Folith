@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QFont, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QGridLayout, QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy, QWidget
 
 from folith import privacy_mode, task_usage
 from .. import i18n, style, theme
@@ -21,6 +21,49 @@ class _Hairline(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), theme.qcolor(tokens["border-hairline"]))
         p.end()
+
+
+class Evidence(QScrollArea):
+    """Selectable source text and review notes with independently scrolling content."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.viewport().setAutoFillBackground(False)
+        body = QWidget()
+        self.setWidget(body)
+        body.setAutoFillBackground(False)
+        self.content = QGridLayout(body)
+        self.content.setContentsMargins(0, 0, 8, 0)
+        self.content.setVerticalSpacing(6)
+        self.fields = []
+
+    def add_field(self, title=""):
+        heading = style.set_text_role(QLabel(title), "label")
+        body = style.set_text_role(QLabel(), "body")
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                     Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.fields.append((heading, body))
+        return heading, body
+
+    def arrange(self, narrow):
+        content = self.content
+        content.setColumnStretch(0, int(not narrow))
+        content.setColumnStretch(1, int(narrow))
+        content.setHorizontalSpacing(12 if narrow else 0)
+        for index, (heading, body) in enumerate(self.fields):
+            content.removeWidget(heading)
+            content.removeWidget(body)
+            heading.setContentsMargins(0, 8 if index and not narrow else 0, 0, 0)
+            content.addWidget(heading, 2 * index, 0, Qt.AlignmentFlag.AlignTop)
+            content.addWidget(body, 2 * index + int(not narrow), int(narrow))
+        content.setRowStretch(len(self.fields) * 2, 1)
 
 
 class _DeskLink(QAbstractButton):
@@ -157,7 +200,7 @@ class EditorialDesk(style.Surface):
         self.grid.setContentsMargins(16, 16, 16, 16)
 
         def label(role):
-            widget = style.set_text_role(style.ElideLabel(), role)
+            widget = style.set_text_role(style.ElideLabel(parent=self), role)
             widget.setTextFormat(Qt.TextFormat.PlainText)
             return widget
 
@@ -174,6 +217,10 @@ class EditorialDesk(style.Surface):
         self.local.clicked.connect(self.local_issue)
         self.context = label("body")
         self.reason = label("body")
+        self.preview = Evidence(self)
+        _, self.source_text = self.preview.add_field(i18n.tr("原文"))
+        self.note_heading, self.note_text = self.preview.add_field(i18n.tr("审校说明"))
+        self.preview.arrange(False)
         self.handoff = label("meta")
         self.handoff.hide()  # Reserved for a persisted RoleEvent with an artifact.
         self.review = _DeskLink(self)
@@ -207,7 +254,7 @@ class EditorialDesk(style.Surface):
         self.narrow = narrow
         all_widgets = (
             self.heading, self.title, self.primary, self.top_rule, self.chapter, self.local,
-            self.context, self.reason, self.handoff, self.review, self.gate, self.footer_rule,
+            self.context, self.reason, self.preview, self.handoff, self.review, self.gate, self.footer_rule,
             self.usage, self.privacy, self.audit,
         )
         for widget in all_widgets:
@@ -217,7 +264,10 @@ class EditorialDesk(style.Surface):
         self.grid.setVerticalSpacing(4 if narrow else 10)
         for col in range(4):
             self.grid.setColumnStretch(col, 0)
-        self.grid.setRowStretch(11, 0 if narrow else 1)
+        self.grid.setRowStretch(6, 0 if narrow else 1)
+        self.context.setVisible(narrow)
+        self.reason.setVisible(narrow and bool(self.reason.fullText()))
+        self.preview.setVisible(not narrow)
         self.top_rule.setVisible(not narrow)
         self.footer_rule.setVisible(not narrow)
         self.setMinimumWidth(0 if narrow else 296)
@@ -240,7 +290,7 @@ class EditorialDesk(style.Surface):
             self.grid.setColumnStretch(0, 1)
             wide_rows = (
                 (0, self.heading), (1, self.title), (2, self.primary), (3, self.top_rule),
-                (4, self.chapter), (5, self.local), (6, self.context), (7, self.reason),
+                (4, self.chapter), (5, self.local), (6, self.preview),
                 (8, self.handoff), (9, self.review), (10, self.gate),
                 (12, self.footer_rule), (13, self.usage), (14, self.privacy), (15, self.audit),
             )
@@ -285,7 +335,13 @@ class EditorialDesk(style.Surface):
         self.chapter.setText(chapter.title if chapter else "—")
         self.context.setText(context)
         self.reason.setText(reason)
-        self.reason.setVisible(bool(reason))
+        self.reason.setVisible(self.narrow and bool(reason))
+        if self.source_text.text() != context or self.note_text.text() != reason:
+            self.preview.verticalScrollBar().setValue(0)
+            self.source_text.setText(context)
+            self.note_text.setText(reason)
+            self.note_heading.setVisible(bool(reason))
+            self.note_text.setVisible(bool(reason))
         self.local.setEnabled(issue is not None)
         self.local.setText(i18n.tr("本章待核 {a} · 阻断 {b}", a=chapter.pending,
                                    b=chapter.counts[3]) if chapter else "—")

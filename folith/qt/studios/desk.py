@@ -54,6 +54,8 @@ class StudioDesk(QWidget):
         self._panorama = True
         self._last_stage_view: dict = {"steps": []}
         self._last_blocking = 0
+        self._last_panorama = None
+        self._model_rows = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -149,8 +151,8 @@ class StudioDesk(QWidget):
 
         # Wire Living Stage <-> Inspector <-> Full CAT Workbench
         self.stage.seatSelected.connect(self._on_stage_seat_selected)
-        self.stage.openWorkbenchRequested.connect(self._on_tray_open_workbench)
-        self.inspector.openWorkbenchRequested.connect(lambda: self.enter_workbench(page="translate"))
+        self.stage.openWorkbenchRequested.connect(self.enter_workbench)
+        self.inspector.openWorkbenchRequested.connect(self._open_from_inspector)
         self.inspector.locateRequested.connect(lambda idx: self.enter_workbench(segment_index=idx))
         self.inspector.openPageRequested.connect(lambda page: self.enter_workbench(page=page))
 
@@ -193,9 +195,6 @@ class StudioDesk(QWidget):
         self.arrange()
         self._refresh_panorama()
 
-    def _on_tray_open_workbench(self, page: str) -> None:
-        self.enter_workbench(page=page or "translate")
-
     def leave_panorama(self) -> None:
         """Exit the panoramic view into the CAT Workbench when an explicit navigation occurs."""
         if not self.in_panorama():
@@ -225,16 +224,27 @@ class StudioDesk(QWidget):
         self.bench._update_offscreen_hint()
         QTimer.singleShot(0, self, self.bench._update_offscreen_hint)
 
+    def _open_from_inspector(self):
+        seat = self.stage.selected_state()
+        if seat and seat.review_id:
+            self.enter_workbench(page="review")
+            if self.bench.current_page_id() == "review":
+                self.bench.review_panel.select_item_id(seat.review_id)
+        else:
+            self.enter_workbench(page="translate")
+
     def _on_stage_seat_selected(self, _seat_id: str) -> None:
         self.inspector.show_seat(self.stage.selected_state())
 
     def _refresh_panorama(self) -> None:
-        if not self.enabled:
+        if not self.in_panorama():
             return
         proj = build_stage_projection(
             self.bench, self.chapters.model(), self._last_stage_view, self._last_blocking
         )
-        self.stage.apply_projection(**proj)
+        if proj != self._last_panorama:
+            self.stage.apply_projection(**proj)
+            self._last_panorama = proj
         self.inspector.show_seat(self.stage.selected_state())
 
     # ---- Lifecycle & Layout ------------------------------------------------
@@ -258,7 +268,9 @@ class StudioDesk(QWidget):
                                       else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.edit.hide()
         self.revision = None
+        self._model_rows = None
         self.tools.setChecked(False)
+        self._last_panorama = None
         self.stage.reset_task()
         self.setVisible(enabled)
         self.arrange()
@@ -413,15 +425,17 @@ class StudioDesk(QWidget):
         elif self.enabled:
             self.arrange()
 
-    def rebuild(self) -> None:
+    def rebuild(self, *, refresh=True) -> None:
         b = self.bench
         loading = b._projections_loading
+        self._model_rows = b._all_rows
         self.chapters.model().rebuild([] if loading else b._all_rows,
             b._outline_payload.get("outline") or {}, b._outline_mapping,
-            b._review_items, [] if loading else b.blocking_items())
+            [] if loading else b._review_items, [] if loading else b.blocking_items())
         self.follow()
         if self.in_panorama():
-            self._refresh_panorama()
+            if refresh:
+                self._refresh_panorama()
         elif self.enabled:
             self.arrange()
 
@@ -516,9 +530,9 @@ class StudioDesk(QWidget):
         must = (review.get("group_counts") or {}).get("must")
         ready = started and not loading
         key = (b.job_id, loading, b._review_key, len(b._all_rows))
-        if key != self.revision:
+        if key != self.revision or self._model_rows is not b._all_rows:
             self.revision = key
-            self.rebuild()
+            self.rebuild(refresh=False)
         self.editorial.refresh(must, blocking)
         if self._initial or b.current_page_id() != "review":
             self.sync_edit()
