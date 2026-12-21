@@ -112,6 +112,28 @@ def _append_state_warnings(state: MutableMapping[str, Any],
             current.append(message)
 
 
+_WORK_ORDER_DROPPED_PREFIX = f"{_WARNING_PREFIX}: work_order dropped"
+
+
+def _has_work_order_dropped_warning(state: Mapping[str, Any]) -> bool:
+    warnings = state.get("warnings") if isinstance(state, Mapping) else None
+    return isinstance(warnings, list) and any(
+        isinstance(message, str) and _WORK_ORDER_DROPPED_PREFIX in message
+        for message in warnings)
+
+
+def _clear_work_order_dropped_warning(state: MutableMapping[str, Any]) -> None:
+    """Drop the stale corrupt-work-order marker once the task moves on."""
+    current = state.get("warnings")
+    if not isinstance(current, list):
+        return
+    kept = [message for message in current
+            if not (isinstance(message, str)
+                    and _WORK_ORDER_DROPPED_PREFIX in message)]
+    if len(kept) != len(current):
+        state["warnings"] = kept
+
+
 def _text(value: Any, limit: Optional[int] = None) -> str:
     text = str(value).strip() if value is not None else ""
     if limit is not None and limit >= 0:
@@ -553,6 +575,11 @@ def normalize_state_book_bible_approval(
             if message not in warnings:
                 warnings.append(message)
     _append_state_warnings(state, local)
+    if (isinstance(normalized, Mapping)
+            and normalized.get("work_order") is not None):
+        # Current content carries a real work order; an old dropped marker
+        # must not keep a repaired task blocked.
+        _clear_work_order_dropped_warning(state)
     return normalized
 
 
@@ -840,6 +867,7 @@ def set_book_bible_approval(
         payload = normalize_book_bible_approval(raw, warnings=local)
         reason = "ok"
     state[APPROVAL_KEY] = payload
+    _clear_work_order_dropped_warning(state)
     if warnings is not None:
         for message in local:
             if message not in warnings:
@@ -950,6 +978,7 @@ def approve_book_bible_approval(
     normalized = normalize_book_bible_approval(payload, warnings=local_after)
     _append_state_warnings(state, local_after)
     state[APPROVAL_KEY] = normalized
+    _clear_work_order_dropped_warning(state)
     return ApprovalMutation(True, result.start_allowed, result.reason,
                             read_book_bible_approval(state))
 
@@ -973,6 +1002,15 @@ def reject_book_bible_approval(
     view = read_book_bible_approval(state, warnings=local)
     _append_state_warnings(state, local)
     if view.work_order is None:
+        if _has_work_order_dropped_warning(state):
+            # The persisted work order was corrupt and dropped on
+            # normalization.  An explicit reject discards that corrupt content
+            # and clears the warning marker so the conservative start block
+            # does not outlive the recovery action.
+            state[APPROVAL_KEY] = copy.deepcopy(view.payload)
+            _clear_work_order_dropped_warning(state)
+            return ApprovalMutation(True, True, "rejected",
+                                    read_book_bible_approval(state))
         return ApprovalMutation(False, False, "no_work_order", view)
     result = _approval.reject_work_order(
         view.work_order, actor=actor, note=note,
@@ -987,5 +1025,47 @@ def reject_book_bible_approval(
     normalized = normalize_book_bible_approval(payload, warnings=local_after)
     _append_state_warnings(state, local_after)
     state[APPROVAL_KEY] = normalized
+    _clear_work_order_dropped_warning(state)
     return ApprovalMutation(True, False, result.reason,
                             read_book_bible_approval(state))
+
+
+# ---------------------------------------------------------------------------
+# Startup gate read-only helpers (#944 OC-304).  Implemented in the sibling
+# approval module; re-exported here so existing approval-state callers/tests
+# find the canonical state-level API in one place.
+# ---------------------------------------------------------------------------
+from .book_bible_approval_gate import (  # noqa: E402
+    BLOCKED_RUNTIME_STATUS,
+    PENDING_CHIEF_APPROVAL,
+    PENDING_REASON,
+    StartGateResult,
+    StartGateTuple,
+    approval_start_gate,
+    block_worker_start,
+    blocked_pipeline_state,
+    evaluate_start_gate,
+    gate_pipeline_state,
+    publish_blocked_start,
+    start_gate_for_state,
+    start_gate_projection,
+    start_gate_result,
+    start_gate_tuple,
+    state_start_gate,
+)
+
+
+def start_gate(state: Any = None, *, enabled: Optional[bool] = None,
+               feature: Optional[bool] = None) -> StartGateTuple:
+    """Tuple form of the startup gate (mirrors the pure #294 helper)."""
+    return start_gate_tuple(state, enabled=enabled, feature=feature)
+
+
+__all__ = list(__all__) + [
+    "BLOCKED_RUNTIME_STATUS", "PENDING_CHIEF_APPROVAL", "PENDING_REASON",
+    "StartGateResult", "StartGateTuple", "approval_start_gate",
+    "block_worker_start", "blocked_pipeline_state", "evaluate_start_gate",
+    "gate_pipeline_state", "publish_blocked_start",
+    "start_gate", "start_gate_for_state", "start_gate_projection",
+    "start_gate_result", "start_gate_tuple", "state_start_gate",
+]

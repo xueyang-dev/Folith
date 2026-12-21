@@ -95,19 +95,26 @@ def _probe_tail(value: object, limit: int = 400) -> str:
 
 
 def probe_entry(prefix: list[str], *,
-                timeout: float = PROBE_TIMEOUT_S) -> tuple[bool, str | None]:
+                timeout: float | None = None) -> tuple[bool, str | None]:
     """Return ``(exposed, note)`` for the entry's ``--help`` probe.
 
     ``TimeoutExpired`` means "the probe is unavailable", not "the entry is
     broken": a windowed frozen build has no useful console anyway, and the
     aggregate ``--result`` file below is the authoritative check (#898).
+
+    ``timeout=None`` resolves :data:`PROBE_TIMEOUT_S` at call time so tests can
+    shorten the bound without waiting two minutes; production still uses 120 s.
     """
+    if timeout is None:
+        timeout = PROBE_TIMEOUT_S
     try:
         completed = run_bounded(
             [*prefix, "--help"], cwd=str(ROOT), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        note = f"--help probe timed out after {timeout:g}s"
+        child = " ".join(str(part) for part in prefix)
+        note = (f"--help probe timed out after {timeout:g}s "
+                f"(child={child}; killed; exit_code=unavailable)")
         tail = _probe_tail(exc.stderr) or _probe_tail(exc.output)
         if tail:
             note += f"; partial output: {tail}"
