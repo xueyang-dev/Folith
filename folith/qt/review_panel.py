@@ -139,11 +139,21 @@ def _stable_digest(value: object) -> str:
     return hashlib.blake2s(raw.encode("utf-8"), digest_size=16).hexdigest()
 
 
-def _view_signature(view: dict, *, busy: bool = False) -> tuple:
+def view_content_digest(view: dict) -> str:
+    """Digest of the visible review-view content (off-GUI-thread friendly)."""
     content = {key: value for key, value in (view or {}).items()
                if not str(key).startswith("_")}
+    return _stable_digest(content)
+
+
+def _view_signature(view: dict, *, busy: bool = False) -> tuple:
+    # A worker-computed digest avoids hashing the whole review queue (thousands
+    # of items) on the GUI thread on every saved edit (#1009, Windows >1 s gap).
+    digest = (view or {}).get("_view_digest")
+    if not isinstance(digest, str) or not digest:
+        digest = view_content_digest(view)
     return (i18n.language(), style_module.current_theme(), bool(busy),
-            _stable_digest(content))
+            digest)
 
 
 def _term_card_title(item: dict) -> str:

@@ -7,6 +7,7 @@ in this module is deliberately dependency-light: it must not import ``core``.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from folith.desktop import paths as desktop_paths
@@ -17,6 +18,22 @@ LOG_DIR_ENV = "FOLITH_DESKTOP_LOG_DIR"
 
 DATA_DIR_ARG_ENV = desktop_paths.DATA_DIR_ENV
 LOG_DIR_ARG_ENV = desktop_paths.LOG_DIR_ENV
+
+#: GIL switch interval for the desktop process (#1009).  The default 5 ms lets
+#: a CPU-bound worker (save copy/serialization, whole-document projections,
+#: warm-up) starve the Qt event loop for hundreds of milliseconds to seconds on
+#: large tasks.  0.25 ms keeps the GUI responsive without measurably changing
+#: save throughput.
+GIL_SWITCH_SECONDS = 0.00025
+
+
+def tune_gil_scheduling() -> None:
+    """Lower the interpreter GIL switch interval for interactive Qt threads."""
+    try:
+        if sys.getswitchinterval() > GIL_SWITCH_SECONDS:
+            sys.setswitchinterval(GIL_SWITCH_SECONDS)
+    except Exception:  # noqa: BLE001 - tuning must never break startup
+        pass
 
 
 def prepare_environment(

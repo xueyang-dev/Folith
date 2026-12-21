@@ -215,11 +215,18 @@ def task_status_copy(label: str, *, blocking: int = 0) -> TaskStatusCopy:
 
 def summary_status_label(state: Any, snapshot_version: Any = None,
                         snapshot_current: bool = False,
-                        diverged: bool = False) -> str:
+                        diverged: bool = False, *,
+                        blocking: int | None = None) -> str:
     """The task-card label: canonical summary plus snapshot override only."""
     import core
 
-    summary = core.task_status_label(state or {})
+    if blocking is None:
+        summary = core.task_status_label(state or {})
+    else:
+        try:
+            summary = core.task_status_label(state or {}, blocking=blocking)
+        except TypeError:  # test/shim replacement accepting a single argument
+            summary = core.task_status_label(state or {})
     return snapshot_status_label(summary, snapshot_version, snapshot_current, diverged)
 
 
@@ -254,7 +261,8 @@ def attention_issue_count(state: Any, job_id: str = "",
 
 
 def workbench_status_copy(state: Any, preview: Any, job_id: str = "", *,
-                          blocking: int | None = None) -> TaskStatusCopy:
+                          blocking: int | None = None,
+                          active: bool | None = None) -> TaskStatusCopy:
     """Workbench header: live validation, with a source note on disagreement.
 
     The task card only reads the persisted summary.  The workbench keeps its
@@ -274,13 +282,14 @@ def workbench_status_copy(state: Any, preview: Any, job_id: str = "", *,
     snapshot_version = latest.get("snapshot_version")
     snapshot_current = bool(snapshot.get("current"))
     diverged = bool(snapshot.get("diverged"))
+    summary_count = attention_issue_count(state, job_id, active=active)
+    if blocking is None:
+        blocking = summary_count
     summary = summary_status_label(
-        state or {}, snapshot_version, snapshot_current, diverged)
+        state or {}, snapshot_version, snapshot_current, diverged,
+        blocking=blocking)
     preview_label = str(preview.get("status_label") or "").strip()
     label = preview_label or summary
-    if blocking is None:
-        blocking = attention_issue_count(state, job_id)
-    summary_count = attention_issue_count(state, job_id)
     copy = task_status_copy(label, blocking=blocking)
     if copy.key == "review" and blocking:
         copy = replace(copy, detail=i18n.tr(

@@ -178,7 +178,7 @@ class _WorkbenchSaveFlowMixin:
         # A newer edit invalidates any projection still in flight and closes
         # the delivery gate until the new state's pre-check lands.
         self._cancel_save_projection()
-        self.workbench._mark_delivery_stale()
+        self.workbench._mark_delivery_stale(clear_blocking=False)
         self._sync_menu_state()
         self.workbench.show_saved_locally(index, text)
         self._edit_queue.append((job_id, index, text))
@@ -202,7 +202,6 @@ class _WorkbenchSaveFlowMixin:
     def _save_next_edit(self) -> None:
         if not self._edit_queue:
             self._edit_in_flight = False
-            self._update_save_status()
             return
         self._edit_in_flight = True
         job_id, index, text = self._edit_queue.pop(0)
@@ -252,6 +251,8 @@ class _WorkbenchSaveFlowMixin:
                 self.refresh_workbench_soon()
             self._failure(i18n.tr('无法提交'), message, detail, job_id=job_id)
             self._save_next_edit()
+            if job_id == self._current_job_id and not self._edit_in_flight:
+                self._update_save_status()
 
         # The window's cached state is only a hint for the adapter's pre-checks.
         # It can lag the disk by up to one poll interval: a run can finish and the

@@ -27,6 +27,22 @@ def clear_blocking_cache(view, models: dict | None = None) -> None:
         models.pop("blocking_items", None)
 
 
+def attach_review_digest(models: dict, enabled: bool = True) -> dict:
+    """Attach the review view's content digest on the projection worker."""
+    if not enabled or not isinstance(models, dict):
+        return models
+    view = models.get("review")
+    if not isinstance(view, dict) or isinstance(view.get("_view_digest"), str):
+        return models
+    try:
+        from . import review_panel
+        models["review"] = {
+            **view, "_view_digest": review_panel.view_content_digest(view)}
+    except Exception:  # noqa: BLE001 - the panel falls back to hashing
+        pass
+    return models
+
+
 def loading_preview(state: dict) -> dict:
     """Provisional delivery verdict shown while the background warm-up runs."""
     return {
@@ -201,13 +217,14 @@ def apply_saved_edit(view, index: int, state: dict) -> None:
             view._sync_selection_count()
             if view._current_index == index and not view.has_unsaved_editor_text():
                 view._render_segment_detail()
-    view._mark_delivery_stale()
+    view._mark_delivery_stale(clear_blocking=False)
 
 
-def mark_delivery_stale(view) -> None:
+def mark_delivery_stale(view, *, clear_blocking: bool = True) -> None:
     """Invalidate the visible delivery verdict until the worker recomputes it."""
-    view._blocking_cached = None
-    view._blocking_items_cached = None
+    if clear_blocking:
+        view._blocking_cached = None
+        view._blocking_items_cached = None
     view._delivery_preview = loading_preview(view._state)
     view._delivery_rendered = False
     view._delivery_key = ()

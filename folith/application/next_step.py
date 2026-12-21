@@ -86,11 +86,18 @@ def next_step(state: Any, *, review: Any = None, delivery: Any = None,
     review_required = bool(readiness.get("required"))
     if review_required and not bool(readiness.get("ready")):
         return {"kind": "review", "target": "review", "reason": "review_pending"}
+    provided = facts.get("blocking_count")
+    if isinstance(provided, (int, float)) and not isinstance(provided, bool):
+        state_blocking = 0
+        facts_blocking = max(0, int(provided))
+    else:
+        state_blocking = len(_unresolved_blocking(state))
+        facts_blocking = 0
     blocking = max(
         _review_blocking(review, readiness),
-        len(_unresolved_blocking(state)),
+        state_blocking,
         int(delivery.get("blocking_count") or 0),
-        int(facts.get("blocking_count") or 0),
+        facts_blocking,
     )
     if blocking > 0:
         return {"kind": "review", "target": "review", "reason": "blocking"}

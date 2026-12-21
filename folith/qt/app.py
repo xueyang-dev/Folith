@@ -439,7 +439,7 @@ def _main(argv: list[str] | None = None) -> int:
     # job can starve the GUI thread for up to a second, which the Beta
     # acceptance list rules out ("输入和导航不得出现秒级无反馈卡死").  A shorter
     # interval lets the event loop regain control far more often.
-    sys.setswitchinterval(0.001)
+    bootstrap.tune_gil_scheduling()
     saved_override = ""
     if not args.data_dir:
         from .storage_location import saved_data_dir

@@ -217,6 +217,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                  paths: desktop_paths.DesktopPaths,
                  instance_lock: single_instance.AppInstanceLock | None = None,
                  parent: QWidget | None = None) -> None:
+        bootstrap.tune_gil_scheduling()
         super().__init__(parent)
         self.config, self.paths = config, paths
         from folith import usage as usage_module

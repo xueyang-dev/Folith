@@ -1058,8 +1058,12 @@ def _resolved_deterministic_blocker_still_fails(state):
     return False
 
 
-def task_status_label(state, job_id=""):
-    """User-facing task status derived from persisted workflow state."""
+def task_status_label(state, job_id="", *, blocking: int | None = None):
+    """User-facing task status derived from persisted workflow state.
+
+    ``blocking`` may carry an already-computed unresolved-blocking count so
+    callers on the GUI thread do not rescan every finding for a label (#1009).
+    """
     from folith import delivery as _delivery
 
     if job_id:
@@ -1080,8 +1084,11 @@ def task_status_label(state, job_id=""):
         return "待审校"
     if state.get("delivery_status") == "final":
         return "已冻结交付"
-    if state.get("p2_done") and _delivery.unresolved_blocking(state):
-        return "待审校"
+    if state.get("p2_done"):
+        has_blocking = (int(blocking) > 0 if blocking is not None
+                        else bool(_delivery.unresolved_blocking(state)))
+        if has_blocking:
+            return "待审校"
     academic = state.get("academic_state") or {}
     if state.get("p2_done") and state.get("p3_done") and (
             academic.get("quality_status") in ("review_required", "fail", "failed")

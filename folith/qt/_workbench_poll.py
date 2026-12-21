@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import i18n
 from ._workbench_save_flow import _WorkbenchSaveFlowMixin  # noqa: F401 - re-export for window
+from . import _workbench_save_projection as _save_projection
 
 
 
@@ -267,6 +268,7 @@ class _WorkbenchPollMixin:
         self._save_projection_in_flight = True
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
+        review_active = bool(self.workbench.review_panel._is_page_active())
         rebaseline_delta = bool(
             adapter.delta_enabled()
             and self._delta_feed is not None
@@ -281,6 +283,7 @@ class _WorkbenchPollMixin:
             snapshot = state
             models = adapter.workbench_models(
                 job_id, snapshot, count_occurrences=count_occurrences)
+            _save_projection.attach_review_digest(models, review_active)
             models["delivery"] = adapter.delivery_preview(
                 job_id, self.config, state=snapshot)
             delta_payload = None
@@ -669,6 +672,7 @@ class _WorkbenchPollMixin:
         # wait for a settled workbench wait for the projections too.
         self._state_load_in_flight = True
         count_occurrences = self.workbench.terms_open()
+        review_active = bool(self.workbench.review_panel._is_page_active())
         refresh_delivery = terminal_change
         save_token = self._save_projection_token
 
@@ -678,6 +682,7 @@ class _WorkbenchPollMixin:
                 return None
             models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
+            _save_projection.attach_review_digest(models, review_active)
             models["delivery"] = self._delivery_cache.refresh(
                 job_id, self.config, state)
             # Signature observed *with* the state, so a write that lands while
@@ -763,6 +768,7 @@ class _WorkbenchPollMixin:
         self._state_load_in_flight = True
 
         count_occurrences = self.workbench.terms_open()
+        review_active = bool(self.workbench.review_panel._is_page_active())
 
         def read():
             state = (cached_state if signature == cached_at_start
@@ -771,6 +777,7 @@ class _WorkbenchPollMixin:
                 return state, None
             models = _window_module().adapter.workbench_models(
                 job_id, state, count_occurrences=count_occurrences)
+            _save_projection.attach_review_digest(models, review_active)
             # The delivery preview walks the whole document, the most expensive
             # projection: it refreshes on its own cadence and the other polls
             # keep the last result (the panel only repaints on change).
