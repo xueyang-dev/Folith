@@ -4,7 +4,7 @@ from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy
 
 from .. import i18n, motion, style, theme
-from .portrait import portrait
+from .portrait import FRAME_COUNT, portrait
 
 
 class Member(QAbstractButton):
@@ -57,11 +57,8 @@ class Member(QAbstractButton):
         self._glow = value
         self.update()
 
-    _ACTION_STEPS = (1, 2, 2, 3, 0)
-
     def _set_action(self, value):
-        index = min(len(self._ACTION_STEPS) - 1, max(0, int(value * len(self._ACTION_STEPS))))
-        frame = self._ACTION_STEPS[index]
+        frame = min(FRAME_COUNT - 1, int(value * FRAME_COUNT))
         if frame != self._frame:
             self._frame = frame
             self.update()
@@ -72,7 +69,9 @@ class Member(QAbstractButton):
             self.update()
 
     def play_action(self):
-        """Play one interruptible 4-frame signature action and settle cleanly on idle frame 0."""
+        """Clicked and toggled may fire together. Play just one signature gesture."""
+        if self._motion.running("action") or not self.isVisible():
+            return
         self._motion.animate("action", 0.0, 1.0, self._set_action,
                              kind="studio-action", finished=self._finish_action)
 
@@ -110,25 +109,24 @@ class Member(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         w, h = self.width(), self.height()
         rtl = self.isRightToLeft()
-        active = self.isChecked() or self.hasFocus() or self.underMouse()
-
-        # Sleek 48–54 px horizontal navigation pill (maximizes CAT editor vertical room).
-        plaque = QRectF(5, 6, max(12, w - 10), max(24, h - 12))
-        if self.isChecked():
-            fill = color("bg-surface")
-        elif self.underMouse():
-            fill = color("bg-hover")
-        else:
-            fill = color("bg-surface")
-            fill.setAlpha(185 if mode == "light" else 160)
-        p.setBrush(fill)
-        p.setPen(QPen(color("accent" if active else "border-subtle"),
-                      1.8 if self.isChecked() else 1.0))
-        p.drawRoundedRect(plaque, 8, 8)
+        plaque = QRectF(4, 4, w - 8, h - 8)
+        if self.underMouse() or self.isDown():
+            p.setBrush(color("bg-selected" if self.isDown() else "bg-hover"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(plaque, 8, 8)
+        if self._glow:
+            p.save()
+            p.setOpacity(self._glow)
+            p.setBrush(color("accent-soft"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(plaque, 8, 8)
+            p.restore()
         if self.hasFocus():
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(color("accent"), 1.5))
-            p.drawRoundedRect(plaque.adjusted(-2, -2, 2, 2), 10, 10)
+            p.drawRoundedRect(plaque, 8, 8)
+        if self.role != "details":
+            p.fillRect(w - 1 if rtl else 0, 13, 1, h - 26, color("border-divider"))
 
         avatar_h = max(24, min(32, int(plaque.height()) - 6))
         pixmap = portrait(self.role, avatar_h, self.devicePixelRatioF(), mode, self._frame)
@@ -152,7 +150,8 @@ class Member(QAbstractButton):
             text_left = dot_x + 8
             text_right = plaque.right() - 10
         text_rect = QRectF(text_left, plaque.top(), max(0.0, text_right - text_left), plaque.height())
-        p.setPen(color("accent" if self.isChecked() else "text-primary"))
+        ink = theme.STATUS_TONES[self.tone] if self.attention else "text-primary"
+        p.setPen(color("accent" if self.isChecked() else ink))
         label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
         align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
         p.drawText(text_rect.translated(0, y_shift), align, label)

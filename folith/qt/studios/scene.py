@@ -3,21 +3,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-import math
+from math import pi, sin
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTransform
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion, QTransform
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
 
 from folith.desktop import paths as desktop_paths
-from .. import i18n, motion, style, theme
-from .portrait import FRAME_COUNT, portrait
+from .. import i18n, icons, motion, style, theme
+from .overview import Overview
+from .portrait import (
+    FPS, FRAME_COUNT, ROLES, SETTLE_FRAMES, WALK_POSES, paint_manuscript, paint_parcel, portrait,
+)
 
 #: Normalized (cx, foot_y, height_frac) anchors calibrated to chair seats behind desks.
 ANCHORS = {
     "light": {
         "details": (0.138, 0.462, 0.130),
         "terms": (0.233, 0.413, 0.130),
+        "terms_corner": (0.345, 0.395),
         "translate": (
             (0.197, 0.684, 0.142),
             (0.268, 0.641, 0.140),
@@ -28,20 +32,15 @@ ANCHORS = {
             (0.548, 0.436, 0.136),
             (0.619, 0.484, 0.136),
         ),
-        "deliver_home": (0.702, 0.695, 0.148),
-        "deliver_mid": (0.642, 0.805),
-        "deliver_end": (0.585, 0.896, 0.154),
+        "deliver_home": (0.803, 0.592, 0.148),
+        "deliver_mid": (0.613, 0.488),
+        "deliver_end": (0.591, 0.896, 0.226),
         "chief_desk": (0.500, 0.935),
-        "zones": {
-            "plan": (0.190, 0.160),
-            "translate": (0.355, 0.745),
-            "review": (0.585, 0.215),
-            "deliver": (0.810, 0.475),
-        },
     },
     "dark": {
         "details": (0.114, 0.404, 0.136),
         "terms": (0.242, 0.339, 0.136),
+        "terms_corner": (0.380, 0.321),
         "translate": (
             (0.203, 0.692, 0.148),
             (0.294, 0.636, 0.144),
@@ -52,16 +51,10 @@ ANCHORS = {
             (0.669, 0.356, 0.142),
             (0.752, 0.414, 0.142),
         ),
-        "deliver_home": (0.812, 0.655, 0.150),
-        "deliver_mid": (0.708, 0.785),
-        "deliver_end": (0.585, 0.876, 0.156),
+        "deliver_home": (0.812, 0.670, 0.150),
+        "deliver_mid": (0.632, 0.545),
+        "deliver_end": (0.568, 0.876, 0.230),
         "chief_desk": (0.468, 0.930),
-        "zones": {
-            "plan": (0.180, 0.118),
-            "translate": (0.410, 0.740),
-            "review": (0.710, 0.145),
-            "deliver": (0.840, 0.425),
-        },
     },
 }
 
@@ -73,6 +66,7 @@ DESK_OCCLUDERS = {
         ((0.207, 0.398), (0.275, 0.364), (0.303, 0.389), (0.303, 0.398), (0.236, 0.436), (0.207, 0.409)),
         ((0.171, 0.672), (0.445, 0.506), (0.495, 0.541), (0.495, 0.553), (0.223, 0.728), (0.171, 0.684)),
         ((0.468, 0.411), (0.511, 0.382), (0.635, 0.467), (0.635, 0.480), (0.591, 0.516), (0.468, 0.425)),
+        ((.722, .535), (.751, .512), (.884, .606), (.881, .698), (.854, .722), (.725, .622)),
         ((0.312, 1.000), (0.348, 0.879), (0.652, 0.879), (0.688, 1.000)),
     ),
     "dark": (
@@ -83,6 +77,41 @@ DESK_OCCLUDERS = {
         ((0.270, 1.000), (0.308, 0.858), (0.625, 0.858), (0.656, 1.000)),
     ),
 }
+
+
+def _ease(t: float) -> float:
+    t = max(0., min(1., t))
+    return t * t * (3 - 2 * t)
+
+
+@dataclass
+class _Trip:
+    """A round trip. Only a delivery to the chief has no receiving seat."""
+
+    target: str | None
+    start: int
+    travel: int
+    elapsed: int = 0
+    from_right: bool = False
+
+    @property
+    def distance(self):
+        return _ease(min(self.elapsed, self.duration - self.elapsed) / self.travel)
+
+    @property
+    def transfer(self):
+        return _ease((self.elapsed - self.travel) / FRAME_COUNT)
+
+    @property
+    def duration(self):
+        return 2 * self.travel + FRAME_COUNT
+
+    def pose(self):
+        if self.elapsed < self.travel:
+            return "carry", self.elapsed % FRAME_COUNT
+        if self.elapsed < self.travel + FRAME_COUNT:
+            return "offer", self.elapsed - self.travel
+        return "return", (self.elapsed - self.travel - FRAME_COUNT) % FRAME_COUNT
 
 
 @dataclass
@@ -104,6 +133,8 @@ class SeatState:
     target_heading: str = ""
     sample_source: str = ""
     sample_target: str = ""
+    translation: str = ""
+    review_id: str = ""
     primary_cta: str = ""
     segment_index: int | None = None
     target_page: str = "translate"
@@ -130,10 +161,12 @@ class SeatOverlay(QAbstractButton):
         super().__init__(parent)
         self.seat_id = seat_id
         self.state = SeatState(seat_id=seat_id, role="translate", title="", pill="")
-        self._anim_tick = 0.0
         self._sprite_h = 84
-        self._handoff_phase: float | None = None
+        self.pose = ("rest", 0)
+        self.facing_left = False
+        self.cue: tuple[str, int] | None = None
         self._pill_rect = QRectF()
+        self._pill_text = ""
         self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -148,8 +181,12 @@ class SeatOverlay(QAbstractButton):
         pass
 
     def apply_state(self, state: SeatState) -> None:
+        if self.state == state:
+            return
         self.state = state
-        accessible = f"{state.title} · {state.pill}" if state.pill else state.title
+        accessible = state.title
+        if state.progress_text:
+            accessible += f" · {state.progress_text}"
         if state.badge:
             accessible = f"{accessible} · {state.badge}"
         self.setText(accessible)
@@ -157,11 +194,8 @@ class SeatOverlay(QAbstractButton):
         self.setToolTip(f"{accessible}\n{state.scope}".strip())
         self.update()
 
-    def set_tick(self, tick: float) -> None:
-        self._anim_tick = tick
-
     def set_sprite_height(self, height: int) -> None:
-        clamped = max(44, min(148, int(height)))
+        clamped = max(44, min(230, int(height)))
         if clamped != self._sprite_h:
             self._sprite_h = clamped
 
@@ -211,32 +245,31 @@ class SeatOverlay(QAbstractButton):
         if hasattr(stage, "refresh_foreground"):
             stage.refresh_foreground()
 
-    def set_handoff_phase(self, phase: float | None) -> None:
-        self._handoff_phase = phase
-
-    def _current_frame_and_bob(self) -> tuple[int, float]:
-        reduced = motion.reduced()
-        if self._handoff_phase is not None and not reduced:
-            phase = (self._handoff_phase * 2.0) % 1.0
-            frame = min(FRAME_COUNT - 1, int(phase * FRAME_COUNT))
-            bob = -3.0 * abs(math.sin(self._handoff_phase * math.pi * 4.0))
-            return frame, bob
-        act = self.state.activity
-        if act == "working":
-            if reduced:
-                return 2, 0.0
-            phase = (self._anim_tick * 1.45 + self.state.phase_offset) % 1.0
-            seq = (0, 1, 2, 2, 3)
-            frame = seq[min(len(seq) - 1, int(phase * len(seq)))]
-            bob = -2.0 * math.sin(phase * math.pi)
-            return frame, bob
-        if act == "needs_chief":
-            return (0, 0.0) if reduced else (0, -1.2 * abs(math.sin(self._anim_tick * 2.2)))
-        if reduced:
-            return 0, 0.0
-        # Gentle, ultra-calm breathing idle (~3.5s period).
-        bob = -1.2 * (0.5 + 0.5 * math.sin(self._anim_tick * 1.8 + self.state.phase_offset * 6.28))
-        return 0, bob
+    def advance(self, tick: int) -> int:
+        """Select a pose and return ticks to the next visible change."""
+        if self.cue:
+            action, start = self.cue
+            elapsed = tick - start
+            if action == "handoff":
+                if elapsed < FRAME_COUNT:
+                    self.pose = ("handoff", elapsed)
+                    return 1
+                elapsed -= FRAME_COUNT
+            if self.state.activity == "idle" and elapsed < SETTLE_FRAMES:
+                self.pose = ("doze" if action == "doze" else "settle", elapsed)
+                return 1
+            self.cue = None
+        if self.state.activity == "working":
+            offset = round(self.state.phase_offset * FRAME_COUNT)
+            self.pose = ("work", (tick + offset) % FRAME_COUNT)
+            return 1
+        if self.state.activity == "needs_chief":
+            self.pose = ("work", 0)
+            return 0
+        # A three-second breath, staggered between neighbours. Keep eyes closed.
+        phase = tick // 3 + round(self.state.phase_offset * FRAME_COUNT)
+        self.pose = ("rest", phase % FRAME_COUNT)
+        return 3 - tick % 3
 
     def paintEvent(self, event) -> None:  # noqa: N802
         # Visuals are painted unclipped on StudioStage (sprites) and _ForegroundLayer (pills)
@@ -255,14 +288,17 @@ class SeatOverlay(QAbstractButton):
         p.translate(offset)
         w = self.width()
         mid = w / 2.0
-        frame, bob = self._current_frame_and_bob()
+        action, frame = self.pose
         dpr = self.devicePixelRatioF()
-        pix = portrait(self.state.role, self._sprite_h, dpr, mode, frame % FRAME_COUNT)
+        layer = "body" if self.state.role in ("translate", "deliver") else "all"
+        mirrored = self.facing_left if action in WALK_POSES else layer == "body" and self.isRightToLeft()
+        pix = portrait(self.state.role, self._sprite_h, dpr, mode, frame, action, layer=layer,
+                       mirrored=mirrored)
         pw = pix.deviceIndependentSize().width()
         ph = pix.deviceIndependentSize().height()
 
         pill_h = 22.0
-        sprite_top = pill_h + 6.0 + bob
+        sprite_top = pill_h + 6.0
         sprite_cy = sprite_top + ph * 0.52
 
         selected = self.isChecked()
@@ -279,23 +315,44 @@ class SeatOverlay(QAbstractButton):
             p.setBrush(halo)
             p.drawEllipse(QPointF(mid, sprite_cy), radius, radius * 0.85)
 
-        if self.state.role == "deliver":
+        if action in ("carry", "offer", "return"):
             shadow = color("text-primary")
             shadow.setAlpha(34 if mode == "light" else 70)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(shadow)
             p.drawEllipse(QPointF(mid, sprite_top + ph - 3.0), pw * 0.34, 4.0)
 
-        p.drawPixmap(QPointF(mid - pw / 2.0, sprite_top), pix)
+        self.draw_layer(p, pix)
         p.restore()
 
-    def compute_pill_rect(self, stage_w: int) -> QRectF:
+    def draw_layer(self, p: QPainter, pix: QPixmap) -> None:
+        p.save()
+        p.translate(self.width() / 2, 28)
+        p.drawPixmap(QPointF(-pix.deviceIndependentSize().width() / 2, 0), pix)
+        p.restore()
+
+    def paint_desk_tools(self, p: QPainter, mode: str) -> None:
+        action, frame = self.pose
+        if action == "rest" or action in WALK_POSES:
+            return
+        tools = portrait(self.state.role, self._sprite_h, self.devicePixelRatioF(), mode, frame, action,
+                         layer="desk", mirrored=self.isRightToLeft())
+        p.save()
+        p.translate(self.x(), self.y())
+        self.draw_layer(p, tools)
+        p.restore()
+
+    def compute_pill_rect(self, stage_w: int, lane_width: float | None = None) -> QRectF:
         """Compute the exact stage-local floating pill rectangle for painting & click hit-testing."""
         fm = self.fontMetrics()
-        label_text = self.state.pill or self.state.title
+        self._pill_text = self.state.pill or self.state.title
+        if lane_width and fm.horizontalAdvance(self._pill_text) + 24 > lane_width:
+            self._pill_text = self.state.title
+            if fm.horizontalAdvance(self._pill_text) + 24 > lane_width:
+                self._pill_text = f"#{int(self.seat_id.split('-')[1]) + 1}"
         pill_h = 24.0
         max_pill_w = max(48.0, min(192.0, float(stage_w - 8)))
-        pill_w = min(max_pill_w, float(fm.horizontalAdvance(label_text) + 24))
+        pill_w = min(max_pill_w, float(fm.horizontalAdvance(self._pill_text) + 24))
         center_x = self.x() + self.width() / 2.0
         px = max(4.0, min(float(stage_w) - pill_w - 4.0, center_x - pill_w / 2.0))
         py = max(4.0, float(self.y()) + 1.0)
@@ -316,15 +373,19 @@ class SeatOverlay(QAbstractButton):
         center_x = offset.x() + w / 2.0
         selected = self.isChecked()
         fm = self.fontMetrics()
-        label_text = self.state.pill or self.state.title
-        pill_rect = self.compute_pill_rect(stage_w)
+        label_text = self._pill_text
+        pill_rect = self._pill_rect
         pill_h = pill_rect.height()
-        bg = color("bg-surface")
-        bg.setAlpha(242 if selected else (218 if mode == "light" else 212))
+        bg = color("accent-fill" if selected else "bg-surface")
+        if not selected:
+            bg.setAlpha(248 if self.underMouse() else 233)
         p.setBrush(bg)
-        if selected or self.hasFocus():
-            border_col = color("accent")
+        if self.hasFocus() or self.underMouse():
+            border_col = color("text-primary" if selected else "accent")
             border_w = 1.8
+        elif selected:
+            border_col = bg
+            border_w = 1.0
         elif self.state.tone in ("attention", "error"):
             border_col = color(theme.STATUS_TONES[self.state.tone])
             border_w = 1.3
@@ -333,14 +394,20 @@ class SeatOverlay(QAbstractButton):
             border_w = 1.0
         p.setPen(QPen(border_col, border_w))
         p.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
+        if selected:
+            p.setPen(Qt.PenStyle.NoPen)
+            pointer = QPainterPath(QPointF(center_x - 5, pill_rect.bottom() - 1))
+            pointer.lineTo(center_x, pill_rect.bottom() + 4)
+            pointer.lineTo(center_x + 5, pill_rect.bottom() - 1)
+            p.drawPath(pointer)
 
         rtl = self.isRightToLeft()
         dot_x = pill_rect.right() - 9.5 if rtl else pill_rect.left() + 9.5
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(color(theme.STATUS_TONES.get(self.state.tone, "text-muted")))
+        p.setBrush(color("text-on-accent" if selected else theme.STATUS_TONES[self.state.tone]))
         p.drawEllipse(QPointF(dot_x, pill_rect.center().y()), 3.2, 3.2)
 
-        p.setPen(color("accent" if selected else "text-primary"))
+        p.setPen(color("text-on-accent" if selected else "text-primary"))
         text_rect = pill_rect.adjusted(6.0 if rtl else 16.0, 0.0, -16.0 if rtl else -6.0, 0.0)
         elided = fm.elidedText(label_text, Qt.TextElideMode.ElideRight, max(0, int(text_rect.width())))
         p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
@@ -393,19 +460,76 @@ class _ForegroundLayer(QWidget):
 
         # Pass A: Re-blit exact wooden tabletops from room_{light,dark}.jpg ABOVE seated mascots' legs.
         bg_pix = _room_pixmap(mode, self.stage.isRightToLeft())
+        room = self.stage._room_rect()
         if not bg_pix.isNull():
-            room = self.stage._room_rect()
             desk_path = QPainterPath()
-            for poly in DESK_OCCLUDERS[key]:
+            review_desk = QPainterPath()
+            for index, poly in enumerate(DESK_OCCLUDERS[key]):
                 pts = [self.stage._to_stage(rx, ry) for rx, ry in poly]
-                desk_path.moveTo(pts[0])
+                surface = review_desk if index == 3 else desk_path
+                surface.moveTo(pts[0])
                 for pt in pts[1:]:
-                    desk_path.lineTo(pt)
-                desk_path.closeSubpath()
+                    surface.lineTo(pt)
+                surface.closeSubpath()
+            desk_path.addPath(review_desk)
             p.save()
             p.setClipPath(desk_path, Qt.ClipOperation.IntersectClip)
             p.drawPixmap(room, bg_pix, QRectF(bg_pix.rect()))
+            # The central aisle is in front of the review desk but behind the
+            # translation desk. Restore only the overlap with the rear tabletop.
+            trip = self.stage._trips.get("terms")
+            if trip and trip.from_right:
+                actor = self.stage._seats["terms"]
+                p.setClipPath(review_desk, Qt.ClipOperation.IntersectClip)
+                actor.paint_sprite(p, QPointF(actor.x(), actor.y()))
             p.restore()
+
+        # The night room only has a lectern. Draw a matching packing counter here.
+        if key == "dark":
+            p.save()
+            p.translate(self.stage._to_stage(.812, .645))
+            p.scale((-1 if self.isRightToLeft() else 1) * room.width() / 1600, room.height() / 900)
+            p.setPen(QPen(theme.qcolor("#302522"), 2))
+            for light, dark, points in (
+                ("#79583e", "#60412f", [(-116, -14), (67, 58), (67, 130), (-116, 59)]),
+                ("#654b35", "#473224", [(67, 58), (117, 34), (117, 107), (67, 130)]),
+                ("#835c3f", "#4f3625", [(-120, -14), (121, 34), (121, 44), (67, 68), (-120, -4)]),
+                ("#ad835d", "#856044", [(-120, -14), (-66, -38), (121, 34), (67, 58)]),
+            ):
+                panel = QPainterPath()
+                panel.moveTo(*points[0])
+                for point in points[1:]:
+                    panel.lineTo(*point)
+                panel.closeSubpath()
+                grain = QLinearGradient(-100, 0, 100, 30)
+                grain.setColorAt(0, theme.qcolor(light))
+                grain.setColorAt(1, theme.qcolor(dark))
+                p.setBrush(grain)
+                p.drawPath(panel)
+            p.setPen(QPen(theme.qcolor("#33664a36"), 1.2))
+            for x in range(-111, -66, 8):
+                y = -14 - (x + 120) * .44
+                p.drawLine(QPointF(x, y), QPointF(x + 187, y + 72))
+            p.restore()
+
+        # The tools sit on the desk, above the occlusion mask.
+        for sid in self.stage._seat_order:
+            seat = self.stage._seats[sid]
+            if seat.state.role in ("translate", "deliver"):
+                seat.paint_desk_tools(p, mode)
+
+        for sid, trip in self.stage._trips.items():
+            if trip.target and trip.elapsed >= 0 and trip.transfer < 1:
+                sender = self.stage._seats[sid]
+                recipient = self.stage._seats[trip.target]
+                t = trip.transfer
+                start = self.stage._grip(sender)
+                end = self.stage._grip(recipient)
+                center = start * (1 - t) + end * t - QPointF(0, 19 * sin(pi * t))
+                p.save()
+                p.setOpacity(1 - _ease((t - .88) / .12))
+                paint_manuscript(p, sender.state.role, center, sender._sprite_h)
+                p.restore()
 
         # Pass B: Crisp floating pills, badges & empty-review note always stay above every desk.
         zf = QFont(self.font())
@@ -428,25 +552,8 @@ class _ForegroundLayer(QWidget):
 
         for sid in self.stage._seat_order:
             seat = self.stage._seats.get(sid)
-            if seat is not None and not seat.isHidden():
+            if seat is not None and not seat.isHidden() and not seat._pill_rect.isEmpty():
                 seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()), self.width())
-
-        # Foreground label above Chief Editor's Desk tray
-        p.setFont(zf)
-        chief_label = i18n.tr("总编席 · 你的办公桌")
-        tw = fm.horizontalAdvance(chief_label) + 18.0
-        crect = QRectF(
-            self.stage.chief_tray.geometry().center().x() - tw / 2.0,
-            self.stage.chief_tray.geometry().top() - 25.0,
-            tw, 20.0,
-        )
-        pill_bg = color("bg-surface")
-        pill_bg.setAlpha(232)
-        p.setBrush(pill_bg)
-        p.setPen(QPen(color("border-subtle"), 1.0))
-        p.drawRoundedRect(crect, 10.0, 10.0)
-        p.setPen(color("text-secondary"))
-        p.drawText(crect, Qt.AlignmentFlag.AlignCenter, chief_label)
 
         # Crisp outer viewport border
         p.setClipping(False)
@@ -464,7 +571,7 @@ class ChiefDeskTray(QAbstractButton):
         self.book_title = ""
         self.subtitle = ""
         self.delivered = False
-        self.counts = [0, 0, 0, 0, 1]
+        self.counts = [0] * 5
         self.percent = 0
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -476,11 +583,13 @@ class ChiefDeskTray(QAbstractButton):
         self.book_title = title
         self.subtitle = subtitle
         self.delivered = delivered
-        self.counts = list(counts) if sum(counts) > 0 else [0, 0, 0, 0, 1]
+        self.counts = list(counts)
         self.percent = max(0, min(100, int(percent)))
         acc = f"{title} · {subtitle} · {self.percent}%"
         self.setAccessibleName(acc)
-        self.setToolTip(acc)
+        breakdown = i18n.tr("{name} · 已译 {a} · 锁定 {b} · 待核 {c} · 阻断 {d} · 未译 {e}",
+                            name=title, **dict(zip("abcde", counts)))
+        self.setToolTip(f"{breakdown}\n{subtitle}")
         self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
@@ -534,25 +643,22 @@ class ChiefDeskTray(QAbstractButton):
         p.setPen(QPen(color(border_key), 2.0 if (self.delivered or self.hasFocus()) else 1.2))
         p.drawRoundedRect(rect, theme.RADIUS["md"], theme.RADIUS["md"])
 
-        # Left document glyph box
-        icon_rect = QRectF(rect.left() + 10, rect.center().y() - 16, 32, 32)
+        rtl = self.isRightToLeft()
+        icon_x = rect.right() - 42 if rtl else rect.left() + 10
+        icon_rect = QRectF(icon_x, rect.center().y() - 16, 32, 32)
         tint = color("success-soft" if self.delivered else "accent-soft")
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(tint)
         p.drawRoundedRect(icon_rect, 7, 7)
-        ink = color("success" if self.delivered else "accent")
-        p.setPen(QPen(ink, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        doc = icon_rect.adjusted(9, 7, -9, -7)
-        p.drawRoundedRect(doc, 2, 2)
-        p.drawLine(QPointF(doc.left() + 3, doc.top() + 5), QPointF(doc.right() - 3, doc.top() + 5))
-        p.drawLine(QPointF(doc.left() + 3, doc.top() + 9), QPointF(doc.right() - 3, doc.top() + 9))
-        p.drawLine(QPointF(doc.left() + 3, doc.top() + 13), QPointF(doc.right() - 6, doc.top() + 13))
+        ink = "success" if self.delivered else "accent"
+        icons.icon("book-open", 20, ink).paint(p, icon_rect.adjusted(6, 6, -6, -6).toRect())
+        arrow = "chevron-left" if rtl else "chevron-right"
+        icons.icon(arrow, 16, ink).paint(p, QRectF(12 if rtl else self.width() - 28,
+                                                 rect.center().y() - 8, 16, 16).toRect())
 
-        # Middle text: manuscript title + subtitle
-        bar_w = 88.0
-        text_left = icon_rect.right() + 10.0
-        text_right = rect.right() - bar_w - 18.0
+        text_left = rect.left() + (36 if rtl else 52)
+        text_right = rect.right() - (52 if rtl else 36)
+        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
         tf = QFont(self.font())
         tf.setPixelSize(theme.FONT_SIZES["body"])
         tf.setWeight(QFont.Weight.DemiBold)
@@ -560,31 +666,30 @@ class ChiefDeskTray(QAbstractButton):
         p.setPen(color("text-primary"))
         title_rect = QRectF(text_left, rect.top() + 8, max(20.0, text_right - text_left), 19)
         elided_title = p.fontMetrics().elidedText(self.book_title, Qt.TextElideMode.ElideRight, int(title_rect.width()))
-        p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_title)
+        p.drawText(title_rect, align, elided_title)
 
         sf = QFont(self.font())
-        sf.setPixelSize(theme.FONT_SIZES["caption"])
+        sf.setPixelSize(theme.FONT_SIZES["label"])
         sf.setWeight(QFont.Weight.Medium)
         p.setFont(sf)
         p.setPen(color("success" if self.delivered else "accent"))
         sub_rect = QRectF(text_left, rect.top() + 28, max(20.0, text_right - text_left), 17)
         elided_sub = p.fontMetrics().elidedText(self.subtitle, Qt.TextElideMode.ElideRight, int(sub_rect.width()))
-        p.drawText(sub_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_sub)
+        p.drawText(sub_rect, align, elided_sub)
 
-        # Right compact stacked book-health bar + percentage
-        bx = rect.right() - bar_w - 12.0
-        by = rect.center().y() + 2.0
-        p.setPen(color("text-secondary"))
-        p.drawText(QRectF(bx, rect.top() + 9, bar_w, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   f"{self.percent}%")
-        bar_rect = QRectF(bx, by + 4.0, bar_w, 7.0)
+        # Whole-book health is a partition, distinct from translation coverage.
+        bar_w = text_right - text_left
+        bar_rect = QRectF(text_left, rect.bottom() - 4, bar_w, 3)
         clip = QPainterPath()
-        clip.addRoundedRect(bar_rect, 3.5, 3.5)
+        clip.addRoundedRect(bar_rect, 1.5, 1.5)
         p.save()
         p.setClipPath(clip)
+        if rtl:
+            p.translate(self.width(), 0)
+            p.scale(-1, 1)
         total = max(1, sum(self.counts))
         palette = ("success", "accent", "warning", "danger", "border-subtle")
-        cursor = bx
+        cursor = self.width() - text_right if rtl else text_left
         for count, token in zip(self.counts, palette):
             if not count:
                 continue
@@ -593,6 +698,32 @@ class ChiefDeskTray(QAbstractButton):
             cursor += seg_w
         p.restore()
         p.end()
+
+
+class _Parcel(QAbstractButton):
+    """The carton in the courier's arms becomes a native button when it lands."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAccessibleName(i18n.tr("查看交付文件"))
+        self.setToolTip(i18n.tr("查看交付文件"))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hide()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            self.click()
+        else:
+            super().keyPressEvent(event)
+
+    def paintEvent(self, event):  # noqa: N802
+        with QPainter(self) as p:
+            if self.isEnabled() and (self.underMouse() or self.hasFocus()):
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setPen(QPen(theme.qcolor(theme.tokens(style.current_theme())["accent"]), 2))
+                p.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 10, 10)
+                p.translate(0, -2)
+            paint_parcel(p, self.width(), self.height(), self.isEnabled())
 
 
 class StudioStage(QWidget):
@@ -613,15 +744,17 @@ class StudioStage(QWidget):
         self._trans_count = 1
         self._rev_count = 0
         self._review_disabled_note = ""
-        self._deliver_progress = 0.0  # 0.0 = at delivery counter, 1.0 = handed off at Chief's Desk
+        self._deliver_progress = 0.0
+        self._trips: dict[str, _Trip] = {}
         self._delivered = False
         self._tray_target_page = "translate"
-        self._tick = 0.0
-        self._motion = motion.Motion(self)
+        self._clock = QElapsedTimer()
+        self._clock.start()
 
         # Shared low-power animation timer: runs ONLY while stage is visible and motion is allowed.
         self._timer = QTimer(self)
-        self._timer.setInterval(85)  # ~12 fps, lightweight local redraws
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._advance_tick)
 
         # Pre-allocate fixed native seat pool (zero dynamic widget churn on events!)
@@ -635,23 +768,29 @@ class StudioStage(QWidget):
             self._seats[sid] = seat
 
         self._fg_layer = _ForegroundLayer(self)
+        self.overview = Overview(self)
         self.chief_tray = ChiefDeskTray(self)
+        self.parcel = _Parcel(self)
+        self.parcel.clicked.connect(self.chief_tray.click)
         self.chief_tray.clicked.connect(lambda: self.openWorkbenchRequested.emit(self._tray_target_page))
-        self._zone_labels = {
-            "plan": i18n.tr("建档 · 术语"),
-            "translate": i18n.tr("翻译工区"),
-            "review": i18n.tr("审校工区"),
-            "deliver": i18n.tr("交付台"),
-        }
+        self.overview.raise_()
+        self._zone_labels = {}
 
     # ---- Public projection API ---------------------------------------------
     def reset_task(self) -> None:
         """Reset transient seat selection and delivery animation state when switching jobs."""
         self._user_selected = False
         self._delivered = False
-        self._motion.stop("deliver-handoff")
+        self._timer.stop()
+        self._clock.restart()
+        self._seat_order.clear()
+        self._trips.clear()
+        self.parcel.hide()
+        for seat in self._seats.values():
+            seat.cue = None
+            seat.pose = ("rest", 0)
         self._deliver_progress = 0.0
-        self._seats["deliver"].set_handoff_phase(None)
+        self._selected_id = "translate-0"
 
     def apply_projection(
         self,
@@ -666,28 +805,57 @@ class StudioStage(QWidget):
         delivered: bool,
         health_counts: list[int],
         percent: int,
-        zone_labels: dict[str, str] | None = None,
+        zone_labels: dict[str, str],
+        overview: dict,
     ) -> None:
         self._trans_count = max(1, min(4, int(trans_count)))
         self._rev_count = max(0, min(2, int(rev_count)))
         self._review_disabled_note = review_disabled_note
         self._tray_target_page = tray_target_page or "translate"
-        if zone_labels:
-            self._zone_labels.update(zone_labels)
+        self._zone_labels = zone_labels
+        for page, fields in overview.items():
+            self.overview.pages[page].present(*fields)
         was_delivered = self._delivered
+        packing = self._seats["deliver"].state.activity == "working"
         self._delivered = delivered
         self.chief_tray.update_tray(
             book_title, tray_subtitle, delivered=delivered,
             counts=health_counts, percent=percent,
         )
 
+        tick = self._tick()
         visible_ids = []
         by_id = {s.seat_id: s for s in seats}
+        active = next((s for s in seats if s.activity == "working"), None)
+        for sid, trip in list(self._trips.items()):
+            if sid not in by_id or (trip.target and trip.target not in by_id):
+                del self._trips[sid]
+        sender = recipient = None
         for sid, widget in self._seats.items():
             st = by_id.get(sid)
             if st is None:
+                widget.cue = None
                 widget.hide()
             else:
+                old = widget.state
+                if sid in self._seat_order:
+                    # A pause can leave a previously built archive or glossary intact.
+                    # Only pass those on when the next department starts.
+                    advanced = active and ROLES.index(active.role) > ROLES.index(st.role)
+                    finished = st.tone == "done" and st.role in ("translate", "review")
+                    if st.activity == "working":
+                        widget.cue = None
+                        self._trips.pop(sid, None)
+                    elif old.activity != "idle" and st.activity == "idle":
+                        widget.cue = ("settle", tick)
+                        if advanced or finished:
+                            # One representative of a parallel team takes the manuscript.
+                            target = active if advanced else next(
+                                (s for s in seats if ROLES.index(s.role) > ROLES.index(st.role)), None)
+                            if target:
+                                sender, recipient = sid, target.seat_id
+                    elif sid != "deliver" and st.activity == "needs_chief" and old.activity != "needs_chief":
+                        widget.cue = ("handoff", tick)
                 widget.apply_state(st)
                 widget.show()
                 visible_ids.append(sid)
@@ -707,14 +875,16 @@ class StudioStage(QWidget):
             self._selected_id = visible_ids[0]
         self._sync_checked()
 
-        if delivered and not was_delivered:
-            self.play_delivery_handoff()
-        elif not delivered and self._deliver_progress > 0.0:
-            self._motion.stop("deliver-handoff")
-            self._deliver_progress = 0.0
+        if sender and recipient:
+            self._dispatch(sender, recipient, tick)
+        if delivered != was_delivered:
+            self._trips.pop("deliver", None)
+            self._deliver_progress = float(delivered)
+            if delivered and self.isVisible() and not motion.reduced():
+                self._dispatch("deliver", None, tick, packing=packing)
+                self._deliver_progress = 0.
 
-        self._layout_overlays()
-        self._sync_timer()
+        self._advance_tick(relayout=True)
         self.update()
 
     def refresh_foreground(self) -> None:
@@ -744,98 +914,202 @@ class StudioStage(QWidget):
         nxt = visible[(visible.index(current) + step) % len(visible)]
         nxt.setFocus(Qt.FocusReason.TabFocusReason)
 
-    def play_delivery_handoff(self) -> None:
-        """Animate the Delivery mascot walking from the counter to the Chief's Desk."""
-        self._motion.animate(
-            "deliver-handoff", 0.0, 1.0, self._set_deliver_progress, kind="studio-action"
-        )
-
-    def _set_deliver_progress(self, value: float) -> None:
-        self._deliver_progress = max(0.0, min(1.0, float(value)))
-        moving = 0.0 < self._deliver_progress < 1.0
-        self._seats["deliver"].set_handoff_phase(self._deliver_progress if moving else None)
-        self._layout_overlays()
-        self.update()
-
     def _sync_checked(self) -> None:
         for sid, seat in self._seats.items():
             seat.setChecked(sid == self._selected_id)
 
     # ---- Timer lifecycle (zero CPU when hidden or reduced motion!) ---------
-    def _needs_animation(self) -> bool:
-        if not self.isVisible() or motion.reduced():
-            return False
-        return any(
-            not seat.isHidden() and seat.state.activity in ("working", "needs_chief", "idle")
-            for seat in self._seats.values()
-        )
+    def _dispatch(self, sid: str, target: str | None, tick: int, *, packing=False) -> None:
+        from_right = sid == "terms" and target is not None and self._seats[target].state.role == "translate"
+        if from_right:
+            # Receive at the aisle end of the shared table, clear of the other chairs.
+            target = f"translate-{self._trans_count - 1}"
+        # A short packing operation can finish while the proof is still en route.
+        for incoming in self._trips.values():
+            if incoming.target == sid:
+                received = incoming.start + incoming.travel + FRAME_COUNT
+                if received > tick:
+                    tick, packing = received, False
+        # A fast freeze may finish offscreen. Show one packing cycle before departure.
+        if target is None and not packing:
+            tick += FRAME_COUNT
+        seat = self._seats[sid]
+        travel = {"details": 20, "terms": 30, "translate": 36, "review": 34, "deliver": 45}
+        self._trips[sid] = _Trip(target, tick, travel[seat.state.role], from_right=from_right)
+        seat.cue = None
 
-    def _sync_timer(self) -> None:
-        if self._needs_animation():
-            any_working = any(
-                not seat.isHidden() and seat.state.activity == "working"
-                for seat in self._seats.values()
-            )
-            interval = 85 if any_working else 240
-            if self._timer.interval() != interval:
-                self._timer.setInterval(interval)
-            if not self._timer.isActive():
-                self._timer.start()
-        elif self._timer.isActive():
-            self._timer.stop()
-
-    def _advance_tick(self) -> None:
-        self._tick += self._timer.interval() / 1000.0
-        for seat in self._seats.values():
-            if not seat.isHidden():
-                seat.set_tick(self._tick)
+    def _advance_trips(self, tick: int) -> None:
+        rtl = self.isRightToLeft()
+        for sid, trip in list(self._trips.items()):
+            seat = self._seats[sid]
+            trip.elapsed = tick - trip.start
+            if trip.elapsed < 0:
+                if seat.pose[0] != "receive":
+                    seat.pose = ("work", max(0, FRAME_COUNT + trip.elapsed))
+                continue
+            if trip.elapsed >= trip.duration:
+                del self._trips[sid]
+                seat.facing_left = rtl and seat.state.role in ("translate", "deliver")
+                seat.cue = ("doze", trip.start + trip.duration)
+                seat.advance(tick)
+                continue
+            seat.pose = trip.pose()
+            if trip.target and trip.travel <= trip.elapsed < trip.travel + FRAME_COUNT:
+                other = self._seats[trip.target]
+                other.pose = ("receive", trip.elapsed - trip.travel)
+                other.facing_left = rtl if trip.from_right else not rtl
+            if not trip.target:
+                self._deliver_progress = trip.transfer
+        if self._delivered and "deliver" not in self._trips:
+            self._deliver_progress = 1.
+        self._layout_overlays()
         self.update()
+
+    @staticmethod
+    def _grip(seat: SeatOverlay) -> QPointF:
+        h = seat._sprite_h
+        side = -1 if seat.facing_left else 1
+        bob = 4 * abs(sin(4 * pi * seat.pose[1] / FRAME_COUNT)) if seat.pose[0] == "carry" else 0
+        return QPointF(seat.x() + seat.width() / 2 + side * .16 * h,
+                       seat.y() + 28 + h * (110 - bob) / 160)
+
+    def _tick(self) -> int:
+        return self._clock.elapsed() * FPS // 1000
+
+    def _advance_tick(self, *, relayout=False) -> None:
+        if not self._seat_order or not self.isVisible() or motion.reduced():
+            self._timer.stop()
+            self._trips.clear()
+            for seat in self._seats.values():
+                seat.cue = None
+                seat.pose = ("rest" if seat.state.activity == "idle" else "work", 0)
+            self._deliver_progress = float(self._delivered)
+            if self.isVisible():
+                self._layout_overlays()
+                self.update()
+            return
+
+        # Derive frames from elapsed time. A busy event loop skips a late pose
+        # rather than stretching the handoff or replaying a backlog.
+        tick = self._tick()
+        wait = 0
+        dirty = QRegion()
+        for sid in self._seat_order:
+            seat = self._seats[sid]
+            previous = seat.pose
+            delay = seat.advance(tick)
+            if delay and (not wait or delay < wait):
+                wait = delay
+            if previous != seat.pose:
+                pad = seat._sprite_h // 3
+                dirty |= seat.geometry().adjusted(-pad, 8, pad, pad)
+
+        if self._trips:
+            self._advance_trips(tick)
+            wait = 1
+        elif relayout:
+            self._layout_overlays()
+        elif not dirty.isEmpty():
+            self.update(dirty)
+        if not wait:
+            self._timer.stop()
+            return
+        deadline = ((tick + wait) * 1000 + FPS - 1) // FPS
+        self._timer.start(max(1, deadline - self._clock.elapsed()))
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._layout_overlays()
-        self._sync_timer()
+        self._advance_tick(relayout=True)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
-        if self._timer.isActive():
-            self._timer.stop()
+        self._timer.stop()
+        self._trips.clear()
+        for seat in self._seats.values():
+            seat.cue = None
+        self._deliver_progress = float(self._delivered)
 
     # ---- Geometry mapping from normalized room coords to stage pixels ------
     def _room_rect(self) -> QRectF:
         w, h = float(self.width()), float(self.height())
         if w <= 0 or h <= 0:
             return QRectF(0, 0, 1, 1)
+        # Keep the desks in frame. Leave headroom above the rear seats for the
+        # overview, and crop the foreground first in a short, wide window.
         aspect = 16.0 / 9.0
-        if w / h > aspect:
-            # Wider than 16:9 (e.g. narrow stacked layout): crop gently at top & bottom so
-            # back-row seats stay aligned with their chairs without hitting the top edge.
-            rw = w
-            rh = w / aspect
-            y_off = max(h - rh, -0.22 * rh)
-            return QRectF(0.0, y_off, rw, rh)
-        # Narrow / tall stage (e.g. 1024x900): cap horizontal zoom so the active desk span
-        # rx in [0.09, 0.91] always stays inside the viewport with zero seat pile-up.
-        max_rw = w / 0.82
-        rw = min(h * aspect, max_rw)
-        rh = rw / aspect
-        return QRectF((w - rw) / 2.0, (h - rh) / 2.0, rw, rh)
+        rw = min(max(w, h * aspect), w / 0.84)
+        rh = min(max(rw / aspect, h), rw * 0.70, h * 1.30)
+        rear = 0.203 if style.current_theme() == "dark" else 0.283
+        top = max(h - rh, (103 if self._show_overview() else 28) - rear * rh)
+        return QRectF((w - rw) / 2.0, top, rw, rh)
+
+    def _show_overview(self):
+        return self.height() >= 400 and self.width() >= 610
 
     def _to_stage(self, rx: float, ry: float) -> QPointF:
         room = self._room_rect()
         nx = (1.0 - rx) if self.isRightToLeft() else rx
         return QPointF(room.left() + nx * room.width(), room.top() + ry * room.height())
 
-    def _deliver_anchor(self, table: dict) -> tuple[float, float, float]:
-        hx, hy, hh = table["deliver_home"]
+    def _delivery_path(self, table):
+        # In a cropped panorama the manuscript sits higher than the painted desk.
+        # Stop at its visible edge so the tray cannot intercept the courier.
+        room = self._room_rect()
+        limit = (self.chief_tray.y() - room.top() - 10) / room.height()
         mx, my = table["deliver_mid"]
-        ex, ey, eh = table["deliver_end"]
+        ex, ey, _ = table["deliver_end"]
+        return (mx, min(my, limit)), (ex, min(ey, limit))
+
+    def _route(self, sid, trip, homes, table, room):
+        hx, hy, hh = homes[sid]
+        t = trip.distance
+        if trip.target:
+            tx, ty, th = homes[trip.target]
+            # Leave the glossary desk from behind, round its far corner and
+            # approach the translation team through the open central aisle.
+            gap = .84 * th * room.height() / room.width()
+            if trip.from_right:
+                cx, cy = table["terms_corner"]
+                path = QPainterPath(QPointF(hx, hy))
+                path.quadTo(hx + .035, hy - .132, cx, cy)
+                path.quadTo(max(cx + .056, tx + gap), cy, tx + gap, ty - .045)
+                point = path.pointAtPercent(t)
+                self._seats[sid].facing_left = (t > .70 or trip.transfer == 1) != self.isRightToLeft()
+                return point.x(), point.y(), hh + (th - hh) * t
+            # Stand one body width beside the receiving seat, never on top of it.
+            ex, ey = tx - gap, ty - .012
+            mx, my = (hx + ex) / 2, min(hy, ey) - .06
+            if trip.target == "deliver":
+                mx, my = ex, hy
+            height = hh + (th - hh) * t
+        else:
+            (mx, my), (ex, ey) = self._delivery_path(table)
+            # The first part rounds the counter. Most of the depth change is on the last leg.
+            height = hh + (table["deliver_end"][2] - hh) * t * t
+        inv = 1 - t
+        x = inv * inv * hx + 2 * inv * t * mx + t * t * ex
+        y = inv * inv * hy + 2 * inv * t * my + t * t * ey
+        going_left = (ex < hx) if trip.elapsed < trip.travel else not trip.target
+        if trip.transfer == 1:
+            going_left = ex > hx
+        self._seats[sid].facing_left = going_left != self.isRightToLeft()
+        return x, y, height
+
+    def _place_parcel(self, center, width):
+        trip = self._trips.get("deliver")
+        self.parcel.setVisible(self._delivered and (not trip or trip.elapsed >= 0))
+        if self.parcel.isHidden():
+            return
         t = self._deliver_progress
-        inv = 1.0 - t
-        rx = inv * inv * hx + 2 * inv * t * mx + t * t * ex
-        ry = inv * inv * hy + 2 * inv * t * my + t * t * ey
-        rh = hh + (eh - hh) * t
-        return rx, ry, rh
+        courier = self._seats["deliver"]
+        start = self._grip(courier)
+        pos = start * (1 - t) + center * t - QPointF(0, sin(pi * t) * width * .36)
+        size = round((1 - t) * courier._sprite_h * .54 + width * t)
+        self.parcel.setGeometry(round(pos.x() - size / 2), round(pos.y() - size * .38), size, round(size * .76))
+        landed = t == 1
+        self.parcel.setEnabled(landed)
+        self.parcel.setFocusPolicy(Qt.FocusPolicy.StrongFocus if landed else Qt.FocusPolicy.NoFocus)
+        self.parcel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not landed)
 
     def _layout_overlays(self) -> None:
         room = self._room_rect()
@@ -844,13 +1118,35 @@ class StudioStage(QWidget):
         mode = "dark" if style.current_theme() == "dark" else "light"
         table = ANCHORS[mode]
 
+        # Position the manuscript before calculating the handoff destination.
+        cx, cy = table["chief_desk"]
+        center = self._to_stage(cx, cy)
+        parcel_w = max(62, min(94, round(room.height() * .122)))
+        trip = self._trips.get("deliver")
+        space = (parcel_w + 4) * (trip.distance if trip and trip.transfer < 1 else self._deliver_progress)
+        tray_w = min(328, round(room.width() * .31), self.width() - 32)
+        tray_w = max(156, tray_w - round(space * .68))
+        center.setX(center.x() + (.5 if self.isRightToLeft() else -.5) * space)
+        self.chief_tray.setFixedWidth(tray_w)
+        tx = max(12, min(self.width() - tray_w - 12, round(center.x() - tray_w / 2.0)))
+        desk_bottom = min(self.height() - 10, round(room.bottom()) - 8)
+        ty = min(desk_bottom - self.chief_tray.height(), round(center.y() - self.chief_tray.height() / 2.0))
+        ty = max(12, ty)
+        self.chief_tray.setGeometry(tx, ty, tray_w, self.chief_tray.height())
+
+        side = -1 if self.isRightToLeft() else 1
+        drop = QPointF(tx + tray_w / 2 + side * (tray_w / 2 + parcel_w / 2 + 4), ty + 24)
         placed: list[tuple[float, SeatOverlay]] = []
+        homes = {}
 
         def place(seat_id: str, rx: float, ry: float, h_frac: float) -> None:
             seat = self._seats.get(seat_id)
             if seat is None or seat.isHidden():
                 return
-            sprite_h = max(44, round(room.height() * h_frac))
+            trip = self._trips.get(seat_id)
+            if trip and trip.elapsed >= 0:
+                rx, ry, h_frac = self._route(seat_id, trip, homes, table, room)
+            sprite_h = max(44, min(230 if seat_id == "deliver" else 148, round(room.height() * h_frac)))
             seat.set_sprite_height(sprite_h)
             # Keep the clickable hitbox tight to the mascot silhouette so adjacent seats
             # never steal each other's center-point clicks (pills paint in _ForegroundLayer).
@@ -862,8 +1158,7 @@ class StudioStage(QWidget):
             seat.setGeometry(x, y, box_w, box_h)
             placed.append((ry, seat))
 
-        place("details", *table["details"])
-        place("terms", *table["terms"])
+        homes.update(details=table["details"], terms=table["terms"], deliver=table["deliver_home"])
 
         # Center subset of seats nicely along the 4-seat translation table when concurrency < 4.
         t_anchors = table["translate"]
@@ -876,36 +1171,48 @@ class StudioStage(QWidget):
         else:
             t_slots = t_anchors
         for i, anchor in enumerate(t_slots):
-            place(f"translate-{i}", *anchor)
+            homes[f"translate-{i}"] = anchor
 
         r_anchors = table["review"]
         for i in range(self._rev_count):
-            place(f"review-{i}", *r_anchors[i])
+            homes[f"review-{i}"] = r_anchors[i]
 
-        place("deliver", *self._deliver_anchor(table))
+        for sid, anchor in homes.items():
+            place(sid, *anchor)
 
         # Depth-sort mascots back-to-front (painter's algorithm), refresh pill hit-rects, then raise occluders & tray!
         sorted_placed = sorted(placed, key=lambda item: item[0])
-        self._depth_order = [seat.seat_id for _ry, seat in sorted_placed]
+        order = [seat.seat_id for _ry, seat in sorted_placed]
+        if order != self._depth_order:
+            self._depth_order = order
+            for _ry, seat in sorted_placed:
+                seat.stackUnder(self._fg_layer)
         for _ry, seat in sorted_placed:
-            seat.raise_()
-            seat.compute_pill_rect(self.width())
+            lane_width = None
+            if seat.state.role == "translate" and self._trans_count > 1:
+                lane_width = abs(t_slots[-1][0] - t_slots[-2][0]) * room.width() - 3
+            elif seat.state.role == "review" and self._rev_count > 1:
+                lane_width = abs(r_anchors[1][0] - r_anchors[0][0]) * room.width() - 3
+            if seat.pose[0] in ("carry", "offer", "return"):
+                seat._pill_rect = QRectF()
+            else:
+                seat.compute_pill_rect(self.width(), lane_width)
 
-        # Foreground Chief Editor's Desk manuscript dossier tray — anchored to the wooden desk!
-        cx, cy = table["chief_desk"]
-        center = self._to_stage(cx, cy)
-        tray_w = max(276, min(370, self.width() - 32))
-        self.chief_tray.setFixedWidth(tray_w)
-        tx = max(12, min(self.width() - tray_w - 12, round(center.x() - tray_w / 2.0)))
-        desk_bottom = min(self.height() - 10, round(room.bottom()) - 8)
-        ty = min(desk_bottom - self.chief_tray.height(), round(center.y() - self.chief_tray.height() / 2.0))
-        ty = max(12, ty)
-        self.chief_tray.setGeometry(tx, ty, tray_w, self.chief_tray.height())
+        # The end seat's floating label can otherwise cover the passing specialist.
+        glossary = self._trips.get("terms")
+        if glossary and glossary.from_right:
+            receiver = self._seats[glossary.target]
+            walker = self._seats["terms"].geometry().adjusted(0, 28, 0, 0)
+            if receiver._pill_rect.intersects(QRectF(walker)):
+                receiver._pill_rect = QRectF()
 
         self._fg_layer.setGeometry(self.rect())
-        self._fg_layer.raise_()
         self._fg_layer.update()
-        self.chief_tray.raise_()
+        self._place_parcel(drop, parcel_w)
+        self.overview.setVisible(self._show_overview())
+        dock_w = min(740, self.width() - 32)
+        self.overview.setGeometry((self.width() - dock_w) // 2, 10 if self.height() < 540 else 20, dock_w, 69)
+
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # Share click selection across both the mascot body and its wider floating pill label.
@@ -919,11 +1226,17 @@ class StudioStage(QWidget):
                     return
         super().mousePressEvent(event)
 
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.LayoutDirectionChange):
+            # The theme name is committed after the stylesheet change.
+            QTimer.singleShot(0, self, self._layout_overlays)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._layout_overlays()
 
-    # ---- Paint room layer + subtle zone labels + delivery dotted path ------
+    # ---- Paint room layer and delivery path ------
     def paintEvent(self, event) -> None:  # noqa: N802
         mode = style.current_theme()
         tokens = theme.tokens(mode)
@@ -944,14 +1257,19 @@ class StudioStage(QWidget):
         room = self._room_rect()
         bg_pix = _room_pixmap(mode, self.isRightToLeft())
         if not bg_pix.isNull():
+            if room.top() > 0:
+                # Continue the empty back wall above the chairs on tall displays.
+                source = QRectF(0, 0, bg_pix.width(), 1)
+                p.drawPixmap(QRectF(room.left(), 0, room.width(), room.top() + 1), bg_pix, source)
             p.drawPixmap(room, bg_pix, QRectF(bg_pix.rect()))
 
         table = ANCHORS["dark" if mode == "dark" else "light"]
 
         # Subtle dotted delivery guide curve from Delivery counter to foreground Chief's Desk
         start = self._to_stage(*table["deliver_home"][:2])
-        ctrl = self._to_stage(*table["deliver_mid"])
-        end = self._to_stage(*table["deliver_end"][:2])
+        midpoint, destination = self._delivery_path(table)
+        ctrl = self._to_stage(*midpoint)
+        end = self._to_stage(*destination)
         path = QPainterPath(start)
         path.quadTo(ctrl, end)
         dash_col = color("success" if self._delivered else "text-muted")
@@ -961,27 +1279,6 @@ class StudioStage(QWidget):
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
-
-        # Subtle borderless architectural zone labels blended directly onto the floor/walls
-        zf = QFont(self.font())
-        zf.setPixelSize(theme.FONT_SIZES["label"])
-        zf.setWeight(QFont.Weight.DemiBold)
-        p.setFont(zf)
-        fm = p.fontMetrics()
-        for key, (zx, zy) in table["zones"].items():
-            text = self._zone_labels.get(key, "")
-            if not text:
-                continue
-            pt = self._to_stage(zx, zy)
-            if pt.y() < 16 or pt.y() > self.height() - 16:
-                continue
-            tw = fm.horizontalAdvance(text) + 12.0
-            th = 20.0
-            zrect = QRectF(pt.x() - tw / 2.0, pt.y() - th / 2.0, tw, th)
-            ink = color("text-secondary")
-            ink.setAlpha(185 if mode == "light" else 205)
-            p.setPen(ink)
-            p.drawText(zrect, Qt.AlignmentFlag.AlignCenter, text)
 
         # Layer 1: Paint all visible mascots unclipped in back-to-front depth order
         # (before _ForegroundLayer paints the wooden desk occluders & floating pills on top).

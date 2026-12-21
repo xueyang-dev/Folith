@@ -116,6 +116,8 @@ def test_layout_and_reduced_motion(client, monkeypatch):
     b = _open(client)
     window, app = client["window"], client["app"]
     desk = b.studio
+    assert not desk.stage._timer.isActive()
+    assert all(seat.pose == ("rest", 0) for seat in desk.stage._seats.values())
     desk.enter_workbench()
     translate = desk.members["translate"]
     review = desk.members["review"]
@@ -211,19 +213,20 @@ def test_chapter_navigation_and_tools_preserve_the_editor(client, monkeypatch):
     assert not calls
 
 
-def test_studio_navigation_and_responsive_layout(client):
+def test_studio_navigation_and_responsive_layout(client, monkeypatch):
     from folith.qt.studios.portrait import portrait
 
+    # Supply the same two chapters on the opening and background outline reads.
+    outline = {"outline": {"nodes": [{"id": "a", "title": "一  开篇"}, {"id": "b", "title": "二  终章"}]}}
+    mapping = {"nodes": {
+        "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
+        "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
+    }}
+    monkeypatch.setattr(client["adapter"], "task_outline", lambda *args, **kwargs: outline)
+    monkeypatch.setattr(client["adapter"], "outline_mapping", lambda *args, **kwargs: mapping)
     b = _open(client)
     s = b.studio
-    # Give a 2-chapter outline to verify multi-chapter rail & zero toolbar overlap at medium widths.
-    b.update_outline(
-        {"outline": {"nodes": [{"id": "a", "title": "一  开篇"}, {"id": "b", "title": "二  终章"}]}},
-        {"nodes": {
-            "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
-            "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
-        }},
-    )
+    b.update_outline(outline, mapping)
     s.enter_workbench()
     window = client["window"]
     assert s.back_to_office.isVisible()
@@ -238,13 +241,6 @@ def test_studio_navigation_and_responsive_layout(client):
         assert not portrait(role, 60, 2, "dark").isNull()
     window.resize(1440, 873)
     client["app"].processEvents()
-    b.update_outline(
-        {"outline": {"nodes": [{"id": "a", "title": "一  开篇"}, {"id": "b", "title": "二  终章"}]}},
-        {"nodes": {
-            "a": dict(state="resolved", first_segment_index=0, last_segment_index=5),
-            "b": dict(state="resolved", first_segment_index=6, last_segment_index=11),
-        }},
-    )
     assert s.rail.isVisible() and 220 <= s.rail.width() <= 240
     assert 296 <= s.editorial.width() <= 320
     s.collapse(True)
@@ -317,18 +313,170 @@ def test_editorial_decisions_and_usage(client, monkeypatch):
 
 
 def test_portrait_details_remain_clear(qt_app):
-    from folith.qt.studios.portrait import FRAME_COUNT, ROLES, portrait
+    from folith.qt.studios.portrait import FRAME_COUNT, ROLES, SETTLE_FRAMES, portrait
 
+    assert FRAME_COUNT == 30
     for role in ROLES:
-        idle_light = portrait(role, 68, 2, "light", frame=0)
-        peak_light = portrait(role, 68, 2, "light", frame=2)
-        idle_dark = portrait(role, 68, 2, "dark", frame=0)
-        assert not idle_light.isNull() and not peak_light.isNull() and not idle_dark.isNull()
-        assert idle_light.devicePixelRatio() == 2 and idle_dark.devicePixelRatio() == 2
-        assert idle_light.toImage() != peak_light.toImage()
-        assert idle_light.toImage() != idle_dark.toImage()
-        for f in range(FRAME_COUNT):
-            assert not portrait(role, 68, 2, "light", frame=f).isNull()
+        light = portrait(role, 68, 2, "light")
+        dark = portrait(role, 68, 2, "dark")
+        assert light.devicePixelRatio() == dark.devicePixelRatio() == 2
+        assert light.toImage() != dark.toImage()
+        poses = [light.toImage()]
+        for action in ("work", "handoff", "rest"):
+            frames = [portrait(role, 68, 2, "light", f, action) for f in range(FRAME_COUNT)]
+            assert all(not pix.isNull() for pix in frames)
+            if action == "rest":
+                assert frames[0].toImage() != poses[0]
+                assert frames[0].toImage() == portrait(role, 68, 2, "light", SETTLE_FRAMES - 1, "settle").toImage()
+            else:
+                assert frames[0].toImage() == poses[0]
+            peak = frames[FRAME_COUNT // 2].toImage()
+            assert peak not in poses
+            poses.append(peak)
+
+
+def test_translator_writes_on_stationary_sheet(qt_app):
+    from folith.qt.studios.portrait import FRAME_COUNT, portrait
+
+    # The bottom and left corners of the paper must stay fixed while the pencil moves.
+    frames = [portrait("translate", 160, 1, "light", i, "work", layer="desk").toImage()
+              for i in range(FRAME_COUNT)]
+    for corner in ((88, 125, 16, 12), (118, 148, 22, 10)):
+        sample = frames[0].copy(*corner)
+        assert any(sample.pixelColor(x, y).alpha() for x in range(sample.width()) for y in range(sample.height()))
+        assert all(frame.copy(*corner) == sample for frame in frames)
+    assert frames[0].copy(115, 75, 65, 40) != frames[15].copy(115, 75, 65, 40)
+    for i in range(FRAME_COUNT):
+        asleep = portrait("translate", 160, 1, "light", i, "rest")
+        assert asleep.toImage() == portrait("translate", 160, 1, "light", i, "rest", layer="body").toImage()
+
+
+def test_mascot_stage_changes_and_delivery(client, monkeypatch):
+    from folith.qt.studios.portrait import SETTLE_FRAMES
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    stage = b.studio.stage
+    seats = stage._seats
+    tick = 150
+    monkeypatch.setattr(stage, "_tick", lambda: tick)
+    b.apply_runtime({"status": "running", "stage_id": "document_processing"})
+    assert seats["details"].pose == ("work", 0)
+    b.apply_runtime({"status": "running", "stage_id": "terminology"})
+
+    def step(frames):
+        nonlocal tick
+        tick += frames
+        stage._advance_tick()
+
+    def check_trip(sid, target):
+        seat = seats[sid]
+        home = seat.geometry()
+        trip = stage._trips[sid]
+        assert trip.target == target and seat.pose == ("carry", 0)
+        if sid == "terms":
+            step(trip.travel // 2)
+            corner = seat.geometry()
+            assert corner.left() > home.right()
+            assert corner.bottom() < home.bottom()
+        step(trip.travel + 15 - trip.elapsed)
+        assert seat.pose == ("offer", 15) and seats[target].pose == ("receive", 15)
+        assert seat.geometry() != home
+        gap = abs(seat.geometry().center().x() - seats[target].geometry().center().x())
+        assert 0.6 * seat._sprite_h < gap < 1.2 * seat._sprite_h
+        step(15)
+        assert seat.pose[0] == "return"
+        if sid == "terms":
+            assert seat.x() > seats[target].x()
+            step(trip.travel // 2)
+            assert seat.geometry() == corner
+        step(trip.duration - trip.elapsed + SETTLE_FRAMES)
+        assert seat.geometry() == home and seat.pose[0] == "rest"
+
+    check_trip("details", "terms")
+    b.apply_runtime({"status": "running", "stage_id": "translation",
+                     "stage_progress": {"in_flight": [1, 2]}})
+    first, second = seats["translate-0"].pose, seats["translate-1"].pose
+    assert first[0] == second[0] == "work" and first[1] != second[1]
+    check_trip("terms", "translate-1")
+    monkeypatch.setitem(b.review_panel._view, "readiness", {"status": "pending", "required": True})
+    b.apply_runtime({"status": "running", "stage_id": "segment_review"})
+    assert list(stage._trips) == ["translate-1"]
+    check_trip("translate-1", "review-0")
+    b.apply_runtime({"status": "paused", "stage_id": "segment_review"})
+    assert not stage._trips
+    step(SETTLE_FRAMES)
+    assert seats["review-0"].pose[0] == "rest"
+    b.apply_runtime({"status": "running", "stage_id": "segment_review"})
+    b.begin_operation(b.job_id, "打包", studio_role="deliver")
+    courier = seats["deliver"]
+    home = courier.geometry()
+    assert courier.pose[0] == "work" and stage.parcel.isHidden()
+    check_trip("review-0", "deliver")
+    b.apply_runtime({"status": "completed"})
+    b.end_operation(b.job_id)
+    assert stage.parcel.isHidden() and stage._deliver_progress == 0
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    journey = stage._trips["deliver"]
+    assert courier.pose[0] == "work" and stage.parcel.isHidden()
+    step(journey.start - tick + 20)
+    assert courier.pose[0] == "carry" and not stage.parcel.isEnabled()
+    halfway = courier._sprite_h
+    step(journey.travel - 20)
+    assert courier._sprite_h > halfway > home.height() - 28
+    assert courier.geometry().bottom() <= stage.chief_tray.y()
+    step(15)
+    assert .45 < stage._deliver_progress < .55
+    step(15)
+    assert courier.pose[0] == "return" and stage.parcel.isEnabled()
+    package = stage.parcel.geometry()
+    assert stage.childAt(package.center()) is stage.parcel
+    assert not package.intersects(stage.chief_tray.geometry())
+    step(journey.travel)
+    assert courier.geometry() == home and courier.pose[0] == "doze"
+    step(SETTLE_FRAMES)
+    assert courier.pose[0] == "rest" and stage.parcel.geometry() == package
+    QTest.mouseClick(stage.parcel, Qt.MouseButton.LeftButton)
+    assert not b.studio.in_panorama() and b.current_page_id() == "deliver"
+    assert not stage._timer.isActive()
+
+
+def test_delivery_interrupted_or_revoked(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client)
+    stage = b.studio.stage
+    courier = stage._seats["deliver"]
+    home = courier.geometry()
+    tick = 120
+    monkeypatch.setattr(stage, "_tick", lambda: tick)
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    tick = stage._trips["deliver"].start + 36
+    stage._advance_tick()
+    assert courier.geometry() != home
+    b._delivery_preview = {"snapshot": {"current": False}}
+    b.studio._refresh_panorama()
+    assert stage.parcel.isHidden() and courier.geometry() == home and not stage._trips
+    assert not courier._pill_rect.isEmpty()
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    tick = stage._trips["deliver"].start + 36
+    stage._advance_tick()
+    b.studio.enter_workbench()
+    assert not stage._trips and not stage._timer.isActive()
+    b.studio.show_panorama()
+    client["app"].processEvents()
+    # Switching layouts can resize the panorama. Check the current desk anchor.
+    from folith.qt import style
+    from folith.qt.studios.scene import ANCHORS
+
+    table = ANCHORS["dark" if style.current_theme() == "dark" else "light"]
+    desk = stage._to_stage(*table["deliver_home"][:2])
+    assert abs(courier.geometry().center().x() - desk.x()) < 2
+    assert abs(courier.geometry().bottom() - desk.y() - 5) < 2
+    assert stage.parcel.isEnabled() and stage.parcel.isVisible()
+    assert not courier._pill_rect.isEmpty()
 
 
 def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
@@ -349,6 +497,8 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
     window.resize(1440, 873)
     client["app"].processEvents()
     assert desk.top_rule.isVisible() and desk.footer_rule.isVisible()
+    assert desk.preview.isVisible() and desk.reason.isHidden()
+    assert desk.note_text.text() == "请核对本章中的称谓。"
     assert desk.review.accessibleName() == desk.review.text()
     assert not desk.grab().isNull()
     QTest.keyClick(desk.review, Qt.Key.Key_Return)
@@ -356,6 +506,7 @@ def test_editorial_desk_links_dividers_and_distinct_toolbar_icons(client):
     window.resize(980, 800)
     client["app"].processEvents()
     assert desk.top_rule.isHidden() and desk.footer_rule.isHidden()
+    assert desk.preview.isHidden()
     assert not desk.grab().isNull()
     # Find & Replace and Concordance must not collapse to two identical magnifying glasses.
     assert b.find_replace_button.icon().pixmap(16, 16).toImage() != (
@@ -630,3 +781,91 @@ def test_living_studio_responsive_themes_hit_testing_and_rtl(client):
     stage._layout_overlays()
     app.processEvents()
     assert stage._seats["details"].x() > stage._seats["deliver"].x()
+
+
+def test_panorama_reading_and_direct_actions(client):
+    b = _open(client, batch_plan={"concurrency": 4, "review_overlap_in_flight_cap": 2},
+              findings=[{"finding_id": f"f{i}", "segment_index": i, "severity": "blocking",
+                         "reason": "核对译名与上下文。" * 90, "resolved": False} for i in (2, 3)])
+    window, app = client["window"], client["app"]
+    studio = b.studio
+    stage, inspector = studio.stage, studio.inspector
+    window.resize(980, 720)
+    stage.select_seat("review-1")
+    app.processEvents()
+    app.processEvents()
+    seat = stage.selected_state()
+    assert seat.review_id and seat.segment_index is not None
+    assert inspector.translation.text() == b._rows_by_index[seat.segment_index].target
+    assert inspector.status_chip.property("tone") == "warn"
+    assert inspector.preview.verticalScrollBar().maximum() > 0
+    for widget in (inspector.identity, inspector.actions, inspector.footer):
+        assert not inspector.preview.geometry().intersects(widget.geometry())
+    assert inspector.actions.geometry().bottom() < inspector.footer.y()
+    assert stage.overview.isVisible()
+    assert stage.overview.pages["translate"].percent == 50
+    assert stage.overview.pages["review"].detail == "2 待核"
+    assert stage.overview.pages["deliver"].detail == "2 项阻断"
+    inspector.open_btn.click()
+    assert b.current_page_id() == "review"
+    assert b.review_panel.selected_item()["id"] == seat.review_id
+
+    for page in ("deliver", "translate", "review"):
+        studio.show_panorama()
+        QTest.keyClick(stage.overview.pages[page], Qt.Key.Key_Return)
+        assert b.current_page_id() == page and not studio.in_panorama()
+
+
+def test_panorama_incremental_coverage_and_hidden_poll(client, monkeypatch):
+    from dataclasses import replace
+    from folith.qt.studios import desk
+
+    b = _open(client)
+    s = b.studio
+    model = s.chapters.model()
+    assert len(model.translated) == 6
+    changed = replace(b._all_rows[9], target="新增译文")
+    assert b.apply_delta(b.job_id, [changed], [9])
+    assert len(model.translated) == 7
+    assert s.stage.chief_tray.percent == 58
+    assert model.totals == [7, 0, 0, 0, 5]
+    s.enter_workbench(page="translate")
+    with monkeypatch.context() as patch:
+        def unexpected(*args):
+            raise AssertionError("Hidden stage rebuilt on runtime update")
+
+        patch.setattr(desk, "build_stage_projection", unexpected)
+        b.apply_runtime({"status": "running", "progress_total": 12, "progress_completed": 7})
+        b.show_saved_locally(8, "本地保存")
+    s.show_panorama()
+    assert s.stage.overview.pages["translate"].percent == 67
+    assert s.stage.chief_tray.counts == [8, 0, 0, 0, 4]
+
+
+def test_panorama_short_window_handoff_and_long_labels(client, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 4, "review_overlap_in_flight_cap": 2})
+    window = client["window"]
+    window.resize(980, 720)
+    stage = b.studio.stage
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    client["app"].processEvents()
+    for i in range(4):
+        seat = stage._seats[f"translate-{i}"]
+        name = f"Übersetzer {i + 1}"
+        seat.apply_state(replace(seat.state, title=name, pill=name))
+        assert name in seat.accessibleName()
+    for direction in (Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft):
+        stage.setLayoutDirection(direction)
+        client["app"].processEvents()
+        labels = [stage._seats[f"translate-{i}"]._pill_rect for i in range(4)]
+        assert all(not a.intersects(b) for a, b in zip(labels, labels[1:]))
+        courier = stage._seats["deliver"]
+        assert stage.childAt(courier.geometry().center()) is courier
+        assert courier.geometry().bottom() < stage.chief_tray.y()
+        assert stage.parcel.isVisible() and stage.parcel.isEnabled()
+        assert stage.childAt(stage.parcel.geometry().center()) is stage.parcel
+        assert not stage.parcel.geometry().intersects(stage.chief_tray.geometry())

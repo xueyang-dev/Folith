@@ -2541,7 +2541,8 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
                 self._notice(i18n.tr('上一个操作还在进行，请等它完成。'),
                              error=True, job_id=job_id)
                 return
-            self.workbench.begin_operation(job_id, message, progress_text)
+            self.workbench.begin_operation(job_id, message, progress_text,
+                                           studio_role="deliver" if fn is adapter.deliver else "")
             busy = _HeaderOperation(self.workbench, job_id)
         else:
             busy = self._busy(message)
@@ -3397,7 +3398,7 @@ class MainWindow(_WorkbenchPollMixin, QMainWindow):
         if self.workbench.operation_active(job_id):
             self._notice(i18n.tr('上一个操作还在进行，请等它完成。'), error=True, job_id=job_id)
             return False
-        self.workbench.begin_operation(job_id, i18n.tr('正在保存术语…'), None)
+        self.workbench.begin_operation(job_id, i18n.tr('正在保存术语…'), studio_role="terms")
         self.workbench.terms_panel.setEnabled(False)
 
         def finished():

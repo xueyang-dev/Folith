@@ -4191,7 +4191,7 @@ class WorkbenchView(QWidget):
             self._sync_stage_footer()
         domain_set = set(domains or ())
         if self.studio and self.studio.enabled and positions:
-            self.studio.patch(rows)
+            self.studio.patch([self._all_rows[pos] for pos in positions])
         if "stage" in domain_set or counters:
             self._render_stage()
         self._render_activity()
@@ -6407,12 +6407,14 @@ class WorkbenchView(QWidget):
         self._sync_header_actions()
 
     # ---- 一次性操作（审校、交付、导出…）显示在顶栏状态组里 ----
-    def begin_operation(self, job_id: str, message: str, progress_text=None) -> None:
+    def begin_operation(self, job_id: str, message: str, progress_text=None, *, studio_role="") -> None:
         """``progress_text(done, total)`` 给出有进度时的那一行（没有就一直显示 ``message``）。"""
         self._operations[job_id] = {"message": message, "done": 0, "total": 0,
-                                    "progress_text": progress_text}
+                                    "progress_text": progress_text, "studio_role": studio_role}
         if job_id == self.job_id:
             self._render_runtime()
+            if studio_role and self.studio:
+                self.studio._refresh_panorama()
 
     def set_operation_progress(self, job_id: str, done: int, total: int) -> None:
         operation = self._operations.get(job_id)
@@ -6423,8 +6425,11 @@ class WorkbenchView(QWidget):
             self._render_runtime()
 
     def end_operation(self, job_id: str) -> None:
-        if self._operations.pop(job_id, None) is not None and job_id == self.job_id:
+        operation = self._operations.pop(job_id, None)
+        if operation is not None and job_id == self.job_id:
             self._render_runtime()
+            if operation.get("studio_role") and self.studio:
+                self.studio._refresh_panorama()
 
     def operation_active(self, job_id: str) -> bool:
         return job_id in self._operations
@@ -7312,6 +7317,8 @@ class WorkbenchView(QWidget):
         else:
             self._reset_all_rows([overlaid if item.index == index else item
                                   for item in self._all_rows])
+        if self.studio and self.studio.enabled:
+            self.studio.patch([overlaid])
         position = self._pos_by_index.get(index)
         if position is not None:
             self._rows[position] = overlaid

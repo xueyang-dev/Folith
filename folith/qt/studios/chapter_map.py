@@ -57,6 +57,9 @@ class HealthModel(QAbstractListModel):
         self.buckets = {}
         self.issues = {}
         self.reasons = {}
+        self.translated = set()
+        self.totals = [0] * len(COLORS)
+        self.pending_review = []
 
     def rowCount(self, parent=QModelIndex()):  # noqa: N802
         return 0 if parent.isValid() else len(self.chapters)
@@ -87,6 +90,10 @@ class HealthModel(QAbstractListModel):
                         if item.get("reason") and not item.get("handled")}
         self.reasons.update((item.get("segment_index"), item["reason"]) for item in blockers
                             if item.get("reason"))
+        self.pending_review = [item for item in queue
+                               if item.get("list_group") == "must" and not item.get("handled")]
+        self.translated.clear()
+        self.totals = [0] * len(COLORS)
         self.owner.clear()
         self.buckets.clear()
         number = 0
@@ -94,15 +101,19 @@ class HealthModel(QAbstractListModel):
             while row.index > self.chapters[number].last:
                 number += 1
             self.owner[row.index] = number
+            # Coverage is independent of lock and review status.
+            if row.target.strip():
+                self.translated.add(row.index)
             bucket = self.buckets[row.index] = self.bucket(row)
             chapter = self.chapters[number]
             if bucket in (2, 3) and (chapter.issue is None or bucket > self.buckets[chapter.issue]):
                 chapter.issue = row.index
             chapter.counts[bucket] += 1
+            self.totals[bucket] += 1
         # The review queue counts items. The bar counts each segment once.
-        for item in queue:
+        for item in self.pending_review:
             index = item.get("segment_index")
-            if index in self.owner and item.get("list_group") == "must" and not item.get("handled"):
+            if index in self.owner:
                 self.chapters[self.owner[index]].pending += 1
         self.endResetModel()
 
@@ -112,11 +123,15 @@ class HealthModel(QAbstractListModel):
             if row.index not in self.owner:
                 continue
             number = self.owner[row.index]
+            if row.target.strip():
+                self.translated.add(row.index)
+            else:
+                self.translated.discard(row.index)
             before, after = self.buckets[row.index], self.bucket(row)
             if before != after:
-                counts = self.chapters[number].counts
-                counts[before] -= 1
-                counts[after] += 1
+                for counts in (self.chapters[number].counts, self.totals):
+                    counts[before] -= 1
+                    counts[after] += 1
                 self.buckets[row.index] = after
                 changed.add(number)
         for number in changed:
