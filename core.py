@@ -3202,7 +3202,7 @@ _DOT_LEADER_RUN = re.compile(r"(?:…|‥|⋯){2,}|[.．]{3,}")
 
 def check_translation_batch(sources, targets, glossary, target_lang,
                             section_profile=None, source_links=None, *,
-                            document_profile=None):
+                            concept_decisions=None, state=None, document_profile=None):
     """确定性检查一批译文：空译、保留项丢失、源语残留、锁定术语合规（scope 感知）。
 
     ``source_links`` is the extraction report's source-link metadata (EPUB
@@ -3216,8 +3216,9 @@ def check_translation_batch(sources, targets, glossary, target_lang,
     # revision 会命中已编译视图缓存），结果与逐段自行派生完全一致。
     normalized_glossary = normalize_glossary(glossary)
     from folith.engine import quality_tuning as _qt
-    from folith.terminology import compiled_glossary as _compiled_glossary
+    from folith.terminology import compiled_glossary as _compiled_glossary, _concept_input, _section_id_for_segment
     glossary_matcher = _compiled_glossary(normalized_glossary)
+    concept_resolver = _concept_input(concept_decisions, state)
     english_target = is_english_language(target_lang)
     for i, (src, tgt) in enumerate(zip(sources, targets)):
         raw_src, raw_tgt = src, tgt
@@ -3349,7 +3350,8 @@ def check_translation_batch(sources, targets, glossary, target_lang,
         ))
         findings.extend(check_glossary_compliance(
             src, tgt, glossary, segment_id=i, section_profile=section_profile,
-            entries=normalized_glossary, matcher=glossary_matcher))
+            entries=normalized_glossary, matcher=glossary_matcher,
+            concept_decisions=concept_resolver, concept_section_id=_section_id_for_segment(document_profile, None, i) if concept_resolver is not None else None))
     # Defaults are applied once after the segment loop: the previous placement
     # was inside it, making every batch O(segments x findings) (with #101's
     # extra structure findings that showed up as +170 µs/segment on 2 000
@@ -5870,8 +5872,7 @@ def _execute_batch_review(
                             snapshot.target_lang,
                             section_profile=snapshot.section_profile,
                             document_profile=snapshot.document_profile,
-                            source_links=_link_integrity.source_links_from_state(
-                                snapshot.state_ref) or None,
+                            source_links=_link_integrity.source_links_from_state(snapshot.state_ref) or None, concept_decisions=snapshot.state_ref.get("concept_decisions"),
                         ),
                         segment_id,
                     )
@@ -6820,7 +6821,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             blocked_local_indexes = set()
             _paras_all = paras
             section_profile = _batch_section_profile(document_profile, offset, len(batch))
-            _locked_guard = _locked_terms.LockedTermGuard(glossary)
+            _locked_guard = _locked_terms.LockedTermGuard(glossary, concept_decisions=state.get("concept_decisions"))
             for i, para in enumerate(batch):
                 clean_src = _segmentation.source_line_text(para, preserve_lines=preserve_lines)
                 source_index = offset + i
@@ -6901,7 +6902,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
             selected, injected_ids = _select_glossary(
                 texts, glossary + provisional_hints,
                 document_profile, section_profile,
-                segment_ids=[offset + i for i, _ in to_translate])
+                segment_ids=[offset + i for i, _ in to_translate], concept_decisions=state.get("concept_decisions"))
             injected_ids = _locked_guard.merge_injected_ids(injected_ids, batch_pairs, offset, section_profile)
             _term_dur_ms = (time.perf_counter() - _term_t0) * 1000.0
             trace.record_terminology_lookup(matches=len(selected), duration_ms=_term_dur_ms, job_id=job_id)
@@ -7121,7 +7122,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     batch_sources, batch_targets, glossary, target_lang,
                     section_profile=section_profile,
                     document_profile=document_profile,
-                    source_links=_source_links)
+                    source_links=_source_links, concept_decisions=state.get("concept_decisions"))
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
             _mark("translation_deterministic_qa")
@@ -7190,7 +7191,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             batch_sources, shadow_targets, glossary, target_lang,
                             section_profile=section_profile,
                             document_profile=document_profile,
-                            source_links=_source_links)
+                            source_links=_source_links, concept_decisions=state.get("concept_decisions"))
                         shadow_findings.extend(_project_style.check_state_batch(
                             batch_sources, shadow_targets, state))
                         shadow_findings = _globalize_batch_findings(shadow_findings, offset)
@@ -7266,7 +7267,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             batch_sources, batch_targets, glossary, target_lang,
                             section_profile=section_profile,
                             document_profile=document_profile,
-                            source_links=_source_links)
+                            source_links=_source_links, concept_decisions=state.get("concept_decisions"))
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
                     findings.extend(_project_style.check_state_batch(batch_sources, batch_targets, state))
@@ -7402,7 +7403,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                                         [batch_sources[idx]], [suggested], glossary, target_lang,
                                         section_profile=section_profile,
                                         document_profile=document_profile,
-                                        source_links=_source_links), segment_id)
+                                        source_links=_source_links, concept_decisions=state.get("concept_decisions")), segment_id)
                                     blind_trace = None
                                     blind_findings = []
                                     blind_failed = False
@@ -7863,7 +7864,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     batch_sources, [p["target"] for p in batch_pairs], glossary,
                     target_lang, section_profile=section_profile,
                     document_profile=document_profile,
-                    source_links=_source_links)
+                    source_links=_source_links, concept_decisions=state.get("concept_decisions"))
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
             findings.extend(_project_style.check_state_batch(
@@ -7879,7 +7880,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     safe_batch_pairs.append({**pair, "source": "", "target": ""})
             _cf_sink.traversed(len(glossary) * len(safe_batch_pairs))
             _batch_conflict_findings = []
-            for cf in _detect_conflicts(safe_batch_pairs, glossary, sections=sections):
+            for cf in _detect_conflicts(safe_batch_pairs, glossary, sections=sections, concept_decisions=state.get("concept_decisions")):
                 segment_id = offset + cf["segment_id"]
                 cf["segment_index"] = segment_id
                 cf["segment_id"] = segment_id
@@ -8491,7 +8492,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
         else:
             safe_pairs.append({**pair, "source": "", "target": ""})
     global_conflict_findings = []
-    for cf in _detect_conflicts(safe_pairs, glossary, sections=sections):
+    for cf in _detect_conflicts(safe_pairs, glossary, sections=sections, concept_decisions=state.get("concept_decisions")):
         cf["segment_index"] = cf["segment_id"]
         key = (cf.get("type"), cf.get("entry_id"), cf.get("segment_index"), True)
         if key not in batch_conflict_keys:
@@ -12723,14 +12724,14 @@ def review_translation_segments(
             sources, glossary + _knowledge.provisional_hints(
                 state.get("knowledge_candidates") or [],
                 authoritative_entries=glossary),
-            state.get("document_profile"), section_profile, segment_ids=ids)
+            state.get("document_profile"), section_profile, segment_ids=ids, concept_decisions=state.get("concept_decisions"))
         glossary_text = _glossary_block(selected)
         # Groups are consecutive runs, so batch-local index i is ids[0] + i.
         deterministic = _globalize_batch_findings(check_translation_batch(
             sources, targets, glossary, target_lang,
             section_profile=section_profile,
             document_profile=state.get("document_profile"),
-            source_links=_link_integrity.source_links_from_state(state) or None), ids[0])
+            source_links=_link_integrity.source_links_from_state(state) or None, concept_decisions=state.get("concept_decisions")), ids[0])
         deterministic.extend(_project_style.check_state_batch(
             sources, targets, state, ids[0]))
         review_context = _runtime_review_context(

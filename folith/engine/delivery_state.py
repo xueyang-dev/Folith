@@ -273,7 +273,7 @@ def validate_translation_target(source, target, *, segment_index=None,
 
 def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
                                allow_empty=False, source_links=None,
-                               document_profile=None):
+                               document_profile=None, concept_decisions=None):
     """Validate pairs independently of the model response parser."""
     pairs = list(pairs or [])
     target_report = _translation_target.validate_translation_pairs(pairs, allow_empty=allow_empty)
@@ -281,7 +281,7 @@ def validate_translation_pairs(pairs, glossary=None, target_lang="", *,
         [str(pair.get("source") or "") for pair in pairs if isinstance(pair, dict)],
         [str(pair.get("target") or "") for pair in pairs if isinstance(pair, dict)],
         glossary or [], target_lang or "简体中文", source_links=source_links,
-        document_profile=document_profile)
+        document_profile=document_profile, concept_decisions=concept_decisions)
     if allow_empty:
         for finding in qa_findings:
             index = finding.get("segment_index")
@@ -323,7 +323,8 @@ def validate_delivery_translation_state(state, *, pairs_report=None,
             pairs, state.get("glossary") or [], state.get("target_lang") or "简体中文",
             allow_empty=False,
             source_links=(state.get("extraction_report") or {}).get("source_links") or None,
-            document_profile=state.get("document_profile"))
+            document_profile=state.get("document_profile"),
+            concept_decisions=state.get("concept_decisions"))
     else:
         report = dict(pairs_report)
     from folith import copy_through as _copy_through

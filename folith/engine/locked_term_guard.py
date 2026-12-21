@@ -38,9 +38,12 @@ from folith.terminology import (
 class LockedTermGuard:
     """The locked entries of one batch, with their matcher derived once."""
 
-    def __init__(self, glossary: Optional[Sequence[Dict[str, Any]]]) -> None:
+    def __init__(self, glossary: Optional[Sequence[Dict[str, Any]]],
+                 *, concept_decisions: Any = None, state: Any = None) -> None:
         self.entries: List[Dict[str, Any]] = models.normalize_glossary(glossary or [])
         self.matcher = compiled_glossary(self.entries)
+        self.concept_decisions = concept_decisions
+        self.state = state
         self.locked_ids = frozenset(
             entry["id"] for entry in self.entries if entry["status"] == "locked")
 
@@ -57,7 +60,9 @@ class LockedTermGuard:
         return [finding for finding in check_glossary_compliance(
                     source, target, self.entries, segment_id=segment_id,
                     section_profile=section_profile, entries=self.entries,
-                    matcher=self.matcher)
+                    matcher=self.matcher,
+                    concept_decisions=self.concept_decisions,
+                    state=self.state)
                 if finding.get("type") == "glossary"]
 
     def allows_tm_hit(self, source: str, target: str, segment_id: Optional[int] = None,
@@ -86,7 +91,8 @@ class LockedTermGuard:
             return sorted(set(injected_ids or ()))
         _selected, hit_ids = select_glossary_for_segments(
             sources, self.entries, section_profile=section_profile,
-            segment_ids=segment_ids)
+            segment_ids=segment_ids,
+            concept_decisions=self.concept_decisions, state=self.state)
         return sorted(set(injected_ids or ()) | (set(hit_ids) & self.locked_ids))
 
     def rejected_suggestion_records(

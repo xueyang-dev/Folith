@@ -141,15 +141,17 @@ def decision_for_form(state: Any, form: str, *, segment_id: Any = None,
     hit = decision_for_keys(state, [_casefold(form), tv.punct_key(form)])
     if hit is None:
         return None
-    wanted = ""
+    wanted_scopes = []
     if segment_id is not None:
-        wanted = f"segment:{segment_id}"
-    elif section_id is not None:
-        wanted = f"section:{section_id}"
-    for exception in hit.get("exceptions") or []:
-        if wanted and exception.get("scope") == wanted:
-            return {**hit, "preferred_target": exception.get("target") or "",
-                    "exception": True}
+        wanted_scopes.append(f"segment:{segment_id}")
+    if section_id not in (None, ""):
+        wanted_scopes.append(f"section:{section_id}")
+    for wanted in wanted_scopes:
+        for exception in hit.get("exceptions") or []:
+            if exception.get("scope") == wanted:
+                return {**hit, "preferred_target": exception.get("target") or "",
+                        "exception": True, "exception_scope": wanted,
+                        "exception_note": exception.get("note") or ""}
     return {**hit, "exception": False}
 
 

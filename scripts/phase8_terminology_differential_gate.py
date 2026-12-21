@@ -48,7 +48,8 @@ def legacy_term_matches(term: str, text: str) -> bool:
     if not term or not text:
         return False
     if terminology._CJK_RE.search(term):
-        return term in text
+        # #676 / OC-278：CJK 术语不再用裸子串，复合词边界语义由专用实现定义。
+        return bool(terminology._cjk_spans(term, text))
     pattern = terminology.re.compile(
         r"(?<![A-Za-z0-9_])" + terminology.re.escape(term) + r"(?![A-Za-z0-9_])",
         terminology.re.IGNORECASE)

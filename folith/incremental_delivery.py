@@ -210,6 +210,7 @@ def _segment_result(
     target_lang: str,
     source_links: Any,
     document_profile: Any = None,
+    concept_decisions: Any = None,
 ) -> Dict[str, Any]:
     from folith import translation_target
 
@@ -223,6 +224,7 @@ def _segment_result(
     qa_findings = _c.check_translation_batch(
         [str(source or "")], [str(target or "")], glossary or [], target_lang,
         source_links=source_links, document_profile=document_profile,
+        concept_decisions=concept_decisions,
     )
     for finding in qa_findings:
         if isinstance(finding, dict):
@@ -628,7 +630,8 @@ def validate_delivery_translation_state_incremental(
         segments[index] = {
             "sig": list(pair_sigs[index]),
             **_segment_result(index, pairs[index], glossary, target_lang,
-                              source_links, document_profile),
+                              source_links, document_profile,
+                              state.get("concept_decisions")),
         }
 
     source_context = _source_quality_context(state, pairs)
@@ -781,7 +784,8 @@ def warm_delivery_validation_cache(
             segments[index] = {
                 "sig": list(pair_sigs[index]),
                 **_segment_result(index, pairs[index], glossary, target_lang,
-                                  source_links, document_profile),
+                                  source_links, document_profile,
+                                  state.get("concept_decisions")),
             }
         if yield_seconds:
             time.sleep(yield_seconds)

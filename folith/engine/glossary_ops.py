@@ -1360,7 +1360,8 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
                 str(pair.get('source') or ''), target, entries, segment_id=index,
                 section_profile={'section_id': section} if section else None,
                 entries=entries, matcher=matcher,
-                target_lang=state_target_lang(state)):
+                target_lang=state_target_lang(state),
+                concept_decisions=state.get("concept_decisions")):
             item['segment_index'] = index
             detected[delivery.finding_id(item)] = item
     # #863：同一源术语多种译法也要在人工修订/重验后同步（不只在翻译阶段扫描）。
@@ -1382,7 +1383,8 @@ def _refresh_segment_term_conflicts(state, *, reopen=False, indexes=None):
     conflict_ids = {entry['id'] for entry in conflict_entries}
     sections = profile.get('sections') or []
     for item in terminology.detect_glossary_conflicts(
-            safe_pairs, conflict_entries, sections=sections or None):
+            safe_pairs, conflict_entries, sections=sections or None,
+            concept_decisions=state.get("concept_decisions")):
         index = item.get('segment_id')
         item['segment_index'] = index
         detected[delivery.finding_id(item)] = item

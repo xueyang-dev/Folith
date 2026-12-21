@@ -131,7 +131,8 @@ def findings_report_md(state):
     term_summary = terminology_consistency_summary(
         state.get("pairs") or [],
         state.get("glossary") or (state.get("glossary_frozen") or {}).get("entries") or [],
-        sections=(state.get("document_profile") or {}).get("sections") or None)
+        sections=(state.get("document_profile") or {}).get("sections") or None,
+        concept_decisions=state.get("concept_decisions"))
     reason_labels = {
         "already_reviewed_tm": "复用已审校翻译记忆",
         "clean_deterministic": "无确定性风险信号",
