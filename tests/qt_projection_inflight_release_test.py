@@ -11,18 +11,18 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QObject
-from PySide6.QtWidgets import QApplication
 
 from folith.qt.selftest import open_job_and_wait
-from qt_client_window_test import client, qt_app  # noqa: F401
+import qt_client_window_test as _qcw
+
+client = _qcw.client
+qt_app = _qcw.qt_app
 
 
 def _seed(client, name: str) -> str:
     import uuid
 
-    adapter = client["adapter"]
     core = client["core"]
     job_id = f"{name}-{uuid.uuid4().hex[:8]}"
     state = core.new_job_state(f"{name}.docx")
@@ -245,7 +245,7 @@ def test_failed_projection_releases_in_flight_and_reissues_pending_poll(client, 
 
 def test_apply_projection_failure_releases_in_flight_and_reissues_pending_poll(
         client, monkeypatch):
-    window, adapter, app = (client["window"], client["adapter"], client["app"])
+    window, app = (client["window"], client["app"])
     job_id = _seed(client, "apply-failure")
     _open(window, job_id)
     workbench = window.workbench
@@ -341,7 +341,6 @@ def test_deleting_workbench_during_deferred_projection_releases_in_flight(client
 
 
 def test_deleting_window_during_deferred_projection_releases_in_flight(client):
-    app = client["app"]
     window = _fresh_window(client)
     job_id = _seed(client, "delete-window-projection")
     _open(window, job_id)
