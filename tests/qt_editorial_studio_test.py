@@ -955,6 +955,10 @@ def test_studio_animation_timers_stop_when_window_hidden_or_closed(client, monke
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
     b = _open(client, batch_plan={"concurrency": 2})
     window, app = client["window"], client["app"]
+    # This test injects a synthetic runtime and pumps events to deliver
+    # hide/show/close.  Stop the 1 s workbench poll so a real disk runtime
+    # cannot replace the injected working seats in between (OC-331).
+    window.timer.stop()
     stage = b.studio.stage
     _apply_runtime_translation(b, in_flight=(1,))
     app.processEvents()
@@ -975,6 +979,8 @@ def test_studio_member_animations_stop_when_window_hidden_or_closed(client, monk
     monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
     b = _open(client, batch_plan={"concurrency": 2})
     window, app = client["window"], client["app"]
+    # Keep the periodic disk poll from racing the synthetic member animations.
+    window.timer.stop()
     desk = b.studio
     window.resize(1440, 900)
     desk.enter_workbench()
