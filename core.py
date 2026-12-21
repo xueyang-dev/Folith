@@ -12951,13 +12951,8 @@ def _run_targeted_final_review(
         state, blocked_source_indexes=_blocked_source_indexes_for_final_review(state))
     segment_ids = selection.segment_ids
     if not segment_ids:
-        reason = ("deterministic_only" if selection.deterministic_segment_ids
-                  else "no_cross_book_risk")
-        state["targeted_final_review"] = {
-            "status": "skipped", "reason": reason,
-            "segment_ids": [], "reviewed_segment_ids": [],
-            "failed_segment_ids": [],
-        }
+        state["targeted_final_review"] = \
+            _book_consistency.skipped_targeted_final_review_record(selection)
         warnings = state.setdefault("warnings", [])
         for message in selection.warnings:
             if message not in warnings:
@@ -13007,15 +13002,16 @@ def _run_targeted_final_review(
         # review_translation_segments reloads and saves its own state.  Carry
         # over the in-memory ledger mutated by the tracked call wrapper.
         reviewed_state["llm_usage"] = state["llm_usage"]
-        reviewed_ids = list(result.get("reviewed_segment_ids") or [])
         failed_ids = list(result.get("failed_segment_ids") or [])
+        failed_set = set(failed_ids)
+        reviewed_ids = sorted(
+            (set(result.get("reviewed_segment_ids") or [])
+             | (set(segment_ids) - failed_set)) - failed_set)
         final_status = "failed" if failed_ids else "completed"
-        reviewed_state["targeted_final_review"] = {
-            "status": final_status,
-            "segment_ids": list(segment_ids),
-            "reviewed_segment_ids": reviewed_ids,
-            "failed_segment_ids": failed_ids,
-        }
+        reviewed_state["targeted_final_review"] = \
+            _book_consistency.targeted_final_review_record(
+                selection, status=final_status, reviewed_segment_ids=reviewed_ids,
+                failed_segment_ids=failed_ids)
         warnings = reviewed_state.setdefault("warnings", [])
         for message in selection.warnings:
             if message not in warnings:
@@ -13027,11 +13023,10 @@ def _run_targeted_final_review(
         save_job_state(job_id, reviewed_state)
         return reviewed_state
     except Exception as exc:
-        state["targeted_final_review"] = {
-            "status": "failed", "segment_ids": list(segment_ids),
-            "reviewed_segment_ids": [], "failed_segment_ids": list(segment_ids),
-            "error": str(exc)[:240],
-        }
+        state["targeted_final_review"] = \
+            _book_consistency.targeted_final_review_record(
+                selection, status="failed", failed_segment_ids=segment_ids,
+                error=str(exc)[:240])
         warnings = state.setdefault("warnings", [])
         for message in selection.warnings:
             if message not in warnings:
