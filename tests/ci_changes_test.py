@@ -294,3 +294,9 @@ def test_windows_branch_detection_covers_the_static_forms():
     for name, text in samples.items():
         matched = ci_changes.WINDOWS_BRANCH.search(text) is not None
         assert matched == (name != "tests/f_test.py"), name
+
+
+def test_terminology_changes_always_run_the_retrospective_consistency_tests():
+    """#1125 改了术语屈折匹配却没跑回溯一致性测试，main 上留下 2 个失败。"""
+    result = ci_changes.classify(["folith/terminology.py"])
+    assert "retrospective_consistency_test.py" in result["risk_tests"].split(",")
