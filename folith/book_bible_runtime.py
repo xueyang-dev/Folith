@@ -5,7 +5,7 @@ already in the task state are converted to entity/address structures:
 
 * locked glossary entries (``glossary`` / ``glossary_frozen.entries``);
 * confirmed entity-registry records (``locked`` / ``human_accepted`` /
-  ``reviewed``);
+  excluding the model-review mark ``reviewed``);
 * human concept-card decisions (``concept_decisions``).
 
 Model candidates (``provisional`` / ``candidate`` / ``observed`` / proposed)
@@ -40,7 +40,9 @@ BOOK_BIBLE_CONSTRAINTS_TITLE = (
     "【全书称谓/身份与设定约束（人工已确认；仅当前批次）】")
 _CONFIRMED_GLOSSARY_STATUSES = frozenset({"locked", "confirmed", "approved"})
 _CONFIRMED_ENTITY_STATUSES = frozenset({
-    "locked", "human_accepted", "reviewed", "confirmed", "human_confirmed",
+    # "reviewed" is deliberately absent: entity_registry sets it for segments
+    # that passed the automated model review, not for human confirmation.
+    "locked", "human_accepted", "confirmed", "human_confirmed",
 })
 _WORK_TITLE_TYPES = frozenset({
     "article", "artwork", "book", "film", "periodical", "publication",

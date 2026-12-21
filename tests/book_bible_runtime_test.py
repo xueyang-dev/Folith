@@ -232,3 +232,15 @@ def test_same_segment_two_occurrences_are_judged_separately():
     assert len(scoped_lines) == 2
     assert "使用「阿岚」" in scoped_lines[0]
     assert "使用「林小姐」" in scoped_lines[1]
+
+
+def test_model_review_mark_is_not_human_confirmation():
+    state = {
+        "pairs": [],
+        "entity_registry": [
+            {"source_form": "Alan", "preferred_target": "艾伦", "status": "reviewed"},
+            {"source_form": "Bella", "preferred_target": "贝拉", "status": "human_accepted"},
+        ],
+    }
+    rt = derive_runtime(state)
+    assert rt.confirmed_count == 1
