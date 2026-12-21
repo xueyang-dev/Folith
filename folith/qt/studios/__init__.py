@@ -76,6 +76,7 @@ __all__ = [
     "STATE_WORKING",
     "StudioSeat",
     "StudioSnapshot",
+    "StudioView",
     "StudioZone",
     "TRANSLATOR_MAX_SEATS",
     "ZONE_CHIEF",
@@ -91,3 +92,11 @@ __all__ = [
     "project_studio_snapshot",
     "studio_snapshot",
 ]
+
+
+def __getattr__(name: str):
+    """Lazily expose the PySide6 view without importing Qt for projection users."""
+    if name == "StudioView":
+        from .view import StudioView
+        return StudioView
+    raise AttributeError(name)
