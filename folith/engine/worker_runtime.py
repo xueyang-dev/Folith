@@ -427,6 +427,9 @@ def start_job_worker(job_id, filename, file_bytes, pipeline_kwargs, base_url=Non
                 if runtime.get("status") in core.RUNTIME_ACTIVE_STATUSES:
                     return False
             state = core.load_job_state(job_id) or core.new_job_state(filename)
+            if core._book_bible_approval_state.block_worker_start(
+                    job_id, state, core_module=core):
+                return False
             worker_id = uuid.uuid4().hex
             attempt = int(runtime.get("attempt") or 0) + 1
             started_at = core._utc_now_iso()
