@@ -430,7 +430,11 @@ def test_snapshot_with_a_live_worker_reaches_the_ui_within_one_projection_cycle(
     window, adapter, core = client["window"], client["adapter"], client["core"]
     job_id = _open_started(client)
     workbench = window.workbench
-    cadence = window_module.DELTA_PROJECTION_SECONDS
+    # The production cadence is 5 s; drive the same slow-projection branch on a
+    # short cadence so this state-machine test does not sleep for five seconds
+    # of real wall-clock time (OC-327).
+    cadence = 0.25
+    monkeypatch.setattr(window_module, "DELTA_PROJECTION_SECONDS", cadence)
     full_calls = {"count": 0}
     original_full = window._poll_workbench_full
     monkeypatch.setattr(window, "_poll_workbench_full",
@@ -466,9 +470,9 @@ def test_snapshot_with_a_live_worker_reaches_the_ui_within_one_projection_cycle(
     while time.monotonic() < deadline and workbench._state.get("p2_done") is not True:
         client["app"].processEvents()
         if time.monotonic() >= next_tick:
-            next_tick = time.monotonic() + 1.0
+            next_tick = time.monotonic() + 0.05
             window._poll_workbench()
-        time.sleep(0.02)
+        time.sleep(0.01)
     client["app"].processEvents()
     elapsed = time.monotonic() - started
     assert workbench._state.get("p2_done") is True, (

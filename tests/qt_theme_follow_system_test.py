@@ -70,44 +70,72 @@ def qt_app():
     return QApplication.instance() or QApplication([])
 
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch, qt_app):
+@pytest.fixture(scope="module")
+def client(tmp_path_factory, qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    mp = pytest.MonkeyPatch()
+    tmp_path = tmp_path_factory.mktemp("theme-follow")
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    mp.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
     import core
 
-    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    mp.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
 
     from folith.desktop import paths as desktop_paths
     from folith.qt import adapter, i18n, preferences, style, window as window_module
 
     settings_file = str(tmp_path / "settings.ini")
-    monkeypatch.setattr(preferences, "settings",
-                        lambda: QSettings(settings_file, QSettings.Format.IniFormat))
+    mp.setattr(preferences, "settings",
+               lambda: QSettings(settings_file, QSettings.Format.IniFormat))
     i18n.set_language("zh-CN")
     hints = FakeHints("light")
-    monkeypatch.setattr(style, "style_hints", lambda: hints)
-    monkeypatch.setattr(style, "_PINNED_SCHEME", None)
+    mp.setattr(style, "style_hints", lambda: hints)
+    mp.setattr(style, "_PINNED_SCHEME", None)
     config = adapter.EngineConfig(
         provider="自定义中转站", model="stub-model", api_key="stub-key", base_url="",
         target_lang="简体中文", enable_review=True, enable_report=False,
         enable_understanding=False, enable_source_cleanup=False)
     window = window_module.MainWindow(config, desktop_paths.resolve_paths(), None)
+    window._folith_keep_alive_fixture = True
+    window.setProperty("_folith_keep_alive_fixture", True)
     window.show()
     qt_app.processEvents()
-    yield {"window": window, "hints": hints, "app": qt_app, "style": style}
-    from qt_workers import drain_job_workers
+    try:
+        yield {"window": window, "hints": hints, "app": qt_app, "style": style}
+    finally:
+        from qt_workers import drain_job_workers
 
-    drain_job_workers(core)
-    window.timer.stop()
-    window._closing_accepted = True
-    window.close()
-    qt_app.removeEventFilter(window)
-    window.deleteLater()
-    style.set_current_theme("light")
+        drain_job_workers(core)
+        window.timer.stop()
+        window._closing_accepted = True
+        window.close()
+        qt_app.removeEventFilter(window)
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qt_app.processEvents()
+        style.set_current_theme("light")
+        mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _reset_theme_state(client):
+    """Restore the fresh-fixture appearance state between shared-window tests."""
+    from folith.qt import theme as theme_module
+
+    window = client["window"]
+    hints = client["hints"]
+    hints.system = "light"
+    hints.pinned = Qt.ColorScheme.Unknown
+    client["style"]._PINNED_SCHEME = None
+    window.settings.remove(window.THEME_KEY)
+    window.settings.remove(window.ACCENT_KEY)
+    theme_module.set_accent("blue")
+    window.apply_theme_preference()
+    yield
 
 
 def _choose(window, preference: str) -> str:

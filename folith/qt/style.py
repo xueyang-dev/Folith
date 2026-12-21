@@ -1840,8 +1840,17 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     preference = str(theme or "").strip().lower()
     resolved = theme_module.resolve(theme, system_dark=system_dark)
     t = theme_module.tokens(resolved)
-    app.setStyleSheet(build_qss(resolved))
-    app.setFont(font_for(resolved))
+    # A repeated application of the exact same sheet (e.g. a second MainWindow
+    # in tests or a reopen with unchanged appearance) must not force Qt to
+    # re-polish the whole widget tree: setStyleSheet is the dominant startup
+    # cost once a sheet is installed. New widgets already inherit the app's
+    # existing sheet when they are created/shown.
+    sheet = build_qss(resolved)
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
+    font = font_for(resolved)
+    if app.font() != font:
+        app.setFont(font)
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, qcolor(t["bg-page"]))
     palette.setColor(QPalette.ColorRole.WindowText, qcolor(t["text-primary"]))
@@ -1868,7 +1877,8 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
         palette.setColor(QPalette.ColorRole.Light, qcolor(t["bg-surface-raised"]))
         palette.setColor(QPalette.ColorRole.Dark, qcolor(t["bg-surface-sunken"]))
         palette.setColor(QPalette.ColorRole.Shadow, qcolor(t["bg-surface-sunken"]))
-    app.setPalette(palette)
+    if app.palette() != palette:
+        app.setPalette(palette)
     _sync_native_appearance(preference, resolved)
     set_current_theme(resolved)
     return resolved

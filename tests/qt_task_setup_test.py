@@ -945,9 +945,12 @@ def test_a_background_poll_does_not_discard_the_panels_edits(
                 break
             time.sleep(0.01)
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        while (time.monotonic() < deadline
+               and (window._imports_active or window.runner.busy
+                    or window._pending_import_completion is not None)):
             qt_app.processEvents()
             time.sleep(0.01)
+        qt_app.processEvents()
 
         panel = window.workbench.setup_panel
         panel.mode_selector._pick("快速")
@@ -973,7 +976,9 @@ def test_a_background_poll_does_not_discard_the_panels_edits(
         window.timer.stop()
         window.close()
         qt_app.removeEventFilter(window)
+        from PySide6.QtCore import QCoreApplication, QEvent
         window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qt_app.processEvents()
 
 
@@ -1009,11 +1014,15 @@ def test_import_lands_on_the_preparation_panel(tmp_path, monkeypatch, qt_app):
             if adapter.list_jobs():
                 break
             time.sleep(0.01)
-        # 让 worker 的完成回调（异步）跑完，导入的落地才是最终的。
+        # 让 worker 的完成回调（异步）跑完，导入的落地才是最终的；按真实状态
+        # 收束而不是无条件睡满 5 秒（OC-327）。
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        while (time.monotonic() < deadline
+               and (window._imports_active or window.runner.busy
+                    or window._pending_import_completion is not None)):
             qt_app.processEvents()
             time.sleep(0.01)
+        qt_app.processEvents()
 
         workbench = window.workbench
         assert workbench._task_started() is False, "新导入的任务不该显示成已开始"
@@ -1031,7 +1040,9 @@ def test_import_lands_on_the_preparation_panel(tmp_path, monkeypatch, qt_app):
         window.timer.stop()
         window.close()
         qt_app.removeEventFilter(window)
+        from PySide6.QtCore import QCoreApplication, QEvent
         window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qt_app.processEvents()
 
 
@@ -1166,7 +1177,9 @@ def test_creating_a_project_from_the_setup_guards_and_selects(
         window.timer.stop()
         window.close()
         qt_app.removeEventFilter(window)
+        from PySide6.QtCore import QCoreApplication, QEvent
         window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qt_app.processEvents()
 
 

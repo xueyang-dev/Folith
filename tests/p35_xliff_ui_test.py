@@ -38,8 +38,17 @@ def client(tmp_path, monkeypatch, app):
     main.show()
     app.processEvents()
     yield main
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from qt_workers import drain_job_workers
+
+    drain_job_workers(core)
     main.runner.abandon()
+    main.timer.stop()
+    main._closing_accepted = True
     main.close()
+    app.removeEventFilter(main)
+    main.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 
