@@ -84,7 +84,7 @@ def _lazy(name):
 from folith import models as _models
 from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
-from folith import book_bible_approval_state as _book_bible_approval_state
+from folith import book_bible_approval_state as _book_bible_approval_state, book_bible_proposal_producer as _book_bible_proposal_producer
 from folith import operation_log as _operation_log
 from folith import context as _context
 from folith import delivery as _delivery
@@ -14127,6 +14127,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         "translator": _model_roles.public_role_config(translator_config),
         "reviewer": _model_roles.public_role_config(reviewer_config),
     }
+    if _book_bible_approval_state.approval_feature_enabled(state): pipeline_config.update({key: saved_runtime_config[key] for key in ("book_bible_approval_enabled", "book_bible_approval") if key in saved_runtime_config})
     # Recorded only when opted in, so old task snapshots stay byte-compatible.
     if effective_reasoning_mode != "provider_default":
         pipeline_config["reasoning_mode"] = effective_reasoning_mode
@@ -14759,9 +14760,8 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     if _runtime_cancel_requested(job_id):
         raise RuntimeError("任务已请求取消")
     from folith.engine.glossary_ops import prepare_working_glossary
-    working = prepare_working_glossary(
-        job_id, state, user_glossary,
-        strict_terminology_governance=strict_terminology_governance)
+    if (_proposal_gate := _book_bible_proposal_producer.produce_if_enabled(job_id, state)) is not None: return _proposal_gate
+    working = prepare_working_glossary(job_id, state, user_glossary, strict_terminology_governance=strict_terminology_governance)
     glossary = working
     final_termbase = glossary_to_terms(glossary)
 
