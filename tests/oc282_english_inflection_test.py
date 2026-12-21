@@ -231,3 +231,61 @@ def test_glossary_selection_performance_10k_segments_300_terms():
     assert selected, "inflected terms should still be selected"
     print(f"  · 10k segments × {len(terms)} terms: {elapsed:.3f}s")
     assert elapsed < 2.0, f"10k segments × 300 terms took {elapsed:.3f}s"
+
+
+# ---------------- OC-300: proper-noun inflections keep their case ----------------
+
+def test_capitalized_terms_do_not_match_lowercase_inflections():
+    """#1125 回归：大写开头的专名不做小写屈折匹配，小写术语行为不变。
+
+    取舍：大写术语 ``Violet`` 的句首/标题大写屈折 ``Violets`` 与所有格
+    ``Violet's`` 命中；小写普通词 ``violets``（花）不命中。全小写术语仍按
+    原有双向受控词形匹配（``algorithm`` ↔ ``algorithms``）。
+    """
+    assert terminology.term_matches("Violet", "violets") is False
+    assert terminology.term_matches(
+        "Violet", "The garden is full of violets in early spring.") is False
+    assert terminology.term_spans("Violet", "violets") == []
+    assert terminology.term_matches("Violet", "Violets bloom") is True
+    assert terminology.term_matches("Violet", "Violet's letter") is True
+    assert terminology.term_matches("Violet", "Violet’s letter") is True
+    assert terminology.term_spans("Violet", "Violets bloom") == [(0, 7)]
+    assert terminology.term_matches("Violet", "violet's letter") is False
+    assert terminology.term_matches("Violet", "VIOLETS bloom") is False
+
+    # Lowercase terms keep the original case-insensitive controlled matching.
+    assert terminology.term_matches("algorithm", "algorithms") is True
+    assert terminology.term_matches("algorithm", "Algorithms") is True
+    assert terminology.term_matches("algorithms", "one algorithm") is True
+
+    # Every runtime path applies the same rule: entries, compiled view,
+    # segment matcher/selection, find_occurrences and compliance.
+    entry = _entry("Violet", "紫罗兰")
+    assert terminology.entry_matches(entry, "violets") is False
+    assert terminology.entry_source_hit(entry, "violets") is False
+    assert terminology.entry_matches(entry, "Violets") is True
+    assert terminology.entry_source_hit(entry, "Violets") is True
+
+    compiled = terminology.compiled_glossary([entry])
+    assert compiled.matches("Violet", "violets") is False
+    assert compiled.matches("Violet", "Violets") is True
+    assert compiled.matches("Violet", "Violet's") is True
+
+    matcher = terminology.segment_matcher([entry])
+    assert matcher.matching_terms("violets") == frozenset()
+    assert "Violets" in matcher.matching_terms("Violets bloom")
+
+    selected, _ = terminology.select_glossary_for_segments(["violets"], [entry])
+    assert selected == []
+    selected, _ = terminology.select_glossary_for_segments(["Violets"], [entry])
+    assert [item["source"] for item in selected] == ["Violet"]
+
+    assert terminology.find_occurrences(
+        "Violet", ["The garden is full of violets.", "Violets bloom."]) == [1]
+
+    assert terminology.check_glossary_compliance(
+        "violets in the garden.", "花园里的花。", [entry], segment_id=0) == []
+    findings = terminology.check_glossary_compliance(
+        "Violets bloom.", "花开了。", [entry], segment_id=0)
+    assert findings and findings[0]["severity"] == "actionable"
+    assert findings[0]["source_span"] == "Violet"

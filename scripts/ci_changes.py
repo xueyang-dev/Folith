@@ -266,6 +266,16 @@ AREA_TESTS = (
 )
 
 
+#: 不管引用反查选出什么，这些源文件改动都要额外跑的测试片段。术语匹配改动会影响
+#: 回溯一致性、设定集与一致性修复：#1125 改了屈折匹配却没跑 retrospective_consistency_test，
+#: main 上因此留下 2 个失败。
+ALWAYS_WITH = (
+    (re.compile(r"^folith/terminology(_variants)?\.py$"),
+     ("terminology", "retrospective", "glossary", "entity_registry",
+      "book_bible", "consistency", "oc282")),
+)
+
+
 def _area_tests(path: str) -> tuple[str, ...]:
     for pattern, needles in AREA_TESTS:
         if pattern.search(path):
@@ -422,6 +432,9 @@ def tests_for(files: list[str]) -> list[str]:
             selected.add(Path(path).name)
             continue
         area = _area_tests(path)
+        for _pattern, _extra in ALWAYS_WITH:
+            if _pattern.search(path):
+                selected |= set(_extra)
         if not path.endswith(".py"):
             # 打包/CI/依赖这类非 Python 输入只有区域规则（引用反查对它们没意义）。
             selected |= set(area)
