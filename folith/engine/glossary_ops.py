@@ -664,6 +664,37 @@ AUTO_FREEZE_MIN_OCCURRENCES = 3
 _USER_EVIDENCE_TYPES = frozenset({"user", "local_termbase", "project_override"})
 
 
+def _locked_entity_name_keys(state):
+    """Normalized source/alias keys already decided by a human-locked entity."""
+    keys = set()
+    for record in _entity_registry.EntityRegistry(
+            (state or {}).get("entity_registry") or []).records:
+        if str(record.get("status") or "") != "locked":
+            continue
+        if not str(record.get("preferred_target") or "").strip():
+            continue
+        for value in [record.get("source_form"), *(record.get("aliases") or [])]:
+            key = _entity_registry._name_key(value)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def _conflicts_with_locked_entity(entry, locked_keys):
+    """True for generated/auto terms that would compete with a human-locked entity."""
+    if not locked_keys or not isinstance(entry, dict):
+        return False
+    if entry.get("status") == "locked" and entry.get("origin") != "auto_frozen":
+        return False
+    forms = [entry.get("source"), *(entry.get("source_aliases") or [])]
+    for form in forms:
+        if not str(form or "").strip():
+            continue
+        if _entity_registry._name_key(form) in locked_keys:
+            return True
+    return False
+
+
 def auto_freeze_core_glossary(
     job_id,
     state,
@@ -691,6 +722,10 @@ def auto_freeze_core_glossary(
     from folith import terminology as _terminology
 
     entries = normalize_glossary(working or [])
+    locked_entity_keys = _locked_entity_name_keys(state)
+    if locked_entity_keys:
+        entries = [entry for entry in entries
+                   if not _conflicts_with_locked_entity(entry, locked_entity_keys)]
     if strict_terminology_governance or not entries or not paras:
         return entries
     if state.get("glossary_frozen") or state.get("p2_done") or state.get("quality_bypass"):
@@ -784,12 +819,21 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
         for k, v in (state.get("auto_terms") or {}).items()
     ]
     auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
+    locked_entity_keys = _locked_entity_name_keys(state)
+    if locked_entity_keys:
+        auto_entries = [
+            entry for entry in auto_entries
+            if not _conflicts_with_locked_entity(entry, locked_entity_keys)]
     user_entries = normalize_glossary(list(user_glossary or []))
     if not strict_terminology_governance:
         for e in auto_entries:
             if e["status"] == "candidate":
                 e["status"] = "provisional"
     working = normalize_glossary(state.get("glossary") or [])
+    if locked_entity_keys:
+        working = [
+            entry for entry in working
+            if not _conflicts_with_locked_entity(entry, locked_entity_keys)]
     if not working:
         # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
         working = normalize_glossary(user_entries + auto_entries)

@@ -1442,6 +1442,20 @@ def _clean_candidate(value: Any) -> str:
     return text.strip(" ,;；。、")
 
 
+_POSSESSIVE_SURFACE_RE = re.compile(r"^(?P<base>.+?)['’][sS]$")
+
+
+def _without_possessive(value: str) -> str:
+    """Drop an English possessive suffix so Kestrel's and Kestrel share one candidate."""
+    text = str(value or "").strip()
+    match = _POSSESSIVE_SURFACE_RE.match(text)
+    if match:
+        base = match.group("base").strip()
+        if len(base) >= 2 and any(ch.isalpha() for ch in base):
+            return base
+    return text
+
+
 def _candidate_key(value: Any) -> str:
     return _clean_candidate(value).casefold()
 
@@ -1622,19 +1636,21 @@ def _section_digest_candidates(
     min_support: int,
 ) -> List[Dict[str, Any]]:
     grouped: Dict[str, Dict[str, Any]] = {}
+    valid_units: set[str] = set()
     for position, digest in enumerate(sections or []):
         if not isinstance(digest, Mapping):
             continue
         if str(digest.get("status") or "") == "deterministic_fallback":
             continue
         unit = str(digest.get("unit_id") or f"digest-{position}")
+        valid_units.add(unit)
         for field, origin in (("key_entities", "section_entity"),
                               ("key_terms", "section_term")):
             values = digest.get(field) or []
             if isinstance(values, str):
                 values = [values]
             for value in values:
-                source = _clean_candidate(value)
+                source = _clean_candidate(_without_possessive(_clean_candidate(value)))
                 if not _candidate_is_usable(source):
                     continue
                 key = source.casefold()
@@ -1645,7 +1661,8 @@ def _section_digest_candidates(
                 else:
                     record["origins"].add(origin)
                     record["digest_units"].add(unit)
-    threshold = max(1, int(min_support or 0))
+    requested = max(1, int(min_support or 0))
+    threshold = min(requested, max(1, len(valid_units)))
     out: List[Dict[str, Any]] = []
     for record in grouped.values():
         if len(record["digest_units"]) < threshold:
@@ -1664,7 +1681,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
     index = 0
     while index < len(tokens):
         match = tokens[index]
-        token = match.group(0)
+        token = _without_possessive(match.group(0))
         if not _is_capitalized_token(token):
             index += 1
             continue
@@ -1672,7 +1689,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
         cursor = index
         while cursor + 1 < len(tokens):
             gap = text[tokens[cursor].end():tokens[cursor + 1].start()]
-            nxt = tokens[cursor + 1].group(0)
+            nxt = _without_possessive(tokens[cursor + 1].group(0))
             if _PROPER_JOIN_GAP_RE.match(gap) and _is_capitalized_token(nxt):
                 group.append(nxt)
                 cursor += 1
@@ -1681,7 +1698,7 @@ def _proper_group_surfaces(text: str) -> List[Tuple[str, int]]:
         if 1 < len(group) <= 4:
             out.append((" ".join(group), match.start()))
         for part_match in tokens[index:cursor + 1]:
-            part = part_match.group(0)
+            part = _without_possessive(part_match.group(0))
             if _is_capitalized_token(part):
                 out.append((part, part_match.start()))
         index = cursor + 1
