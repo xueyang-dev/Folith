@@ -726,13 +726,14 @@ class _WorkbenchPollMixin:
 
         def done(payload) -> None:
             self._delta_projection_in_flight = False
-            self._state_load_in_flight = False
             if save_token != self._save_projection_token:
+                self._state_load_in_flight = False
                 self._kick_save_projection()
                 self._flush_pending_poll()
                 return
             if (job_id != self._current_job_id or self._open_request is not None
                     or self._closing_accepted or payload is None):
+                self._state_load_in_flight = False
                 self._kick_save_projection()
                 return
             state, models, signature = payload
@@ -751,14 +752,24 @@ class _WorkbenchPollMixin:
             # the prepare sheet every _window_module().DELTA_PROJECTION_SECONDS.
             if self._state_started(state) != self.workbench.task_started():
                 self._load_setup(job_id, state)
+
+            def projection_ui_idle() -> None:
+                self._state_load_in_flight = False
+                self._kick_save_projection()
+                self._flush_pending_poll()
+                self._repoll_if_changed(job_id, signature)
+
             self.workbench.apply_projection(
                 job_id, state, runtime_view, snapshots, models=models,
                 refresh_delivery=refresh_delivery)
+            # ``apply_projection`` paints the panels in deferred idle slices.
+            # Keep the read observable as in flight until those slices land,
+            # otherwise a settled workbench can still show the previous
+            # delivery preview on event loops that dispatch the queued timer
+            # on the next turn (Linux/offscreen CI flake).
+            self.workbench._proj_ui.set_on_idle(projection_ui_idle)
             self._sync_menu_state()
             self._delta_projection_at = time.monotonic()
-            self._repoll_if_changed(job_id, signature)
-            self._kick_save_projection()
-            self._flush_pending_poll()
 
         def failed(_message: str, _detail: str) -> None:
             self._delta_projection_in_flight = False

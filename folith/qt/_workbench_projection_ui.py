@@ -36,11 +36,14 @@ class ProjectionDeferred:
         self._generation += 1
         self._timer.stop()
         self._tasks.clear()
-        self._on_idle = None
+        callback, self._on_idle = self._on_idle, None
+        if callback is not None:
+            callback()
 
     def set_on_idle(self, callback) -> None:
         self._on_idle = callback
         if not self.active and callback is not None:
+            self._on_idle = None
             callback()
 
     def schedule(self, tasks, *, on_idle=None) -> None:
