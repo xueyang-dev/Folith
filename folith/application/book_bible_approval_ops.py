@@ -418,16 +418,79 @@ def _materialize_approved(
     entries = _models.normalize_glossary(
         state.get("glossary_draft") or state.get("glossary") or [])
     current_entries = _models.normalize_glossary(state.get("glossary") or [])
-    known_sources = {str(item.get("source") or "").casefold() for item in entries}
+    entry_by_source = {}
+    for index, item in enumerate(entries):
+        key = str(item.get("source") or "").casefold()
+        if key and key not in entry_by_source:
+            entry_by_source[key] = index
+    next_index = len(entries)
     for item in current_entries:
         key = str(item.get("source") or "").casefold()
-        if item.get("status") == "locked" and key not in known_sources:
+        if item.get("status") != "locked" or not key:
+            continue
+        if key not in entry_by_source:
             entries.append(item)
-            known_sources.add(key)
+            entry_by_source[key] = next_index
+            next_index += 1
+        elif str(entries[entry_by_source[key]].get("status") or "") != "locked":
+            # A human-locked current glossary entry outranks a pending draft.
+            entries[entry_by_source[key]] = item
     entities = 0
     terms = 0
     concepts = 0
     address_rules = 0
+    conflicts: list[dict[str, Any]] = []
+
+    def conflict_row(entry_type: str, source: str, existing_target: str,
+                     proposed_target: str) -> dict[str, Any]:
+        return {
+            "entry_type": entry_type,
+            "type": entry_type,
+            "kind": entry_type,
+            "source": source,
+            "existing_target": existing_target,
+            "old_target": existing_target,
+            "proposed_target": proposed_target,
+            "new_target": proposed_target,
+        }
+
+    def locked_conflicts_for(
+            source: str, aliases: Sequence[str], target: str
+    ) -> tuple[list[dict[str, Any]], bool]:
+        wanted = {source.casefold(), *[alias.casefold() for alias in aliases]}
+        wanted.discard("")
+        found: list[dict[str, Any]] = []
+        same_locked = False
+        # Human-locked glossary entries are never overwritten by a different
+        # approved term/entity proposal.
+        for entry in entries:
+            if str(entry.get("status") or "").casefold() != "locked":
+                continue
+            forms = [entry.get("source"), *(entry.get("source_aliases") or ())]
+            if not wanted & {str(form or "").casefold()
+                             for form in forms if str(form or "").strip()}:
+                continue
+            old = str(entry.get("preferred") or entry.get("target")
+                      or entry.get("proposed_target") or "").strip()
+            if old.casefold() != target.casefold():
+                found.append(conflict_row("glossary", source, old, target))
+                break
+            same_locked = True
+        # Likewise for a human-locked entity registry record.
+        for record in registry.records:
+            if str(record.get("status") or "").casefold() != "locked":
+                continue
+            forms = [record.get("source_form"),
+                     *(record.get("aliases") or ())]
+            if not wanted & {str(form or "").casefold()
+                             for form in forms if str(form or "").strip()}:
+                continue
+            old = str(record.get("preferred_target") or "").strip()
+            if old.casefold() != target.casefold():
+                found.append(conflict_row("entity", source, old, target))
+                break
+            same_locked = True
+        return found, same_locked
 
     for proposal in approved_rows:
         if not isinstance(proposal, Mapping):
@@ -441,6 +504,16 @@ def _materialize_approved(
         scope_text = scope if isinstance(scope, str) and scope.strip() \
             else "document"
         note = f"总编审批工单 {order_id} v{order_version} 确认"
+        if kind in _TERM_PROPOSAL_KINDS and source and target:
+            proposal_conflicts, same_locked = locked_conflicts_for(
+                source, aliases, target)
+            if proposal_conflicts:
+                conflicts.extend(proposal_conflicts)
+                continue
+            if same_locked:
+                # Same source + same target as a human lock is an idempotent
+                # no-op; never rewrite the locked authority.
+                continue
         if kind in {"entity", "work_title"} and source and target:
             entity_type = str(proposal.get("entity_type") or "").strip().lower()
             if not entity_type and kind == "work_title":
@@ -575,6 +648,7 @@ def _materialize_approved(
         "entity_records": entities,
         "concept_decisions": concepts,
         "address_rules": address_rules,
+        "conflicts": conflicts,
         "frozen_glossary_version": frozen_info.get("version"),
         "frozen_glossary_hash": frozen_info.get("glossary_hash"),
     }
@@ -953,6 +1027,8 @@ def _decision_common(
                     "frozen_glossary_version"),
                 "frozen_glossary_hash": materialized.get(
                     "frozen_glossary_hash"),
+                "conflicts": copy.deepcopy(
+                    materialized.get("conflicts") or []),
                 "work_order": copy.deepcopy(normalized.get("work_order") or {}),
                 "warnings": list(warnings),
             }

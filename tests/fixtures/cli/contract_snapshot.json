@@ -13927,6 +13927,44 @@
               "const": "approval",
               "type": "string"
             },
+            "conflicts": {
+              "items": {
+                "properties": {
+                  "entry_type": {
+                    "type": "string"
+                  },
+                  "existing_target": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "new_target": {
+                    "type": "string"
+                  },
+                  "old_target": {
+                    "type": "string"
+                  },
+                  "proposed_target": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry_type",
+                  "source",
+                  "existing_target",
+                  "proposed_target"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "data_dir": {
               "type": "string"
             },

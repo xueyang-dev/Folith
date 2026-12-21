@@ -1441,14 +1441,21 @@ def _emit_result(command: str, result: Dict[str, Any], *, json_mode: bool) -> No
     elif command == "propose":
         _write_text(_render_propose(result))
     elif command == "approval":
-        _write_text(
+        lines = [
             f"审批操作：{result.get('operation')} 任务：{result.get('job_id')}\n"
             f"结果：changed={result.get('changed')} "
             f"start_allowed={result.get('start_allowed')} "
             f"reason={result.get('reason')}"
             + (f" 工单：{result.get('order_id')} v{result.get('version')}"
                if result.get("order_id") else "")
-        )
+        ]
+        for conflict in result.get("conflicts") or []:
+            lines.append(
+                f"冲突：{conflict.get('entry_type') or conflict.get('type')} "
+                f"{conflict.get('source')} 保持 "
+                f"{conflict.get('existing_target')}，未采用 "
+                f"{conflict.get('proposed_target')}")
+        _write_text("\n".join(lines))
     elif command == "candidates":
         _write_text(_render_candidates(result))
     elif command in PROJECT_QUERY_COMMAND_NAMES:

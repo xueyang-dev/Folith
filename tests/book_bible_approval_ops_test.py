@@ -7,6 +7,7 @@ import json
 import pytest
 
 import core
+from folith import entity_registry, models
 from folith.application import operations
 from folith.storage import job_repository as repo
 
@@ -541,3 +542,164 @@ def test_cli_approval_submit_and_approve_round_trip(outputs, capsys, tmp_path):
     assert error["error"]["code"] == "invalid_operation"
     assert core.load_job_state(job_id)["book_bible_approval"]["work_order"][
         "status"] == "approved"
+
+
+def _lock_glossary(job_id: str, source: str, target: str):
+    state = core.load_job_state(job_id)
+    locked = models.normalize_glossary_entry({
+        "id": "locked-term-1", "source": source, "target": target,
+        "preferred": target, "behavior": "translate", "status": "locked",
+        "scope": "document",
+    })
+    state["glossary"] = [locked]
+    state["glossary_draft"] = [locked]
+    core.save_job_state(job_id, state)
+
+
+def _lock_entity(job_id: str, source: str, target: str):
+    state = core.load_job_state(job_id)
+    registry = entity_registry.EntityRegistry(state.get("entity_registry") or [])
+    registry.lock(source, target, entity_type="person", scope="document")
+    state["entity_registry"] = registry.to_list()
+    core.save_job_state(job_id, state)
+
+
+def _conflict_proposal(kind: str, source: str, target: str) -> dict:
+    proposal_id = f"p-{kind}-conflict"
+    row = {
+        "proposal_id": proposal_id, "version": 1, "kind": kind,
+        "source": source, "target": target, "scope": "document",
+        "evidence": [{
+            "segment_uid": "u1", "quote": "周衡称她为林小姐。",
+            "start": 0, "end": 2, "source_segment": 0,
+        }],
+    }
+    if kind == "entity":
+        row["entity_type"] = "person"
+    return row
+
+
+def test_locked_glossary_conflict_is_skipped_and_reported(outputs):
+    job_id = "approval-conflict-glossary"
+    _seed(job_id)
+    _lock_glossary(job_id, "林岚", "阿岚")
+    submitted = _submit(
+        job_id, [_conflict_proposal("term", "林岚", "小岚")])
+    approved = _approve(job_id, submitted)
+    assert approved["changed"] is True and approved["start_allowed"] is True
+    assert len(approved["conflicts"]) == 1
+    conflict = approved["conflicts"][0]
+    assert conflict["entry_type"] == "glossary"
+    assert conflict["type"] == "glossary" and conflict["kind"] == "glossary"
+    assert conflict["source"] == "林岚"
+    assert conflict["existing_target"] == conflict["old_target"] == "阿岚"
+    assert conflict["proposed_target"] == conflict["new_target"] == "小岚"
+    assert approved["materialized"]["glossary_entries"] == 0
+
+    loaded = core.load_job_state(job_id)
+    entries = loaded["glossary"]
+    assert len(entries) == 1
+    assert entries[0]["source"] == "林岚"
+    assert entries[0]["preferred"] == "阿岚"
+    assert entries[0]["status"] == "locked"
+    assert loaded["glossary_frozen"]["entries"][0]["preferred"] == "阿岚"
+    # The proposal remains in decision history even though materialization was
+    # skipped to protect the human lock.
+    proposal = loaded["book_bible_approval"]["proposals"][0]
+    assert proposal["status"] == "approved"
+    assert loaded["book_bible_approval"]["work_order"]["status"] == "approved"
+
+
+def test_locked_entity_conflict_is_skipped_and_reported(outputs):
+    job_id = "approval-conflict-entity"
+    _seed(job_id)
+    _lock_entity(job_id, "林岚", "阿岚")
+    submitted = _submit(
+        job_id, [_conflict_proposal("entity", "林岚", "小岚")])
+    approved = _approve(job_id, submitted)
+    assert approved["changed"] is True and approved["start_allowed"] is True
+    assert len(approved["conflicts"]) == 1
+    conflict = approved["conflicts"][0]
+    assert conflict["entry_type"] == "entity"
+    assert conflict["source"] == "林岚"
+    assert conflict["existing_target"] == conflict["old_target"] == "阿岚"
+    assert conflict["proposed_target"] == conflict["new_target"] == "小岚"
+    assert approved["materialized"]["entity_records"] == 0
+
+    loaded = core.load_job_state(job_id)
+    records = [row for row in loaded["entity_registry"]
+               if row.get("source_form") == "林岚"]
+    assert len(records) == 1
+    assert records[0]["preferred_target"] == "阿岚"
+    assert records[0]["status"] == "locked"
+
+
+def test_same_locked_target_is_idempotent_not_a_conflict(outputs):
+    glossary_job = "approval-same-target-glossary"
+    _seed(glossary_job)
+    _lock_glossary(glossary_job, "林岚", "阿岚")
+    glossary_submit = _submit(
+        glossary_job, [_conflict_proposal("term", "林岚", "阿岚")])
+    glossary_result = _approve(glossary_job, glossary_submit)
+    assert glossary_result["conflicts"] == []
+    glossary_state = core.load_job_state(glossary_job)
+    assert len(glossary_state["glossary"]) == 1
+    assert glossary_state["glossary"][0]["preferred"] == "阿岚"
+
+    entity_job = "approval-same-target-entity"
+    _seed(entity_job)
+    _lock_entity(entity_job, "林岚", "阿岚")
+    entity_submit = _submit(
+        entity_job, [_conflict_proposal("entity", "林岚", "阿岚")])
+    entity_result = _approve(entity_job, entity_submit)
+    assert entity_result["conflicts"] == []
+    entity_state = core.load_job_state(entity_job)
+    records = [row for row in entity_state["entity_registry"]
+               if row.get("source_form") == "林岚"]
+    assert len(records) == 1 and records[0]["preferred_target"] == "阿岚"
+
+
+def test_cli_approval_prints_conflicts_in_human_and_json_output(
+        outputs, capsys, tmp_path):
+    from folith.cli import entry
+
+    proposals = tmp_path / "conflict-proposals.json"
+    proposals.write_text(json.dumps(
+        [_conflict_proposal("term", "林岚", "小岚")], ensure_ascii=False),
+        encoding="utf-8")
+    json_job = "approval-cli-conflict-json"
+    _seed(json_job)
+    _lock_glossary(json_job, "林岚", "阿岚")
+    assert entry.main([
+        "approval", "submit", json_job, "--proposals", str(proposals),
+        "--actor", "chief_editor", "--json", "--data-dir", str(outputs),
+    ]) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    assert entry.main([
+        "approval", "approve", json_job,
+        "--version", str(submitted["version"]),
+        "--proposal-hash", submitted["proposal_hash"],
+        "--source-signature", submitted["source_signature"],
+        "--actor", "chief_editor", "--confirm", "--json",
+        "--data-dir", str(outputs),
+    ]) == 0
+    approved = json.loads(capsys.readouterr().out)
+    assert approved["conflicts"][0]["entry_type"] == "glossary"
+    assert approved["conflicts"][0]["existing_target"] == "阿岚"
+
+    human_job = "approval-cli-conflict-human"
+    _seed(human_job)
+    _lock_glossary(human_job, "林岚", "阿岚")
+    submitted2 = _submit(
+        human_job, [_conflict_proposal("term", "林岚", "小岚")])
+    assert entry.main([
+        "approval", "approve", human_job,
+        "--version", str(submitted2["version"]),
+        "--proposal-hash", submitted2["proposal_hash"],
+        "--source-signature", submitted2["source_signature"],
+        "--actor", "chief_editor", "--confirm",
+        "--data-dir", str(outputs),
+    ]) == 0
+    text = capsys.readouterr().out
+    assert "冲突" in text
+    assert "林岚" in text and "阿岚" in text and "小岚" in text
