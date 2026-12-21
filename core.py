@@ -7191,6 +7191,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             section_profile=section_profile,
                             document_profile=document_profile,
                             source_links=_source_links)
+                        shadow_findings.extend(_project_style.check_state_batch(
+                            batch_sources, shadow_targets, state))
                         shadow_findings = _globalize_batch_findings(shadow_findings, offset)
                         shadow_findings = [
                             finding for finding in shadow_findings
@@ -7267,6 +7269,7 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                             source_links=_source_links)
                         if finding.get("segment_index") not in blocked_local_indexes
                     ]
+                    findings.extend(_project_style.check_state_batch(batch_sources, batch_targets, state))
                 except Exception as exc:
                     if _privacy_mode.is_privacy_blocked_error(exc):
                         raise
@@ -7863,6 +7866,8 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     source_links=_source_links)
                 if finding.get("segment_index") not in blocked_local_indexes
             ]
+            findings.extend(_project_style.check_state_batch(
+                batch_sources, [p["target"] for p in batch_pairs], state))
 
         # 批内冲突检测（跨段同术语多译法）——在 TM 入库前执行
         with _critical_path.phase("commit_conflict_detection") as _cf_sink:

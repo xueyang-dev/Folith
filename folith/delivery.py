@@ -18,6 +18,7 @@ from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import copy_through as _copy_through
+from . import project_style as _project_style
 from . import segmentation as _segmentation, translation_target, workflow_errors
 from .engine import link_integrity as _link_integrity
 
@@ -1197,6 +1198,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                              section_profile: Any,
                              context_packet: Optional[Dict[str, Any]] = None,
                              document_profile: Optional[Dict[str, Any]] = None,
+                             state: Optional[Mapping[str, Any]] = None,
                              ) -> Dict[str, Any]:
     """One model call plus the existing integrity pass; returns text and counts.
 
@@ -1221,9 +1223,18 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
         context_packet=context_packet)[0]
     target = _segmentation.target_line_text(
         source, core.clean_xml_chars(target), preserve_lines=preserve_lines)
-    findings = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links, document_profile=document_profile)
+    def _candidate_findings(candidate: str) -> List[Dict[str, Any]]:
+        found = core.check_translation_batch(
+            [source], [candidate], glossary, target_lang,
+            section_profile=section_profile, source_links=source_links,
+            document_profile=document_profile)
+        if isinstance(state, Mapping):
+            found.extend(_project_style.check_state_batch(
+                [source], [candidate], state,
+                int(request.get("segment_index") or 0)))
+        return found
+
+    findings = _candidate_findings(target)
     fixable = [item for item in findings
                if item.get("severity") in ("blocking", "actionable")]
     if fixable:
@@ -1237,9 +1248,7 @@ def _generate_candidate_text(request: Dict[str, Any], provider: str, api_key: st
                 preserve_lines=preserve_lines)
             if core._repair.adoptable_repaired(source, target, candidate, target_lang, core.is_incomplete_translation, glossary):
                 target = candidate
-    remaining = core.check_translation_batch(
-        [source], [target], glossary, target_lang, section_profile=section_profile,
-        source_links=source_links, document_profile=document_profile)
+    remaining = _candidate_findings(target)
     return {
         "candidate_target": target,
         "checks": {
@@ -1330,7 +1339,8 @@ def retranslate_segments(
                 request, provider, api_key, model, target_lang,
                 scoped_glossary_text, style_rules, glossary, section_profile,
                 context_packet=context_packet,
-                document_profile=state.get("document_profile"))
+                document_profile=state.get("document_profile"),
+                state=state)
             if not str(result["candidate_target"] or "").strip():
                 raise ValueError("模型没有返回译文")
             drafts.append({
