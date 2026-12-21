@@ -89,10 +89,10 @@ class LiveInspector(style.Surface):
         self.audit = style.set_text_role(style.ElideLabel(), "meta")
         for glyph, lbl in (("pulse", self.usage), ("shield", self.privacy), ("file", self.audit)):
             line = QHBoxLayout()
+            self.foot_layout.addLayout(line, 1)
             line.setSpacing(7)
             line.addWidget(icons.IconLabel(glyph, 15))
             line.addWidget(lbl, 1)
-            self.foot_layout.addLayout(line, 1)
         for lbl in (self.scope, self.connection, self.usage, self.privacy, self.audit):
             lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.set_narrow(False)
