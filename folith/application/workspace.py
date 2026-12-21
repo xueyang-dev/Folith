@@ -6193,70 +6193,12 @@ def book_bible_view(job_id: str, state: dict | None = None, *,
 
 def preview_book_bible_ripple(job_id: str, state: dict | None = None,
                                **kwargs) -> dict:
-    """Read-only Book Bible ripple preview (no task write / no candidates).
-
-    The preview is also apply-compatible: when its own production fingerprints
-    still match the live task, mirror the coordinator's current rule/approval
-    fingerprints and occurrence evidence so the existing freshness checks stay
-    strict without rejecting an unchanged read-only preview.
-    """
+    """Read-only Book Bible ripple preview (no task write / no candidates)."""
     from folith.engine import book_bible_ops
 
     state = state if state is not None else load_state(job_id)
-    preview = book_bible_ops.preview_book_bible_ripple(
+    return book_bible_ops.preview_book_bible_ripple(
         state, **kwargs).to_dict()
-    try:
-        from folith import book_bible
-        from folith import book_bible_ripple as _ripple
-        from folith.engine import book_bible_commit as _commit
-
-        current_fp = _commit._rule_set_fingerprint(
-            _commit._state_rule_set(state))
-        preview_rules = str(preview.get("rules_fingerprint")
-                            or preview.get("rule_fingerprint") or "")
-        if "current_rules_fingerprint" not in preview \
-                and preview_rules == str(current_fp):
-            preview["current_rules_fingerprint"] = current_fp
-        approval = preview.get("approval_fingerprint")
-        if approval is not None:
-            live_approval_fp = _ripple._approval_fingerprint_value(
-                book_bible.approval_snapshot(state))
-            if str(approval) == live_approval_fp:
-                preview["approval_fingerprint"] = \
-                    _commit._approval_fingerprint(
-                        state.get("book_bible_approval"))
-            elif not live_approval_fp:
-                preview["approval_fingerprint"] = ""
-        from folith import book_bible_runtime as _runtime
-
-        occurrences = []
-        for row in preview.get("rows") or ():
-            if not isinstance(row, dict):
-                continue
-            row_occurrences = [
-                item for item in row.get("occurrences") or ()
-                if isinstance(item, dict)
-            ]
-            if row_occurrences:
-                first_occ = row_occurrences[0]
-                for key in ("speaker", "addressee", "usage",
-                            "occurrence_index"):
-                    if row.get(key) is None and first_occ.get(key) is not None:
-                        row[key] = first_occ.get(key)
-                occurrences.extend(dict(item) for item in row_occurrences)
-            index = row.get("segment_index")
-            if isinstance(index, int) and not isinstance(index, bool):
-                if row.get("paragraph") is None:
-                    row["paragraph"] = index
-                if row.get("chapter") is None:
-                    chapter = _runtime._chapter_for_segment(state, index)
-                    if chapter is not None:
-                        row["chapter"] = chapter
-        if "occurrences" not in preview and occurrences:
-            preview["occurrences"] = occurrences
-    except Exception:  # noqa: BLE001 - compatibility mirror is best-effort
-        pass
-    return preview
 
 
 def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
