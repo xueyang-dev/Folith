@@ -54,6 +54,70 @@ def _key(value: Any) -> str:
     return _clean(value).casefold()
 
 
+def _is_edge_punctuation(ch: str) -> bool:
+    return ch.isspace() or unicodedata.category(ch).startswith("P")
+
+
+def _strip_edge_punctuation(text: str) -> str:
+    start, end = 0, len(text)
+    while start < end and _is_edge_punctuation(text[start]):
+        start += 1
+    while end > start and _is_edge_punctuation(text[end - 1]):
+        end -= 1
+    return text[start:end]
+
+
+_POSSESSIVE_RE = re.compile(r"'s$", re.IGNORECASE)
+
+
+def _normalize_name(value: Any) -> str:
+    """Normalize a name for lookups: edge punctuation and trailing possessive."""
+    text = unicodedata.normalize("NFKC", _clean(value))
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
+    text = _strip_edge_punctuation(text).strip()
+    text = _POSSESSIVE_RE.sub("", text).rstrip()
+    return _strip_edge_punctuation(text).strip()
+
+
+def _name_key(value: Any) -> str:
+    return _normalize_name(value).casefold()
+
+
+def _section_id_at(profile: Any, index: Optional[int]) -> str:
+    if not isinstance(profile, dict) or index is None:
+        return ""
+    for section in profile.get("sections") or []:
+        if not isinstance(section, dict):
+            continue
+        try:
+            start = int(section.get("start_segment"))
+            end = int(section.get("end_segment"))
+        except (TypeError, ValueError):
+            continue
+        if start <= index <= end:
+            return _clean(section.get("section_id") or section.get("topic"), 80)
+    return ""
+
+
+def _scope_allows(record_scope: Any, section_id: Any,
+                  segment_id: Any) -> bool:
+    scope = _clean(record_scope, 80)
+    if not scope:
+        return True
+    lowered = scope.casefold()
+    if lowered in ("document", "global"):
+        return True
+    if lowered.startswith("section:"):
+        wanted = scope[len("section:"):].strip()
+        return bool(wanted) and section_id is not None \
+            and _clean(section_id, 80) == wanted
+    if lowered.startswith("segment:"):
+        wanted = scope[len("segment:"):].strip()
+        return (segment_id is not None and not isinstance(segment_id, bool)
+                and str(segment_id).strip() == wanted)
+    return False
+
+
 def _entity_type(value: Any) -> str:
     value = _clean(value, 80).lower()
     return value if value in ENTITY_TYPES else "other_proper_noun"
@@ -336,13 +400,18 @@ class EntityRegistry:
         self.records = normalize_registry(list(records or []))
 
     def _find(self, source_form: str, *, usage: Optional[str] = None,
-              target: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        wanted = _key(source_form)
+              target: Optional[str] = None,
+              normalize: bool = True) -> Optional[Dict[str, Any]]:
+        key = _name_key if normalize else _key
+        wanted = key(source_form)
         wanted_raw = _clean(source_form)
+        wanted_normalized = _normalize_name(source_form) if normalize else wanted_raw
+        if not wanted:
+            return None
         matches = [
             record for record in self.records
-            if _key(record.get("source_form")) == wanted or any(
-                _key(alias) == wanted for alias in record.get("aliases") or []
+            if key(record.get("source_form")) == wanted or any(
+                key(alias) == wanted for alias in record.get("aliases") or []
             )
         ]
         if not matches:
@@ -361,6 +430,8 @@ class EntityRegistry:
         # "Poetry" (title) and "poetry" (ordinary) stay distinguishable.
         matches.sort(key=lambda record: (
             0 if _clean(record.get("source_form")) == wanted_raw else 1,
+            0 if normalize and _normalize_name(
+                record.get("source_form")) == wanted_normalized else 1,
             -_effective_rank(record),
             0 if record_usage(record) == USAGE_WORK_TITLE else 1,
         ))
@@ -396,7 +467,9 @@ class EntityRegistry:
             # A pronoun's rendering depends on its referent in each sentence.
             return {}
         wanted_usage = terminology._usage_kind(usage) or _usage_for(entity_type, target)
-        record = self._find(source, usage=wanted_usage)
+        # Observations keep surface forms distinct (e.g. "Violet" vs
+        # "Violet’s") for variant review; normalization is for lookups.
+        record = self._find(source, usage=wanted_usage, normalize=False)
         new_record = record is None
         if record is None:
             record = {
@@ -485,6 +558,10 @@ class EntityRegistry:
         usage: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Apply a human binding choice; it always outranks observations."""
+        resolved = self._find(
+            source_form, usage=terminology._usage_kind(usage))
+        if resolved is not None:
+            source_form = _clean(resolved.get("source_form")) or source_form
         inferred_usage = terminology._usage_kind(usage)
         if inferred_usage is None and not terminology.has_title_marks(target):
             same_source = [
@@ -528,6 +605,10 @@ class EntityRegistry:
         usage: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record a human-accepted choice that is strong but not immutable."""
+        resolved = self._find(
+            source_form, usage=terminology._usage_kind(usage))
+        if resolved is not None:
+            source_form = _clean(resolved.get("source_form")) or source_form
         return self.observe(
             source_form,
             target,
@@ -546,9 +627,103 @@ class EntityRegistry:
         *,
         limit: int = 12,
         glossary_entries: Optional[Sequence[Dict[str, Any]]] = None,
+        section_id: Optional[str] = None,
+        segment_id: Optional[int] = None,
+        scope: Any = None,
+        document_profile: Optional[Dict[str, Any]] = None,
+        section_profile: Optional[Dict[str, Any]] = None,
+        segment_ids: Optional[Sequence[int]] = None,
+        section: Optional[str] = None,
+        segment: Optional[int] = None,
+        current_scope: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Return bounded hints with explicit provenance and precedence."""
+        """Return bounded hints with explicit provenance and precedence.
+
+        When a section/segment range is supplied, records whose persisted
+        ``scope`` is ``section:<id>`` / ``segment:<id>`` are only returned for
+        the matching range.  Without range information the historical behavior
+        (all matching records) is preserved.
+        """
         source_texts = [str(text or "") for text in texts or []]
+        scope_arg = current_scope if current_scope is not None else scope
+        section_value = section_id if section_id is not None else section
+        segment_value = segment_id if segment_id is not None else segment
+        raw_segment_ids = segment_ids
+        if isinstance(scope_arg, dict):
+            if section_value is None:
+                section_value = scope_arg.get(
+                    "section_id", scope_arg.get("section"))
+            if segment_value is None:
+                segment_value = scope_arg.get(
+                    "segment_id", scope_arg.get("segment"))
+            if raw_segment_ids is None:
+                raw_segment_ids = scope_arg.get("segment_ids")
+            if scope_arg.get("scope") is not None:
+                scope_arg = scope_arg.get("scope")
+            else:
+                scope_arg = True
+        if isinstance(scope_arg, str) and scope_arg.strip():
+            scope_text = _clean(scope_arg, 80)
+            lowered_scope = scope_text.casefold()
+            if lowered_scope.startswith("section:"):
+                if section_value is None:
+                    section_value = scope_text[len("section:"):].strip()
+            elif lowered_scope.startswith("segment:"):
+                if segment_value is None:
+                    raw_segment = scope_text[len("segment:"):].strip()
+                    try:
+                        segment_value = int(raw_segment)
+                    except (TypeError, ValueError):
+                        segment_value = raw_segment
+            elif lowered_scope not in ("document", "global") \
+                    and section_value is None and segment_value is None:
+                section_value = scope_text
+        has_range = any(value is not None for value in (
+            section_id, segment_id, scope, document_profile, section_profile,
+            segment_ids, section, segment, current_scope))
+        if raw_segment_ids is not None and not isinstance(
+                raw_segment_ids, (list, tuple)):
+            raw_segment_ids = [raw_segment_ids]
+        global_segment_ids: Optional[List[Optional[int]]] = None
+        if raw_segment_ids is not None:
+            global_segment_ids = []
+            for value in list(raw_segment_ids):
+                if isinstance(value, bool):
+                    global_segment_ids.append(None)
+                elif isinstance(value, int):
+                    global_segment_ids.append(value)
+                else:
+                    try:
+                        global_segment_ids.append(int(value))
+                    except (TypeError, ValueError):
+                        global_segment_ids.append(None)
+            if len(global_segment_ids) < len(source_texts):
+                global_segment_ids.extend(
+                    [None] * (len(source_texts) - len(global_segment_ids)))
+        profile_section_id = ""
+        if isinstance(section_profile, dict):
+            profile_section_id = _clean(
+                section_profile.get("section_id") or section_profile.get("id"), 80)
+        explicit_section_id = (
+            _clean(section_value, 80) if section_value is not None else "")
+        if explicit_section_id.casefold().startswith("section:"):
+            explicit_section_id = explicit_section_id[len("section:"):].strip()
+        contexts = []
+        for text_index in range(len(source_texts)):
+            if global_segment_ids is not None:
+                ctx_segment = global_segment_ids[text_index]
+            else:
+                ctx_segment = segment_value
+            if ctx_segment is None and segment_value is not None \
+                    and global_segment_ids is None:
+                ctx_segment = segment_value
+            ctx_section = explicit_section_id
+            if not ctx_section and isinstance(document_profile, dict) \
+                    and ctx_segment is not None:
+                ctx_section = _section_id_at(document_profile, ctx_segment)
+            if not ctx_section:
+                ctx_section = profile_section_id
+            contexts.append((ctx_section, ctx_segment))
         locked_terms = {
             _key(entry.get("source"))
             for entry in glossary_entries or []
@@ -570,12 +745,20 @@ class EntityRegistry:
                 for other in self.records if other is not record)
             hint_usage = (USAGE_WORK_TITLE if usage == USAGE_WORK_TITLE
                           else USAGE_PLAIN if ambiguous_usage else None)
-            matched = any(
-                terminology.term_matches(form, text, usage=hint_usage)
-                for form in ([str(record.get("source_form") or "")] + aliases)
-                if form.strip()
-                for text in source_texts
-            )
+            forms = [str(record.get("source_form") or "")] + aliases
+            matched = False
+            for text_index, text in enumerate(source_texts):
+                if has_range:
+                    ctx_section, ctx_segment = contexts[text_index]
+                    if not _scope_allows(record.get("scope"),
+                                         ctx_section, ctx_segment):
+                        continue
+                if any(
+                    terminology.term_matches(form, text, usage=hint_usage)
+                    for form in forms if form.strip()
+                ):
+                    matched = True
+                    break
             if not source or not matched or record.get("status") == "rejected":
                 continue
             if record.get("status") != "locked" \
@@ -669,7 +852,7 @@ class EntityRegistry:
             return {}
         resolved = []
         for form in wanted:
-            record = self._find(form)
+            record = self._find(form, normalize=False)
             if record is None:
                 record = self.observe(form, form, provenance="human_accepted",
                                       note=note)
@@ -720,7 +903,8 @@ class EntityRegistry:
         if not a or not b or terminology_variants.casefold_key(a) == \
                 terminology_variants.casefold_key(b):
             return {}
-        record_a, record_b = self._find(a), self._find(b)
+        record_a = self._find(a, normalize=False)
+        record_b = self._find(b, normalize=False)
         if record_a is not None and record_a is record_b:
             host, split_form = record_a, (a if _key(a) != _key(record_a["source_form"]) else b)
             host["aliases"] = [alias for alias in host.get("aliases") or []

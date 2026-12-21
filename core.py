@@ -6897,7 +6897,10 @@ def translate_stage(state, job_id, glossary, provider, api_key, model, target_la
                     state.get("knowledge_candidates") or [],
                     authoritative_entries=glossary, sources=texts)
                 entity_hints = registry.hints_for(
-                    texts, glossary_entries=glossary, limit=12)
+                    texts, glossary_entries=glossary, limit=12,
+                    document_profile=document_profile or state.get("document_profile"),
+                    section_profile=section_profile,
+                    segment_ids=[offset + i for i, _ in to_translate])
             _term_t0 = time.perf_counter()
             selected, injected_ids = _select_glossary(
                 texts, glossary + provisional_hints,
