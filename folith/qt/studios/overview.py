@@ -37,6 +37,12 @@ class _PageButton(QAbstractButton):
     def keyPressEvent(self, event):  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
+        elif event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                             Qt.Key.Key_Up, Qt.Key.Key_Down):
+            stage = self.parentWidget().parentWidget() if self.parentWidget() else None
+            if stage is not None and hasattr(stage, "keyPressArrow") and stage.keyPressArrow(event):
+                return
+            super().keyPressEvent(event)
         else:
             super().keyPressEvent(event)
 

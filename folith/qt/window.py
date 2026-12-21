@@ -2559,7 +2559,6 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             def on_progress(done: int, total: int) -> None:
                 if in_header:
                     self.workbench.set_operation_progress(job_id, done, total)
-
         def done(result) -> None:
             busy.close()
             if on_done is not None:

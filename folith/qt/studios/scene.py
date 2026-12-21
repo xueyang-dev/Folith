@@ -7,7 +7,7 @@ from math import pi, sin
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion, QTransform
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QSizePolicy, QWidget
 
 from folith.desktop import paths as desktop_paths
 from .. import i18n, icons, motion, style, theme
@@ -27,10 +27,14 @@ ANCHORS = {
             (0.268, 0.641, 0.140),
             (0.338, 0.599, 0.138),
             (0.401, 0.561, 0.136),
+            (0.457, 0.526, 0.134),
+            (0.509, 0.494, 0.132),
         ),
         "review": (
             (0.548, 0.436, 0.136),
             (0.619, 0.484, 0.136),
+            (0.682, 0.525, 0.134),
+            (0.739, 0.561, 0.132),
         ),
         "deliver_home": (0.803, 0.592, 0.148),
         "deliver_mid": (0.613, 0.488),
@@ -46,10 +50,14 @@ ANCHORS = {
             (0.294, 0.636, 0.144),
             (0.382, 0.582, 0.140),
             (0.469, 0.528, 0.136),
+            (0.541, 0.482, 0.134),
+            (0.607, 0.440, 0.132),
         ),
         "review": (
             (0.669, 0.356, 0.142),
             (0.752, 0.414, 0.142),
+            (0.822, 0.464, 0.140),
+            (0.889, 0.510, 0.138),
         ),
         "deliver_home": (0.812, 0.670, 0.150),
         "deliver_mid": (0.632, 0.545),
@@ -184,13 +192,21 @@ class SeatOverlay(QAbstractButton):
         if self.state == state:
             return
         self.state = state
-        accessible = state.title
+        parts = [state.title]
         if state.progress_text:
-            accessible += f" · {state.progress_text}"
+            parts.append(state.progress_text)
+        if state.scope and state.scope not in ("—",) and state.scope not in parts:
+            parts.append(state.scope)
         if state.badge:
-            accessible = f"{accessible} · {state.badge}"
+            parts.append(state.badge)
+        accessible = " · ".join(parts)
         self.setText(accessible)
         self.setAccessibleName(accessible)
+        detail = " · ".join(
+            part for part in (state.scope, state.connection, state.sample_source, state.sample_target)
+            if part and part != "—"
+        )
+        self.setAccessibleDescription(detail or accessible)
         self.setToolTip(f"{accessible}\n{state.scope}".strip())
         self.update()
 
@@ -202,11 +218,7 @@ class SeatOverlay(QAbstractButton):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             stage = self.parentWidget()
-            if hasattr(stage, "move_seat_focus"):
-                step = 1 if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down) else -1
-                if self.isRightToLeft() and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                    step = -step
-                stage.move_seat_focus(self, step)
+            if hasattr(stage, "keyPressArrow") and stage.keyPressArrow(event):
                 return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
@@ -555,6 +567,24 @@ class _ForegroundLayer(QWidget):
             if seat is not None and not seat.isHidden() and not seat._pill_rect.isEmpty():
                 seat.paint_pill_and_badge(p, QPointF(seat.x(), seat.y()), self.width())
 
+        if self.stage._overflow_badge:
+            anchor = self.stage._layout_overflow_badge()
+            if anchor is not None:
+                badge_text = self.stage._overflow_badge
+                p.setFont(zf)
+                bfm = p.fontMetrics()
+                bw = max(34.0, bfm.horizontalAdvance(badge_text) + 18.0)
+                bh = 22.0
+                b_rect = QRectF(anchor.x() - bw / 2.0, anchor.y() - bh / 2.0, bw, bh)
+                b_rect.moveLeft(max(4.0, min(self.width() - bw - 4.0, b_rect.left())))
+                p.setPen(QPen(color("accent"), 1.2))
+                bg = color("bg-surface")
+                bg.setAlpha(238)
+                p.setBrush(bg)
+                p.drawRoundedRect(b_rect, bh / 2.0, bh / 2.0)
+                p.setPen(color("accent"))
+                p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+
         # Crisp outer viewport border
         p.setClipping(False)
         p.setPen(QPen(color("border-subtle"), 1.0))
@@ -589,6 +619,9 @@ class ChiefDeskTray(QAbstractButton):
         self.setAccessibleName(acc)
         breakdown = i18n.tr("{name} · 已译 {a} · 锁定 {b} · 待核 {c} · 阻断 {d} · 未译 {e}",
                             name=title, **dict(zip("abcde", counts)))
+        acc = f"{acc} · {breakdown}"
+        self.setAccessibleName(acc)
+        self.setAccessibleDescription(f"{breakdown} · {subtitle}")
         self.setToolTip(f"{breakdown}\n{subtitle}")
         self.update()
 
@@ -596,6 +629,11 @@ class ChiefDeskTray(QAbstractButton):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
             return
+        stage = self.parentWidget()
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                           Qt.Key.Key_Up, Qt.Key.Key_Down) and hasattr(stage, "keyPressArrow"):
+            if stage.keyPressArrow(event):
+                return
         super().keyPressEvent(event)
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -714,6 +752,11 @@ class _Parcel(QAbstractButton):
         if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
             self.click()
         else:
+            stage = self.parentWidget()
+            if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                               Qt.Key.Key_Up, Qt.Key.Key_Down) and hasattr(stage, "keyPressArrow"):
+                if stage.keyPressArrow(event):
+                    return
             super().keyPressEvent(event)
 
     def paintEvent(self, event):  # noqa: N802
@@ -743,10 +786,14 @@ class StudioStage(QWidget):
         self._user_selected = False
         self._trans_count = 1
         self._rev_count = 0
+        self._overflow_badge = ""
+        self._overflow_seats = 0
         self._review_disabled_note = ""
         self._deliver_progress = 0.0
         self._trips: dict[str, _Trip] = {}
         self._delivered = False
+        self._initial_projection = True
+        self.overflow_badge = ""
         self._tray_target_page = "translate"
         self._clock = QElapsedTimer()
         self._clock.start()
@@ -760,7 +807,8 @@ class StudioStage(QWidget):
         # Pre-allocate fixed native seat pool (zero dynamic widget churn on events!)
         pool_ids = ("details", "terms",
                     "translate-0", "translate-1", "translate-2", "translate-3",
-                    "review-0", "review-1", "deliver")
+                    "translate-4", "translate-5",
+                    "review-0", "review-1", "review-2", "review-3", "deliver")
         for sid in pool_ids:
             seat = SeatOverlay(sid, self)
             seat.clicked.connect(lambda _checked=False, key=sid: self.select_seat(key))
@@ -781,6 +829,7 @@ class StudioStage(QWidget):
         """Reset transient seat selection and delivery animation state when switching jobs."""
         self._user_selected = False
         self._delivered = False
+        self._initial_projection = True
         self._timer.stop()
         self._clock.restart()
         self._seat_order.clear()
@@ -807,9 +856,15 @@ class StudioStage(QWidget):
         percent: int,
         zone_labels: dict[str, str],
         overview: dict,
+        overflow_badge: str = "",
+        overflow_seats: int = 0,
+        loading: bool = False,
     ) -> None:
-        self._trans_count = max(1, min(4, int(trans_count)))
-        self._rev_count = max(0, min(2, int(rev_count)))
+        self._trans_count = max(1, min(6, int(trans_count)))
+        self._rev_count = max(0, min(4, int(rev_count)))
+        self._overflow_badge = str(overflow_badge or "")
+        self.overflow_badge = self._overflow_badge
+        self._overflow_seats = max(0, int(overflow_seats or 0))
         self._review_disabled_note = review_disabled_note
         self._tray_target_page = tray_target_page or "translate"
         self._zone_labels = zone_labels
@@ -817,6 +872,16 @@ class StudioStage(QWidget):
             self.overview.pages[page].present(*fields)
         was_delivered = self._delivered
         packing = self._seats["deliver"].state.activity == "working"
+        if self._initial_projection and not loading:
+            # Reopening an already-delivered task shows the landed manuscript
+            # without replaying the one-shot handoff; only a live transition
+            # from not-delivered to delivered plays it.
+            self._initial_projection = False
+            was_delivered = delivered
+            if delivered:
+                self._deliver_progress = 1.0
+        elif self._initial_projection and loading:
+            was_delivered = delivered
         self._delivered = delivered
         self.chief_tray.update_tray(
             book_title, tray_subtitle, delivered=delivered,
@@ -851,7 +916,9 @@ class StudioStage(QWidget):
                         if advanced or finished:
                             # One representative of a parallel team takes the manuscript.
                             target = active if advanced else next(
-                                (s for s in seats if ROLES.index(s.role) > ROLES.index(st.role)), None)
+                                (s for s in seats
+                                 if ROLES.index(s.role) > ROLES.index(st.role)
+                                 and s.activity in ("working", "needs_chief")), None)
                             if target:
                                 sender, recipient = sid, target.seat_id
                     elif sid != "deliver" and st.activity == "needs_chief" and old.activity != "needs_chief":
@@ -884,6 +951,20 @@ class StudioStage(QWidget):
                 self._dispatch("deliver", None, tick, packing=packing)
                 self._deliver_progress = 0.
 
+        zone_text = " · ".join(
+            f"{label} {detail}" for label, detail in (
+                (key, self._zone_labels.get(key, "")) for key in ("translate", "review")
+            ) if detail
+        )
+        description = zone_text
+        if self._overflow_badge:
+            description = f"{description} · {self._overflow_badge}".strip(" ·")
+        if self._review_disabled_note:
+            description = f"{description} · {self._review_disabled_note}".strip(" ·")
+        if self._delivered:
+            description = f"{description} · {i18n.tr('已送达')}".strip(" ·")
+        self.setAccessibleName(i18n.tr("译页翻译社"))
+        self.setAccessibleDescription(description or i18n.tr("译页翻译社"))
         self._advance_tick(relayout=True)
         self.update()
 
@@ -913,6 +994,44 @@ class StudioStage(QWidget):
             return
         nxt = visible[(visible.index(current) + step) % len(visible)]
         nxt.setFocus(Qt.FocusReason.TabFocusReason)
+
+    def focus_order(self) -> list[QWidget]:
+        """Visible keyboard hotzones in reading order."""
+        ordered: list[QWidget] = [
+            self._seats[sid] for sid in self._seat_order
+            if sid in self._seats and not self._seats[sid].isHidden()
+        ]
+        if self.overview.isVisible():
+            ordered.extend(
+                button for button in (self.overview.pages.get("translate"),
+                                      self.overview.pages.get("review"),
+                                      self.overview.pages.get("deliver"))
+                if button is not None and not button.isHidden()
+            )
+        if self.chief_tray.isVisible():
+            ordered.append(self.chief_tray)
+        if self.parcel.isVisible():
+            ordered.append(self.parcel)
+        return ordered
+
+    def move_stage_focus(self, current: QWidget, step: int) -> None:
+        ordered = self.focus_order()
+        if current not in ordered or len(ordered) < 2:
+            return
+        nxt = ordered[(ordered.index(current) + step) % len(ordered)]
+        nxt.setFocus(Qt.FocusReason.TabFocusReason)
+
+    def keyPressArrow(self, event) -> bool:  # noqa: N802
+        horizontal = event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+        vertical = event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+        if not (horizontal or vertical):
+            return False
+        step = 1 if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down) else -1
+        if self.isRightToLeft() and horizontal:
+            step = -step
+        current = QApplication.focusWidget() or self
+        self.move_stage_focus(current, step)
+        return True
 
     def _sync_checked(self) -> None:
         for sid, seat in self._seats.items():
@@ -982,11 +1101,36 @@ class StudioStage(QWidget):
             self._trips.clear()
             for seat in self._seats.values():
                 seat.cue = None
-                seat.pose = ("rest" if seat.state.activity == "idle" else "work", 0)
+                if seat.state.activity == "idle":
+                    seat.pose = ("rest", 0)
+                elif seat.state.activity == "working":
+                    seat.pose = ("work", FRAME_COUNT // 2)
+                else:
+                    seat.pose = ("work", 0)
             self._deliver_progress = float(self._delivered)
             if self.isVisible():
                 self._layout_overlays()
                 self.update()
+            return
+
+        has_working = any(
+            self._seats[sid].state.activity == "working"
+            for sid in self._seat_order
+            if sid in self._seats
+        )
+        if not has_working and not self._trips:
+            # The shared timer exists only while a real working seat (or its
+            # one-shot handoff trip) needs frames; idle/needs-chief are static.
+            self._timer.stop()
+            for sid in self._seat_order:
+                seat = self._seats.get(sid)
+                if seat is None:
+                    continue
+                seat.cue = None
+                seat.pose = ("rest" if seat.state.activity == "idle" else "work", 0)
+            if relayout:
+                self._layout_overlays()
+            self.update()
             return
 
         # Derive frames from elapsed time. A busy event loop skips a late pose
@@ -1169,12 +1313,12 @@ class StudioStage(QWidget):
         elif self._trans_count == 3:
             t_slots = (t_anchors[0], t_anchors[1], t_anchors[2])
         else:
-            t_slots = t_anchors
+            t_slots = tuple(t_anchors[:min(self._trans_count, len(t_anchors))])
         for i, anchor in enumerate(t_slots):
             homes[f"translate-{i}"] = anchor
 
         r_anchors = table["review"]
-        for i in range(self._rev_count):
+        for i in range(min(self._rev_count, len(r_anchors))):
             homes[f"review-{i}"] = r_anchors[i]
 
         for sid, anchor in homes.items():
@@ -1190,9 +1334,13 @@ class StudioStage(QWidget):
         for _ry, seat in sorted_placed:
             lane_width = None
             if seat.state.role == "translate" and self._trans_count > 1:
-                lane_width = abs(t_slots[-1][0] - t_slots[-2][0]) * room.width() - 3
+                gaps = [abs(t_slots[i + 1][0] - t_slots[i][0])
+                        for i in range(len(t_slots) - 1)]
+                lane_width = (min(gaps) if gaps else 0.0) * room.width() - 3
             elif seat.state.role == "review" and self._rev_count > 1:
-                lane_width = abs(r_anchors[1][0] - r_anchors[0][0]) * room.width() - 3
+                gaps = [abs(r_anchors[i + 1][0] - r_anchors[i][0])
+                        for i in range(min(self._rev_count - 1, len(r_anchors) - 1))]
+                lane_width = (min(gaps) if gaps else 0.0) * room.width() - 3
             if seat.pose[0] in ("carry", "offer", "return"):
                 seat._pill_rect = QRectF()
             else:
@@ -1213,6 +1361,18 @@ class StudioStage(QWidget):
         dock_w = min(740, self.width() - 32)
         self.overview.setGeometry((self.width() - dock_w) // 2, 10 if self.height() < 540 else 20, dock_w, 69)
 
+    def _layout_overflow_badge(self) -> QPointF | None:
+        if not self._overflow_badge:
+            return None
+        room = self._room_rect()
+        if room.width() < 20 or room.height() < 20:
+            return None
+        mode = "dark" if style.current_theme() == "dark" else "light"
+        table = ANCHORS[mode]
+        anchors = table["translate"]
+        anchor = anchors[min(len(anchors) - 1, max(0, self._trans_count - 1))]
+        pt = self._to_stage(anchor[0], anchor[1])
+        return QPointF(pt.x(), max(18.0, pt.y() - 64.0))
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # Share click selection across both the mascot body and its wider floating pill label.

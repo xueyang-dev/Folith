@@ -4220,8 +4220,7 @@ class WorkbenchView(QWidget):
             # 不补这一句底栏就会停在上一阶段，直到下次整投影刷新。
             self._sync_stage_footer()
         domain_set = set(domains or ())
-        if self.studio and self.studio.enabled and positions:
-            self.studio.patch([self._all_rows[pos] for pos in positions])
+        if self.studio and self.studio.enabled and positions: self.studio.patch([self._all_rows[pos] for pos in positions])
         if "stage" in domain_set or counters:
             self._render_stage()
         self._render_activity()
@@ -4349,8 +4348,7 @@ class WorkbenchView(QWidget):
                 self._pending_projection_page = page_id
                 return
             self._pending_projection_page = ""
-        if self.studio and page_id not in ("details", "activity", "followup"):
-            self.studio.leave_panorama()
+        if self.studio and page_id not in ("details", "activity", "followup"): self.studio.leave_panorama()
         if page_id == "followup":
             self.set_followup_drawer_open(True)
             return
@@ -4979,8 +4977,7 @@ class WorkbenchView(QWidget):
 
     def _sync_left_buttons(self) -> None:
         self.terms_button.setChecked(self.terms_open())
-        if self.studio is not None:
-            self.studio.sync_selection()
+        if self.studio is not None: self.studio.sync_selection()
         self.outline_button.setChecked(self.outline_open())
         self.concordance_button.setChecked(self.concordance_open())
 
@@ -5017,8 +5014,7 @@ class WorkbenchView(QWidget):
         self._outline_mapping = dict(mapping or {})
         self._remember_outline_key(self._state)
         self._render_outline()
-        if self.studio and self.studio.enabled:
-            self.studio.rebuild()
+        if self.studio and self.studio.enabled: self.studio.rebuild()
         if self._restore_outline_on_load and self._outline_available():
             self._set_left_panel("outline", True)
         # Re-enable the workbench scope button if rows are present (#28).
@@ -5293,8 +5289,7 @@ class WorkbenchView(QWidget):
 
     def _sync_stage_page(self) -> None:
         self.stage_bar.set_active_page(self.current_page_id())
-        if self.studio is not None:
-            self.studio.sync_selection()
+        if self.studio is not None: self.studio.sync_selection()
         self._sync_stage_action()
         # CX-96: the hint belongs to the translate table only; the review page has
         # its own scroll position and must not inherit it.
@@ -5396,8 +5391,7 @@ class WorkbenchView(QWidget):
             blocking=blocking, blocking_state_version=blocking_version,
             role_events=self._models.get("role_events"))
         self.stage_bar.set_stages(view)
-        if self.studio is not None:
-            self.studio.refresh(view, blocking)
+        if self.studio is not None: self.studio.refresh(view, blocking)
         # 术语、检查与修复、任务详情与"更多"里的页面只对已经开始的任务有意义：
         # 准备阶段没有术语表、没有记录。
         started = self._task_started()
@@ -6459,8 +6453,7 @@ class WorkbenchView(QWidget):
                                     "studio_role": studio_role}
         if job_id == self.job_id:
             self._render_runtime()
-            if studio_role and self.studio:
-                self.studio._refresh_panorama()
+            if studio_role and self.studio: self.studio._refresh_panorama()
 
     def set_operation_progress(self, job_id: str, done: int, total: int) -> None:
         operation = self._operations.get(job_id)
@@ -6474,8 +6467,7 @@ class WorkbenchView(QWidget):
         operation = self._operations.pop(job_id, None)
         if operation is not None and job_id == self.job_id:
             self._render_runtime()
-            if operation.get("studio_role") and self.studio:
-                self.studio._refresh_panorama()
+            if operation.get("studio_role") and self.studio: self.studio._refresh_panorama()
 
     def operation_active(self, job_id: str) -> bool:
         return job_id in self._operations
@@ -7358,8 +7350,7 @@ class WorkbenchView(QWidget):
         else:
             self._reset_all_rows([overlaid if item.index == index else item
                                   for item in self._all_rows])
-        if self.studio and self.studio.enabled:
-            self.studio.patch([overlaid])
+        if self.studio and self.studio.enabled: self.studio.patch([overlaid])
         position = self._pos_by_index.get(index)
         if position is not None:
             self._rows[position] = overlaid

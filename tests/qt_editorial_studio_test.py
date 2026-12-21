@@ -869,3 +869,182 @@ def test_panorama_short_window_handoff_and_long_labels(client, monkeypatch):
         assert stage.parcel.isVisible() and stage.parcel.isEnabled()
         assert stage.childAt(stage.parcel.geometry().center()) is stage.parcel
         assert not stage.parcel.geometry().intersects(stage.chief_tray.geometry())
+
+
+def _apply_runtime_translation(b, *, in_flight, status="running"):
+    b.apply_runtime({
+        "status": status,
+        "stage_id": "translation",
+        "stage_progress": {"unit": "批次", "completed": 1, "total": 8,
+                           "in_flight": list(in_flight)},
+    })
+
+
+def test_studio_six_translators_four_reviewers_and_overflow_badge(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(
+        client,
+        pipeline_config={"translation_concurrency": 8, "enable_review": True,
+                         "max_review_in_flight": 4},
+        translation_core_review_required=True,
+        batch_plan={"concurrency": 8, "batch_size": 2,
+                    "review_overlap_in_flight_cap": 4},
+    )
+    stage = b.studio.stage
+    assert stage._trans_count == 6 and stage._rev_count == 4
+    assert stage._overflow_badge == "+2 席" and stage._overflow_seats == 2
+    assert all(not stage._seats[f"translate-{i}"].isHidden() for i in range(6))
+    assert all(not stage._seats[f"review-{i}"].isHidden() for i in range(4))
+    _apply_runtime_translation(b, in_flight=(1, 2, 3, 4, 5, 6, 7, 8))
+    assert all(stage._seats[f"translate-{i}"].state.activity == "working"
+               for i in range(6))
+    assert "6/6 路在途" in stage._zone_labels["translate"]
+    assert "+2 席" in stage.accessibleDescription()
+    assert not stage.grab().isNull()
+    stage.select_seat("translate-5")
+    assert b.studio.inspector.title.fullText() == "译员 6"
+
+
+def test_studio_three_states_pending_work_order_and_failure(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 2},
+              work_order={"status": "pending", "kind": "editorial_work_order"})
+    stage = b.studio.stage
+    archivist = stage._seats["details"].state
+    terminologist = stage._seats["terms"].state
+    assert archivist.activity == "needs_chief" and "待审批" in archivist.pill
+    assert terminologist.activity == "needs_chief" and "待审批" in terminologist.pill
+    assert "待审批" in stage.chief_tray.accessibleName()
+    # Switching inspection target never clears another seat's pending bubble.
+    stage.select_seat("translate-0")
+    assert stage._seats["details"].state.activity == "needs_chief"
+    assert "待审批" in stage._seats["terms"].state.pill
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    assert stage._seats["deliver"].state.activity == "idle"
+    assert "已送达" in stage._seats["deliver"].state.pill
+    b._delivery_preview = {}
+    b.apply_runtime({"status": "failed", "stage_id": "translation",
+                     "stage_progress": {"unit": "批次", "in_flight": [1]},
+                     "error": {"message": "模型连接失败"}})
+    assert any(seat.state.activity == "needs_chief" and "失败" in seat.state.pill
+               for seat in (stage._seats[f"translate-{i}"] for i in range(2)))
+    assert stage._seats["deliver"].state.activity == "needs_chief"
+
+
+def test_studio_shared_timer_runs_only_with_working_seats(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    stage = b.studio.stage
+    assert not stage._timer.isActive()
+    _apply_runtime_translation(b, in_flight=(1,))
+    assert stage._seats["translate-0"].state.activity == "working"
+    assert stage._seats["translate-1"].state.activity == "idle"
+    assert stage._timer.isActive()
+    _apply_runtime_translation(b, in_flight=(1,), status="paused")
+    assert all(stage._seats[f"translate-{i}"].state.activity != "working"
+               for i in range(2))
+    assert not stage._timer.isActive()
+    _apply_runtime_translation(b, in_flight=(1,))
+    assert stage._timer.isActive()
+    b.studio.enter_workbench()
+    assert not stage._timer.isActive()
+
+
+def test_studio_reduced_motion_static_poses_and_delivery(client, monkeypatch):
+    from folith.qt.studios.portrait import FRAME_COUNT
+
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 2})
+    stage = b.studio.stage
+    _apply_runtime_translation(b, in_flight=(1,))
+    assert not stage._timer.isActive()
+    assert stage._seats["translate-0"].pose == ("work", FRAME_COUNT // 2)
+    assert stage._seats["translate-1"].pose == ("rest", 0)
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    assert stage._deliver_progress == 1.0
+    assert stage.parcel.isVisible() and stage.parcel.isEnabled()
+    assert not stage._timer.isActive()
+
+
+def test_studio_keyboard_focus_order_and_screen_reader(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(
+        client,
+        batch_plan={"concurrency": 4, "review_overlap_in_flight_cap": 2},
+        translation_core_review_required=True,
+        findings=[{"finding_id": "f1", "segment_index": 5,
+                   "severity": "blocking", "reason": "待核", "resolved": False}],
+    )
+    window, app = client["window"], client["app"]
+    window.resize(1440, 873)
+    app.processEvents()
+    stage = b.studio.stage
+    ordered = stage.focus_order()
+    assert ordered[:6] == [stage._seats[sid] for sid in (
+        "details", "terms", "translate-0", "translate-1",
+        "translate-2", "translate-3")]
+    assert all(widget.focusPolicy() != Qt.FocusPolicy.NoFocus for widget in ordered)
+    first = ordered[0]
+    first.setFocus()
+    QTest.keyClick(first, Qt.Key.Key_Right)
+    assert ordered[1].hasFocus()
+    QTest.keyClick(ordered[1], Qt.Key.Key_Tab)
+    assert ordered[2].hasFocus()
+    translate = stage._seats["translate-0"]
+    assert translate.state.title in translate.accessibleName()
+    assert translate.state.progress_text in translate.accessibleName()
+    assert translate.state.scope in translate.accessibleDescription()
+    assert "待核" in stage._seats["review-0"].state.pill
+    assert "待核" in stage.chief_tray.accessibleDescription()
+    assert "待核" in stage._seats["review-0"].accessibleName()
+    # Arrow navigation mirrors in RTL.
+    stage.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    first.setFocus()
+    QTest.keyClick(first, Qt.Key.Key_Left)
+    assert ordered[1].hasFocus()
+
+
+def test_studio_reopen_delivered_task_does_not_replay_handoff(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "0")
+    b = _open(client, batch_plan={"concurrency": 2})
+    stage = b.studio.stage
+    b._delivery_preview = {"snapshot": {"current": True}}
+    b.studio._refresh_panorama()
+    assert "deliver" in stage._trips
+    # Reopening the task starts a fresh stage session but keeps the landed state.
+    b.studio.open_task(True)
+    b.studio._opening = False
+    b.studio._refresh_panorama()
+    assert not stage._trips
+    assert stage.parcel.isVisible() and not stage.parcel.isEnabled() or stage._deliver_progress == 1.0
+    assert stage._deliver_progress == 1.0
+
+
+def test_studio_narrow_threshold_and_inspector_sink(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 2})
+    window, app = client["window"], client["app"]
+    stage, inspector = b.studio.stage, b.studio.inspector
+    window.resize(1024, 820)
+    app.processEvents()
+    app.processEvents()
+    assert inspector.x() > stage.x()
+    window.resize(980, 820)
+    app.processEvents()
+    app.processEvents()
+    assert inspector.y() >= stage.geometry().bottom()
+
+
+def test_studio_inspector_shows_latest_committed_segment(client, monkeypatch):
+    monkeypatch.setenv("FOLITH_REDUCE_MOTION", "1")
+    b = _open(client, batch_plan={"concurrency": 2, "batch_size": 2})
+    _apply_runtime_translation(b, in_flight=(1,))
+    app = client["app"]
+    app.processEvents()
+    stage = b.studio.stage
+    stage.select_seat("translate-0")
+    state = stage._seats["translate-0"].state
+    assert state.sample_source and state.sample_target
+    assert state.sample_source != "—" and state.sample_target != "—"

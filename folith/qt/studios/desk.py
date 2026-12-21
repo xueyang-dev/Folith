@@ -12,7 +12,7 @@ from .chapter_map import ChapterMap
 from .editorial_desk import EditorialDesk
 from .inspector import LiveInspector
 from .member import Member
-from .projection import build_stage_projection
+from .stage_adapter import build_stage_projection
 from .scene import StudioStage
 
 
@@ -56,6 +56,7 @@ class StudioDesk(QWidget):
         self._last_blocking = 0
         self._last_panorama = None
         self._model_rows = None
+        self._opening = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -242,6 +243,8 @@ class StudioDesk(QWidget):
         proj = build_stage_projection(
             self.bench, self.chapters.model(), self._last_stage_view, self._last_blocking
         )
+        if self._opening:
+            proj = {**proj, "loading": True}
         if proj != self._last_panorama:
             self.stage.apply_projection(**proj)
             self._last_panorama = proj
@@ -275,7 +278,9 @@ class StudioDesk(QWidget):
         self.setVisible(enabled)
         self.arrange()
         if enabled:
+            self._opening = True
             self._refresh_panorama()
+            self._opening = False
         self.bench._layout_translation_columns()
         self.edit.setEnabled(False)
 
@@ -327,7 +332,7 @@ class StudioDesk(QWidget):
             self.setMaximumHeight(16777215)
             b._body.setStretchFactor(self, 1)
             b._body.setStretchFactor(b.workspace_grid, 0)
-            self._layout_panorama(width <= 1080)
+            self._layout_panorama(width <= 980)
             b.tabs.hide()
             self.rail.hide()
             self.editorial.hide()
