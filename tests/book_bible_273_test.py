@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+import core
 from folith import book_bible, concept_cards, consistency_repair, i18n, retrospective
+from folith.application import workspace
 from folith.entity_registry import EntityRegistry
 
 
@@ -229,3 +233,104 @@ def test_book_bible_ui_strings_are_translated_and_catalogs_stay_sorted():
         missing = [key for key in keys if key not in catalog]
         assert not missing, f"{code}: 缺全书设定集界面词条 {missing}"
         assert list(catalog) == sorted(catalog), f"{code}: 目录键未排序"
+
+
+def test_accept_candidates_locks_terms_and_entities_in_one_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "OUTPUT_DIR", tmp_path)
+    job_id = "bookbible273accept01"
+    state = core.new_job_state("book.docx")
+    state.update(
+        p1_done=True, p2_done=True, stage="GLOSSARY_FROZEN",
+        paras=[
+            "The bad patch is near Undershaft.",
+            "Undershaft Hall stands by the bad patch.",
+        ],
+        pairs=[
+            {"source": "The bad patch is near Undershaft.",
+             "target": "坏区在安德沙夫特附近。"},
+            {"source": "Undershaft Hall stands by the bad patch.",
+             "target": "安德沙夫特礼堂在坏区旁。"},
+        ],
+        glossary=core.normalize_glossary([{
+            "id": "term-bad", "source": "bad patch", "target": "坏区",
+            "preferred": "坏区", "proposed_target": "坏区",
+            "forbidden": ["坏区"], "behavior": "translate",
+            "status": "candidate", "source_aliases": ["bad patches"],
+            "scope": "section:s1",
+        }]),
+        entity_registry=[{
+            "id": "ent-undershaft", "source_form": "Undershaft",
+            "preferred_target": "", "observed_target": "安德沙夫特",
+            "entity_type": "place", "aliases": ["Under"],
+            "occurrences": [0, 1], "status": "observed",
+            "scope": "section:s1",
+            "provenance": "generated_observation",
+            "observations": [{"target": "安德沙夫特", "segment_id": 0,
+                              "provenance": "generated_observation"}],
+        }],
+    )
+    core.save_job_state(job_id, state)
+    before = core.load_job_state(job_id)
+    versions_before = len(before.get("glossary_versions") or [])
+    bible = book_bible.build_book_bible(before)
+    bad = next(item for item in bible["candidates"]
+               if item["source"] == "bad patch")
+    under = next(item for item in bible["candidates"]
+                 if item["source"] == "Undershaft")
+    assert bad["kind"] == "term" and under["kind"] == "entity"
+
+    message = workspace.accept_book_bible_candidates(job_id, [
+        {"id": bad["id"], "source": "bad patch", "target": "坏补丁",
+         "kind": "term", "aliases": ["bad patches", "补丁"]},
+        {"id": under["id"], "source": "Undershaft", "target": "安德沙夫特",
+         "kind": "entity", "entity_type": "place",
+         "aliases": ["Undershaft Hall"]},
+        {"source": "no target", "target": "   "},
+    ])
+    assert "已接受 2 条" in message and "已跳过 1 条" in message
+    after = core.load_job_state(job_id)
+    entries = [entry for entry in after["glossary"]
+               if entry["source"] == "bad patch"]
+    assert len(entries) == 1 and entries[0]["id"] == "term-bad"
+    assert entries[0]["status"] == "locked"
+    assert entries[0]["preferred"] == "坏补丁"
+    assert entries[0]["target"] == "坏补丁"
+    assert entries[0]["scope"] == "document"
+    assert set(entries[0]["source_aliases"]) == {"bad patches", "补丁"}
+    assert entries[0]["forbidden"] == ["坏区"]
+    assert len(after.get("glossary_versions") or []) == versions_before + 1
+    entity = next(record for record in after["entity_registry"]
+                  if record["source_form"] == "Undershaft")
+    assert entity["status"] == "locked"
+    assert entity["preferred_target"] == "安德沙夫特"
+    assert entity["entity_type"] == "place"
+    assert entity["scope"] == "document"
+    assert set(entity["aliases"]) == {"Under", "Undershaft Hall"}
+    assert [(pair["source"], pair["target"]) for pair in after["pairs"]] \
+        == [(pair["source"], pair["target"]) for pair in before["pairs"]]
+    assert after["pairs"][0].get("stale_due_to_glossary") is True
+
+    rebuilt = book_bible.build_book_bible(after)
+    confirmed = {item["source"]: item for item in rebuilt["confirmed"]}
+    assert confirmed["bad patch"]["preferred_target"] == "坏补丁"
+    assert confirmed["bad patch"]["occurrences"] >= 1
+    assert confirmed["Undershaft"]["category"] == "place"
+    assert "Undershaft Hall" in confirmed["Undershaft"]["aliases"]
+    assert all(item["source"] not in {"bad patch", "Undershaft"}
+               for item in rebuilt["candidates"])
+    repairs = consistency_repair.suggestions(after)
+    assert any("坏补丁" in change["after"]
+               for item in repairs for change in item.get("changes") or [])
+
+    workspace.accept_book_bible_candidates(job_id, [{
+        "source": "New Term", "target": "新术语", "kind": "term",
+        "aliases": ["NT"],
+    }])
+    added = next(entry for entry in core.load_job_state(job_id)["glossary"]
+                 if entry["source"] == "New Term")
+    assert added["status"] == "locked"
+    assert added["source_aliases"] == ["NT"]
+
+    with pytest.raises(workspace.AdapterError):
+        workspace.accept_book_bible_candidates(
+            job_id, [{"source": "empty", "target": ""}])

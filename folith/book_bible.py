@@ -9,9 +9,11 @@ The view is derived on demand from state that already exists:
   scan as **pending** candidates, never as confirmed translations.
 
 It is pure, deterministic and makes no model calls.  No new state field is
-written, so old tasks load and render unchanged.  Consumers
-(``consistency_repair`` and ``retrospective``) read only the confirmed
-authorities through the helper functions below.
+written, so old tasks load and render unchanged.  Explicit acceptance of a
+pending candidate lives in ``folith.engine.book_bible_ops`` and uses the
+existing glossary/entity-registry schemas.  Consumers (``consistency_repair``
+and ``retrospective``) read only the confirmed authorities through the helper
+functions below.
 """
 from __future__ import annotations
 
@@ -621,8 +623,10 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
             "digest_support": int(item.get("digest_support") or 0),
             "origins": set(item.get("origins") or []),
             "proposed_target": "",
+            "entity_type": "",
             "scope": "document",
             "behavior": "translate",
+            "domain": "",
             "forbidden": [],
             "note": "",
             "id": "",
@@ -657,8 +661,10 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
                 "digest_support": 0,
                 "origins": {"glossary_candidate"},
                 "proposed_target": proposed,
+                "entity_type": "",
                 "scope": str(entry.get("scope") or "document"),
                 "behavior": str(entry.get("behavior") or "translate"),
+                "domain": _clean(entry.get("domain"), 80),
                 "forbidden": [_clean(value) for value in entry.get("forbidden") or []
                               if _clean(value)],
                 "note": _clean(entry.get("note"), 1000),
@@ -673,6 +679,8 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
                 existing["proposed_target"] = proposed
             if entry.get("id"):
                 existing["id"] = _clean(entry.get("id"))
+            if entry.get("domain") and not existing.get("domain"):
+                existing["domain"] = _clean(entry.get("domain"), 80)
             if entry.get("note"):
                 existing["note"] = _clean(entry.get("note"), 1000)
     for record in EntityRegistry(state.get("entity_registry") or []).records:
@@ -707,8 +715,10 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
                 "digest_support": 0,
                 "origins": {"entity_observation"},
                 "proposed_target": proposed,
+                "entity_type": str(record.get("entity_type") or "other_proper_noun"),
                 "scope": str(record.get("scope") or "document"),
                 "behavior": str(record.get("behavior") or "translate"),
+                "domain": "",
                 "forbidden": [],
                 "note": _clean(record.get("notes") or record.get("note"), 1000),
                 "id": _clean(record.get("id") or ""),
@@ -719,6 +729,8 @@ def _candidate_pool(state: Mapping[str, Any], paragraphs: Sequence[str],
             existing["origins"].add("entity_observation")
             if proposed and not existing.get("proposed_target"):
                 existing["proposed_target"] = proposed
+            if record.get("entity_type") and not existing.get("entity_type"):
+                existing["entity_type"] = str(record.get("entity_type"))
             if record.get("id") and not existing.get("id"):
                 existing["id"] = _clean(record.get("id"))
             if not existing.get("note"):
@@ -749,6 +761,9 @@ def _candidate_entry(candidate: Mapping[str, Any]) -> dict[str, Any]:
         kind = "entity"
     else:
         kind = "term"
+    entity_type = str(candidate.get("entity_type") or "")
+    if kind == "entity" and not entity_type:
+        entity_type = "other_proper_noun"
     note = _clean(candidate.get("note"), 1000)
     if proposed:
         note = ("待核实：候选译名尚未经人工确认" if not note
@@ -759,7 +774,7 @@ def _candidate_entry(candidate: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "id": str(candidate.get("id") or "") or f"candidate:{_digest(source.casefold())}",
         "kind": kind,
-        "category": kind,
+        "category": (entity_type if kind == "entity" else kind) or kind,
         "source": source,
         "aliases": list(candidate.get("aliases") or []),
         "source_aliases": list(candidate.get("aliases") or []),
@@ -778,8 +793,8 @@ def _candidate_entry(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "scope": str(candidate.get("scope") or "document"),
         "behavior": str(candidate.get("behavior") or "translate"),
         "usage": USAGE_PLAIN,
-        "entity_type": "",
-        "domain": "",
+        "entity_type": entity_type,
+        "domain": str(candidate.get("domain") or ""),
         "note": note,
         "forbidden": list(candidate.get("forbidden") or []),
         "origins": origins,

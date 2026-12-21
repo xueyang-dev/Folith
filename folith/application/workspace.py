@@ -6139,6 +6139,20 @@ def export_book_bible(job_id: str, path: str, format: str | None = None) -> str:
         raise AdapterError(f"无法导出全书设定集：{exc}") from exc
 
 
+def accept_book_bible_candidates(job_id: str, rows: Sequence[dict]) -> str:
+    """Lock selected pending Book Bible candidates for the whole document."""
+    from folith.engine import book_bible_ops
+
+    try:
+        _state, ok, message = book_bible_ops.accept_candidates(
+            job_id, list(rows or []))
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterError(str(exc) or "无法接受候选译名") from exc
+    if not ok:
+        raise AdapterError(message or "无法接受候选译名")
+    return message
+
+
 __all__ = [
     'ACTIONABLE_FILTER_GROUPS',
     'CANDIDATE_DECISIONS',
@@ -6251,6 +6265,7 @@ __all__ = [
     '_wizard_write_terms',
     '_write_bytes_atomically',
     '_yes',
+    'accept_book_bible_candidates',
     'accept_candidate_with',
     'accept_entity_variants',
     'accept_review_item',

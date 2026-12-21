@@ -191,7 +191,7 @@ from folith.application.workspace import (
     _write_bytes_atomically as _write_bytes_atomically,
     _yes as _yes,
     accept_candidate_with as accept_candidate_with,
-    accept_entity_variants as accept_entity_variants,
+    accept_entity_variants as accept_entity_variants, accept_book_bible_candidates as accept_book_bible_candidates,
     accept_review_item as accept_review_item,
     accept_review_items as accept_review_items,
     activity_events as activity_events,
