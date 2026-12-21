@@ -1727,6 +1727,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         def read():
             with timing.phase("workbench_models"):
                 models = adapter.workbench_models(job_id, state, rows=rows)
+            from . import _workbench_save_projection as _save_projection
+            _save_projection.attach_projection_facts(
+                models, state, self.workbench.review_panel._is_page_active())
             with timing.phase("source_outline"):
                 outline = adapter.task_outline(job_id, state, no_parse=True)
                 mapping = ({} if outline.get("pending")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from typing import Any
 
 from . import adapter, i18n
 from . import _save_timing
@@ -41,6 +42,16 @@ def blocking_state_version(state) -> tuple:
     return version(state)
 
 
+def _group_review_items(review: Any) -> dict:
+    grouped: dict[int, list] = {}
+    for item in (review or {}).get("queue_items") or ():
+        if (isinstance(item, dict)
+                and item.get("kind") == "finding"
+                and isinstance(item.get("segment_index"), int)):
+            grouped.setdefault(item["segment_index"], []).append(item)
+    return grouped
+
+
 def attach_projection_facts(models: dict, state, review_active: bool = True) -> dict:
     """Attach worker-computed blocking version and review digest to models."""
     if isinstance(models, dict):
@@ -48,15 +59,9 @@ def attach_projection_facts(models: dict, state, review_active: bool = True) -> 
             models["blocking_state_version"] = blocking_state_version(state)
         except Exception:  # noqa: BLE001 - next_step falls back to scanning
             pass
-        review = models.get("review")
-        if isinstance(review, dict):
-            grouped: dict[int, list] = {}
-            for item in review.get("queue_items") or ():
-                if (isinstance(item, dict)
-                        and item.get("kind") == "finding"
-                        and isinstance(item.get("segment_index"), int)):
-                    grouped.setdefault(item["segment_index"], []).append(item)
-            models["_review_items_by_segment"] = grouped
+        if isinstance(models.get("review"), dict):
+            models["_review_items_by_segment"] = _group_review_items(
+                models["review"])
     return attach_review_digest(models, review_active)
 
 
@@ -331,6 +336,11 @@ def segment_review_items(view, index: int) -> list:
     if not fresh:
         models = getattr(view, "_models", None) or {}
         grouped = models.get("_review_items_by_segment")
+        if not isinstance(grouped, dict) and isinstance(
+                models.get("review"), dict):
+            grouped = _group_review_items(models["review"])
+            if isinstance(models, dict):
+                models["_review_items_by_segment"] = grouped
         if isinstance(grouped, dict):
             return grouped.get(index, [])
     return view._review_items_by_segment.get(index, [])

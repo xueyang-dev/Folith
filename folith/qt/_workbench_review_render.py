@@ -10,8 +10,16 @@ from __future__ import annotations
 from . import adapter, render_guard
 
 
-def render_review(view) -> None:
-    if not view.review_panel._is_page_active():
+def render_review(view, *, allow_hidden: bool = False) -> None:
+    """Render the review data; hidden pages skip unless explicitly needed.
+
+    ``allow_hidden=True`` is used by the synchronous full-refresh path so the
+    stage gate / current-segment attention list never keep stale review facts
+    when the review tab itself is not on screen.  ``ReviewPanel.apply`` keeps
+    its own hidden mode (no list rebuild), while worker-deferred save
+    projections continue to skip the hidden page entirely.
+    """
+    if not allow_hidden and not view.review_panel._is_page_active():
         return
     key = (view.job_id, view._domain_version("review"))
     if key == view._review_key:

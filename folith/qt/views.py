@@ -4139,7 +4139,7 @@ class WorkbenchView(QWidget):
         if not defer_projections:
             self._projections_loading = False
             self._render_excluded()
-            _render_review_page(self)
+            _render_review_page(self, allow_hidden=True)
         if not grid_unchanged:
             updated_rows = ([self._with_pending_save(row) for row in rows]
                             if self._pending_saved else list(rows))
