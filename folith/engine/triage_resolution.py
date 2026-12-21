@@ -26,11 +26,11 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Dict, Mapping, Optional
 
-from folith import delivery as _delivery
 from folith import finding_groups as _finding_groups
 from folith import finding_triage as _triage
 from folith import translation_candidates as _candidates_store
 from folith.engine import candidates as _candidates
+from folith.engine import triage_guard as _triage_guard
 from folith.engine._link import core as _c
 from folith.engine.locks import _serialized_job_mutation
 
@@ -55,11 +55,7 @@ def triage_key(finding: Mapping[str, Any]) -> str:
     the queue already derives).  A reader that wants ``disposition_of`` for a
     deterministic finding uses this key via :func:`keyed_finding`.
     """
-    finding = finding or {}
-    explicit = str(finding.get("finding_id") or "").strip()
-    if explicit:
-        return explicit
-    return str(_delivery.finding_id(dict(finding)))
+    return _triage_guard.finding_key(finding)
 
 
 def keyed_finding(finding: Mapping[str, Any]) -> Dict[str, Any]:
@@ -207,6 +203,13 @@ def stage_auto_resolution(job_id: str, finding_id: str, *,
         raise ValueError(f"找不到任务 {job_id}")
     if not _triage.enabled(state):
         return {"staged": False, "reason": "triage_disabled", "candidate_id": ""}
+    if _triage_guard.actor_forbidden(actor):
+        return {
+            "staged": False, "reason": "model_forbidden", "candidate_id": "",
+            **_triage_guard.routed_fields(
+                False, finding_ids=[str(finding_id)],
+                reason="model_forbidden"),
+        }
 
     key = str(finding_id)
     finding = _find_finding(state, key)
@@ -217,6 +220,22 @@ def stage_auto_resolution(job_id: str, finding_id: str, *,
     group_id = _finding_groups.group_id_for(finding)
     if not group_id or _finding_groups.finding_group_type(finding) != _NUMBER_KIND:
         return {"staged": False, "reason": "not_structural", "candidate_id": ""}
+    plan = _triage_guard.plan_stage_group(
+        state, key, key_of=triage_key)
+    if not plan.get("allowed"):
+        segment_uid = str(_pair_for(state, finding).get(
+            _candidates_store.SEGMENT_UID_FIELD) or "")
+        return {
+            "staged": False,
+            "reason": str(plan.get("reason") or "rejected"),
+            "candidate_id": "",
+            "detail": str(plan.get("detail") or ""),
+            "protection": list(plan.get("protection") or ()),
+            **_triage_guard.routed_fields(
+                False, finding_ids=plan.get("finding_ids") or [key],
+                segment_uid=segment_uid,
+                reason=str(plan.get("reason") or "rejected")),
+        }
 
     try:
         staged = _c.materialize_deterministic_group_fix(
@@ -241,6 +260,18 @@ def stage_auto_resolution(job_id: str, finding_id: str, *,
         return {"staged": False, "reason": "needs_human_judgement", "candidate_id": ""}
 
     candidate_id = str(candidate.get("candidate_id") or "")
+    group_ids = [str(value) for value in plan.get("finding_ids") or ()
+                 if str(value)]
+    if key not in group_ids:
+        group_ids.append(key)
+    record = _candidates_store.by_id(state, candidate_id)
+    if isinstance(record, dict):
+        merged_ids: list[str] = []
+        for value in [*(record.get("finding_ids") or []), *group_ids]:
+            text = str(value)
+            if text and text not in merged_ids:
+                merged_ids.append(text)
+        record["finding_ids"] = merged_ids
     evidence = [{
         "kind": _STRUCTURAL_REPAIR,
         "ref": candidate_id or group_id,
@@ -249,8 +280,15 @@ def stage_auto_resolution(job_id: str, finding_id: str, *,
     _write(state, finding, disposition=_triage.AUTO_RESOLVABLE, evidence=evidence,
            committed=False, candidate_id=candidate_id, step="staged", ok=True, reason="")
     _c.save_job_state(job_id, state)
-    return {"staged": True, "reason": "", "candidate_id": candidate_id,
-            "candidate_status": str(candidate.get("status") or "")}
+    segment_uid = str(_pair_for(state, finding).get(
+        _candidates_store.SEGMENT_UID_FIELD) or "")
+    return {
+        "staged": True, "reason": "", "candidate_id": candidate_id,
+        "candidate_status": str(candidate.get("status") or ""),
+        **_triage_guard.routed_fields(
+            False, finding_ids=group_ids, segment_uid=segment_uid,
+            candidate_id=candidate_id, reason="awaiting_human"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +304,14 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
         raise ValueError(f"找不到任务 {job_id}")
     if not _triage.enabled(state):
         return {"committed": False, "step": "disabled", "reason": "triage_disabled"}
+    if _triage_guard.actor_forbidden(actor):
+        return {
+            "committed": False, "step": "model_forbidden",
+            "reason": "model actor may not commit working text",
+            **_triage_guard.routed_fields(
+                False, finding_ids=[str(finding_id)],
+                reason="model_forbidden"),
+        }
 
     key = str(finding_id)
     finding = _find_finding(state, key)
@@ -274,10 +320,24 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
     if str(finding.get("severity") or "").strip() == _triage.BLOCKING:
         return {"committed": False, "step": "blocking", "reason": "blocking"}
 
+    segment_uid = str(_pair_for(state, finding).get(
+        _candidates_store.SEGMENT_UID_FIELD) or "")
+
+    def _routed(payload: Dict[str, Any], committed: bool, *,
+                candidate_id: str = "", reason: str = "") -> Dict[str, Any]:
+        result = dict(payload)
+        result.update(_triage_guard.routed_fields(
+            committed, finding_ids=[key], segment_uid=segment_uid,
+            candidate_id=candidate_id, reason=reason))
+        return result
+
     entry = _record(state, key)
     if str(entry.get("disposition") or "") != _triage.AUTO_RESOLVABLE \
             or not str(entry.get("candidate_id") or "") or entry.get("committed"):
-        return {"committed": False, "step": "evidence", "reason": "nothing_staged"}
+        return _routed(
+            {"committed": False, "step": "evidence", "reason": "nothing_staged"},
+            False, reason="nothing_staged")
+    entry_candidate_id = str(entry.get("candidate_id") or "")
 
     # Condition 1 — the repair is deterministic structure, not semantics.
     if not _has_structural_evidence(entry):
@@ -285,18 +345,24 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
                evidence=list(entry.get("evidence") or []), committed=False,
                step="evidence", ok=False, reason="evidence is not structural_repair")
         _c.save_job_state(job_id, state)
-        return {"committed": False, "step": "evidence", "reason": "not_structural"}
+        return _routed(
+            {"committed": False, "step": "evidence", "reason": "not_structural"},
+            False, candidate_id=entry_candidate_id, reason="not_structural")
 
     # Condition 2 — the segment carries no human work.
     pair = _pair_for(state, finding)
     locked = list(_candidates_store.locked_protection(pair))
+    if pair.get("locked"):
+        locked.append("locked")
     if locked or pair.get("human_edited") or pair.get("excluded"):
         detail = ("protected:" + ",".join(locked)) if locked else "human_edited_or_excluded"
         _write(state, finding, disposition=_triage.NEEDS_INVESTIGATION,
                evidence=list(entry.get("evidence") or []), committed=False,
                step="protection", ok=False, reason=detail)
         _c.save_job_state(job_id, state)
-        return {"committed": False, "step": "protection", "reason": detail}
+        return _routed(
+            {"committed": False, "step": "protection", "reason": detail},
+            False, candidate_id=entry_candidate_id, reason=detail)
 
     # Condition 2.5 — dry-run the staged candidate's text before adopting it.
     # A deterministic repair is only adopted if it would actually silence the
@@ -310,7 +376,9 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
                evidence=list(entry.get("evidence") or []), committed=False,
                step="precheck", ok=False, reason=reason)
         _c.save_job_state(job_id, state)
-        return {"committed": False, "step": "precheck", "reason": reason}
+        return _routed(
+            {"committed": False, "step": "precheck", "reason": reason},
+            False, candidate_id=candidate_id, reason=reason)
 
     # Condition 3 — adoption succeeds (baseline, exclusion, source-quality, protection).
     # Snapshot the WHOLE task state before adoption.  Adoption mutates the pair,
@@ -330,7 +398,9 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
                    evidence=list(_record(state, key).get("evidence") or []),
                    committed=False, step="adopt", ok=False, reason=f"error: {exc}")
             _c.save_job_state(job_id, state)
-        return {"committed": False, "step": "adopt", "reason": f"error: {exc}"}
+        return _routed(
+            {"committed": False, "step": "adopt", "reason": f"error: {exc}"},
+            False, candidate_id=candidate_id, reason=f"error: {exc}")
 
     if not adopted.get("committed"):
         state = _c.load_job_state(job_id)
@@ -341,8 +411,10 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
                    evidence=list(_record(state, key).get("evidence") or []),
                    committed=False, step="adopt", ok=False, reason=reason)
             _c.save_job_state(job_id, state)
-        return {"committed": False, "step": "adopt", "reason": reason,
-                "conflict": str(adopted.get("conflict") or "")}
+        return _routed(
+            {"committed": False, "step": "adopt", "reason": reason,
+             "conflict": str(adopted.get("conflict") or "")},
+            False, candidate_id=candidate_id, reason=reason)
 
     # Condition 4 — the same detector is silent on the committed segment.
     state = _c.load_job_state(job_id)
@@ -360,8 +432,11 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
         restored = deepcopy(pre_adoption_state)
         restored_finding = _find_finding(restored, key)
         if restored_finding is None:
-            return {"committed": False, "step": "restore",
-                    "reason": "finding missing from pre-adoption snapshot"}
+            return _routed(
+                {"committed": False, "step": "restore",
+                 "reason": "finding missing from pre-adoption snapshot"},
+                False, candidate_id=candidate_id,
+                reason="finding missing from pre-adoption snapshot")
         _write(restored, restored_finding,
                disposition=_triage.NEEDS_INVESTIGATION,
                evidence=list(_record(restored, key).get("evidence") or []),
@@ -376,10 +451,15 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
         try:
             _c.save_job_state(job_id, restored)
         except Exception as exc:  # noqa: BLE001 - never fall back to partial rollback
-            return {"committed": False, "step": "restore_refused",
-                    "reason": f"could not restore pre-adoption state: {exc}"}
-        return {"committed": False, "step": "verification",
-                "reason": "detector still fires"}
+            return _routed(
+                {"committed": False, "step": "restore_refused",
+                 "reason": f"could not restore pre-adoption state: {exc}"},
+                False, candidate_id=candidate_id,
+                reason=f"could not restore pre-adoption state: {exc}")
+        return _routed(
+            {"committed": False, "step": "verification",
+             "reason": "detector still fires"},
+            False, candidate_id=candidate_id, reason="detector still fires")
 
     # Condition 5 — commit, with verification evidence.
     evidence = evidence + [{
@@ -390,7 +470,9 @@ def commit_auto_resolution(job_id: str, finding_id: str, *,
     _write(state, finding, disposition=_triage.AUTO_RESOLVABLE, evidence=evidence,
            committed=True, step="committed", ok=True, reason="")
     _c.save_job_state(job_id, state)
-    return {"committed": True, "step": "committed", "candidate_id": candidate_id}
+    return _routed(
+        {"committed": True, "step": "committed", "candidate_id": candidate_id},
+        True, candidate_id=candidate_id, reason="")
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +489,13 @@ def revert_auto_resolution(job_id: str, finding_id: str, *,
         raise ValueError(f"找不到任务 {job_id}")
     if not _triage.enabled(state):
         return {"reverted": False, "reason": "triage_disabled"}
+    if _triage_guard.actor_forbidden(actor):
+        return {
+            "reverted": False, "reason": "model_forbidden",
+            **_triage_guard.routed_fields(
+                False, finding_ids=[str(finding_id)],
+                reason="model_forbidden"),
+        }
 
     key = str(finding_id)
     finding = _find_finding(state, key)
@@ -444,7 +533,13 @@ def revert_auto_resolution(job_id: str, finding_id: str, *,
     state = _c.load_job_state(job_id)
     _triage.revoke(state, key, reason=reason)
     _c.save_job_state(job_id, state)
+    candidate_id = str((created[0] or {}).get("candidate_id") or "") if created else ""
+    segment_uid = str(_pair_for(state, finding).get(
+        _candidates_store.SEGMENT_UID_FIELD) or "")
     return {
         "reverted": True,
-        "candidate_id": str((created[0] or {}).get("candidate_id") or "") if created else "",
+        "candidate_id": candidate_id,
+        **_triage_guard.routed_fields(
+            False, finding_ids=[key], segment_uid=segment_uid,
+            candidate_id=candidate_id, reason=reason),
     }

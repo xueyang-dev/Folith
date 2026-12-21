@@ -105,6 +105,7 @@ def test_review_panel_recomputes_only_when_its_domain_is_bumped(client, monkeypa
     window, adapter = client["window"], client["adapter"]
     _open(client)
     workbench = window.workbench
+    workbench.show_page("review")
     calls = {"review_queue": 0}
     original = adapter.review_queue
     monkeypatch.setattr(adapter, "review_queue",
@@ -651,6 +652,7 @@ def test_replace_state_invalidates_every_domain(client, monkeypatch):
     window, adapter = client["window"], client["adapter"]
     job_id = _open(client)
     workbench = window.workbench
+    workbench.show_page("review")
     calls = {"followup": 0, "review": 0}
     original_followup, original_review = adapter.followup_view, adapter.review_queue
     monkeypatch.setattr(adapter, "followup_view",

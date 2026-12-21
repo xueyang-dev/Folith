@@ -225,6 +225,9 @@ def test_expected_failures_log_a_visible_line_and_the_next_success_clears_it(
     assert translate == "translate"
     for spec in _SPECS:
         caplog.clear()
+        review_slot = spec["slot"] == "review"
+        if review_slot:
+            bench.show_page("review")
         spec["reset"](bench)
         _install(monkeypatch, spec["fail"])
         spec["call"](bench)
@@ -235,7 +238,8 @@ def test_expected_failures_log_a_visible_line_and_the_next_success_clears_it(
                     if record.name == "folith.qt.render_guard"]
         assert any(spec["slot"] in message for message in messages), messages
         assert all("/tmp/folith-secret" not in message for message in messages)
-        assert bench.current_page_id() == "translate"
+        if not review_slot:
+            assert bench.current_page_id() == "translate"
         assert bench.segment_list is not None
         if spec.get("show"):
             bench.show_page("report")
@@ -246,6 +250,9 @@ def test_expected_failures_log_a_visible_line_and_the_next_success_clears_it(
         _install(monkeypatch, spec["ok"])
         spec["call"](bench)
         _banner_hidden(panel)
+        if review_slot:
+            bench.show_page("translate")
+            assert bench.current_page_id() == "translate"
 
 
 def test_programming_errors_propagate_and_do_not_paint_a_placeholder(bench, monkeypatch):
@@ -264,6 +271,8 @@ def test_programming_errors_propagate_and_do_not_paint_a_placeholder(bench, monk
          lambda view: setattr(view, "_followup_key", ())),
     )
     for slot, call, patches, reset in runtime:
+        if slot == "review":
+            bench.show_page("review")
         reset(bench)
         _install(monkeypatch, patches)
         with pytest.raises((RuntimeError, NameError, AttributeError)):
@@ -276,6 +285,8 @@ def test_programming_errors_propagate_and_do_not_paint_a_placeholder(bench, monk
             "followup": "followup_panel",
         }[slot]))
         assert banner is None or banner.isHidden()
+        if slot == "review":
+            bench.show_page("translate")
         assert bench.current_page_id() == "translate"
 
 
