@@ -293,7 +293,7 @@ def test_reduced_motion_switches_without_a_stage(app, clock, pages, monkeypatch)
 
 
 def test_content_that_arrives_during_a_transition_is_shown_by_it(app, clock, pages):
-    host, stack, _first, second = pages
+    host, stack, first, second = pages
     transitions.switch(stack, second)
     clock.beat(FRAME)
     clock.beat(FRAME)
@@ -304,9 +304,38 @@ def test_content_that_arrives_during_a_transition_is_shown_by_it(app, clock, pag
     clock.beat(FRAME)
     seen = host.grab().toImage().pixelColor(50, 50)
     assert seen.green() > 40 and seen.blue() < 40, seen.name()
+    # Turned round before that picture was taken: it belongs to the past now.
+    transitions.changed(second)
+    transitions.switch(stack, first)
     _finish(clock)
+    assert host.grab().toImage().pixelColor(50, 50) == QColor("#ff0000")
     transitions.changed(second)  # nothing covers it any more: no work, no error
     assert not clock.active()
+
+
+def test_only_the_part_that_changed_is_taken_again(app, clock, pages, monkeypatch):
+    host, stack, _first, second = pages
+    label = QWidget(second)
+    label.setGeometry(20, 10, 60, 30)
+    label.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    label.setStyleSheet("background: #00ff00;")
+    label.show()
+    transitions.switch(stack, second)
+    clock.beat(FRAME)
+    stage, taken = stack._page_fade, []
+    below = stage._picture_below
+    monkeypatch.setattr(stage, "_picture_below",
+                        lambda part=None: (taken.append(part), below(part))[1])
+    label.setStyleSheet("background: #ffffff;")
+    transitions.changed(label)
+    clock.beat(FRAME)
+    clock.beat(FRAME)
+    assert [part.getRect() for part in taken] == [(20, 10, 60, 30)]
+    picture = stage._after.toImage()
+    ratio = picture.devicePixelRatio()
+    assert picture.pixelColor(int(40 * ratio), int(20 * ratio)) == QColor("#ffffff")
+    assert picture.pixelColor(int(120 * ratio), int(80 * ratio)) == QColor("#0000ff")
+    _finish(clock)
 
 
 def test_a_page_inside_a_moving_page_does_not_start_its_own_transition(app, clock, pages):

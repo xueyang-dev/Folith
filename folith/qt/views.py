@@ -4517,7 +4517,7 @@ class WorkbenchView(QWidget):
         self.pdf_panel.set_render_deferred(True)
         self._apply_column_sizes()
         self._place_inline_editor()
-        self._settle_row_heights()
+        self.settle_row_heights()
         self._column_stage.play(finished=self._resume_source_render)
 
     def _escape_pressed(self) -> None:
@@ -5198,7 +5198,7 @@ class WorkbenchView(QWidget):
         self.right_panel.setVisible(bool(sizes[-1]))
         self.translation_split.setSizes(sizes)
 
-    def _settle_row_heights(self) -> None:
+    def settle_row_heights(self) -> None:
         """Re-wrap the visible rows now, instead of after the resize debounce."""
         self._height_resize.stop()
         self._schedule_row_heights(reset=True)
@@ -7149,7 +7149,7 @@ class WorkbenchView(QWidget):
         if self._heights_pending:
             self._height_timer.start()
         elif resized:
-            transitions.changed(self)
+            transitions.changed(self.segment_list)
         if resized and self._term_focus is not None:
             self._term_marker_refresh.start()
 

@@ -1697,6 +1697,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                                     prepared={"runtime": runtime}, defer_projections=True)
                 xliff_io.sync_delivery_bilingual(self.workbench.delivery, state, job_id)
             self.stack.setCurrentWidget(self.workbench)
+            self.workbench.settle_row_heights()  # the transition shows rows at their heights
             # 页面换过、内容也铺好了：这时重新同步窗口最小尺寸，别让 minimumSize()
             # 还停在首页那一档（否则缩到"最小"会被 Qt 放大到工作台的真实下限）。
             self._sync_minimum_size()
@@ -1772,7 +1773,6 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
                     if ready is not None:
                         self._on_outline_ready(job_id)
                 self._sync_menu_state()
-                transitions.changed(self.workbench)
             if self._current_job_id == job_id and isinstance(self._cached_state, dict) and self._cached_state:
                 self._start_workbench_warmup(job_id, self._cached_state, self._cached_signature)
             self._poll_workbench()

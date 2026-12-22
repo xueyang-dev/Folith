@@ -34,7 +34,7 @@ def changed(widget: QWidget) -> None:
         if not isValid(stage) or not isValid(stage.area()):
             _covering.discard(stage)
         elif stage.area() is widget or stage.area().isAncestorOf(widget):
-            stage.refresh()
+            stage.refresh(widget)
 
 
 class Stage(QWidget):
@@ -53,6 +53,7 @@ class Stage(QWidget):
         self._value = 0.0
         self._held = False
         self._stale = 0
+        self._stale_part = QRect()
         self._waiting: list = []
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
@@ -63,18 +64,18 @@ class Stage(QWidget):
         return self._area
 
     # ---- taking pictures ------------------------------------------------------
-    def _picture(self) -> QPixmap:
-        """The area as it is on screen, on the window's real background."""
+    def _picture(self, part: QRect | None = None) -> QPixmap:
+        """The area (or a part of it) as on screen, on the window's real background."""
         root = self._area.window()
         if isinstance(root, QMainWindow) and root.centralWidget() is not None:
             root = root.centralWidget()  # notices float above it and stay live
         corner = self._area.mapTo(root, QPoint(0, 0)) if self._area is not root else QPoint(0, 0)
-        return root.grab(QRect(corner, self._area.size()))
+        return root.grab((part or self._area.rect()).translated(corner))
 
-    def _picture_below(self) -> QPixmap:
+    def _picture_below(self, part: QRect | None = None) -> QPixmap:
         # Hidden and shown within one event: nothing is painted in between.
         self.hide()
-        picture = self._picture()
+        picture = self._picture(part)
         self.show()
         self.raise_()
         return picture
@@ -100,6 +101,7 @@ class Stage(QWidget):
         self._before = self._picture()  # includes this stage while it is playing
         self._remember()
         self._after = None
+        self._stale, self._stale_part = 0, QRect()
         self._held = True
         self.setGeometry(QRect(self._area.mapTo(self.parentWidget(), QPoint(0, 0)),
                                self._area.size()))
@@ -137,13 +139,22 @@ class Stage(QWidget):
         if not self.playing() and not self.isVisible():
             self._settle()
 
-    def refresh(self) -> None:
-        """The live page changed: show its new state in a moment.
+    def refresh(self, widget: QWidget | None = None) -> None:
+        """``widget`` in the live page changed: show its new state in a moment.
 
         Not in the very next frame: Qt shows a widget that was just added to a
         layout one turn of the event loop later.
         """
-        if not self._stale and self._after is not None:
+        if self._after is None:
+            return
+        area = self._area
+        part = area.rect()
+        if widget is not None and widget is not area:
+            part &= QRect(widget.mapTo(area, QPoint(0, 0)), widget.size())
+        if part.isEmpty():
+            return
+        self._stale_part |= part
+        if not self._stale:
             self._stale = 2
 
     def release(self) -> None:
@@ -165,7 +176,12 @@ class Stage(QWidget):
         if self._stale:
             self._stale -= 1
             if not self._stale:
-                self._after = self._picture_below()
+                part, self._stale_part = self._stale_part, QRect()
+                picture = self._picture_below(part)
+                painter = QPainter(self._after)
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                painter.drawPixmap(part.topLeft(), picture)
+                painter.end()
                 self._renew()
 
     def _settle(self) -> None:
@@ -173,6 +189,7 @@ class Stage(QWidget):
         self.hide()
         self._before = self._after = None
         self._stale = 0
+        self._stale_part = QRect()
         self._forget()
         waiting, self._waiting = self._waiting, []
         for callback in waiting:
