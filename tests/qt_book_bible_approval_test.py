@@ -8,6 +8,9 @@ from __future__ import annotations
 
 # ruff: noqa: F811 - pytest fixtures imported from the window suite
 import copy
+import ast
+import json
+from pathlib import Path
 
 from qt_client_window_test import client, qt_app, _make_docx  # noqa: F401
 
@@ -175,14 +178,20 @@ def test_projection_is_default_off_and_projects_every_proposal_field():
     assert view["count"] == 2 and view["needs_verification_count"] == 1
     first = view["proposals"][0]
     assert first["kind"] == "address_rule"
-    assert first["kind_label"] == "称谓规则"
+    assert first["kind_label"] == "称谓"
     assert first["speaker"] == "周衡" and first["addressee"] == "林岚"
     assert "周衡 → 林岚" in first["parts"]
     assert first["scope"] == "chapter:7"
+    assert first["scope_label"] == "第 7 章"
+    assert first["condition"] == (
+        "周衡称呼林岚时 · 第 7 章 · 例外：第 4 段用「林小姐」")
     assert first["evidence"][0]["segment_index"] == 1
-    assert first["exceptions"] == ["segment:3 · 林小姐"]
+    assert first["exceptions"] == ["第 4 段用「林小姐」"]
     assert first["needs_verification"] is False
     second = view["proposals"][1]
+    assert second["kind_label"] == "术语"
+    assert second["scope_label"] == "全书"
+    assert second["condition"] == "全书"
     assert second["needs_verification"] is True
     assert view["strict_terms"]["entry_count"] == 1
     # Feature-off hides even a pending work order.
@@ -205,7 +214,9 @@ def test_feature_off_hides_all_entries_and_never_opens_panel(client):
     open_job_and_wait(window, job_id)
     banner = window.workbench.approval_banner
     assert banner is not None and not banner.isVisible()
+    assert banner.label.text() == "" and banner.button.text() == ""
     assert not [t for t in _visible_texts(window) if APPROVAL_LABEL in t]
+    assert not [t for t in _visible_texts(window) if "开工前有" in t]
     assert window.approval_ui.open_panel(job_id) is None
 
     settings = preferences.settings()
@@ -268,7 +279,11 @@ def test_two_surfaces_show_pending_and_share_one_panel(client):
     app.processEvents()
     banner = window.workbench.approval_banner
     assert banner.isVisible()
-    assert APPROVAL_LABEL in banner.button.text()
+    assert banner.label.text() == (
+        "开工前有 2 条译法需要你确认，其中 1 条证据不足")
+    assert banner.button.text() == "查看"
+    assert banner.button.property("kind") == "secondary"
+    assert APPROVAL_LABEL not in banner.button.text()
     assert window.workbench._approval_projection["visible"] is True
     banner.button.click()
     app.processEvents()
@@ -277,10 +292,29 @@ def test_two_surfaces_show_pending_and_share_one_panel(client):
     assert panel.job_id == job_id
     assert len(panel.proposals) == 2
     assert len(panel.evidence_buttons) == 2
+    assert panel.objectName() == "promptDialog"
+    assert panel.title_label.text() == "开工前确认译法"
+    assert panel.title_label.property("textRole") == "card-title"
+    assert panel.subtitle_label.text() == "共 2 条，其中 1 条证据不足"
+    order_id = panel.projection["order_id"]
+    version = panel.projection["version"]
+    assert order_id not in panel.title_label.text()
+    assert order_id in panel.title_label.toolTip()
+    assert f"v{version}" in panel.title_label.toolTip()
     texts = "\n".join(_visible_texts(panel))
-    for expected in ("称谓规则", "双方", "周衡", "林岚", "范围", "chapter:7",
-                     "证据", "待核实", "严格术语"):
+    for expected in ("开工前确认译法", "共 2 条，其中 1 条证据不足",
+                     "林小姐 → 阿岚", "称谓", "术语", "待核实",
+                     "周衡称呼林岚时 · 第 7 章 · 例外：第 4 段用「林小姐」",
+                     "全书", "也作：林岚",
+                     "周衡称她为林小姐。", "第 2 段", "第 1 段"):
         assert expected in texts, f"missing {expected!r} in panel: {texts}"
+    for forbidden in ("双方：", "原文：", "译法：", "范围：", "chapter:7",
+                      "类型：", "证据：", "点击跳到该段", "严格术语",
+                      "待总编审批", order_id):
+        assert forbidden not in texts, f"unexpected {forbidden!r} in panel: {texts}"
+    assert [button.text() for button in panel.evidence_buttons] == [
+        "第 2 段", "第 1 段"]
+    assert not panel.strict_label.isVisible()
 
     evidence_button = next(
         button for button in panel.evidence_buttons
@@ -297,10 +331,31 @@ def test_two_surfaces_show_pending_and_share_one_panel(client):
     assert studio is not None and studio.isVisible()
     studio_button = getattr(studio, "approval_button", None)
     assert studio_button is not None and studio_button.isVisibleTo(studio)
-    assert APPROVAL_LABEL in studio_button.text()
+    assert studio_button.text() == "查看"
+    assert studio_button.property("kind") == "secondary"
+    assert "开工前有 2 条译法需要你确认，其中 1 条证据不足" in (
+        studio_button.toolTip())
+    assert APPROVAL_LABEL not in studio_button.text()
     studio_button.click()
     app.processEvents()
     assert window.approval_ui.panel is panel
+
+
+def test_panel_shows_strict_terms_only_when_present(client):
+    window = client["window"]
+    app = client["app"]
+    job_id = _seed_approval_job(client, lock_glossary=True,
+                                name="strict-terms.docx")
+    _submit(client, job_id, _proposals())
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+    window.workbench.approval_banner.button.click()
+    app.processEvents()
+    panel = window.approval_ui.panel
+    assert panel is not None and panel.isVisible()
+    assert panel.projection["strict_terms"]["entry_count"] == 1
+    assert panel.strict_label.isVisible()
+    assert panel.strict_label.text() == "同时确认 1 条术语"
 
 
 def test_approve_reports_conflicts_and_starts_exactly_once(client, monkeypatch):
@@ -385,3 +440,106 @@ def test_reject_whole_work_order_without_starting_or_freezing(client, monkeypatc
     assert loaded["book_bible_approval"]["approved_rules"] == []
     assert not [t for t in _visible_texts(window.workbench)
                 if APPROVAL_LABEL in t and "工单" not in t]
+
+
+def test_workbench_refresh_signal_replaces_method_wrappers(client):
+    """All four refresh entries reach ``_render_runtime`` without setattr wrappers."""
+    window = client["window"]
+    app = client["app"]
+    adapter = client["adapter"]
+    core = client["core"]
+    job_id = _seed_approval_job(client, name="signal-refresh.docx")
+    open_job_and_wait(window, job_id)
+    app.processEvents()
+    bench = window.workbench
+    controller = window.approval_ui
+    for name in ("apply", "apply_projection", "apply_runtime", "apply_delta"):
+        assert name not in vars(bench), f"{name} must not be a per-instance closure"
+    assert not hasattr(controller, "_wrap_refresh")
+    banner = bench.approval_banner
+    assert not banner.isVisible()
+
+    _submit(client, job_id)
+    state = core.load_job_state(job_id)
+    rows = adapter.segment_rows(job_id, state)
+    runtime = adapter.runtime_view(job_id, state)
+    snapshots = adapter.delivery_snapshots(job_id)
+    calls: list[str] = []
+    bench.runtimeRendered.connect(lambda: calls.append("rendered"))
+
+    bench.apply_projection(job_id, state, runtime, snapshots)
+    assert calls == ["rendered"]
+    app.processEvents()
+    assert banner.isVisible()
+    assert banner.label.text() == (
+        "开工前有 2 条译法需要你确认，其中 1 条证据不足")
+
+    calls.clear()
+    bench.apply(job_id, state, rows, runtime, snapshots,
+                defer_projections=True)
+    assert calls == ["rendered"]
+    calls.clear()
+    bench.apply_runtime(runtime)
+    assert calls == ["rendered"]
+    calls.clear()
+    assert bench.apply_delta(job_id, [], [], runtime=runtime) is True
+    assert calls == ["rendered"]
+    calls.clear()
+    bench.apply_runtime(None)
+    assert calls == ["rendered"]
+
+
+def test_controller_has_no_python_callback_during_teardown(client):
+    from shiboken6 import delete, isValid
+
+    from PySide6.QtCore import Signal
+    from PySide6.QtWidgets import QWidget
+
+    from folith.qt.book_bible_approval_panel import ApprovalUIController
+
+    class _Bench(QWidget):
+        runtimeRendered = Signal()
+
+    app = client["app"]
+    host = QWidget()
+    bench = _Bench()
+    controller = ApprovalUIController(host)
+    calls: list[str] = []
+    controller.sync_workbench = lambda *_args: calls.append("sync")
+    controller.install_workbench(bench)
+    bench.runtimeRendered.emit()
+    assert calls == ["sync"]
+    calls.clear()
+    delete(bench)
+    app.processEvents()
+    assert calls == []
+    assert not isValid(bench)
+    delete(host)
+    app.processEvents()
+
+
+def test_module_tr_strings_exist_in_every_qt_catalog():
+    root = Path(__file__).resolve().parents[1]
+    path = root / "folith" / "qt" / "book_bible_approval_panel.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    strings: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(
+            func, "id", "")
+        if name not in ("tr", "tr_n", "tr_dynamic") or not node.args:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            if first.value not in strings:
+                strings.append(first.value)
+    assert strings
+    from folith.qt import i18n
+
+    for code, _label in i18n.available_languages():
+        catalog = json.loads(
+            i18n.catalog_path("qt", code).read_text(encoding="utf-8"))
+        missing = [text for text in strings if text not in catalog]
+        assert not missing, f"{code}: {len(missing)} missing: {missing[:5]}"
