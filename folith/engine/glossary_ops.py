@@ -12,6 +12,7 @@ from datetime import timezone
 from folith import entity_exceptions as _entity_exceptions
 from folith import entity_registry as _entity_registry
 from folith import finalization as _finalization
+from folith.glossary_human_edits import human_modified_glossary_ids
 from folith import knowledge as _knowledge
 from folith import models as _models
 from folith.engine.glossary_checks import normalize_glossary
@@ -700,13 +701,15 @@ def _has_user_evidence(entry):
     )
 
 
-def _is_generated_entry(entry, *, from_auto=False):
+def _is_generated_entry(entry, *, from_auto=False, human_modified_ids=None):
     """Only model/auto-sourced terms may be filtered by a locked entity.
 
     Human-keyed entries (legacy ``locked`` entries or entries carrying
     ``user`` / ``local_termbase`` / ``project_override`` evidence) are kept
     even when they collide; they are merely hidden from the current batch.
     """
+    if human_modified_ids and str(entry.get("id") or "") in human_modified_ids:
+        return False
     if from_auto:
         return True
     if str(entry.get("origin") or "") == "auto_frozen":
@@ -716,10 +719,12 @@ def _is_generated_entry(entry, *, from_auto=False):
     return not _has_user_evidence(entry)
 
 
-def _conflicts_with_locked_entity(entry, locked_keys, *, from_auto=False):
+def _conflicts_with_locked_entity(entry, locked_keys, *, from_auto=False,
+                                  human_modified_ids=None):
     """True only for a generated/auto term competing with a locked entity."""
     return bool(locked_keys and _matches_locked_entity(entry, locked_keys)
-                and _is_generated_entry(entry, from_auto=from_auto))
+                and _is_generated_entry(entry, from_auto=from_auto,
+                                        human_modified_ids=human_modified_ids))
 
 
 def auto_freeze_core_glossary(
@@ -751,12 +756,14 @@ def auto_freeze_core_glossary(
 
     raw_entries = normalize_glossary(working or [])
     locked_entity_keys = _locked_entity_name_keys(state)
+    human_modified_ids = human_modified_glossary_ids(state)
     entries = []
     persisted_entries = []
     if locked_entity_keys:
         for entry in raw_entries:
             if _matches_locked_entity(entry, locked_entity_keys):
-                if _is_generated_entry(entry):
+                if _is_generated_entry(
+                        entry, human_modified_ids=human_modified_ids):
                     continue
                 # Human conflict: keep the audit row in state, hide it from
                 # this batch's prompt/QA selection.
@@ -846,7 +853,8 @@ def auto_freeze_core_glossary(
         e["status"] = "locked"
         e["preferred"] = preferred
         e["target"] = preferred
-        e["origin"] = "auto_frozen"
+        if str(e.get("id") or "") not in human_modified_ids:
+            e["origin"] = "auto_frozen"
         e["occurrences"] = sorted(set(e.get("occurrences") or []) | set(occ))
         promoted = True
 
@@ -865,11 +873,13 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
     ]
     auto_entries = normalize_glossary(state.get("auto_term_entries") or legacy_auto)
     locked_entity_keys = _locked_entity_name_keys(state)
+    human_modified_ids = human_modified_glossary_ids(state)
     if locked_entity_keys:
         auto_entries = [
             entry for entry in auto_entries
             if not _conflicts_with_locked_entity(entry, locked_entity_keys,
-                                                 from_auto=True)]
+                                                 from_auto=True,
+                                                 human_modified_ids=human_modified_ids)]
     user_entries = normalize_glossary(list(user_glossary or []))
     if not strict_terminology_governance:
         for e in auto_entries:
@@ -879,7 +889,9 @@ def prepare_working_glossary(job_id, state, user_glossary, *,
     if locked_entity_keys:
         working = [
             entry for entry in working
-            if not _conflicts_with_locked_entity(entry, locked_entity_keys)]
+            if not _conflicts_with_locked_entity(
+                entry, locked_entity_keys,
+                human_modified_ids=human_modified_ids)]
     if not working:
         # 项目记忆已在本函数开头注入到 user_glossary/style_rules，这里只做合并。
         working = normalize_glossary(user_entries + auto_entries)
