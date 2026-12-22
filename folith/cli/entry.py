@@ -151,12 +151,6 @@ def build_parser() -> argparse.ArgumentParser:
                                help="API 地址（自定义中转站 / Local Gateway 必填）")
             child.add_argument("--may-forward", dest="may_forward", action="store_true",
                                help="将本机网关连接标记为可能转发到云端（隐私模式会拦截）")
-        elif name == "projects":
-            child.add_argument("action", metavar="ACTION", nargs="?",
-                               choices=("list", "show"), default="list",
-                               help="可选操作：list 列出项目（默认），show 查看单个项目")
-            child.add_argument("project", metavar="PROJECT", nargs="?", default=None,
-                               help="项目 ID（show 必填）")
         elif name == "resume":
             child.add_argument("job", metavar="JOB", help="任务 ID")
             child.add_argument("--connection", default=None,
@@ -1630,7 +1624,6 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
     from folith.application import (  # noqa: PLC0415
         cli_background,
         cli_approval,
-        cli_projects,
         cli_propose,
         cli_query,
         cli_review,
@@ -1718,15 +1711,6 @@ def _dispatch_impl(ns: argparse.Namespace, command: str, json_mode: bool,
                     "command": "jobs",
                     "data_dir": data_dir_text,
                     **listed,
-                }
-            elif command == "projects":
-                result = {
-                    "schema_version": SCHEMA_VERSION,
-                    "command": "projects",
-                    "data_dir": data_dir_text,
-                    **cli_projects.projects_view(
-                        str(getattr(ns, "action", "list") or "list"),
-                        getattr(ns, "project", None), data_dir),
                 }
             elif command == "connections":
                 action = getattr(ns, "action", None)

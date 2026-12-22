@@ -104,3 +104,95 @@ def projects_view(action: str, project_id: Optional[str], data_dir: Path) -> Dic
         for project in _projects(core)
     ]
     return {"action": "list", "count": len(summaries), "projects": summaries}
+
+
+def create_project_view(data_dir: Path, *, name: Any,
+                        source_lang: Any = "", target_lang: Any = "",
+                        preview: bool = False) -> Dict[str, Any]:
+    """Create (or preview creating) one project with explicit language direction."""
+    pin_data_dir(data_dir)
+    core = _core()
+    cleaned_name = str(name or "").strip()
+    source = str(source_lang or "").strip()
+    target = str(target_lang or "").strip()
+    missing = [flag for flag, value in (
+        ("--name", cleaned_name),
+        ("--source", source),
+        ("--target", target),
+    ) if not value]
+    if missing:
+        raise _fail(
+            "invalid_arguments",
+            "projects create 缺少必填参数：" + "、".join(missing) + "。",
+            hint=("用法：folith projects create --name <名称> --source <原文语言> "
+                  "--target <目标语言> [--preview] --json"),
+            next_command="folith schema projects --json",
+            exit_code=2,
+        )
+    existing = core.find_project_by_name(cleaned_name)
+    if existing is not None:
+        existing_id = str(existing.get("project_id") or "")
+        raise _fail(
+            "invalid_arguments",
+            f"已存在同名项目「{existing.get('name') or cleaned_name}」"
+            f"（项目 ID：{existing_id}），未创建新项目。",
+            hint=f"现有项目 ID：{existing_id}；用 folith projects show {existing_id} --json 查看。",
+            next_command=f"folith projects show {existing_id} --json",
+            exit_code=2,
+            details={"existing_project_id": existing_id, "project_id": existing_id},
+            extra={"existing_project_id": existing_id},
+        )
+    try:
+        cleaned_name = core.validate_project_name(cleaned_name)
+    except ValueError as exc:
+        raise _fail(
+            "invalid_arguments", str(exc),
+            hint="项目名称必须非空、不超过长度上限，且不能使用系统工作区名称。",
+            next_command="folith schema projects --json",
+            exit_code=2,
+        ) from exc
+    from folith import project as project_model  # noqa: PLC0415
+
+    if preview:
+        project = project_model.empty_project(
+            project_model.new_project_id(), cleaned_name)
+        project["source_lang"] = source
+        project["target_lang"] = target
+        created = False
+    else:
+        try:
+            project = core.create_project(
+                cleaned_name, source_lang=source, target_lang=target)
+        except ValueError as exc:
+            existing = core.find_project_by_name(cleaned_name)
+            if existing is not None:
+                existing_id = str(existing.get("project_id") or "")
+                raise _fail(
+                    "invalid_arguments",
+                    f"已存在同名项目「{existing.get('name') or cleaned_name}」"
+                    f"（项目 ID：{existing_id}），未创建新项目。",
+                    hint=f"现有项目 ID：{existing_id}；用 folith projects show {existing_id} --json 查看。",
+                    next_command=f"folith projects show {existing_id} --json",
+                    exit_code=2,
+                    details={"existing_project_id": existing_id,
+                             "project_id": existing_id},
+                    extra={"existing_project_id": existing_id},
+                ) from exc
+            raise _fail(
+                "invalid_arguments", str(exc),
+                hint="请检查项目名称与语言方向。",
+                next_command="folith schema projects --json",
+                exit_code=2,
+            ) from exc
+        created = True
+    summary = _project_view(project, [], core)
+    return {
+        "action": "create",
+        "created": created,
+        "preview": bool(preview),
+        "dry_run": bool(preview),
+        "count": 1,
+        "projects": [summary],
+        "project": summary,
+        **summary,
+    }
