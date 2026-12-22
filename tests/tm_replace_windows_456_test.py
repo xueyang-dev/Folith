@@ -103,6 +103,9 @@ def test_save_tm_uses_the_retrying_windows_replace(isolated, monkeypatch):
         os.replace(tmp, target)
 
     monkeypatch.setattr(atomic_file, "_WINDOWS", True)
+    monkeypatch.setattr(atomic_file, "_shared_reader",
+                        lambda path, mode, encoding=None: open(
+                            path, mode, encoding=encoding))
     monkeypatch.setattr(atomic_file, "_replace_once", replace_after_readers_release)
     monkeypatch.setattr(atomic_file.time, "sleep", sleeps.append)
     core.save_tm({key: _record("新译文。")}, "retry-writer")

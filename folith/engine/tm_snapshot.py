@@ -43,6 +43,7 @@ from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
 from folith.engine import tm_store
+from folith.engine import tm_persistence
 from folith.textual import normalize_language
 
 #: Default cache keeps the current project only (B3 ruling).
@@ -67,6 +68,10 @@ class _Entry:
     def __init__(self, index: Any, estimated_bytes: int) -> None:
         self.index = index
         self.estimated_bytes = estimated_bytes
+
+
+class _UnreadableTM(Exception):
+    """``load_tm`` could not read an existing file; do not cache the emptiness."""
 
 
 class TmSnapshotCache:
@@ -116,6 +121,8 @@ class TmSnapshotCache:
         if not language:
             return tm_store.tm_candidate_index({}, target_lang)
         index, status = self._resolve(project_id, target_lang, language)
+        if status == "unreadable":
+            return tm_store.tm_candidate_index({}, target_lang)
         if status == "unstable" or index is None:
             # Never cache an unstable snapshot; build once for this caller.
             index, _ = self._measure_build(project_id, target_lang)
@@ -132,6 +139,10 @@ class TmSnapshotCache:
                 {}, source, target_lang, previous_source=previous_source,
                 next_source=next_source, limit=limit)
         index, status = self._resolve(project_id, target_lang, language)
+        if status == "unreadable":
+            return tm_store.tm_candidates(
+                {}, source, target_lang, previous_source=previous_source,
+                next_source=next_source, limit=limit)
         if status == "unstable" or index is None:
             # A file changing during every build is never cached; answer this
             # request through the old direct path instead of returning the
@@ -171,7 +182,10 @@ class TmSnapshotCache:
             measured_bytes = 0
             for _attempt in range(self._max_attempts):
                 before = _signature(path)
-                index, measured_bytes = self._measure_build(project_id, target_lang)
+                try:
+                    index, measured_bytes = self._measure_build(project_id, target_lang)
+                except _UnreadableTM:
+                    return None, "unreadable"
                 after = _signature(path)
                 if before == after:
                     stable = True
@@ -214,6 +228,8 @@ class TmSnapshotCache:
             tm = core.load_tm(project_id)
             with self._lock:
                 self._stats["loads"] += 1
+            if tm_persistence.tm_load_failed(tm):
+                raise _UnreadableTM()
         index = tm_store.tm_candidate_index(tm, target_lang)
         with self._lock:
             self._stats["index_builds"] += 1
@@ -226,6 +242,12 @@ class TmSnapshotCache:
         import core
 
         tm = core.load_tm(project_id)
+        if tm_persistence.tm_load_failed(tm):
+            with self._lock:
+                self._stats["loads"] += 1
+            return tm_store.tm_candidates(
+                {}, source, target_lang, previous_source=previous_source,
+                next_source=next_source, limit=limit)
         index = tm_store.tm_candidate_index(tm, target_lang)
         with self._lock:
             self._stats["loads"] += 1
