@@ -27,7 +27,7 @@ META_SERVER_INFO = META_PREFIX + "serverInfo"
 SERVER_NAME = "Folith"
 DISCOVER_TTL_MS = 3_600_000
 TOOLS_LIST_TTL_MS = 300_000
-CACHE_SCOPE = "public"
+CACHE_SCOPE = "private"
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -86,7 +86,7 @@ def server_version() -> str:
             return value
     except Exception:
         pass
-    return "0.9.1"
+    return "unknown"
 
 
 def server_info() -> Dict[str, str]:

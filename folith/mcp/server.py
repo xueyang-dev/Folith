@@ -8,10 +8,23 @@ tests until the later read-tool slices are wired in.
 from __future__ import annotations
 
 import json
+import io
+import os
 import sys
 from typing import Any, Dict, Iterable, Mapping, Optional, Union
 
 from . import protocol as p
+
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+MAX_LINE_BYTES = MAX_MESSAGE_BYTES
+_READ_CHUNK = 64 * 1024
+
+
+class _LineTooLong:
+    """Sentinel yielded for one input line that exceeded the size limit."""
+
+
+LINE_TOO_LONG = _LineTooLong()
 
 
 def _valid_request_id(value: Any) -> bool:
@@ -53,7 +66,7 @@ class MCPServer:
             return None
         try:
             message = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError, MemoryError):
             return p.error_response(None, p.PARSE_ERROR, "Parse error")
         if not isinstance(message, Mapping):
             return p.error_response(None, p.INVALID_REQUEST, "Invalid Request")
@@ -124,6 +137,10 @@ class MCPServer:
 
         # First request on the connection chooses the era.
         if p.has_modern_envelope(params):
+            # Validate before locking the connection into modern mode: a bad
+            # envelope/unsupported version must not poison later legacy
+            # initialize requests (#485 rework item 4).
+            p.validate_modern_envelope(params)
             self.mode = "modern"
             return self._modern_request(method, params)
         if method == "ping":
@@ -269,34 +286,118 @@ class MCPServer:
         # stderr, so a noisy tool can never corrupt the protocol stream.
         value = arguments.get("message", arguments.get("text", ""))
         value = str(value) if value is not None else ""
-        print(f"[folith.mcp] echo tool called with {value!r}", flush=True)
+        # Never log argument content (source/target/parameters) to stderr;
+        # this fake echo remains only to exercise the protocol core.
+        print("[folith.mcp] echo tool called", flush=True)
         return value if value else "ok"
 
 
 # ----------------------------------------------------------------------
 # stdio loop
 # ----------------------------------------------------------------------
-def _write_message(stream: Any, payload: Mapping[str, Any], error_stream: Any) -> None:
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+def _serialize_message(payload: Mapping[str, Any], *, ascii_only: bool) -> tuple[str, bytes]:
+    text = json.dumps(payload, ensure_ascii=ascii_only, separators=(",", ":")) + "\n"
+    encoding = "ascii" if ascii_only else "utf-8"
+    return text, text.encode(encoding)
+
+
+def _write_message(stream: Any, payload: Mapping[str, Any],
+                   error_stream: Any = None) -> bool:
+    """Write one protocol line; return False when the peer closed the pipe."""
+    try:
+        text, data = _serialize_message(payload, ascii_only=False)
+    except (UnicodeEncodeError, UnicodeError):
+        # Lone surrogate request ids/arguments cannot be encoded as UTF-8;
+        # JSON escaping keeps the connection alive and valid.
+        try:
+            text, data = _serialize_message(payload, ascii_only=True)
+        except (ValueError, TypeError, RecursionError, UnicodeError):
+            fallback = p.error_response(
+                None, p.INTERNAL_ERROR, "Internal error")
+            text, data = _serialize_message(fallback, ascii_only=True)
+    except (ValueError, TypeError, RecursionError):
+        fallback = p.error_response(None, p.INTERNAL_ERROR, "Internal error")
+        text, data = _serialize_message(fallback, ascii_only=True)
     try:
         buffer = getattr(stream, "buffer", None)
         if buffer is not None:
-            buffer.write(text.encode("utf-8"))
+            buffer.write(data)
             buffer.flush()
-        else:
-            stream.write(text)
+        elif isinstance(stream, io.TextIOBase):
+            try:
+                stream.write(text)
+            except UnicodeEncodeError:
+                text, _data = _serialize_message(payload, ascii_only=True)
+                stream.write(text)
             stream.flush()
-    except (BrokenPipeError, OSError) as exc:
-        _stderr_write(error_stream, f"folith.mcp: protocol write failed: {exc}")
+        else:
+            try:
+                stream.write(data)
+            except TypeError:
+                try:
+                    stream.write(text)
+                except UnicodeEncodeError:
+                    text, _data = _serialize_message(payload, ascii_only=True)
+                    stream.write(text)
+            stream.flush()
+        return True
+    except (BrokenPipeError, OSError, ValueError):
+        # A closed reader means the session is over; exit cleanly with no
+        # traceback or diagnostic written to stderr (#485 rework item 3).
+        return False
 
 
-def _iter_lines(instream: Any) -> Iterable[Union[str, bytes]]:
+def _too_long(raw_line: Union[str, bytes]) -> bool:
+    if isinstance(raw_line, bytes):
+        return len(raw_line) > MAX_MESSAGE_BYTES
+    return len(raw_line) > MAX_MESSAGE_BYTES
+
+
+def _discard_line(source: Any, binary: bool) -> None:
+    """Discard the remainder of an oversized line without buffering it."""
+    readline = getattr(source, "readline", None)
+    if not callable(readline):
+        return
+    while True:
+        try:
+            chunk = readline(_READ_CHUNK)
+        except TypeError:
+            return
+        if not chunk:
+            return
+        if (binary and chunk.endswith(b"\n")) or (
+                not binary and chunk.endswith("\n")):
+            return
+
+
+def _iter_lines(instream: Any, *, limit: int = MAX_MESSAGE_BYTES) -> Iterable[Union[str, bytes, _LineTooLong]]:
     buffer = getattr(instream, "buffer", None)
-    if buffer is not None:
-        for raw_line in buffer:
+    source = buffer if buffer is not None else instream
+    readline = getattr(source, "readline", None)
+    if not callable(readline):
+        for raw_line in source:
+            if _too_long(raw_line):
+                yield LINE_TOO_LONG
+                continue
             yield raw_line
         return
-    for raw_line in instream:
+    while True:
+        try:
+            raw_line = readline(limit + 1)
+        except TypeError:
+            raw_line = readline()
+        if raw_line in (b"", ""):
+            return
+        binary = isinstance(raw_line, bytes)
+        if (binary and len(raw_line) > limit) or (
+                not binary and len(raw_line) > limit):
+            # If readline hit the cap before the newline, drain the rest of
+            # that one line so memory stays bounded and the next message works.
+            if not ((binary and raw_line.endswith(b"\n"))
+                    or (not binary and raw_line.endswith("\n"))):
+                _discard_line(source, binary)
+            yield LINE_TOO_LONG
+            continue
         yield raw_line
 
 
@@ -311,9 +412,14 @@ def serve(instream: Any = None, outstream: Any = None, errstream: Any = None) ->
     try:
         try:
             for raw_line in _iter_lines(input_stream):
-                response = server.handle_line(raw_line)
+                if isinstance(raw_line, _LineTooLong):
+                    response = p.error_response(
+                        None, p.PARSE_ERROR, "Parse error: message too long")
+                else:
+                    response = server.handle_line(raw_line)
                 if response is not None:
-                    _write_message(real_stdout, response, error_stream)
+                    if not _write_message(real_stdout, response, error_stream):
+                        return 0
         except (BrokenPipeError, KeyboardInterrupt):
             return 0
     finally:
@@ -322,6 +428,31 @@ def serve(instream: Any = None, outstream: Any = None, errstream: Any = None) ->
 
 
 serve_stdio = serve
+
+
+def _serve_real_stdio(errstream: Any = None) -> int:
+    """Run with fd 1/0 redirected for child-process isolation (#485 rework 2)."""
+    saved_in = os.dup(0)
+    saved_out = os.dup(1)
+    if os.name == "nt":  # keep the protocol stream binary (no CRLF conversion)
+        try:
+            import msvcrt  # noqa: PLC0415
+            msvcrt.setmode(saved_in, os.O_BINARY)
+            msvcrt.setmode(saved_out, os.O_BINARY)
+        except Exception:  # noqa: BLE001 - best effort on unusual Windows hosts
+            pass
+    # Keep the real protocol stdout only in the private duplicate; anything a
+    # tool/subprocess writes to fd 1 (or Python sys.stdout) goes to stderr.
+    os.dup2(2, 1)
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(devnull, 0)
+    finally:
+        os.close(devnull)
+    input_stream = os.fdopen(saved_in, "rb")
+    output_stream = os.fdopen(saved_out, "wb", buffering=0)
+    return serve(instream=input_stream, outstream=output_stream,
+                 errstream=sys.stderr if errstream is None else errstream)
 
 
 def main(argv: Optional[Iterable[str]] = None, *,
@@ -337,4 +468,6 @@ def main(argv: Optional[Iterable[str]] = None, *,
             return 0
         _stderr_write(sys.stderr, "usage: python -m folith.mcp [serve]")
         return 2
+    if instream is None and outstream is None:
+        return _serve_real_stdio(errstream)
     return serve(instream=instream, outstream=outstream, errstream=errstream)

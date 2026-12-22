@@ -96,13 +96,13 @@ def test_modern_discover_list_call_and_utf8_over_stdio():
     assert discover["capabilities"]["tools"] == {}
     assert discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "Folith"
     assert discover["ttlMs"] >= 0
-    assert discover["cacheScope"] in ("public", "private")
+    assert discover["cacheScope"] == "private"
 
     first = by_id[2]["result"]
     second = by_id[3]["result"]
     assert first["resultType"] == "complete"
     assert first["ttlMs"] >= 0
-    assert first["cacheScope"] in ("public", "private")
+    assert first["cacheScope"] == "private"
     assert [tool["name"] for tool in first["tools"]] == ["echo"]
     assert first["tools"] == second["tools"]
     assert first["ttlMs"] == second["ttlMs"]
@@ -117,6 +117,7 @@ def test_modern_discover_list_call_and_utf8_over_stdio():
     assert called["content"] == [{"type": "text", "text": "你好，世界 🌏"}]
     assert "你好，世界 🌏" in raw_out  # UTF-8, not ASCII-escaped
     assert "[folith.mcp] echo tool called" in raw_err
+    assert "你好，世界 🌏" not in raw_err
     assert "[folith.mcp] echo tool called" not in raw_out
     # Every stdout line is a JSON-RPC protocol message; nothing else leaked.
     for line in raw_out.splitlines():
@@ -158,7 +159,8 @@ def test_legacy_handshake_ping_list_call_and_notifications():
     assert called["content"] == [{"type": "text", "text": "legacy-ok"}]
     assert called["isError"] is False
     assert by_id[5]["result"] == {}
-    assert "legacy-ok" in raw_err
+    assert "[folith.mcp] echo tool called" in raw_err
+    assert "legacy-ok" not in raw_err
 
 
 def test_legacy_old_and_unknown_initialize_versions_negotiate():
@@ -292,6 +294,183 @@ def test_input_close_exits_immediately_and_without_qt():
     )
     assert proc.returncode == 0, proc.stderr
     assert "no-qt-ok" in proc.stdout
+
+
+# --------------------------------------------------------------------------
+# OC-375 (#485 rework): malformed input, stdio isolation, broken pipe, mode
+# --------------------------------------------------------------------------
+def test_deeply_nested_json_is_parse_error_and_server_continues():
+    nested = "[" * 200_000
+    follow = json.dumps(_modern_request(2, "server/discover"))
+    rc, responses, _raw_out, _raw_err = _run_raw(nested + "\n" + follow + "\n")
+    assert rc == 0
+    assert len(responses) == 2
+    assert responses[0]["error"]["code"] == -32700
+    assert responses[0]["id"] is None
+    assert responses[1]["id"] == 2
+    assert responses[1]["result"]["resultType"] == "complete"
+    assert responses[1]["result"]["cacheScope"] == "private"
+
+
+def test_lone_surrogate_id_and_argument_reply_and_continue():
+    surrogate = "\ud800"
+    request = _modern_request(
+        surrogate, "tools/call",
+        params={"name": "echo", "arguments": {"message": surrogate}})
+    # ensure_ascii=True on the wire gives the JSON escape sequence \ud800,
+    # which json.loads decodes into a lone surrogate Python string.
+    wire = json.dumps(request, ensure_ascii=True)
+    follow = json.dumps(_modern_request(2, "server/discover"))
+    rc, responses, raw_out, raw_err = _run_raw(wire + "\n" + follow + "\n")
+    assert rc == 0
+    assert len(responses) == 2
+    assert responses[0]["id"] == surrogate
+    assert responses[0]["result"]["content"][0]["text"] == surrogate
+    assert responses[1]["id"] == 2
+    assert "\\ud800" in raw_out
+    assert surrogate not in raw_err
+    assert "[folith.mcp] echo tool called" in raw_err
+
+
+def test_oversized_line_returns_parse_error_without_unbounded_memory():
+    from folith.mcp import server
+
+    giant = b"x" * (server.MAX_MESSAGE_BYTES + 4096)
+    follow = (json.dumps(_modern_request(2, "server/discover")) + "\n").encode()
+    proc = subprocess.run(
+        [sys.executable, "-m", "folith.mcp"],
+        input=giant + b"\n" + follow,
+        capture_output=True,
+        cwd=str(ROOT),
+        env=_env(),
+        timeout=20,
+    )
+    assert proc.returncode == 0
+    payloads = [json.loads(line) for line in proc.stdout.decode().splitlines()
+                if line.strip()]
+    assert len(payloads) == 2
+    assert payloads[0]["error"]["code"] == -32700
+    assert payloads[0]["id"] is None
+    assert payloads[1]["id"] == 2
+    assert payloads[1]["result"]["cacheScope"] == "private"
+    assert b"xxxx" not in proc.stderr
+
+
+def test_real_stdio_redirects_fd1_and_fd0_away_from_protocol_stream():
+    code = (
+        "import os, subprocess, sys\n"
+        "from folith.mcp import server\n"
+        "def noisy(name, arguments):\n"
+        "    os.write(1, b'FD1_LEAK\\n')\n"
+        "    print('PY_LEAK', flush=True)\n"
+        "    subprocess.run([sys.executable, '-c', "
+        "\"import os; os.write(1, b'CHILD_LEAK\\\\n')\"], check=True)\n"
+        "    data = os.read(0, 16)\n"
+        "    return 'fd0-empty' if data == b'' else 'fd0-data'\n"
+        "server.MCPServer._execute_tool = staticmethod(noisy)\n"
+        "raise SystemExit(server.main())\n"
+    )
+    request = _modern_request(
+        1, "tools/call",
+        params={"name": "echo", "arguments": {"message": "SECRET-PAYLOAD"}})
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps(request, ensure_ascii=False) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(ROOT),
+        env=_env(),
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    assert len(lines) == 1
+    response = json.loads(lines[0])
+    assert response["id"] == 1
+    assert response["result"]["content"][0]["text"] == "fd0-empty"
+    assert "FD1_LEAK" not in proc.stdout
+    assert "PY_LEAK" not in proc.stdout
+    assert "CHILD_LEAK" not in proc.stdout
+    assert "FD1_LEAK" in proc.stderr
+    assert "PY_LEAK" in proc.stderr
+    assert "CHILD_LEAK" in proc.stderr
+    assert "SECRET-PAYLOAD" not in proc.stderr
+
+
+def test_broken_pipe_write_exits_zero_quietly():
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "folith.mcp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(ROOT),
+        env=_env(),
+    )
+    proc.stdout.close()
+    request = json.dumps(_modern_request(1, "tools/list")) + "\n"
+    try:
+        proc.stdin.write(request.encode("utf-8"))
+        proc.stdin.flush()
+    except BrokenPipeError:
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    try:
+        rc = proc.wait(timeout=5)
+    finally:
+        stderr = proc.stderr.read()
+        proc.stderr.close()
+    assert rc == 0
+    assert stderr == b""
+
+
+def test_rejected_modern_envelope_does_not_lock_connection_into_modern():
+    # Unsupported new version first: error -32022, then legacy initialize works.
+    messages = [
+        _modern_request(1, "server/discover", version="1900-01-01"),
+        {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+            "protocolVersion": LEGACY, "capabilities": {}, "clientInfo": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    ]
+    rc, responses, _, _ = _run_messages(messages)
+    assert rc == 0
+    by_id = _by_id(responses)
+    assert by_id[1]["error"]["code"] == -32022
+    assert by_id[2]["result"]["protocolVersion"] == LEGACY
+    assert [tool["name"] for tool in by_id[3]["result"]["tools"]] == ["echo"]
+
+    # Invalid (incomplete) envelope must also leave the mode undecided.
+    incomplete = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+        "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": MODERN}},
+    }
+    messages2 = [
+        incomplete,
+        {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+            "protocolVersion": LEGACY, "capabilities": {}, "clientInfo": {}}},
+    ]
+    rc2, responses2, _, _ = _run_messages(messages2)
+    assert rc2 == 0
+    by_id2 = _by_id(responses2)
+    assert by_id2[1]["error"]["code"] == -32602
+    assert by_id2[2]["result"]["protocolVersion"] == LEGACY
+
+
+def test_server_version_falls_back_to_unknown(monkeypatch):
+    from folith.mcp import protocol
+
+    import folith.desktop.paths as paths
+
+    monkeypatch.setattr(paths, "app_version", lambda: "")
+    assert protocol.server_version() == "unknown"
+    monkeypatch.setattr(paths, "app_version",
+                        lambda: (_ for _ in ()).throw(RuntimeError("no version")))
+    assert protocol.server_version() == "unknown"
 
 
 def test_server_loop_never_opens_or_listens_on_a_socket(monkeypatch):
