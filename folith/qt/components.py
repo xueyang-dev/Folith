@@ -3309,7 +3309,7 @@ class OptionCard(QPushButton):
         if event.type() == QEvent.Type.EnabledChange:
             self._sync()
         elif event.type() == QEvent.Type.StyleChange:
-            QTimer.singleShot(0, self, self._sync)      # 主题名在样式表之后才改
+            QTimer.singleShot(0, self, self._sync)      # 等这一轮套样式结束再写自己的颜色
 
     def _sync(self, *_args) -> None:
         # 标题颜色在这里写：QSS 的「父控件 :checked 下的子标签」在夜间主题里不可靠。

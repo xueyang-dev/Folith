@@ -323,3 +323,55 @@ def test_large_workbench_recolors_model_roles_on_demand(client):
     _assert_workbench_colors(bench, "dark")
     assert bench.segment_list.model().index(359, 2).data(Qt.ItemDataRole.ForegroundRole).color() == theme.qcolor(
         theme.tokens("dark")["text-primary"])
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["privacy-off", "privacy-on"])
+def test_sidebar_rows_follow_every_theme_switch(client, enabled):
+    """浅 ↔ 深来回切换，侧栏隐私模式行（和选中的导航行）用的都是当前主题的颜色。
+
+    真实缺陷：``apply_theme`` 最后才改当前主题名，而 ``setStyleSheet`` 期间控件已经
+    收到 StyleChange 并按旧名字取了色——切到夜间后这一行仍是白底、文字几乎看不见。
+    """
+    from PySide6.QtGui import QColor
+    from folith.qt import theme
+    from folith.qt.privacy_widgets import PrivacyBadge, SidebarPrivacyControl
+
+    window, app = client["window"], client["app"]
+    home = window.home
+    row = home.privacy_control
+    row.set_enabled(enabled)  # 只改界面状态，不落盘
+    try:
+        for expected in ("dark", "light", "dark", "light"):
+            window.settings.setValue(window.THEME_KEY, expected)
+            assert window.apply_theme_preference() == expected
+            app.processEvents()
+            tokens = theme.tokens(expected)
+
+            # 与"用这个主题直接启动"的同一个控件逐项一致。
+            fresh = SidebarPrivacyControl()
+            fresh.set_enabled(enabled)
+            assert row.styleSheet() == fresh.styleSheet()
+            assert row.state_label.styleSheet() == fresh.state_label.styleSheet()
+            assert (row.icon_label.pixmap().toImage()
+                    == fresh.icon_label.pixmap().toImage())
+            fresh.deleteLater()
+            badge = PrivacyBadge()
+            assert home.privacy_badge.styleSheet() == badge.styleSheet()
+            assert home.privacy_badge.text_label.styleSheet() == badge.text_label.styleSheet()
+            badge.deleteLater()
+
+            # 真正画出来的底色与文字色，不只是样式表字符串。
+            ink = row.title_label.palette().windowText().color()
+            assert ink.name() == theme.qcolor(tokens["text-primary"]).name()
+            if not enabled:
+                image = row.grab().toImage()
+                painted = image.pixelColor(image.width() // 2, 5 * image.height() // row.height())
+                assert painted.name() == theme.qcolor(tokens["bg-surface"]).name()
+
+            # 选中的导航行：投影颜色同样在 StyleChange 里取。
+            shadow = home.tasks_button.graphicsEffect()
+            assert shadow is not None
+            assert shadow.color() == (QColor(0, 0, 0, 50) if expected == "dark"
+                                      else QColor(30, 41, 70, 16))
+    finally:
+        row.set_enabled(False)
