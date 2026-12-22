@@ -153,6 +153,33 @@ def test_a_task_without_an_outline_has_no_entry_point(job):
     assert not bench.outline_open()
 
 
+def test_a_structureless_document_says_it_has_no_outline(job):
+    outline = _outline([("未分章内容", 1, 0, 8)])
+    outline["nodes"][0]["provenance"] = "page_group"
+    bench = _bench(job, outline)
+    bench.set_outline_open(True)
+
+    assert "没有大纲" in bench.outline_panel.status.text()
+    assert not bench.outline_panel.status.isHidden()
+
+
+def test_a_structured_outline_does_not_claim_it_has_no_outline(job):
+    bench = _bench(job, _nested_outline())
+    bench.set_outline_open(True)
+    assert "没有大纲" not in bench.outline_panel.status.text()
+
+
+def test_untranslated_nodes_during_running_are_not_labelled_excluded(job):
+    state = core.load_job_state(job)
+    state["pairs"] = state["pairs"][:4]
+    core.save_job_state(job, state)
+    bench = _bench(job, _outline([("第一章", 1, 0, 4), ("第二章", 1, 4, 4)]))
+    bench.set_outline_open(True)
+    item = bench.outline_panel.item_for("n0001")
+    assert item is not None
+    assert "已全部排除" not in item.text(0)
+
+
 def test_three_levels_are_built_lazily_not_at_once(job):
     from folith.qt.outline_panel import OutlinePanel
 
@@ -364,6 +391,41 @@ def test_apply_without_a_new_outline_does_not_rebuild_the_tree(job):
     finally:
         bench.outline_panel._rebuild = original
     assert rebuilt == []
+
+
+def test_growing_segments_reresolve_once_when_the_panel_is_open(
+        job, monkeypatch):
+    """OC-358: polls with an unchanged count skip the resolver; a new batch
+    re-resolves the open panel so a finished chapter stops saying unresolved."""
+    state = core.load_job_state(job)
+    full_pairs = list(state["pairs"])
+    state["pairs"] = full_pairs[:4]
+    core.save_job_state(job, state)
+    bench = _bench(job, _nested_outline())
+    bench.set_outline_open(True)
+    assert bench.outline_panel._mapping["n0004"]["state"] == "unresolved"
+
+    calls = []
+    original = adapter.outline_mapping
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "outline_mapping", spy)
+
+    same = adapter.load_state(job)
+    bench.apply(job, same, bench._all_rows, {}, [])
+    assert calls == [], "an unchanged segment count must not re-resolve"
+
+    grown = adapter.load_state(job)
+    grown["pairs"] = list(full_pairs)
+    bench.apply(job, grown, adapter.segment_rows(job, grown), {}, [])
+    assert len(calls) == 1
+    assert bench.outline_panel._mapping["n0004"]["state"] == "resolved"
+
+    bench.apply(job, grown, adapter.segment_rows(job, grown), {}, [])
+    assert len(calls) == 1, "polling the same grown state reuses the mapping"
 
 
 def test_a_cleanup_with_an_unchanged_segment_count_reresolves_the_mapping(

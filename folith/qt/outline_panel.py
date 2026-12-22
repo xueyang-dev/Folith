@@ -208,6 +208,7 @@ class OutlinePanel(QWidget):
             self._refresh_items()
         self.empty.setVisible(False)
         provenance = {str(node.get("provenance") or "") for node in nodes}
+        structureless = bool(provenance) and provenance <= {"page_group", "spine_boundary"}
         if "ai_inferred" in provenance:
             summary = i18n.tr('{count} 个节点 · AI 推断', count=len(nodes))
         elif any(item.startswith("rule_") for item in provenance):
@@ -216,18 +217,19 @@ class OutlinePanel(QWidget):
             summary = i18n.tr('{count} 个节点 · 本地读取', count=len(nodes))
         self.summary.setText(summary)
         self.summary.setVisible(True)
-        status = ""
+        parts = [i18n.tr('这份文档没有大纲；已按段落分组显示。')] if structureless else []
         # A first read ("missing") is normal, not a warning: the sidecar is
         # written by the open worker and nothing the user had was replaced.
         if invalidated == "parser_changed":
-            status = i18n.tr('解析器已更新，结构已重新读取。')
+            parts.append(i18n.tr('解析器已更新，结构已重新读取。'))
         elif invalidated == "source_changed":
-            status = i18n.tr('原文已变化，结构已重新读取。')
+            parts.append(i18n.tr('原文已变化，结构已重新读取。'))
         if corrections_dropped == UNREADABLE:
-            status = (status + ' ' if status else '') + i18n.tr('无法读取结构修正文件；原文件已保留。')
+            parts.append(i18n.tr('无法读取结构修正文件；原文件已保留。'))
         elif corrections_dropped:
-            status = (status + ' ' if status else '') + i18n.tr(
-                '有 {count} 项结构修正无法匹配。', count=corrections_dropped)
+            parts.append(i18n.tr(
+                '有 {count} 项结构修正无法匹配。', count=corrections_dropped))
+        status = ' '.join(parts)
         self.status.setText(status)
         self.status.setVisible(bool(status))
 
