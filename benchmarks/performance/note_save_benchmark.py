@@ -55,6 +55,7 @@ def run(*, segments: int = 10_000, notes_count: int = 5_000,
     core.OUTPUT_DIR = workdir / "data"
     from PySide6.QtWidgets import QApplication
     from benchmarks.performance.metrics import EventLoopProbe
+    from folith.storage import persistence_guard
     from folith.qt import adapter, note_save, note_store, views
 
     app = QApplication.instance() or QApplication([])
@@ -86,7 +87,9 @@ def run(*, segments: int = 10_000, notes_count: int = 5_000,
     renders = {"n": 0}
     original_read = note_store.read_notes
     original_write = note_store.write_note
+    original_note_save_write = note_save.write_note
     original_render = view._render_segments
+    original_recover = persistence_guard.recover_existing_json_for_write
 
     def counted_read(job_id):
         reads["n"] += 1
@@ -96,6 +99,10 @@ def run(*, segments: int = 10_000, notes_count: int = 5_000,
         writes["n"] += 1
         return original_write(job_id, uid, text)
 
+    def counted_recover_existing_json(path, **kwargs):
+        reads["n"] += 1
+        return original_recover(path, **kwargs)
+
     def counted_render():
         renders["n"] += 1
         return original_render()
@@ -103,75 +110,84 @@ def run(*, segments: int = 10_000, notes_count: int = 5_000,
     note_store.read_notes = counted_read
     note_store.write_note = counted_write
     note_save.write_note = counted_write
+    persistence_guard.recover_existing_json_for_write = (
+        counted_recover_existing_json)
     view._render_segments = counted_render
 
-    probe = EventLoopProbe(interval_ms=10)
+    try:
+        probe = EventLoopProbe(interval_ms=10)
 
-    def old_save(uid, text):
-        before = time.perf_counter()
-        adapter.save_segment_note(job, uid, text)
-        view._notes = adapter.segment_notes(job)
-        view.note_box.set_note(view._notes.get(uid))
-        view._render_segments()
-        return time.perf_counter() - before
+        def old_save(uid, text):
+            before = time.perf_counter()
+            adapter.save_segment_note(job, uid, text)
+            view._notes = adapter.segment_notes(job)
+            view.note_box.set_note(view._notes.get(uid))
+            view._render_segments()
+            return time.perf_counter() - before
 
-    def new_save(uid, text):
-        before = time.perf_counter()
-        view._note_saver.save(job, uid, text)
-        click = time.perf_counter() - before
-        deadline = time.perf_counter() + 30
-        while view._note_saver.busy and time.perf_counter() < deadline:
+        def new_save(uid, text):
+            before = time.perf_counter()
+            view._note_saver.save(job, uid, text)
+            click = time.perf_counter() - before
+            deadline = time.perf_counter() + 30
+            while view._note_saver.busy and time.perf_counter() < deadline:
+                app.processEvents()
+                time.sleep(0.001)
             app.processEvents()
-            time.sleep(0.001)
-        app.processEvents()
-        return click, time.perf_counter() - before
+            return click, time.perf_counter() - before
 
-    old_feedback, old_reads, old_writes, old_renders = [], [], [], []
-    probe.start()
-    for k in range(rounds):
-        r0, w0, rr0 = reads["n"], writes["n"], renders["n"]
-        old_feedback.append(old_save(f"u{k % segments}", f"旧路径 {k}"))
-        app.processEvents()  # let the event-loop probe observe the stall
-        old_reads.append(reads["n"] - r0)
-        old_writes.append(writes["n"] - w0)
-        old_renders.append(renders["n"] - rr0)
-    probe.stop()
-    old_gap = probe.report()["gap_ms"]
+        old_feedback, old_reads, old_writes, old_renders = [], [], [], []
+        probe.start()
+        for k in range(rounds):
+            r0, w0, rr0 = reads["n"], writes["n"], renders["n"]
+            old_feedback.append(old_save(f"u{k % segments}", f"旧路径 {k}"))
+            app.processEvents()  # let the event-loop probe observe the stall
+            old_reads.append(reads["n"] - r0)
+            old_writes.append(writes["n"] - w0)
+            old_renders.append(renders["n"] - rr0)
+        probe.stop()
+        old_gap = probe.report()["gap_ms"]
 
-    new_click, new_done, new_reads, new_writes, new_renders = [], [], [], [], []
-    probe.reset()
-    probe.start()
-    for k in range(rounds):
-        r0, w0, rr0 = reads["n"], writes["n"], renders["n"]
-        click, done = new_save(f"u{k % segments}", f"新路径 {k}")
-        new_click.append(click)
-        new_done.append(done)
-        new_reads.append(reads["n"] - r0)
-        new_writes.append(writes["n"] - w0)
-        new_renders.append(renders["n"] - rr0)
-    probe.stop()
-    new_gap = probe.report()["gap_ms"]
+        new_click, new_done, new_reads, new_writes, new_renders = [], [], [], [], []
+        probe.reset()
+        probe.start()
+        for k in range(rounds):
+            r0, w0, rr0 = reads["n"], writes["n"], renders["n"]
+            click, done = new_save(f"u{k % segments}", f"新路径 {k}")
+            new_click.append(click)
+            new_done.append(done)
+            new_reads.append(reads["n"] - r0)
+            new_writes.append(writes["n"] - w0)
+            new_renders.append(renders["n"] - rr0)
+        probe.stop()
+        new_gap = probe.report()["gap_ms"]
 
-    result = {
-        "segments": segments,
-        "notes": len(notes),
-        "rounds": rounds,
-        "before": {
-            "feedback_p95_ms": _p95(old_feedback),
-            "event_loop_max_gap_ms": old_gap.get("max"),
-            "reads_per_save": round(statistics.fmean(old_reads), 3),
-            "writes_per_save": round(statistics.fmean(old_writes), 3),
-            "renders_per_save": round(statistics.fmean(old_renders), 3),
-        },
-        "after": {
-            "click_p95_ms": _p95(new_click),
-            "completion_p95_ms": _p95(new_done),
-            "event_loop_max_gap_ms": new_gap.get("max"),
-            "reads_per_save": round(statistics.fmean(new_reads), 3),
-            "writes_per_save": round(statistics.fmean(new_writes), 3),
-            "renders_per_save": round(statistics.fmean(new_renders), 3),
-        },
-    }
+        result = {
+            "segments": segments,
+            "notes": len(notes),
+            "rounds": rounds,
+            "before": {
+                "feedback_p95_ms": _p95(old_feedback),
+                "event_loop_max_gap_ms": old_gap.get("max"),
+                "reads_per_save": round(statistics.fmean(old_reads), 3),
+                "writes_per_save": round(statistics.fmean(old_writes), 3),
+                "renders_per_save": round(statistics.fmean(old_renders), 3),
+            },
+            "after": {
+                "click_p95_ms": _p95(new_click),
+                "completion_p95_ms": _p95(new_done),
+                "event_loop_max_gap_ms": new_gap.get("max"),
+                "reads_per_save": round(statistics.fmean(new_reads), 3),
+                "writes_per_save": round(statistics.fmean(new_writes), 3),
+                "renders_per_save": round(statistics.fmean(new_renders), 3),
+            },
+        }
+    finally:
+        note_store.read_notes = original_read
+        note_store.write_note = original_write
+        note_save.write_note = original_note_save_write
+        persistence_guard.recover_existing_json_for_write = original_recover
+        view._render_segments = original_render
     view.hide()
     view.deleteLater()
     app.processEvents()
