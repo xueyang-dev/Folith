@@ -357,11 +357,13 @@ class JobStateCorruptError(ValueError):
     """``state.json`` exists but its content cannot be parsed; keep it intact."""
 
 
-def _job_state_read_error(exc, path):
+def _job_state_read_error(exc):
     message = JOB_STATE_UNREADABLE_MESSAGE
-    if isinstance(exc, OSError) and getattr(exc, "errno", None) is not None:
-        return type(exc)(exc.errno, message, str(path))
-    return OSError(message)
+    cls = type(exc) if isinstance(exc, OSError) else OSError
+    try:
+        return cls(message)
+    except TypeError:
+        return OSError(message)
 
 
 def load_job_state_for_write(
@@ -384,7 +386,7 @@ def load_job_state_for_write(
     except persistence_guard.ContentCorrupt as exc:
         raise JobStateCorruptError(JOB_STATE_CORRUPT_MESSAGE) from exc
     except OSError as exc:
-        raise _job_state_read_error(exc, path) from exc
+        raise _job_state_read_error(exc) from exc
     if loader is not None:
         state = loader(job_id)
         if state is not None:

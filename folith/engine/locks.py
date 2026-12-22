@@ -134,7 +134,7 @@ def mutate_job_state(job_id, mutate, *, timeout=None):
     whatever the caller needs; the state is saved exactly once, inside the lock.
     """
     with job_state_mutation_lock(job_id, timeout=timeout):
-        state = _c.load_job_state(job_id)
+        state = _c.load_job_state_for_write(job_id)
         if state is None:
             raise ValueError(f"找不到任务 {job_id}")
         result = mutate(state)
