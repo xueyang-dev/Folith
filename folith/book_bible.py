@@ -2,7 +2,8 @@
 
 The view is derived on demand from state that already exists:
 
-* locked glossary entries (terms and titles);
+* locked glossary entries (terms and titles), distinguishing human-confirmed
+  entries from automatically frozen terms (``provenance=auto_frozen``);
 * confirmed entity-registry records (locked / human_accepted / human-reviewed);
 * human concept-card decisions;
 * ``section_digests`` key entities/terms and the deterministic proper-noun
@@ -43,6 +44,7 @@ __all__ = [
     "build_book_bible",
     "book_bible_view",
     "confirmed_entries",
+    "is_auto_locked_entry",
     "candidate_entries",
     "confirmed_glossary_entries",
     "confirmed_entity_records",
@@ -112,6 +114,70 @@ def _is_title_term_entry(entry: Mapping[str, Any]) -> bool:
     note = str(entry.get("note") or "")
     origin = str(entry.get("origin") or "").strip()
     return "书名" in note or "副标题" in note or origin in {"book_title", "book_title_core"}
+
+
+def _is_auto_frozen_provenance(value: Any) -> bool:
+    return str(value or "").strip() == "auto_frozen"
+
+
+def is_auto_locked_entry(entry: Mapping[str, Any]) -> bool:
+    """Whether a Book Bible entry is locked automatically, not by a human."""
+    if entry.get("confirmed") is True:
+        return False
+    if entry.get("auto_locked") is True:
+        return True
+    if entry.get("auto_locked") is False:
+        return False
+    if _is_auto_frozen_provenance(entry.get("provenance")):
+        return True
+    if _is_auto_frozen_provenance(entry.get("origin")):
+        return True
+    return str(entry.get("status") or "").strip() == "auto_locked"
+
+
+_HUMAN_GLOSSARY_ACTION_NAMES = frozenset({
+    "glossary_entry_updated",
+    "glossary_status_updated",
+})
+_NON_HUMAN_ACTOR_TOKENS = frozenset({
+    "pipeline", "source_update", "system", "worker", "auto", "auto_repair",
+    "deterministic", "scheduler", "model", "llm", "ai", "assistant", "bot",
+    "gpt", "claude", "deepseek", "agent", "rule", "mcp",
+    "系统", "自动", "自动流程", "模型", "规则",
+})
+
+
+def _is_human_action(action: Mapping[str, Any]) -> bool:
+    actor_type = str(action.get("actor_type") or "").strip().casefold()
+    if actor_type and actor_type not in {"human", "user"}:
+        return False
+    actor = str(action.get("actor") or "").strip().casefold()
+    if not actor:
+        return False
+    if actor in _NON_HUMAN_ACTOR_TOKENS:
+        return False
+    for token in _NON_HUMAN_ACTOR_TOKENS:
+        if actor.startswith(f"{token}:") or actor.startswith(f"{token}_") \
+                or actor.startswith(f"{token}-"):
+            return False
+    return True
+
+
+def _human_modified_glossary_ids(state: Mapping[str, Any]) -> set[str]:
+    modified: set[str] = set()
+    for action in state.get("human_actions") or ():
+        if not isinstance(action, Mapping):
+            continue
+        if str(action.get("action") or "").strip() \
+                not in _HUMAN_GLOSSARY_ACTION_NAMES:
+            continue
+        finding_id = str(action.get("finding_id") or "").strip()
+        if not finding_id.startswith("glossary:"):
+            continue
+        entry_id = finding_id[len("glossary:"):]
+        if entry_id and _is_human_action(action):
+            modified.add(entry_id)
+    return modified
 
 
 def _entry_usage(entry: Mapping[str, Any]) -> str:
@@ -549,7 +615,9 @@ def _entry_id(unit: Mapping[str, Any]) -> str:
     return _unit_id(unit)
 
 
-def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[str, Any]:
+def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str],
+                  *, human_modified_ids: Optional[set[str]] = None
+                  ) -> dict[str, Any]:
     segments = _occurrence_indexes(unit, paragraphs)
     if not segments and unit.get("_hints"):
         segments = sorted({int(value) for value in unit.get("_hints") or []
@@ -560,8 +628,13 @@ def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[st
     aliases = list(unit.get("aliases") or [])
     members = [dict(member) for member in unit.get("members") or []
                if isinstance(member, Mapping)]
+    entry_id = _entry_id(unit)
+    provenance = str(unit.get("provenance") or "")
+    human_modified = bool(entry_id and human_modified_ids
+                          and entry_id in human_modified_ids)
+    auto_locked = _is_auto_frozen_provenance(provenance) and not human_modified
     entry = {
-        "id": _entry_id(unit),
+        "id": entry_id,
         "kind": kind,
         "category": (
             "concept" if kind == "concept"
@@ -573,8 +646,9 @@ def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[st
         "preferred_target": target,
         "target": target,
         "proposed_target": "",
-        "status": "confirmed",
-        "confirmed": True,
+        "status": "auto_locked" if auto_locked else "confirmed",
+        "confirmed": not auto_locked,
+        "auto_locked": auto_locked,
         "needs_verification": False,
         "locked": True,
         "source_status": str(unit.get("source_status") or "locked"),
@@ -596,7 +670,7 @@ def _public_entry(unit: Mapping[str, Any], paragraphs: Sequence[str]) -> dict[st
         "keep_variants": bool(unit.get("keep_variants")),
         "exceptions": list(unit.get("exceptions") or []),
         "member_keys": list(unit.get("member_keys") or []),
-        "provenance": str(unit.get("provenance") or ""),
+        "provenance": provenance,
     }
     if unit.get("alias_targets"):
         entry["alias_targets"] = dict(unit.get("alias_targets") or {})
@@ -792,6 +866,7 @@ def _candidate_entry(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "proposed_target": proposed,
         "status": "candidate",
         "confirmed": False,
+        "auto_locked": False,
         "needs_verification": True,
         "locked": False,
         "source_status": "candidate",
@@ -864,23 +939,34 @@ def build_book_bible(state: Optional[Mapping[str, Any]], *,
         state = dict(state)
         state["section_digests"] = list(section_digests)
     units = _authority_units(state, texts)
+    human_modified_ids = _human_modified_glossary_ids(state)
     confirmed: list[dict[str, Any]] = []
+    auto_locked: list[dict[str, Any]] = []
     for unit in units:
-        entry = _public_entry(unit, texts)
-        if not entry.get("confirmed"):
-            continue
-        confirmed.append(entry)
+        entry = _public_entry(unit, texts,
+                              human_modified_ids=human_modified_ids)
+        if entry.get("confirmed"):
+            confirmed.append(entry)
+        elif is_auto_locked_entry(entry):
+            auto_locked.append(entry)
+    authorities = [*confirmed, *auto_locked]
     candidates: list[dict[str, Any]] = []
     candidate_limit = max(0, int(CANDIDATE_LIMIT if limit is None else limit))
     if include_candidates and candidate_limit:
         for candidate in _candidate_pool(state, texts, 0):
-            overlap = _confirmed_overlap(confirmed, candidate)
+            overlap = _confirmed_overlap(authorities, candidate)
             if overlap is not None:
                 continue
             candidates.append(_candidate_entry(candidate))
             if len(candidates) >= candidate_limit:
                 break
     confirmed.sort(key=lambda item: (
+        -int(item.get("occurrence_count") or 0),
+        str(item.get("source") or "").casefold(),
+        str(item.get("kind") or ""),
+        str(item.get("id") or ""),
+    ))
+    auto_locked.sort(key=lambda item: (
         -int(item.get("occurrence_count") or 0),
         str(item.get("source") or "").casefold(),
         str(item.get("kind") or ""),
@@ -893,10 +979,11 @@ def build_book_bible(state: Optional[Mapping[str, Any]], *,
         str(item.get("source") or ""),
     ))
     entries = sorted(
-        [*confirmed, *candidates],
+        [*confirmed, *auto_locked, *candidates],
         key=lambda item: (
             -int(item.get("occurrence_count") or 0),
-            0 if item.get("confirmed") else 1,
+            (0 if item.get("confirmed")
+             else 1 if is_auto_locked_entry(item) else 2),
             str(item.get("source") or "").casefold(),
             str(item.get("kind") or ""),
             str(item.get("id") or ""),
@@ -908,11 +995,13 @@ def build_book_bible(state: Optional[Mapping[str, Any]], *,
         "document_type": "book_bible",
         "entries": entries,
         "confirmed": confirmed,
+        "auto_locked": auto_locked,
         "candidates": candidates,
         "relations": relations,
         "stats": {
             "entries": len(entries),
             "confirmed": len(confirmed),
+            "auto_locked": len(auto_locked),
             "candidates": len(candidates),
             "relations": len(relations),
             "candidate_limit": candidate_limit,
@@ -1742,7 +1831,12 @@ def _markdown_entry_row(entry: Mapping[str, Any]) -> str:
     if not target:
         target = "待核实"
     kind = str(entry.get("category") or entry.get("kind") or "")
-    status = "已确认" if entry.get("confirmed") else "待确认"
+    if entry.get("confirmed"):
+        status = "已确认"
+    elif is_auto_locked_entry(entry):
+        status = "自动锁定"
+    else:
+        status = "待确认"
     note = str(entry.get("note") or "")
     if aliases:
         note = f"{note}（别名：{aliases}）" if note else f"别名：{aliases}"
@@ -1755,12 +1849,19 @@ def render_markdown(bible: Mapping[str, Any]) -> str:
     """Render a Book Bible dict as deterministic Markdown."""
     data = bible if isinstance(bible, Mapping) and "entries" in bible \
         else build_book_bible(bible if isinstance(bible, Mapping) else {})
-    confirmed = [entry for entry in data.get("entries") or []
-                 if isinstance(entry, Mapping) and entry.get("confirmed")]
-    candidates = [entry for entry in data.get("entries") or []
-                  if isinstance(entry, Mapping) and not entry.get("confirmed")]
+    rows = [entry for entry in data.get("entries") or []
+            if isinstance(entry, Mapping)]
+    confirmed = [entry for entry in rows if entry.get("confirmed")]
+    auto_locked = [entry for entry in rows
+                   if not entry.get("confirmed")
+                   and is_auto_locked_entry(entry)]
+    candidates = [entry for entry in rows
+                  if not entry.get("confirmed")
+                  and not is_auto_locked_entry(entry)]
     lines = ["# 全书设定集", ""]
-    lines.append(f"已确认 {len(confirmed)} 条；待确认候选 {len(candidates)} 条。")
+    lines.append(
+        f"已确认 {len(confirmed)} 条；自动锁定 {len(auto_locked)} 条；"
+        f"待确认候选 {len(candidates)} 条。")
     lines.append("")
     lines.append("## 已确认条目（按出现次数排序）")
     lines.append("")
@@ -1770,6 +1871,15 @@ def render_markdown(bible: Mapping[str, Any]) -> str:
         lines.extend(_markdown_entry_row(entry) for entry in confirmed)
     else:
         lines.append("（暂无已确认条目）")
+    lines.append("")
+    lines.append("## 自动锁定条目（按出现次数排序）")
+    lines.append("")
+    if auto_locked:
+        lines.append("| 名称 | 译名 | 类别 | 出现 | 状态 | 说明 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        lines.extend(_markdown_entry_row(entry) for entry in auto_locked)
+    else:
+        lines.append("（暂无自动锁定条目）")
     lines.append("")
     lines.append("## 待确认候选（按出现次数排序）")
     lines.append("")
