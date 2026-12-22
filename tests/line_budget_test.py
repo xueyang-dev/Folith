@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LINE_BUDGETS = {
     "core.py": 15_395,
     # 任务库页搬到 folith/qt/library_*.py 以后，水位跟着降到实测行数。
-    "folith/qt/views.py": 5_865,
+    "folith/qt/views.py": 5_850,
     "folith/qt/adapter.py": 1_639,
     "folith/qt/window.py": 4_756,
 }

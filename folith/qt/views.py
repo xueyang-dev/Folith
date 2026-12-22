@@ -101,13 +101,6 @@ def set_current_theme(name: str) -> None:
     style_module.set_current_theme(name)
 
 
-#: 任务表单元格对齐：文字列左对齐（与表头同一侧），计数与时间右对齐。
-#: 值保持 `AlignmentFlag`（**不要** `int(...)`）：PySide6 里 `setTextAlignment(int)`
-#: 是已弃用重载，会逐次调用打 DeprecationWarning。
-ALIGN_LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-ALIGN_RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-
-
 def _tone_color(tokens: dict, tone: str) -> str:
     key = {"ok": "success", "warn": "warning", "danger": "danger",
            "info": "accent", "brand": "brand-ink"}.get(tone, "text-secondary")
@@ -125,15 +118,6 @@ STATUS_FILTER_VALUES = {"全部": "全部", "待审校": "待审", "已审校": 
 TASK_STATUS_TONES = status_voice.TASK_STATUS_TONES
 RUNTIME_STATUS_TONES = status_voice.RUNTIME_STATUS_TONES
 status_tone_for_label = status_voice.tone_for_label
-
-
-def _status_tone(row) -> str:
-    """任务状态 -> 旧词汇色调（供状态列与芯片共用）。
-
-    运行状态**不再**在这里抢走任务语气：跑完一次翻译不等于任务做完（F4）。
-    需要五种语气时用 :func:`status_voice.voice_for_row`。
-    """
-    return status_voice.voice_for_row(row).qss_state
 
 
 def _elide(text: str, limit: int = 90) -> str:
@@ -454,6 +438,7 @@ class WorkbenchView(QWidget):
     saveDeliveryAssetRequested = Signal(str, int)      # 资产名, 版本
     showDeliveryAssetInfoRequested = Signal(str, int)  # 资产名, 版本
     refreshRequested = Signal()
+    runtimeRendered = Signal()                 # 每次 _render_runtime 发一次
     termAddRequested = Signal(str, str)     # 从选中文字加入术语库：原文, 译文
     termEditRequested = Signal(object)      # 从术语建议卡编辑这条术语
     askAgentRequested = Signal(int, str)    # 询问 Agent：段索引, 问题
@@ -4282,6 +4267,7 @@ class WorkbenchView(QWidget):
                 "completed": completed, "total": total, "unit": unit}
 
     def _render_runtime(self) -> None:
+        self.runtimeRendered.emit()
         runtime = self._last_runtime or {}
         raw_status = str(runtime.get("status") or "")
         headline = str(runtime.get("headline_status") or "")

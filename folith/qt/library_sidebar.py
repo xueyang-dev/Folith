@@ -371,7 +371,7 @@ class LibrarySidebar(QWidget):
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().changeEvent(event)
         if event.type() == QEvent.Type.StyleChange:
-            # 换一次主题会连发几个 StyleChange：合并到下一轮只重画一次。
+            # 等这一轮套样式结束再重画。
             QTimer.singleShot(0, self, self.refresh_brand)
 
     # ---- 当前位置 ----
