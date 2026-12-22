@@ -16,9 +16,10 @@ Every preview returns the same classification vocabulary:
                     intentionally ignored content;
 * ``rejected``   -- malformed/ineligible units or lines, with source location.
 
-Each list item carries a ``location`` object (``path`` + 1-based ``line`` and,
-for tabular formats, ``row``) and mirrors ``path``/``line``/``row`` at the top
-level for convenient CLI/MCP display.
+Each list item carries its source position only in the ``location`` object
+(``path`` + 1-based ``line`` and, for tabular formats, ``row``).  ``ok`` means
+the file could be parsed; ``has_issues`` is true when there are conflicts or
+rejected entries.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from xml.etree.ElementTree import TreeBuilder as _TreeBuilder
 
 from folith import models as _models
 from folith import project as _project
@@ -38,6 +40,7 @@ from folith.engine import glossary_checks as _glossary
 from folith.engine import migration_report as _migration
 
 MAX_TERMBASE_BYTES = 20 * 1024 * 1024
+MAX_STYLE_BYTES = 20 * 1024 * 1024
 ASSET_KINDS = {
     ".xlsx": "glossary", ".csv": "glossary", ".tbx": "glossary",
     ".tmx": "tm",
@@ -77,16 +80,8 @@ def _detail(kind: str, *, path: Path, line: int = 1, row: int | None = None,
         "kind": kind,
         "reason": str(reason or kind),
         "message": str(message or ""),
-        "file": loc["path"],
-        "path": loc["path"],
-        "line": loc["line"],
-        "row": loc["row"],
-        "source_line": loc["line"],
-        "source_row": loc["row"],
         "location": loc,
     }
-    if column is not None:
-        payload["column"] = int(column)
     payload.update(extra)
     return payload
 
@@ -111,7 +106,7 @@ def _base_result(path: Path, data: bytes, kind: str, fmt: str, *,
 
 def _finish(result: dict, *, added: Sequence[dict], conflicts: Sequence[dict],
             skipped: Sequence[dict], rejected: Sequence[dict],
-            warnings: Sequence[Any] = ()) -> dict:
+            warnings: Sequence[Any] = (), ok: bool = True) -> dict:
     # Preserve the stable four-bucket shape and guarantee total == sum(bins).
     total = len(added) + len(conflicts) + len(skipped) + len(rejected)
     counts = {
@@ -123,20 +118,17 @@ def _finish(result: dict, *, added: Sequence[dict], conflicts: Sequence[dict],
     }
     issues = [*conflicts, *rejected]
     result.update({
-        "ok": not rejected,
+        "ok": bool(ok),
+        "has_issues": bool(issues),
         "counts": counts,
-        "summary": dict(counts),
         "added": counts["added"],
         "conflicts": counts["conflicts"],
         "skipped": counts["skipped"],
         "rejected": counts["rejected"],
         "added_entries": list(added),
         "conflict_details": list(conflicts),
-        "conflicts_detail": list(conflicts),
         "skipped_details": list(skipped),
-        "skipped_detail": list(skipped),
         "rejected_details": list(rejected),
-        "rejected_detail": list(rejected),
         "issues": issues,
         "warnings": list(warnings),
     })
@@ -144,6 +136,11 @@ def _finish(result: dict, *, added: Sequence[dict], conflicts: Sequence[dict],
 
 
 def _read_bounded(file: Path, *, limit: int) -> bytes:
+    # Check the size before deciding to read the file into memory.
+    size = file.stat().st_size
+    if size > limit:
+        raise ValueError(
+            f"{file.name} 超过 {limit // (1024 * 1024)} MB。")
     data = file.read_bytes()
     if len(data) > limit:
         raise ValueError(
@@ -213,19 +210,41 @@ def _termbase_raw_rows(fmt: str, data: bytes) -> tuple[list[str], list[dict]]:
     return [], []
 
 
-def _xml_line_offsets(data: bytes, tag: str) -> list[int]:
-    """Line numbers of each start tag whose local name is *tag*."""
-    text = data.decode("utf-8", errors="replace")
-    pattern = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?" + re.escape(tag) + r"\b")
-    return [text.count("\n", 0, match.start()) + 1
-            for match in pattern.finditer(text)]
+class _LineTrackingTreeBuilder(_TreeBuilder):
+    """Build the tree through defusedxml while recording start-tag lines."""
+
+    def __init__(self, local_name: str) -> None:
+        super().__init__()
+        self._wanted = str(local_name)
+        self._parser = None
+        self.lines: list[int] = []
+
+    def start(self, tag: str, attrs: Mapping[str, str]):
+        local = str(tag).rsplit("}", 1)[-1].rsplit(":", 1)[-1]
+        if local == self._wanted and self._parser is not None:
+            parser = getattr(self._parser, "parser", None) \
+                or getattr(self._parser, "_parser", None)
+            line = int(getattr(parser, "CurrentLineNumber", 0) or 0)
+            self.lines.append(max(1, line))
+        return super().start(tag, attrs)
+
+
+def _parse_xml_with_lines(data: bytes, local_name: str):
+    """Parse XML with defusedxml and return (root, matching start-tag lines)."""
+    from defusedxml.ElementTree import DefusedXMLParser  # noqa: PLC0415
+
+    builder = _LineTrackingTreeBuilder(local_name)
+    parser = DefusedXMLParser(
+        target=builder, forbid_dtd=False,
+        forbid_entities=True, forbid_external=True)
+    builder._parser = parser
+    parser.feed(data)
+    root = parser.close()
+    return root, list(builder.lines)
 
 
 def _tbx_entries_with_locations(data: bytes, expected: str) -> dict:
-    from defusedxml import ElementTree as ET  # noqa: PLC0415
-
-    root = ET.fromstring(data)
-    lines = _xml_line_offsets(data, "termEntry")
+    root, lines = _parse_xml_with_lines(data, "termEntry")
     accepted: list[int] = []
     rejected: list[dict] = []
     ordinal = 0
@@ -287,7 +306,7 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
             message=f"{file.name} 是空文件。")]
         result["error"] = rejected[0]["message"]
         return _finish(result, added=[], conflicts=[], skipped=[],
-                       rejected=rejected)
+                       rejected=rejected, ok=False)
     if project_id:
         project = _core().load_project(project_id)
         if project is None:
@@ -303,6 +322,8 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
     entries: list[dict] = []
     report: dict = {}
     parse_error = ""
+    parse_ok = True
+    tbx_structure_ok = False
     try:
         with tempfile.TemporaryDirectory(prefix="folith-asset-preview-") as scratch:
             stream = io.BytesIO(data)
@@ -313,6 +334,7 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
             report = dict(getattr(parsed, "report", None) or {})
     except Exception as exc:  # noqa: BLE001 - malformed input is a preview result
         parse_error = str(exc)
+        parse_ok = False
         attached = getattr(exc, "report", None)
         report = dict(attached) if isinstance(attached, Mapping) else {}
         entries = []
@@ -361,8 +383,13 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
     elif fmt == "tbx":
         try:
             scanned = _tbx_entries_with_locations(data, expected)
+            tbx_structure_ok = True
         except Exception:  # noqa: BLE001 - XML parse error handled below
             scanned = {"accepted": [], "rejected": []}
+        if tbx_structure_ok:
+            # A valid TBX document with zero importable entries is a parsed
+            # file with rejected entries, not a syntax failure.
+            parse_ok = True
         accepted_lines = scanned.get("accepted") or []
         for index, entry in enumerate(entries):
             line = accepted_lines[index] if index < len(accepted_lines) else 1
@@ -374,8 +401,9 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
                 message=_reason_message(row.get("reason", "")),
                 source=row.get("source", ""), target=row.get("target", ""),
                 declared_target=row.get("declared_target", "")))
-    if parse_error:
+    if parse_error and not (fmt == "tbx" and tbx_structure_ok):
         reason = "parse_error"
+        parse_ok = False
         result["error"] = parse_error
         if not rejected:
             rejected.append(_detail(
@@ -414,16 +442,31 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
     added: list[dict] = []
     conflicts: list[dict] = []
     skipped: list[dict] = []
-    seen_sources: set[str] = set()
+    seen_sources: dict[str, tuple[str, dict]] = {}
     for entry, loc in normalized_records:
         key = entry["source"].casefold()
-        if key in seen_sources:
-            skipped.append(_detail(
-                "skipped", path=file, line=loc["line"], row=loc["row"],
-                reason="duplicate_source", message="文件内重复的 Source",
-                source=entry["source"], target=entry["target"], entry=entry))
+        prior = seen_sources.get(key)
+        if prior is not None:
+            prior_target, prior_loc = prior
+            if entry["target"] == prior_target:
+                skipped.append(_detail(
+                    "skipped", path=file, line=loc["line"], row=loc["row"],
+                    reason="duplicate_source",
+                    message="文件内重复的 Source（译名相同）",
+                    source=entry["source"], target=entry["target"],
+                    entry=entry))
+            else:
+                conflicts.append(_detail(
+                    "conflict", path=file, line=loc["line"], row=loc["row"],
+                    reason="conflict",
+                    message="文件内同一原文出现了不同译名",
+                    source=entry["source"], incoming=entry["target"],
+                    local=prior_target, entry=entry,
+                    first_location=_location(
+                        file, prior_loc.get("line", 1),
+                        row=prior_loc.get("row"))))
             continue
-        seen_sources.add(key)
+        seen_sources[key] = (entry["target"], loc)
         if key in conflict_map:
             item = conflict_map[key]
             conflicts.append(_detail(
@@ -448,7 +491,7 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
                 source=entry["source"], target=entry["target"], entry=entry))
     return _finish(result, added=added, conflicts=conflicts,
                    skipped=skipped, rejected=rejected,
-                   warnings=result.get("warnings") or [])
+                   warnings=result.get("warnings") or [], ok=parse_ok)
 
 
 def _termbase_column(header: Sequence[str], canonical: str) -> str:
@@ -479,8 +522,6 @@ def _reason_message(reason: str) -> str:
 def preview_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
                target_lang: str = "") -> dict:
     """Preview TMX import (including conflicts) without writing memory/report."""
-    from defusedxml import ElementTree as ET  # noqa: PLC0415
-
     file = Path(path)
     expected = str(target_lang or "").strip()
     data = _read_bounded(file, limit=MAX_TERMBASE_BYTES)
@@ -492,9 +533,9 @@ def preview_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
             message=f"{file.name} 是空文件。")]
         result["error"] = rejected[0]["message"]
         return _finish(result, added=[], conflicts=[], skipped=[],
-                       rejected=rejected)
+                       rejected=rejected, ok=False)
     try:
-        root = ET.fromstring(data)
+        root, lines = _parse_xml_with_lines(data, "tu")
     except Exception as exc:  # noqa: BLE001 - preview reports malformed XML
         line = _parse_error_line(exc)
         message = f"无法解析 TMX 文件：{exc}"
@@ -503,7 +544,7 @@ def preview_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
             "rejected", path=file, line=line, reason="parse_error",
             message=message)]
         return _finish(result, added=[], conflicts=[], skipped=[],
-                       rejected=rejected)
+                       rejected=rejected, ok=False)
 
     header = next((node for node in root
                    if _glossary._local_name(node.tag) == "header"), None)
@@ -512,7 +553,6 @@ def preview_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
         or _glossary._xml_lang(header) or "")
     existing = dict(_core().load_tm(project_id or None) or {})
     seen_keys = dict(existing)
-    lines = _xml_line_offsets(data, "tu")
     counts = _migration.empty_counts()
     declared_targets: list[str] = []
     same_units = mismatch_units = unverified_units = undeclared_units = 0
@@ -547,12 +587,20 @@ def preview_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
             current = seen_keys.get(decision["key"])
             local_target = (current.get("target") if isinstance(current, Mapping)
                             else current)
-            conflicts.append(_detail(
-                "conflict", path=file, line=line, reason="conflict",
-                message="键已存在，不覆盖已有记忆",
-                source=decision["source"], incoming=decision["target"],
-                local=str(local_target or ""), language=decision["language"],
-                key=decision["key"]))
+            if _text(local_target) == _text(decision["target"]):
+                skipped.append(_detail(
+                    "skipped", path=file, line=line,
+                    reason="already_exists",
+                    message="记忆里已有相同译文",
+                    source=decision["source"], target=decision["target"],
+                    key=decision["key"]))
+            else:
+                conflicts.append(_detail(
+                    "conflict", path=file, line=line, reason="conflict",
+                    message="键已存在，不覆盖已有记忆",
+                    source=decision["source"], incoming=decision["target"],
+                    local=str(local_target or ""),
+                    language=decision["language"], key=decision["key"]))
         elif outcome == "skipped":
             skipped.append(_detail(
                 "skipped", path=file, line=line,
@@ -622,7 +670,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
     """Preview Markdown/DOCX style-guide import without modifying the project."""
     file = Path(path)
     fmt = file.suffix.lower().lstrip(".") or "markdown"
-    data = file.read_bytes()
+    data = _read_bounded(file, limit=MAX_STYLE_BYTES)
     result = _base_result(file, data, "style", fmt,
                           project_id=project_id, target_lang=target_lang)
     if project_id:
@@ -637,7 +685,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
                             reason="empty_document",
                             message="空文件，没有可导入的风格内容")]
         return _finish(result, added=[], conflicts=[], skipped=[],
-                       rejected=rejected)
+                       rejected=rejected, ok=False)
     try:
         parsed = _style.import_file(str(file))
     except Exception as exc:  # noqa: BLE001 - malformed style import is a preview result
@@ -647,7 +695,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
             "rejected", path=file, line=_parse_error_line(exc),
             reason="parse_error", message=message)]
         return _finish(result, added=[], conflicts=[], skipped=[],
-                       rejected=rejected)
+                       rejected=rejected, ok=False)
 
     raw = data.decode("utf-8-sig", errors="replace") if fmt in {
         "md", "markdown", "txt"} else ""
@@ -664,7 +712,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
             title = warning.split(":", 1)[1]
             line = title_lines.get(title.casefold(), 1)
             warning_details.append({
-                "code": warning, "line": line,
+                "code": warning,
                 "location": _location(file, line),
             })
             rejected.append(_detail(
@@ -674,7 +722,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
         elif warning == "empty_document":
             line = 1
             warning_details.append({
-                "code": warning, "line": line,
+                "code": warning,
                 "location": _location(file, line)})
             rejected.append(_detail(
                 "rejected", path=file, line=line,
@@ -682,7 +730,7 @@ def preview_style(path: str | os.PathLike[str], *, project_id: str | None = None
         else:
             line = 1
             warning_details.append({
-                "code": warning, "line": line,
+                "code": warning,
                 "location": _location(file, line)})
     added: list[dict] = []
     conflicts: list[dict] = []
@@ -778,18 +826,10 @@ def preview_import(path: str | os.PathLike[str], *,
     return preview_style(file, project_id=project_id, target_lang=target_lang)
 
 
-# Compatibility aliases: callers may use either naming convention.
-preview_asset_import = preview_import
-asset_import_preview = preview_import
-preview_asset = preview_import
-preview = preview_import
-
 __all__ = [
     "ASSET_KINDS",
-    "asset_import_preview",
-    "preview",
-    "preview_asset",
-    "preview_asset_import",
+    "MAX_STYLE_BYTES",
+    "MAX_TERMBASE_BYTES",
     "preview_glossary",
     "preview_import",
     "preview_style",

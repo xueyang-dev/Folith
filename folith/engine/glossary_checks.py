@@ -693,10 +693,6 @@ def classify_tmx_unit(tu, *, existing_keys=(), expected_target=""):
     return decision
 
 
-#: Descriptive alias for callers that name the decision rather than the unit.
-plan_tmx_unit = classify_tmx_unit
-
-
 def import_tmx(file_stream, project_id=None, target_lang=None, *,
                report=False, report_dir=None):
     """导入 TMX 翻译记忆（Trados / memoQ 等导出的标准格式）。
