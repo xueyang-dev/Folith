@@ -13932,15 +13932,15 @@
       {
         "arguments": [
           {
-            "description": "可选动作：list（默认）",
+            "description": "可选动作：list（默认）或 import（默认预览，--apply 写入）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -13968,6 +13968,24 @@
             "type": "integer"
           },
           {
+            "description": "import：要导入的文件路径（也可用 --file）",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -13990,15 +14008,59 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "list",
               "type": "string"
+            },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
+              "type": "boolean"
             },
             "command": {
               "const": "glossary",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14021,6 +14083,9 @@
                 "inferred"
               ],
               "type": "object"
+            },
+            "dry_run": {
+              "type": "boolean"
             },
             "entries": {
               "items": {
@@ -14147,11 +14212,47 @@
               },
               "type": "array"
             },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
             },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
             },
             "project_id": {
               "type": "string"
@@ -14162,12 +14263,48 @@
             "query": {
               "type": "string"
             },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
+            },
             "schema_version": {
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "source_lang": {
               "type": "string"
+            },
+            "store": {
+              "type": "object"
             },
             "target_lang": {
               "type": "string"
@@ -14302,6 +14439,18 @@
             },
             "truncated": {
               "type": "boolean"
+            },
+            "warnings": {
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14309,19 +14458,7 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "query",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "entries",
-            "terms"
+            "project_id"
           ],
           "type": "object"
         },
@@ -14330,15 +14467,15 @@
       {
         "arguments": [
           {
-            "description": "可选动作：search（默认）",
+            "description": "可选动作：search（默认）或 import（默认预览，--apply 写入）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -14378,6 +14515,24 @@
             "type": "string"
           },
           {
+            "description": "import：要导入的文件路径（也可用 --file）",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -14400,15 +14555,59 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "search",
               "type": "string"
+            },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
+              "type": "boolean"
             },
             "command": {
               "const": "tm",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14421,8 +14620,29 @@
               ],
               "type": "string"
             },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
+            },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "items": {
               "items": {
@@ -14496,8 +14716,26 @@
               },
               "type": "array"
             },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
             },
             "project_direction": {
               "properties": {
@@ -14526,6 +14764,27 @@
             },
             "query": {
               "type": "string"
+            },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
             },
             "results": {
               "items": {
@@ -14603,6 +14862,18 @@
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "sort": {
               "enum": [
                 "relevance",
@@ -14612,6 +14883,9 @@
             },
             "source_lang": {
               "type": "string"
+            },
+            "store": {
+              "type": "object"
             },
             "target_lang": {
               "type": "string"
@@ -14624,9 +14898,15 @@
             },
             "warnings": {
               "items": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "object"
+                ]
               },
               "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14634,22 +14914,7 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "query",
-            "sort",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "results",
-            "items",
-            "warnings",
-            "project_direction"
+            "project_id"
           ],
           "type": "object"
         },
@@ -14658,15 +14923,15 @@
       {
         "arguments": [
           {
-            "description": "可选动作：show（默认）",
+            "description": "可选动作：show（默认）或 import（默认预览，--apply 写入）",
             "name": "ACTION",
             "required": false,
             "type": "string"
           },
           {
-            "description": "项目 ID（也接受项目名称）；缺失或不存在时返回稳定错误",
+            "description": "项目 ID（也接受项目名称）；glossary/style import 必填，tm import 省略表示全局记忆",
             "name": "--project",
-            "required": true,
+            "required": false,
             "type": "string"
           },
           {
@@ -14694,6 +14959,30 @@
             "type": "integer"
           },
           {
+            "description": "import：要导入的文件路径（也可用 --file）",
+            "name": "FILE",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：要导入的文件路径（位置参数 FILE 的别名）",
+            "name": "--file",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "import：真正写入；省略时只预览，不修改任何文件",
+            "name": "--apply",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "style import：项目已有内容时明确选择整份替换（先备份旧内容）",
+            "name": "--replace",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
             "name": "--json",
             "required": false,
@@ -14716,18 +15005,62 @@
         "result_schema": {
           "properties": {
             "action": {
-              "const": "show",
               "type": "string"
             },
+            "added": {
+              "type": "integer"
+            },
+            "added_entries": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "applicable": {
+              "type": "boolean"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "backup": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "backup_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "changed": {
               "type": "boolean"
             },
             "command": {
               "const": "style",
               "type": "string"
             },
+            "conflict_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "conflicts": {
+              "type": "integer"
+            },
             "count": {
               "type": "integer"
+            },
+            "counts": {
+              "type": "object"
             },
             "data_dir": {
               "type": "string"
@@ -14751,7 +15084,19 @@
               ],
               "type": "object"
             },
+            "dry_run": {
+              "type": "boolean"
+            },
             "effective_rules": {
+              "type": "string"
+            },
+            "equivalent_import": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "format": {
               "type": "string"
             },
             "guide": {
@@ -14796,11 +15141,38 @@
               ],
               "type": "object"
             },
+            "has_issues": {
+              "type": "boolean"
+            },
             "is_system": {
               "type": "boolean"
             },
+            "issues": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "language_pair": {
+              "type": "object"
+            },
+            "legacy_skipped": {
+              "type": "integer"
+            },
             "limit": {
               "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
             },
             "project_id": {
               "type": "string"
@@ -14810,6 +15182,27 @@
             },
             "query": {
               "type": "string"
+            },
+            "recorded_conflicts": {
+              "type": "integer"
+            },
+            "rejected": {
+              "type": "integer"
+            },
+            "rejected_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "replace_requested": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "type": "boolean"
+            },
+            "report_counts": {
+              "type": "object"
             },
             "rules": {
               "items": {
@@ -14821,8 +15214,23 @@
               "const": 1,
               "type": "integer"
             },
+            "sha256": {
+              "type": "string"
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_details": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "source_lang": {
               "type": "string"
+            },
+            "store": {
+              "type": "object"
             },
             "style_guide": {
               "properties": {
@@ -14883,6 +15291,18 @@
             },
             "truncated": {
               "type": "boolean"
+            },
+            "warnings": {
+              "items": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "type": "array"
+            },
+            "written": {
+              "type": "integer"
             }
           },
           "required": [
@@ -14890,24 +15310,7 @@
             "command",
             "data_dir",
             "action",
-            "project_id",
-            "project_name",
-            "is_system",
-            "direction",
-            "applicable",
-            "query",
-            "source_lang",
-            "target_lang",
-            "limit",
-            "total",
-            "count",
-            "truncated",
-            "style_guide",
-            "guide",
-            "style_rules",
-            "rules",
-            "style_rule_count",
-            "effective_rules"
+            "project_id"
           ],
           "type": "object"
         },

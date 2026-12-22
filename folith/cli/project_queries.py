@@ -11,10 +11,11 @@ _ACTIONS = {"glossary": "list", "tm": "search", "style": "show"}
 def add_arguments(command: str, child: Any) -> None:
     action = _ACTIONS.get(command, "")
     child.add_argument(
-        "action", metavar="ACTION", nargs="?", choices=(action,),
-        default=action, help=f"可选动作：{action}（默认）")
-    child.add_argument("--project", required=True,
-                       help="项目 ID（也接受项目名称）")
+        "action", metavar="ACTION", nargs="?", choices=(action, "import"),
+        default=action, help=f"可选动作：{action}（默认）或 import")
+    child.add_argument("--project", required=False,
+                       help="项目 ID（也接受项目名称；glossary/style import 必填，"
+                            "tm import 可省略表示全局记忆）")
     child.add_argument("--query", "--keyword", "-q", dest="query", default=None,
                        help="关键词过滤")
     child.add_argument("--source-lang", "--source", dest="source_lang",
@@ -30,6 +31,8 @@ def add_arguments(command: str, child: Any) -> None:
         child.add_argument("--sort", "--sort-by", dest="sort",
                            choices=("relevance", "time"), default="relevance",
                            help="排序方式：relevance / time（默认 relevance）")
+    from folith.cli import asset_commands  # noqa: PLC0415
+    asset_commands.add_import_arguments(command, child)
 
 
 def _render_glossary(result: Dict[str, Any]) -> str:

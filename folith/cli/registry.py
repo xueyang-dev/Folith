@@ -14,6 +14,9 @@ from typing import Any, Dict
 #: One line per command: subcommand name -> import path (or module object).
 COMMAND_MODULES: Dict[str, Any] = {
     "init": "folith.cli.init_command",
+    "glossary": "folith.cli.asset_commands",
+    "tm": "folith.cli.asset_commands",
+    "style": "folith.cli.asset_commands",
 }
 
 
@@ -28,7 +31,11 @@ REGISTERED_COMMANDS: Dict[str, Any] = _load_commands()
 
 
 def command_schemas() -> Dict[str, Dict[str, Any]]:
-    return {name: module.COMMAND for name, module in REGISTERED_COMMANDS.items()}
+    return {
+        name: module.COMMAND
+        for name, module in REGISTERED_COMMANDS.items()
+        if isinstance(getattr(module, "COMMAND", None), dict)
+    }
 
 
 def add_arguments(name: str, child: Any) -> None:

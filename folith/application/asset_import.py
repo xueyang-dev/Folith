@@ -1,11 +1,19 @@
-"""Read-only previews for glossary, translation-memory and style imports (#1062).
+"""Asset import previews and atomic apply for glossary, TM and style (#1062).
 
 Previewing must not write a single byte: no project record, TM file, import
-report, backup or temporary file inside the data directory.  The functions
-here reuse the existing parsers/decisions (``parse_termbase*``, the extracted
-``classify_tmx_unit``, ``plan_term_merge``, ``language_compatibility`` and
-``project_style.import_file``) so the preview and a later real import cannot
-drift into two rule sets.
+report, backup or temporary file inside the data directory.  The preview and
+apply functions reuse the same parsers/decisions (``parse_termbase*``, the
+extracted ``classify_tmx_unit``, ``plan_term_merge``,
+``language_compatibility`` and ``project_style.import_file``) so the preview
+and the real import cannot drift into two rule sets.
+
+Applying is transactional: glossary entries are classified and saved once
+inside the project mutation lock (all-or-nothing, preserving forbidden/alias
+fields and never auto-locking missing statuses); TMX entries are re-compared
+and appended inside a project transaction lock with duplicate re-imports
+succeeding as ``added 0``; style imports keep existing content unless the
+caller explicitly asks to replace it, in which case the old guide is backed up
+before the atomic save.
 
 Every preview returns the same classification vocabulary:
 
@@ -26,9 +34,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import os
 import re
 import tempfile
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from xml.etree.ElementTree import TreeBuilder as _TreeBuilder
@@ -133,6 +144,54 @@ def _finish(result: dict, *, added: Sequence[dict], conflicts: Sequence[dict],
         "warnings": list(warnings),
     })
     return result
+
+
+_ALIAS_HEADERS = {
+    "sourcealiases", "sourcealias", "alias", "aliases", "别名", "同义词", "同义名",
+}
+_DOMAIN_HEADERS = {"domain", "领域", "专业领域", "术语领域"}
+_FORBIDDEN_HEADERS = {"forbidden", "禁用译名", "禁用词", "禁止译名", "禁用"}
+
+
+def _norm_header_key(value: Any) -> str:
+    return re.sub(r"[\s_\-]+", "", str(value or "").strip().casefold())
+
+
+def _split_text_values(value: Any) -> list[str]:
+    return [part.strip() for part in re.split(r"[;；,，|/]", str(value or ""))
+            if part.strip()]
+
+
+def _enrich_glossary_entry(entry: dict, values: Mapping[str, Any] | None, *,
+                           aliases: Sequence[Any] = ()) -> dict:
+    """Preserve aliases/domain/extra forbidden columns the parser drops."""
+    raw_values = {_norm_header_key(key): value
+                  for key, value in (values or {}).items()
+                  if str(key or "").strip()}
+    aliases_found: list[str] = [
+        alias for alias in (str(item or "").strip() for item in aliases)
+        if alias
+    ]
+    for column, value in raw_values.items():
+        if column in _ALIAS_HEADERS:
+            aliases_found.extend(_split_text_values(value))
+    source = str(entry.get("source") or "").strip()
+    aliases_clean = [item for item in dict.fromkeys(aliases_found)
+                     if item != source]
+    if aliases_clean:
+        entry["source_aliases"] = aliases_clean
+    for column, value in raw_values.items():
+        if column in _DOMAIN_HEADERS and str(value or "").strip():
+            entry["domain"] = str(value).strip()
+            break
+    extra_forbidden: list[str] = []
+    for column, value in raw_values.items():
+        if column in _FORBIDDEN_HEADERS:
+            extra_forbidden.extend(_split_text_values(value))
+    if extra_forbidden:
+        existing = [str(item) for item in entry.get("forbidden") or []]
+        entry["forbidden"] = list(dict.fromkeys([*existing, *extra_forbidden]))
+    return entry
 
 
 def _read_bounded(file: Path, *, limit: int) -> bytes:
@@ -243,9 +302,29 @@ def _parse_xml_with_lines(data: bytes, local_name: str):
     return root, list(builder.lines)
 
 
+def _tbx_source_aliases(term_entry: Any, source_lang: str,
+                        source: str) -> list[str]:
+    terms: list[str] = []
+    for node in term_entry.iter():
+        if _glossary._local_name(node.tag) != "langSet":
+            continue
+        declared = str(_glossary._xml_lang(node) or "").strip()
+        if declared and declared != str(source_lang or "").strip():
+            continue
+        for child in node.iter():
+            if _glossary._local_name(child.tag) == "term":
+                text = "".join(child.itertext()).strip()
+                if text:
+                    terms.append(text)
+        if terms:
+            break
+    return [text for text in dict.fromkeys(terms) if text != source]
+
+
 def _tbx_entries_with_locations(data: bytes, expected: str) -> dict:
     root, lines = _parse_xml_with_lines(data, "termEntry")
     accepted: list[int] = []
+    aliases: list[list[str]] = []
     rejected: list[dict] = []
     ordinal = 0
     for term_entry in root.iter():
@@ -274,7 +353,8 @@ def _tbx_entries_with_locations(data: bytes, expected: str) -> dict:
                 })
                 continue
         accepted.append(line)
-    return {"accepted": accepted, "rejected": rejected}
+        aliases.append(_tbx_source_aliases(term_entry, pairs[0][0], source))
+    return {"accepted": accepted, "aliases": aliases, "rejected": rejected}
 
 
 def _parse_error_line(exc: Exception) -> int:
@@ -391,9 +471,13 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
             # file with rejected entries, not a syntax failure.
             parse_ok = True
         accepted_lines = scanned.get("accepted") or []
+        accepted_aliases = scanned.get("aliases") or []
         for index, entry in enumerate(entries):
             line = accepted_lines[index] if index < len(accepted_lines) else 1
-            entry_locations.append(({"line": line, "row": line}, index))
+            loc = {"line": line, "row": line}
+            if index < len(accepted_aliases):
+                loc["aliases"] = accepted_aliases[index]
+            entry_locations.append((loc, index))
         for row in scanned.get("rejected") or []:
             rejected.append(_detail(
                 "rejected", path=file, line=row.get("line", 1),
@@ -414,10 +498,14 @@ def preview_glossary(path: str | os.PathLike[str], *, project_id: str | None = N
     # Normalize entries, separating empty pairs; keep original location order.
     normalized_records: list[tuple[dict, dict]] = []
     for loc, index in entry_locations:
-        entry = entries[index]
-        normalized = _models.normalize_glossary_entry(dict(entry))
-        source = _text(entry.get("source"))
-        target = _text(entry.get("target"))
+        raw_entry = dict(entries[index])
+        _enrich_glossary_entry(
+            raw_entry,
+            loc.get("values") if isinstance(loc, Mapping) else None,
+            aliases=loc.get("aliases") or ())
+        normalized = _models.normalize_glossary_entry(raw_entry)
+        source = _text(raw_entry.get("source"))
+        target = _text(raw_entry.get("target"))
         if normalized is None or not source or not target:
             rejected.append(_detail(
                 "rejected", path=file, line=loc["line"], row=loc["row"],
@@ -826,10 +914,338 @@ def preview_import(path: str | os.PathLike[str], *,
     return preview_style(file, project_id=project_id, target_lang=target_lang)
 
 
+# --------------------------------------------------------------- apply (C3)
+
+def _pin_data_dir(data_dir: Any) -> Path:
+    if data_dir is not None:
+        from folith.application.inspection import pin_data_dir  # noqa: PLC0415
+
+        return pin_data_dir(Path(data_dir))
+    return Path(_core().OUTPUT_DIR)
+
+
+def _decorate(result: Mapping[str, Any], *, dry_run: bool, applied: bool,
+              changed: bool, written: int = 0, **extra: Any) -> dict:
+    payload = dict(result)
+    payload.update({
+        "dry_run": bool(dry_run),
+        "applied": bool(applied),
+        "changed": bool(changed),
+        "written": int(written),
+    })
+    payload.update(extra)
+    return payload
+
+
+def _project_or_error(project_id: Any, *, for_terms: bool = False) -> dict:
+    raw = str(project_id or "").strip()
+    if not raw:
+        raise ValueError("必须指定项目 ID")
+    core = _core()
+    project = core.load_project(raw)
+    if project is None:
+        raise ValueError(f"项目不存在：{raw}")
+    if for_terms and project.get("is_system"):
+        raise ValueError(f"「{project.get('name') or '未分类'}」不保存术语；请先把任务移入一个项目")
+    return project
+
+
+def _write_style_backup(project_id: str, guide: Mapping[str, Any]) -> Path:
+    core = _core()
+    directory = _project.project_dir(core.OUTPUT_DIR, project_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    name = f"style_guide.backup.{stamp}.{uuid.uuid4().hex[:8]}.json"
+    path = directory / name
+    tmp = directory / f".{name}.tmp"
+    try:
+        tmp.write_text(json.dumps(dict(guide), ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
+def apply_glossary(path: str | os.PathLike[str], *, project_id: str | None = None,
+                   target_lang: str = "", apply: bool = False,
+                   data_dir: Any = None) -> dict:
+    """Preview (default) or atomically import a glossary into one project."""
+    _pin_data_dir(data_dir)
+    file = Path(path)
+    if not apply:
+        result = preview_glossary(file, project_id=project_id,
+                                  target_lang=target_lang)
+        return _decorate(result, dry_run=True, applied=False, changed=False)
+    if not str(project_id or "").strip():
+        raise ValueError("术语库需要导入到具体项目：请用 --project 指定项目")
+    core = _core()
+    pid = str(project_id)
+    project = _project_or_error(pid, for_terms=True)
+    # Validate existence before taking the lock (still re-read inside the lock).
+    del project
+    with core.project_mutation_lock(pid):
+        current_project = _project_or_error(pid, for_terms=True)
+        result = preview_glossary(file, project_id=pid,
+                                  target_lang=target_lang)
+        if not result.get("ok", True):
+            return _decorate(result, dry_run=False, applied=False,
+                             changed=False, written=0)
+        added_details = [item for item in (result.get("added_entries") or [])
+                         if isinstance(item, Mapping)]
+        existing = list(current_project.get("glossary") or [])
+        used = {str(entry.get("source") or "").strip().casefold()
+                for entry in existing if isinstance(entry, Mapping)}
+        new_entries: list[dict] = []
+        for detail in added_details:
+            raw = detail.get("entry")
+            if not isinstance(raw, Mapping):
+                continue
+            normalized = _models.normalize_glossary_entry(dict(raw))
+            if normalized is None:
+                continue
+            key = str(normalized.get("source") or "").strip().casefold()
+            if not key or key in used:
+                continue
+            used.add(key)
+            new_entries.append(normalized)
+        updated = dict(current_project)
+        stamp = {"how": _project.ORIGIN_IMPORT, "job_id": "",
+                 "job_name": file.name, "at": _project._now_iso()}
+        if new_entries:
+            updated["glossary"] = _models.normalize_glossary(
+                [*existing, *new_entries])
+            origins = dict(updated.get("term_origins") or {})
+            for entry in new_entries:
+                origins[str(entry["source"]).casefold()] = dict(stamp)
+            updated["term_origins"] = origins
+            _project._append_glossary_version(updated, actor="import",
+                                              source_job_id="")
+        recorded_conflicts = 0
+        for detail in result.get("conflict_details") or []:
+            if not isinstance(detail, Mapping):
+                continue
+            source = str(detail.get("source") or "").strip()
+            local = str(detail.get("local") or "").strip()
+            incoming = str(detail.get("incoming") or "").strip()
+            if not source or not local or not incoming:
+                continue
+            if _project.record_conflict(
+                    updated, kind="glossary", source=source, local=local,
+                    incoming=incoming, imported_from=file.name):
+                recorded_conflicts += 1
+        changed = bool(new_entries) or recorded_conflicts > 0
+        if changed:
+            core.save_project(updated)
+        return _decorate(
+            result, dry_run=False, applied=True, changed=changed,
+            written=len(new_entries), recorded_conflicts=recorded_conflicts,
+            store={"kind": "glossary", "written": len(new_entries),
+                   "skipped": int(result.get("skipped") or 0),
+                   "target": f"project:{pid}"})
+
+
+def apply_tm(path: str | os.PathLike[str], *, project_id: str | None = None,
+             target_lang: str = "", apply: bool = False,
+             data_dir: Any = None) -> dict:
+    """Preview (default) or append-only import of a TMX translation memory."""
+    _pin_data_dir(data_dir)
+    file = Path(path)
+    if not apply:
+        result = preview_tm(file, project_id=project_id, target_lang=target_lang)
+        return _decorate(result, dry_run=True, applied=False, changed=False)
+    core = _core()
+    lock_project = str(project_id or "").strip() or core.SYSTEM_PROJECT_ID
+    with core.project_mutation_lock(lock_project):
+        result = preview_tm(file, project_id=project_id,
+                            target_lang=target_lang)
+        if not result.get("ok", True):
+            return _decorate(result, dry_run=False, applied=False,
+                             changed=False, written=0)
+        added_details = [item for item in (result.get("added_entries") or [])
+                         if isinstance(item, Mapping)]
+        if not added_details:
+            return _decorate(
+                result, dry_run=False, applied=True, changed=False, written=0,
+                store={"kind": "tm", "written": 0,
+                       "skipped": int(result.get("skipped") or 0),
+                       "target": (f"project:{project_id}" if project_id
+                                  else "project:system")})
+        current = core.load_tm(project_id)
+        written = 0
+        for detail in added_details:
+            key = str(detail.get("key") or "")
+            source = detail.get("source")
+            target = detail.get("target")
+            language = detail.get("language")
+            if not key or not source or not target or not language:
+                continue
+            # Re-check under the serialized import lock before writing.
+            if key in current:
+                continue
+            record = core.tm_record(str(target), str(language))
+            record["source"] = "tmx_import"
+            current[key] = record
+            written += 1
+        if written:
+            core.save_tm(current, project_id)
+        return _decorate(
+            result, dry_run=False, applied=True, changed=written > 0,
+            written=written,
+            store={"kind": "tm", "written": written,
+                   "skipped": int(result.get("skipped") or 0),
+                   "target": (f"project:{project_id}" if project_id
+                              else "project:system")})
+
+
+def _style_additive_merge(current: Mapping[str, Any],
+                          added_details: Sequence[Mapping[str, Any]],
+                          incoming: Mapping[str, Any]) -> tuple[dict, int]:
+    merged = _style.normalize_style_guide(dict(current))
+    words = list(merged.get("banned_words") or [])
+    known_words = {str(word).casefold() for word in words}
+    written = 0
+    for detail in added_details:
+        field = str(detail.get("field") or "")
+        if field == "banned_words":
+            word = str(detail.get("word") or detail.get("value") or "").strip()
+            if word and word.casefold() not in known_words:
+                words.append(word)
+                known_words.add(word.casefold())
+                written += 1
+            continue
+        if field not in (*_style.STYLE_GUIDE_FIELDS, "free_notes"):
+            continue
+        value = str(detail.get("value")
+                    if detail.get("value") is not None
+                    else incoming.get(field) or "").strip()
+        if value and not str(merged.get(field) or "").strip():
+            merged[field] = value
+            written += 1
+    merged["banned_words"] = words
+    return merged, written
+
+
+def apply_style(path: str | os.PathLike[str], *, project_id: str | None = None,
+                target_lang: str = "", apply: bool = False,
+                replace: bool = False, data_dir: Any = None) -> dict:
+    """Preview (default) or merge/replace a project style guide."""
+    _pin_data_dir(data_dir)
+    file = Path(path)
+    if not apply:
+        result = preview_style(file, project_id=project_id,
+                               target_lang=target_lang)
+        return _decorate(result, dry_run=True, applied=False, changed=False,
+                         replace_requested=bool(replace),
+                         backup_path=None, replaced=False)
+    if not str(project_id or "").strip():
+        raise ValueError("风格指南需要导入到具体项目：请用 --project 指定项目")
+    core = _core()
+    pid = str(project_id)
+    _project_or_error(pid)
+    with core.project_mutation_lock(pid):
+        current_project = _project_or_error(pid)
+        result = preview_style(file, project_id=pid, target_lang=target_lang)
+        if not result.get("ok", True):
+            return _decorate(
+                result, dry_run=False, applied=False, changed=False, written=0,
+                replaced=False, replace_requested=bool(replace),
+                backup_path=None,
+                store={"kind": "style", "written": 0,
+                       "skipped": int(result.get("skipped") or 0),
+                       "target": f"project:{pid}"})
+        current_guide = _style.normalize_style_guide(
+            current_project.get("style_guide") or {})
+        incoming_guide = _style.normalize_style_guide(
+            result.get("guide") or {})
+        updated = dict(current_project)
+        backup_path = None
+        if replace:
+            new_guide = incoming_guide
+            written = sum(
+                1 for key in (*_style.STYLE_GUIDE_FIELDS, "free_notes")
+                if str(new_guide.get(key) or "").strip())
+            written += len(new_guide.get("banned_words") or [])
+            changed = new_guide != current_guide
+            if changed:
+                backup_path = _write_style_backup(pid, current_guide)
+                updated["style_guide"] = new_guide
+                try:
+                    core.save_project(updated)
+                except Exception:
+                    if backup_path is not None:
+                        try:
+                            backup_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    raise
+        else:
+            new_guide, written = _style_additive_merge(
+                current_guide, result.get("added_entries") or [],
+                incoming_guide)
+            changed = new_guide != current_guide
+            if changed:
+                updated["style_guide"] = new_guide
+                core.save_project(updated)
+        return _decorate(
+            result, dry_run=False, applied=True, changed=changed,
+            written=written, replaced=bool(replace),
+            replace_requested=bool(replace),
+            backup_path=str(backup_path) if backup_path else None,
+            backup=str(backup_path) if backup_path else None,
+            backup_file=str(backup_path) if backup_path else None,
+            guide=new_guide,
+            store={"kind": "style", "written": written,
+                   "skipped": int(result.get("skipped") or 0),
+                   "target": f"project:{pid}"})
+
+
+def apply_import(path: str | os.PathLike[str], *,
+                 project_id: str | None = None,
+                 target_lang: str = "",
+                 kind: str = "",
+                 apply: bool = False,
+                 replace: bool = False,
+                 data_dir: Any = None) -> dict:
+    """Preview (default) or apply one glossary/TM/style file import."""
+    if data_dir is not None:
+        _pin_data_dir(data_dir)
+    file = Path(path)
+    expected_kind = str(kind or "").strip().lower()
+    asset = ASSET_KINDS.get(file.suffix.lower())
+    if expected_kind:
+        alias = {"style_guide": "style", "tmx": "tm",
+                 "termbase": "glossary"}.get(expected_kind, expected_kind)
+        if alias not in {"glossary", "tm", "style"}:
+            raise ValueError(f"未知的导入类型：{kind}")
+        if asset is not None and alias != asset:
+            raise ValueError(
+                f"文件格式 {file.suffix} 与指定类型 {kind} 不匹配")
+        asset = alias
+    if asset is None:
+        raise ValueError(
+            f"不支持的导入格式：{file.suffix or file.name}（支持 XLSX / CSV / "
+            "TBX / TMX / Markdown / DOCX）")
+    if not file.is_file():
+        raise FileNotFoundError(f"找不到文件：{file}")
+    if asset == "glossary":
+        return apply_glossary(file, project_id=project_id, target_lang=target_lang,
+                              apply=apply, data_dir=data_dir)
+    if asset == "tm":
+        return apply_tm(file, project_id=project_id, target_lang=target_lang,
+                        apply=apply, data_dir=data_dir)
+    return apply_style(file, project_id=project_id, target_lang=target_lang,
+                       apply=apply, replace=replace, data_dir=data_dir)
+
+
 __all__ = [
     "ASSET_KINDS",
     "MAX_STYLE_BYTES",
     "MAX_TERMBASE_BYTES",
+    "apply_glossary",
+    "apply_import",
+    "apply_style",
+    "apply_tm",
     "preview_glossary",
     "preview_import",
     "preview_style",
