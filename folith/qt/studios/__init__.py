@@ -1,8 +1,7 @@
-"""Pure-Python projections for the Living Editorial Studio (#945).
+"""Editorial Studio (Living Office Panorama <-> Full CAT Workbench) for Qt.
 
-The package deliberately contains no Qt imports, painting or windows.  The
-drawing layer will consume :class:`StudioSnapshot` from
-``folith.qt.studios.projection``.
+Pure-Python projections live in ``folith.qt.studios.projection``; the Qt
+desktop layer is loaded lazily by :func:`open_workspace`.
 """
 from __future__ import annotations
 
@@ -86,8 +85,30 @@ __all__ = [
     "ZONE_TRANSLATORS",
     "build_snapshot",
     "build_studio_snapshot",
+    "open_workspace",
     "project",
     "project_studio",
     "project_studio_snapshot",
     "studio_snapshot",
 ]
+
+
+def open_workspace(bench):
+    """Attach the opt-in Editorial Studio view to the shared workbench."""
+    from .. import preferences
+
+    enabled = bench.settings.value(preferences.WORKSPACE_KEY) == "studio"
+    if enabled and bench.studio is None:
+        from PySide6.QtWidgets import QGridLayout
+        from .desk import StudioDesk
+
+        bench._body.removeWidget(bench.tabs)
+        bench.workspace_grid = QGridLayout()
+        bench._body.addLayout(bench.workspace_grid, 1)
+        bench.workspace_grid.addWidget(bench.tabs, 0, 1)
+        bench.workspace_grid.setColumnStretch(1, 1)
+        bench.workspace_grid.setRowStretch(0, 1)
+        bench.studio = StudioDesk(bench)
+        bench._body.insertWidget(0, bench.studio)
+    if bench.studio is not None:
+        bench.studio.open_task(enabled)

@@ -137,9 +137,11 @@ def test_added_images_and_probe_scripts_are_rejected():
 
 
 def test_existing_style_assets_are_not_flagged():
-    """只查新增：品牌 SVG、已有的构建脚本、普通测试都不拦。"""
+    """只查新增：品牌 SVG、已有构建脚本、产品资源与普通测试都不拦。"""
     assert pre_pr_check.forbidden_additions([
         "folith/resources/brand/folith-mark.svg",
+        "folith/resources/studio/room_light.jpg",
+        "folith/resources/studio/translate_sheet.png",
         "scripts/build_qt_dmg.sh",
         "tests/some_test.py",
         "docs/evidence/0.8.5-note.md",

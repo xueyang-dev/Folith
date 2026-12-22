@@ -100,6 +100,9 @@ def test_welcome_walks_four_steps_and_reuses_the_settings_controls(app, settings
     # 「连接模型」就是设置窗口的「模型」页本身，不是第二套表单。
     assert wizard.stack.widget(1).isAncestorOf(form.key_edit)
     assert wizard.stack.widget(2).isAncestorOf(form.target_box)
+    assert wizard.stack.widget(2).isAncestorOf(form.workspace_box)
+    form.workspace_box.setCurrentIndex(form.workspace_box.findData("studio"))
+    assert settings.value(preferences.WORKSPACE_KEY) == "studio"
     wizard.go(1)
     assert wizard.next_button.text() == "稍后再连接", "the connection step can be skipped"
     form.provider_box.setCurrentText("自定义中转站")

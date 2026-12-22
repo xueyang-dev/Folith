@@ -1003,6 +1003,17 @@ class EngineDialog(QDialog):
         group.add_row(_setting_row(i18n.tr('外观'), self._build_appearance_picker()))
         group.add_row(_setting_row(i18n.tr('主题色'), self.accent_picker))
         group.add_row(_setting_row(i18n.tr('界面语言'), self.language_box))
+        self.workspace_box = style_module.ComboBox()
+        self.workspace_box.setAccessibleName(i18n.tr('工作界面'))
+        self.workspace_box.addItem(i18n.tr('工作台'), 'workbench')
+        self.workspace_box.addItem(i18n.tr('译社'), 'studio')
+        store = preferences.settings()
+        choice = store.value(preferences.WORKSPACE_KEY, 'workbench')
+        self.workspace_box.setCurrentIndex(max(0, self.workspace_box.findData(choice)))
+        self.workspace_box.currentIndexChanged.connect(
+            lambda _: store.setValue(preferences.WORKSPACE_KEY, self.workspace_box.currentData()))
+        group.add_row(components.FormRow(i18n.tr('工作界面'), self.workspace_box,
+                                         hint=i18n.tr('下次打开任务时生效。')))
         page_layout.addWidget(group)
 
         from folith import privacy_mode

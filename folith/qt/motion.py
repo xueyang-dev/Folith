@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QGraphicsEffect
 from . import platform_motion
 
 DURATION = {"select": 140, "local": 180, "panel": 240, "view": 300,
-            "body": 250, "source": 280, "progress": 250, "popover": 200, "popover-close": 150, "save": 400}
+            "body": 250, "source": 280, "progress": 250, "popover": 200, "popover-close": 150,
+            "save": 400, "studio-action": 1000}
 EASING = {"select": QEasingCurve.Type.OutCubic,
           "local": QEasingCurve.Type.OutCubic,
           "panel": QEasingCurve.Type.InOutCubic,
@@ -29,7 +30,8 @@ EASING = {"select": QEasingCurve.Type.OutCubic,
           "progress": QEasingCurve.Type.OutCubic,
           "popover": QEasingCurve.Type.OutCubic,
           "popover-close": QEasingCurve.Type.OutCubic,
-          "save": QEasingCurve.Type.OutCubic}
+          "save": QEasingCurve.Type.OutCubic,
+          "studio-action": QEasingCurve.Type.Linear}
 
 #: Re-read the system setting at most this often (it can change while running).
 _SYSTEM_TTL_S = 5.0
@@ -89,13 +91,37 @@ class Motion(QObject):
     def __init__(self, parent: QObject) -> None:
         super().__init__(parent)
         self._active: dict[str, QVariantAnimation] = {}
+        self._meta: dict[str, tuple] = {}
         self._last: dict[str, float] = {}
 
     def stop(self, key: str) -> None:
+        self._meta.pop(key, None)
         animation = self._active.pop(key, None)
         if animation is not None:
             animation.stop()
             animation.deleteLater()
+
+    def stop_all(self, *, finalize: bool = False) -> None:
+        """Stop every owned animation; optionally jump to the final state."""
+        for key in list(self._active):
+            animation = self._active.pop(key, None)
+            meta = self._meta.pop(key, None)
+            if animation is None:
+                continue
+            animation.stop()
+            animation.deleteLater()
+            if not finalize or meta is None:
+                continue
+            setter, end, finished = meta
+            try:
+                setter(end)
+            except RuntimeError:
+                continue
+            if finished is not None:
+                try:
+                    finished()
+                except RuntimeError:
+                    pass
 
     def running(self, key: str) -> bool:
         return key in self._active
@@ -107,6 +133,7 @@ class Motion(QObject):
         rapid = (now - self._last.get(key, float("-inf"))) * 1000 < DURATION[kind]
         self._last[key] = now
         if start == end or rapid or reduced():
+            self._meta.pop(key, None)
             setter(end)
             if finished is not None:
                 finished()
@@ -120,12 +147,14 @@ class Motion(QObject):
 
         def complete() -> None:
             self._active.pop(key, None)
+            self._meta.pop(key, None)
             animation.deleteLater()
             if finished is not None:
                 finished()
 
         animation.finished.connect(complete)
         self._active[key] = animation
+        self._meta[key] = (setter, float(end), finished)
         setter(start)
         animation.start()
 
