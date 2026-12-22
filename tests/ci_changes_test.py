@@ -279,7 +279,8 @@ def test_hub_modules_keep_the_narrow_risk_slice():
     """core.py 有 320 个引用：带 Windows 分支也不能整片上 Windows（否则 PR 必超 5 分钟）。"""
     result = ci_changes.classify(["core.py"])
     assert result["risk"] == "false"
-    assert int(result["selected_tests"]) < 120
+    total = len(ci_changes._test_names())
+    assert int(result["selected_tests"]) < total // 5
 
 
 def test_windows_branch_detection_covers_the_static_forms():

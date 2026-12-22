@@ -897,7 +897,7 @@ def start_job(
     except _commands.ApplicationError as exc:
         # The desktop client keeps its own error type and message; the decision
         # itself belongs to the shared application command.
-        raise AdapterError(str(exc)) from exc
+        raise AdapterError(i18n.tr_dynamic(str(exc))) from exc
 
 
 def continue_job(job_id: str, config: "EngineConfig | None" = None, *,

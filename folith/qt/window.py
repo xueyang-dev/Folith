@@ -2399,7 +2399,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         def failed(message: str, detail: str) -> None:
             self._starting_jobs.discard(job_id)
             busy.close()
-            self._failure(i18n.tr('无法启动任务'), message, detail, job_id=job_id)
+            self._failure(i18n.tr('无法启动任务'), i18n.tr_dynamic(message), detail, job_id=job_id)
 
         self.runner.submit(start, on_done=done, on_error=failed, label="start-job")
 
@@ -2428,7 +2428,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         try:
             adapter.set_vision_choice(job_id, conflict, choice)
         except Exception as exc:  # noqa: BLE001
-            self._failure(i18n.tr('无法启动任务'), str(exc), job_id=job_id)
+            self._failure(i18n.tr('无法启动任务'), i18n.tr_dynamic(str(exc)), job_id=job_id)
             return False
         return True
 
@@ -2440,7 +2440,7 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         buttons can now fail.  Before this, the exception died inside the Qt slot
         and the user's click simply did nothing.
         """
-        self._failure(title, str(exc) or type(exc).__name__,
+        self._failure(title, i18n.tr_dynamic(str(exc)) or type(exc).__name__,
                       detail=f"{type(exc).__name__}: {exc}", task=False)
 
     def pause_job(self) -> None:

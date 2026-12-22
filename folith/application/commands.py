@@ -109,6 +109,13 @@ def _core():
     return core
 
 
+def _load_state_for_write(core, job_id, filename):
+    try:
+        return core.load_job_state_for_write(job_id) or core.new_job_state(filename)
+    except ValueError as exc:
+        raise CommandRejected(str(exc)) from exc
+
+
 def _engine_supervisor():
     """The GUI-side engine supervisor (only imported when the switch is on)."""
     from folith.desktop import engine_supervisor
@@ -452,7 +459,7 @@ def _start_job_impl(
     name = str(filename or "").strip()
 
     with core.job_state_mutation_lock(job_id):
-        state = core.load_job_state(job_id) or core.new_job_state(name or "当前任务")
+        state = _load_state_for_write(core, job_id, name or "当前任务")
         if target_lang and not state.get("target_lang"):
             state["target_lang"] = target_lang
         if project_id is not None and not state.get("p2_done"):
@@ -609,7 +616,7 @@ def _continue_job_impl(
     if values is None:
         return _continue_engine(job_id, "", None) if supervised \
             else bool(core.continue_job(job_id))
-    state = core.load_job_state(job_id) or core.new_job_state("当前任务")
+    state = _load_state_for_write(core, job_id, "当前任务")
     sources = as_settings_sources(values)
     try:
         contract = JobConfig.from_settings(

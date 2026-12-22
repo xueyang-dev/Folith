@@ -403,6 +403,8 @@
   "任务正在运行，无法改归属": "The task is running; its project cannot be changed",
   "任务状态不可读，已返回任务列表。": "Task status is unreadable; returned to the task list.",
   "任务状态与自动保存": "Task state and autosave",
+  "任务状态文件已损坏，任务没有启动，原文件已保留。": "The task state file is corrupted. The task did not start, and the original file has been preserved.",
+  "任务状态文件无法读取，任务没有启动，原文件已保留。": "The task state file could not be read. The task did not start, and the original file has been preserved.",
   "任务自己的术语表不会变；已翻译的部分不会被改动": "The tasks' own glossaries stay as they are; translated text is not changed.",
   "任务详情": "Task details",
   "任务详情暂未载入，将自动重试。": "Task details have not loaded yet. Retrying automatically.",

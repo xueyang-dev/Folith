@@ -59,6 +59,7 @@ from . import models
 from . import project_style as _style_guide
 from . import translation_memory as _tm_scope
 from .translation_core import memory as _core_memory
+from .storage import persistence_guard as _persistence_guard
 
 PROJECTS_DIR = "projects"
 PROJECT_FILE = "project.json"
@@ -269,9 +270,11 @@ def ensure_system_project(root: Path) -> Dict[str, Any]:
     `projects/default/` 这类旧目录会被搬到 UUID 目录（`shutil.move` 由调用方
     core 负责），因此磁盘上不再出现字符串 `default` 作为 project id。
     """
-    existing = load_project(root, SYSTEM_PROJECT_ID)
-    if existing is not None:
-        return existing
+    path = project_path(root, SYSTEM_PROJECT_ID)
+    existing = _persistence_guard.recover_existing_json_for_write(
+        path, validate=lambda value: isinstance(value, dict))
+    if existing is not _persistence_guard.MISSING:
+        return normalize_project(existing)
     return save_project(root, empty_system_project())
 
 

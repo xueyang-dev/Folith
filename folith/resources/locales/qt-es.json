@@ -404,6 +404,8 @@
   "任务正在运行，无法改归属": "La tarea se está ejecutando: no se puede cambiar su proyecto",
   "任务状态不可读，已返回任务列表。": "No se pudo leer el estado de la tarea; se volvió a la lista de tareas.",
   "任务状态与自动保存": "Estado de la tarea y autoguardado",
+  "任务状态文件已损坏，任务没有启动，原文件已保留。": "El archivo de estado de la tarea está dañado. La tarea no se inició y el archivo original se ha conservado.",
+  "任务状态文件无法读取，任务没有启动，原文件已保留。": "No se pudo leer el archivo de estado de la tarea. La tarea no se inició y el archivo original se ha conservado.",
   "任务自己的术语表不会变；已翻译的部分不会被改动": "Los glosarios de las tareas no cambian; el texto ya traducido no se modifica.",
   "任务详情": "Detalles de la tarea",
   "任务详情暂未载入，将自动重试。": "Los detalles de la tarea aún no se han cargado. Se volverá a intentar automáticamente.",
