@@ -123,3 +123,11 @@ def jobs_of(grouped: dict[str, list[dict]] | None, project_id: str) -> list[dict
 def clear() -> None:
     with _LOCK:
         _CACHE.clear()
+
+
+def peek_state(job_id: str) -> dict[str, Any]:
+    """已经在内存里的那份精简状态；没有就返回空 dict，**不会**去读盘。"""
+    with _LOCK:
+        cached = _CACHE.get(job_id)
+    state = cached[1].get("state") if cached else None
+    return state if isinstance(state, dict) else {}

@@ -64,6 +64,20 @@ def window_level(widget: QWidget) -> int | None:
     return int(_send(objc, window, b"level", ctypes.c_long))
 
 
+def hide_window_title(widget: QWidget) -> bool:
+    """标题栏里不画窗口标题。标题本身不变：窗口菜单、调度中心和读屏仍然读得到。"""
+    handle = ns_window(widget)
+    if handle is None:
+        return False
+    objc, window = handle
+    try:
+        _send(objc, window, b"setTitleVisibility:", None, 1,
+              argtypes=(ctypes.c_long,))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def configure_title_bar(window, sync_safe_area) -> None:
     if QApplication.platformName() != "cocoa":
         return

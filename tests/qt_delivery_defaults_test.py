@@ -177,21 +177,22 @@ def test_engine_state_reports_the_configured_state():
     home = views.HomeView()
     try:
         home.set_engine_problem("", "OpenCode Go / deepseek-v4.1-flash")
-        assert home.engine_label.text() == i18n.tr("已配置")
-        assert home.engine_label.text() != i18n.tr("未配置")
+        # 配好了就直接写是哪个模型（窄侧栏里放不下的部分在悬停提示里）。
+        assert home.engine_label.fullText() == "OpenCode Go / deepseek-v4.1-flash"
+        assert "deepseek" in home.engine_card.toolTip()
         assert home.engine_dot.property("state") == "ok"
-        # 模型串是常驻属性：配好了就必须看得见（否则侧栏只剩一个"已配置"）
-        assert home.engine_model.isVisible() or "deepseek" in home.engine_model.fullText()
-        # 侧栏底部只有「状态 + 设置…」；配置模型的入口只在阻塞时的顶部提示条里出现一次。
-        assert home.settings_button.text() == i18n.tr("设置…")
-        assert home.setup_banner.isHidden()
+        assert home.settings_button.toolTip() == i18n.tr("设置…")
 
         home.set_engine_problem("缺少 API Key", "OpenCode Go / deepseek-v4.1-flash")
-        assert home.engine_label.text() == i18n.tr("未配置")
+        assert home.engine_label.fullText() == i18n.tr("配置翻译模型")
         assert home.engine_dot.property("state") == "warn"
-        # 阻塞时顶部提示条必须出现，并且带着配置入口（不能只报错不给路）
-        assert home.setup_banner.isVisible() or home.setup_banner.text()
-        assert home.setup_banner.action_button().text() == i18n.tr("配置模型连接…")
+        assert "API Key" in home.engine_card.toolTip(), "原因写在悬停提示里"
+        # 只在左下角说一次，但必须带着去处（不能只报错不给路）；导入不拦。
+        asked = []
+        home.settingsRequested.connect(lambda: asked.append(True))
+        home.engine_card.clicked.emit()
+        assert asked
+        assert home.import_button.isEnabled()
     finally:
         home.deleteLater()
 

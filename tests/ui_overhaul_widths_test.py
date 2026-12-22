@@ -63,12 +63,13 @@ def test_page_stack_min_width_is_the_widest_page(measured_zh):
     assert result["counterfactual"]["stack_min_without_workbench"] == result["stack"]["min_w"]
 
 
-def test_home_min_width_is_margins_plus_widest_child(measured_zh):
+def test_home_min_width_is_its_widest_row(measured_zh):
     result = measured_zh
     tree = result["layout_tree"]
-    # 布局树：HomeView(0) → QHBoxLayout(1) → GradientCanvas(2) → QVBoxLayout(3) → 子项(4)。
+    # 布局树：HomeView(0) → QHBoxLayout(1) → 内容区(2) → QVBoxLayout(3) → 子项(4)。
     children = [row["min_w"] for row in tree if row["depth"] == 4]
     assert children, "布局树里没有首页主区的子项"
-    assert result["pages"]["home"]["min_w"] == max(children) + 48, (
-        "首页最小宽度应当 = 左右边距 48 + 最大子项；"
+    # 边距在每一行自己里面（分隔线和滚动条要能伸到边上），所以不再另加。
+    assert result["pages"]["home"]["min_w"] == max(children), (
+        "首页最小宽度应当 = 最宽的那一行；"
         f"实际 {result['pages']['home']['min_w']} vs max child {max(children)}")

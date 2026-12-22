@@ -357,22 +357,6 @@ def test_a_page_inside_a_moving_page_does_not_start_its_own_transition(app, cloc
     _finish(clock)
 
 
-def test_sheet_keeps_its_gap_at_the_outer_edge_in_both_directions(app):
-    from folith.qt.components import Sheet
-
-    page = QWidget()
-    sheet = Sheet(page)
-    sheet.resize(400, 300)
-    sheet.show()
-    assert (page.x(), sheet.width() - page.geometry().right() - 1) == (0, Sheet.GAP)
-    sheet.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-    app.processEvents()
-    assert (page.x(), sheet.width() - page.geometry().right() - 1) == (Sheet.GAP, 0)
-    assert sheet._sheet_rect().left() == Sheet.GAP
-    sheet.hide()
-    sheet.deleteLater()
-
-
 def test_when_done_runs_once_and_only_after_the_page_is_live(app, clock, pages):
     _host, stack, _first, second = pages
     transitions.switch(stack, second)

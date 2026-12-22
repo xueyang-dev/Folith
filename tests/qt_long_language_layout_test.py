@@ -5,7 +5,7 @@
 * **交付页那排操作按钮**：四个按钮放不下时折行，文字保持完整（不裁、不省略）；
 * **空状态的说明文字**：折行后的高度要算进最小高度，最后一行不被切掉半行；
 * **工作台右栏（段落操作）**：宽度下限取内容的真实最小宽度，按钮不被挤出可见区域；
-* **项目标签**：按**画出来的那只字体**量宽，标签名不被中间省略；
+* **任务库的项目筛选与排序**：页面压到最窄时名字仍写全，不被省略；
 * **术语表的状态 / 来源两列**：按内容定宽，芯片与来源不被省略号截断；
 * **段落状态与交付问题**：走语言包，外语界面里不再露出中文。
 
@@ -28,11 +28,10 @@ os.environ["FOLITH_QT_NONINTERACTIVE"] = "1"
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
-from folith.qt import adapter, components, i18n, style, views  # noqa: E402
+from folith.qt import adapter, i18n, library_view, style, views  # noqa: E402
 from tests.qt_delivery_supplement_test import env  # noqa: F401,E402  (fixture)
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -149,21 +148,36 @@ def test_workbench_right_panel_fits_its_buttons(app, language):
         view.deleteLater()
 
 
-def test_project_tab_label_is_not_elided(app, language):
-    """选中的标签按半粗体量宽，标签名不再被中间省略。"""
-    name = i18n.tr("全部项目")
-    tab = components._ProjectTab("pid", name, 3)
-    tab.setChecked(True)
-    tab.show()
+def test_library_filters_are_not_elided_at_the_narrowest_width(app, language):
+    """任务库压到最窄时，标题、项目筛选和每一种排序的名字都写全，不出省略号。
+
+    项目标签撤掉以后，「全部项目」写在列表标题右边的筛选框里；这里守的还是同一条规则。
+    """
+    view = library_view.HomeView()
+    view.set_rows([adapter.JobRow(
+        job_id="a", filename="a.docx", project_id="p1", target_lang="简体中文", status_label="待处理",
+        progress_label="", runtime_status="idle", segment_count=10, updated_at="2026-12-01T10:00:00",
+        active=False)])
+    view.set_projects([{"project_id": "p1", "name": "A"}])
+    # 单独建的任务库自带侧栏，和窗口一样宽。912 是主窗口在各语言里最小的那个最小宽度
+    # （中文；外语更宽），比它更窄的内容区在真实窗口里到不了。
+    view.resize(912, 700)
+    view.show()
     app.processEvents()
     try:
-        metrics = QFontMetrics(tab._bold_font())
-        count_w = QFontMetrics(tab.font()).horizontalAdvance(str(tab.count))
-        available = tab.width() - 28 - 8 - count_w - 12
-        painted = metrics.elidedText(tab.name, Qt.TextElideMode.ElideMiddle, available)
-        assert painted == tab.name, (language, painted)
+        assert view.project_filter.isVisible()
+        for index in range(view.sort_box.count()):
+            view.sort_box.setCurrentIndex(index)
+            app.processEvents()
+            for picker in (view.project_filter, view.sort_box):
+                room = picker.width() - picker.ARROW - picker.GAP
+                assert room >= picker.fontMetrics().horizontalAdvance(picker.currentText()), (
+                    language, picker.currentText(), room)
+            label = view.scope_label
+            assert label.width() >= label.fontMetrics().horizontalAdvance(i18n.tr("全部任务")), language
     finally:
-        tab.deleteLater()
+        view.close()
+        view.deleteLater()
 
 
 def test_pair_status_is_translated(language):

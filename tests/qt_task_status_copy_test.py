@@ -103,12 +103,14 @@ def test_all_seven_languages_have_the_new_copy():
 # Both surfaces read the same mapping
 # ---------------------------------------------------------------------------
 def test_task_card_uses_the_shared_mapping(app):
-    card = views._TaskCard(_row(), tone="warn")
+    card = views._TaskCard(_row())
     try:
         assert card.status_label.text() == "待审校"
-        assert card.status_label.property("state") == "warn"
-        assert card._voice.status_key == "review"
-        assert "2" in card._voice.detail
+        assert card.status.tone == "warn"
+        # 同一个状态键决定显示文字；需要处理的数量写在悬停提示里。
+        assert status_voice.task_status_copy(_row().status_label).key == "review"
+        assert card.status.detail == i18n.tr("译文已完成，等你审校")
+        assert "2" in card.toolTip()
     finally:
         card.deleteLater()
         app.processEvents()

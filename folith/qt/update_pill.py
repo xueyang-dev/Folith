@@ -107,7 +107,7 @@ class UpdateNoticeCard(QFrame):
         self._actions_layout.addWidget(self.detail_button, 1)
 
         self.action_button = QPushButton(i18n.tr("开始更新"))
-        style_module.set_button(self.action_button, "primary", small=True)
+        style_module.set_button(self.action_button, "secondary", small=True)
         self.action_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.action_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.action_button.clicked.connect(on_action)

@@ -6,7 +6,7 @@
   而禁用按钮反而有实底，比可用按钮更重。约定是：工具按钮 = 控件底 `control-bg` +
   发丝边 `border-hairline`；**禁用态去掉填充**（只剩灰字与极淡轮廓）。
 * **F10** 次要文字对比度 2.98–3.62，未达 4.5:1。`text-muted` / `text-secondary`
-  必须在**所有真实表面**上 >= 4.5（侧栏那层 shell 渐变最深处是 `bg-shell-end`）。
+  必须在**所有真实表面**上 >= 4.5（侧栏是 `bg-shell`）。
 
 对比度口径与 `tmp/overhaul-tokens/contrast_audit.py` 相同：带 alpha 的 token 先叠到
 背景上，再按 WCAG 2.x 相对亮度算。
@@ -28,9 +28,9 @@ sys.path.insert(0, str(ROOT))
 from folith.qt import style, theme  # noqa: E402
 from folith.ui import theme_tokens  # noqa: E402
 
-#: 文字真正会落在的表面：侧栏（shell 渐变两端 + 玻璃底）、页面、卡片、沉底、
+#: 文字真正会落在的表面：侧栏（shell + 玻璃底）、页面、卡片、沉底、
 #: 浮起面、选中行（半透明 accent 渍，先叠到页面底上再算）。
-SURFACES = ("bg-shell-start", "bg-shell-end", "bg-glass", "bg-page", "bg-sidebar",
+SURFACES = ("bg-shell", "bg-glass", "bg-page", "bg-sidebar",
             "bg-surface", "bg-surface-subtle", "bg-surface-sunken", "bg-surface-raised",
             "bg-selected")
 MINIMUM = 4.5

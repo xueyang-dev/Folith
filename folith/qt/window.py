@@ -347,9 +347,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         # 策略的页面不算最小尺寸，所以只让**当前页**参与窗口下限（F1，第三轮复审）。
         self.stack.currentChanged.connect(self._sync_page_policies)
         self._extend_shell_under_title_bar()
+        self._sync_safe_area()
         # 顶部那条外壳（标题栏 + 页面上方的间隙）任意位置都能拖动窗口。
         self._shell_drag = components.WindowDragArea(
-            shell, top_band=lambda: shell_layout.contentsMargins().top() + components.Sheet.GAP)
+            shell, top_band=lambda: self._drag_height)
         self.stack.currentChanged.connect(self._sync_sidebar)
 
         from .notifications import ToastStack
@@ -767,7 +768,15 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
     def _sync_safe_area(self) -> None:
         handle = self.windowHandle()
         top = handle.safeAreaMargins().top() if handle is not None else 0
-        self._shell_layout.setContentsMargins(0, top, 0, 0)
+        # 所有页面都铺到窗口边。系统按钮在左上角：有侧栏时由侧栏让开；工作台没有侧栏、
+        # 从右到左时侧栏在另一边，就由页面自己在上面留一条同色的底。
+        page, rtl = self.stack.currentWidget(), self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        bare = page is self.workbench
+        self.sheet.set_top(top if bare or rtl else 0, "bg-surface" if bare
+                           else "bg-library" if page is self.home else "bg-page")
+        self.home.set_top_inset(top)
+        self._drag_height = top if bare or not top else HomeView.HEADER_HEIGHT
+        platform_ui.hide_window_title(self)
 
     def _system_dark(self) -> bool:
         return style_module.system_is_dark()
@@ -1264,17 +1273,10 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             # Cancelling must not leave a half-created task behind.
             self._notice(i18n.tr('已取消导入，没有创建任何任务。'))
             return
-        problem = i18n.tr_dynamic(self.config.connection_problem())
-        if problem:
-            self._notice(i18n.tr('尚未配置模型（{v0}）：文档会先导入，开始翻译前请在「设置」里配置模型连接。', v0=problem), error=True)
         self.import_paths(paths)
 
     def import_dropped(self, paths: list[str]) -> None:
         """拖进任务库的文档：留在任务库，结果显示在虚线格里（不自动打开第一个任务）。"""
-        problem = i18n.tr_dynamic(self.config.connection_problem())
-        if problem:
-            self._notice(i18n.tr('尚未配置模型（{v0}）：文档会先导入，开始翻译前请在「设置」里配置模型连接。', v0=problem), error=True)
-
         def show(results) -> None:
             self.home.show_drop_result([item.filename for item in results if item.ok],
                                        [item.filename for item in results if not item.ok])
@@ -2043,7 +2045,9 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
         if layout is not None:
             layout.invalidate()
             layout.activate()
-        self.stack.updateGeometry()
+        # 一层一层告诉外壳：否则侧栏重新出现时还按上一页的最小宽度算，窗口被撑宽一截。
+        for part in (self.stack, self.stack_clip, self.sheet):
+            part.updateGeometry()
         self._sync_minimum_size()
         # 布局在下一个事件循环才真正落定：再同步一次，否则窗口最小尺寸会停在
         # 上一页的那一档（实测回首页后仍是 1057，于是缩不回去）。
@@ -2111,10 +2115,8 @@ class MainWindow(_WorkbenchPollMixin, _WorkbenchSaveFlowMixin, QMainWindow):
             self._sidebar_page = current
             # The layout takes its final form at once; the stage moves pictures of
             # the old and the new state on top of it (see transitions.PageStage).
-            visible = current is not self.workbench
-            self.sidebar_clip.setVisible(visible)
-            # 侧栏收起时页面左边留出与右边一样的间隙。
-            self.sheet.set_leading_gap(0 if visible else components.Sheet.GAP)
+            self.sidebar_clip.setVisible(current is not self.workbench)
+            self._sync_safe_area()
             self._shell_layout.activate()
             self._sync_minimum_size()
             self._page_stage.play()

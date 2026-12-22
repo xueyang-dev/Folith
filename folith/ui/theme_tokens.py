@@ -42,7 +42,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-sidebar': '#f9fafb',
         # Golden Gate：边到边侧栏/检查器的“玻璃”底色，以及工具栏控件的面与描边。
         'bg-glass': '#eef2f8',
-        'bg-shell-start': '#eef0f3', 'bg-shell-end': '#e6e9ed',
+        'bg-shell': '#f0f0ef',
         'control-bg': '#ffffff',
         'control-border': 'rgba(19,28,46,.16)',
         'bg-surface': '#ffffff',
@@ -122,6 +122,29 @@ TOKENS: dict[str, dict[str, str]] = {
         'shadow-lg': '0 8px 24px rgba(16,24,40,.08), 0 2px 6px rgba(16,24,40,.04)',
         # The switch knob stays light on every theme (as on macOS).
         'switch-knob': '#ffffff',
+        # --- 任务库（2026-12-22 定稿）：两块平面，靠底色分区 ---
+        # 内容区纯白、侧栏浅灰；三档文字在两块平面上都 >= 4.5:1。
+        'bg-library': '#ffffff',
+        'library-field': '#f1f1f0',
+        'library-field-hover': '#e8e8e6',
+        'library-hover': 'rgba(0,0,0,.05)',
+        'library-line': '#e9e9e8',
+        'library-ink': '#1d1d1f',
+        'library-ink-2': '#55575b',
+        'library-ink-3': '#66686c',
+        'library-ok': '#1a7440',
+        'library-warn': '#8a5a06',
+        'library-danger': '#b3261e',
+        # 封面：低饱和的布面色，书名用同色相的深墨。
+        'cover-1-bg': '#dfe6dc', 'cover-1-ink': '#263b2b',
+        'cover-2-bg': '#e9dfcc', 'cover-2-ink': '#4a3717',
+        'cover-3-bg': '#d5dfe9', 'cover-3-ink': '#1c3550',
+        'cover-4-bg': '#ecdcd8', 'cover-4-ink': '#4f2a24',
+        'cover-5-bg': '#e2dcea', 'cover-5-ink': '#372b4f',
+        'cover-6-bg': '#d3e3e1', 'cover-6-ink': '#1d3b3a',
+        'cover-spine': 'rgba(0,0,0,.10)',
+        'cover-edge': 'rgba(0,0,0,.06)',
+        'cover-shadow': 'rgba(20,24,32,.16)',
     },
     # Night mode is a **neutral graphite** palette, not a re-tint of the cool day
     # palette.  Rationale: on macOS the window chrome (native titlebar, menus,
@@ -144,7 +167,7 @@ TOKENS: dict[str, dict[str, str]] = {
         'bg-sidebar': '#202022',
         # Golden Gate：边到边侧栏/检查器的“玻璃”底色，以及工具栏控件的面与描边。
         'bg-glass': '#232326',
-        'bg-shell-start': '#161618', 'bg-shell-end': '#121214',
+        'bg-shell': '#28282a',
         'control-bg': 'rgba(255,255,255,.08)',
         'control-border': 'rgba(255,255,255,.14)',
         'bg-surface': '#242426',
@@ -217,6 +240,28 @@ TOKENS: dict[str, dict[str, str]] = {
         'shadow-md': '0 2px 8px rgba(0,0,0,.34), 0 1px 2px rgba(0,0,0,.26)',
         'shadow-lg': '0 10px 26px rgba(0,0,0,.42), 0 2px 6px rgba(0,0,0,.28)',
         'switch-knob': '#ffffff',
+        # --- 任务库：夜间单独调，不是日间反相。侧栏比内容区浮起一档 ---
+        'bg-library': '#1c1c1e',
+        'library-field': 'rgba(255,255,255,.08)',
+        'library-field-hover': 'rgba(255,255,255,.13)',
+        'library-hover': 'rgba(255,255,255,.07)',
+        'library-line': 'rgba(255,255,255,.09)',
+        'library-ink': '#f0f0f2',
+        'library-ink-2': '#bcbdc1',
+        'library-ink-3': '#a3a5a9',
+        'library-ok': '#80d9af',
+        'library-warn': '#f2c97c',
+        'library-danger': '#ffaaa4',
+        # 夜间的封面压到中低亮度：一面墙的浅色书在暗界面里会刺眼。
+        'cover-1-bg': '#3a473d', 'cover-1-ink': '#dde8dc',
+        'cover-2-bg': '#4b402f', 'cover-2-ink': '#efe2c8',
+        'cover-3-bg': '#344351', 'cover-3-ink': '#d6e4f0',
+        'cover-4-bg': '#4c3a37', 'cover-4-ink': '#f0dad4',
+        'cover-5-bg': '#413a4d', 'cover-5-ink': '#e3daef',
+        'cover-6-bg': '#314644', 'cover-6-ink': '#d3e8e5',
+        'cover-spine': 'rgba(0,0,0,.24)',
+        'cover-edge': 'rgba(255,255,255,.07)',
+        'cover-shadow': 'rgba(0,0,0,.42)',
     },
 }
 

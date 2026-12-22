@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame,
                                QLabel, QPushButton, QRadioButton, QSizePolicy,
                                QStatusBar, QStyledItemDelegate, QWidget)
 
-from . import i18n
+from . import i18n, library_style
 from . import theme as theme_module
 from .flow_layout import FlowRow
 
@@ -167,7 +167,7 @@ def build_qss(theme: str) -> str:
     t = dict(theme_module.tokens(theme))
     t.update(theme_module.qa_surface_tokens(theme))
     r = theme_module.RADIUS
-    # 侧栏选中项的「玻璃片」：浅色半透明面 + 同色系的亮边，投影由 components.glass_selection 加。
+    # 侧栏选中项的「玻璃片」：浅色半透明面 + 同色系的亮边，没有投影。
     # 第三轮试用反馈：选中态太抢、投影太重——改成平的半透明面（不再上白下灰的渐变），
     # 亮边几乎看不出来，投影只剩一道贴边的接触影。
     if theme_module.resolve(theme) == "dark":
@@ -524,44 +524,8 @@ QPushButton#themeCard:focus {{ border-color: {t['accent']}; }}
 QPushButton#themeCard:checked {{
     border-color: {t['accent']}; background: {t['accent-soft']};
 }}
-/* 首页卡片视图：任务卡 + 项目分组标题（旧 Web 界面"按项目分组"的那一屏） */
-/* 滚动区的画布：QScrollArea 的 viewport 不画背景，没有这一层就会露出未绘制的
-   黑色区域（尤其卡片视图里分组不足一行时）。 */
+/* 滚动区的画布：QScrollArea 的 viewport 不画背景，没有这一层就会露出未绘制的黑色区域。 */
 QWidget#pageCanvas {{ background: {t['bg-page']}; }}
-QFrame#taskCard {{
-    background: {t['bg-surface']};
-    border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QFrame#taskCard:hover {{ border-color: {t['border-strong']}; background: {t['bg-hover']}; }}
-QFrame#taskCard[selected="true"] {{
-    border: 2px solid {t['accent']}; background: {t['accent-soft']};
-}}
-QLabel#taskCardTitle {{ font-size: {f['card']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#taskCardMeta {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-/* Golden Gate 任务卡：上半是沉底的"文档区"（左上格式角标、右上更新时间），
-   下半是文字。卡片自身的圆角 12，文档区只圆上两角，和卡片外轮廓同心。 */
-QFrame#tileThumb {{
-    background: {t['bg-surface-sunken']}; border: none;
-    border-bottom: 1px solid {t['border-hairline']};
-    border-top-left-radius: {r['md']}px; border-top-right-radius: {r['md']}px;
-}}
-QFrame#taskCard[selected="true"] QFrame#tileThumb {{ background: {t['accent-soft']}; }}
-QFrame#taskCard:focus {{ border: 2px solid {t['accent']}; }}
-QLabel#tileBadge {{
-    background: {t['bg-surface']}; color: {t['text-secondary']};
-    border: 1px solid {t['border-hairline']}; border-radius: {r['sm']}px;
-    padding: 1px 6px; font-size: {f['micro']}px; font-weight: 700;
-}}
-QLabel#tileTime {{ font-size: {f['micro']}px; color: {t['text-muted']}; background: transparent; }}
-QLabel#taskCardStatus {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
-QLabel#taskCardStatus[state="danger"] {{ color: {t['danger']}; }}
-QLabel#taskCardStatus[state="ok"] {{ color: {t['success']}; }}
-/* 继续上次的工作：页面里唯一一张"抬起"的卡 */
-/* 小标题（"继续上次的工作"）不是动作也不是选中：不用主色（色彩审校 C6）。 */
-QLabel#eyebrow {{ font-size: {f['caption']}px; font-weight: 600; color: {t['text-secondary']}; }}
-QLabel#continueTitle {{ font-size: {f['reading']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#continueStatus {{ font-size: {f['caption']}px; color: {t['text-secondary']}; }}
 /* ================= 译前准备：翻译风格（Golden Gate） ================= */
 QFrame#styleCard {{
     background: {t['bg-surface']}; border: 1px solid {t['border-subtle']};
@@ -585,17 +549,6 @@ QSlider::handle:horizontal {{
     background: {t['bg-surface-raised']}; border: 1px solid {t['control-border']};
     width: 16px; height: 16px; margin: -7px 0; border-radius: 8px;
 }}
-/* 卡片右下角的"打开任务 →"：**静止态不用强调色**。
-   一屏 14 张卡片时，14 条 accent 蓝链接比卡片标题还抢眼，整屏都是"蓝色小尾巴"；
-   它是"这张卡可点开"的提示，所以静止态退成 muted，悬停 / 选中才升为 accent。
-   入口与功能一个没少（双击、单击选中、提示文字都还在）。 */
-/* ⚠️ 卡片里的「打开任务 →」必须是**独占** objectName：`QLabel#link` 是全局可点链接
-   的 accent 规则，而 Qt 在"短选择器 vs 后代选择器"同时命中同一个控件时把短的排在
-   前面 —— `QFrame#taskCard QLabel#link` 这类后代规则会被它永久盖掉（实测真实窗口里
-   107 张卡的同一句话全是 accent 蓝）。所以这里用单条 #id 规则把它压成 muted，
-   悬停反馈交给卡片自己的 background（同一层级、没有竞争选择器，实测生效）。 */
-QLabel#taskCardLink {{ color: {t['text-muted']}; font-weight: 500; }}
-QLabel#groupHeading {{ font-size: {f['section']}px; font-weight: 600; color: {t['text-primary']}; }}
 {strip_rules()}
 
 /* ================= 指标条（首页） =================
@@ -618,25 +571,7 @@ QLabel#statValue[emphasis="muted"] {{ color: {t['text-muted']}; font-weight: 500
 QFrame#statSeparator {{ background: {t['border-hairline']}; border: none; max-width: 1px; }}
 
 /* ================= 侧栏 ================= */
-/* 侧栏属于"外壳"那一层：透明，外壳的渐变从它后面透出来；不再有右边线。 */
-QWidget#sidebar {{ background: transparent; border: none; }}
-QWidget#sidebar QLabel {{ background: transparent; }}
-QPushButton#navItem {{
-    background: transparent; border: 1px solid transparent;
-    border-radius: {r['sm'] + 2}px; padding: 0 {sp['sm'] + 2}px;
-    min-height: 34px; max-height: 34px; text-align: left; color: {t['text-secondary']};
-    font-size: {f['nav']}px; font-weight: 400;
-}}
-QPushButton#navItem:hover {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}
-/* 选中 = 一片浅色玻璃（2026-10-16 验收：浅蓝底不醒目，强调色描边又太硬）：半透明亮面、
-   同色亮边、柔和投影（components.glass_selection），加强调色双色图标（图标引擎按
-   QIcon.State.On 给出）。 */
-QPushButton#navItem:checked {{
-    background: {glass_fill}; border-color: {glass_rim};
-    color: {t['accent-active']}; font-weight: 600;
-}}
-/* 侧栏小节标题（"最近项目"）与项目条目 */
-QLabel#navSection {{ font-size: {f['body']}px; font-weight: 600; color: {t['text-muted']}; }}
+/* 侧栏本身、导航项和小节标题在 library_style；这里是项目页左栏的条目。 */
 QPushButton#navProject {{
     background: transparent; border: 1px solid transparent;
     border-radius: {r['sm']}px; padding: {sp['xs']}px {sp['md']}px;
@@ -648,7 +583,7 @@ QPushButton#navProject:checked {{
     background: {glass_fill}; border-color: {glass_rim};
     color: {t['accent-active']}; font-weight: 600;
 }}
-QPushButton#navItem:focus, QPushButton#navProject:focus {{ border-color: {t['accent']}; }}
+QPushButton#navProject:focus {{ border-color: {t['accent']}; }}
 
 /* 项目主从导航：用一个公共底面承载全部行，侧标记跟随文字方向。 */
 QFrame#projectNavigator {{
@@ -668,13 +603,6 @@ QFrame#projectNavigator QPushButton#navProject:pressed {{
 QFrame#projectNavigator QPushButton#navProject:focus {{ border-color: {t['accent']}; }}
 QFrame#currentProjectMark {{ background: {t['accent']}; border: none; border-radius: 2px; }}
 QLabel#projectRowName[currentProject="true"] {{ color: {t['accent-active']}; }}
-/* 侧栏底部（引擎状态 + 配置入口）：一条 1px 分隔 + 透明底，不再是一张浮起的小卡。
-   它贴着侧栏底边，是"常驻的属性区"，不是内容卡片。 */
-QFrame#sidebarFooter {{
-    background: transparent; border: none;
-    border-top: 1px solid {t['border-sidebar']};
-}}
-QFrame#sidebarFooter QLabel {{ background: transparent; }}
 /* #518：侧栏左下角轻量更新提醒卡（设置行上方）。柔和 accent 浅底区分中性控制行，
    顶行图标 + 标题 + 版本徽章 + 关闭 ×，底行满宽均衡双按钮（无空洞留白）。 */
 QFrame#updatePill {{
@@ -775,14 +703,6 @@ QLabel#metricInline {{ font-weight: 600; color: {t['text-primary']}; }}
 QLabel#formatFile {{ font-size: {f['micro']}px; color: {t['text-muted']}; }}
 QLabel#betaBadge {{ font-size: {f['micro']}px; font-weight: 700; color: {t['warning']};
     border: 1px solid {t['warning']}; border-radius: {r['sm']}px; padding: 0 4px; }}
-QLabel#engineState {{ font-size: {f['body']}px; font-weight: 600; color: {t['text-primary']}; }}
-QLabel#engineModel {{ font-size: {f['caption']}px; color: {t['text-muted']}; }}
-/* 引擎状态：侧栏底部一枚浅色圆角条（状态点 + 已配置 + 模型名），与品牌行之间一条发丝线 */
-QFrame#engineCard {{
-    background: {t['bg-surface-sunken']}; border: 1px solid {t['border-hairline']};
-    border-radius: {r['md']}px;
-}}
-QFrame#engineCard QLabel {{ background: transparent; }}
 /* 圆形工具按钮（侧栏底部的设置、工具栏的返回/检查器）：QToolButton 自己的圆角必须
    等于半高（32px → 16），否则 Qt 画成直角。 */
 QToolButton#roundButton {{
@@ -1595,7 +1515,8 @@ QFrame#sectionCard QTableWidget, QFrame#sectionCard QTableView#segmentGrid {{
 
 /* ================= 对话框 ================= */
 QDialogButtonBox QPushButton {{ min-width: 84px; }}
-""" + (_night_surface_rules(t) if theme_module.resolve(theme) == "dark" else "")
+""" + (_night_surface_rules(t) if theme_module.resolve(theme) == "dark" else "") \
+        + library_style.rules(t, control_box=box)
 
 
 def font_for(theme: str, *, mono: bool = False) -> QFont:

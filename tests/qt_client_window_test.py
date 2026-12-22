@@ -2943,6 +2943,7 @@ def test_home_shows_a_damaged_task_and_explains_it(client):
     window = client["window"]
     app = client["app"]
     data_dir = adapter.desktop_paths.resolve_paths().data_dir
+    from folith.qt import library_text
 
     broken_id = "damagedtask00001"
     job_dir = data_dir / broken_id
@@ -2952,13 +2953,17 @@ def test_home_shows_a_damaged_task_and_explains_it(client):
     window.refresh_home()
     app.processEvents()
     rows = [window.home.table.item(row, 0) for row in range(window.home.table.rowCount())]
-    labels = {str(window.home.table.item(row, 1).text())
+    labels = {str(window.home.table.item(row, 1).text()): window.home.table.item(row, 1).toolTip()
               for row in range(window.home.table.rowCount())}
-    assert adapter.UNREADABLE_STATUS in labels, labels
+    # 列表里写短的「无法读取」，具体原因在悬停提示里。
+    assert labels.get("无法读取"), labels
+    assert [item.job_id for item in window.home._visible_rows()
+            if library_text.in_group(item, "errored")] == [broken_id]
     assert any(str(item.data(Qt.ItemDataRole.UserRole)) == broken_id
                for item in rows), "损坏的任务必须出现在首页"
 
     # 危险色（不是"看起来正常"）。
+    assert window.home._cards[broken_id].status.tone == "danger"
     from folith.qt import views
     assert views.status_tone_for_label(adapter.UNREADABLE_STATUS) == "danger"
 
@@ -3874,23 +3879,22 @@ def test_keyboard_only_can_select_and_open_a_task(client):
     assert table.currentRow() == 0
     assert window.home.selected_job_ids() == [job_id], \
         f"键盘进入表格后当前行应成为选中行：{window.home.selected_job_ids()}"
-    assert window.home.open_button.isEnabled(), "键盘选中后「打开任务」必须可用"
-    assert window.home.delete_button.isEnabled() and window.home.move_button.isEnabled()
 
-    # 「打开任务」必须在 Tab 焦点链里可达
+    # 表格必须在 Tab 焦点链里可达（打开、移动、删除都从这里走，不再有「打开任务」按钮）
+    window.home.sort_box.setFocus()
     reached = False
     for _ in range(30):
         window.focusNextChild()
         _pump(app, 0.2)
-        if app.focusWidget() is window.home.open_button:
+        if app.focusWidget() is table:
             reached = True
             break
-    assert reached, f"「打开任务」不在 Tab 焦点链里（焦点停在 {app.focusWidget()}）"
+    assert reached, f"任务表格不在 Tab 焦点链里（焦点停在 {app.focusWidget()}）"
 
-    # 空格激活（等价于键盘"按下按钮"）
-    QTest.keyClick(window.home.open_button, Qt.Key_Space)
+    # 回车打开选中的任务
+    QTest.keyClick(table, Qt.Key_Return)
     assert _pump(app, 3, lambda: window.stack.currentWidget() is window.workbench), \
-        "键盘激活「打开任务」没有切到工作台"
+        "回车没有打开选中的任务"
     assert window.workbench.job_id == job_id, window.workbench.job_id
 
 
@@ -5492,3 +5496,17 @@ def test_closing_the_window_flushes_a_queued_note(client, monkeypatch):
     app.processEvents()
     assert window._closing_accepted or not window.isVisible()
     assert note_store.read_notes(job_id)[uid]["text"] == "关窗前最后一条"
+
+
+def test_import_without_a_model_does_not_complain(client, monkeypatch):
+    """导入不需要模型：没配置时照常导入、不报错；开始翻译前由「准备」页引导去配置。"""
+    window, tmp = client["window"], client["tmp"]
+    monkeypatch.setattr(type(window.config), "connection_problem", lambda _self: "缺少 API Key")
+    said: list[str] = []
+    monkeypatch.setattr(window, "_notice", lambda text, **_kw: said.append(str(text)))
+    source = tmp / "no-model.docx"
+    source.write_bytes(_make_docx(["一段。"]))
+    before = window.home.table.rowCount()
+    window.import_dropped([str(source)])
+    assert _pump(client["app"], 10, lambda: window.home.table.rowCount() == before + 1)
+    assert not [text for text in said if "模型" in text]

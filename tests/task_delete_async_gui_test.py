@@ -495,7 +495,7 @@ def test_deleting_with_a_big_library_does_not_rebuild_every_card(window_env, mon
     用"建了多少张卡"而不是墙钟毫秒来钉：旧实现每次刷新按库规模建卡（300 张），
     新实现只建视口附近的几张；这条断言与机器快慢无关。
     """
-    from folith.qt.views import HomeView
+    from folith.qt import library_view
 
     window, app, tmp = window_env["window"], window_env["app"], window_env["data_dir"]
     assert _pump(app, lambda: not window.runner.busy)
@@ -512,13 +512,13 @@ def test_deleting_with_a_big_library_does_not_rebuild_every_card(window_env, mon
         for engine in engines:
             engine.wait_running()
         built: list[str] = []
-        original = HomeView._materialize_one
 
-        def counting(self, job_id):
-            built.append(job_id)
-            return original(self, job_id)
+        class CountingCard(library_view.TaskCard):
+            def __init__(self, row, **kwargs):
+                built.append(row.job_id)
+                super().__init__(row, **kwargs)
 
-        monkeypatch.setattr(HomeView, "_materialize_one", counting)
+        monkeypatch.setattr(library_view, "TaskCard", CountingCard)
         window._confirm = lambda *_a, **_kw: True
         window.failures.clear()
         started, gaps, finished = _run_with_heartbeat(

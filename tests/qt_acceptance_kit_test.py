@@ -29,7 +29,7 @@ KIT = ROOT / "docs" / "qt-beta" / "manual-acceptance.md"
 
 #: 清单里用「」或代码格式引用的界面文字，必须真的出现在 Qt 源码里。
 REFERENCED_LABELS = (
-    "翻译任务", "还没有任务", "模型连接", "测试连接", "外观", "跟随系统",
+    "翻译任务", "把文档拖到这里", "配置翻译模型", "模型连接", "测试连接", "外观", "跟随系统",
     "日间", "夜间", "保存并提交", "复制原文到译文", "保存并进入下一段",
     "冻结交付", "下载全部（ZIP）", "打开文件夹", "另存交付文件", "查看文件信息",
     "重译本段", "排除本段", "已排除段落", "审校全部段落", "在后台运行",
@@ -44,7 +44,8 @@ def _qt_sources() -> str:
     return "\n".join(
         (ROOT / "folith" / "qt" / name).read_text(encoding="utf-8")
         for name in ("views.py", "window.py", "dialogs.py", "theme.py",
-                     "adapter.py", "prompts.py", "delivery_panel.py"))
+                     "adapter.py", "prompts.py", "delivery_panel.py",
+                     "library_view.py", "library_sidebar.py"))
 
 
 def test_every_label_the_kit_references_exists():

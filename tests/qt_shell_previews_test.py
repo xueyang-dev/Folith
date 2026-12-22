@@ -321,7 +321,8 @@ def test_notifications_use_bottom_centre_toast_without_bottom_bar(window, app):
     assert not main.toast.isVisible()
 
 
-def test_cards_show_the_real_first_page(window, app):
+def test_cards_do_not_read_the_source_document(window, app, monkeypatch):
+    """封面用书名排出来：列任务库时不再为每个任务去开一次原文。"""
     import fitz
 
     main, adapter, config, tmp = (window["window"], window["adapter"],
@@ -332,15 +333,13 @@ def test_cards_show_the_real_first_page(window, app):
     source = tmp / "paper.pdf"
     source.write_bytes(document.tobytes())
     job_id = adapter.import_documents([source], config)[0].job_id
-    main.home.view_switch.set_value("cards")
-    main.refresh_home()
     from folith.qt import thumbnails
 
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        thumbnails.loader().wait(200)
+    monkeypatch.setattr(thumbnails.PreviewLoader, "request",
+                        lambda *_a, **_k: pytest.fail("任务库不应读取原文"))
+    main.home.set_view_mode("cards")
+    main.refresh_home()
+    for _ in range(5):
         app.processEvents()
-        card = main.home._cards.get(job_id)
-        if card is not None and card.paper.has_image():
-            break
-    assert main.home._cards[job_id].paper.has_image(), "PDF 任务卡应显示第一页"
+    card = main.home._cards[job_id]
+    assert card.paper.title() == "paper"

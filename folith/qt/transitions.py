@@ -14,7 +14,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QMainWindow, QWidget
 from shiboken6 import isValid
 
@@ -225,9 +225,9 @@ class Stage(QWidget):
 
 
 class PageStage(Stage):
-    """The window's pages: the sidebar gives way and the sheet takes its room.
+    """The window's pages: the sidebar gives way and the page takes its room.
 
-    Neither page moves.  The sheet's leading edge travels across them while one
+    Neither page moves.  The page's leading edge travels across them while one
     fades into the other, and the sidebar slides out from under that edge.
     """
 
@@ -238,17 +238,18 @@ class PageStage(Stage):
         self._sheet = sheet
         self._edge = self._edge_before = self._edge_after = 0.0
         self._sidebar: QPixmap | None = None
+        self._sidebar_colour = QColor()
         self._pages: tuple[QPixmap, QPixmap] | None = None
 
     def _rtl(self) -> bool:
         return self.layoutDirection() == Qt.LayoutDirection.RightToLeft
 
     def _live_edge(self) -> float:
-        """Distance of the sheet's leading edge from the window's leading edge."""
+        """Distance of the page's leading edge from the window's leading edge."""
         sheet = self._sheet
         if self._rtl():
-            return float(self._area.width() - sheet.x() - sheet.width() + sheet.leading_gap())
-        return float(sheet.x() + sheet.leading_gap())
+            return float(self._area.width() - sheet.x() - sheet.width())
+        return float(sheet.x())
 
     def _leading(self, start: float, width: float) -> QRectF:
         x = self.width() - start - width if self._rtl() else start
@@ -273,6 +274,8 @@ class PageStage(Stage):
             source = self._before if self._edge_before == wide else self._after
             strip = self._leading(0, wide)
             self._sidebar = source.copy(self._pixels(source, strip).toAlignedRect())
+            corner = self._sidebar.width() - 1 if self._rtl() else 0
+            self._sidebar_colour = self._sidebar.copy(corner, 0, 1, 1).toImage().pixelColor(0, 0)
         self._pages = (self._page(self._before, self._edge_before),
                        self._page(self._after, self._edge_after))
         if self._edge != self._edge_after:
@@ -285,12 +288,12 @@ class PageStage(Stage):
 
     def _page(self, picture: QPixmap, edge: float) -> QPixmap:
         """The page alone, continued under the room the sidebar occupies."""
-        if edge <= self._sheet.GAP or self._edge_before == self._edge_after:
+        if edge <= 0 or self._edge_before == self._edge_after:
             return picture
         page = QPixmap(picture)
         painter = QPainter(page)
-        inside = self._leading(edge + self._sheet.RADIUS, 1)
-        painter.drawPixmap(self._leading(0, edge + self._sheet.RADIUS), picture,
+        inside = self._leading(edge + 1, 1)
+        painter.drawPixmap(self._leading(0, edge + 1), picture,
                            self._pixels(picture, inside))
         painter.end()
         return page
@@ -325,30 +328,19 @@ class PageStage(Stage):
         if self._edge_before == self._edge_after and self._sidebar is None:
             super()._compose(painter)
             return
-        edge, gap, radius = self._edge, self._sheet.GAP, self._sheet.RADIUS
-        painter.drawPixmap(0, 0, self._after)
-        # The bare shell behind the sidebar: its colour only changes downwards.
-        strip = self._leading(0, edge + radius)
-        painter.drawPixmap(strip, self._after,
-                           self._pixels(self._after, self._leading(1, 1)))
-        wide = max(self._edge_before, self._edge_after, 1.0)
+        edge = self._edge
         if self._sidebar is not None:
-            wide = max(wide, self._sidebar.deviceIndependentSize().width())
-            shown = max(0.0, min(1.0, (edge - gap) / max(1.0, wide - gap)))
+            wide = self._sidebar.deviceIndependentSize().width()
+            shown = max(0.0, min(1.0, edge / max(1.0, wide)))
             away = (1 - shown) * self.SIDEBAR_TRAVEL * (1 if self._rtl() else -1)
-            corner = self._leading(0, self._sidebar.deviceIndependentSize().width()).topLeft()
+            room = self._leading(0, wide)
+            # Behind the sidebar is more of its own colour: nothing shows through.
+            painter.fillRect(room, self._sidebar_colour)
             painter.setOpacity(shown)
-            painter.drawPixmap(corner + QPointF(away, 0), self._sidebar)
+            painter.drawPixmap(room.topLeft() + QPointF(away, 0), self._sidebar)
             painter.setOpacity(1.0)
-        rect = self._leading(edge, self.width() - edge - gap).adjusted(0, gap, 0, -gap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.save()
-        painter.setClipRect(strip)  # elsewhere the picture has the shadow already
-        self._sheet.paint_shadow(painter, rect)
-        painter.restore()
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
-        painter.setClipPath(path)
+        painter.setClipRect(self._leading(edge, self.width() - edge))
         before, after = self._pages
         mix = max(0.0, min(1.0, self._value))
         if mix < 1.0:

@@ -280,9 +280,11 @@ class DropTile(QFrame):
     clicked = Signal()
     #: 状态变成需要被看见的（可以放 / 不能放 / 结果）：页面把它滚进视野。
     attentionNeeded = Signal()
+    #: 任何一次状态变化：任务库底部那行提示跟着它说同一句话。
+    stateChanged = Signal()
     WIDTH, HEIGHT = 168, 212
 
-    def __init__(self, formats: str, parent: QWidget | None = None) -> None:
+    def __init__(self, formats: str, parent: QWidget | None = None, *, title: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("dropTile")
         # 默认尺寸只是起点：放进任务库时由外层占位格撑满，和封面一样大。
@@ -293,7 +295,7 @@ class DropTile(QFrame):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(i18n.tr('拖入文档'))
         self._formats = formats
-        self._idle = (i18n.tr('拖入文档'), formats)
+        self._idle = (title or i18n.tr('拖入文档'), formats)
         column = QVBoxLayout(self)
         column.setContentsMargins(12, 12, 12, 12)
         column.setSpacing(6)
@@ -331,6 +333,7 @@ class DropTile(QFrame):
             self._reset.start(revert_ms)
         if state != "idle":
             self.attentionNeeded.emit()
+        self.stateChanged.emit()
 
     def state(self) -> str:
         return str(self.property("state") or "idle")
@@ -383,63 +386,6 @@ class DropTile(QFrame):
             event.accept()
             return
         super().keyPressEvent(event)
-
-
-class _GlanceTile(QFrame):
-    def __init__(self, label: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("glanceTile")
-        column = QVBoxLayout(self)
-        column.setContentsMargins(14, 8, 14, 8)
-        column.setSpacing(0)
-        self.name = QLabel(label)
-        self.name.setObjectName("glanceLabel")
-        self.value = QLabel("—")
-        self.value.setObjectName("glanceValue")
-        self.hint = QLabel("")
-        self.hint.setObjectName("glanceHint")
-        column.addWidget(self.name)
-        column.addWidget(self.value)
-        column.addWidget(self.hint)
-
-
-class GlanceStrip(QFrame):
-    """E 层次 v2：一眼概览。四格数字嵌在一条下沉的凹槽里（没有四张各自的卡）。
-
-    接口与 :class:`MetricCards` 相同（``set_value`` / ``value`` / ``cell``），多一个
-    ``hint``：数字下面一行说明。凹槽比页面深一档、格子不带描边——凹进去的东西
-    不抢卡片的层次。
-    """
-
-    def __init__(self, items: list[tuple[str, str]], *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("glanceStrip")
-        row = QHBoxLayout(self)
-        row.setContentsMargins(4, 4, 4, 4)
-        row.setSpacing(4)
-        self._tiles: dict[str, _GlanceTile] = {}
-        for key, label in items:
-            tile = _GlanceTile(label, self)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-            row.addWidget(tile, 1)
-            self._tiles[key] = tile
-
-    def set_value(self, key: str, value, *, emphasis: str = "default", hint: str = "") -> None:
-        tile = self._tiles.get(key)
-        if tile is None:
-            return
-        tile.value.setText(str(value))
-        tile.hint.setText(hint)
-        if tile.value.property("emphasis") != emphasis:
-            tile.value.setProperty("emphasis", emphasis)
-            repolish(tile.value)
-
-    def value(self, key: str) -> str:
-        tile = self._tiles.get(key)
-        return tile.value.text() if tile is not None else ""
-
-    def cell(self, key: str):
-        return self._tiles.get(key)
 
 
 # --------------------------------------------------------------------------
@@ -599,12 +545,14 @@ class SearchBar(QLineEdit):
     def _sync_hint(self, *_args) -> None:
         self.hint.setVisible(not self.text() and not self.hasFocus())
         margin = self.hint.width() + 12 if not self.text() else 0
-        self.setTextMargins(0, 0, margin, 0)
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        self.setTextMargins(margin if rtl else 0, 0, 0 if rtl else margin, 0)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self.hint.adjustSize()
-        self.hint.move(self.width() - self.hint.width() - 10,
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        self.hint.move(10 if rtl else self.width() - self.hint.width() - 10,
                        (self.height() - self.hint.height()) // 2)
 
     def focusInEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -704,278 +652,6 @@ def project_dot_token(project_id: str) -> str:
     return PROJECT_DOT_TOKENS[total % len(PROJECT_DOT_TOKENS)]
 
 
-class _ProjectTab(QPushButton):
-    """一枚项目标签：色点 + 名称 + 任务数（数字是次要色，所以自己画）。"""
-
-    # Windows font metrics are wider than macOS for the same point size: the
-    # Spanish "Todos los proyectos" is 228 px at DemiBold here, so the old 220 px
-    # cap elided the selected tab even with the bold-width size hint.  Keep the
-    # cap about one long label wide rather than exactly fitting one platform.
-    MAX_WIDTH = 320
-    HEIGHT = 30
-
-    def __init__(self, project_id: str, name: str, count: int, parent=None) -> None:
-        super().__init__(parent)
-        self.project_id = project_id
-        self.name = name
-        self.count = count
-        self.setObjectName("projectTab")
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.setFixedHeight(self.HEIGHT)
-        self._hover = False
-        self.set_data(name, count)
-
-    def set_data(self, name: str, count: int) -> None:
-        self.name, self.count = name, int(count)
-        self.setToolTip(name)
-        self.setAccessibleName(f"{name} {count}")
-        self.setText(name)                     # 测试与无障碍读到的文字
-        self.updateGeometry()
-        self.update()
-
-    def _bold_font(self):
-        font = self.font()
-        font.setWeight(font.Weight.DemiBold)
-        return font
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt naming
-        from PySide6.QtGui import QFontMetrics
-
-        # 量宽用**画出来的那只字体**：选中时是半粗体，比常规体宽几个像素，
-        # 按常规体量宽会让标签名被中间省略（「All …ects」）。再给省略号留一点
-        # 余量，长名字被省略时也不会正好卡在边上。
-        name_font = self._bold_font() if self.isChecked() else self.font()
-        metrics = QFontMetrics(name_font)
-        name_w = (metrics.horizontalAdvance(self.name)
-                  + metrics.horizontalAdvance("…"))
-        count_w = QFontMetrics(self.font()).horizontalAdvance(str(self.count))
-        width = 12 + 8 + 8 + name_w + 8 + count_w + 12
-        return QSize(min(self.MAX_WIDTH, width), self.HEIGHT)
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt naming
-        return self.sizeHint()
-
-    def enterEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        self._hover = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        self._hover = False
-        self.update()
-        super().leaveEvent(event)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt naming
-        from PySide6.QtGui import QFontMetrics
-
-        tokens = _tokens()
-        checked = self.isChecked()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = float(theme_module.RADIUS["md"])
-        if checked:
-            fill, border = tokens["accent-soft"], tokens["accent-border"]
-        elif self._hover:
-            fill, border = tokens["bg-hover"], tokens["border-subtle"]
-        else:
-            fill, border = tokens["bg-surface"], tokens["border-hairline"]
-        painter.setPen(QPen(theme_module.qcolor(border), 1))
-        painter.setBrush(theme_module.qcolor(fill))
-        painter.drawRoundedRect(rect, radius, radius)
-        if self.hasFocus():
-            painter.setPen(QPen(theme_module.qcolor(tokens["focus-ring"]), 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
-
-        x = 12.0
-        mid = rect.center().y()
-        dot = theme_module.qcolor(tokens[project_dot_token(self.project_id)]
-                                  if self.project_id != ALL_PROJECTS else tokens["accent"])
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(dot)
-        painter.drawEllipse(QPointF(x + 4, mid), 4, 4)
-        x += 16
-
-        count_text = str(self.count)
-        count_w = QFontMetrics(self.font()).horizontalAdvance(count_text)
-        name_font = self._bold_font() if checked else self.font()
-        available = max(0, int(self.width() - x - 8 - count_w - 12))
-        name = QFontMetrics(name_font).elidedText(self.name, Qt.TextElideMode.ElideMiddle,
-                                                  available)
-        painter.setFont(name_font)
-        painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-primary"]))
-        name_rect = QRectF(x, rect.top(), available, rect.height())
-        painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                         name)
-        painter.setFont(self.font())
-        painter.setPen(theme_module.qcolor(tokens["accent" if checked else "text-muted"]))
-        painter.drawText(QRectF(rect.right() - 12 - count_w, rect.top(), count_w, rect.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, count_text)
-        painter.end()
-
-
-#: :class:`ProjectTabs` 里「全部」那一枚的值。
-ALL_PROJECTS = ""
-
-
-class ProjectTabs(QWidget):
-    """任务库顶部的一排项目标签（像浏览器标签页）：全部 / 项目 A / 项目 B / 未归属。
-
-    放不下时横向滚动（滚轮 / 触控板都行，不显示滚动条），选中的那枚始终滚进视野。
-    ``changed(project_id)``：``""`` = 全部，``"__none__"`` 由调用方自定义也可以。
-    """
-
-    changed = Signal(str)
-
-    def __init__(self, all_label: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        from PySide6.QtWidgets import QButtonGroup, QScrollArea
-
-        self.setObjectName("projectTabs")
-        self._all_label = all_label
-        self._value = ALL_PROJECTS
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
-        self.tabs: dict[str, _ProjectTab] = {}
-
-        self.strip = QWidget()
-        self.strip.setObjectName("transparent")
-        self._row = QHBoxLayout(self.strip)
-        self._row.setContentsMargins(2, 2, 2, 2)
-        self._row.setSpacing(theme_module.SPACE["sm"])
-        self._row.addStretch(1)
-
-        self.scroll = QScrollArea(self)
-        self.scroll.setObjectName("transparent")
-        self.scroll.setWidget(self.strip)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.viewport().setAutoFillBackground(False)
-        self.scroll.viewport().installEventFilter(self)
-        self.scroll.setFixedHeight(_ProjectTab.HEIGHT + 4)
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.scroll)
-        self.set_projects([])
-
-    def set_projects(self, projects: list[tuple[str, str, int]]) -> None:
-        """``projects``：``[(project_id, 名称, 任务数)]``，「全部」由这里补在最前面。"""
-        total = sum(count for _pid, _name, count in projects)
-        wanted = [(ALL_PROJECTS, self._all_label, total)] + [
-            (str(pid), str(name), int(count)) for pid, name, count in projects]
-        if [pid for pid, _n, _c in wanted] == list(self.tabs):
-            for pid, name, count in wanted:
-                self.tabs[pid].set_data(name, count)
-        else:
-            for tab in self.tabs.values():
-                self._group.removeButton(tab)
-                self._row.removeWidget(tab)
-                tab.hide()  # before detaching (see segment_assist._clear)
-                tab.setParent(None)
-                tab.deleteLater()
-            self.tabs = {}
-            for position, (pid, name, count) in enumerate(wanted):
-                tab = _ProjectTab(pid, name, count, self.strip)
-                tab.clicked.connect(lambda _checked=False, v=pid: self._pick(v))
-                self._group.addButton(tab)
-                self._row.insertWidget(position, tab)
-                self.tabs[pid] = tab
-        if self._value not in self.tabs:
-            self._value = ALL_PROJECTS
-        self.tabs[self._value].setChecked(True)
-
-    def value(self) -> str:
-        return self._value
-
-    def set_value(self, project_id: str) -> None:
-        project_id = project_id if project_id in self.tabs else ALL_PROJECTS
-        self._value = project_id
-        self.tabs[project_id].setChecked(True)
-        self._reveal(self.tabs[project_id])
-
-    def _pick(self, project_id: str) -> None:
-        self._reveal(self.tabs.get(project_id))
-        if project_id == self._value:
-            return
-        self._value = project_id
-        self.changed.emit(project_id)
-
-    def _reveal(self, tab) -> None:
-        if tab is not None and self.isVisible():
-            QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(tab, 24, 0))
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        # 竖向滚轮 → 横向滚动（鼠标用户没有横向滚轮）。
-        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Wheel:
-            delta = event.angleDelta()
-            step = delta.x() or delta.y()
-            bar = self.scroll.horizontalScrollBar()
-            if bar.maximum() > 0 and step:
-                bar.setValue(bar.value() - step)
-                return True
-        return super().eventFilter(watched, event)
-
-
-# --------------------------------------------------------------------------
-# Navigation
-# --------------------------------------------------------------------------
-def nav_item(label: str, icon_name: str, *, checkable: bool = False,
-             icon_size: int = 18) -> QPushButton:
-    """侧栏导航项：静止 = 次要色线性图标；选中 = 强调色双色图标 + 左侧强调条（QSS）。"""
-    button = style_module.ElideButton(label)
-    button.setObjectName("navItem")
-    button.setCheckable(checkable)
-    button.setIcon(icons.icon(icon_name, icon_size, "text-secondary",
-                              color_on="accent", duotone_on=True))
-    button.setIconSize(QSize(icon_size, icon_size))
-    button.setCursor(Qt.CursorShape.PointingHandCursor)
-    glass_selection(button)
-    return button
-
-
-class _GlassShadow(QObject):
-    """选中时给按钮一层柔和投影；主题切换（StyleChange）时按新主题换颜色。"""
-
-    def __init__(self, button: QPushButton) -> None:
-        super().__init__(button)
-        self.button = button
-        button.toggled.connect(self.sync)
-        button.installEventFilter(self)
-        self.sync()
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if event.type() == QEvent.Type.StyleChange:
-            self.sync()
-        return False
-
-    def sync(self, *_args) -> None:
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-
-        if not self.button.isChecked():
-            if self.button.graphicsEffect() is not None:
-                self.button.setGraphicsEffect(None)
-            return
-        effect = self.button.graphicsEffect()
-        if not isinstance(effect, QGraphicsDropShadowEffect):
-            effect = QGraphicsDropShadowEffect(self.button)
-            self.button.setGraphicsEffect(effect)
-        night = theme_module.resolve(style_module.current_theme()) == "dark"
-        effect.setOffset(0, 1)
-        effect.setBlurRadius(4)
-        effect.setColor(QColor(0, 0, 0, 50) if night else QColor(30, 41, 70, 16))
-
-
-def glass_selection(button: QPushButton) -> QPushButton:
-    """侧栏导航 / 项目条目：选中时是一片带投影的浅色玻璃（底与亮边在 QSS 里）。"""
-    _GlassShadow(button)
-    return button
-
-
 # --------------------------------------------------------------------------
 # Section card
 # --------------------------------------------------------------------------
@@ -1014,83 +690,38 @@ class SectionCard(Card):
 # Page canvas with the brand wash
 # --------------------------------------------------------------------------
 class Sheet(QWidget):
-    """E 层次 v2：内容页是浮在"外壳"上的一张圆角纸。
+    """侧栏旁边的内容区：一块平的底色，一直铺到窗口边。
 
-    外壳（窗口底 + 侧栏）是一层更深的灰；内容页是它上面更亮的一张 14px 圆角面，
-    带三层柔和的投影。三层表面（外壳 < 页面 < 卡片）就是整个界面的层次来源，
-    页面里不再靠描边分区。夜间主题同样适用：外壳更深、页面更亮一点。
+    任务库、项目、工作台和翻译社都装在这里，所以外壳只有这一种样子：没有圆角纸、没有
+    四周的间隙，也没有投影。页面里的卡片和翻译社的画面各自保留自己的圆角。
+
+    页面顶到窗口上沿、又需要让开系统按钮时，``set_top`` 在上面留一条与页面同色的底。
     """
-
-    RADIUS = 14
-    GAP = 8
 
     def __init__(self, content: QWidget, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.content = content
-        self._lead = 0
+        self._top = 0
+        self._token = "bg-page"
         self.setObjectName("transparent")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(content)
-        self._sync_margins()
 
-    def _sides(self) -> tuple[int, int]:
-        """左、右留边：靠侧栏的一侧是 ``_lead``，窗口外沿是 GAP；RTL 时镜像。"""
-        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
-            return self.GAP, self._lead
-        return self._lead, self.GAP
-
-    def _sync_margins(self) -> None:
-        left, right = self._sides()
-        self.layout().setContentsMargins(left, self.GAP, right, self.GAP)
-        self.update()
-
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.LayoutDirectionChange:
-            self._sync_margins()
-
-    def set_leading_gap(self, gap: int) -> None:
-        """侧栏收起时（工作台），页面左边也留出与右边相同的间隙，圆角不贴窗口边。"""
-        gap = max(0, min(self.GAP, int(gap)))
-        if gap == self._lead:
+    def set_top(self, height: int, token: str) -> None:
+        """内容往下让出 ``height``，让出来的那一条用 ``token`` 的颜色。"""
+        if (height, token) == (self._top, self._token):
             return
-        self._lead = gap
-        self._sync_margins()
-
-    def leading_gap(self) -> int:
-        return self._lead
-
-    def _sheet_rect(self) -> QRectF:
-        left, right = self._sides()
-        return QRectF(left, self.GAP, self.width() - left - right,
-                      self.height() - 2 * self.GAP)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().resizeEvent(event)
-        from PySide6.QtGui import QPainterPath, QRegion
-
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.content.rect()), self.RADIUS, self.RADIUS)
-        self.content.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        self._top, self._token = height, token
+        self.layout().setContentsMargins(0, height, 0, 0)
+        self.layout().activate()
+        self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self.paint_shadow(painter, self._sheet_rect())
+        painter.fillRect(self.rect(), theme_module.qcolor(_tokens()[self._token]))
         painter.end()
-
-    def paint_shadow(self, painter: QPainter, rect: QRectF) -> None:
-        """三层投影；侧栏开合的过渡画面用同一份画法。"""
-        tokens = _tokens()
-        dark = tokens.get("bg-page", "#fff").lower() < "#808080"
-        painter.setPen(Qt.PenStyle.NoPen)
-        for grow, offset, alpha in ((14, 8, 6), (7, 3, 8), (2, 1, 12)):
-            ink = style_module.shadow_ink()
-            ink.setAlpha(int(alpha * (2.2 if dark else 1.0)))
-            painter.setBrush(ink)
-            painter.drawRoundedRect(rect.adjusted(-grow / 2, -grow / 4 + offset, grow / 2, grow / 2 + offset),
-                                    self.RADIUS + grow / 3, self.RADIUS + grow / 3)
 
 
 class PageStack(QStackedWidget):
@@ -1145,37 +776,11 @@ class WindowDragArea(QObject):
 
 
 class ShellCanvas(QWidget):
-    """窗口最底的一层（外壳）：比页面深一档的灰，纵向微渐变。"""
+    """窗口最底的一层，与侧栏同色：侧栏收起、展开时露出来的就是它。"""
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        tokens = _tokens()
-        start = theme_module.qcolor(tokens.get("bg-shell-start", tokens["bg-glass"]))
-        end = theme_module.qcolor(tokens.get("bg-shell-end", tokens["bg-glass"]))
-        rect = QRectF(self.rect())
-        gradient = QLinearGradient(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
-        gradient.setColorAt(0.0, start)
-        gradient.setColorAt(1.0, end)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), gradient)
-        painter.end()
-
-
-class GradientCanvas(QWidget):
-    """主工作区的底：页面色 → 淡淡的品牌蓝（135°，设计稿 Background Gradient）。
-
-    夜间主题的两端相同，所以自然是纯色，不会"发蓝光"。
-    """
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        tokens = _tokens()
-        start = theme_module.qcolor(tokens.get("bg-gradient-start", tokens["bg-page"]))
-        end = theme_module.qcolor(tokens.get("bg-gradient-end", tokens["bg-page"]))
-        rect = QRectF(self.rect())
-        gradient = QLinearGradient(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
-        gradient.setColorAt(0.0, start)
-        gradient.setColorAt(1.0, end)
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), gradient)
+        painter.fillRect(self.rect(), theme_module.qcolor(_tokens()["bg-shell"]))
         painter.end()
 
 
@@ -1741,9 +1346,10 @@ def _night() -> bool:
 class ProgressLine(QWidget):
     """4px 圆头细进度条（QSS 的 QProgressBar 画不出圆头 + 0 高度的轨道）。"""
 
-    def __init__(self, value: int = 0, *, token: str = "accent",
+    def __init__(self, value: int = 0, *, token: str = "accent", track: str = "bg-surface-sunken",
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._track = track
         self.setFixedHeight(4)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._value = max(0, min(100, int(value)))
@@ -1771,7 +1377,7 @@ class ProgressLine(QWidget):
             track = (QColor(255, 255, 255, 60) if _night()
                      else theme_module.qcolor(tokens["border-divider"]))
         else:
-            track = theme_module.qcolor(tokens["bg-surface-sunken"])
+            track = theme_module.qcolor(tokens[self._track])
         painter.setBrush(track)
         painter.drawRoundedRect(rect, 2, 2)
         if self._value:
@@ -2020,10 +1626,10 @@ class DataTable(QTableWidget):
 
 __all__ = [
     "BADGE_TONES", "DataTable", "DocThumb", "FilterChipButton", "FilterChips",
-    "GradientCanvas", "IconBadge",
+    "IconBadge",
     "MetricCards", "ModeCard", "ModeCards", "OptionCard", "ProgressLine", "SearchBar",
     "SectionCard", "STATUS_CELL_INDENT", "StatusDot", "StatusLabel", "TERM_TONES",
-    "nav_item", "relative_time", "status_cell", "status_cell_width",
+    "relative_time", "status_cell", "status_cell_width",
 ]
 
 
@@ -2276,12 +1882,14 @@ class SkeletonPanel(QObject):
 
     def __init__(self, host: QWidget, spec: SkeletonSpec,
                  parent: QObject | None = None, *, accessible_name: str = "",
-                 accessible_description: str = "") -> None:
+                 accessible_description: str = "", view: SkeletonView | None = None) -> None:
         super().__init__(parent or host)
         self._host = host
-        self._view = SkeletonView(
+        self._view = view or SkeletonView(
             spec, host, accessible_name=accessible_name,
             accessible_description=accessible_description)
+        if view is not None:        # 页面自己画骨架（任务库的封面网格）
+            view.setParent(host)
         self._view.hide()
         host.installEventFilter(self)
         self._delay = QTimer(self)
@@ -2304,6 +1912,9 @@ class SkeletonPanel(QObject):
 
     def visible(self) -> bool:
         return self._view.isVisible()
+
+    def raise_(self) -> None:
+        self._view.raise_()
 
     def begin(self) -> None:
         """A read started. Show the skeleton only if it outlives the delay."""
@@ -3725,7 +3336,7 @@ class CountBadge(QWidget):
     """计数小药丸：18px 高、半高圆角、11px 半粗体（侧栏「项目」与项目列表的待审核数）。
 
     自己画，不走 QLabel 的芯片 QSS：那一套带 10px 横向内边距和描边，数字会被撑成方块。
-    ``tone``：``info``（强调色浅底）/ ``muted``（中性）。
+    ``tone``：``info``（强调色浅底）/ ``warn``（琥珀浅底，等人处理）/ ``muted``（中性）。
     """
 
     HEIGHT = 18
@@ -3762,6 +3373,7 @@ class CountBadge(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         tokens = theme_module.tokens(style_module.current_theme())
         fill, ink = ((tokens["accent-soft"], tokens["accent"]) if self._tone == "info"
+                     else (tokens["warning-soft"], tokens["library-warn"]) if self._tone == "warn"
                      else (tokens["bg-subtle"] if "bg-subtle" in tokens else tokens["border-hairline"],
                            tokens["text-secondary"]))
         painter = QPainter(self)

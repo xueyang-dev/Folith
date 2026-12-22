@@ -327,51 +327,57 @@ def test_large_workbench_recolors_model_roles_on_demand(client):
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["privacy-off", "privacy-on"])
 def test_sidebar_rows_follow_every_theme_switch(client, enabled):
-    """浅 ↔ 深来回切换，侧栏隐私模式行（和选中的导航行）用的都是当前主题的颜色。
+    """浅 ↔ 深来回切换，侧栏画出来的样子和「用这个主题直接启动」逐像素一致。
 
     真实缺陷：``apply_theme`` 最后才改当前主题名，而 ``setStyleSheet`` 期间控件已经
-    收到 StyleChange 并按旧名字取了色——切到夜间后这一行仍是白底、文字几乎看不见。
+    收到 StyleChange 并按旧名字取了色——切到夜间后隐私模式那一处仍是白底。
+    侧栏换过一版：整行的隐私开关变成了底部的盾牌和开启后的徽标，所以改为比整个侧栏。
     """
-    from PySide6.QtGui import QColor
+    from PySide6.QtGui import QImage
     from folith.qt import theme
-    from folith.qt.privacy_widgets import PrivacyBadge, SidebarPrivacyControl
+    from folith.qt.library_sidebar import LibrarySidebar
 
     window, app = client["window"], client["app"]
-    home = window.home
-    row = home.privacy_control
-    row.set_enabled(enabled)  # 只改界面状态，不落盘
+    sidebar = window.home.sidebar
+
+    def show_privacy(target):  # 只改界面状态，不落盘
+        target.privacy_control.set_enabled(enabled)
+        target.privacy_badge.setVisible(enabled)
+
+    show_privacy(sidebar)
     try:
         for expected in ("dark", "light", "dark", "light"):
             window.settings.setValue(window.THEME_KEY, expected)
             assert window.apply_theme_preference() == expected
             app.processEvents()
-            tokens = theme.tokens(expected)
 
-            # 与"用这个主题直接启动"的同一个控件逐项一致。
-            fresh = SidebarPrivacyControl()
-            fresh.set_enabled(enabled)
-            assert row.styleSheet() == fresh.styleSheet()
-            assert row.state_label.styleSheet() == fresh.state_label.styleSheet()
-            assert (row.icon_label.pixmap().toImage()
-                    == fresh.icon_label.pixmap().toImage())
+            fresh = LibrarySidebar()
+            fresh.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            fresh._column.setContentsMargins(sidebar._column.contentsMargins())
+            fresh.engine.show_state(sidebar.engine.label.text(), sidebar.engine.dot.property("state"))
+            show_privacy(fresh)
+            fresh.resize(sidebar.size())
+            fresh.show()
+            app.processEvents()
+            painted, wanted = (view.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
+                               for view in (sidebar, fresh))
+            different = [(x, y) for y in range(painted.height()) for x in range(painted.width())
+                         if painted.pixel(x, y) != wanted.pixel(x, y)]
+            assert not different, (expected, len(different), min(different), max(different))
+            assert sidebar.privacy_badge.styleSheet() == fresh.privacy_badge.styleSheet()
+            assert (sidebar.privacy_badge.text_label.styleSheet()
+                    == fresh.privacy_badge.text_label.styleSheet())
+            fresh.close()
             fresh.deleteLater()
-            badge = PrivacyBadge()
-            assert home.privacy_badge.styleSheet() == badge.styleSheet()
-            assert home.privacy_badge.text_label.styleSheet() == badge.text_label.styleSheet()
-            badge.deleteLater()
 
-            # 真正画出来的底色与文字色，不只是样式表字符串。
-            ink = row.title_label.palette().windowText().color()
-            assert ink.name() == theme.qcolor(tokens["text-primary"]).name()
-            if not enabled:
-                image = row.grab().toImage()
-                painted = image.pixelColor(image.width() // 2, 5 * image.height() // row.height())
-                assert painted.name() == theme.qcolor(tokens["bg-surface"]).name()
-
-            # 选中的导航行：投影颜色同样在 StyleChange 里取。
-            shadow = home.tasks_button.graphicsEffect()
-            assert shadow is not None
-            assert shadow.color() == (QColor(0, 0, 0, 50) if expected == "dark"
-                                      else QColor(30, 41, 70, 16))
+            # 两边一起错也要能发现：底色和选中行直接对 token。
+            tokens = theme.tokens(expected)
+            ratio = painted.devicePixelRatio()
+            row = sidebar.tasks_button.geometry()
+            for x, y, token in ((2, row.center().y(), "bg-shell"),
+                                (row.center().x(), row.top() + 4, "accent-fill")):
+                assert (painted.pixelColor(int(x * ratio), int(y * ratio)).name()
+                        == theme.qcolor(tokens[token]).name())
     finally:
-        row.set_enabled(False)
+        sidebar.privacy_control.set_enabled(False)
+        sidebar.privacy_badge.setVisible(False)

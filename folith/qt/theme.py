@@ -40,6 +40,11 @@ CONTROL = {"sm": 26, "md": 30, "lg": 34, "row": 36, "header": 30}
 FONT_STACK = ("SF Pro Text", "Segoe UI", "Helvetica Neue", "PingFang SC",
               "Hiragino Sans GB", "Microsoft YaHei", "Geeza Pro", "Arial",
               "Noto Sans Arabic", "Noto Sans SC")
+#: 衬线族链：只用在任务库的封面书名上。拉丁字母优先系统自带的 New York（由
+#: ``style._register_display_font`` 注册），Windows 落到 Georgia；中日文落到各平台的宋体 / 明体。
+SERIF_STACK = (".New York", "New York", "Georgia", "Cambria", "Songti SC", "STSong",
+               "SimSun", "Hiragino Mincho ProN", "Yu Mincho", "Geeza Pro",
+               "Times New Roman", "Noto Serif", "Noto Serif CJK SC", "Noto Naskh Arabic")
 MONO_STACK = ("SF Mono", "Menlo", "Monaco", "Courier New")
 #: 字号阶梯：**7 档**（设计审校 40 号第三节）。层级靠"大小 + 粗细 + 颜色"三层表达，
 #: 不靠加粗一切。键是用途，不是档位：同一档可以有几个用途名，但值只能取这 7 个之一
@@ -104,10 +109,10 @@ def reading_font_stack() -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for name in (_reading_font, *FONT_STACK) if name))
 
 
-#: 三层表面（E 层次 v2，``docs/ui-audit/40-design-review-2026-10-16`` 第十二节）：
+#: 三层表面：
 #:
-#: * ``shell`` —— 窗口底与侧栏：最深的一层灰（token ``bg-shell-start/end``）；
-#: * ``sheet`` —— 内容页：浮在外壳上的一张圆角纸（``bg-page``）；
+#: * ``shell`` —— 窗口底与侧栏：一块平的灰（token ``bg-shell``）；
+#: * ``sheet`` —— 内容页：挨着侧栏的另一块平的底色，铺到窗口边（``bg-library`` / ``bg-page``）；
 #: * ``card``  —— 页面上的卡片：中性底色（``bg-surface``）和内侧细线，按需加投影。
 #:
 #: 每一档投影是几层叠加的圆角矩形（模拟模糊）：``(外扩, 下移, 不透明度)``。
@@ -132,6 +137,11 @@ ELEVATION_PAD = (0, 0, 0, 9)
 ELEVATION_NIGHT_GAIN = 2.6
 #: 选中环：白色间隙 + 半透明主色环（不再是 2px 实心粗边，审校"控件语言不统一"）。
 SELECTION_RING = {"gap": 2.0, "width": 2.0, "alpha": 0.45}
+
+#: 封面上的书名（衬线）：从大到小试，放得下哪一档用哪一档。它是封面图案的一部分，
+#: 不进界面文字的 FONT_STEPS。
+COVER_SIZES = (20, 17, 14)
+COVER_SIZES_SMALL = (12, 11)
 
 #: 文字角色：同一种信息在任何界面都长一个样（审校"字体层级"）。
 #: ``(字号, 字重, 颜色 token)``；字号只能取 FONT_STEPS。QSS 里用 ``QLabel[textRole="…"]``。

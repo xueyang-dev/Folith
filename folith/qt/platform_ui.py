@@ -115,12 +115,26 @@ _CUSTOM = {
 }
 
 
+#: Finder deletes with ⌘⌫, Explorer with Del: same action, the platform's own key.
+_PER_PLATFORM = {
+    "library_open": ("Return", "Return"),
+    "library_delete": ("Ctrl+Backspace", "Delete"),
+}
+
+
 def shortcut(action: str) -> QKeySequence:
+    if action in _PER_PLATFORM:
+        return QKeySequence(_PER_PLATFORM[action][0 if is_macos() else 1])
     if action in _STANDARD:
         sequence = QKeySequence(_STANDARD[action])
         if not sequence.isEmpty():
             return sequence
     return QKeySequence(_CUSTOM[action]) if action in _CUSTOM else QKeySequence()
+
+
+def matches(event, action: str) -> bool:
+    """Does this key press mean ``action``?  For views that handle keys themselves."""
+    return QKeySequence(event.keyCombination()) == shortcut(action)
 
 
 def shortcut_text(action: str) -> str:
@@ -207,3 +221,14 @@ def configure_title_bar(window, sync_safe_area) -> None:
         from .macwindow import configure_title_bar as configure
 
         configure(window, sync_safe_area)
+
+
+def hide_window_title(window) -> None:
+    """Every page reaches the top of the window; macOS would draw the title over it.
+
+    Windows and Linux keep their own title bar, title included.
+    """
+    if is_macos():
+        from .macwindow import hide_window_title as hide
+
+        hide(window)

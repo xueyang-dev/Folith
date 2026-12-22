@@ -121,17 +121,18 @@ def test_task_tile_is_the_cover_itself(app):
 
     row = adapter.JobRow(job_id="j", filename="Survey.pdf", project_id=None, target_lang="简体中文",
                          status_label="待审校", progress_label="", runtime_status="idle",
-                         segment_count=700, updated_at="", active=False, attention_count=2,
+                         segment_count=1700, updated_at="", active=False, attention_count=2,
                          attention_tone="warning")
-    card = views._TaskCard(row, tone="muted")
-    card.set_tile_width(220)
+    card = views._TaskCard(row)
+    card.set_cover_width(196)
     cover = card.paper.geometry()
     assert abs(cover.height() / cover.width() - views._TaskCard.ASPECT) < 0.02
-    # F8：文字从封面上移到纸页下方，封面保持干净。
-    assert not hasattr(card, "overlay"), "文字不再浮在封面上"
-    assert card.text_panel.geometry().top() >= cover.bottom(), "文字排在纸页下方"
-    assert card.title.text() == "Survey.pdf" and "700 段" in card.meta.text()
-    assert cover.contains(card.attention.geometry().center()), "problems badge sits on the glass"
+    # F8：状态和段落数在封面下方，封面上只有书名、格式和语言方向。
+    for label in (card.title, card.status_label, card.meta, card.more):
+        assert label.geometry().top() > cover.bottom()
+    assert card.title.text() == "Survey", "书名去掉扩展名，格式写在封面左下角"
+    assert "1,700 段" in card.meta.text()
+    assert "2 项需要处理" in card.toolTip(), "要处理的问题在悬停提示和菜单里，不盖住封面"
     resting = card.paper.y()
     card._set_lift(1.0)
     assert card.paper.y() < resting
