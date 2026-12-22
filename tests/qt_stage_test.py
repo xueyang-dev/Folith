@@ -405,25 +405,6 @@ def test_qa_headline_percent_matches_the_card_and_footer_source():
 
 # --------------------------------------------------- B-134：胶囊贴合文字 ----
 
-def _capsule_width(button):
-    """按 paintEvent 同一套算法算出高亮底框的宽度（贴住实际绘制内容）。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QFontMetrics
-    label_font, hint_font = button._fonts()
-    show_hint = button.hint_visible_at(button.width())
-    hint_w = (QFontMetrics(hint_font).horizontalAdvance(button._hint) + 2) if show_hint else 0
-    cursor = 13.0
-    if button._has_marker():
-        cursor += button.MARKER + 5
-    limit = max(0, int(button.width() - cursor - 13))
-    lm = QFontMetrics(label_font)
-    label_text = (lm.elidedText(button._label, Qt.TextElideMode.ElideRight, limit)
-                  if limit > 0 else "")
-    label_w = min(limit, lm.horizontalAdvance(label_text) + 2)
-    content = label_w + (6 + hint_w if show_hint else 0)
-    return content + 13  # 两侧各 13 内边距
-
-
 def test_narrow_capsule_hugs_the_text_without_a_gutter(qapp):
     """B-134：比带 hint 宽度略窄时，高亮胶囊贴合实际文字，不留大片空白。"""
     bar = _bar(qapp, stage.stage_view(
@@ -434,7 +415,110 @@ def test_narrow_capsule_hugs_the_text_without_a_gutter(qapp):
     # 分配一个只比含 hint 宽度小几像素的宽度。
     translate.resize(with_hint - 4, translate.height())
     # 不该画提示（放不下），胶囊宽度应贴合「标签 + 内边距」，远小于控件宽度。
-    capsule = _capsule_width(translate)
+    capsule = translate.content_geometry().highlight.width()
     assert translate.hint_visible_at(translate.width()) is False
     assert capsule <= translate.width() + 1
     assert capsule < with_hint - 4, "窄窗下不该按含 hint 的宽度画出大段空底"
+
+
+def _painted_columns(button, monkeypatch, scale=4):
+    """真的画一遍，量出高亮的左右边和里面内容的左右边（逻辑像素）。"""
+    from PySide6.QtGui import QImage
+
+    from folith.qt import stagebar
+
+    # 高亮换成纯绿、勾换成黑：高亮和白底混出来的边缘像素绿色分量都是满的，内容则不是。
+    real = stagebar.theme_module.tokens
+    monkeypatch.setattr(stagebar.theme_module, "tokens", lambda theme: {
+        **real(theme), "accent-soft": "#00ff00", "success": "#000000"})
+    image = QImage(button.size() * scale, QImage.Format.Format_RGB32)
+    image.setDevicePixelRatio(scale)
+    image.fill(0xFFFFFF)
+    button.render(image)
+    middle = image.height() // 2
+    filled = [x for x in range(image.width()) if image.pixelColor(x, middle).red() < 128
+              or image.pixelColor(x, middle).green() < 200]
+    ink = [x for x in range(image.width())
+           if any(image.pixelColor(x, y).green() < 160 for y in range(image.height()))]
+    return (filled[0] / scale, (filled[-1] + 1) / scale, ink[0] / scale, (ink[-1] + 1) / scale)
+
+
+@pytest.mark.parametrize("rtl", [False, True], ids=["ltr", "rtl"])
+@pytest.mark.parametrize("state, hint, squeezed", [
+    (stage.DONE, "", False), (stage.CURRENT, "", False), (stage.ATTENTION, "", False),
+    (stage.DONE, "22 段未完成", False), (stage.ATTENTION, "22 段未完成", False),
+    (stage.DONE, "22 段未完成", True), (stage.CURRENT, "22 段未完成", True),
+], ids=["check", "plain", "bang", "check-hint", "bang-hint", "check-squeezed", "plain-squeezed"])
+def test_highlight_wraps_everything_with_equal_padding(qapp, monkeypatch, state, hint, squeezed, rtl):
+    """高亮包住「勾/叹号 + 文字 + 提示」，左右留白相等；提示被挤掉时不留空底。"""
+    from PySide6.QtCore import Qt
+
+    from folith.qt.stagebar import StepButton
+
+    button = StepButton(stage.REVIEW, 3)
+    button.setLayoutDirection(Qt.LayoutDirection.RightToLeft if rtl
+                              else Qt.LayoutDirection.LeftToRight)
+    button.set_step("翻译", state, hint)
+    button.set_active(True)
+    button.resize(button._size_hint(show_hint=bool(hint)).width() - (4 if squeezed else 0),
+                  button.HEIGHT)
+    geometry = button.content_geometry()
+    assert (geometry.hint is not None) is (bool(hint) and not squeezed)
+    assert (geometry.marker is not None) is (state != stage.CURRENT)
+
+    left, right, first, last = _painted_columns(button, monkeypatch)
+    # 字形和图标自带一点边距，所以量出来的留白允许比 PAD 多一点、两侧差一点。
+    before, after = first - left, right - last
+    assert button.PAD - 1 <= before <= button.PAD + 3, (left, first)
+    assert button.PAD - 1 <= after <= button.PAD + 3, (last, right)
+    # 从阅读方向的起点贴着控件边开始。
+    assert (button.width() - right if rtl else left) <= 0.5
+    button.deleteLater()
+
+
+def test_step_check_is_drawn_at_the_screens_pixel_density(qapp, monkeypatch):
+    """2 倍屏上勾要按 2 倍像素画：放大的低清图每 2×2 个像素都是同一个颜色。"""
+    from PySide6.QtGui import QImage
+
+    from folith.qt.stagebar import StepButton
+
+    monkeypatch.setattr(StepButton, "devicePixelRatioF", lambda _self: 2.0)
+    button = StepButton(stage.TRANSLATE, 2)
+    button.set_step("翻译", stage.DONE, "")
+    button.resize(button.sizeHint())
+    image = QImage(button.size() * 2, QImage.Format.Format_RGB32)
+    image.setDevicePixelRatio(2)
+    image.fill(0xFFFFFF)
+    button.render(image)
+    marker = button.content_geometry().marker
+    x0, y0, side = int(marker.x() * 2), int(marker.y() * 2), button.MARKER * 2
+    blocks = [{image.pixel(x + dx, y + dy) for dx in (0, 1) for dy in (0, 1)}
+              for x in range(x0, x0 + side, 2) for y in range(y0, y0 + side, 2)]
+    assert any(len(block) > 1 for block in blocks), "勾是把低清图放大画出来的"
+    button.deleteLater()
+
+
+def test_directly_drawn_icons_carry_the_pixel_density(qapp, monkeypatch):
+    """下拉框箭头、通知条图标与步骤条的勾走同一条路，也不能是低清图。"""
+    from PySide6.QtWidgets import QWidget
+
+    from folith.qt import icons, style
+    from folith.qt.notifications import NoticeBanner, Toast
+
+    plain, sharp = icons.pixmap("check", 12), icons.pixmap("check", 12, dpr=2.0)
+    assert (plain.width(), sharp.width()) == (12, 24)
+    assert sharp.deviceIndependentSize().width() == 12
+
+    monkeypatch.setattr(QWidget, "devicePixelRatioF", lambda _self: 2.0, raising=False)
+    seen = []
+    real = icons.pixmap
+    monkeypatch.setattr(icons, "pixmap", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1])
+    host = QWidget()
+    host.resize(400, 200)
+    combo = style.ComboBox(host)
+    combo.grab()
+    Toast(host).present("已保存")
+    NoticeBanner(host).set_notice("已保存")
+    assert len(seen) >= 3
+    assert all(item.devicePixelRatio() == 2.0 for item in seen)
+    host.deleteLater()

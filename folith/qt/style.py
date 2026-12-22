@@ -2731,11 +2731,12 @@ class ComboBox(QComboBox):
             # 少数平台样式在可编辑态下返回空矩形：退回 QSS 预留的右侧 22px 带。
             rect = QRect(self.width() - 22, 0, 22, self.height())
         token = "text-secondary" if self.isEnabled() else "text-muted"
-        arrow = icons.pixmap("chevron-down", self.ARROW, token)
+        arrow = icons.pixmap("chevron-down", self.ARROW, token,
+                             dpr=self.devicePixelRatioF())
         painter = QPainter(self)
         painter.drawPixmap(
-            int(rect.center().x() - arrow.width() / 2),
-            int(rect.center().y() - arrow.height() / 2), arrow)
+            int(rect.center().x() - self.ARROW / 2),
+            int(rect.center().y() - self.ARROW / 2), arrow)
         painter.end()
 
 

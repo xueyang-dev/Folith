@@ -82,7 +82,8 @@ class Toast(QFrame):
         self._slot = max(0, int(slot))
         status = TONE_STATUS[self._tone]
         self.icon_label.setPixmap(icons.pixmap(TONE_ICONS[self._tone], 16,
-                                               theme.STATUS_TONES[status]))
+                                               theme.STATUS_TONES[status],
+                                               dpr=self.devicePixelRatioF()))
         self.label.setProperty("tone", status)
         style.repolish(self.label)
         self.label.setText(self._message)
@@ -274,7 +275,8 @@ class NoticeBanner(QFrame):
         self._message = " ".join(message.split())
         status = TONE_STATUS[self._tone]
         self.icon_label.setPixmap(icons.pixmap(TONE_ICONS[self._tone], 16,
-                                               theme.STATUS_TONES[status]))
+                                               theme.STATUS_TONES[status],
+                                               dpr=self.devicePixelRatioF()))
         self.label.setProperty("tone", status)
         style.repolish(self.label)
         self.setAccessibleName(message)

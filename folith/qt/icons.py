@@ -465,13 +465,17 @@ def icon(name: str, size: int = 16, color: str | QColor = "text-secondary", *,
 
 
 def pixmap(name: str, size: int = 16, color: str | QColor = "text-secondary",
-           *, stroke: float | None = None, duotone: bool = False) -> QPixmap:
+           *, stroke: float | None = None, duotone: bool = False,
+           dpr: float = 1.0) -> QPixmap:
     """画出一个**当下**颜色的图标（静态，不随主题更新）。
 
     只用于"当场就画进别的东西里"的场合（委托 ``paint``、自绘控件的 ``paintEvent``）。
     要放在界面上长期显示的图标，用 :func:`icon` 或 :class:`IconLabel`。
+    ``size`` 是逻辑像素；``dpr`` 传控件的 ``devicePixelRatioF()``，否则高清屏上发虚。
     """
-    return render(name, size, size, resolve_color(color), duotone=duotone, stroke=stroke)
+    side = max(1, round(size * dpr))
+    return render(name, side, side, resolve_color(color), duotone=duotone, stroke=stroke,
+                  dpr=dpr)
 
 
 class IconLabel(QWidget):
