@@ -8568,7 +8568,7 @@ def save_provider_config(provider, model, api_key, base_url=None, reviewer=None,
                          connection_models=None, connection_levels=None,
                          may_forward=None):
     """把 AI 引擎配置落盘（本地单机工具，0600 权限），重启后自动加载。"""
-    from folith.engine.provider_config_persistence import save_provider_config as _save
+    from folith.engine.connection_settings_persistence import save_provider_config as _save
     return _save(
         provider, model, api_key, base_url=base_url, reviewer=reviewer,
         reasoning_effort=reasoning_effort, connections=connections,
