@@ -633,6 +633,22 @@ class StudioDesk(QWidget):
         if self.height() != height:
             self.setFixedHeight(height)
 
+    def _stop_animations(self) -> None:
+        stage = getattr(self, "stage", None)
+        if stage is not None:
+            stage.stop_animations()
+        for member in getattr(self, "members", {}).values():
+            member._motion.stop_all(finalize=True)
+            member._finish_action()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_animations()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._stop_animations()
+        super().closeEvent(event)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.arrange()
