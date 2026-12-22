@@ -10,11 +10,12 @@ from __future__ import annotations
 import copy
 import json
 import os
+import time
 
 import pytest
 
 import core
-from folith import annotation_staging, operation_log
+from folith import annotation_staging, delivery, models, operation_log
 from folith import translation_candidates as tc
 from folith.annotation_staging import (
     STAGING_DIR_NAME,
@@ -24,6 +25,7 @@ from folith.annotation_staging import (
 from folith.application import operations
 from folith.engine import book_bible_commit as book_bible_commit
 from folith.engine import candidates as engine_candidates
+from folith.engine import delivery_state as engine_delivery_state
 from folith.engine import segments as engine_segments
 from folith.storage import job_repository as repository
 from folith.storage import state_journal
@@ -1110,6 +1112,11 @@ def _benchmark_preview(job_id, state, start, count):
         occurrences=occurrences)
 
 
+def _apply_budget_seconds():
+    """#1151: relax the UI-blocking budget on shared CI runners only."""
+    return 1.5 if os.environ.get("CI") else 0.5
+
+
 def test_post_save_cleanup_order_partial_failure_and_restart_compensation(
         job_env, monkeypatch):
     job_id = "oc313-cleanup-compensation"
@@ -1288,13 +1295,18 @@ def test_apply_diagnostics_report_scans_timings_cache_and_zero_unsafe_edits(
     core.save_job_state(job_id, state)
     reports = []
     start = 0
+    budget = _apply_budget_seconds()
     for count in (10, 100, 500):
         preview = _benchmark_preview(job_id, state, start, count)
+        started = time.perf_counter()
         result = operations.apply_book_bible_ripple(
             job_id, preview, actor="user", confirmed=True)
+        elapsed = time.perf_counter() - started
         assert result["saved"] is True and result["status"] == "applied"
         assert len(result["applied"]) == count
         diag = result["diagnostics"]
+        assert elapsed < budget, (count, elapsed, diag["timings_ms"])
+        assert diag["timings_ms"]["total"] < budget * 1000.0
         assert diag["requested_rows"] == count
         assert diag["applied_rows"] == count
         assert diag["candidates_created"] == count
@@ -1326,6 +1338,226 @@ def test_apply_diagnostics_report_scans_timings_cache_and_zero_unsafe_edits(
     assert "diagnostics" not in reloaded
     assert "performance_report" not in reloaded
     assert _version(reloaded) == 3
+    # Direct full-validation equivalence after the three applies: the state's
+    # incremental cache still hits with zero revalidation and its report is
+    # identical to the final full gate, including the persisted gate record.
+    incremental_report = \
+        incremental_delivery.validate_delivery_translation_state_incremental(
+            copy.deepcopy(reloaded), [], job_id=job_id)
+    stats = incremental_delivery.last_run_stats()
+    assert stats["cache_hit"] is True
+    assert stats["full_fallback"] is False
+    assert stats["segments_revalidated"] == 0
+    assert stats["segments_reused"] == 1500
+    full_report = core.validate_delivery_translation_state(
+        copy.deepcopy(reloaded))
+    assert incremental_report == full_report
+    assert reloaded["delivery_validation"] == \
+        engine_delivery_state._delivery_validation_record(full_report)
+    assert reloaded["delivery_status"] == \
+        delivery.compute_delivery_status(reloaded)
+
+
+def test_ripple_and_settings_keep_glossary_versions_history(
+        job_env):
+    job_id = "oc345-glossary-history"
+    state = _benchmark_job(job_id, page_count=300, paragraphs_per_page=5)
+
+    def frozen(version, target, frozen_at):
+        entries = [models.normalize_glossary_entry({
+            "id": "g-history", "source": "旧词", "target": target,
+            "preferred": target, "behavior": "translate",
+            "status": "locked", "scope": "document",
+        })]
+        return {
+            "version": version,
+            "source_hash": f"source-{version}",
+            "entries": entries,
+            "frozen_at": frozen_at,
+            "glossary_hash": models.glossary_hash(entries),
+            "frozen_by": "user",
+        }
+
+    v1 = frozen(1, "旧译", "2026-12-01T00:00:00+00:00")
+    v2 = frozen(2, "新译", "2026-12-02T00:00:00+00:00")
+    state["glossary_versions"] = [copy.deepcopy(v1), copy.deepcopy(v2)]
+    state["glossary_frozen"] = copy.deepcopy(v2)
+    state["glossary"] = copy.deepcopy(v2["entries"])
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    from folith import incremental_delivery
+
+    warmed = incremental_delivery.warm_delivery_validation_cache(
+        state, job_id=job_id)
+    assert warmed is not None
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    preview = _benchmark_preview(job_id, state, 0, 100)
+    before_truth_version = _version(state)
+    result = operations.apply_book_bible_ripple(
+        job_id, preview, actor="user", confirmed=True)
+    assert result["saved"] is True and result["status"] == "applied"
+    assert len(result["applied"]) == 100
+    assert result["diagnostics"]["correctness"]["wrong_edit"] == 0
+    assert result["diagnostics"]["correctness"]["missed_edit"] == 0
+    assert result["diagnostics"]["correctness"]["needs_review"] == 0
+
+    reloaded = core.load_job_state(job_id)
+    assert _version(reloaded) == before_truth_version + 1
+    assert reloaded["glossary_versions"] == [v1, v2]
+    assert reloaded["glossary_frozen"] == v2
+    assert reloaded["glossary"] == v2["entries"]
+    assert reloaded["pairs"][0]["target"] == "周衡见到林小姐。"
+    assert reloaded["pairs"][99]["target"] == "周衡见到林小姐。"
+    assert reloaded["pairs"][100]["target"] == _RIPPLE_TARGET
+
+    incremental_report = \
+        incremental_delivery.validate_delivery_translation_state_incremental(
+            copy.deepcopy(reloaded), [], job_id=job_id)
+    stats = incremental_delivery.last_run_stats()
+    assert stats["cache_hit"] is True and stats["full_fallback"] is False
+    assert stats["segments_revalidated"] == 0
+    assert incremental_report == core.validate_delivery_translation_state(
+        copy.deepcopy(reloaded))
+
+    settings_preview = {
+        "preview_id": "oc345-settings-glossary-history",
+        "kind": "settings",
+        "rows": [],
+        "settings": {"glossary": [{
+            "id": "g-history", "source": "旧词", "target": "定稿",
+            "preferred": "定稿", "status": "locked", "scope": "document",
+        }]},
+    }
+    settings_result = operations.apply_book_bible_ripple(
+        job_id, settings_preview, actor="user", confirmed=True)
+    assert settings_result["saved"] is True
+    assert settings_result["settings_changed"] is True
+    assert settings_result["applied"] == []
+    after_settings = core.load_job_state(job_id)
+    assert _version(after_settings) == _version(reloaded)
+    versions = after_settings["glossary_versions"]
+    assert len(versions) == 3
+    assert versions[:2] == [v1, v2]
+    appended = versions[2]
+    assert appended["version"] == 3
+    assert appended["frozen_by"] == "user"
+    assert appended["glossary_hash"] == models.glossary_hash(
+        appended["entries"])
+    assert after_settings["glossary_frozen"] == appended
+    assert after_settings["glossary"] == appended["entries"]
+    updated = [
+        entry for entry in appended["entries"] if entry["id"] == "g-history"
+    ]
+    assert len(updated) == 1 and updated[0]["preferred"] == "定稿"
+    assert v2["entries"][0]["preferred"] == "新译"
+
+    incremental_after = \
+        incremental_delivery.validate_delivery_translation_state_incremental(
+            copy.deepcopy(after_settings), [], job_id=job_id)
+    stats = incremental_delivery.last_run_stats()
+    assert stats["full_fallback"] is True
+    assert incremental_after == core.validate_delivery_translation_state(
+        copy.deepcopy(after_settings))
+
+
+def test_cross_chapter_entity_conflict_resolves_after_real_rule_rename_recheck(
+        job_env):
+    job_id = "oc345-cross-chapter-entity"
+    sources = [
+        "第一章：周衡见到林岚。",
+        "第二章：无关段落。",
+        "第三章：周衡又见到林岚。",
+    ]
+    targets = [
+        "第一章：周衡见到阿岚。",
+        "第二章：无关段落。",
+        "第三章：周衡又见到林小姐。",
+    ]
+    pairs = [{
+        "segment_uid": f"seg-{index}",
+        "source": source, "target": target,
+        "reviewed": False, "review_status": "not_reviewed",
+        "target_provenance": "generated", "from_tm": False,
+    } for index, (source, target) in enumerate(zip(sources, targets))]
+    state = core.new_job_state("cross_chapter.docx")
+    state.update({
+        "p1_done": True, "p2_done": True, "target_lang": "简体中文",
+        "document_profile": {"sections": [
+            {"section_id": "ch1", "start_segment": 0,
+             "end_segment": 0, "chapter": 1},
+            {"section_id": "ch2", "start_segment": 1,
+             "end_segment": 1, "chapter": 2},
+            {"section_id": "ch3", "start_segment": 2,
+             "end_segment": 2, "chapter": 3},
+        ]},
+        "paras": list(sources), "pairs": pairs,
+        "findings": [], "review_stats": {},
+        "entity_registry": [{
+            "source_form": "林岚", "preferred_target": "林小姐",
+            "aliases": [],
+            "observations": [
+                {"target": "阿岚", "segment_id": 0},
+                {"target": "林小姐", "segment_id": 2},
+            ],
+            "occurrences": [0, 2], "first_seen_segment": 0,
+            "status": "locked",
+        }],
+    })
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    initial_report = core.validate_delivery_translation_state(
+        copy.deepcopy(state))
+    assert len(initial_report.get("entity_findings") or []) == 1
+    core._record_delivery_validation_findings(state, initial_report)
+    seeded = [
+        finding for finding in state.get("findings") or []
+        if finding.get("type") == "entity_conflict"
+    ]
+    assert len(seeded) == 1 and not seeded[0].get("resolved")
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    from folith import incremental_delivery
+
+    warmed = incremental_delivery.warm_delivery_validation_cache(
+        state, job_id=job_id)
+    assert warmed is not None
+    core.save_job_state(job_id, state)
+    state = core.load_job_state(job_id)
+    occurrences = []
+    for index in (0, 2):
+        start = sources[index].index("林岚")
+        occurrences.append({
+            "segment_uid": pairs[index]["segment_uid"],
+            "start": start, "end": start + len("林岚"),
+            "surface": "林岚", "speaker": "周衡", "addressee": "林岚",
+            "usage": "address", "status": "confirmed",
+            "chapter": 1 if index == 0 else 3, "paragraph": index,
+        })
+    preview = book_bible_commit.preview_ripple_changes(
+        job_id, old_rules=_RIPPLE_OLD, new_rules=_RIPPLE_NEW,
+        occurrences=occurrences)
+    assert [row["segment_uid"] for row in preview["applicable"]] == ["seg-0"]
+    result = operations.apply_book_bible_ripple(
+        job_id, preview, actor="user", confirmed=True)
+    assert result["saved"] is True and result["status"] == "applied"
+    assert [row["segment_uid"] for row in result["applied"]] == ["seg-0"]
+    reloaded = core.load_job_state(job_id)
+    assert reloaded["pairs"][0]["target"] == "第一章：周衡见到林小姐。"
+    assert reloaded["pairs"][2]["target"] == "第三章：周衡又见到林小姐。"
+    resolved = [
+        finding for finding in reloaded.get("findings") or []
+        if finding.get("type") == "entity_conflict"
+    ]
+    assert len(resolved) == 1 and resolved[0].get("resolved") is True
+    assert resolved[0]["resolution"]["action"] == "entity_consistency_rechecked"
+    incremental_report = \
+        incremental_delivery.validate_delivery_translation_state_incremental(
+            copy.deepcopy(reloaded), [], job_id=job_id)
+    full_report = core.validate_delivery_translation_state(
+        copy.deepcopy(reloaded))
+    assert incremental_report == full_report
+    assert full_report.get("entity_findings") == []
 
 
 def test_ten_thousand_segment_apply_stays_below_half_second_budget(job_env):
@@ -1338,11 +1570,10 @@ def test_ten_thousand_segment_apply_stays_below_half_second_budget(job_env):
     assert warmed is not None
     core.save_job_state(job_id, state)
     preview = _benchmark_preview(job_id, state, 2000, 500)
-    import time as _time
-    started = _time.perf_counter()
+    started = time.perf_counter()
     result = operations.apply_book_bible_ripple(
         job_id, preview, actor="user", confirmed=True)
-    elapsed = _time.perf_counter() - started
+    elapsed = time.perf_counter() - started
     assert result["saved"] is True and len(result["applied"]) == 500
     diag = result["diagnostics"]
     assert diag["scan_counts"]["pairs"] == 10000
@@ -1357,6 +1588,6 @@ def test_ten_thousand_segment_apply_stays_below_half_second_budget(job_env):
     # ~0.5 s UI-blocking stall budget; persistence stays in that layer.
     # Shared CI runners were measured at 0.59-0.83 s for the same work that
     # takes ~0.155 s locally, so CI gets a looser budget; local stays at 0.5 s.
-    budget = 1.5 if os.environ.get("CI") else 0.5
+    budget = _apply_budget_seconds()
     assert elapsed < budget, (elapsed, diag["timings_ms"])
     assert diag["timings_ms"]["total"] < budget * 1000.0
