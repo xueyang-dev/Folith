@@ -64,6 +64,7 @@ class LiveInspector(style.Surface):
         self.src_heading, self.src_body = self.preview.add_field()
         self.translation_heading, self.translation = self.preview.add_field(i18n.tr("当前译文"))
         self.tgt_heading, self.tgt_body = self.preview.add_field()
+        self.event_heading, self.event_body = self.preview.add_field(i18n.tr("最近角色事件"))
 
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
@@ -149,6 +150,10 @@ class LiveInspector(style.Surface):
         self.translation_heading.setVisible(has_translation)
         self.translation.setVisible(has_translation)
         self.translation.setText(state.translation if state else "")
+        has_event = bool(state and state.event_basis)
+        self.event_heading.setVisible(has_event)
+        self.event_body.setVisible(has_event)
+        self.event_body.setText(state.event_basis if has_event else "")
         if state and state.review_id:
             self.open_btn.setText(i18n.tr("进入审校"))
             self.open_btn.setIcon(icons.icon("review"))
@@ -165,6 +170,7 @@ class LiveInspector(style.Surface):
             self.tgt_heading.setText(i18n.tr("当前状态"))
             self.src_body.setText("—")
             self.tgt_body.setText("—")
+            self.event_body.setText("")
             self.locate_btn.setVisible(False)
             self.open_btn.setVisible(True)
             self.sync_footer()

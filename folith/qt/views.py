@@ -2425,8 +2425,7 @@ class WorkbenchView(QWidget):
         self.run_status.setVisible(True)
         self.run_status.set_state(tone=self.run_status.track.tone(), line=message,
                                   line_tone="failed" if error else None)
-        self.run_status.track.setVisible(self.task_started())
-        self.run_status.percent.setVisible(self.task_started())
+        # 进度条的可见性只由 `_render_runtime` 决定：已完成的任务弹一条提示不该让它冒出来。
         self._render_activity()
 
     def open_activity(self) -> None:

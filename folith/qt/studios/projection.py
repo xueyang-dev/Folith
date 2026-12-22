@@ -53,6 +53,7 @@ __all__ = [
     "STATE_IDLE",
     "STATE_NEEDS_CHIEF",
     "STATE_WORKING",
+    "StudioRoleEvent",
     "StudioSeat",
     "StudioSnapshot",
     "StudioZone",
@@ -866,23 +867,310 @@ def _read_active_roles(
     if runtime:
         try:
             for item in _role_events.active_roles(dict(runtime), dict(state)) or ():
-                role = _text(_mapping(item).get("role"))
-                if role and role not in roles:
+                mapping = _mapping(item)
+                role = _text(mapping.get("role"))
+                if not role:
+                    continue
+                if role not in roles:
                     roles.append(role)
         except Exception:  # noqa: BLE001 - projection must stay total
             pass
-    if not roles and role_events:
-        for event in reversed(list(role_events)):
-            if isinstance(event, Mapping):
-                status = _text(event.get("status"))
-                role = _text(event.get("role"))
-            else:
-                status = _text(getattr(event, "status", None))
-                role = _text(getattr(event, "role", None))
-            if status == "running" and role:
-                roles.append(role)
-                break
+    normalized = _normalized_role_events(role_events)
+    for studio_role in _active_role_names(normalized):
+        if studio_role not in roles:
+            roles.append(studio_role)
     return tuple(roles)
+
+
+_EVENT_FAILED_STATUSES = frozenset({
+    "failed", "interrupted", "stalled",
+})
+_EVENT_REVIEW_STATUSES = frozenset({
+    "needs_review", "rejected",
+})
+_EVENT_NEEDS_CHIEF_STATUSES = _EVENT_FAILED_STATUSES | _EVENT_REVIEW_STATUSES
+
+
+@dataclass(frozen=True)
+class StudioRoleEvent:
+    """One real #943 RoleEvent normalized for studio seats (no fabrication)."""
+
+    event_id: str = ""
+    job_id: str = ""
+    role: Optional[str] = None
+    studio_role: Optional[str] = None
+    operation: Optional[str] = None
+    stage: Optional[str] = None
+    status: Optional[str] = None
+    section_id: Optional[str] = None
+    batch: Optional[int] = None
+    segment_ids: Tuple[int, ...] = ()
+    reason: Optional[str] = None
+    artifacts: Tuple[Dict[str, Any], ...] = ()
+    handoff_from: Optional[str] = None
+    handoff_to: Optional[str] = None
+    timestamp: Optional[str] = None
+    call_id: Optional[str] = None
+    attempt: Optional[int] = None
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == _role_events.STATUS_RUNNING
+
+    @property
+    def needs_chief(self) -> bool:
+        return (self.status or "") in _EVENT_NEEDS_CHIEF_STATUSES
+
+    def __getitem__(self, key: str) -> Any:
+        return self.as_dict()[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "job_id": self.job_id,
+            "role": self.role,
+            "studio_role": self.studio_role,
+            "operation": self.operation,
+            "stage": self.stage,
+            "status": self.status,
+            "section_id": self.section_id,
+            "batch": self.batch,
+            "segment_ids": list(self.segment_ids),
+            "reason": self.reason,
+            "artifacts": [dict(item) for item in self.artifacts],
+            "handoff_from": self.handoff_from,
+            "handoff_to": self.handoff_to,
+            "timestamp": self.timestamp,
+            "call_id": self.call_id,
+            "attempt": self.attempt,
+        }
+
+
+def _event_field(event: Any, key: str, default: Any = None) -> Any:
+    if isinstance(event, Mapping):
+        return event.get(key, default)
+    return getattr(event, key, default)
+
+
+def _event_studio_role(role: Any, stage: Any, operation: Any) -> Optional[str]:
+    value = str(role or "").strip().casefold()
+    stage_text = str(stage or "").strip().casefold()
+    op_text = str(operation or "").strip().casefold()
+    if value in ("translator", "translate", "translation"):
+        return ROLE_TRANSLATOR
+    if value in ("reviewer", "review", "repairer", "repair"):
+        return ROLE_REVIEWER
+    if value in ("deliverer", "deliver", "delivery", "freeze"):
+        return ROLE_DELIVERER
+    if value in ("archivist", "details", "detail"):
+        return ROLE_ARCHIVIST
+    if value in ("terminologist", "terms", "glossary"):
+        return ROLE_TERMINOLOGIST
+    if value in ("chief", "chief_editor", "editor"):
+        return ROLE_CHIEF
+    if value in ("human", "") or not value:
+        if stage_text == "deliver" or any(
+                token in op_text for token in ("deliver", "freeze", "snapshot", "export")):
+            return ROLE_DELIVERER
+        if stage_text == "review" or any(
+                token in op_text for token in ("review", "finding", "repair", "candidate")):
+            return ROLE_REVIEWER
+        if stage_text == "translate" or any(
+                token in op_text for token in ("translation", "retry", "segment")):
+            return ROLE_TRANSLATOR
+        if any(token in op_text for token in ("term", "glossary")):
+            return ROLE_TERMINOLOGIST
+        if stage_text == "prepare" or any(
+                token in op_text for token in ("prepare", "outline", "work_order", "detail", "style")):
+            return ROLE_ARCHIVIST
+    return None
+
+
+def _normalize_role_event(event: Any) -> Optional[StudioRoleEvent]:
+    if isinstance(event, StudioRoleEvent):
+        return event
+    if event is None:
+        return None
+    event_id = _text(_event_field(event, "event_id")) or ""
+    job_id = _text(_event_field(event, "job_id")) or ""
+    role = _text(_event_field(event, "role"))
+    operation = _text(_event_field(event, "operation"))
+    stage = _text(_event_field(event, "stage"))
+    status_raw = _text(_event_field(event, "status"))
+    status = status_raw.casefold() if status_raw else None
+    section_id = _text(_event_field(event, "section_id"))
+    batch = _int(_event_field(event, "batch"))
+    segment_ids = tuple(
+        index for index in (
+            _int(item) for item in _sequence(_event_field(event, "segment_ids") or ())
+        ) if index is not None and index >= 0
+    )
+    artifacts = tuple(
+        dict(item) for item in _sequence(_event_field(event, "artifacts") or ())
+        if isinstance(item, Mapping)
+    )
+    if not any((event_id, job_id, role, operation, stage, status,
+                section_id, batch is not None, segment_ids, artifacts)):
+        return None
+    return StudioRoleEvent(
+        event_id=event_id,
+        job_id=job_id,
+        role=role,
+        studio_role=_event_studio_role(role, stage, operation),
+        operation=operation,
+        stage=stage,
+        status=status,
+        section_id=section_id,
+        batch=batch,
+        segment_ids=segment_ids,
+        reason=_text(_event_field(event, "reason")),
+        artifacts=artifacts,
+        handoff_from=_text(_event_field(event, "handoff_from")),
+        handoff_to=_text(_event_field(event, "handoff_to")),
+        timestamp=_text(_event_field(event, "timestamp")),
+        call_id=_text(_event_field(event, "call_id")),
+        attempt=_int(_event_field(event, "attempt")),
+    )
+
+
+def _normalized_role_events(role_events: Optional[Sequence[Any]]) -> Tuple[StudioRoleEvent, ...]:
+    result: List[StudioRoleEvent] = []
+    for raw in role_events or ():
+        event = _normalize_role_event(raw)
+        if event is not None:
+            result.append(event)
+    return tuple(result)
+
+
+def _event_groups(events: Sequence[StudioRoleEvent]) -> List[StudioRoleEvent]:
+    """Latest event per real batch/event scope, in first-seen order."""
+    groups: List[StudioRoleEvent] = []
+    positions: Dict[Any, int] = {}
+    for position, event in enumerate(events):
+        if event.batch is not None:
+            key: Any = ("batch", event.batch)
+        elif event.event_id:
+            key = ("event", event.event_id)
+        else:
+            key = ("position", position)
+        if key in positions:
+            groups[positions[key]] = event
+        else:
+            positions[key] = len(groups)
+            groups.append(event)
+    return groups
+
+
+def _role_event_slots(
+    events: Sequence[StudioRoleEvent],
+    runtime_batches: Sequence[int],
+    seat_total: int,
+) -> List[Optional[StudioRoleEvent]]:
+    """Map real events 1:1 onto existing seats; never invent a seat."""
+    slots: List[Optional[StudioRoleEvent]] = [None] * max(0, seat_total)
+    if seat_total <= 0:
+        return slots
+    runtime_count = min(len(runtime_batches), seat_total)
+    occupied: set = set()
+    remaining: List[StudioRoleEvent] = []
+    for event in _event_groups(events):
+        matched: Optional[int] = None
+        if event.batch is not None:
+            for slot in range(runtime_count):
+                if runtime_batches[slot] == event.batch:
+                    matched = slot
+                    break
+        if matched is not None:
+            slots[matched] = event
+            occupied.add(matched)
+        else:
+            remaining.append(event)
+    for event in remaining:
+        candidates = [
+            slot for slot in range(seat_total)
+            if slot not in occupied
+            and (event.batch is None or slot >= runtime_count)
+        ]
+        if not candidates:
+            continue
+        slot = candidates[0]
+        slots[slot] = event
+        occupied.add(slot)
+    return slots
+
+
+def _active_role_names(events: Sequence[StudioRoleEvent]) -> List[str]:
+    names: List[str] = []
+    by_role: Dict[str, List[StudioRoleEvent]] = {}
+    for event in events:
+        if event.studio_role:
+            by_role.setdefault(event.studio_role, []).append(event)
+    for studio_role, role_events_list in by_role.items():
+        for event in _event_groups(role_events_list):
+            if event.status != _role_events.STATUS_RUNNING:
+                continue
+            name = event.role or studio_role
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _event_chief_hint(
+    event: Optional[StudioRoleEvent],
+    fallback_error: Optional[str] = None,
+) -> Tuple[Tuple[str, Optional[str], Optional[int], str], Optional[str]]:
+    if event is None:
+        return _hint(HINT_NONE), None
+    status = (event.status or "").casefold()
+    reason = event.reason or fallback_error
+    if status in _EVENT_FAILED_STATUSES:
+        return _hint(HINT_FAILED, "失败", 1, "danger"), reason
+    if status in _EVENT_REVIEW_STATUSES:
+        return _hint(HINT_REVIEW_NEEDED, "待核", None, "warning"), reason
+    return _hint(HINT_NONE), None
+
+
+def _section_label_for_event(sections: Sequence[Mapping[str, Any]],
+                             section_id: str) -> str:
+    for section in sections:
+        if str(section.get("section_id") or "") == section_id:
+            return str(section.get("topic") or section_id)
+    return section_id
+
+
+def _details_with_role_event(
+    details: Dict[str, Any],
+    event: Optional[StudioRoleEvent],
+    sections: Sequence[Mapping[str, Any]],
+    pairs: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    if event is None:
+        return details
+    result = dict(details)
+    segment_range = None
+    if event.segment_ids:
+        segment_range = (min(event.segment_ids), max(event.segment_ids))
+    if segment_range is not None:
+        result["segment_range"] = segment_range
+        section_ids, chapter_range = _section_info_for_ranges(sections, segment_range)
+        result["section_ids"] = section_ids
+        result["chapter_range"] = chapter_range
+        done, total, percent = _progress_for_ranges(pairs, segment_range)
+        result["progress"] = percent
+        result["progress_completed"] = done
+        result["progress_total"] = total
+    if event.section_id:
+        label = _section_label_for_event(sections, event.section_id)
+        ids = list(result.get("section_ids") or ())
+        if event.section_id not in ids:
+            ids.insert(0, event.section_id)
+        result["section_ids"] = tuple(ids)
+        if not result.get("chapter_range"):
+            result["chapter_range"] = label
+    return result
 
 
 @dataclass(frozen=True)
@@ -911,6 +1199,7 @@ class StudioSeat:
     locked_term_count: Optional[int] = None
     pending_term_count: Optional[int] = None
     model_label: Optional[str] = None
+    role_event: Optional[StudioRoleEvent] = None
 
     @property
     def status(self) -> str:
@@ -976,6 +1265,14 @@ class StudioSeat:
     @property
     def is_needs_chief(self) -> bool:
         return self.state == STATE_NEEDS_CHIEF
+
+    @property
+    def latest_event(self) -> Optional[StudioRoleEvent]:
+        return self.role_event
+
+    @property
+    def last_event(self) -> Optional[StudioRoleEvent]:
+        return self.role_event
 
 
 @dataclass(frozen=True)
@@ -1055,6 +1352,7 @@ class StudioSnapshot:
     markers: Tuple[str, ...] = ()
     notices: Tuple[str, ...] = ()
     active_roles: Tuple[str, ...] = ()
+    role_events: Tuple[StudioRoleEvent, ...] = ()
     missing_fields: Tuple[str, ...] = ()
 
     def _zone(self, key: str) -> Optional[StudioZone]:
@@ -1248,6 +1546,7 @@ class StudioSnapshot:
             "markers": list(self.markers),
             "notices": list(self.notices),
             "active_roles": list(self.active_roles),
+            "role_events": [event.as_dict() for event in self.role_events],
             "missing_fields": list(self.missing_fields),
             "zones": [
                 {
@@ -1283,6 +1582,8 @@ class StudioSnapshot:
                             "locked_term_count": seat.locked_term_count,
                             "pending_term_count": seat.pending_term_count,
                             "model_label": seat.model_label,
+                            "role_event": (seat.role_event.as_dict()
+                                           if seat.role_event is not None else None),
                         }
                         for seat in zone.seats
                     ],
@@ -1319,7 +1620,8 @@ def _active_prep_stage(runtime: Mapping[str, Any],
     status = _text(runtime.get("status"))
     if status not in _ACTIVE_RUNTIME_STATUSES:
         return False
-    if ROLE_TRANSLATOR in active_roles or ROLE_REVIEWER in active_roles:
+    if (ROLE_TRANSLATOR in active_roles or ROLE_REVIEWER in active_roles
+            or "repairer" in active_roles):
         return False
     text = " ".join(str(runtime.get(key) or "").lower() for key in (
         "stage", "stage_id", "operation", "operation_id", "phase"))
@@ -1401,6 +1703,11 @@ def build_studio_snapshot(
         _mapping(state_map.get("batch_plan")).get("review_overlap_enabled"),
         config.get("review_overlap"), config.get("review_overlap_enabled"),
         runtime_map.get("review_overlap_enabled"))
+    normalized_events = _normalized_role_events(role_events)
+    events_by_role: Dict[str, List[StudioRoleEvent]] = {}
+    for event in normalized_events:
+        if event.studio_role:
+            events_by_role.setdefault(event.studio_role, []).append(event)
     active_roles = _read_active_roles(runtime_map, state_map, role_events)
     review_batches, review_batches_found = _read_review_batches(
         state_map, runtime_map, review_in_flight=review_in_flight,
@@ -1500,8 +1807,10 @@ def build_studio_snapshot(
                    failure: Optional[str] = None,
                    locked_term_count: Optional[int] = None,
                    pending_term_count: Optional[int] = None,
-                   model_label: Optional[str] = None) -> StudioSeat:
+                   model_label: Optional[str] = None,
+                   role_event: Optional[StudioRoleEvent] = None) -> StudioSeat:
         details = _seat_details(batches_value, active=active)
+        details = _details_with_role_event(details, role_event, sections, pairs)
         state_value = _seat_state(active, needs_chief)
         return StudioSeat(
             seat_id=f"{zone}:{role}" + (f":{index}" if index is not None else ""),
@@ -1526,23 +1835,37 @@ def build_studio_snapshot(
             locked_term_count=locked_term_count,
             pending_term_count=pending_term_count,
             model_label=model_label,
+            role_event=role_event,
         )
 
     active_role_set = set(active_roles)
-    translator_active_role = ROLE_TRANSLATOR in active_role_set
-    reviewer_active_role = ROLE_REVIEWER in active_role_set
-    delivery_active_role = ROLE_DELIVERER in active_role_set
+    translator_active_role = bool(
+        active_role_set & {ROLE_TRANSLATOR, "translate"})
+    reviewer_active_role = bool(
+        active_role_set & {ROLE_REVIEWER, "repairer", "review"})
+    delivery_active_role = bool(
+        active_role_set & {ROLE_DELIVERER, "deliver"})
     prep_active = _active_prep_stage(runtime_map, active_roles)
 
     # --- planning & terminology: fixed 2 seats --------------------------------
+    arch_events = events_by_role.get(ROLE_ARCHIVIST, [])
+    arch_event = arch_events[-1] if arch_events else None
+    arch_event_hint, arch_event_failure = _event_chief_hint(arch_event, error_text)
+    arch_event_active = bool(arch_event and arch_event.status == _role_events.STATUS_RUNNING)
     archivist_needs_chief = bool(pending_value) or (
-        bool(failed_value) and prep_active)
-    archivist_active = prep_active
+        bool(failed_value) and prep_active) or arch_event_hint[0] != HINT_NONE
+    archivist_active = bool(prep_active or arch_event_active)
     if archivist_needs_chief:
         if failed_value:
             archivist_hint = _hint(HINT_FAILED, "失败", 1, "danger")
-        else:
+        elif arch_event_hint[0] == HINT_FAILED:
+            archivist_hint = arch_event_hint
+        elif pending_value:
             archivist_hint = _hint(HINT_PENDING_APPROVAL, "待审批", 1, "warning")
+        elif arch_event_hint[0] != HINT_NONE:
+            archivist_hint = arch_event_hint
+        else:
+            archivist_hint = _hint(HINT_NONE)
     else:
         archivist_hint = _hint(HINT_NONE)
     archivist = _make_seat(
@@ -1550,16 +1873,30 @@ def build_studio_snapshot(
         active=archivist_active,
         needs_chief=archivist_needs_chief,
         hint=archivist_hint,
-        failure=error_text if failed_value and archivist_needs_chief else None,
+        failure=(error_text if failed_value and archivist_needs_chief
+                 else arch_event_failure if arch_event_hint[0] == HINT_FAILED else None),
+        role_event=arch_event,
     )
 
-    term_needs_chief = bool(term_conflicts and term_conflicts > 0) \
-        or bool(pending_value)
-    term_active = prep_active
-    if term_conflicts and term_conflicts > 0:
+    term_events = events_by_role.get(ROLE_TERMINOLOGIST, [])
+    term_event = term_events[-1] if term_events else None
+    term_event_hint, term_event_failure = _event_chief_hint(term_event, error_text)
+    term_event_active = bool(term_event and term_event.status == _role_events.STATUS_RUNNING)
+    term_needs_chief = (bool(term_conflicts and term_conflicts > 0)
+                        or bool(pending_value)
+                        or bool(pending_terms and term_event_hint[0] != HINT_NONE)
+                        or term_event_hint[0] != HINT_NONE)
+    term_active = bool(prep_active or term_event_active)
+    if failed_value and term_needs_chief:
+        term_hint = _hint(HINT_FAILED, "失败", 1, "danger")
+    elif term_event_hint[0] == HINT_FAILED:
+        term_hint = term_event_hint
+    elif term_conflicts and term_conflicts > 0:
         term_hint = _hint(HINT_TERMS_CONFLICT, "待确认", term_conflicts, "warning")
     elif pending_value:
         term_hint = _hint(HINT_PENDING_APPROVAL, "待审批", 1, "warning")
+    elif term_event_hint[0] != HINT_NONE:
+        term_hint = term_event_hint
     elif pending_terms:
         term_hint = _hint(HINT_TERMS_PENDING, "待确认", pending_terms, "warning")
     elif locked_terms:
@@ -1573,6 +1910,9 @@ def build_studio_snapshot(
         hint=term_hint,
         locked_term_count=locked_terms,
         pending_term_count=pending_terms,
+        failure=(error_text if failed_value and term_needs_chief
+                 else term_event_failure if term_event_hint[0] == HINT_FAILED else None),
+        role_event=term_event,
     )
     planning_zone = StudioZone(
         key=ZONE_PLANNING, title=ZONE_TITLES[ZONE_PLANNING],
@@ -1584,29 +1924,45 @@ def build_studio_snapshot(
         TRANSLATOR_MAX_SEATS)
     overflow = max(0, (concurrency or 1) - TRANSLATOR_MAX_SEATS)
     overflow_badge = f"+{overflow} 席" if overflow else ""
-    translator_active_batches = batches
-    if not translator_active_batches and translator_active_role:
-        # An active RoleEvent without an in-flight batch still proves one seat
-        # is working; never invent more seats than the event proves.
-        active_slots = 1
-    else:
-        active_slots = min(len(translator_active_batches), seat_total)
+    translator_active_batches = batches[:seat_total]
+    translator_events = events_by_role.get(ROLE_TRANSLATOR, [])
+    translator_slots = _role_event_slots(
+        translator_events, translator_active_batches, seat_total)
+    runtime_translator_count = len(translator_active_batches)
+    runtime_translator_role = bool(
+        translator_active_role and not translator_active_batches)
     translator_seats: List[StudioSeat] = []
     for slot in range(seat_total):
-        active = slot < active_slots
-        batch_values = ((translator_active_batches[slot],)
-                        if active and slot < len(translator_active_batches)
-                        else ())
-        needs_chief = bool(failed_value and active)
+        event = translator_slots[slot]
+        event_hint, event_failure = _event_chief_hint(event, error_text)
+        event_active = bool(event and event.status == _role_events.STATUS_RUNNING)
+        active = bool(
+            slot < runtime_translator_count
+            or event_active
+            or (slot == 0 and runtime_translator_role))
+        batch_values: Tuple[int, ...] = ()
+        if slot < runtime_translator_count:
+            batch_values = (translator_active_batches[slot],)
+        if event is not None and event.batch is not None \
+                and event.batch not in batch_values:
+            batch_values = tuple(sorted(batch_values + (event.batch,)))
+        needs_chief = bool(failed_value and active) or event_hint[0] != HINT_NONE
         if needs_chief:
-            hint = _hint(HINT_FAILED, "失败", 1, "danger")
+            if failed_value:
+                hint = _hint(HINT_FAILED, "失败", 1, "danger")
+            elif event_hint[0] != HINT_NONE:
+                hint = event_hint
+            else:
+                hint = _hint(HINT_FAILED, "失败", 1, "danger")
         else:
             hint = _hint(HINT_NONE)
         translator_seats.append(_make_seat(
             ZONE_TRANSLATORS, ROLE_TRANSLATOR, slot + 1,
             active=active, needs_chief=needs_chief, hint=hint,
             batches_value=batch_values,
-            failure=error_text if needs_chief else None,
+            failure=(error_text if failed_value and needs_chief
+                     else event_failure if event_hint[0] == HINT_FAILED else None),
+            role_event=event,
         ))
     translator_zone = StudioZone(
         key=ZONE_TRANSLATORS, title=ZONE_TITLES[ZONE_TRANSLATORS],
@@ -1615,44 +1971,81 @@ def build_studio_snapshot(
 
     # --- reviewers: 0–4 seats, 0 and marker when review disabled --------------
     review_notice = ""
+    reviewer_events = events_by_role.get(ROLE_REVIEWER, [])
+    reviewer_slot_events = reviewer_events
     if review_enabled_value is False:
-        reviewer_seats: Tuple[StudioSeat, ...] = ()
-        review_notice = REVIEW_DISABLED_NOTICE
+        # Disabled review stays empty unless a real active/blocked reviewer
+        # RoleEvent proves an actual workstation right now.
+        traced = [
+            event for event in _event_groups(reviewer_events)
+            if event.status == _role_events.STATUS_RUNNING or event.needs_chief
+        ]
+        if not traced:
+            reviewer_total = 0
+            reviewer_slot_events = []
+            review_notice = REVIEW_DISABLED_NOTICE
+        else:
+            reviewer_total = min(len(traced), REVIEWER_MAX_SEATS)
+            reviewer_slot_events = traced
     elif review_enabled_value:
         review_cap_value = (effective_review_cap
                             if effective_review_cap is not None
                             else _DEFAULT_REVIEW_IN_FLIGHT)
         reviewer_total = min(max(1, review_cap_value), REVIEWER_MAX_SEATS)
-        if not review_batches and reviewer_active_role:
-            review_slots = 1
-        else:
-            review_slots = min(len(review_batches), reviewer_total)
+    else:
+        # Review mode unknown: never invent reviewer headcount without events.
+        reviewer_total = min(len(_event_groups(reviewer_events)),
+                             REVIEWER_MAX_SEATS)
+    if reviewer_total > 0:
+        runtime_review_batches = review_batches[:reviewer_total]
+        review_slots_events = _role_event_slots(
+            reviewer_slot_events, runtime_review_batches, reviewer_total)
+        runtime_review_count = len(runtime_review_batches)
+        runtime_review_role = bool(
+            reviewer_active_role and not runtime_review_batches)
         reviewer_list: List[StudioSeat] = []
         review_blocking = (blocking_value or 0) > 0
         review_must = (must_value or 0) > 0
         for slot in range(reviewer_total):
-            active = slot < review_slots
-            batch_values = ((review_batches[slot],)
-                            if active and slot < len(review_batches) else ())
+            event = review_slots_events[slot]
+            event_hint, event_failure = _event_chief_hint(event, error_text)
+            event_active = bool(event and event.status == _role_events.STATUS_RUNNING)
+            active = bool(
+                slot < runtime_review_count
+                or event_active
+                or (slot == 0 and runtime_review_role))
+            batch_values: Tuple[int, ...] = ()
+            if slot < runtime_review_count:
+                batch_values = (runtime_review_batches[slot],)
+            if event is not None and event.batch is not None \
+                    and event.batch not in batch_values:
+                batch_values = tuple(sorted(batch_values + (event.batch,)))
             needs_chief = bool(
-                slot == 0 and (review_blocking or review_must or failed_value))
-            if failed_value and needs_chief:
-                hint = _hint(HINT_FAILED, "失败", 1, "danger")
-            elif review_blocking and needs_chief:
-                hint = _hint(HINT_BLOCKING, "待核", blocking_value, "danger")
-            elif review_must and needs_chief:
-                hint = _hint(HINT_REVIEW_NEEDED, "待核", must_value, "warning")
+                slot == 0 and (review_blocking or review_must or failed_value)
+            ) or event_hint[0] != HINT_NONE
+            if needs_chief:
+                if failed_value or event_hint[0] == HINT_FAILED:
+                    hint = _hint(HINT_FAILED, "失败", 1, "danger")
+                elif review_blocking:
+                    hint = _hint(HINT_BLOCKING, "待核", blocking_value, "danger")
+                elif review_must:
+                    hint = _hint(HINT_REVIEW_NEEDED, "待核", must_value, "warning")
+                elif event_hint[0] != HINT_NONE:
+                    hint = event_hint
+                else:
+                    hint = _hint(HINT_REVIEW_NEEDED, "待核", None, "warning")
             else:
                 hint = _hint(HINT_NONE)
             reviewer_list.append(_make_seat(
                 ZONE_REVIEWERS, ROLE_REVIEWER, slot + 1,
                 active=active, needs_chief=needs_chief, hint=hint,
                 batches_value=batch_values,
-                failure=error_text if failed_value and needs_chief else None,
+                failure=(error_text if failed_value and needs_chief
+                         else event_failure if event_hint[0] == HINT_FAILED else None),
+                role_event=event,
             ))
         reviewer_seats = tuple(reviewer_list)
     else:
-        # Review mode unknown: never invent reviewer headcount.
         reviewer_seats = ()
     reviewer_zone = StudioZone(
         key=ZONE_REVIEWERS, title=ZONE_TITLES[ZONE_REVIEWERS],
@@ -1660,13 +2053,24 @@ def build_studio_snapshot(
         notice=review_notice, enabled=review_enabled_value)
 
     # --- delivery: 1 seat -----------------------------------------------------
-    delivery_working = bool(delivery_ready_value) or delivery_active_role
-    delivery_needs_chief = bool(delivery_blocked or failed_value)
-    if delivery_needs_chief and failed_value:
+    deliver_events = events_by_role.get(ROLE_DELIVERER, [])
+    deliver_event = deliver_events[-1] if deliver_events else None
+    deliver_event_hint, deliver_event_failure = _event_chief_hint(
+        deliver_event, error_text)
+    deliver_event_active = bool(
+        deliver_event and deliver_event.status == _role_events.STATUS_RUNNING)
+    delivery_working = bool(
+        delivery_ready_value or delivery_active_role or deliver_event_active)
+    delivery_needs_chief = bool(
+        delivery_blocked or failed_value
+        or deliver_event_hint[0] != HINT_NONE)
+    if delivery_needs_chief and (failed_value or deliver_event_hint[0] == HINT_FAILED):
         delivery_hint = _hint(HINT_FAILED, "失败", 1, "danger")
-    elif delivery_needs_chief:
+    elif delivery_blocked:
         delivery_hint = _hint(HINT_DELIVERY_BLOCKED, "交付阻断",
                               blocking_value or must_value, "warning")
+    elif deliver_event_hint[0] != HINT_NONE:
+        delivery_hint = deliver_event_hint
     elif delivery_ready_value:
         delivery_hint = _hint(HINT_DELIVERY_READY, "可交付", None, "success")
     else:
@@ -1675,17 +2079,36 @@ def build_studio_snapshot(
         ZONE_DELIVERY, ROLE_DELIVERER, 1,
         active=delivery_working,
         needs_chief=delivery_needs_chief, hint=delivery_hint,
-        failure=error_text if failed_value and delivery_needs_chief else None,
+        failure=(error_text if failed_value and delivery_needs_chief
+                 else deliver_event_failure
+                 if deliver_event_hint[0] == HINT_FAILED else None),
+        role_event=deliver_event,
     )
     delivery_zone = StudioZone(
         key=ZONE_DELIVERY, title=ZONE_TITLES[ZONE_DELIVERY],
         seats=(deliverer,), max_seats=DELIVERY_SEATS)
 
     # --- chief desk: 1 seat ---------------------------------------------------
+    all_seats_so_far = (
+        archivist, terminologist, *translator_seats,
+        *reviewer_seats, deliverer)
+    event_chief_hint = _hint(HINT_NONE)
+    event_chief_failure = None
+    for seat in all_seats_so_far:
+        if seat.role_event is None:
+            continue
+        hint_item, failure_item = _event_chief_hint(seat.role_event, error_text)
+        if hint_item[0] == HINT_FAILED:
+            event_chief_hint = hint_item
+            event_chief_failure = failure_item
+            break
+        if hint_item[0] != HINT_NONE and event_chief_hint[0] == HINT_NONE:
+            event_chief_hint = hint_item
+            event_chief_failure = failure_item
     chief_needs_chief = bool(
         pending_value or failed_value
         or (blocking_value or 0) > 0 or (must_value or 0) > 0
-        or delivery_blocked)
+        or delivery_blocked or event_chief_hint[0] != HINT_NONE)
     if chief_needs_chief:
         if failed_value:
             chief_hint = _hint(HINT_FAILED, "失败", 1, "danger")
@@ -1695,9 +2118,11 @@ def build_studio_snapshot(
             chief_hint = _hint(HINT_BLOCKING, "待核", blocking_value, "danger")
         elif (must_value or 0) > 0:
             chief_hint = _hint(HINT_REVIEW_NEEDED, "待核", must_value, "warning")
-        else:
+        elif delivery_blocked:
             chief_hint = _hint(HINT_DELIVERY_BLOCKED, "交付阻断",
                                blocking_value or must_value, "warning")
+        else:
+            chief_hint = event_chief_hint
     elif delivery_ready_value:
         chief_hint = _hint(HINT_DELIVERY_READY, "可交付", None, "success")
     else:
@@ -1707,7 +2132,8 @@ def build_studio_snapshot(
         active=False,
         needs_chief=chief_needs_chief,
         hint=chief_hint,
-        failure=error_text if failed_value and chief_needs_chief else None,
+        failure=(error_text if failed_value and chief_needs_chief
+                 else event_chief_failure),
     )
     chief_zone = StudioZone(
         key=ZONE_CHIEF, title=ZONE_TITLES[ZONE_CHIEF],
@@ -1772,6 +2198,7 @@ def build_studio_snapshot(
         markers=tuple(dict.fromkeys(markers)),
         notices=tuple(dict.fromkeys(notices)),
         active_roles=active_roles,
+        role_events=normalized_events,
         missing_fields=tuple(dict.fromkeys(missing)),
     )
 

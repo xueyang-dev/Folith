@@ -9,6 +9,9 @@ Scope / limits:
 * term adherence is per locked glossary occurrence (translate + preserve);
 * cross-chapter consistency compares observed target forms of glossary terms
   across the sample's optional ``chapter`` groups, not an external NER model;
+* entity consistency measures preferred-target adherence for ``EntityRegistry``
+  records across the sample's segments/chapters, reusing the existing registry
+  normalisation, ``term_matches`` boundary and live consistency findings;
 * format integrity compares explicit inline markup tags, template placeholders
   and hard line breaks between source and target;
 * cost is the observed offline cost (zero provider calls) plus character-based
@@ -22,10 +25,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from folith import consistency
 from folith import models
+from folith import terminology
 from folith import usage
+from folith.entity_registry import EntityRegistry, record_usage
 from folith.terminology import term_matches
 
 # Same markup shape as folith.engine.glossary_checks._TAG_TOKEN_RE.
@@ -208,6 +214,211 @@ def compute_cross_chapter_consistency(
         "inconsistent_terms": checked - consistent_count,
         "consistency_rate": round(consistent_count / checked, 4) if checked else None,
         "per_term": rows,
+    }
+
+
+def _entity_source_forms(record: Mapping[str, Any]) -> List[str]:
+    forms = [str(record.get("source_form") or "").strip()]
+    forms.extend(str(alias or "").strip() for alias in record.get("aliases") or [])
+    return [form for form in forms if form]
+
+
+def _entity_usage(record: Mapping[str, Any],
+                  records: Sequence[Mapping[str, Any]]) -> tuple:
+    """Return (match_usage, ambiguous) for one entity record.
+
+    This mirrors the existing consistency detector: a work title is always
+    matched as work-title usage; a plain concept only needs usage-aware
+    matching when the same surface form also has a work-title record.  No
+    matching semantics are changed here.
+    """
+    usage = record_usage(record)
+    forms = {consistency.spelling(form).casefold()
+             for form in _entity_source_forms(record)}
+    forms.discard("")
+    usages = {usage}
+    for other in records:
+        if other is record or other.get("status") == "rejected":
+            continue
+        other_forms = {consistency.spelling(form).casefold()
+                       for form in _entity_source_forms(other)}
+        other_forms.discard("")
+        if forms & other_forms:
+            usages.add(record_usage(other))
+    ambiguous = len(usages) > 1
+    if usage == terminology.USAGE_WORK_TITLE:
+        return terminology.USAGE_WORK_TITLE, ambiguous
+    if ambiguous:
+        return terminology.USAGE_PLAIN, True
+    return None, False
+
+
+def _entity_observed_form(record: Mapping[str, Any], target: str,
+                          variants: Sequence[str], usage: Any) -> tuple:
+    preferred = consistency.spelling(record.get("preferred_target"))
+    preferred_cf = preferred.casefold()
+    preferred_present = bool(preferred) and term_matches(
+        preferred, target, usage=usage)
+    nonpreferred: List[str] = []
+    for variant in variants:
+        text = consistency.spelling(variant)
+        if not text or text.casefold() == preferred_cf:
+            continue
+        if text not in nonpreferred:
+            nonpreferred.append(text)
+    if preferred_present and not nonpreferred:
+        return f"preferred:{preferred}", True
+    if preferred_present:
+        forms = sorted({f"preferred:{preferred}",
+                        *(f"variant:{item}" for item in nonpreferred)})
+        return "mixed:" + "|".join(forms), False
+    if nonpreferred:
+        return "variant:" + "|".join(sorted(nonpreferred)), False
+    return f"other:{target}", False
+
+
+def compute_entity_consistency(
+        state: Mapping[str, Any],
+        registry_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Entity preferred-target adherence and cross-chapter consistency (#479).
+
+    The metric is deterministic and read-only.  It normalizes the supplied
+    ``entity_registry`` records through the existing ``EntityRegistry`` (or
+    reads ``state["entity_registry"]`` when omitted), scans every source-
+    matching segment with the existing ``term_matches`` boundary, and treats
+    an occurrence as adhering only when the locked/preferred target appears
+    and no other known variant appears in the same target.  Unknown and mixed
+    forms are counted as failures and never collapsed into one shared form.
+
+    Cross-chapter consistency counts only entities that occur in at least two
+    distinct segment ``chapter`` labels; an entity is consistent when every
+    chapter uses only its preferred target.  ``conflicting_entities`` uses the
+    existing live ``consistency.findings`` detector, so the metric reports both
+    adherence and the detector's conflict count without inventing a new matcher.
+    """
+    pairs = [pair if isinstance(pair, Mapping) else {}
+             for pair in (state.get("pairs") or [])]
+    raw_records = (registry_entries if registry_entries is not None
+                   else state.get("entity_registry") or [])
+    records = EntityRegistry(raw_records or []).records
+    known_state = dict(state)
+    known_state["entity_registry"] = records
+    known_forms = consistency.collect_known_forms(known_state)
+    decisions = state.get("concept_decisions")
+
+    chapters_seen = sorted({
+        str(pair.get("chapter") or "default") for pair in pairs
+    })
+    rows: List[Dict[str, Any]] = []
+    total_occurrences = total_preferred = total_failed = 0
+    conflict_entities = 0
+    multi_chapter_checked = consistent_entities = 0
+
+    for record in records:
+        if record.get("status") == "rejected":
+            continue
+        preferred = consistency.spelling(record.get("preferred_target"))
+        if not preferred:
+            continue
+        forms = _entity_source_forms(record)
+        if not forms:
+            continue
+        usage, ambiguous = _entity_usage(record, records)
+        variants_by_index = {
+            int(row["index"]): list(row.get("variants") or [])
+            for row in consistency.current_occurrences(
+                record, pairs, known_forms=known_forms, usage=usage)
+            if isinstance(row.get("index"), int)
+        }
+        live = consistency.findings(
+            [dict(record)], pairs, decisions, known_forms=known_forms,
+            usage=(usage if ambiguous else None))
+        occurrences = passed = failed = 0
+        by_chapter: Dict[str, set] = {}
+        for index, pair in enumerate(pairs):
+            if pair.get("excluded"):
+                continue
+            source_text = str(pair.get("source") or "")
+            if not any(term_matches(form, source_text, usage=usage)
+                       for form in forms):
+                continue
+            occurrences += 1
+            target = str(pair.get("target") or "")
+            form, ok = _entity_observed_form(
+                record, target, variants_by_index.get(index, ()), usage)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            chapter = str(pair.get("chapter") or "default")
+            by_chapter.setdefault(chapter, set()).add(form)
+        if occurrences == 0:
+            continue
+        chapter_forms = {
+            chapter: sorted(values)
+            for chapter, values in sorted(by_chapter.items())
+        }
+        multi_chapter = len(by_chapter) >= 2
+        consistent = False
+        if multi_chapter:
+            multi_chapter_checked += 1
+            chapter_values = [tuple(values)
+                              for values in chapter_forms.values()]
+            recognized_preferred = all(
+                len(values) == 1 and values[0].startswith("preferred:")
+                for values in chapter_forms.values()
+            )
+            consistent = recognized_preferred and len(set(chapter_values)) == 1
+            if consistent:
+                consistent_entities += 1
+        is_conflict = bool(live)
+        if is_conflict:
+            conflict_entities += 1
+        total_occurrences += occurrences
+        total_preferred += passed
+        total_failed += failed
+        rows.append({
+            "source": str(record.get("source_form") or ""),
+            "preferred_target": preferred,
+            "entity_type": str(record.get("entity_type") or ""),
+            "behavior": str(record.get("behavior") or "translate"),
+            "status": str(record.get("status") or ""),
+            "usage": record_usage(record),
+            "occurrences": occurrences,
+            "preferred_occurrences": passed,
+            "failed": failed,
+            "rate": round(passed / occurrences, 4) if occurrences else None,
+            "chapters": chapter_forms,
+            "multi_chapter": multi_chapter,
+            "consistent": consistent if multi_chapter else None,
+            "conflict": is_conflict,
+        })
+
+    rows.sort(key=lambda row: (
+        row["source"].casefold(),
+        row["usage"],
+        row["preferred_target"].casefold(),
+    ))
+    return {
+        "chapters_seen": chapters_seen,
+        "entities_checked": len(rows),
+        "occurrences": total_occurrences,
+        "preferred_occurrences": total_preferred,
+        "failed": total_failed,
+        "adherence_rate": (
+            round(total_preferred / total_occurrences, 4)
+            if total_occurrences else None
+        ),
+        "conflicting_entities": conflict_entities,
+        "multi_chapter_entities": multi_chapter_checked,
+        "consistent_entities": consistent_entities,
+        "inconsistent_entities": multi_chapter_checked - consistent_entities,
+        "consistency_rate": (
+            round(consistent_entities / multi_chapter_checked, 4)
+            if multi_chapter_checked else None
+        ),
+        "per_entity": rows,
     }
 
 

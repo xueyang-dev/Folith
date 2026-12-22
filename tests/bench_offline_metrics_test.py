@@ -277,3 +277,80 @@ def test_repeat_report_warms_up_before_timing_and_excludes_cold_import(monkeypat
     assert report["noise_range"]["elapsed_ms"] == {
         "min": 4.0, "max": 4.0, "range": 0.0,
     }
+
+def test_entity_consistency_reports_preferred_adherence_and_chapters():
+    report = _report(bench.load_sample(suite=bench.SUITE_ENTITY_CONSISTENCY))
+    entity = report["metrics"]["entity_consistency"]
+    assert entity["chapters_seen"] == ["ch1", "ch2", "ch3"]
+    assert entity["entities_checked"] == 2
+    assert entity["occurrences"] == 7
+    assert entity["preferred_occurrences"] == 3
+    assert entity["failed"] == 4
+    assert entity["adherence_rate"] == 0.4286
+    assert entity["conflicting_entities"] == 2
+    assert entity["multi_chapter_entities"] == 2
+    assert entity["consistent_entities"] == 0
+    assert entity["inconsistent_entities"] == 2
+    assert entity["consistency_rate"] == 0.0
+    by_source = {row["source"]: row for row in entity["per_entity"]}
+    assert by_source["Mara"]["rate"] == 0.5
+    assert by_source["Mara"]["conflict"] is True
+    assert by_source["Mara"]["chapters"] == {
+        "ch1": ["variant:马拉"],
+        "ch2": ["preferred:玛拉"],
+        "ch3": ["variant:马拉"],
+    }
+    assert by_source["Crown"]["rate"] == 0.3333
+    assert by_source["Crown"]["conflict"] is True
+    assert by_source["Crown"]["chapters"] == {
+        "ch2": ["variant:皇冠"],
+        "ch3": ["preferred:皇冠出版社"],
+    }
+
+    # The original 20-segment sample has no entity registry and stays empty.
+    smoke = _report()["metrics"]["entity_consistency"]
+    assert smoke["entities_checked"] == 0
+    assert smoke["occurrences"] == 0
+    assert smoke["adherence_rate"] is None
+    assert smoke["consistency_rate"] is None
+    assert smoke["per_entity"] == []
+
+
+def test_entity_consistency_keeps_unknown_and_mixed_forms_as_failures():
+    from eval.metrics import offline_bench
+
+    registry = [{
+        "id": "entity-widget",
+        "source_form": "Widget",
+        "preferred_target": "小部件",
+        "entity_type": "named_object",
+        "behavior": "translate",
+        "status": "locked",
+        "provenance": "human_locked",
+        "observations": [
+            {"target": "零件", "segment_id": 0,
+             "provenance": "generated_observation"},
+            {"target": "设备", "segment_id": 1,
+             "provenance": "generated_observation"},
+        ],
+    }]
+    state = {"pairs": [
+        {"source": "Widget runs well.", "target": "零件", "chapter": "ch1"},
+        {"source": "Widget runs well.", "target": "设备", "chapter": "ch2"},
+        {"source": "Widget runs well.", "target": "小部件和零件",
+         "chapter": "ch3"},
+        {"source": "Widget runs well.", "target": "神秘装置", "chapter": "ch4"},
+    ]}
+    result = offline_bench.compute_entity_consistency(state, registry)
+    row = result["per_entity"][0]
+    assert result["occurrences"] == 4
+    assert result["preferred_occurrences"] == 0
+    assert result["failed"] == 4
+    assert result["adherence_rate"] == 0.0
+    assert row["consistent"] is False
+    assert row["chapters"]["ch1"] == ["variant:零件"]
+    assert row["chapters"]["ch2"] == ["variant:设备"]
+    mixed = row["chapters"]["ch3"]
+    assert len(mixed) == 1 and mixed[0].startswith("mixed:")
+    assert "preferred:小部件" in mixed[0] and "variant:零件" in mixed[0]
+    assert row["chapters"]["ch4"] == ["other:神秘装置"]

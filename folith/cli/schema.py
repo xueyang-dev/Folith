@@ -1824,10 +1824,10 @@ COMMANDS.update({
 
 COMMANDS.update({
     "bench": {
-        "summary": "运行离线 Bench 小样套件（当前仅 smoke），使用独立隔离工作目录",
+        "summary": "运行离线 Bench 小样套件（smoke / entity_consistency），使用独立隔离工作目录",
         "arguments": [
             {"name": "--suite", "type": "string", "required": False,
-             "description": "套件名（默认 smoke；其他值返回 unknown_suite）"},
+             "description": "套件名（smoke / entity_consistency，默认 smoke；其他值返回 unknown_suite）"},
             {"name": "--repeat-runs", "type": "integer", "required": False,
              "description": "同一离线配置重复运行次数（>=2 时预热后测量本机耗时与 noise_range；默认 1）"},
             *_COMMON_ARGS,
@@ -2114,7 +2114,7 @@ ERRORS["invalid_operation"] = {
 
 ERRORS["unknown_suite"] = {
     "exit_code": 2,
-    "meaning": "未知的 Bench suite（当前只支持 smoke）",
+    "meaning": "未知的 Bench suite（当前支持 smoke / entity_consistency）",
     "next_command": "folith bench --suite smoke --json",
 }
 

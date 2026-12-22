@@ -1,7 +1,7 @@
 """Living Editorial Studio panoramic stage: dynamic parallel seats and delivery handoff."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from math import pi, sin
 
@@ -92,6 +92,14 @@ def _ease(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+#: One delivery handoff performance lasts ~700 ms at ``portrait.FPS`` (30 fps).
+DELIVERY_TRAVEL_FRAMES = 8
+DELIVERY_PLACE_FRAMES = 6
+DELIVERY_RETURN_FRAMES = 7
+DELIVERY_HANDOFF_FRAMES = (
+    DELIVERY_TRAVEL_FRAMES + DELIVERY_PLACE_FRAMES + DELIVERY_RETURN_FRAMES)
+
+
 @dataclass
 class _Trip:
     """A round trip. Only a delivery to the chief has no receiving seat."""
@@ -101,25 +109,39 @@ class _Trip:
     travel: int
     elapsed: int = 0
     from_right: bool = False
+    transfer_frames: int = FRAME_COUNT
+    return_travel: int | None = None
 
     @property
-    def distance(self):
-        return _ease(min(self.elapsed, self.duration - self.elapsed) / self.travel)
-
-    @property
-    def transfer(self):
-        return _ease((self.elapsed - self.travel) / FRAME_COUNT)
+    def _return_travel(self) -> int:
+        return self.travel if self.return_travel is None else self.return_travel
 
     @property
     def duration(self):
-        return 2 * self.travel + FRAME_COUNT
+        return self.travel + self.transfer_frames + self._return_travel
+
+    @property
+    def distance(self):
+        if self.elapsed < self.travel:
+            return _ease(self.elapsed / max(1, self.travel))
+        if self.elapsed < self.travel + self.transfer_frames:
+            return 1.0
+        return _ease(max(0, self.duration - self.elapsed) / max(1, self._return_travel))
+
+    @property
+    def transfer(self):
+        return _ease((self.elapsed - self.travel) / max(1, self.transfer_frames))
+
+    @property
+    def handoff_ms(self) -> float:
+        return round(self.duration * 1000.0 / FPS, 1)
 
     def pose(self):
         if self.elapsed < self.travel:
             return "carry", self.elapsed % FRAME_COUNT
-        if self.elapsed < self.travel + FRAME_COUNT:
+        if self.elapsed < self.travel + self.transfer_frames:
             return "offer", self.elapsed - self.travel
-        return "return", (self.elapsed - self.travel - FRAME_COUNT) % FRAME_COUNT
+        return "return", (self.elapsed - self.travel - self.transfer_frames) % FRAME_COUNT
 
 
 @dataclass
@@ -147,6 +169,8 @@ class SeatState:
     segment_index: int | None = None
     target_page: str = "translate"
     phase_offset: float = 0.0
+    role_event: dict = field(default_factory=dict)
+    event_basis: str = ""
 
 
 @lru_cache(maxsize=6)
@@ -203,7 +227,8 @@ class SeatOverlay(QAbstractButton):
         self.setText(accessible)
         self.setAccessibleName(accessible)
         detail = " · ".join(
-            part for part in (state.scope, state.connection, state.sample_source, state.sample_target)
+            part for part in (state.scope, state.connection, state.sample_source,
+                              state.sample_target, state.event_basis)
             if part and part != "—"
         )
         self.setAccessibleDescription(detail or accessible)
@@ -871,7 +896,6 @@ class StudioStage(QWidget):
         for page, fields in overview.items():
             self.overview.pages[page].present(*fields)
         was_delivered = self._delivered
-        packing = self._seats["deliver"].state.activity == "working"
         if self._initial_projection and not loading:
             # Reopening an already-delivered task shows the landed manuscript
             # without replaying the one-shot handoff; only a live transition
@@ -948,7 +972,7 @@ class StudioStage(QWidget):
             self._trips.pop("deliver", None)
             self._deliver_progress = float(delivered)
             if delivered and self.isVisible() and not motion.reduced():
-                self._dispatch("deliver", None, tick, packing=packing)
+                self._dispatch("deliver", None, tick)
                 self._deliver_progress = 0.
 
         zone_text = " · ".join(
@@ -1038,7 +1062,7 @@ class StudioStage(QWidget):
             seat.setChecked(sid == self._selected_id)
 
     # ---- Timer lifecycle (zero CPU when hidden or reduced motion!) ---------
-    def _dispatch(self, sid: str, target: str | None, tick: int, *, packing=False) -> None:
+    def _dispatch(self, sid: str, target: str | None, tick: int) -> None:
         from_right = sid == "terms" and target is not None and self._seats[target].state.role == "translate"
         if from_right:
             # Receive at the aisle end of the shared table, clear of the other chairs.
@@ -1046,15 +1070,22 @@ class StudioStage(QWidget):
         # A short packing operation can finish while the proof is still en route.
         for incoming in self._trips.values():
             if incoming.target == sid:
-                received = incoming.start + incoming.travel + FRAME_COUNT
+                received = (incoming.start + incoming.travel
+                            + incoming.transfer_frames)
                 if received > tick:
-                    tick, packing = received, False
-        # A fast freeze may finish offscreen. Show one packing cycle before departure.
-        if target is None and not packing:
-            tick += FRAME_COUNT
+                    tick = received
         seat = self._seats[sid]
         travel = {"details": 20, "terms": 30, "translate": 36, "review": 34, "deliver": 45}
-        self._trips[sid] = _Trip(target, tick, travel[seat.state.role], from_right=from_right)
+        if target is None and seat.state.role == "deliver":
+            # Whole delivery handoff: ~700 ms from carry to box on tray and back.
+            self._trips[sid] = _Trip(
+                None, tick, DELIVERY_TRAVEL_FRAMES,
+                transfer_frames=DELIVERY_PLACE_FRAMES,
+                return_travel=DELIVERY_RETURN_FRAMES,
+            )
+        else:
+            self._trips[sid] = _Trip(target, tick, travel[seat.state.role],
+                                     from_right=from_right)
         seat.cue = None
 
     def _advance_trips(self, tick: int) -> None:
@@ -1069,11 +1100,18 @@ class StudioStage(QWidget):
             if trip.elapsed >= trip.duration:
                 del self._trips[sid]
                 seat.facing_left = rtl and seat.state.role in ("translate", "deliver")
-                seat.cue = ("doze", trip.start + trip.duration)
-                seat.advance(tick)
+                if trip.target is None and seat.state.role == "deliver":
+                    # The delivery performance ends on the landed box; no lingering
+                    # settle timer or leftover trip keeps the shared timer alive.
+                    seat.cue = None
+                    seat.pose = ("rest", 0)
+                else:
+                    seat.cue = ("doze", trip.start + trip.duration)
+                    seat.advance(tick)
                 continue
             seat.pose = trip.pose()
-            if trip.target and trip.travel <= trip.elapsed < trip.travel + FRAME_COUNT:
+            if (trip.target
+                    and trip.travel <= trip.elapsed < trip.travel + trip.transfer_frames):
                 other = self._seats[trip.target]
                 other.pose = ("receive", trip.elapsed - trip.travel)
                 other.facing_left = rtl if trip.from_right else not rtl
@@ -1152,7 +1190,13 @@ class StudioStage(QWidget):
 
         if self._trips:
             self._advance_trips(tick)
-            wait = 1
+            wait = 1 if self._trips else 0
+            if not self._trips and not has_working:
+                self._timer.stop()
+                if relayout:
+                    self._layout_overlays()
+                self.update()
+                return
         elif relayout:
             self._layout_overlays()
         elif not dirty.isEmpty():

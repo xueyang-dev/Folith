@@ -1,0 +1,82 @@
+{
+  "sample_id": "entity-consistency-479-v1",
+  "note": "固定离线回放样本：合成文本，含可回修的锁定术语冲突与 EntityRegistry 实体译名冲突；不是真实模型输出。",
+  "target_lang": "简体中文",
+  "glossary": [
+    {
+      "id": "term-ighetti",
+      "source": "iGhetti",
+      "target": "伊盖蒂人",
+      "preferred": "伊盖蒂人",
+      "forbidden": ["伊盖蒂族"],
+      "behavior": "translate",
+      "status": "locked",
+      "scope": "global"
+    },
+    {
+      "id": "term-monitoring-plan",
+      "source": "monitoring plan",
+      "target": "监测计划",
+      "preferred": "监测计划",
+      "forbidden": ["监控方案"],
+      "behavior": "translate",
+      "status": "locked",
+      "scope": "global"
+    }
+  ],
+  "entity_registry": [
+    {
+      "id": "entity-mara",
+      "source_form": "Mara",
+      "preferred_target": "玛拉",
+      "observed_target": "玛拉",
+      "entity_type": "person",
+      "behavior": "translate",
+      "status": "locked",
+      "provenance": "human_locked",
+      "confidence": 1.0,
+      "scope": "document",
+      "first_seen_segment": 4,
+      "occurrences": [4, 5, 6, 11],
+      "observations": [
+        {"target": "马拉", "segment_id": 4, "provenance": "generated_observation"},
+        {"target": "玛拉", "segment_id": 5, "provenance": "generated_observation"},
+        {"target": "马拉", "segment_id": 6, "provenance": "generated_observation"},
+        {"target": "玛拉", "segment_id": 11, "provenance": "generated_observation"}
+      ]
+    },
+    {
+      "id": "entity-crown",
+      "source_form": "Crown",
+      "preferred_target": "皇冠出版社",
+      "observed_target": "皇冠出版社",
+      "entity_type": "organization",
+      "behavior": "translate",
+      "status": "locked",
+      "provenance": "human_locked",
+      "confidence": 1.0,
+      "scope": "document",
+      "first_seen_segment": 7,
+      "occurrences": [7, 8, 11],
+      "observations": [
+        {"target": "皇冠", "segment_id": 7, "provenance": "generated_observation"},
+        {"target": "皇冠出版社", "segment_id": 8, "provenance": "generated_observation"},
+        {"target": "皇冠", "segment_id": 11, "provenance": "generated_observation"}
+      ]
+    }
+  ],
+  "segments": [
+    {"source": "The iGhetti arrived at dawn.", "replay_target": "伊盖蒂族在黎明时到达。", "chapter": "ch1"},
+    {"source": "The iGhetti left the camp.", "replay_target": "伊盖蒂人离开了营地。", "chapter": "ch1"},
+    {"source": "A clear monitoring plan keeps the team on schedule.", "replay_target": "清晰的监控方案让团队按计划推进。", "chapter": "ch2"},
+    {"source": "The monitoring plan was tested on two sites.", "replay_target": "监测计划在两处场地进行了测试。", "chapter": "ch2"},
+    {"source": "Mara greeted the iGhetti.", "replay_target": "马拉向伊盖蒂人问好。", "chapter": "ch1"},
+    {"source": "Mara left the camp.", "replay_target": "玛拉离开了营地。", "chapter": "ch2"},
+    {"source": "Mara returned at noon.", "replay_target": "马拉在中午回来了。", "chapter": "ch3"},
+    {"source": "Crown published the monitoring plan.", "replay_target": "皇冠出版了监测计划。", "chapter": "ch2"},
+    {"source": "Crown released a new edition.", "replay_target": "皇冠出版社发布了新版本。", "chapter": "ch3"},
+    {"source": "The iGhetti sang by the fire.", "replay_target": "iGhetti在火边唱起歌来。", "chapter": "ch1"},
+    {"source": "The iGhetti waited at the gate.", "replay_target": "伊盖蒂人在门口等待。", "chapter": "ch3"},
+    {"source": "Crown thanked Mara.", "replay_target": "皇冠感谢玛拉。", "chapter": "ch2"}
+  ]
+}

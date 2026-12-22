@@ -1761,6 +1761,11 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     preference = str(theme or "").strip().lower()
     resolved = theme_module.resolve(theme, system_dark=system_dark)
     t = theme_module.tokens(resolved)
+    # 主题名必须**先**改：下面的 setStyleSheet / setPalette 会同步给每个控件发
+    # StyleChange / PaletteChange，自己写颜色的控件（侧栏隐私模式行、顶栏隐私徽标）
+    # 就在那一刻按 current_theme() 取色。名字放到最后才改，它们会拿旧主题重算一遍，
+    # 之后再没有事件来纠正——浅色切夜间后那一行仍是白底。
+    set_current_theme(resolved)
     # A repeated application of the exact same sheet (e.g. a second MainWindow
     # in tests or a reopen with unchanged appearance) must not force Qt to
     # re-polish the whole widget tree: setStyleSheet is the dominant startup
@@ -1801,7 +1806,6 @@ def apply_theme(app, theme: str, *, system_dark: bool = False) -> str:
     if app.palette() != palette:
         app.setPalette(palette)
     _sync_native_appearance(preference, resolved)
-    set_current_theme(resolved)
     return resolved
 
 

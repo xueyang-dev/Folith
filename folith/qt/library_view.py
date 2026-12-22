@@ -1361,7 +1361,7 @@ class HomeView(QWidget):
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().changeEvent(event)
         if event.type() == QEvent.Type.StyleChange and not getattr(self, "_restyle_pending", False):
-            # 样式表先换、当前主题名后改（window.apply_theme_preference）：下一轮再取颜色。
+            # 换一次主题会连发几个 StyleChange：合并到下一轮只重画一次。
             self._restyle_pending = True
             QTimer.singleShot(0, self, self._restyle)
 

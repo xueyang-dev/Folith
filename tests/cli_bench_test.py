@@ -210,3 +210,32 @@ def test_bench_cli_rejects_invalid_repeat_runs_with_stable_error(tmp_path):
     payload = _json(result)
     assert payload["error"]["code"] == "invalid_arguments"
     assert "--repeat-runs" in payload["error"]["message"]
+
+def test_bench_entity_consistency_suite_has_isolated_work_dir_and_repair_report(tmp_path):
+    result = _run_cli(
+        ["bench", "--suite", "entity_consistency", "--json"],
+        tmp_path=tmp_path)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    payload = _json(result)
+    schema = _schema(tmp_path)
+    _assert_matches_schema(
+        payload,
+        next(e["result_schema"] for e in schema["commands"]
+             if e["name"] == "bench"),
+        path="$.bench")
+    assert payload["suite"] == "entity_consistency"
+    assert payload["sample_id"] == "entity-consistency-479-v1"
+    assert payload["segment_count"] == 12
+    assert payload["metrics"]["entity_consistency"]["adherence_rate"] == 0.4286
+    comparison = payload["repair_comparison"]
+    assert comparison["repair"]["changes_applied"] == 7
+    assert comparison["after"]["term_adherence"]["adherence_rate"] == 1.0
+    assert comparison["after"]["entity_consistency"]["adherence_rate"] == 1.0
+    assert comparison["after"]["consistency"]["total_conflicts"] == 0
+    work = Path(payload["work_dir"])
+    expected_sample = bench.load_sample(suite="entity_consistency")
+    expected_report = bench.build_report(expected_sample)
+    assert json.loads((work / "sample.json").read_text(encoding="utf-8")) == expected_sample
+    assert json.loads((work / "report.json").read_text(encoding="utf-8")) == expected_report
+    for name in ("sample.json", "report.json"):
+        assert b"\r" not in (work / name).read_bytes()
