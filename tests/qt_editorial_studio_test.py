@@ -658,7 +658,7 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     studio._refresh_panorama()
     assert stage._deliver_progress == 0.0
     assert stage.chief_tray.delivered is False
-    assert "可冻结" in stage._seats["deliver"].state.pill
+    assert "可生成" in stage._seats["deliver"].state.pill
     assert "已递交" not in stage.chief_tray.subtitle
 
     # P2: Clicking the wider right edge of the floating pill text also selects the seat!
@@ -668,7 +668,7 @@ def test_living_studio_handoff_workbench_roundtrip_and_draft_protection(client, 
     pill_edge.setX(deliver_seat._pill_rect.right() - 4)
     QTest.mouseClick(stage, Qt.MouseButton.LeftButton, pos=pill_edge.toPoint())
     assert stage.selected_seat_id() == "deliver"
-    assert studio.inspector.locate_btn.text() == "前往冻结交付"
+    assert studio.inspector.locate_btn.text() == "前往生成交付"
 
     # P1: Clicking Chief Desk tray when ready-to-freeze ALWAYS opens Deliver page (even after Review!).
     b.start_button.hide()

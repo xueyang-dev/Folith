@@ -214,7 +214,7 @@ def test_a_clean_review_hands_over_to_delivery():
     assert steps["review"]["state"] == stage.DONE
     assert steps["deliver"]["state"] == stage.CURRENT and steps["deliver"]["hint"] == "可以交付"
     assert view["current"] == stage.DELIVER
-    assert view["action"] == {"kind": "deliver", "label": "冻结并交付", "target": "deliver"}
+    assert view["action"] == {"kind": "deliver", "label": "生成交付", "target": "deliver"}
 
 
 def test_a_frozen_delivery_finishes_the_line():
@@ -224,7 +224,7 @@ def test_a_frozen_delivery_finishes_the_line():
         delivery={"can_deliver": False,
                   "snapshot": {"current": True, "latest": {"snapshot_version": 2}}})
     steps = _steps(view)
-    assert steps["deliver"]["state"] == stage.DONE and steps["deliver"]["hint"] == "已冻结 v2"
+    assert steps["deliver"]["state"] == stage.DONE and steps["deliver"]["hint"] == "已交付 v2"
     assert view["action"] is None
 
 

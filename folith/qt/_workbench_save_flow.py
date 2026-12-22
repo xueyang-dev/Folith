@@ -233,7 +233,7 @@ class _WorkbenchSaveFlowMixin:
                         self.workbench.apply_saved_edit(index, new_state)
                     if latest_for_segment:
                         self.workbench.confirm_saved(index)
-                    self._notice(i18n.tr('已提交人工修改。修改会进入交付内容，需要重新审校后才能冻结交付。'), job_id=job_id)
+                    self._notice(i18n.tr('已提交人工修改。修改会进入交付内容，需要重新审校后才能交付。'), job_id=job_id)
                     if isinstance(new_state, dict) and new_state:
                         # The writer hands back the state it just saved (its own
                         # copy): adopt it locally and let the worker rebuild the

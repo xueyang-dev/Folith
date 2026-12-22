@@ -59,19 +59,6 @@ QLineEdit#searchBar[library="true"] {{
 QLineEdit#searchBar[library="true"]:hover {{ background: {t['library-field-hover']}; }}
 QLineEdit#searchBar[library="true"]:focus {{ background: {t['bg-library']}; border-color: {t['accent']}; }}
 QLineEdit#searchBar[library="true"] QLabel#keyHint {{ background: transparent; border: none; padding: 0; font-weight: 400; color: {t['library-ink-3']}; }}
-/* 按钮的高度、圆角、字重都是公共样式的（``style.set_button``），这里只换次按钮的底色。 */
-QPushButton[library="true"][kind="secondary"] {{
-    background: {t['library-field']}; border-color: transparent; color: {t['library-ink']};
-}}
-QPushButton[library="true"][kind="secondary"]:hover {{ background: {t['library-field-hover']}; }}
-QPushButton[library="true"][kind="secondary"]:pressed {{ background: {t['library-field-hover']}; color: {t['library-ink-2']}; }}
-QPushButton[library="true"][kind="secondary"]:focus {{ border-color: {t['accent']}; }}
-QPushButton[library="true"][kind="danger"] {{
-    background: {t['library-field']}; border-color: transparent; color: {t['library-danger']};
-}}
-QPushButton[library="true"][kind="danger"]:hover {{ background: {t['danger-soft']}; }}
-QPushButton[library="true"][kind="danger"]:focus {{ border-color: {t['library-danger']}; }}
-
 QTableWidget#libraryTable {{ background: transparent; border: none; border-radius: 0; }}
 /* 悬停与选中由 library_controls.TableRows 按整行画。 */
 QTableWidget#libraryTable::item:hover, QTableWidget#libraryTable::item:selected {{ background: transparent; }}

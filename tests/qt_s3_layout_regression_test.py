@@ -41,6 +41,7 @@ import core  # noqa: E402
 from folith.qt import (  # noqa: E402
     adapter, components, delivery_panel, flow_layout, i18n, style, views,
 )
+from folith.qt import theme  # noqa: E402
 from folith.qt.pdf_panel import PdfPanel  # noqa: E402
 from folith.qt.review_panel import GROUP_ORDER, ReviewPanel  # noqa: E402
 from folith.qt.stagebar import StageBar  # noqa: E402
@@ -232,35 +233,26 @@ def test_pdf_locate_button_is_not_hard_clipped_in_a_narrow_column(app, pdf_job, 
 # ---------------------------------------------------------------- S3-03 -----
 
 
-def test_delivery_group_title_wraps_at_full_length(app, language):
-    """交付页身份列 212 px：三语分组标题折行，不出现半截字。"""
-    title = i18n.tr('双语对照')
-    hint = i18n.tr('原文与译文逐段对照的 DOCX')
-    entry = delivery_panel.FileEntry(name="bilingual.docx", group="bilingual",
-                                     icon="file-text", format="DOCX",
-                                     size=37353, sha256="x", path="", missing=False)
-    group = delivery_panel.GroupEntry(key="bilingual", title=title, hint=hint,
-                                      icon="file-text", files=(entry,))
-    card = delivery_panel.DeliveryGroupCard(group)
-    card.resize(1100, 120)
-    card.show()
-    _pump()
-    try:
-        label = card.title_label
-        assert label.wordWrap() is True
-        assert label.text() == title              # 折行，不是省略后的短版
-        assert label.toolTip() == title
-        assert label.accessibleName() == title
-        available = max(1, label.width())
-        assert label.height() >= label.heightForWidth(available), (
-            language, label.height(), label.heightForWidth(available))
-        hint_label = card.hint_label
-        assert hint_label.height() >= hint_label.heightForWidth(
-            max(1, hint_label.width()))
-    finally:
-        card.close()
-        card.deleteLater()
-        QApplication.processEvents()
+def test_delivery_tile_name_wraps_at_full_length(app, language):
+    """交付页一格 118 px：三语的内容类型名折行放下，不出现半截字。"""
+    from PySide6.QtGui import QFontMetrics
+
+    for name, title in (("bilingual.docx", i18n.tr('双语对照')), ("terms.xlsx", i18n.tr('术语表'))):
+        entry = delivery_panel.FileEntry(name=name, group="bilingual", icon="file-text",
+                                         format="DOCX", size=37353, sha256="x", path="", missing=False)
+        tile = delivery_panel.FileTile(entry)
+        try:
+            lines = tile.name_lines()
+            assert "".join(lines).replace(" ", "") == title.replace(" ", ""), (language, lines)
+            available = tile.width() - 2 * theme.SPACE["xs"]
+            metrics = QFontMetrics(tile.name_font())
+            assert all(metrics.horizontalAdvance(line) <= available for line in lines), (language, lines)
+            before = tile.height()
+            tile.set_name_rows(len(lines))
+            assert tile.height() == before + (len(lines) - 1) * tile.NAME_LINE
+            assert title in tile.accessibleName()
+        finally:
+            tile.deleteLater()
 
 
 # ---------------------------------------------------------------- S3-04 -----

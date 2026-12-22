@@ -44,14 +44,14 @@ def test_review_pending_explains_the_blocking_count():
     assert copy.key == "review"
     assert copy.tone == status_voice.ATTENTION
     assert copy.qss_state == "warn"
-    assert "2" in copy.detail and "冻结" in copy.detail
+    assert "2" in copy.detail and "才能交付" in copy.detail
     assert copy.deliverable is False
 
 
 def test_review_pending_without_blockers_still_says_review_is_incomplete():
     copy = status_voice.task_status_copy("待审校", blocking=0)
     assert copy.key == "review"
-    assert "审校" in copy.detail and "冻结" in copy.detail
+    assert "审校" in copy.detail and "才能交付" in copy.detail
 
 
 def test_ready_frozen_and_diverged_are_distinct():
@@ -62,7 +62,7 @@ def test_ready_frozen_and_diverged_are_distinct():
     assert frozen.key == "frozen" and frozen.tone == status_voice.DONE
     assert "v3" in frozen.label
     assert diverged.key == "diverged" and diverged.tone == status_voice.ATTENTION
-    assert "偏离" in diverged.label or "diverged" in diverged.key
+    assert "v3" in diverged.label and "又有修改" in diverged.label
     assert ready.deliverable and frozen.deliverable and not diverged.deliverable
 
 
@@ -79,7 +79,7 @@ def test_finished_run_line_uses_the_task_status_not_just_done():
     tone, line = status_voice.finished_run_line(copy, "done", "已完成 · 2 分钟")
     assert tone == "stalled"
     assert line.startswith("待审校")
-    assert "1" in line and "冻结" in line
+    assert "1" in line and "才能交付" in line
 
 
 def test_all_seven_languages_have_the_new_copy():
@@ -186,7 +186,7 @@ def test_workbench_header_uses_the_task_status_after_a_finished_run(
         view._render_runtime()
         line = view.status_label.text()
         assert line.startswith("待审校"), line
-        assert "1" in line and "冻结" in line
+        assert "1" in line and "才能交付" in line
         assert "已完成" not in line
     finally:
         view.close()
@@ -199,14 +199,14 @@ def test_card_uses_only_the_summary_and_never_preview():
     job_id = "summary-only-0001"
     row = _row(job_id=job_id, status_label="可以冻结交付", attention_count=2)
     card = status_voice.voice_for_row(row)
-    assert card.label == "可以冻结交付"
+    assert card.label == "可以交付"          # 核心的状态值「可以冻结交付」只换显示
 
     state = core.new_job_state("status.docx")
     work = status_voice.workbench_status_copy(
         state, {"status_label": "暂不满足交付条件"}, job_id, blocking=1)
     assert work.label == "暂不满足交付条件"
     assert work.source_note == "实时校验"
-    assert status_voice.voice_for_row(row).label == "可以冻结交付"
+    assert status_voice.voice_for_row(row).label == "可以交付"
 
 
 def test_card_label_does_not_jump_between_refreshes_or_after_preview():
@@ -246,12 +246,12 @@ def test_workbench_count_is_live_blockers_not_card_attention_count():
     assert work.source_note == "实时校验"
 
 
-@pytest.mark.parametrize("version,current,diverged,expected", [
-    (3, True, False, "已冻结交付 v3"),
-    (3, False, True, "工作版本已偏离冻结交付 v3"),
+@pytest.mark.parametrize("version,current,diverged,core_label,shown", [
+    (3, True, False, "已冻结交付 v3", "已交付 v3"),
+    (3, False, True, "工作版本已偏离冻结交付 v3", "交付 v3 之后又有修改"),
 ])
 def test_snapshot_label_is_summary_on_card_and_live_on_workbench(
-        app, version, current, diverged, expected):
+        app, version, current, diverged, core_label, shown):
     job_id = f"snapshot-status-{version}-{current}-{diverged}"
     state = core.new_job_state("status.docx")
     state.update({
@@ -267,11 +267,11 @@ def test_snapshot_label_is_summary_on_card_and_live_on_workbench(
         },
     }
     work = status_voice.workbench_status_copy(state, preview, job_id, blocking=1)
-    row = _row(job_id=job_id, status_label=expected,
+    row = _row(job_id=job_id, status_label=core_label,
                snapshot_version=version, diverged=diverged,
                attention_count=0)
     card = status_voice.voice_for_row(row)
-    assert card.label == expected
+    assert card.label == shown
     assert work.label == "暂不满足交付条件"
     assert work.source_note == "实时校验"
     expected_tone = status_voice.ATTENTION if diverged else status_voice.DONE

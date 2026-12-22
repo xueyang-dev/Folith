@@ -5,7 +5,7 @@
 * 交付清单按**内容类型**分组（译文 / 双语对照 / 术语表），格式只是组内的一行；
 * 每个文件显示清单里的真实大小；磁盘上找不到的文件必须显式写「文件缺失」，
   **不能**悄悄按原大小显示；
-* 没有文件的分类不出现（不留空卡片，也不为了填满页面造文件）；没有冻结交付
+* 没有文件的分类不出现（不留空位，也不为了填满页面造文件）；还没有交付
   时给的是空状态，不是一块空白列表；
 * 工作台（``WorkbenchView``）暴露的交付控件与交付工作区是同一批对象，旧调用点
   （窗口信号、既有用例）不会指向两个不同的控件。
@@ -268,16 +268,13 @@ def test_frozen_manifest_fills_the_workspace(workbench):
     assert panel.version() == 1
     assert sorted(panel.file_names()) == sorted(
         asset["name"] for asset in MANIFEST["assets"])
-    # 空状态收起来，分组卡片出现。
+    # 空状态收起来，缩略图出现。
     assert workbench.asset_empty.isHidden() is True
-    assert panel.sections.isHidden() is False
-    # 顶部身份：标题、版本芯片、统计都来自同一份 manifest。
-    assert workbench.delivery_product.text() == "交付已完成"
-    assert "v1" in panel.badge.text()
-    assert panel.meta_labels["count"].text() == "6 个文件"
-    total = sum(asset["size"] for asset in MANIFEST["assets"])
-    assert panel.meta_labels["size"].text() == \
-        f"总大小 {delivery_panel.human_size(total)}"
+    assert panel.grid.isHidden() is False
+    # 三份成果排成缩略图，三份技术附件收在一个按钮后面。
+    assert [tile.title() for tile in panel.grid.tiles] == ["译文", "双语对照", "术语表"]
+    assert panel.technical.header.text() == "技术附件 3"
+    assert "v1" in panel.files_label.text() and "3" in panel.files_label.text()
     # 缺失/完整性都没有问题时不留提示条。
     assert workbench.asset_notice.text() == ""
 
@@ -297,12 +294,14 @@ def test_no_snapshot_shows_an_empty_state_instead_of_a_blank_list(workbench):
     workbench._fill_delivery_assets(None)
     panel = workbench.delivery
     assert workbench.asset_empty.isHidden() is False
-    assert panel.sections.isHidden() is True
+    assert panel.grid.isHidden() is True
     assert panel.file_names() == []
     assert panel.model().frozen is False
-    assert panel.meta_labels["count"].text() == ""
-    assert panel.header.meta_row.isHidden() is True
-    assert workbench.delivery_product.text() == "准备交付"
+    assert panel.files_label.isHidden() is True
+    assert panel.technical.header.isHidden() is True
+    # 还没有交付：没有可下载的东西，底栏只有生成交付这一个动作。
+    assert panel.footer.split.isHidden() and panel.open_folder_button.isHidden()
+    assert panel.deliver_button.isHidden() is False
 
 
 def test_empty_excluded_list_shows_an_empty_state(workbench):
@@ -319,11 +318,11 @@ def test_alias_controls_are_the_workspace_controls(workbench):
     assert workbench.fix_button is panel.fix_button
     assert workbench.risk_button is panel.risk_button
     assert workbench.export_button is panel.export_button
-    assert workbench.save_snapshot_button is panel.save_package_button
+    assert workbench.save_snapshot_button is panel.save_package_action
     assert workbench.delivery_note is panel.note_edit
     assert workbench.delivery_cover is panel.cover
     assert workbench.delivery_product is panel.title_label
-    assert workbench.delivery_product_row is panel.header.identity_column
+    assert workbench.delivery_product_row is panel.identity_column
     assert workbench.asset_notice is panel.notice
     assert workbench.asset_empty is panel.empty_state
 
@@ -355,7 +354,7 @@ def test_real_frozen_delivery_feeds_the_workbench(freeze, workbench):
     size = next(asset["size"] for asset in manifest["assets"]
                 if asset["name"] == "translation.docx")
     assert row.entry.size == size
-    assert row.size_label.text() == delivery_panel.human_size(size)
+    assert row.caption() == delivery_panel.human_size(size)
     assert row.entry.missing is False
 
 

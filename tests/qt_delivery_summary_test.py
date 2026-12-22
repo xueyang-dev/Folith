@@ -26,9 +26,8 @@ def test_both_stages_use_the_shared_component():
     setup = Path(ROOT, "folith/qt/setup_panel.py").read_text(encoding="utf-8")
     delivery = Path(ROOT, "folith/qt/delivery_panel.py").read_text(encoding="utf-8")
     assert "DeliverySummaryRow()" in setup
-    assert "DeliverySummaryRow(" in delivery
+    assert "DeliverySelector(DeliverySummaryRow(" in delivery
     assert "self.delivery_summary_row" in setup
-    assert "self.summary_row" in delivery
 
 
 def test_summary_shows_only_the_file_facts(qapp):

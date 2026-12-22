@@ -334,7 +334,10 @@ def render(name: str, width: int, height: int, color: str | QColor, *,
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.scale(width / _GRID, height / _GRID)
+        # 画框不是正方形时图形居中、不拉伸（按钮用较宽的画框给文字留间距）。
+        side = min(width, height)
+        painter.translate((width - side) / 2, (height - side) / 2)
+        painter.scale(side / _GRID, side / _GRID)
         if duotone and not closed.isEmpty():
             wash = QColor(qcolor)
             wash.setAlphaF(min(1.0, wash.alphaF() * DUOTONE_ALPHA))

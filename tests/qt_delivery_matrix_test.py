@@ -137,13 +137,13 @@ def test_the_format_tone_table_has_one_source(qapp):
     from folith.qt import delivery_panel, style
 
     assert delivery_panel.FORMAT_TONES is style.FORMAT_TONES
-    assert style.format_tone("docx") == "accent"
-    assert style.format_tone("PDF") == "danger"
-    assert style.format_tone("EPUB") == "info"
-    assert style.format_tone("XLSX") == "success"
-    assert style.format_tone("TBX") == "info"
-    assert style.format_tone("JSONL") == "warning"
-    assert style.format_tone("unknown") == "muted"
+    assert style.format_tone("docx") == "doc"
+    assert style.format_tone("PDF") == "pdf"
+    assert style.format_tone("EPUB") == "book"
+    assert style.format_tone("XLSX") == "sheet"
+    assert style.format_tone("TBX") == "book"
+    assert style.format_tone("JSONL") == "data"
+    assert style.format_tone("unknown") == "other"
 
 
 def test_remembered_selection_seeds_the_next_new_task(qapp, temp_settings):

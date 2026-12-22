@@ -198,8 +198,8 @@ def _deliver_step(translated: bool, review_ok: bool, delivery: Mapping,
     if snapshot.get("current"):
         version = (snapshot.get("latest") or {}).get("snapshot_version")
         return _step(DELIVER, DONE,
-                     i18n.tr("已冻结 v{v0}", v0=version) if version is not None
-                     else i18n.tr("已冻结"))
+                     i18n.tr("已交付 v{v0}", v0=version) if version is not None
+                     else i18n.tr("已交付"))
     if not translated or not review_ok:
         return _step(DELIVER, TODO)
     if delivery.get("can_deliver") and not (blocking_override or 0):
@@ -228,7 +228,7 @@ def _action(review: Mapping, delivery: Mapping, current: str) -> dict | None:
         # 审校还没跑过：没有"缺哪几段"的清单，推荐的就是跑一遍全部。
         return {"kind": "review_all", "label": i18n.tr("审校全部段落"), "target": REVIEW}
     if current == DELIVER and delivery.get("can_deliver"):
-        return {"kind": "deliver", "label": i18n.tr("冻结并交付"), "target": DELIVER}
+        return {"kind": "deliver", "label": i18n.tr("生成交付"), "target": DELIVER}
     return None
 
 

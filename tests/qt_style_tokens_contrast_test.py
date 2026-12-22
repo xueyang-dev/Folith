@@ -123,11 +123,11 @@ def test_tool_buttons_are_ghost_until_hover(name):
     assert hover and tokens["bg-hover"] in hover.group(1), hover
     checked = re.search(r"QToolButton#toolbarButton:checked\s*\{([^}]*)\}", qss)
     assert checked and tokens["accent-soft"] in checked.group(1), checked
-    # the inspector's 更多 sits among outlined buttons and keeps that look
+    # the inspector's 更多 sits among the shared secondary buttons and shares their fill
     more = re.search(r"QToolButton#segmentMore\s*\{([^}]*)\}", qss)
     assert more, "segmentMore has no rule"
-    assert tokens["control-bg"] in more.group(1), more.group(1)
-    assert tokens["border-hairline"] in more.group(1), more.group(1)
+    assert tokens["control-fill"] in more.group(1), more.group(1)
+    assert tokens["control-rim"] in more.group(1), more.group(1)
 
 
 @pytest.mark.parametrize("name", theme.THEME_ORDER)

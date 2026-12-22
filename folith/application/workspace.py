@@ -4534,14 +4534,14 @@ def warm_save_baseline(job_id: str, state: dict, *, should_cancel=None) -> bool:
 
 GATE_HINTS: tuple[tuple[str, str], ...] = (
     ("review gate=stale",
-     "人工修改后译文已变化，需要重新审校当前全部段落才能冻结交付"),
+     "人工修改后译文已变化，需要重新审校当前全部段落才能交付"),
     ("review gate=missing", "尚未完成审校，需要先审校当前译文"),
     ("review gate=failed", "有段落审校失败，请重试后再交付"),
-    ("review gate=", "译文审校未就绪，不能冻结交付"),
+    ("review gate=", "译文审校未就绪，不能交付"),
     ("未解决", "仍有未解决的阻断问题，需要先处理，或在「交付」页选择「接受风险并交付」"),
-    ("report", "实践报告尚未完成，不能冻结交付。请在「报告」「案例」「QA」页完成报告、案例复核与终稿检查"),
+    ("report", "实践报告尚未完成，不能交付。请在「报告」「案例」「QA」页完成报告、案例复核与终稿检查"),
     ("Translation Target Invariant", "译文未通过交付完整性检查"),
-    ("尚未完成", "翻译尚未完成，不能冻结交付"),
+    ("尚未完成", "翻译尚未完成，不能交付"),
 )
 
 
@@ -4590,7 +4590,7 @@ def deliver(job_id: str, config: Any, *, note: str = "",
         (item for item in core.list_delivery_snapshots(job_id)
          if item.get("snapshot_version") == version), None)
     if manifest is None:
-        raise AdapterError("交付已确认，但没有找到冻结快照；请重试或导出诊断。")
+        raise AdapterError("交付已确认，但没有找到交付版本；请重试或导出诊断。")
     assets = [{"name": item.get("name"),
                "path": str(core.delivery_snapshot_asset_path(
                    job_id, version, item.get("name")))}
@@ -4755,7 +4755,7 @@ def _copy_delivery_assets_impl(job_id: str, version: int,
     if plan["missing"]:
         raise AdapterError(
             "交付快照缺少文件，未保存任何内容："
-            + "、".join(plan["missing"]) + "。请重新冻结交付后再保存。")
+            + "、".join(plan["missing"]) + "。请重新生成交付后再保存。")
     if plan["conflicts"] and not overwrite:
         raise AdapterError(
             "目标文件夹已有同名文件，未覆盖："
@@ -4862,7 +4862,7 @@ def _delivery_snapshot_manifest(job_id: str, version: int) -> dict:
         manifest = next((item for item in core.list_delivery_snapshots(job_id)
                          if item.get("snapshot_version") == wanted), None)
     if manifest is None:
-        raise AdapterError(f"找不到 v{version} 的冻结交付")
+        raise AdapterError(f"找不到 v{version} 的交付")
     return manifest
 
 
@@ -4991,7 +4991,7 @@ def delivery_folder_path(job_id: str, version: int) -> Path:
     # 空文件名交给 asset_path，得到的就是版本目录本身：目录布局只由 snapshots 决定。
     folder = Path(core.delivery_snapshot_asset_path(job_id, wanted, ""))
     if not folder.is_dir():
-        raise AdapterError(f"交付快照 v{wanted} 的文件夹不存在，请重新冻结交付。")
+        raise AdapterError(f"交付快照 v{wanted} 的文件夹不存在，请重新生成交付。")
     return folder
 
 

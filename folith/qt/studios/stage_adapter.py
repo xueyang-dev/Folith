@@ -694,7 +694,7 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         i18n.tr("交付 · {count} 项阻断", count=blocking) if deliver_blocked
         else i18n.tr("交付 · 已送达") if delivered
         else i18n.tr("交付 · 当前稿已变更") if deliver_diverged
-        else i18n.tr("交付 · 可冻结") if can_freeze
+        else i18n.tr("交付 · 可生成") if can_freeze
         else i18n.tr("交付 · {v0}", v0=deliver_hint) if deliver_needs_chief and deliver_hint
         else i18n.tr("交付")
     )
@@ -710,18 +710,18 @@ def build_stage_projection(bench, chapters_model, view: dict, blocking: int) -> 
         else i18n.tr("已递交至总编桌") if delivered
         else i18n.tr("当前稿已变更") if deliver_diverged
         else deliver_hint if deliver_needs_chief and deliver_hint
-        else i18n.tr("待冻结交付") if can_freeze
+        else i18n.tr("待生成交付") if can_freeze
         else i18n.tr("待命")
     )
     deliver_sample = (
         "—" if loading else
         i18n.tr("成品稿件已递交至前景总编席，点击桌上的稿件即可翻开完整工作台。") if delivered
-        else i18n.tr("预检已通过，尚未冻结交付快照；请前往交付页冻结成稿。") if can_freeze
-        else i18n.tr("译审与预检完成后，冻结交付即可由交付专员将成稿递送到总编桌。")
+        else i18n.tr("预检已通过，还没有生成交付；请前往交付页生成。") if can_freeze
+        else i18n.tr("译审与预检完成后，生成交付即可由交付专员将成稿递送到总编桌。")
     )
     deliver_cta = (
         i18n.tr("查看交付文件") if delivered
-        else i18n.tr("前往冻结交付") if can_freeze
+        else i18n.tr("前往生成交付") if can_freeze
         else i18n.tr("查看交付")
     )
     if loading:

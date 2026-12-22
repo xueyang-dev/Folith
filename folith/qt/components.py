@@ -115,27 +115,37 @@ class ButtonActivity(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
+        self._set_busy(True)
         self._tick()
         self._timer.start()
+
+    def _set_busy(self, busy: bool) -> None:
+        for button, *_ in self._original:
+            button.setProperty("busy", "true" if busy else None)
+            style_module.repolish(button)
 
     def _tick(self) -> None:
         if not motion.reduced():
             self._angle = (self._angle + 18) % 360
+        for button, *_ in self._original:
+            primary = button.property("kind") == "primary"
+            button.setText(self.text)
+            button.setIcon(QIcon(self._spinner("text-on-accent" if primary else "accent")))
+            button.setIconSize(QSize(18, 18))
+            button.setEnabled(False)
+            button.setAccessibleDescription(self.text)
+
+    def _spinner(self, token: str) -> QPixmap:
         pixmap = QPixmap(36, 36)
         pixmap.setDevicePixelRatio(2)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(theme_module.qcolor(_tokens()["accent"]), 2,
+        painter.setPen(QPen(theme_module.qcolor(_tokens()[token]), 2,
                             Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(QRectF(3, 3, 12, 12), -self._angle * 16, 270 * 16)
         painter.end()
-        for button, *_ in self._original:
-            button.setText(self.text)
-            button.setIcon(QIcon(pixmap))
-            button.setIconSize(QSize(18, 18))
-            button.setEnabled(False)
-            button.setAccessibleDescription(self.text)
+        return pixmap
 
     def show_progress_after(self, milliseconds: int, factory) -> None:
         def show() -> None:
@@ -156,6 +166,7 @@ class ButtonActivity(QObject):
             button.setIconSize(size)
             button.setEnabled(enabled)
             button.setAccessibleDescription(description)
+        self._set_busy(False)
         self.deleteLater()
 
 
