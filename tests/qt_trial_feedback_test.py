@@ -515,7 +515,7 @@ def test_ampersand_in_a_sidebar_label_is_shown_not_eaten(app):
 
 
 def test_table_redraws_its_colours_after_a_theme_change(isolated, app):
-    from folith.qt import style, theme
+    from folith.qt import style
     home = views.HomeView()
     home.show()
     rows = [adapter.JobRow(str(i), f"doc{i}.docx", None, "English", "翻译中", "", "running", 2,

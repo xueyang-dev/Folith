@@ -126,7 +126,8 @@ def test_summary_count_matches_drawer_without_loading_state_for_listing(window, 
 @pytest.mark.parametrize('status,state', [('running', 'active'), ('failed', 'danger'),
                                           ('paused', 'warn'), ('completed', 'muted'),
                                           ('stalled', 'warn')])
-def test_card_status_tones_include_terminal_states(app, status, state):
+@pytest.mark.usefixtures('app')
+def test_card_status_tones_include_terminal_states(status, state):
     row = adapter.JobRow('job', 'book.txt', None, 'zh', status, '50%', status,
                          10, '', status == 'running')
     card = views._TaskCard(row)
