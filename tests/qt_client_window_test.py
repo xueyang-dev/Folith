@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -37,11 +38,13 @@ from PySide6.QtCore import Qt, QTimer, QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
-def _make_docx(texts: list[str]) -> bytes:
+def _make_docx(texts: list[str], *, marker: str = "") -> bytes:
     from docx import Document
 
     buf = io.BytesIO()
     doc = Document()
+    if marker:
+        doc.core_properties.subject = marker
     for text in texts:
         doc.add_paragraph(text)
     doc.save(buf)
@@ -3819,7 +3822,9 @@ def test_excluded_list_is_not_rebuilt_on_every_poll(client):
 def _seed_job_for_keyboard(adapter, core, tmp, name: str, texts: list[str]) -> str:
     """建一个已翻译、已审校的任务（供键盘/窗口状态用例使用）。"""
     source = tmp / name
-    source.write_bytes(_make_docx(texts))
+    # 任务编号由文件内容算出，而 docx 的时间戳只精确到 2 秒：正文相同的两条用例挨得近
+    # 就会拿到**同一个任务**，连同上一条用例留下的状态。每个样本带一个唯一标记。
+    source.write_bytes(_make_docx(texts, marker=uuid.uuid4().hex))
     job_id = adapter.import_documents(
         [source], adapter.EngineConfig(target_lang="简体中文"))[0].job_id
     state = core.load_job_state(job_id) or {}
