@@ -236,7 +236,7 @@ def test_unmatched_paragraphs_make_a_node_partial_not_resolved(data_dir):
     assert entry["first_segment_index"] == 0
 
 
-def test_a_node_whose_paragraphs_are_all_excluded_says_so(data_dir):
+def test_missing_segment_ranges_alone_are_not_called_excluded(data_dir):
     paragraphs = _paragraphs()
     state = _save(_state(paragraphs))
     outline = _outline(paragraphs, [("被排除的一节", 2, 1)])
@@ -248,7 +248,22 @@ def test_a_node_whose_paragraphs_are_all_excluded_says_so(data_dir):
 
     entry = _resolve(state, outline)["nodes"]["n0000"]
     assert entry["state"] == "unresolved"
-    assert entry["reason"] == "node_excluded"
+    assert entry["reason"] == "no_segment_match"
+
+
+def test_untranslated_chapters_during_running_are_not_called_excluded(data_dir):
+    """pairs grows batch by batch while translating; absent segments stay honest."""
+    paragraphs = _paragraphs()
+    state = _save(_state(paragraphs))
+    state["pairs"] = state["pairs"][:2]
+    outline = _outline(paragraphs, [("第一章", 0, 2), ("第二章", 2, 2)])
+
+    mapping = _resolve(state, outline)
+
+    assert mapping["nodes"]["n0000"]["state"] == "resolved"
+    second = mapping["nodes"]["n0001"]
+    assert second["state"] == "unresolved"
+    assert second["reason"] == "no_segment_match"
 
 
 def test_a_node_without_readable_paragraphs_says_so(data_dir):
@@ -471,6 +486,44 @@ def test_a_range_exclusion_of_a_whole_node_stays_node_excluded(data_dir):
     second = mapping["nodes"]["n0001"]
     assert second["state"] == "unresolved"
     assert second["reason"] == "node_excluded"
+
+
+def test_a_cached_wrong_node_excluded_marker_is_recovered(data_dir):
+    """Older sidecars stored node_excluded for untranslated nodes; re-check them."""
+    outline = _outline(_paragraphs(), [("第一章", 0, 2), ("第二章", 2, 2)])
+    _persisted_mapping(outline)
+    state = core.load_job_state(JOB)
+    path = anchor.outline_sidecar_path(JOB)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["mapping"]["nodes"]["n0001"].update(
+        state="unresolved", reason="node_excluded", segment_uids=[],
+        first_segment_index=None, last_segment_index=None)
+    path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fixed = anchor.resolve(JOB, state)
+
+    assert fixed["nodes"]["n0001"]["state"] == "resolved"
+    assert fixed["nodes"]["n0001"]["reason"] == "paragraph_match"
+    assert json.loads(path.read_text(encoding="utf-8"))["mapping"]["nodes"][
+        "n0001"]["reason"] == "paragraph_match"
+
+
+def test_a_cached_wrong_node_excluded_marker_becomes_no_segment_match(data_dir):
+    outline = _outline(_paragraphs(), [("第一章", 0, 2), ("第二章", 2, 2)])
+    _persisted_mapping(outline)
+    state = core.load_job_state(JOB)
+    state["pairs"] = state["pairs"][:2]
+    path = anchor.outline_sidecar_path(JOB)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["mapping"]["nodes"]["n0001"].update(
+        state="unresolved", reason="node_excluded", segment_uids=[],
+        first_segment_index=None, last_segment_index=None)
+    path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    fixed = anchor.resolve(JOB, state)
+
+    assert fixed["nodes"]["n0001"]["state"] == "unresolved"
+    assert fixed["nodes"]["n0001"]["reason"] == "no_segment_match"
 
 
 def test_a_split_segment_refuses_the_old_position(data_dir):

@@ -487,6 +487,34 @@ def _cleaned_membership(cleaned_count: int, output_inputs,
     return None, 0
 
 
+def _excluded_paragraphs(state: dict) -> set[int]:
+    """Cleaned paragraph indexes removed through the exclusion ledger."""
+    found: set[int] = set()
+    for record in state.get("excluded_segments") or []:
+        if not isinstance(record, dict):
+            continue
+        artifacts = record.get("positional_artifacts")
+        paragraph = artifacts.get("paragraph") if isinstance(artifacts, dict) else None
+        if not isinstance(paragraph, dict):
+            continue
+        index = paragraph.get("paragraph_index")
+        if isinstance(index, int):
+            found.add(index)
+    return found
+
+
+def _all_inside_excluded(inside: list[int], ranges: dict[int, list[int]],
+                         segment_count: int, excluded_paragraphs: set[int]) -> bool:
+    """Whether every cleaned paragraph of a node really left via the ledger."""
+    if not inside or not all(index in excluded_paragraphs for index in inside):
+        return False
+    for index in inside:
+        for segment_index in ranges.get(index) or []:
+            if 0 <= segment_index < segment_count:
+                return False
+    return True
+
+
 def _raw_range(node: dict, positions: dict[int, int],
                pages_by_para: list[int]) -> tuple[tuple[int, int] | None, int, int, str]:
     count = int(node.get("para_count") or 0)
@@ -536,6 +564,7 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
     segments = _segment_list(state)
     uid_index, segment_count = _uid_index(state)
     excluded = _excluded_uids(state) if cached_nodes else set()
+    excluded_paragraphs = _excluded_paragraphs(state)
     segmentation_missing = not ranges
 
     nodes: dict[str, dict] = {}
@@ -568,7 +597,10 @@ def _resolve_from_paragraphs(outline: dict, state: dict,
                 if 0 <= segment_index < segment_count:
                     segment_indexes.add(segment_index)
         if not segment_indexes:
-            reason = "node_excluded" if inside else "no_segment_match"
+            reason = ("node_excluded"
+                      if _all_inside_excluded(inside, ranges, segment_count,
+                                              excluded_paragraphs)
+                      else "no_segment_match")
             nodes[node_id] = _entry(UNRESOLVED, reason, matched=matched,
                                     unmatched=max(total - matched, 0),
                                     boundary=boundary)
@@ -668,6 +700,41 @@ def _excluded_uids(state: dict) -> set[str]:
         if uid:
             found.add(uid)
     return found
+
+
+def _cached_node_excluded_valid(outline: dict, state: dict,
+                                cached_nodes: dict) -> bool:
+    """Whether cached ``node_excluded`` markers are proven by the ledger."""
+    if not any(isinstance(entry, dict) and entry.get("reason") == "node_excluded"
+               for entry in cached_nodes.values()):
+        return True
+    by_id = {str(node.get("id") or ""): node
+             for node in outline.get("nodes") or [] if isinstance(node, dict)}
+    source_paras = [str(item or "") for item in state.get("source_paras") or []]
+    positions = match_paragraph_positions(
+        [str(item or "") for item in outline.get("paragraphs") or []], source_paras)
+    pages_by_para = list(
+        (state.get("streaming_ingest") or {}).get("paragraph_pages") or [])
+    output_inputs = (state.get("source_cleanup") or {}).get("output_input_indices")
+    cleaned_count = _cleaned_count(state, output_inputs)
+    ranges = _by_paragraph(state.get("segmentation"))
+    segment_count = len(_segment_list(state))
+    excluded_paragraphs = _excluded_paragraphs(state)
+    for node_id, entry in cached_nodes.items():
+        if not isinstance(entry, dict) or entry.get("reason") != "node_excluded":
+            continue
+        node = by_id.get(str(node_id))
+        if node is None:
+            return False
+        raw_span, _matched, _total, _reason = _raw_range(node, positions, pages_by_para)
+        if raw_span is None:
+            return False
+        inside, _boundary = _cleaned_membership(
+            cleaned_count, output_inputs, raw_span[0], raw_span[1], len(source_paras))
+        if not _all_inside_excluded(inside, ranges, segment_count,
+                                    excluded_paragraphs):
+            return False
+    return True
 
 
 def _resolve_by_uid(cached_nodes: dict, state: dict) -> dict[str, dict]:
@@ -799,11 +866,15 @@ def resolve(job_id: str, state: dict, payload: dict | None = None, *,
                  and _has_unexplained_uid_loss(cached_nodes, state))))
     if same_document and same_structure and cached_revision == revision:
         if _verify_cached(cached_nodes, state):
-            return {"fingerprint": fingerprint, "structure_revision": revision,
-                    "structure_signature": signature, "nodes": cached_nodes,
-                    "source": "cache"}
-        nodes = _resolve_by_uid(cached_nodes, state)
-        source = "uid"
+            if _cached_node_excluded_valid(outline, state, cached_nodes):
+                return {"fingerprint": fingerprint, "structure_revision": revision,
+                        "structure_signature": signature, "nodes": cached_nodes,
+                        "source": "cache"}
+            nodes = _resolve_from_paragraphs(outline, state, cached_nodes)
+            source = "paragraphs"
+        else:
+            nodes = _resolve_by_uid(cached_nodes, state)
+            source = "uid"
     elif uid_reidentify:
         nodes = _resolve_by_uid(cached_nodes, state)
         source = "uid"

@@ -153,6 +153,33 @@ def test_a_task_without_an_outline_has_no_entry_point(job):
     assert not bench.outline_open()
 
 
+def test_a_structureless_document_says_it_has_no_outline(job):
+    outline = _outline([("未分章内容", 1, 0, 8)])
+    outline["nodes"][0]["provenance"] = "page_group"
+    bench = _bench(job, outline)
+    bench.set_outline_open(True)
+
+    assert "没有大纲" in bench.outline_panel.status.text()
+    assert not bench.outline_panel.status.isHidden()
+
+
+def test_a_structured_outline_does_not_claim_it_has_no_outline(job):
+    bench = _bench(job, _nested_outline())
+    bench.set_outline_open(True)
+    assert "没有大纲" not in bench.outline_panel.status.text()
+
+
+def test_untranslated_nodes_during_running_are_not_labelled_excluded(job):
+    state = core.load_job_state(job)
+    state["pairs"] = state["pairs"][:4]
+    core.save_job_state(job, state)
+    bench = _bench(job, _outline([("第一章", 1, 0, 4), ("第二章", 1, 4, 4)]))
+    bench.set_outline_open(True)
+    item = bench.outline_panel.item_for("n0001")
+    assert item is not None
+    assert "已全部排除" not in item.text(0)
+
+
 def test_three_levels_are_built_lazily_not_at_once(job):
     from folith.qt.outline_panel import OutlinePanel
 

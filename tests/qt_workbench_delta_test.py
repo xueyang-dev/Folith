@@ -275,6 +275,35 @@ def test_only_the_batch_rows_are_repainted_and_no_heights_for_untouched_rows(cli
     assert all(set(request) <= set(indexes) for request in counters.height_requests)
 
 
+def test_a_batch_that_appends_rows_stays_on_the_incremental_path(client):  # noqa: F811
+    """Translation commits append new rows; growing the grid is not a resync."""
+    window, adapter, core, app = client["window"], client["adapter"], client["core"], client["app"]
+    job_id = _open(client)
+    workbench = window.workbench
+    assert _pump(app, 30, lambda: not window._state_load_in_flight
+                 and not window._delta_projection_in_flight)
+    offset = workbench.segment_list.model().rowCount()
+    full_reads = []
+    original_load = adapter.load_state
+    adapter.load_state = lambda job: (
+        full_reads.append(job), original_load(job))[1]
+    try:
+        _append_record(core, job_id, seq=1, offset=offset, pairs=[{
+            "source": "Appended source paragraph.",
+            "target": "新追加的译文",
+            "reviewed": False,
+            "segment_uid": "u-appended",
+        }])
+        _pin_slow_projections(window)
+        window._poll_workbench()
+        assert _pump(app, 30, lambda: window._delta_applied_seq == 1
+                     and workbench.segment_list.model().rowCount() == offset + 1)
+        assert full_reads == []
+        assert workbench.segment_row_text(offset, 2) == "新追加的译文"
+    finally:
+        adapter.load_state = original_load
+
+
 # ---------------------------------------------------------------------------
 # fallbacks: gap, external snapshot, env switch
 # ---------------------------------------------------------------------------

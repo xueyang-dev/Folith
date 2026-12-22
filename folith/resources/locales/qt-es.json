@@ -3194,6 +3194,7 @@
   "这些段的模型回复无法使用，还没有译文；交付前要补上。": "Las respuestas del modelo para estos segmentos no sirvieron y aún no tienen traducción; complétalas antes de entregar.",
   "这些页的原文缺失，译稿不完整，不能交付。补读时只读失败的页，其余页沿用已识别的结果。": "Falta el texto original de estas páginas, así que la traducción está incompleta y no se puede entregar. Al releer solo se leen las páginas fallidas; el resto conserva el texto ya reconocido.",
   "这份文档没有可显示的结构。": "Este documento no tiene una estructura que mostrar.",
+  "这份文档没有大纲；已按段落分组显示。": "Este documento no tiene esquema; los párrafos se agrupan en su lugar.",
   "这份文档目前没有切分出的段落。点上方「开始翻译」会导入并切分正文；进度会自动保存，可以随时离开再回来。": "Este documento todavía no tiene segmentos divididos. Pulse «Iniciar traducción» arriba para importar y dividir el texto; el progreso se guarda automáticamente, así que puede salir y volver cuando quiera.",
   "这份文档要译成什么样？": "¿Cómo debe sonar este documento?",
   "这会删除所选项目的全部翻译记忆，且不可恢复。其他项目不受影响。\n\n确定清空吗？": "Esto elimina toda la memoria de traducción del proyecto elegido y no se puede deshacer. Los demás proyectos no se ven afectados.\n\n¿Vaciar?",
