@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -426,6 +427,96 @@ def test_broken_pipe_write_exits_zero_quietly():
         proc.stderr.close()
     assert rc == 0
     assert stderr == b""
+
+
+def test_large_reply_on_nonblocking_stdout_socket_is_complete():
+    parent_sock, child_sock = socket.socketpair()
+    child_sock.setblocking(False)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "folith.mcp"],
+        stdin=subprocess.PIPE,
+        stdout=child_sock,
+        stderr=subprocess.PIPE,
+        cwd=str(ROOT),
+        env=_env(),
+    )
+    child_sock.close()
+    chunks: list[bytes] = []
+
+    def _reader() -> None:
+        while True:
+            try:
+                chunk = parent_sock.recv(65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    big = "x" * 5_000_000
+    line = (json.dumps(_modern_request(
+        1, "tools/call",
+        params={"name": "echo", "arguments": {"message": big}}),
+        ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        try:
+            proc.stdin.write(line)
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        rc = proc.wait(timeout=30)
+        stderr = proc.stderr.read()
+        proc.stderr.close()
+        thread.join(timeout=10)
+        parent_sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert rc == 0, stderr.decode("utf-8", "replace")
+    output = b"".join(chunks)
+    assert output.endswith(b"\n")
+    response = json.loads(output.decode("utf-8"))
+    assert response["id"] == 1
+    assert response["result"]["content"][0]["text"] == big
+    assert b"Traceback" not in stderr
+    assert b"BrokenPipe" not in stderr
+    assert b"xxxx" not in stderr
+
+
+def test_write_message_retries_none_and_partial_raw_writes():
+    from folith.mcp import server
+
+    class RawStream:
+        def __init__(self) -> None:
+            self.data = bytearray()
+            self.calls = 0
+
+        def write(self, chunk):
+            self.calls += 1
+            if self.calls == 1:
+                return None
+            take = min(7, len(chunk))
+            self.data.extend(bytes(chunk[:take]))
+            return take
+
+        def flush(self) -> None:
+            pass
+
+    raw = RawStream()
+    payload = {
+        "jsonrpc": "2.0", "id": 1,
+        "result": {"content": [{"type": "text", "text": "y" * 200}]},
+    }
+    assert server._write_message(raw, payload) is True
+    assert json.loads(bytes(raw.data).decode("utf-8")) == payload
+    assert raw.calls > 2
 
 
 def test_rejected_modern_envelope_does_not_lock_connection_into_modern():

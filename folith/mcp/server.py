@@ -301,6 +301,45 @@ def _serialize_message(payload: Mapping[str, Any], *, ascii_only: bool) -> tuple
     return text, text.encode(encoding)
 
 
+def _write_all_bytes(stream: Any, data: bytes) -> bool:
+    """Write *data* until every byte is accepted by a raw/binary stream.
+
+    Raw streams may return ``None`` (would block) or a partial byte count; both
+    must continue instead of silently truncating a protocol line.
+    """
+    view = memoryview(data)
+    offset = 0
+    total = len(view)
+    native_raw = isinstance(stream, (io.RawIOBase, io.BufferedIOBase))
+    while offset < total:
+        chunk = view[offset:] if native_raw else bytes(view[offset:])
+        try:
+            written = stream.write(chunk)
+        except TypeError:
+            written = stream.write(bytes(view[offset:]))
+        if written is None:
+            continue
+        count = int(written)
+        if count <= 0:
+            return False
+        offset += count
+    return True
+
+
+def _write_all_text(stream: Any, text: str) -> bool:
+    offset = 0
+    total = len(text)
+    while offset < total:
+        written = stream.write(text[offset:])
+        if written is None:
+            continue
+        count = int(written)
+        if count <= 0:
+            return False
+        offset += count
+    return True
+
+
 def _write_message(stream: Any, payload: Mapping[str, Any],
                    error_stream: Any = None) -> bool:
     """Write one protocol line; return False when the peer closed the pipe."""
@@ -321,24 +360,30 @@ def _write_message(stream: Any, payload: Mapping[str, Any],
     try:
         buffer = getattr(stream, "buffer", None)
         if buffer is not None:
-            buffer.write(data)
+            if not _write_all_bytes(buffer, data):
+                return False
             buffer.flush()
         elif isinstance(stream, io.TextIOBase):
             try:
-                stream.write(text)
+                if not _write_all_text(stream, text):
+                    return False
             except UnicodeEncodeError:
                 text, _data = _serialize_message(payload, ascii_only=True)
-                stream.write(text)
+                if not _write_all_text(stream, text):
+                    return False
             stream.flush()
         else:
             try:
-                stream.write(data)
+                if not _write_all_bytes(stream, data):
+                    return False
             except TypeError:
                 try:
-                    stream.write(text)
+                    if not _write_all_text(stream, text):
+                        return False
                 except UnicodeEncodeError:
                     text, _data = _serialize_message(payload, ascii_only=True)
-                    stream.write(text)
+                    if not _write_all_text(stream, text):
+                        return False
             stream.flush()
         return True
     except (BrokenPipeError, OSError, ValueError):
@@ -434,6 +479,10 @@ def _serve_real_stdio(errstream: Any = None) -> int:
     """Run with fd 1/0 redirected for child-process isolation (#485 rework 2)."""
     saved_in = os.dup(0)
     saved_out = os.dup(1)
+    if os.name != "nt" and hasattr(os, "set_blocking"):
+        # A non-blocking stdout socket used to truncate large replies at the
+        # first partial write; the protocol stream must block until flushed.
+        os.set_blocking(saved_out, True)
     if os.name == "nt":  # keep the protocol stream binary (no CRLF conversion)
         try:
             import msvcrt  # noqa: PLC0415
