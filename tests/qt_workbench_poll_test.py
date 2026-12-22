@@ -15,15 +15,21 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from folith.qt.selftest import open_job_and_wait  # noqa: E402
 
-from qt_client_window_test import (  # noqa: E402,F401  (fixtures)
-    _make_docx, _pump, client, qt_app)
+from qt_client_window_test import _make_docx, _pump, qt_app, shared_client  # noqa: E402,F401
 
 SEGMENTS = 900
 
 
+@pytest.fixture(scope="module", name="client")
+def client(shared_client):  # noqa: F811
+    return shared_client
+
+
 def _book_job(client, segments=SEGMENTS) -> str:
+    import uuid
+
     adapter, core, tmp = client["adapter"], client["core"], client["tmp"]
-    source = tmp / "book.docx"
+    source = tmp / f"book-{uuid.uuid4().hex[:8]}.docx"
     source.write_bytes(_make_docx(["x"]))
     job_id = adapter.import_documents(
         [source], adapter.EngineConfig(target_lang="简体中文"))[0].job_id
@@ -209,6 +215,8 @@ def test_poll_projects_review_off_thread_and_only_applies_widgets_on_gui(client,
     window, adapter, core, app = client['window'], client['adapter'], client['core'], client['app']
     job = _book_job(client)
     open_job_and_wait(window, job)
+    window.workbench.show_page("review")
+    app.processEvents()
     window.timer.stop()
     gui, calls, applied = threading.get_ident(), [], []
     original, apply = adapter.review_queue, window.workbench.review_panel.apply

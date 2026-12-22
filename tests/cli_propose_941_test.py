@@ -350,8 +350,8 @@ def test_propose_missing_changes_file_and_bible_prerequisite_are_clear(tmp_path)
         ["bible", "propose-job", "--json", "--data-dir", str(data_dir)],
         data_dir=data_dir)
     bible_payload = _payload(bible, code=2)
-    assert bible_payload["error"]["code"] == "command_not_available"
-    assert "bible" in bible_payload["error"]["message"]
+    # `bible` is a real command since #1143; an unknown subcommand is a usage error.
+    assert bible_payload["error"]["code"] == "invalid_arguments"
 
 
 def test_operation_log_records_multiple_authors_and_change_sources(tmp_path):

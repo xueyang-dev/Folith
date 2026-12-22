@@ -409,6 +409,7 @@ raise SystemExit(code)
          "--json", "--data-dir", str(data_dir)],
         ["style", "show", "--project", CONTRACT_PROJECT_ID, "--json",
          "--data-dir", str(data_dir)],
+        ["bible", "preview", "job-001", "--json", "--data-dir", str(data_dir)],
     ):
         result = subprocess.run(
             [sys.executable, "-c", script, *args], cwd=str(ROOT), env=env,
@@ -434,8 +435,8 @@ def test_schema_snapshot_covers_every_command(tmp_path):
                      "run", "resume", "export", "snapshots", "bench", "connections",
                      "projects", "wait", "doctor", "segments", "findings",
                      "consistency", "names", "validate", "propose", "candidates",
-                     "pause", "cancel", "retry", "watch", "logs",
-                     "glossary", "tm", "style"]
+                     "pause", "cancel", "retry", "watch", "logs", "bible",
+                     "glossary", "tm", "style", "approval"]
     for entry in schema_payload["commands"]:
         assert entry["summary"]
         arg_names = [arg["name"] for arg in entry["arguments"]]
@@ -489,6 +490,9 @@ def test_schema_snapshot_covers_every_command(tmp_path):
         "candidates": _run_cli(
             ["candidates", "job-001", "--json", "--data-dir", str(data_dir)],
             data_dir=data_dir),
+        "bible": _run_cli(
+            ["bible", "preview", "job-001", "--json", "--data-dir",
+             str(data_dir)], data_dir=data_dir),
         "run": _run_cli(["run", str(dry_book), "--target", "English", "--preset", "standard",
                          "--dry-run", "--json", "--data-dir", str(data_dir)], data_dir=data_dir),
         "export": _run_cli(["export", "job-001", "--working", "--dry-run", "--json",

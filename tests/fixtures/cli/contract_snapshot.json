@@ -1,4 +1,132 @@
 {
+  "bible": {
+    "action": "preview",
+    "already_ok": [],
+    "applicable": [],
+    "applied": [],
+    "approval_fingerprint": "",
+    "baselines": {
+      "seg-job-001-0000": {
+        "accepted_target": "",
+        "excluded": false,
+        "from_tm": false,
+        "human_accepted": false,
+        "review_status": "",
+        "reviewed": false,
+        "source": "你好，世界。",
+        "target": "Hello, world.",
+        "target_provenance": ""
+      },
+      "seg-job-001-0001": {
+        "accepted_target": "",
+        "excluded": false,
+        "from_tm": false,
+        "human_accepted": false,
+        "review_status": "",
+        "reviewed": false,
+        "source": "第二段。",
+        "target": "Second paragraph.",
+        "target_provenance": ""
+      }
+    },
+    "categories": {
+      "already_ok": [],
+      "applicable": [],
+      "changed": [],
+      "exception": [],
+      "needs_review": [],
+      "protected": []
+    },
+    "changed": [],
+    "changed_indexes": [],
+    "command": "bible",
+    "confirmation_required": false,
+    "counts": {
+      "already_ok": 0,
+      "applicable": 0,
+      "changed": 0,
+      "exception": 0,
+      "needs_review": 0,
+      "protected": 0
+    },
+    "data_dir": "<DATA_DIR>",
+    "decision_log_ids": [],
+    "diffs": [],
+    "evidence_fingerprint": "8f0874b12e7e2a5bafc59eaaaf6438bee0195a7199624c3e280ded986315993c",
+    "exception": [],
+    "exit_code": 0,
+    "finding_ids": [],
+    "job_id": "job-001",
+    "needs_review": [],
+    "new_rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+    "old_rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+    "operation_id": "",
+    "preview": {
+      "already_ok": [],
+      "applicable": [],
+      "approval_fingerprint": "",
+      "baselines": {
+        "seg-job-001-0000": {
+          "accepted_target": "",
+          "excluded": false,
+          "from_tm": false,
+          "human_accepted": false,
+          "review_status": "",
+          "reviewed": false,
+          "source": "你好，世界。",
+          "target": "Hello, world.",
+          "target_provenance": ""
+        },
+        "seg-job-001-0001": {
+          "accepted_target": "",
+          "excluded": false,
+          "from_tm": false,
+          "human_accepted": false,
+          "review_status": "",
+          "reviewed": false,
+          "source": "第二段。",
+          "target": "Second paragraph.",
+          "target_provenance": ""
+        }
+      },
+      "categories": {
+        "already_ok": [],
+        "applicable": [],
+        "changed": [],
+        "exception": [],
+        "needs_review": [],
+        "protected": []
+      },
+      "changed": [],
+      "current_rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+      "diffs": [],
+      "document_type": "book_bible_ripple_preview",
+      "evidence_fingerprint": "8f0874b12e7e2a5bafc59eaaaf6438bee0195a7199624c3e280ded986315993c",
+      "exception": [],
+      "needs_review": [],
+      "new_rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+      "occurrences": [],
+      "old_rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+      "preview_id": "rb-03f29fa853c55a27",
+      "protected": [],
+      "rows": [],
+      "rule_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+      "rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+      "schema_version": 1,
+      "tier": "segment"
+    },
+    "preview_id": "rb-03f29fa853c55a27",
+    "protected": [],
+    "read_only": true,
+    "rows": [],
+    "rules_fingerprint": "12987f3cc4017b3566e481485545f64ab129db10eb30af2c62c75fea9995ca7c",
+    "saved": false,
+    "schema_version": 1,
+    "skipped": [],
+    "status": "preview",
+    "tier": "segment",
+    "warnings": []
+  },
   "candidates": {
     "candidates": [
       {
@@ -12837,6 +12965,973 @@
       {
         "arguments": [
           {
+            "description": "preview（只读预览）或 apply（需 --confirm 才写入任务）",
+            "enum": [
+              "preview",
+              "apply"
+            ],
+            "name": "ACTION",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "apply：预览 JSON 文件/字面量（bible preview --json 输出或预览对象；别名 --preview-file / --from-preview；省略则按当前状态重算）",
+            "name": "--preview",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预览：新规则 JSON 文件/字面量（--rules / --rules-file 为别名）",
+            "name": "--rule-input",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预览：旧规则 JSON 文件/字面量",
+            "name": "--old-rules",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预览：新规则 JSON 文件/字面量",
+            "name": "--new-rules",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预览：出现记录 JSON 文件/数组",
+            "name": "--occurrences",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "预览：问题/发现项 JSON 文件/数组",
+            "name": "--findings",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "apply：只应用所选段落下标或 UID（逗号分隔；--select / --selected 为别名）",
+            "name": "--segments",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "执行 actor（默认 user；模型 actor 被拒绝）",
+            "name": "--actor",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "apply：显式人工确认后才写入；未带只输出预览且退出码非 0",
+            "name": "--confirm",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "bible",
+        "result_schema": {
+          "properties": {
+            "action": {
+              "enum": [
+                "preview",
+                "apply"
+              ],
+              "type": "string"
+            },
+            "actor": {
+              "type": "string"
+            },
+            "already_ok": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applicable": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "applied": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "approval_fingerprint": {
+              "type": "string"
+            },
+            "baselines": {
+              "type": "object"
+            },
+            "categories": {
+              "type": "object"
+            },
+            "changed": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "changed_indexes": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "command": {
+              "const": "bible",
+              "type": "string"
+            },
+            "confirm_required": {
+              "type": "boolean"
+            },
+            "confirmation_required": {
+              "type": "boolean"
+            },
+            "confirmed": {
+              "type": "boolean"
+            },
+            "counts": {
+              "type": "object"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "decision_log_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "diffs": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "evidence_fingerprint": {
+              "type": "string"
+            },
+            "exception": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "exit_code": {
+              "type": "integer"
+            },
+            "finding_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "needs_human": {
+              "type": "boolean"
+            },
+            "needs_review": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "new_rules_fingerprint": {
+              "type": "string"
+            },
+            "old_rules_fingerprint": {
+              "type": "string"
+            },
+            "operation_id": {
+              "type": "string"
+            },
+            "preview": {
+              "type": "object"
+            },
+            "preview_id": {
+              "type": "string"
+            },
+            "protected": {
+              "items": {
+                "properties": {
+                  "addressee": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "baseline": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "finding_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "new_rule_version": {},
+                  "new_target_text": {
+                    "type": "string"
+                  },
+                  "old_decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_rule_version": {},
+                  "old_target_text": {
+                    "type": "string"
+                  },
+                  "protection": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "segment_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "segment_uid": {
+                    "type": "string"
+                  },
+                  "speaker": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "surface": {
+                    "type": "string"
+                  },
+                  "target_span": {
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "category",
+                  "segment_uid",
+                  "reason",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "read_only": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "rows": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "rules_fingerprint": {
+              "type": "string"
+            },
+            "saved": {
+              "type": "boolean"
+            },
+            "schema_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "settings_changed": {
+              "type": "boolean"
+            },
+            "skipped": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "status": {
+              "type": "string"
+            },
+            "tier": {
+              "enum": [
+                "segment",
+                "chapter",
+                "book"
+              ],
+              "type": "string"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "action",
+            "job_id",
+            "status",
+            "preview_id",
+            "tier",
+            "read_only",
+            "saved",
+            "confirmation_required",
+            "exit_code",
+            "applicable",
+            "protected",
+            "exception",
+            "changed",
+            "needs_review",
+            "already_ok",
+            "categories",
+            "rows",
+            "counts",
+            "applied",
+            "skipped",
+            "changed_indexes",
+            "operation_id",
+            "decision_log_ids",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        "summary": "只读预览全书涟漪的 applicable/protected/exception/changed/needs_review/already_ok 分类与每行原因；apply 必须显式 --confirm 才提交，模型 actor 被拒"
+      },
+      {
+        "arguments": [
+          {
             "description": "可选动作：list（默认）",
             "name": "ACTION",
             "required": false,
@@ -13817,6 +14912,247 @@
           "type": "object"
         },
         "summary": "只读读取项目风格指南与已确认风格规则"
+      },
+      {
+        "arguments": [
+          {
+            "description": "submit / approve / reject",
+            "name": "action",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "任务 ID",
+            "name": "JOB",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "description": "submit：JSON 数组/对象或 JSON Lines 提议文件",
+            "name": "--proposals",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "submit：严格术语确认 JSON 对象文件",
+            "name": "--strict-terms",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "指定/校验工单 ID",
+            "name": "--order-id",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "submit 的目标版本；approve/reject 的 expected_version",
+            "name": "--version",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "submit 的旧工单乐观版本",
+            "name": "--expected-version",
+            "required": false,
+            "type": "integer"
+          },
+          {
+            "description": "校验工单提议内容哈希",
+            "name": "--proposal-hash",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "校验源文/切分签名",
+            "name": "--source-signature",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "人工 actor（模型 actor 会被拒绝）",
+            "name": "--actor",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "决定备注（不写入 human_actions）",
+            "name": "--note",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "approve/reject 必须显式确认",
+            "name": "--confirm",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "输出单个 JSON 对象（stdout）；日志走 stderr",
+            "name": "--json",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "description": "覆盖数据目录（必须已存在且可用，不会悄悄换目录）",
+            "name": "--data-dir",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "description": "按 JSON Lines 向 stderr 写入进度事件（仅支持 jsonl；固定类型：started / stage / progress / waiting_human / usage / warning / finished）；stdout 仍只有单个最终 JSON 对象",
+            "name": "--events",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "name": "approval",
+        "result_schema": {
+          "properties": {
+            "approved_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "changed": {
+              "type": "boolean"
+            },
+            "command": {
+              "const": "approval",
+              "type": "string"
+            },
+            "conflicts": {
+              "items": {
+                "properties": {
+                  "entry_type": {
+                    "type": "string"
+                  },
+                  "existing_target": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "new_target": {
+                    "type": "string"
+                  },
+                  "old_target": {
+                    "type": "string"
+                  },
+                  "proposed_target": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry_type",
+                  "source",
+                  "existing_target",
+                  "proposed_target"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "data_dir": {
+              "type": "string"
+            },
+            "frozen_glossary_hash": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frozen_glossary_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "materialized": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "order_id": {
+              "type": "string"
+            },
+            "proposal_hash": {
+              "type": "string"
+            },
+            "proposal_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "integer"
+            },
+            "source_signature": {
+              "type": "string"
+            },
+            "start_allowed": {
+              "type": "boolean"
+            },
+            "start_attempt_id": {
+              "type": "string"
+            },
+            "started_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strict_terms": {
+              "type": "object"
+            },
+            "version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema_version",
+            "command",
+            "data_dir",
+            "operation",
+            "changed",
+            "start_allowed",
+            "reason",
+            "ok",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        "summary": "提交、批准或拒绝 Book Bible 审批开工单（审批/拒绝需人工 --confirm；一次保存）"
       }
     ],
     "data_dir": null,
@@ -13830,6 +15166,11 @@
         "exit_code": 2,
         "meaning": "同内容任务已存在且配置冲突；需 --reuse-existing 或 --new-task 显式选择",
         "next_command": "folith jobs --json"
+      },
+      "confirmation_required": {
+        "exit_code": 3,
+        "meaning": "folith bible apply 需要显式 --confirm 才会写入；未带只返回只读预览",
+        "next_command": "folith schema bible --json"
       },
       "connection_missing": {
         "exit_code": 2,

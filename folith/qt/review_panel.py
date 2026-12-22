@@ -1024,6 +1024,10 @@ class ReviewPanel(QWidget):
         if active:
             self._flush_pending_list()
 
+    def follow_host_page(self) -> None:
+        """Drop the explicit page-active override and follow the host tab again."""
+        self._page_active_override = None
+
     def _flush_pending_list(self) -> None:
         if not self._is_page_active() or not self._list_dirty:
             return

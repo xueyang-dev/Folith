@@ -114,6 +114,8 @@ def test_saved_edit_updates_only_its_row_and_rebuilds_projection_off_thread(
     full_delivery = real_delivery(job_id, window.config, state=state)
     assert workbench._delivery_preview == full_delivery
     full_review = real_review(job_id, state)
+    workbench.show_page("review")
+    app.processEvents()
     panel_view = workbench.review_panel.view()
     assert panel_view["queue_counts"] == full_review["queue_counts"]
     assert panel_view["readiness"]["status"] == full_review["readiness"]["status"]
@@ -209,6 +211,8 @@ def test_background_review_and_delivery_match_full_recompute_with_findings(clien
 
     state = core.load_job_state(job_id)
     full_review = adapter.review_queue(job_id, state)
+    workbench.show_page("review")
+    app.processEvents()
     view = workbench.review_panel.view()
     assert view["queue_counts"] == full_review["queue_counts"]
     assert view["filter_counts"] == full_review["filter_counts"]

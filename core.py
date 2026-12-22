@@ -84,6 +84,9 @@ def _lazy(name):
 from folith import models as _models
 from folith.credential_files import PROVIDER_CONFIG_FILE
 from folith import state_migration as _state_migration
+from folith import book_bible_approval_state as _book_bible_approval_state
+from folith import book_bible_proposal_producer as _book_bible_proposal_producer
+from folith.book_bible_proposal_producer import book_prompt_context as _book_prompt_context
 from folith import operation_log as _operation_log
 from folith import context as _context
 from folith import delivery as _delivery
@@ -4072,37 +4075,6 @@ def _runtime_review_dependency_ids(state, offset, batch_len, previous_target=Non
         and not isinstance(item.get("segment_index"), bool)
     )
     return sorted(ids)
-
-
-def _book_prompt_context(paras, section_digests=None):
-    """Build read-only whole-book prompt hints from existing state.
-
-    Returns ``(document_entities, character_relations)``.  No new persisted
-    fields: entities come from the existing ``section_digests`` aggregation +
-    deterministic proper-noun scan (#795 Slice 2), and relations only from
-    explicit source statements with an evidence segment.
-    """
-    paragraphs = [str(item or "") for item in (paras or [])]
-    relations = []
-    try:
-        from folith.character_relations import extract_character_relations
-        relations = extract_character_relations(paragraphs, max_relations=16)
-    except Exception:  # prompt enrichment must never break a job
-        relations = []
-    entities = []
-    if len(paragraphs) >= 120:
-        try:
-            from folith.terminology import build_document_term_candidates
-            candidates = build_document_term_candidates(
-                paragraphs, section_digests or [])
-            entities = [{
-                "source": candidate["source"],
-                "aliases": candidate.get("source_aliases") or [],
-                "occurrence_count": len(candidate.get("occurrences") or []),
-            } for candidate in candidates]
-        except Exception:  # prompt enrichment must never break a job
-            entities = []
-    return entities, relations
 
 
 def _batch_section_profile(document_profile, offset, batch_len):
@@ -9904,7 +9876,7 @@ def build_job_runtime_view(job_id, state=None):
         "stalled": "暂无运行信号", "interrupted": "上次运行已中断",
         "pausing": "正在暂停", "paused": "已暂停", "failed": "当前步骤失败", "cancelling": "正在取消", "cancelled": "任务已取消",
         "completed": "已完成", "idle_incomplete": "未完成",
-        "waiting_manual": "待术语确认",
+        "waiting_manual": "待术语确认", "pending_chief_approval": "待总编审批",
     }
     events = read_runtime_events(job_id, 5, visibility="user") \
         or runtime.get("events") or []
@@ -11105,6 +11077,7 @@ def save_job_state(job_id, state):
         if execution_lock is None:
             raise RuntimeError("任务正在后台处理，请等待完成后保存；草稿可以保留。")
     try:
+        _book_bible_approval_state.check_book_bible_approval_on_save(state)
         revision = _check_snapshot_revision(job_id, state)
         _reconcile_translation_failures(state)
         _privacy_mode.sync_job_audit_into_state(job_id, state)
@@ -13862,9 +13835,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         set_llm_base_url(translator_base_url)
     set_llm_reasoning_effort(reasoning_effort)
     base = new_job_state(filename)
-    state = load_job_state(job_id) or base
-    state = {**base, **state}  # 兼容旧版本状态缺字段
+    state = {**base, **(load_job_state(job_id) or base)}  # 兼容旧版本状态缺字段
     state = _state_migration.migrate_state(state)
+    if (_blocked := _book_bible_approval_state.gate_pipeline_state(job_id, state)) is not None: return _blocked
     effective_segmentation_mode = _source_segmentation_mode(
         state, segmentation_mode)
     previous_performance = state.get("performance")
@@ -14125,6 +14098,7 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
         "translator": _model_roles.public_role_config(translator_config),
         "reviewer": _model_roles.public_role_config(reviewer_config),
     }
+    _book_bible_proposal_producer.apply_pipeline_config(state, saved_runtime_config, pipeline_config)
     # Recorded only when opted in, so old task snapshots stay byte-compatible.
     if effective_reasoning_mode != "provider_default":
         pipeline_config["reasoning_mode"] = effective_reasoning_mode
@@ -14757,6 +14731,9 @@ def _run_job_pipeline_impl(job_id, filename, file_bytes, *, provider, api_key, m
     if _runtime_cancel_requested(job_id):
         raise RuntimeError("任务已请求取消")
     from folith.engine.glossary_ops import prepare_working_glossary
+    proposal_gate = _book_bible_proposal_producer.produce_if_enabled(job_id, state)
+    if proposal_gate is not None:
+        return proposal_gate
     working = prepare_working_glossary(
         job_id, state, user_glossary,
         strict_terminology_governance=strict_terminology_governance)

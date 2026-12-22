@@ -209,6 +209,68 @@ def client(tmp_path, monkeypatch, qt_app):
     qt_app.processEvents()
 
 
+@pytest.fixture(scope="module")
+def shared_client(qt_app, tmp_path_factory):
+    """Module-scoped real window for independent Qt files (OC-327)."""
+    tmp_path = tmp_path_factory.mktemp("shared-client")
+    mp = pytest.MonkeyPatch()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    mp.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
+    mp.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
+    mp.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
+
+    import core
+
+    mp.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+    from folith.desktop import paths as desktop_paths
+    from folith.qt import adapter, i18n as i18n_module, preferences
+    from folith.qt import window as window_module
+
+    mp.setenv(preferences.SETTINGS_DIR_ENV, str(tmp_path / "settings"))
+    settings = preferences.settings()
+    saved_language = settings.value("appearance/language")
+    settings.remove("appearance/language")
+    settings.sync()
+    i18n_module.set_language("zh-CN")
+    paths = desktop_paths.resolve_paths()
+    config = adapter.EngineConfig(
+        provider="自定义中转站", model="stub-model", api_key="stub-key",
+        base_url="", target_lang="简体中文", enable_review=True,
+        enable_report=False, enable_understanding=False,
+        enable_source_cleanup=False)
+    main = window_module.MainWindow(config, paths, None)
+    main._folith_keep_alive_fixture = True
+    main.setProperty("_folith_keep_alive_fixture", True)
+    main.show()
+    qt_app.processEvents()
+    try:
+        yield {"window": main, "adapter": adapter, "core": core,
+               "data_dir": data_dir, "tmp": tmp_path, "app": qt_app}
+    finally:
+        from qt_workers import drain_job_workers
+
+        drain_job_workers(core)
+        if saved_language is None:
+            settings.remove("appearance/language")
+        else:
+            settings.setValue("appearance/language", saved_language)
+        settings.sync()
+        i18n_module.set_language("zh-CN")
+        from PySide6.QtTest import QTest
+
+        for key in (Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta):
+            QTest.keyRelease(main, key)
+        main.timer.stop()
+        main._closing_accepted = True
+        main.close()
+        qt_app.removeEventFilter(main)
+        main.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qt_app.processEvents()
+        mp.undo()
+
+
 def _pump(app, seconds: float, predicate=None) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:

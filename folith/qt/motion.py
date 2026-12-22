@@ -13,8 +13,8 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QEasingCurve, QVariantAnimation, Qt
-from PySide6.QtWidgets import QGraphicsEffect, QWidget
+from PySide6.QtCore import QObject, QEasingCurve, QVariantAnimation, Qt
+from PySide6.QtWidgets import QGraphicsEffect
 
 from . import platform_motion
 
@@ -93,20 +93,6 @@ class Motion(QObject):
         self._active: dict[str, QVariantAnimation] = {}
         self._meta: dict[str, tuple] = {}
         self._last: dict[str, float] = {}
-        # A widget cannot animate while hidden/closed.  Watch the owning
-        # widget so hiding/closing a window cannot leave per-frame timers
-        # ticking in the background (OC-318 CI/offscreen investigation).
-        self._widget = parent if isinstance(parent, QWidget) else None
-        if self._widget is not None:
-            self._widget.installEventFilter(self)
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
-        if watched is self._widget:
-            if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
-                self.stop_all(finalize=True)
-            elif event.type() == QEvent.Type.Destroy:
-                self.stop_all(finalize=False)
-        return super().eventFilter(watched, event)
 
     def stop(self, key: str) -> None:
         self._meta.pop(key, None)

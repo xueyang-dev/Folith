@@ -48,6 +48,8 @@ def app():
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch, app):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     data = tmp_path / "data"
     data.mkdir()
     monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data))
@@ -60,8 +62,15 @@ def client(tmp_path, monkeypatch, app):
     main.show()
     app.processEvents()
     yield main
+    from qt_workers import drain_job_workers
+
+    drain_job_workers(core)
     main.runner.abandon()
+    main._closing_accepted = True
     main.close()
+    app.removeEventFilter(main)
+    main.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 

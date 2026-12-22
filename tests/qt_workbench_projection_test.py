@@ -20,7 +20,6 @@ import time
 import pytest
 from PySide6.QtWidgets import QApplication
 
-import core
 from folith.qt.selftest import open_job_and_wait
 
 
@@ -30,41 +29,19 @@ def qt_app():
     yield app
 
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch, qt_app):
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("FOLITH_DESKTOP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_DESKTOP_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("FOLITH_OUTPUT_DIR", str(data_dir))
-    monkeypatch.setenv("FOLITH_QT_SETTINGS_DIR", str(tmp_path / "settings"))
-    monkeypatch.setattr(core, "OUTPUT_DIR", data_dir, raising=False)
+from qt_client_window_test import shared_client  # noqa: E402,F401
 
-    from folith.desktop import paths as desktop_paths
-    from folith.qt import adapter, window as window_module
-    from folith.qt import i18n as i18n_module
 
-    i18n_module.set_language("zh-CN")
-    paths = desktop_paths.resolve_paths()
-    config = adapter.EngineConfig(
-        provider="自定义中转站", model="stub-model", api_key="stub-key",
-        base_url="", target_lang="简体中文", enable_review=True,
-        enable_report=False, enable_understanding=False,
-        enable_source_cleanup=False)
-    main = window_module.MainWindow(config, paths, None)
-    # These tests supply projections or invoke _poll_workbench explicitly.
-    # A real timer tick during processEvents can replace that snapshot (and
-    # its delivery verdict) before the assertions, depending on runner speed.
-    main.timer.stop()
-    main.show()
-    qt_app.processEvents()
-    yield {"window": main, "adapter": adapter, "core": core, "app": qt_app}
-    from qt_workers import drain_job_workers
-    drain_job_workers(core)
+@pytest.fixture(scope="module", name="client")
+def client(shared_client):  # noqa: F811
+    return shared_client
 
 
 def _seed(client, job_id="projection-job", segments=3):
+    import uuid
+
     adapter = client["adapter"]
+    job_id = f"{job_id}-{uuid.uuid4().hex[:8]}"
     core = client["core"]
     state = core.new_job_state("projection.docx")
     state["pairs"] = [{"source": f"Source {index}", "target": ""}

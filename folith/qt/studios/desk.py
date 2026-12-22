@@ -327,6 +327,9 @@ class StudioDesk(QWidget):
         started = b.task_started()
         active = self.enabled and started
         pano = active and self._panorama
+        # The panorama reads review facts without pretending the hidden review
+        # page is on screen; the save/poll path updates facts via allow_hidden.
+        b.review_panel.follow_host_page()
         width = b.window().width()
 
         # Body stretch switches cleanly between Full Panorama (Page A) and CAT Workbench (Page B)
@@ -629,6 +632,22 @@ class StudioDesk(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         if self.height() != height:
             self.setFixedHeight(height)
+
+    def _stop_animations(self) -> None:
+        stage = getattr(self, "stage", None)
+        if stage is not None:
+            stage.stop_animations()
+        for member in getattr(self, "members", {}).values():
+            member._motion.stop_all(finalize=True)
+            member._finish_action()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_animations()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._stop_animations()
+        super().closeEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
